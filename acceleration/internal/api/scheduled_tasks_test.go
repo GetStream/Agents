@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/uptrace/bun"
 
@@ -25,14 +24,17 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // schedulingScript is the tool calls the scheduling models run, queued by the
@@ -51,6 +53,27 @@ type schedulingScript struct {
 	heldTexts chan struct{}
 	// silent has every model answer without a word, running only the tool calls queued.
 	silent bool
+	// failingRounds is how many rounds a tool's answer starts fail from now on, in any model.
+	failingRounds int
+}
+
+// failRounds has the next times a tool's answer starts a round fail with a provider error, which
+// ends the turn's reply as failed after its tool ran.
+func (s *schedulingScript) failRounds(times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failingRounds = times
+}
+
+// failingRound reports whether this round a tool's answer started fails, and counts it.
+func (s *schedulingScript) failingRound() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failingRounds == 0 {
+		return false
+	}
+	s.failingRounds--
+	return true
 }
 
 // saySilently has every model answer from now on without a word, as a turn whose only
@@ -244,6 +267,7 @@ func (m *schedulingModel) Create(ctx context.Context, params llm.ResponseParams)
 			calls = m.script.next()
 		case llm.ToolResult:
 			calls = m.script.nextRound()
+			failing = failing || m.script.failingRound()
 		}
 	}
 	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: m.Provider(), Model: m.Model()})
@@ -388,7 +412,8 @@ func toldModel(params llm.ResponseParams) string {
 // when one comes due.
 type ScheduledTasksSuite struct {
 	RouterSuite
-	sink *channelSink
+	logged *lockedLog
+	sink   *channelSink
 	// runReads counts what the router reads of scheduled_task_runs while on.
 	runReads *runReads
 	// slowRead holds up the router's next read of the task a test names.
@@ -432,7 +457,27 @@ func (r *slowTaskRead) BeforeQuery(ctx context.Context, event *bun.QueryEvent) c
 func (*slowTaskRead) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func TestScheduledTasksSuite(t *testing.T) {
-	runSuite(t, new(ScheduledTasksSuite))
+	t.Parallel()
+	t.Cleanup(func() { forgetCleanups(t) })
+	testenv.RunParallelSuite(t, 4, func(worker int) *ScheduledTasksSuite {
+		return &ScheduledTasksSuite{RouterSuite: RouterSuite{database: fmt.Sprintf("scheduled_tasks_w%d", worker)}}
+	})
+}
+
+// ShadowScheduledTasksSuite reruns the tests of ScheduledTasksSuite that check a guest or an anonymous caller, with
+// ROUTER_PERMISSIONS_MODE=shadow. Enforce answers those with a 403 first.
+type ShadowScheduledTasksSuite struct{ ScheduledTasksSuite }
+
+func TestShadowScheduledTasksSuite(t *testing.T) {
+	runSuite(t, &ShadowScheduledTasksSuite{ScheduledTasksSuite{RouterSuite: RouterSuite{
+		database: "scheduled_tasks_shadow", permissionsMode: config.PermissionsShadow,
+	}}})
+}
+
+func (s *ShadowScheduledTasksSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestADeviceNamingNobodyListsNoTasks", "TestAMintedGuestManagesATaskTheyHaveOverRESTUnlessEnforced",
+		"TestAMintedGuestsTaskStillRunsInSessionsThatOfferThemNoSchedulingTools", "TestARunOpensTheSessionOfAMintedGuestsTaskWithoutScheduling")
+	s.ScheduledTasksSuite.BeforeTest(suiteName, testName)
 }
 
 func (s *ScheduledTasksSuite) SetupSuite() {
@@ -440,14 +485,18 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.channelAPI = httptest.NewTLSServer(http.HandlerFunc(s.sink.serve))
 	s.T().Cleanup(s.channelAPI.Close)
-	// A worker claims every task due in its database, so the suite's workers and those of
-	// the other suites and packages running beside it must not share one.
-	s.database = "scheduled_tasks"
+	// A worker claims every task due in its database, so each worker and the other suites
+	// running beside it get a database of their own.
+	if s.database == "" {
+		s.database = "scheduled_tasks"
+	}
 	s.runReads = &runReads{}
 	// A request held up 200 ms outlasts the 10 ms between two looks of waitForBlockedBy,
 	// so a look at the wrong backend commits before the request reads. It waits for nothing.
 	s.slowRead = &slowTaskRead{delay: 200 * time.Millisecond}
 	s.queryHooks = append(s.queryHooks, s.runReads, s.slowRead)
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 }
 
@@ -974,7 +1023,7 @@ func (s *ScheduledTasksSuite) TestATaskIsRefusedInWordsWhenNoZoneIsKnown() {
 
 	result := s.ranResult(watching)
 	s.Contains(result, `"error":"timezone_unknown"`)
-	s.Contains(result, "ask which city")
+	s.Contains(result, "ask the user for their timezone")
 	s.Empty(s.tasksOf(user))
 }
 
@@ -990,7 +1039,7 @@ func (s *ScheduledTasksSuite) TestTheAgentIsToldWhichRepeatsAreSupported() {
 
 	result := s.ranResult(watching)
 	s.Contains(result, `"error":"invalid_repeat"`)
-	s.Contains(result, "FREQ=YEARLY alone, on the start's date")
+	s.Contains(result, `use BYDAY only with FREQ \"WEEKLY\" or \"MONTHLY\"`)
 	s.Empty(s.tasksOf(user))
 }
 
@@ -1387,7 +1436,7 @@ func (s *ScheduledTasksSuite) TestATaskThatComesDueOnACallWaitsForTheCallToEnd()
 	// The worker claims the occurrence, but nothing reaches the model while
 	// the call is live: a reminder is never spoken over the user.
 	s.Never(func() bool { return s.model().heard("<scheduled_task") },
-		5*time.Second, 250*time.Millisecond, "the task interrupted the call")
+		500*time.Millisecond, 25*time.Millisecond, "the task interrupted the call")
 
 	s.Require().Equal(http.StatusOK, user.do(http.MethodDelete, "/v1/agents/sessions/"+opened.Id+"/voice", nil, nil))
 	s.delivered(task)
@@ -2113,7 +2162,7 @@ func (s *ScheduledTasksSuite) TestCreatingATaskWithoutANamedUserIsRefused() {
 	status, answered := s.taskFailure(s.serverClient, http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(config))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(answered.Error.Message, "X-Stream-User-Id")
+	s.Contains(answered.Error.Message, "user_id claim")
 }
 
 func (s *ScheduledTasksSuite) TestADeviceCannotCreateOrRunATask() {
@@ -2183,7 +2232,7 @@ func (s *ScheduledTasksSuite) TestARepeatItsDescriptionWouldMisstateIsRefused() 
 	status, answered := s.taskFailure(s.serverClient.actingFor(user), http.MethodPost, "/v1/agents/scheduled-tasks", body)
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(scheduling.CodeInvalidRepeat, answered.Error.Code)
-	s.Contains(answered.Error.Message, "supported: FREQ=DAILY; FREQ=WEEKLY, alone or with BYDAY=MO,WE,FR")
+	s.Contains(answered.Error.Message, `BYDAY is not supported with FREQ "DAILY"`)
 	s.Empty(s.tasksOf(user))
 
 	body.Schedule.Repeat = pointerTo("FREQ=WEEKLY;BYDAY=MO,WE")
@@ -2412,7 +2461,7 @@ func (s *ScheduledTasksSuite) TestADeviceMovesANextOnlyToOrPastThePendingRun() {
 		status, answered := s.taskFailure(user, http.MethodPatch, path, UpdateScheduledTaskRequest{Next: &next})
 		s.Equal(http.StatusBadRequest, status)
 		s.Equal(scheduling.CodeIntervalTooShort, answered.Error.Code)
-		s.Contains(answered.Error.Message, "pending")
+		s.Contains(answered.Error.Message, "next occurrence")
 		s.Equal(created.NextRunAt, s.readTask(user, path).NextRunAt)
 	}
 
@@ -2482,7 +2531,7 @@ func (s *ScheduledTasksSuite) TestABackendMovesANextSoonerThanThePendingRunDownT
 		UpdateScheduledTaskRequest{Next: &ScheduledTaskNext{In: pointerTo("PT14M")}})
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(scheduling.CodeIntervalTooShort, answered.Error.Code)
-	s.NotContains(answered.Error.Message, "pending")
+	s.NotContains(answered.Error.Message, "next occurrence")
 
 	var updated ScheduledTask
 	s.Require().Equal(http.StatusOK, backend.do(http.MethodPatch, path,
@@ -2512,7 +2561,7 @@ func (s *ScheduledTasksSuite) TestADeviceCannotBringARunSoonerWithASchedule() {
 			status, answered := s.taskFailure(user, http.MethodPatch, path, UpdateScheduledTaskRequest{Schedule: &schedule})
 			s.Equal(http.StatusBadRequest, status, name)
 			s.Equal(scheduling.CodeIntervalTooShort, answered.Error.Code, name)
-			s.Contains(answered.Error.Message, "pending", name)
+			s.Contains(answered.Error.Message, "next occurrence", name)
 			s.Equal(created.NextRunAt, s.readTask(user, path).NextRunAt, name)
 		}
 	}
@@ -2591,7 +2640,7 @@ func (s *ScheduledTasksSuite) TestADeviceCannotReArmAOneShotInFlightWithASchedul
 		UpdateScheduledTaskRequest{Schedule: &ScheduledTaskSchedule{In: pointerTo("PT15M")}})
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(scheduling.CodeIntervalTooShort, answered.Error.Code)
-	s.Contains(answered.Error.Message, "pending")
+	s.Contains(answered.Error.Message, "next occurrence")
 	s.Equal(before.NextRunAt, s.taskReloaded(store.ScheduledTask{ID: created.Id}).NextRunAt)
 }
 
@@ -3820,8 +3869,11 @@ func (s *ScheduledTasksSuite) TestRunningATaskByHandDeliversWithoutMovingTheSche
 func (s *ScheduledTasksSuite) TestATaskRunsAsTheKeyThatScheduledIt() {
 	config := s.agentWithScheduling(nil)
 	user := s.data.createUser()
-	scheduler := s.serverClient.actingFor(user)
-	scheduler.header.Set(auth.UsageCategoriesHeader, "project:reminders")
+	scheduler := s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UserID:          user.userID,
+		UsageCategories: []string{"project:reminders"},
+	}, server)
 	var created ScheduledTask
 	s.Require().Equal(http.StatusCreated, scheduler.do(http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(config), &created))
 
@@ -3923,7 +3975,7 @@ func (s *ScheduledTasksSuite) TestACreateNamingASessionThatEndedBeforeItsRowWasW
 		var created ScheduledTask
 		answered <- s.serverClient.actingFor(user).do(http.MethodPost, "/v1/agents/scheduled-tasks", body, &created)
 	}()
-	// Well under recordWriteTimeout (5s, internal/session/records.go), so only the create
+	// Well under lock_timeout (3s, internal/store/store.go), the writer's own way out, so only the create
 	// waiting for the writer keeps it unanswered this long.
 	s.Never(func() bool { return len(answered) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"the create answered before the writer had written the session's row")
@@ -3954,7 +4006,7 @@ func (s *ScheduledTasksSuite) TestACreateNamingASessionThatKeepsNoConversationIs
 			body.ConfigId, body.SessionId = nil, &id
 			status, answered := s.taskFailure(s.serverClient.actingFor(user), http.MethodPost, "/v1/agents/scheduled-tasks", body)
 			s.Equal(http.StatusBadRequest, status)
-			s.Contains(answered.Error.Message, "not kept")
+			s.Contains(answered.Error.Message, "does not store its conversation")
 		})
 	}
 	s.Empty(s.tasksOf(user))
@@ -3976,7 +4028,7 @@ func (s *ScheduledTasksSuite) TestATitleOrInstructionsOfOnlySpacesAreRefused() {
 			change(&body)
 			status, answered := s.taskFailure(backend, http.MethodPost, "/v1/agents/scheduled-tasks", body)
 			s.Equal(http.StatusBadRequest, status)
-			s.Contains(answered.Error.Message, name+" cannot be empty")
+			s.Contains(answered.Error.Message, "must not contain only spaces (body."+name)
 		})
 	}
 	s.Empty(s.tasksOf(user))
@@ -3986,24 +4038,31 @@ func (s *ScheduledTasksSuite) TestATitleOrInstructionsOfOnlySpacesAreRefused() {
 		status, answered := s.taskFailure(backend, http.MethodPatch, "/v1/agents/scheduled-tasks/"+created.Id,
 			UpdateScheduledTaskRequest{Instructions: &instructions})
 		s.Equal(http.StatusBadRequest, status)
-		s.Contains(answered.Error.Message, "instructions cannot be empty")
+		s.Contains(answered.Error.Message, "must not be empty or contain only spaces (body.instructions")
 	}
 	s.Equal("Remind them to stretch.", s.tasksOf(user)[0].Instructions)
 }
 
 // A device that names nobody has no tasks of its own, so it lists none: an empty user id
-// must not read as every user. A verified user still lists their own, and a backend
-// naming nobody still lists the customer's.
+// must not read as every user. In enforce it is refused task.read before that; in shadow, the
+// default, it still lists, and must see nothing. A verified user still lists their own, and a
+// backend naming nobody still lists the customer's.
 func (s *ScheduledTasksSuite) TestADeviceNamingNobodyListsNoTasks() {
 	config := s.agentWithScheduling(nil)
 	user, other := s.data.createUser(), s.data.createUser()
 	mine := s.createTask(user, taskRequest(config))
 	theirs := s.createTask(other, taskRequest(config))
 
-	var nameless ScheduledTaskPage
-	s.Require().Equal(http.StatusOK, s.signedIn(jwt.MapClaims{}, auth.AuthTypeAnonymous, anonymous, "").
-		do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &nameless))
-	s.Empty(nameless.Items)
+	nameless := s.signedIn(auth.KindAnonymous, "", anonymous)
+	if s.enforced() {
+		status, failure := nameless.failure(http.MethodGet, "/v1/agents/scheduled-tasks", nil)
+		s.Equal(http.StatusForbidden, status)
+		s.Contains(failure, `"task.read"`)
+	} else {
+		var listed ScheduledTaskPage
+		s.Require().Equal(http.StatusOK, nameless.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &listed))
+		s.Empty(listed.Items)
+	}
 
 	var own ScheduledTaskPage
 	s.Require().Equal(http.StatusOK, user.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &own))
@@ -5023,7 +5082,7 @@ func (s *ScheduledTasksSuite) TestAReplyThatFailedIsNotWaitedOnWhenTheOccurrence
 func (s *ScheduledTasksSuite) TestARetryWaitsForAReplyStillBeingWritten() {
 	s.retryAtOnce()
 	window := s.router.replyWindow
-	s.router.replyWindow = 6 * time.Second
+	s.router.replyWindow = 500 * time.Millisecond
 	s.T().Cleanup(func() { s.router.replyWindow = window })
 	number, writer := s.lineNumber(), s.writerNumber()
 	s.connectWhatsApp(number)
@@ -5628,4 +5687,56 @@ func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
 	s.Equal(&reqctx.Identity{AppID: delivery.CustomerID, Caller: CallerFrom(owned), Kind: auth.KindAuthenticated,
 		ServerSide: true}, reqctx.IdentityFrom(owned))
 	s.Equal("jane", CallerFrom(owned).UserID)
+}
+
+// A run of a backend's task continues the guest's session that ended here with the config's
+// features, as the backend's own continue does. The guest's session had lost them.
+func (s *ScheduledTasksSuite) TestARunOfABackendsTaskContinuesAGuestsSessionWithTheConfigsFeatures() {
+	config := s.agentWithScheduling(func(request *AgentConfigRequest) { request.Sandbox = pointerTo(Daytona) })
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+	s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Empty(s.heldSession(opened.Id).Spec().Sandbox)
+	s.endHere(opened.Id)
+
+	_, err := s.deliverNow(s.taskInto(s.guestClient, string(auth.KindServer), config, opened.Id), time.Now(), "")
+
+	s.Require().NoError(err)
+	s.True(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Equal(string(Daytona), s.heldSession(opened.Id).Spec().Sandbox)
+}
+
+// A guest's session of a config that is then deleted. A task of the given kind carries it on, and
+// the run is delivered. It returns the session's id.
+func (s *ScheduledTasksSuite) deletedConfigRun(kind auth.Kind) string {
+	config := s.agentWithScheduling(nil)
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+	task := s.taskInto(s.guestClient, string(kind), config, opened.Id)
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config, nil, nil))
+
+	_, err := s.deliverNow(task, time.Now(), "")
+	s.Require().NoError(err)
+	return opened.Id
+}
+
+// A run of a guest's task continues the guest's session as the guest would. It is checked, so it
+// reads no config and still runs when the config was deleted, without the config's scheduling.
+func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeletedConfig() {
+	id := s.deletedConfigRun(auth.KindGuest)
+
+	s.False(s.heldSession(id).Spec().Scheduling.Enabled)
+	s.Empty(unreadConfigLines(s.logged, id))
+}
+
+// The router logs a session's unreadable config once a minute for each app, not once for all of them:
+// a second app's line is not held back by the first app's.
+func (s *ScheduledTasksSuite) TestAnUnreadConfigIsLoggedOnceAMinuteForEachApp() {
+	s.router.restoreLogs = quota.Throttle{}
+
+	first := s.deletedConfigRun(auth.KindServer)
+	s.useApp(s.data.createApp())
+	second := s.deletedConfigRun(auth.KindServer)
+
+	s.Len(unreadConfigLines(s.logged, first), 1)
+	s.Len(unreadConfigLines(s.logged, second), 1)
 }

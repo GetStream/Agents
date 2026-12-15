@@ -726,6 +726,7 @@ func TestAConnectThatExpectsA100ContinueIsAnsweredWithoutItsBody(t *testing.T) {
 // never reads does not cut the tunnel, whatever the body timeout.
 // The test waits past stalledBodyWait. The 5 bytes the CONNECT promises never come.
 func TestAConnectThatPromisesABodyStillOpensItsTunnel(t *testing.T) {
+	t.Parallel()
 	proxy := newListenedProxy(t, "")
 	conn, err := net.Dial("tcp", proxy.address)
 	require.NoError(t, err)
@@ -762,6 +763,7 @@ func TestAConnectThatPromisesABodyStillOpensItsTunnel(t *testing.T) {
 // read once it has the body, can start after the server's: a client scheduled late then measures
 // less than the server waited (AI-2423: "997.976155ms" is not >= "1s").
 func TestTheProxyServerIdlesOutAfterTheProxysKeepAliveTimeout(t *testing.T) {
+	t.Parallel()
 	const keepAlive = time.Second
 	caCert, caKey := newCA(t)
 	proxy, err := egress.New(egress.Options{CACert: []byte(caCert), CAKey: []byte(caKey), KeepAliveTimeout: keepAlive,
@@ -999,6 +1001,7 @@ func requireCutOffWhenNotRead(t *testing.T, request string) {
 // TestARequestThatIsNotConnectWhoseRefusalsAreNotReadLosesItsConnection: the 405s fill the buffers, and the server
 // closes the connection once a write has waited stalledAnswerWait with no byte taken.
 func TestARequestThatIsNotConnectWhoseRefusalsAreNotReadLosesItsConnection(t *testing.T) {
+	t.Parallel()
 	requireCutOffWhenNotRead(t, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
 }
 
@@ -1006,6 +1009,7 @@ func TestARequestThatIsNotConnectWhoseRefusalsAreNotReadLosesItsConnection(t *te
 // a client that takes ten answers every 50 ms reads for 2 s, longer than stalledAnswerWait, while each write waits at
 // most 50 ms. It gets every 405, and the connection is kept for the next request.
 func TestAClientThatReadsItsRefusalsSlowlyButSteadilyGetsThemAllAsOnBase(t *testing.T) {
+	t.Parallel()
 	dial, _ := serveBareProxyOnASocketFile(t, "")
 	conn := dial()
 	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
@@ -1045,6 +1049,7 @@ func TestAClientThatReadsItsRefusalsSlowlyButSteadilyGetsThemAllAsOnBase(t *test
 // Connection established", which then waits for the client. Every connection must end soon after the client starts
 // to read: its tunnel opened and has idled out, or its 200 waited stalledAnswerWait and the server closed it.
 func TestAConnectAfterRefusalsItsClientDoesNotReadDoesNotHoldItsConnection(t *testing.T) {
+	t.Parallel()
 	// keepAlive is the tunnel's idle limit, longer than read, so a tunnel that opens only once the client reads
 	// fails the test.
 	const keepAlive, read = 2 * time.Second, time.Second
@@ -1084,6 +1089,7 @@ func TestAConnectAfterRefusalsItsClientDoesNotReadDoesNotHoldItsConnection(t *te
 // the listener times only writes, so a dial that fails after longer than stalledAnswerWait still gets its 502. On
 // head fe50cf114 the listener's write timeout ran from the request's header, and the client got no answer.
 func TestAConnectWhoseHostFailsAfterTheSendTimeoutStillGetsItsBadGateway(t *testing.T) {
+	t.Parallel()
 	// DialPublic gives each address 30 s, one after another (internal/egress/public.go), so a host whose addresses
 	// do not answer fails long after the CONNECT.
 	failLate := func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -1137,12 +1143,14 @@ func requireTunnelOutlastsAPause(t *testing.T, publicURL string) {
 // TestATunnelWhoseClientPausesReadingLongerThanTheSendTimeoutGetsAllItsBytesAsOnBase is the control, the value of base
 // 698f88fd0, on the plain listener.
 func TestATunnelWhoseClientPausesReadingLongerThanTheSendTimeoutGetsAllItsBytesAsOnBase(t *testing.T) {
+	t.Parallel()
 	requireTunnelOutlastsAPause(t, "")
 }
 
 // TestATunnelOnTheTLSListenerWhoseClientPausesReadingGetsAllItsBytesAsOnBase is the control on the TLS listener, the
 // value of base 698f88fd0.
 func TestATunnelOnTheTLSListenerWhoseClientPausesReadingGetsAllItsBytesAsOnBase(t *testing.T) {
+	t.Parallel()
 	requireTunnelOutlastsAPause(t, tlsPublicURL)
 }
 
@@ -1182,6 +1190,7 @@ func getThrough(t *testing.T, conn net.Conn, name string) (string, *x509.Certifi
 // TestATunnelToAnAllowedDomainOutlivesTheSendTimeoutAsOnBase is the control, the value of base 698f88fd0: the
 // tunnel sits idle past stalledAnswerWait, and the host's answer still comes through it.
 func TestATunnelToAnAllowedDomainOutlivesTheSendTimeoutAsOnBase(t *testing.T) {
+	t.Parallel()
 	proxy := newListenedProxy(t, "")
 	conn := proxy.openListenedTunnel(t, "example.com:443")
 
@@ -1194,6 +1203,7 @@ func TestATunnelToAnAllowedDomainOutlivesTheSendTimeoutAsOnBase(t *testing.T) {
 
 // TestAGrantsTunnelOutlivesTheSendTimeoutAsOnBase is the control for a grant's tunnel, the value of base 698f88fd0.
 func TestAGrantsTunnelOutlivesTheSendTimeoutAsOnBase(t *testing.T) {
+	t.Parallel()
 	proxy := newListenedProxy(t, "")
 	conn := proxy.openListenedTunnel(t, "api.example.com:443")
 

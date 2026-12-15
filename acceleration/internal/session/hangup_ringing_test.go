@@ -58,6 +58,7 @@ type RingingSuite struct {
 }
 
 func TestRingingSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RingingSuite))
 }
 
@@ -69,7 +70,7 @@ func (s *RingingSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "session_ringing"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -137,7 +138,8 @@ func (s *RingingSuite) manages() *Manager {
 	s.T().Cleanup(speaker.Close)
 
 	m, err := NewManager(ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Phone: telephony, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Phone: telephony, Logger: logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			s.mu.Lock()
 			joining := s.joining
@@ -170,6 +172,7 @@ func (s *RingingSuite) places() Spec {
 	})
 	s.Require().NoError(err)
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1"})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, placed.CallType, placed.SessionID
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number, Vendor: placed.Vendor, VendorCallID: placed.VendorCallID, To: "+15125550100"}

@@ -83,11 +83,13 @@ socket, and `search`. Those are the whole of holding a conversation and looking 
 up, which is all an end user's device has any business doing. Everything else is refused
 with a 403.
 
-The check in front of the handlers reads the mark from the embedded spec rather than from a
-list kept beside it, so what a generated SDK documents and what the server refuses cannot
-drift apart. The default is that way round because the two mistakes do not cost the same:
-an operation nobody thought about is refused to a browser, which arrives as a bug report,
-where the other way round it is served to one, which arrives as a breach.
+For a Huma operation, the check in front of the handler reads the mark from the operation,
+not from a list kept beside it. So what a generated SDK documents and what the server
+refuses cannot drift apart. For a hand-written route, the `auth.ServerOnly` group in
+`internal/api/routes/api.go` refuses a device. The mark of that route only documents it.
+The default is refusal because the two mistakes cost different amounts. If nobody thought about
+an operation, the server refuses it to a browser. The result is a bug report. With the
+opposite default, the server serves it to a browser. The result is a breach.
 
 A caller says it is server-side twice. `Stream-Auth-Type: server` is the declaration and a
 token carrying `server: true` with no `user_id` is the proof. Both are required because

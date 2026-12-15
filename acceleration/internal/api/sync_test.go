@@ -15,7 +15,8 @@ import (
 	"github.com/uptrace/bun"
 
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -24,6 +25,8 @@ type SyncSuite struct {
 	RouterSuite
 	// between runs a test's step in the middle of a sync, before a query of its choosing.
 	between *beforeQuery
+	// definitionReads counts the reads of a connector's definitions while a test has it count.
+	definitionReads *definitionReads
 }
 
 // beforeQuery runs a test's step once, just before the first query that holds its marker, as
@@ -52,10 +55,12 @@ func TestSyncSuite(t *testing.T) {
 // one. Seeding is idempotent, so suites running beside this one see the same rows.
 func (s *SyncSuite) SetupSuite() {
 	s.speechToSpeech = true
+	s.withKnowledgeURLs = true
 	s.between = &beforeQuery{}
-	s.queryHooks = append(s.queryHooks, s.between)
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.between, s.definitionReads)
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 // SetupTest gives every test an app of its own, because a sync is named by what the agent
@@ -159,12 +164,116 @@ func (s *SyncSuite) TestSyncingAnAgentStoresItsToolGroups() {
 	s.Equal([]string{"lookup_booking"}, (*again.Config.Tools)[0].Tools)
 }
 
+func (s *SyncSuite) TestSyncingAnAgentStoresTheDefinitionsOfItsToolGroups() {
+	device := map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
+		map[string]any{"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}}},
+			"approval":   map[string]any{"title": "Share your location?"}},
+	}}
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{device}})
+
+	s.Require().NotNil(result.Config.Tools)
+	definitions := value((*result.Config.Tools)[0].Definitions)
+	s.Require().Len(definitions, 1)
+	s.Equal("Where the person is.", definitions[0].Description)
+	s.Equal("Share your location?", definitions[0].Approval.Title)
+	s.Equal(map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}}},
+		value(definitions[0].Parameters))
+}
+
+func (s *SyncSuite) TestSyncingADefinitionOfAFunctionTheGroupDoesNotNameIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "send_email", "description": "Sends an email."}}}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the tools of the group"},
+		failure.ExceptionFields)
+	s.Empty(s.configsNamed("concierge"))
+}
+
+func (s *SyncSuite) TestSyncingAGroupWithoutDefinitionsTakesTheStoredOnesAway() {
+	s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location"}, "definitions": []any{map[string]any{"name": "get_location", "description": "Where."}}}}})
+
+	again := s.sync(map[string]any{"name": "concierge", "hash": "v2", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}}}})
+
+	s.Nil((*again.Config.Tools)[0].Definitions)
+}
+
+func (s *SyncSuite) TestSyncingAnEmptyParametersObjectStoresIt() {
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location"}, "definitions": []any{map[string]any{"name": "get_location", "description": "Where.",
+			"parameters": map[string]any{}}}}}})
+
+	definitions := value((*result.Config.Tools)[0].Definitions)
+	s.Require().Len(definitions, 1)
+	s.Equal(&map[string]any{}, definitions[0].Parameters)
+}
+
+func (s *SyncSuite) TestTheSameSyncWritesTheDefinitionsAStoredGroupLacks() {
+	declaration := map[string]any{"name": "concierge", "hash": "v1", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
+			map[string]any{"name": "get_location", "description": "Where."}}},
+		map[string]any{"name": "calendar", "tools": []any{"list_events"}, "definitions": []any{
+			map[string]any{"name": "list_events", "description": "The events."}}},
+		map[string]any{"name": "plain", "tools": []any{"lookup_booking"}},
+	}}
+	first := s.sync(declaration)
+	s.Require().False(first.Unchanged)
+	s.True(s.sync(declaration).Unchanged, "the same sync changes nothing while every definition is stored")
+
+	// Only the second group lost its definitions, as an older router that dropped them leaves it.
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
+	s.Require().NoError(err)
+	stored.ToolGroups[1].Definitions = nil
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &stored))
+
+	again := s.sync(declaration)
+
+	s.False(again.Unchanged, "a router that dropped the definitions stored the hash all the same")
+	read, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
+	s.Require().NoError(err)
+	s.Require().Len(read.ToolGroups, 3)
+	s.Len(read.ToolGroups[0].Definitions, 1)
+	s.Len(read.ToolGroups[1].Definitions, 1)
+	s.Empty(read.ToolGroups[2].Definitions)
+	s.True(s.sync(declaration).Unchanged, "with the definitions back, the same sync changes nothing")
+}
+
+func (s *SyncSuite) TestSyncingParametersThatNestTooDeepIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "get_location", "description": "Where.",
+				"parameters": map[string]any{"a": nested(32, false)}}}}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.0.definitions.0.parameters": "must have 32 levels or fewer"}, failure.ExceptionFields)
+	s.Empty(s.configsNamed("concierge"))
+}
+
 func (s *SyncSuite) TestSyncingTheToolSettingsOfBeforeGroupsIsRefused() {
 	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "concierge", "hash": "v1", "tools": map[string]any{"progressive": true}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Empty(s.configsNamed("concierge"))
+}
+
+// TestASyncLeavingToolsOutNamesTheStoredToolGroup: a sync that leaves tools out keeps the stored
+// groups, so a binding naming one of their tools is refused saying so, as an update's is.
+func (s *SyncSuite) TestASyncLeavingToolsOutNamesTheStoredToolGroup() {
+	name := "weather-" + s.utils.uuid()
+	s.sync(map[string]any{"name": name, "hash": "v1", "tools": weatherGroup})
+
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": name, "hash": "v2", "connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(answered.Message, `grant "weather_lookup" in the tool group "weather" under tools`)
 }
 
 func (s *SyncSuite) TestSyncingAnAgentStoresItsScheduling() {
@@ -247,7 +356,7 @@ func (s *SyncSuite) TestASyncPinningABatchTranscriberIsRefused() {
 		map[string]any{"name": "support", "hash": "v1", "stt": "batch/" + batchModel})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "is a batch model for recordings, not live calls")
+	s.Contains(failure, "is a batch model for recordings: for a live call")
 }
 
 func (s *SyncSuite) TestASyncLeavingAStoredBatchTranscriberAsItWasIsStored() {
@@ -277,7 +386,7 @@ func (s *SyncSuite) TestASyncAllowingAnIPAddressAsADomainIsRefused() {
 				"sandbox_options": map[string]any{"allowed_domains": []string{"api.example.com", address}}})
 
 		s.Equal(http.StatusBadRequest, status, address)
-		s.Contains(failure, fmt.Sprintf("sandbox_options.allowed_domains has %q, which is not a domain", address), address)
+		s.Contains(failure, fmt.Sprintf("sandbox_options.allowed_domains has the incorrect domain %q", address), address)
 	}
 }
 
@@ -540,7 +649,7 @@ func (s *SyncSuite) TestASyncDeclaringAPageThatIsNotAFetchablePageIsRefusedInIts
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "mailto:sales@example.com is not a page that can be fetched")
+	s.Contains(failure, `the url "mailto:sales@example.com" must start with http:// or https://`)
 }
 
 func (s *SyncSuite) TestASyncDeclaringAPageWithAUrlLongerThan2048CharactersIsRefused() {
@@ -889,7 +998,7 @@ func (s *SyncSuite) TestSyncingAGuardrailWebhookOnAPrivateAddressIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "guardrail: url must be a public https URL")
+	s.Contains(failure, "the url of the guardrail must be a public https URL")
 
 	public := webhookGuardrail("https://8.8.8.8/check") // public, Google DNS
 	s.Equal(public, value(s.sync(map[string]any{"name": "support", "hash": "v2", "guardrail": public}).Config.Guardrail))
@@ -917,7 +1026,7 @@ func (s *SyncSuite) simulations(configID string) map[string]simulationpayload.Si
 }
 
 // configsNamed lists the app's configs called name.
-func (s *SyncSuite) configsNamed(name string) []AgentConfig {
+func (s *RouterSuite) configsNamed(name string) []AgentConfig {
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/configs?name="+name, nil, &listed))
@@ -1039,6 +1148,7 @@ func (s *SyncSuite) TestASyncAnswersToolPatterns() {
 	binding := sessionSlack("inbox")
 	binding["tools"] = []map[string]any{}
 	binding["tool_patterns"] = []string{"*"}
+	binding["require_approval"] = []string{"*"}
 
 	synced := s.sync(map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{binding}})
 
@@ -1061,7 +1171,7 @@ func (s *SyncSuite) TestASkillThatRunsScriptsIsRefusedForAnAgentWithoutASandbox(
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `skill "pdf" runs scripts (scripts/fill.py), so the agent needs a sandbox`)
+	s.Contains(failure, `skill "pdf" runs the scripts "scripts/fill.py": set sandbox to "daytona" in the agent config`)
 	s.Empty(s.configsNamed("forms"), "nothing is written when a skill cannot run")
 }
 
@@ -1118,7 +1228,7 @@ func (s *SyncSuite) TestASkillFileOutsideItsFolderIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "not a path inside the skill's folder")
+	s.Contains(failure, "is not in the folder of the skill")
 }
 
 func (s *SyncSuite) TestASyncRefusedForASkillLeavesItsConfigAsItWas() {
@@ -1156,7 +1266,7 @@ func (s *SyncSuite) TestASkillWithScriptsCannotBeAddedToAnAgentWithoutASandbox()
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "needs a sandbox")
+	s.Contains(failure, `skill "pdf" runs the scripts "scripts/fill.py": set sandbox to "daytona" in the agent config`)
 }
 
 func (s *SyncSuite) TestASessionFromAnAgentWhoseSkillRunsScriptsWithoutASandboxDoesNotStart() {
@@ -1175,7 +1285,7 @@ func (s *SyncSuite) TestASessionFromAnAgentWhoseSkillRunsScriptsWithoutASandboxD
 		CreateSessionRequest{ConfigId: &config.ID})
 
 	s.NotEqual(http.StatusCreated, status)
-	s.Contains(string(payload), "needs a sandbox")
+	s.Contains(string(payload), `skill \"pdf\" runs the scripts \"scripts/fill.py\": set sandbox to \"daytona\" in the agent config`)
 }
 
 func (s *SyncSuite) TestASyncedGitHubSandboxBindingIsStored() {
@@ -1196,21 +1306,21 @@ func (s *SyncSuite) TestASyncedSandboxBindingToAConnectorWithoutASandboxBlockIsR
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector "slack" offers no access from a sandbox`)
+	s.Contains(failure, `the connector "slack" of the connector binding "inbox" has no sandbox access`)
 	s.Empty(s.configsNamed("builder"))
 }
 
-// A sync stores a config as a save does, so it too refuses nessy beside an outbound tool.
-func (s *SyncSuite) TestASyncedNessyBesideANetworkedSandboxIsRefusedAndStoresNothing() {
+// A sync stores a config as a save does, so it too refuses the sensitive connector beside an outbound tool.
+func (s *SyncSuite) TestASyncedSensitiveConnectorBesideANetworkedSandboxIsRefusedAndStoresNothing() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
-		"name": "athena", "hash": "v1", "connectors": []map[string]any{sessionNessy("customers")},
+		"name": "athena", "hash": "v1", "connectors": []map[string]any{sessionInternal("customers")},
 		"sandbox": "daytona", "sandbox_options": map[string]any{"network": true},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "nessy", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and the sandbox's network access can send data out`)
 	s.Empty(s.configsNamed("athena"))
 }
@@ -1221,7 +1331,7 @@ func (s *SyncSuite) TestASyncedSandboxBindingWithoutASandboxIsRefusedAndStoresNo
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "code" sets sandbox, and the config has no sandbox`)
+	s.Contains(failure, `the agent config has no sandbox for the connector binding "code"`)
 	s.Empty(s.configsNamed("builder"))
 }
 
@@ -1232,7 +1342,7 @@ func (s *SyncSuite) TestTwoSyncedSandboxBindingsGivingTheSandboxOneEnvVarAreRefu
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector bindings "code" and "docs" both set sandbox`)
+	s.Contains(failure, `the connector bindings "code" and "docs" both give the sandbox the variable`)
 	s.Empty(s.configsNamed("builder"))
 }
 
@@ -1279,4 +1389,54 @@ func (s *SyncSuite) TestSyncingANewVoiceAgentWithEmptySTSOrCascadeSettingsStaysC
 
 	text := s.sync(map[string]any{"name": "sync-text", "hash": "v1", "mode": "text"})
 	s.Nil(text.Config.Sts)
+}
+
+// ProxiedSyncSuite syncs behind Stream's proxy, whose token names the organization and the app.
+type ProxiedSyncSuite struct {
+	RouterSuite
+}
+
+func TestProxiedSyncSuite(t *testing.T) {
+	proxied := new(ProxiedSyncSuite)
+	proxied.proxied = true
+	runSuite(t, proxied)
+}
+
+func (s *ProxiedSyncSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+func (s *ProxiedSyncSuite) TestASyncSavesTheOrganizationAndTheAppTheProxyNamed() {
+	ctx := context.Background()
+	org := s.app.organization
+	org.Tier = "enterprise"
+	s.Require().NoError(s.store.Organizations.Upsert(ctx, &org))
+
+	s.syncNamed("v1", "Łódź & Co", "Acme Prod")
+
+	saved, err := s.store.Organizations.Get(ctx, org.ID)
+	s.Require().NoError(err)
+	s.Equal("Łódź & Co", saved.Name)
+	s.Equal("enterprise", saved.Tier, "the organization keeps its tier")
+	app, err := s.store.Apps.Get(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("Acme Prod", app.Name)
+	s.Equal(org.ID, app.OrganizationID)
+
+	s.syncNamed("v2", "", "")
+	saved, err = s.store.Organizations.Get(ctx, org.ID)
+	s.Require().NoError(err)
+	s.Equal("Łódź & Co", saved.Name, "a proxy that names none leaves the names")
+}
+
+// syncNamed syncs an agent as the app's backend, with the organization's and the app's names
+// in the proxy's token.
+func (s *ProxiedSyncSuite) syncNamed(hash, organizationName, appName string) {
+	tok := s.proxiedToken(auth.TokenClaims{
+		Kind: auth.KindServer, APIKey: s.app.key, OrganizationName: organizationName, AppName: appName,
+	})
+	backend := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, kind: server, token: tok}
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": hash, "instructions": "Be brief."}, &result))
 }

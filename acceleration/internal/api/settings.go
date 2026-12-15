@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -18,28 +19,23 @@ import (
 // AppSettings is what the router does for the calling app, as far as the app can see it.
 type AppSettings struct {
 	Stream        StreamSettings `json:"stream"`
-	RoutingPolicy RoutingPolicy  `json:"routing_policy" doc:"Which regions the app's work may be placed in, unless its agent config sets its own routing_policy. closest when the app never set one."`
+	RoutingPolicy RoutingPolicy  `json:"routing_policy" doc:"The regions where the router can place the work of the app. If the value is closest or us_east, the routing_policy of an agent config overrides it. Defaults to closest."`
 }
 
 // UpdateAppSettings is what the calling app changes of its settings. A field left out stays.
 type UpdateAppSettings struct {
-	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty" doc:"Which regions the app's work may be placed in, unless its agent config sets its own. Empty is closest."`
+	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the app. If the value is closest or us_east, the routing_policy of an agent config overrides it. With an empty value, the policy is closest. If you do not set it, the stored value does not change."`
 }
 
 // RoutingPolicy is which regions an app's or an agent's work may be placed in (shardmap.Policy).
 type RoutingPolicy string
 
 func (RoutingPolicy) Schema(registry huma.Registry) *huma.Schema {
-	ref := namedEnum(registry, "RoutingPolicy", "Which regions work may be placed in. closest is the region "+
-		"nearest the person: where a request landed, the called number's country, or the region that last "+
-		"served the user. us_east is the region holding the configs, for everything. us_only, eu_only and "+
-		"canada_only place the work (sessions, calls, runs, reminders, dials and dispatch workers) in that "+
-		"geography, and fail it (503 shard_unavailable) rather than place it anywhere else when none of its "+
-		"regions is up. Some data is still stored in the region holding the configs whatever the policy: "+
-		"configs, the global index of sessions, inbound message bodies, task instructions, knowledge and "+
-		"contacts. Empty is the app's own on an agent "+
-		"config, and closest on the app.", "", string(shardmap.PolicyClosest), string(shardmap.PolicyUSEast),
-		string(shardmap.PolicyUSOnly), string(shardmap.PolicyEUOnly), string(shardmap.PolicyCanadaOnly))
+	ref := namedEnum(registry, "RoutingPolicy", "The regions where the router can place work. With closest or us_east, "+
+		"the router places the work in the region that receives the request. With us_only, eu_only or canada_only, "+
+		"the router keeps the work in that geography. It refuses a request that a region outside the geography receives. "+
+		"With an empty value, an agent config uses the policy of the app, and the app uses closest.", "",
+		string(shardmap.PolicyClosest), string(shardmap.PolicyUSEast), string(shardmap.PolicyUSOnly), string(shardmap.PolicyEUOnly), string(shardmap.PolicyCanadaOnly))
 	// Named, so the Go SDK's constants are not a bare Empty and Closest.
 	registry.Map()["RoutingPolicy"].Extensions = map[string]any{"x-enum-varnames": []string{"RoutingPolicyUnset",
 		"RoutingPolicyClosest", "RoutingPolicyUSEast", "RoutingPolicyUSOnly", "RoutingPolicyEUOnly", "RoutingPolicyCanadaOnly"}}
@@ -47,7 +43,7 @@ func (RoutingPolicy) Schema(registry huma.Registry) *huma.Schema {
 }
 
 func (*AppSettings) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What the router does for the calling app. It never carries a secret."
+	schema.Description = "The settings of the router for the calling app. They never contain a secret."
 	return schema
 }
 
@@ -56,16 +52,16 @@ func (*AppSettings) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 type StreamSettings struct {
 	Tenancy     StreamTenancy    `json:"tenancy"`
 	WritesInto  StreamWritesInto `json:"writes_into"`
-	ChannelType StreamTypeState  `json:"channel_type" doc:"Whether the Stream app holds the agent channel type conversations are kept in. unsafe is one whose grants let somebody other than the app's backend make, change or join a conversation's channel, or read one they are not in."`
-	CallType    StreamTypeState  `json:"call_type" doc:"Whether the Stream app holds the agent call type calls are made with. Stream reports no grants for it here, so it is present or missing."`
-	CheckedAt   *time.Time       `json:"checked_at,omitempty" doc:"When Stream was asked. Absent when it could not be, and the types are then unknown. Answers are reused for a minute."`
+	ChannelType StreamTypeState  `json:"channel_type" doc:"The state of the agent channel type in the Stream app. The router stores conversations in channels of this type. With unsafe, its grants let a user other than the app backend create, change or join a conversation channel, or read a channel that the user is not a member of."`
+	CallType    StreamTypeState  `json:"call_type" doc:"The state of the agent call type in the Stream app, for calls. Stream reports no grants for it, so it is present, missing or unknown."`
+	CheckedAt   *time.Time       `json:"checked_at,omitempty" doc:"The time of the last check with Stream. It is absent if the check failed, and then the types are unknown. The router uses the result of a check for one minute."`
 
-	StreamAppID *int64 `json:"stream_app_id,omitempty" doc:"The calling app's own Stream app id, in app mode, when its work is written there."`
+	StreamAppID *int64 `json:"stream_app_id,omitempty" doc:"The ID of the calling app's own Stream app, in app mode, if the router writes its work there."`
 }
 
 func (*StreamSettings) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Which Stream app the router writes the calling app's conversations, " +
-		"transcripts, calls and phone lines into, and whether that app holds the types they need."
+	schema.Description = "The Stream app where the router writes the conversations, transcripts, calls and phone " +
+		"lines of the calling app, and the state of the types that they need."
 	return schema
 }
 
@@ -73,8 +69,9 @@ func (*StreamSettings) TransformSchema(_ huma.Registry, schema *huma.Schema) *hu
 type StreamTenancy string
 
 func (StreamTenancy) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "StreamTenancy", "Whose Stream app the router acts in. deployment "+
-		"is one app, the router's own, for every app it serves; app is each app's own.",
+	return namedEnum(registry, "StreamTenancy", "The owner of the Stream app that the router uses. With "+
+		"deployment, the router uses its own Stream app for all apps. With app, the router uses each "+
+		"app's own Stream app.",
 		config.TenancyDeployment, config.TenancyApp)
 }
 
@@ -88,10 +85,10 @@ const (
 )
 
 func (StreamWritesInto) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "StreamWritesInto", "Which Stream app the calling app's work is "+
-		"written into: this_app is its own, deployment_app is the router's own app, shared with "+
-		"every app it serves that has none, and nowhere is no app at all, so conversations are "+
-		"not kept and calls cannot be made.",
+	return namedEnum(registry, "StreamWritesInto", "The Stream app where the router writes the work of the "+
+		"calling app. With this_app, it is the app's own Stream app. With deployment_app, it is the Stream "+
+		"app of the router, shared with all apps that have no Stream app of their own. With nowhere, the router "+
+		"has no Stream app that it can use for the app, so it stores no conversations and cannot make calls.",
 		string(WritesIntoThisApp), string(WritesIntoDeploymentApp), string(WritesIntoNowhere))
 }
 
@@ -99,8 +96,9 @@ func (StreamWritesInto) Schema(registry huma.Registry) *huma.Schema {
 type StreamTypeState string
 
 func (StreamTypeState) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "StreamTypeState", "Whether a Stream app holds a type the router "+
-		"needs. unknown is a type Stream could not be asked about.",
+	return namedEnum(registry, "StreamTypeState", "The state of a type that the router needs in a Stream "+
+		"app. With present, the type exists. With missing, the type does not exist. With unsafe, the grants "+
+		"of the type are not safe. With unknown, the router could not get the state from Stream.",
 		string(streamapp.TypePresent), string(streamapp.TypeMissing),
 		string(streamapp.TypeUnsafe), string(streamapp.TypeUnknown))
 }
@@ -113,33 +111,27 @@ type updateAppSettingsRequest struct {
 	Body UpdateAppSettings
 }
 
-func (s *Server) registerSettings(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSettings(route *apirouting.Router) {
+	route.Get("/settings/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAppSettings",
-		Method:      http.MethodGet,
-		Path:        "/v1/settings/app",
-		Summary:     "What the router does for the calling app",
-		Description: "Which Stream app the router writes the calling app's conversations and " +
-			"calls into, and whether that app holds the agent channel and call types. Stream is " +
-			"asked at most once a minute. Also which regions the app's work may be placed in.\n\nServer-side only: it needs a server-side token, so " +
-			"it cannot be reached from an end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "The app's settings"}},
+		Summary:     "Get the app settings",
+		Description: "Gets the Stream app where the router writes the conversations and calls of the calling app. " +
+			"It also gets the state of the agent channel type and the call type in that Stream app. The router sends a request to Stream at most once a minute. " +
+			"It also gets the regions where the router can place the work of the app. A client device cannot call it.",
+		Responses: map[string]*huma.Response{"200": {Description: "The app settings"}},
 		Errors:    []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable},
-	}, s.getAppSettings)
-	register(api, huma.Operation{
+	}, s.getAppSettings))
+	route.Patch("/settings/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAppSettings",
-		Method:      http.MethodPatch,
-		Path:        "/v1/settings/app",
-		Summary:     "Change the calling app's settings",
-		Description: "Writes only the fields sent, and answers with the app's settings as they now are. " +
-			"Work already placed stays where it is. After a switch to us_only, eu_only or canada_only, a dispatch " +
-			"worker already connected outside the geography is not reached by the app's sessions until it " +
-			"reconnects, when it is placed in the geography.\n\nServer-side only: it needs a server-side token, so " +
-			"it cannot be reached from an end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "The app's settings"}},
+		Summary:     "Update the app settings",
+		Description: "Changes only the fields that you set, and returns the updated settings. Work that the router " +
+			"placed before does not move. After a change to us_only, eu_only or canada_only, the sessions of the app " +
+			"cannot reach a dispatch worker that is connected outside the geography. When the worker connects " +
+			"again, the router places it in the geography. A client device cannot call it.",
+		Responses: map[string]*huma.Response{"200": {Description: "The app settings"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusServiceUnavailable},
-	}, s.updateAppSettings)
+	}, s.updateAppSettings))
 }
 
 // updateAppSettings writes what the calling app changed of its settings.
@@ -151,13 +143,13 @@ func (s *Server) updateAppSettings(ctx context.Context, request *updateAppSettin
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
-		return nil, invalidRequest(message)
+	if refusal, ok := s.residencyRefusal(request.Body.RoutingPolicy); !ok {
+		return nil, refusal
 	}
 	if request.Body.RoutingPolicy != nil {
 		err := s.store.Apps.SetRoutingPolicy(ctx, customerID, shardmap.Policy(*request.Body.RoutingPolicy))
 		if errors.Is(err, store.ErrNoApp) {
-			return nil, notFound("this app is not registered with the router, so it has no settings to change")
+			return nil, appNotFound(customerID)
 		}
 		if err != nil {
 			return nil, err
@@ -166,19 +158,31 @@ func (s *Server) updateAppSettings(ctx context.Context, request *updateAppSettin
 	return s.getAppSettings(ctx, nil)
 }
 
-// residencyComplaint refuses a residency policy whose geography this sharded deployment runs no
-// shard in (shardmap.Map.Allowed): its work would be refused wherever it landed, and its
-// reminders and campaign dials claimed by no shard. An unsharded deployment allows any.
-func (s *Server) residencyComplaint(policy *RoutingPolicy) (string, bool) {
+// residencyRefusal refuses a routing policy that keeps work in a geography where this deployment has
+// no shard, since no shard could serve that work. An unsharded deployment allows every policy.
+func (s *Server) residencyRefusal(policy *RoutingPolicy) (APIError, bool) {
 	if policy == nil {
-		return "", true
+		return APIError{}, true
 	}
 	if allowed := s.shards.Allowed(shardmap.Policy(*policy)); allowed == nil || len(allowed) > 0 {
-		return "", true
+		return APIError{}, true
 	}
-	geography := shardmap.Policy(*policy).Residency()
-	return fmt.Sprintf("routing_policy %s keeps work in the %s geography, which this deployment runs no region in: "+
-		"shard_routing.residency lists no shard for %s", *policy, geography, geography), false
+	message := fmt.Sprintf("this deployment has no region in %s, where the routing_policy %q keeps the work: %s",
+		geographyName(shardmap.Policy(*policy).Residency()), *policy, chooseAnotherPolicy)
+	return bodyFieldRefusal(routingPolicyField, message, string(*policy)), false
+}
+
+// geographyName is the place a caller reads for a geography key of shardmap.
+func geographyName(geography string) string {
+	switch geography {
+	case shardmap.GeographyUS:
+		return "the US"
+	case shardmap.GeographyEU:
+		return "the EU"
+	case shardmap.GeographyCanada:
+		return "Canada"
+	}
+	return geography
 }
 
 // getAppSettings reports which Stream app the calling app's work goes into, and whether it
@@ -211,7 +215,7 @@ func (s *Server) getAppSettings(ctx context.Context, _ *struct{}) (*appSettingsR
 		return nil, streamWaiting()
 	}
 	if err != nil {
-		return nil, unavailable("which Stream app this app acts in could not be read")
+		return nil, unavailable("the router cannot read the Stream app of this app now: try again later")
 	}
 	settings.WritesInto = s.writesInto(customerID, bound.Identity)
 	if s.stream.PerApp() && settings.WritesInto == WritesIntoThisApp {

@@ -138,13 +138,21 @@ func (s *ForkRunningSuite) TestAForkDoesNotAnswerItsParentsHandOut() {
 
 // A running parent's usage categories are its fork's, as many as a request may name.
 func (s *ForkRunningSuite) TestAForkOfASessionOfTenCategoriesIsMade() {
-	parent := s.serverClient.with(auth.UsageCategoriesHeader, "a:1,a:2,a:3,a:4,a:5,a:6,a:7,a:8,a:9,team:legal").
-		createSession(textSession(nil))
+	parent := s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UsageCategories: []string{"a:1", "a:2", "a:3", "a:4", "a:5", "a:6", "a:7", "a:8", "a:9"},
+		Team:            "legal",
+	}, server).createSession(textSession(nil))
 	want := []string{"a:1", "a:2", "a:3", "a:4", "a:5", "a:6", "a:7", "a:8", "a:9", "team:legal"}
 	s.Require().Equal(want, s.specOf(parent.Id).Attribution.UsageCategories)
 	for name, asking := range map[string]*testClient{
-		"naming none": s.serverClient, "naming a project": s.serverClient.with(auth.UsageCategoriesHeader, "project:support"),
-		"naming ten": s.serverClient.with(auth.UsageCategoriesHeader, "b:1,b:2,b:3,b:4,b:5,b:6,b:7,b:8,b:9,b:10"),
+		"naming none": s.serverClient,
+		"naming a project": s.signedInClaims(auth.TokenClaims{
+			Kind: auth.KindServer, UsageCategories: []string{"project:support"},
+		}, server),
+		"naming ten": s.signedInClaims(auth.TokenClaims{
+			Kind: auth.KindServer, UsageCategories: []string{"b:1", "b:2", "b:3", "b:4", "b:5", "b:6", "b:7", "b:8", "b:9", "b:10"},
+		}, server),
 	} {
 		s.Run(name, func() {
 			s.Equal(want, s.specOf(s.fork(asking, parent.Id, ForkSessionRequest{}).Id).Attribution.UsageCategories)
@@ -209,7 +217,7 @@ func (s *ForkRunningSuite) fork(client *testClient, id string, request ForkSessi
 
 // backendSpec is a text conversation the router opens for the app's backend.
 func (s *ForkRunningSuite) backendSpec() session.Spec {
-	return session.Spec{CustomerID: s.customerID(), Text: true, PersistConversation: true, CallerKind: auth.KindServer,
+	return session.Spec{Origin: session.OriginOf(false, auth.KindServer), CustomerID: s.customerID(), Text: true, PersistConversation: true, CallerKind: auth.KindServer,
 		Attribution: routing.Attribution{APIKey: s.app.key}}
 }
 

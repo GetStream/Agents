@@ -96,7 +96,7 @@ func (s *ConnectionToolsSuite) TestCredentialsUnderAKeyVersionTheRouterDoesNotHo
 // cache, and the next validate would not open the stored credentials.
 func (s *ConnectionToolsSuite) validated(id string) time.Time {
 	checked := time.Now().UTC().Truncate(time.Microsecond)
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.T().Context(), s.customerID(), id,
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.T().Context(), s.customerID(), id,
 		store.ConnectorConnectionValidation{Revision: 2, Status: validationConnected, CheckedAt: checked}))
 	return checked
 }

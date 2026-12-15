@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,7 +68,7 @@ func (s *StoreSuite) TestASaveAtTheStoredRevisionAdvancesIt() {
 	connection.AccountID = "acct-1"
 	connection.GrantedScopes = []string{"read"}
 	connection.Metadata = map[string]string{"instance": "https://eu.acme.example"}
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1))
 
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 	s.Require().NoError(err)
@@ -88,11 +89,11 @@ func (s *StoreSuite) TestASaveAtAStaleRevisionIsRefused() {
 
 	connection.Revision = 2
 	connection.LastError = "the first writer"
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1))
 
 	stale.Revision = 2
 	stale.LastError = "a writer that read revision 1 too"
-	err := s.store.ConnectorConnections.SaveAtRevision(s.ctx, &stale, 1)
+	err := s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &stale, 1)
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
@@ -104,9 +105,9 @@ func (s *StoreSuite) TestASaveIsNewCredentialsAtTheNextRevision() {
 	connection := s.connection("acme-app", nil)
 
 	connection.Revision = 1
-	s.ErrorContains(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
+	s.ErrorContains(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
 	connection.Revision = 3
-	s.ErrorContains(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
+	s.ErrorContains(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
 	s.Equal(1, s.storedConnection(connection.ID).Revision)
 }
 
@@ -127,7 +128,7 @@ func (s *StoreSuite) TestASaveCannotPutBackCredentialsACheckpointRetired() {
 
 	// A save from a snapshot read before it, putting the old credentials back as connected.
 	snapshot.Status = ConnectionConnected
-	s.Error(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &snapshot, 1))
+	s.Error(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &snapshot, 1))
 
 	stored := s.storedConnection(connection.ID)
 	s.Equal(ConnectionNeedsReauthorization, stored.Status)
@@ -211,7 +212,7 @@ func (s *StoreSuite) TestASaveOntoADeletedConnectionIsRefused() {
 
 	connection.Revision = 2
 	connection.CredentialsSealed = []byte("sealed after the delete")
-	s.ErrorIs(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), ErrConnectorConnectionChanged)
+	s.ErrorIs(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), ErrConnectorConnectionChanged)
 }
 
 func (s *StoreSuite) TestASaveIsOnlyItsOwnCustomers() {
@@ -219,7 +220,7 @@ func (s *StoreSuite) TestASaveIsOnlyItsOwnCustomers() {
 	theirs.CustomerID = "acme-app"
 	theirs.Revision = 2
 
-	s.ErrorIs(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &theirs, 1), ErrConnectorConnectionChanged)
+	s.ErrorIs(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &theirs, 1), ErrConnectorConnectionChanged)
 	_, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", theirs.ID)
 	s.ErrorIs(err, ErrNoConnectorConnection)
 }
@@ -349,6 +350,35 @@ func (s *StoreSuite) TestAWriteThatSkippedTheLockCannotBeOverwrittenByTheLockedC
 		})
 
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
+}
+
+// lowestKeyConnection is a connection id whose credential lock key, for the customer acme-app, is the
+// lowest int32. It was found by trying ids in order.
+const lowestKeyConnection = "0000000000000000000000008b4bfaf1"
+
+// A connection whose lock key is the lowest int32 is locked and unlocked like any other. The lock
+// statements put that key in parentheses. Without them, Postgres reads -2147483648::integer as
+// -(2147483648::integer), which is out of range.
+func (s *StoreSuite) TestAConnectionWhoseLockKeyIsTheLowestInt32IsLockedAndUnlocked() {
+	s.Require().Equal(int32(math.MinInt32), credentialLockKey("acme-app", lowestKeyConnection))
+	connection := s.connection("acme-app", nil)
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_connections SET id = ? WHERE id = ?",
+		lowestKeyConnection, connection.ID)
+	s.Require().NoError(err)
+	router := s.router()
+
+	locked := 0
+	err = router.ConnectorConnections.WithLocked(s.ctx, "acme-app", lowestKeyConnection,
+		func(*ConnectorConnection, func() error) (bool, error) {
+			locked = s.credentialLocks(true)
+			return false, nil
+		})
+
+	s.Require().NoError(err)
+	s.Equal(1, locked, "the callback runs under the lock")
+	s.Zero(s.credentialLocks(true), "the lock is given back")
+	s.Equal(1, router.locks.Stats().OpenConnections,
+		"the unlock succeeded, so the lock's connection went back to the pool and was not closed")
 }
 
 func (s *StoreSuite) TestAnotherConnectionsLockDoesNotWait() {

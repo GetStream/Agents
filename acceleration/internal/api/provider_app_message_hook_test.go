@@ -76,7 +76,7 @@ func (s *messageHookHarness) start(connectorsOn bool, publicURL string) {
 	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 // SetupTest makes a customer whose id is its Stream app's, with a server token for that app.
@@ -439,10 +439,10 @@ func (s *ProviderAppMessageHookOffSuite) TestTheProviderAppPutsAnswerAsBeforeAnd
 
 	s.Equal(http.StatusBadRequest, managed)
 	s.Contains(string(managedBody), `"code":"not_configured"`)
-	s.Contains(string(managedBody), "provider apps cannot be created: connectors are not enabled on this deployment")
+	s.Contains(string(managedBody), "this deployment cannot create provider apps")
 	s.Equal(http.StatusBadRequest, operator)
 	s.Contains(string(operatorBody), `"code":"not_configured"`)
-	s.Contains(string(operatorBody), "operator apps cannot be set: connectors are not enabled on this deployment")
+	s.Contains(string(operatorBody), "this deployment cannot set operator apps")
 	s.Len(s.chat.Requests(s.apiKey), asked, "nothing is asked of the customer's Stream app")
 	s.Empty(s.chat.EventHooks(s.apiKey))
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")

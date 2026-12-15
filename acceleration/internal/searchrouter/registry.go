@@ -14,6 +14,9 @@ func NewRegistry() *Registry { return routing.NewRegistry[search.Provider]() }
 // DefaultRegistry returns a registry with every search provider this build supports.
 func DefaultRegistry() *Registry {
 	registry := NewRegistry()
+	// Every factory here only reads config, so a model the deployment has no key for is
+	// listed unavailable and never routed to.
+	registry.Probe()
 
 	registry.Register(tavily.ProviderName, func(spec routing.Spec) (search.Provider, error) {
 		return tavily.New(tavily.Options{Model: spec.Model, Logger: spec.Logger})

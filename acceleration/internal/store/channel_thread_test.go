@@ -189,6 +189,13 @@ func (s *StoreSuite) TestChannelThreadQueryBudgets() {
 	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.ChannelThreads.SetChatPerson(s.ctx, "thread-one", "+12025550199")) }), "SetChatPerson")
 	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.ChannelThreads.SetStarter(s.ctx, "thread-one", "U0000ADA")) }), "SetStarter")
 	s.Equal(1, s.countQueries(func() {
+		s.Require().NoError(s.store.ChannelThreads.MarkInbound(s.ctx, "acme-app", []ChannelThreadKey{
+			{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:1"},
+			{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:2"},
+			{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:3"},
+		}))
+	}), "MarkInbound")
+	s.Equal(1, s.countQueries(func() {
 		starter, err := s.store.ChannelThreads.Starter(s.ctx, "thread-one")
 		s.Require().NoError(err)
 		s.Equal("U0000ADA", starter)

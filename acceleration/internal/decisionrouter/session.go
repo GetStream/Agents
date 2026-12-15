@@ -19,6 +19,7 @@ type Session struct {
 	// so a provider registered under a different name still aggregates coherently.
 	config   routing.ProviderConfig
 	owner    routing.Owner
+	purpose  string
 	recorder *routing.Recorder
 
 	closeOnce sync.Once
@@ -28,9 +29,10 @@ func newSession(
 	provider decisionmodel.Provider,
 	config routing.ProviderConfig,
 	owner routing.Owner,
+	purpose string,
 	recorder *routing.Recorder,
 ) *Session {
-	return &Session{provider: provider, config: config, owner: owner, recorder: recorder}
+	return &Session{provider: provider, config: config, owner: owner, purpose: purpose, recorder: recorder}
 }
 
 // Classify puts one request's questions to the selected classifier.
@@ -42,7 +44,7 @@ func (s *Session) Classify(
 	ctx context.Context, request decisionmodel.Request,
 ) (decisionmodel.Result, error) {
 	answered, err := routing.Call(ctx, routing.Meter{
-		Recorder: s.recorder, Config: s.config, Owner: s.owner,
+		Recorder: s.recorder, Config: s.config, Owner: s.owner, Purpose: s.purpose,
 		Code: func(error) string { return "classify_failed" },
 	}, func(ctx context.Context) (decisionmodel.Result, error) {
 		return s.provider.Classify(ctx, request)

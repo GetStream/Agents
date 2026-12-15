@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
@@ -59,12 +60,19 @@ func (s *TTSRouterSuite) TestAVoiceWithoutItsEndpointIsListedUnavailableAndRefus
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
 
-	available := map[string]bool{}
+	availableUS := map[string]bool{}
+	availableEU := map[string]bool{}
 	for _, candidate := range router.Providers(s.ctx) {
-		available[candidate.Config.Name()] = candidate.Health.Available
+		switch candidate.Config.Region {
+		case pricing.RegionUS:
+			availableUS[candidate.Config.Name()] = candidate.Health.Available
+		case pricing.RegionEU:
+			availableEU[candidate.Config.Name()] = candidate.Health.Available
+		}
 	}
-	s.False(available["breeze/breeze-tts-2"])
-	s.True(available["elevenlabs/eleven_flash_v2_5"], "a voice whose key is set stays available")
+	s.False(availableUS["breeze/breeze-tts-2"])
+	s.True(availableUS["elevenlabs/eleven_flash_v2_5"], "a voice whose key is set stays available")
+	s.False(availableEU["elevenlabs/eleven_flash_v2_5"], "an EU voice whose ELEVENLABS_EU_API_KEY is unset is unavailable")
 
 	_, err = router.Start(s.ctx, Request{CustomerID: "acme", Target: "breeze/breeze-tts-2"})
 	s.ErrorContains(err, "breeze: websocket url is required (set BREEZE_WS_URL)")

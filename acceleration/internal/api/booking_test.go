@@ -84,10 +84,9 @@ func (s *BookingSuite) TestANumberWithCreditIsAskedOfTheVendor() {
 	s.NotEqual(http.StatusPaymentRequired, status, "the vendor, not the credit, answers: %s", payload)
 }
 
-// ProxiedBookingSuite buys behind Stream's proxy, which says in KYCHeader whether the
-// organization passed identity verification: the router must carry it to the phone service.
-// Its authenticator declares kinds, but the server's ProxyDeclaresKind (app mode) is off: the
-// KYC check does not read it. A missing header is tested in internal/auth (TestTheProxyNamesKYC).
+// ProxiedBookingSuite buys behind Stream's proxy, which carries organization_kyc in its
+// proxy-signed JWT: the router must carry it to the phone service. A missing claim fails
+// closed to "not-verified" (tested in internal/auth.TestTheProxyNamesKYC).
 type ProxiedBookingSuite struct {
 	RouterSuite
 }
@@ -129,13 +128,19 @@ func (s *ProxiedBookingSuite) TestAVerifiedOrganizationIsAskedOfTheVendor() {
 
 // proxiedBackend is the app's backend as the proxy names it, with the organization's KYC.
 func (s *ProxiedBookingSuite) proxiedBackend(kyc string) *testClient {
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
-	header.Set(auth.APIKeyIDHeader, s.app.key)
-	header.Set(auth.KYCHeader, kyc)
-	return &testClient{suite: &s.RouterSuite, header: header, kind: server}
+	tok := s.proxiedToken(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		OrganizationID:  s.app.organization.ID,
+		AppID:           s.customerID(),
+		APIKey:          s.app.key,
+		OrganizationKYC: kyc,
+	})
+	return &testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + tok}},
+		kind:   server,
+		token:  tok,
+	}
 }
 
 // DLCBookingSuite registers for 10DLC with ROUTER_LIMITS_MODE=off and the real usage service:

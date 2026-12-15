@@ -82,30 +82,32 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnANamedCallJoinsIt() {
 
 func (s *SessionVoiceSuite) TestACallNamedForASessionHeldInWritingIsRefused() {
 	call := s.namedCall()
+	for _, request := range []CreateSessionRequest{{Call: &call}, {Call: &call, StartVoice: pointerTo(false)}} {
+		status, code, message := s.refusedWith(s.serverClient, http.MethodPost, "/v1/agents/sessions", request)
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
-		CreateSessionRequest{Call: &call})
-
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(apierr.ErrCallWithoutVoice.Message, failure)
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(codeValidationFailed, code)
+		s.Equal("validation failed: must not be set unless start_voice is true (body.call)", message)
+	}
 }
 
 func (s *SessionVoiceSuite) TestACallNamedForAPhoneSessionIsRefused() {
 	call := s.namedCall()
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{
+	status, code, message := s.refusedWith(s.serverClient, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{
 		StartVoice: pointerTo(true), Call: &call, Phone: &SessionPhone{Number: "+15551234567"},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(codeValidationFailed, code)
+	s.Equal("validation failed: must not be set when phone is set (body.call)", message)
 }
 
 func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
 	s.inOwnApp()
 	// The suite has no telephony to place a call with, so the session is opened as the phone
 	// service opens one, by the manager.
-	opened, err := s.manager.Create(context.Background(), session.Spec{CustomerID: s.customerID(), Phone: &session.PhoneSpec{},
+	opened, err := s.manager.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), Phone: &session.PhoneSpec{},
 		Attribution: routing.Attribution{APIKey: "key-phone"}})
 	s.Require().NoError(err)
 	call := s.namedCall()
@@ -114,7 +116,7 @@ func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(apierr.ErrCallWithPhone.Message, failure)
 }
 
 func (s *SessionVoiceSuite) TestADeviceMayNotNameACall() {
@@ -525,7 +527,9 @@ func (s *AppModeNamedCallSuite) TestACustomerInItsOwnAppNamesACall() {
 
 func (s *AppModeNamedCallSuite) TestACustomerFallingBackToTheDeploymentAppMayNotNameACall() {
 	s.chat.SetAppFor(suiteStreamKey, chattest.App{ID: suiteStreamApp})
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 	call := SessionCall{Type: "default", Id: "practice-" + s.utils.uuid()}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",

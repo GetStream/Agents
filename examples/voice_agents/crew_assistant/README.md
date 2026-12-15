@@ -1,8 +1,8 @@
 # Crew assistant
 
 Crew, the assistant a restaurant's team members talk to from their phone, before, during and
-after a shift. It is forked from [swift_assistant](../swift_assistant) and talked to from the
-React Native app in [app/](app).
+after a shift. It is forked from [assistant](../assistant). This directory is the agent and its
+backend; it has no client app of its own.
 
 ```
 agent.yaml           what runs the agent
@@ -17,10 +17,9 @@ backend/hosted.go    the restaurant's tools, hosted on the router
 backend/http.go      what the phone calls: its token, events, the asked-first tools, the inbox
 backend/roles.go     each person's crew role, kept in their Stream user's custom data
 backend/handbook.go  the handbook's passages, read from the router's knowledge base
-app/                 the React Native app the team member talks to it from
 ```
 
-It runs on Stream's hosted Agents, and is synced and tested with the beta Stream CLI
+It runs on Stream's hosted Agents, and is synced and tested with the Stream CLI
 (`getstream agents`).
 
 [USE_CASES.md](USE_CASES.md) walks through the nine things a team member does with it, and for
@@ -46,7 +45,7 @@ each, what Stream gives you and what your own backend adds.
   `trainer` or `team_member`) is kept in their Stream user's custom data as `crew_role`.
 - **Cal.com.** `agent.yaml` binds `calcom` as each person's own, with only tools that read. The
   first time the agent looks at their calendar, the call waits for them to connect it, shown on
-  its step in the chat, as swift_assistant does with Linear. Cal.com registers Stream as its OAuth
+  its step in the chat, as `assistant` does with Linear. Cal.com registers Stream as its OAuth
   client at each sign-in, so it needs no setup.
 - **The handbook.** It is the agent's knowledge base on the router. `knowledge/` holds its
   documents: the Markdown files the CLI syncs, and PDF, Word or Excel files `configure` uploads,
@@ -75,7 +74,7 @@ Everything lives in memory and starts from the same restaurant each time the bac
 
 ## Run it
 
-With the beta Stream CLI (`curl -fsSL https://getstream.io/cli/beta/install.sh | bash`), and the
+With the Stream CLI (`curl -fsSL https://getstream.io/cli.sh | bash`), and the
 key and secret of the Stream app the app runs in, from the repo root:
 
 ```bash
@@ -85,6 +84,8 @@ getstream agents sync ./examples/voice_agents/crew_assistant
 (cd examples/voice_agents/crew_assistant/configure && GOWORK=off go run . -dir ..)
 (cd examples/voice_agents/crew_assistant/backend && GOWORK=off go run .)
 ```
+
+The Python plugin cannot sync this folder yet, because it does not read the definitions of the phone's tools in `agent.yaml`.
 
 `configure` runs after the sync, every time: it uploads the documents in `knowledge/` the CLI
 skips, and sets the visible tools and the skills (`think`, `recall`, `explain`, `vision`), which
@@ -107,7 +108,7 @@ reaches their inbox through Cal.com.
 
 The backend and `configure` reach Stream's hosted router. `STREAM_ACCELERATION_URL`, with
 `STREAM_ACCELERATION_CUSTOMER_ID` for one without keys, points them at a router of your own, as
-in the [Swift demo](../swift_demo/README.md#run-it); the CLI only reaches the hosted one. Both
+in the [demo](../demo/README.md#run-it); the CLI only reaches the hosted one. Both
 point at the SDK next door with a `replace`, so `GOWORK=off` runs them without adding them to
 `go.work`.
 
@@ -135,5 +136,6 @@ getstream agents simulate ./examples/voice_agents/crew_assistant --force
 
 `--force` because `configure`'s settings make the CLI count the agent as changed since its sync.
 Name a simulation, such as `"Clock-in fit check"`, to run it alone. The CLI prints each transcript
-and the judge's ruling, and fails on any failed conversation. The three asked-first tools mirror
-`agent/crewTools.ts` in the app: change both together.
+and the judge's ruling, and fails on any failed conversation. The phone's four tools
+(`get_local_context` and the three asked-first ones) are declared in two places:
+`backend/hosted.go` for simulations, and `definitions` in `agent.yaml`. Change both together.

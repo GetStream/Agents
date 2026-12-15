@@ -38,7 +38,8 @@ import (
 // Defect: a hook Stream signed, which no credential names, left out of the activity record, or
 // counted with no organization, so the app's organization shows no hooks in its digest.
 func (s *AppHooksSuite) TestAHookTheGatewayVouchedForIsCountedUnderItsAppAndOrganization() {
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: s.customerID(), OrganizationID: s.app.organization.ID}))
+	s.Require().NoError(s.store.Organizations.Ensure(context.Background(), s.app.organization.ID))
+	s.Require().NoError(s.store.Apps.Upsert(context.Background(), &store.App{ID: s.customerID(), OrganizationID: s.app.organization.ID, Name: s.customerID()}))
 
 	s.Require().Equal(http.StatusOK, s.fromApp(s.appPath(chat.MessageHookPath), s.message(s.config(s.customerID()))))
 
@@ -261,7 +262,7 @@ func (s *TelnyxHookSuite) TestACallWhoseTrunkPasswordCannotBeOpenedIsCountedRefu
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: "default"}
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "telnyx"}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		err := tx.SaveTrunk(store.StreamTrunk{
+		err := tx.UpsertTrunk(store.StreamTrunk{
 			ID: attachment.TrunkID, BridgeURI: "sip:" + s.e164 + "@trunk.sip.example.test", BridgeUsername: "trunk-user",
 			// Bytes no key sealed, so no version of the suite's key opens them.
 			BridgePasswordSealed: []byte("not sealed by any key"), BridgePasswordKEKVersion: 1, Own: true,

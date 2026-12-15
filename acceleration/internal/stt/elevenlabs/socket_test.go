@@ -361,3 +361,67 @@ func (s *ElevenlabsSocketSuite) finalText(provider *STT) string {
 	}
 	return settled
 }
+
+func (s *ElevenlabsSocketSuite) TestCloseWakesImmediatelyOnCommitThrottledAndSuppressesTeardownError() {
+	fake := newFakeSTT()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{FlushTimeout: 10 * time.Second})
+
+	go func() {
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var frame clientMessage
+			if json.Unmarshal(raw, &frame) == nil && frame.Commit {
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(
+					`{"message_type":"commit_throttled","error":"too soon"}`))
+				return
+			}
+		}
+	}()
+
+	s.speak(provider, []int16{1, 2, 3})
+	closing := time.Now()
+	s.Require().NoError(provider.Close())
+	s.Less(time.Since(closing), 2*time.Second, "commit_throttled must wake Close instead of waiting out FlushTimeout")
+
+	for ev := range provider.Events() {
+		if _, isErr := ev.(stt.Error); isErr {
+			s.Fail("commit_throttled during Close teardown should not emit stt.Error")
+		}
+	}
+}
+
+func (s *ElevenlabsSocketSuite) TestHandshakeAbortsImmediatelyOnContextCancel() {
+	upgrader := websocket.Upgrader{}
+	block := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		<-block
+	}))
+	defer func() {
+		close(block)
+		server.Close()
+	}()
+
+	provider, err := New(Options{
+		APIKey:           "test-key",
+		URL:              "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 30 * time.Second,
+	})
+	s.Require().NoError(err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = provider.Start(ctx)
+	s.Require().Error(err)
+	s.Less(time.Since(start), 2*time.Second, "cancelled handshake must not wait out HandshakeTimeout")
+	s.Nil(provider.Client())
+}

@@ -45,6 +45,16 @@ func (s *ConnectorEventDestinationsSuite) TestOnlyTheAppsBackendManagesEventDest
 	})
 }
 
+func (s *ConnectorEventDestinationsSuite) TestAnUnknownConnectorIsNotFound() {
+	target := newDestination(s.T())
+
+	status, failure := s.serverClient.failure(http.MethodPost, destinationsPath("custom_nobody"),
+		ConnectorEventDestinationRequest{URL: target.URL, Forward: store.ForwardAll})
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(`the connector with ID "custom_nobody" does not exist`, failure)
+}
+
 func (s *ConnectorEventDestinationsSuite) TestTheSecretIsShownOnCreateAndNeverListed() {
 	target := newDestination(s.T())
 
@@ -117,7 +127,7 @@ func (s *ConnectorEventDestinationsSuite) TestAConnectorWithoutProviderEventsTak
 		ConnectorEventDestinationRequest{URL: newDestination(s.T()).URL, Forward: store.ForwardAll})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(answer), "takes no provider events")
+	s.Contains(string(answer), `the connector with ID \"github\" does not get provider events`)
 }
 
 func (s *ConnectorEventDestinationsSuite) TestAFourthDestinationIsAConflict() {

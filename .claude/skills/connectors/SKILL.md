@@ -25,7 +25,7 @@ One word, one meaning. The full table is in `acceleration/internal/connectors/co
 | binding | What one agent config may use from one connector: which connection and which tools | `connectors[]` on the agent config |
 | `fixed` | The binding always uses one app connection | the support bot reads one GitHub org |
 | `session` | The binding uses the connection of the session's verified end user | each user files Linear issues as themselves |
-| provider app | The app the customer has at the provider, for a connector that receives messages | a Slack app with its signing secret |
+| provider app | The app the customer has at the provider, which signs the events it sends to the router | a Slack app with its signing secret |
 
 ```
 connector (linear)
@@ -43,7 +43,7 @@ binding on agent config "support": name linear, connection.type session, tools [
 | `ROUTER_PUBLIC_URL` | The provider sends the browser back to `<ROUTER_PUBLIC_URL>/v1/agents/connectors/oauth/callback`. The dashboard shows this redirect URI on each OAuth connector |
 | `DASHBOARD_BASE_URL` | The consent popup reports back only to this origin, unless the consent was started with a `return_url` (`createAuthorization`'s, or for a login or step-up the chat asks for, the session's own from `createSession`), which then replaces it. Unset, a consent without one reports to the wrong place and the dashboard waits forever |
 | `ROUTER_CORS_ORIGINS` | The dashboard origin, when the browser calls the router directly |
-| `<ENV>_MCP_CLIENT_ID`, `<ENV>_MCP_CLIENT_SECRET` | Stream's own OAuth client for a connector whose manifest lists `operator` (for example `SLACK_MCP_CLIENT_ID` for `slack`, `SLACK_BOT_MCP_CLIENT_ID` for `slack_bot`). Without it, the app must set its own client |
+| `<ENV>_MCP_CLIENT_ID`, `<ENV>_MCP_CLIENT_SECRET` | Stream's own OAuth client for a connector whose manifest lists `operator` (for example `GITHUB_MCP_CLIENT_ID` for `github`). Without it, the app must set its own client. `slack_bot` is the exception. `SLACK_BOT_MCP_CLIENT_ID` works only for an app that Stream staff linked to Stream's Slack bot with `PUT /v1/manage/apps/{app_id}/connectors/slack_bot/provider-app` (management JWT). That also needs `SLACK_BOT_MCP_APP_ID` and `SLACK_BOT_MCP_SIGNING_SECRET`. Slack signs the bot's events with each Slack app's own secret, so every other app sets its own Slack app (section 4) |
 
 Full list: `acceleration/README.md`, «Configuration». Local setup: the `dashboard` skill.
 Restart the router after a change.
@@ -58,6 +58,12 @@ In the Volt dashboard: **Library › Connectors**. It has two tabs.
 2. **Connections**: **New connection**. Pick the connector, the owner (the app, or an end
    user id) and the auth: OAuth opens a consent popup; a bearer token or API key is typed
    in. **Validate** checks the credential at the provider.
+   The connector's `owners` in the catalog lists the owners it takes: `slack` takes only a
+   user, and `slack_bot`, `telnyx`, `whatsapp` and `linq` only the app. Another owner is a 400.
+   A consent, new credentials, a token export, a direct call or a validate for an older connection
+   with another owner is a 409.
+   A config save and a session open follow `owners` too: a `fixed` binding needs a connector that
+   takes the app, and a `session` binding one that takes a user.
 
 The same with the API (operations in `acceleration/api/openapi.yaml`):
 
@@ -107,14 +113,102 @@ tools:
 Gong needs its tech admin first. In Gong: **Admin center › Settings › MCP** (under Ecosystem) **› MCP
 servers › New MCP server integration**
 ([Gong's guide](https://help.gong.io/docs/create-an-integration-to-connect-to-the-mcp-server)).
-Set the redirect URI to the connector's `redirect_uri`, and the registration type to
-**Automatic** for `dcr` (Manual issues your own client id and secret; the type cannot be changed later). Until then Gong refuses every consent with
+Set the redirect URI to the connector's `redirect_uri`, then choose the registration type.
+**Automatic** is for `dcr`: the router registers its own client. **Manual** is for your own
+client: Gong shows a client id and secret after you save, and you send them with
+`PUT /v1/agents/connectors/gong/oauth-client` (`client_id` and `client_secret`; the PUT refuses a
+missing secret when `auth_method` is left out). You cannot change the type later.
+Until the integration exists, Gong refuses every consent with
 `unauthorized_client`, «This MCP client is not authorized for your company». The connection
 stays pending, and its last validation says why.
 
 A `linear` connection stays as it is; it does not move to `linear_app`. A connection keeps
 the revision it was made on, so a `github` connection made before revision 4 takes direct calls
 only after its next consent or token save.
+
+### Your own Slack app for `slack`
+
+A `slack` consent needs the app's own Slack app. Slack's MCP server admits only Marketplace
+apps and internal apps ([Slack MCP server](https://docs.slack.dev/ai/slack-mcp-server/)).
+Stream's Slack app is internal, so it installs only in Stream's own workspace
+([Slack distribution](https://docs.slack.dev/app-management/distribution/): «By default, a newly
+built Slack app can only be installed in its associated workspace») and cannot serve the users of
+another app. Since revision 10, a consent of an app with no client of its own is refused with a
+400 `no_oauth_client` until the app puts one (step 2).
+
+1. **Create the Slack app** in your workspace at https://api.slack.com/apps. In **OAuth &
+   Permissions**, add the router's redirect URI (`redirect_uri` of
+   `GET /v1/agents/connectors/slack`) to **Redirect URLs**, and add every scope in
+   `scopes.list` of `providers/slack.yaml` under **User Token Scopes**: the consent asks for
+   all of them. Turn on token rotation there too: the connector refreshes user tokens, and
+   its consent was tested live with rotation on.
+2. **Give the router the app.** `PUT /v1/agents/connectors/slack/oauth-client` with
+   `client_id`, `client_secret`, `provider_app_id` (the App ID on **Basic Information**) and
+   `signing_secret` (the Signing Secret there). In the dashboard, the Connect dialog of
+   Library › Connectors › Slack asks for all four and saves them when you click Connect; once
+   a client is stored, change them in the connector's OAuth client dialog. Save them before the
+   next step: Slack checks the Request URL at once, and the router needs the signing secret to answer.
+3. **Turn on events.** In **Event Subscriptions**, set the Request URL to
+   `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>`, and subscribe to
+   `tokens_revoked` and `app_uninstalled`. When a person revokes the app, or a workspace
+   uninstalls it, the router then asks that person to log in again.
+4. **Connect.** New `slack` connections now sign in through your app.
+
+A connection made on revisions 5 to 9 through Stream's app keeps working: it refreshes
+with Stream's client, and Stream's events still arrive at `/v1/agents/connectors/events/slack`.
+Stream's own deployment keeps `SLACK_MCP_CLIENT_ID`, `SLACK_MCP_CLIENT_SECRET` and
+`SLACK_MCP_SIGNING_SECRET` for those connections.
+
+Each Slack app's events end only the logins that app made. An event at
+`/v1/agents/connectors/events/slack` ends logins made through Stream's app. An event at
+`/v1/connectors/events/slack/<slack app id>` ends that app's logins in your app alone. So a
+connection made through Stream's app keeps working after you put your own app. It moves to
+your app the next time its person logs in.
+
+### Ask for fewer scopes
+
+A consent asks for every scope in the connector's `scopes.list`. An app can ask its users for
+fewer, on a connector whose manifest says `scopes.narrowable: true` (`slack` since revision 9;
+`scopes_narrowable` in `GET /v1/agents/connectors/{id}`). Example: an agent that only posts to
+Slack needs `chat:write`.
+
+1. `PUT /v1/agents/connectors/slack/scopes` with `{"scopes": ["chat:write"]}`. Each scope must be
+   in the connector's `scopes`, and each only once. The answer lists them in the connector's
+   order.
+2. Every later consent of the app's `slack` connections asks for those scopes only. This
+   includes a reconnect after `needs_reauthorization` and a step-up during a call.
+   `GET /v1/agents/connectors/slack` shows them as `scope_subset`.
+3. A connection is offered only the tools whose `needs_scopes` (in the manifest) are both in
+   the app's scopes and in the connection's grant. With `chat:write` alone, an agent gets
+   `slack_send_message` and none of the search and read tools, even when its person's token
+   holds more scopes. A tool that the manifest gives no `needs_scopes` is offered as before.
+4. A validate (`POST /v1/agents/connections/{id}/validate`) that names a tool outside the app's
+   scopes answers 409 `scope_subset_outdated`. The message names the scopes to add with
+   `PUT .../scopes`. A tool inside the app's scopes that the grant lacks answers
+   `needs_scopes`, as on any connector: start a consent. A validate with an empty body checks
+   those tools too, so it names the scopes you added that the grant does not have yet.
+
+`DELETE /v1/agents/connectors/slack/scopes` asks for every scope again, and every tool is
+offered again, as before.
+
+If a later revision of the connector drops every scope the app chose, a consent answers 409
+`scope_subset_outdated`: set the scopes again. A step-up that asks for scopes outside the app's list
+starts a consent only for the asked scopes inside the list that the connection does not hold yet.
+With none left it starts no consent, so the tool call fails with Slack's answer.
+
+Slack adds scopes and never removes them
+([installing with OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)):
+
+- **Asking for more later** gives a connection the new tools once its token holds the new
+  scopes: at its next consent, when Slack adds them.
+- **Asking for fewer later** takes the other tools away at once, since the app's scopes cut
+  the tools. The person's token keeps every scope it has until it is revoked.
+- **A reconnect** (after `needs_reauthorization`, or a step-up) asks for the app's scopes too.
+  What Slack's token answer then lists as granted is `unverified`; it is checked live after the
+  staging deploy.
+
+A connection made on an earlier revision of the manifest keeps every tool until its person
+connects again.
 
 ## 3. Give an agent the tools
 
@@ -158,8 +252,8 @@ runs in the same reply. A `tool_approval` with only the `tool_call_id` and `allo
 declines it, and a consent that is refused, fails or is not finished in ten minutes ends it.
 Either way the model is told, and nothing runs. A native app opens
 `url#handoff_token=<handoff_token>` in its web authentication sheet, with its own scheme as the
-session's `return_url`. On iOS that is StreamChatAI's `AIToolAuthorizationView`, which
-`examples/voice_agents/swift_assistant` uses for Gmail and Linear. A spoken turn on a call has
+session's `return_url`. On iOS that is StreamAgentsUI's `AIToolAuthorizationView`, which
+`examples/voice_agents/assistant` uses for Gmail and Linear. A spoken turn on a call has
 no reply to show it on, so by voice the binding answers that it is not available.
 
 `require_approval: ["create_issue", "delete_*"]` on a binding holds each call of a tool it names
@@ -169,7 +263,7 @@ nothing reaches the provider before they answer with `tool_approval` (`tool_call
 that opened the session, as they reach it (`session.Owner.Reaches`): a guest token with a signed-in
 user's id is not them. Declined, or not answered in ten
 minutes, the call is not sent and the model is told. A session with nobody to ask (incognito, a
-run, a shared chat, an MCP event's) refuses the call at once. In a channel of a type
+run, a shared chat, an MCP event's) refuses the call at once. A caller that may not answer approvals (a guest or an anonymous device) gets no binding with `require_approval`: in enforce the session drops it when it opens, and in shadow it is only counted. In enforce, a call that still needs approval is answered at once, and the model is told that this user may not allow it. That happens when the binding gained `require_approval` after the session opened, or when a guest sends a turn into a session its backend opened. In a channel of a type
 `chat_channels` names, the call asks the writer of the message the reply answers, who answers
 with their own user token through `POST /v1/agents/conversations/{cid}/tool_approvals` while a
 member of the channel. The hook names the writer by id alone, so any verified token of that id
@@ -183,11 +277,15 @@ the call, and an answer after that is a 404 (`answerHosted`, `api/threadhooks.go
 no round to say why, so the reply ends with a line that the approval expired, that the step
 waiting did not run (an earlier call of the reply may have), and that the person can ask again, and the step says "Not allowed in time" (`ExpireApprovals`, `conversation/parts.go`, AI-3302). An entry must match a tool the
 binding grants, and `sandbox: true` is refused beside it (`session/connector_approval.go`).
-Beside a sensitive connector (Nessy), a binding's write tool needs `require_approval`: the
+Gmail and Slack are sensitive connectors, since each reads one person's private messages.
+Beside a sensitive connector, a binding's write tool needs `require_approval`: the
 config is refused unless each tool it grants only reads (`read_only_tools`, or an http tool's
 `read_only` at the digest the grant pins: one granted by name or at another revision's digest
-does not) or is held, and a `tool_patterns` binding needs an entry such as `*` that matches each pattern as written
-(`connectors/sensitive`, `ConfigComplaint`; across a parent and its child agents, `GraphComplaint`). In agent.yaml it is `require_approval:` on
+does not) or is held. A `tool_patterns` entry with no `*`, `?`, `[` or `\` matches only the tool of that name, so it
+is judged as that tool granted by name: a folder sync sends an agent.yaml's `tools:` list this way. A pattern with
+`*`, `?` or `\` needs a `require_approval` entry such as `*` that matches it as written
+(`connectors/sensitive`, `ConfigComplaint`; across a parent and its child agents, `GraphComplaint`). A pattern with `[`
+is never held: grant its tools by name or as plain names. In agent.yaml it is `require_approval:` on
 the connector entry. Tools a caller declares at createSession are not checked. The caller runs
 them, or a person's device does (`executor: client`). The router sends a client tool's
 arguments to the caller on the events socket (`api/sessionws.go`). Every channel member can
@@ -197,15 +295,65 @@ sends data on to anyone else, declare it with `approval`. On a voice call the ro
 the user and sends the call only on yes. In text the router does not ask: the caller's client
 must wait for `tool_approval` before it runs the tool.
 
+A fixed binding of the `whatsapp` connector may list `templates`, the approved WhatsApp message
+templates the agent may send (utility templates only, as below), each as `{name, language}` the way WhatsApp Manager shows them:
+`[{name: "appointment_reminder", language: "en_US"}]`. A name is lowercase letters, digits and
+`_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. The binding
+names the line's own connection, and that connection must have a `waba_id`. The router refuses
+templates on a binding of any other connector and on a session binding with 400
+`validation_failed` (`connectorBindingsComplaint`, `api/configs.go`), and on a fixed binding whose
+connection has no `waba_id` with 400 `validation_failed` too (`unboundConnectors`).
+The line's access token needs two Meta permissions: `whatsapp_business_messaging` to send, and
+`whatsapp_business_management` to read the templates
+(https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/).
+A token made with the first alone answers text, but the agent sees each template by name only and
+every send is refused; the model is told that the line's token lacks a permission.
+In agent.yaml it is `templates:` on a connector entry that also names its `connection:` (Go SDK).
+A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
+thread's line lists templates (`session/whatsapp_template_tool.go`). When the router cannot read
+the line's templates as the session opens, the session opens without the tool and logs a warning.
+The tool's description shows the model the header and body of each template as Meta lists them, so it can see what `{{1}}` or
+`{{first_name}}` stands for. It does not tell the model when to send which template: say that in the
+agent's instructions, for example "once an order is paid and the person has not written for a day,
+send jaspers_market_order_confirmation_v1". The model names a listed
+template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
+person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
+Only a template in the `UTILITY` category is sent: Meta reports the refusals of a marketing template (a person who stopped
+marketing messages, a per-user limit) only in a status webhook the router does not read, so the tool refuses
+a marketing template and tells the model to use a utility one.
+A turn sends at most one template, since Meta bills each one: the tool refuses a second call in the
+same turn, and the person's next message starts a turn that may send one again.
+When the person taps a quick-reply button of a template, the agent gets the button's label as
+their message. A label that starts with «Stop» or «Unsubscribe», or holds «opt out», opts them out
+instead, such as «Stop updates» or «Unsubscribe from All». Any other label reaches the agent:
+«Cancel» may cancel an appointment, and «Help» or «Start» answers the template, so neither is
+taken as the typed keyword.
+On a line without a `waba_id` the agent does not get the tap, since a template there came from your
+own backend. The tap goes to your event destinations whose `forward` is `unhandled`. A tap there whose
+label opts out still opts the person out, and the router sends them the same one confirmation a typed STOP gets.
+
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the
 router uses the user's only connected connection to that connector, if there is exactly one.
 
 `agent.yaml`: the sync API accepts `connectors`, and the Go SDK folder reader reads the block
-(`sdks/go/agents/config.go`, `connectorBindings`). An entry whose `connection:` the app does not have
+(`agents/config.go`, `connectorBindings`, in GetStream/stream-agents-go). An entry whose `connection:` the app does not have
 is left out with a warning, and the rest of the agent syncs; `required: true` makes it an error. `sandbox: true` lets code in the session's sandbox call the connector's API with the binding's connection.
 The left-out entries go to the router as `left_out_connectors` and are served on the agent config.
-Other SDKs: unverified, check `git grep connectors sdks/js/src plugins/stream` before relying on it.
+The Python, Ruby, Rust, .NET and PHP SDKs read the block too, and refuse the sync
+when a `connection:` names no app connection. In every SDK, `connection: user`, or no
+`connection`, is a session binding (a user connection, each user signs in); Go and Python warn
+about a missing key when they sync. An app connection labelled `user` is named by its id.
+Every config write (create, update, patch, sync) follows the connector's `owners`. A `fixed`
+binding needs a connector that takes the app, and a `session` binding one that takes a user. So a
+session binding to `whatsapp`, `telnyx`, `linq` or `slack_bot`, and a fixed binding to `slack`, are
+refused with a 400 `validation_failed`. A binding the config already stores, with the same name,
+connector and connection, still saves on an unrelated edit, and a sync that writes the config warns about it. A session
+open refuses such a config, even when the binding is optional. It also refuses a fixed binding
+whose stored connection has an owner the connector does not take. A sync also warns about a session
+binding whose users sign in only with the app's own OAuth client when the app has none
+(`unboundConnectors`, `bindingWarnings` in `internal/api/configs.go`, `attachConnectors` and
+`openBinding` in `internal/session/connector_tools.go`).
 
 ### Sandbox access
 
@@ -424,6 +572,13 @@ in the thread. It needs more than tools:
 6. **Test with a mention typed by hand.** A message posted through another Slack app (an
    MCP tool, a script) carries `app_id`, and the bot skips it on purpose, so bots never
    answer each other.
+7. **Posts the agent starts.** Grant `post_message_as_bot` in the binding's `tools` to let the
+   agent post to a channel as the bot, in a channel the bot is a member of. An agent that
+   reports to Slack on its own, such as a daily brief, uses this tool and not `slack`: a
+   `slack` connection is one person's, and each post waits for that person's approval. A
+   binding gets the post tool only when its `tools` name it or one of its `tool_patterns`
+   matches it. A connection installed before revision 8 gets the tool only after the app is
+   installed again.
 
 ## 5. When it does not work
 
@@ -431,9 +586,9 @@ Check the router log first (`docker compose logs -f router` locally).
 
 | What you see | Cause | Fix |
 |---|---|---|
-| `GET /v1/agents/connections?owner_type=user` lists every user's connections instead of one user's, or the browser console says a header is not allowed | The router got no `X-Stream-User-Id`, which lists every user's. A proxy or gateway in front dropped it | Forward the header for a server-side caller |
+| `GET /v1/agents/connections?owner_type=user` lists every user's connections instead of one user's | The server JWT omitted the `user_id` claim, which lists every user's connections | Set the `user_id` claim in the backend's server JWT |
 | The consent popup finishes, the dashboard keeps waiting | `DASHBOARD_BASE_URL` is unset or another origin | Set it to the dashboard origin |
-| «no OAuth client available» on consent | No Stream client (`<ENV>_MCP_CLIENT_ID`) and no app client | Set one of them |
+| `no_oauth_client` (400) on consent: «the connector with ID "<id>" has no OAuth client: set your own OAuth client with PUT /v1/agents/connectors/<id>/oauth-client (client_id, client_secret), and add the redirect URI "<url>" to the client». If the provider refused a registration, the text starts with «the provider did not register an OAuth client» and then gives the provider's reason | The app has no OAuth client for this connector. For `slack` and `slack_bot` the text also names `provider_app_id` and `signing_secret`. For `slack_bot` on a deployment that serves provider apps, it also offers `PUT …/provider-app` | Set the app's own client with `PUT /v1/agents/connectors/<id>/oauth-client` and add the redirect URI to it. For `slack_bot`, `PUT …/provider-app` also works. On your own deployment, a connector that lists `operator` can use `<ENV>_MCP_CLIENT_ID` and `<ENV>_MCP_CLIENT_SECRET` instead (variables table, section 1; for `slack_bot` only an app linked there) |
 | 409 «Another customer's record already names this provider app» | That Slack app is registered to another customer on this router | Use another Slack app, or remove the old record |
 | A 401 on `/v1/connectors/events/…` with the text `api_key is required` | The gateway in front does not allow the route. The router's own refusal is a different body: it checks the provider's signature | Allowlist the events routes on the gateway |
 | A message written straight into the thread channel gets no reply (a Slack message does not need delivery: step 4.5). The router you expect logs nothing, and the router the hook points at logs «an arriving message's channel names a config nobody in its app holds» | Stream Chat delivers the app's messages to another router (the shard's `AGENTS_ROUTER_URL`), or an old message hook of the app still points at one | Delivery goes to the router the shard names (step 4.5); drop an old message hook with `phone hooks -remove`. Also check that two configs do not bind the connection, and, for a Slack message, that the mention did not come from an app (steps 4.4, 4.6) |

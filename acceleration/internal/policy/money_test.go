@@ -46,7 +46,7 @@ const (
 // the suite's own, with its management API. Every test has organizations of its own.
 func (s *PolicySuite) startUsage() {
 	s.service = usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy"), ManageKey: "manage-" + uuid.NewString(),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	s.service.SetTier(s.T(), usage.Tier{Name: openTier, FailMode: usage.FailOpen})
@@ -263,7 +263,7 @@ func (s *PolicySuite) TestAnOrganizationWithNoCreditMayNotSpend() {
 			// An account unread for MaxStale is refused as unreadable, which is an ErrNoCredits too,
 			// so a first read slow on a loaded machine would answer for the balance's own refusal.
 			enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
-			enforcer.Join(s.T().Context(), s.app, s.org, tier)
+			s.joinTier(enforcer, s.app, s.org, tier)
 
 			spend := s.spendRefused(enforcer.Enforcer, s.app, ErrNoCredits)
 
@@ -274,7 +274,7 @@ func (s *PolicySuite) TestAnOrganizationWithNoCreditMayNotSpend() {
 
 func (s *PolicySuite) TestAGrantLetsItSpend() {
 	enforcer := s.billed()
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.spendRefused(enforcer.Enforcer, s.app, ErrNoCredits)
 
 	s.usage().Credit(s.T(), s.org, 1_000_000)
@@ -285,7 +285,7 @@ func (s *PolicySuite) TestAGrantLetsItSpend() {
 func (s *PolicySuite) TestASuspendedOrganizationIsRefusedOutright() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
 	s.usage().Suspend(s.T(), s.org, "chargeback on the card")
@@ -308,7 +308,7 @@ func (s *PolicySuite) TestASuspendedOrganizationIsRefusedOutright() {
 
 func (s *PolicySuite) TestAnAppLimitIsMeasuredInTheBackground() {
 	// A store of the test's own, so the hook is on before anything reads through it.
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
 	reads := &requestReads{}
@@ -319,7 +319,7 @@ func (s *PolicySuite) TestAnAppLimitIsMeasuredInTheBackground() {
 	s.spend(s.app, 1_500_000)
 
 	spend := s.spendRefused(enforcer, s.app, ErrBudgetSpent)
-	s.ErrorContains(spend, "the daily limit of $1.00 on app "+s.app)
+	s.ErrorContains(spend, `the daily limit of $1.00 on the app with ID "`+s.app+`"`)
 	enforcer.Close()
 	before := reads.reads.Load()
 	for range 100 {
@@ -349,14 +349,14 @@ func (s *PolicySuite) TestTheDailySpendHardLimitRefusesBillableWork() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(new(int64(1_000_000)), nil))
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 
 	s.usage().Spend(s.T(), s.org, 1_000_000)
 
 	spend := s.spendRefused(enforcer.Enforcer, s.app, ErrSystemLimit)
 	s.NotErrorIs(spend, ErrNoCredits, "$99 of credit is left")
 	_, midnight := usage.Window(usage.Daily, time.Now())
-	s.Equal(fmt.Sprintf("the organization's daily spend hard limit of $1.00 is reached; it resets at %s",
+	s.Equal(fmt.Sprintf("the organization reached its daily spend hard limit of $1.00, and the limit resets at %s",
 		midnight.Format(time.RFC3339)), spend.Error())
 }
 
@@ -364,13 +364,13 @@ func (s *PolicySuite) TestTheMonthlySpendHardLimitNamesTheMonth() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 10_000_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(nil, new(int64(2_500_000_000))))
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 
 	s.usage().Spend(s.T(), s.org, 2_500_000_000)
 
 	spend := s.spendRefused(enforcer.Enforcer, s.app, ErrSystemLimit)
 	_, nextMonth := usage.Window(usage.Monthly, time.Now())
-	s.Equal(fmt.Sprintf("the organization's monthly spend hard limit of $2,500.00 is reached; it resets at %s",
+	s.Equal(fmt.Sprintf("the organization reached its monthly spend hard limit of $2,500.00, and the limit resets at %s",
 		nextMonth.Format(time.RFC3339)), spend.Error())
 	s.Equal(1, nextMonth.Day())
 }
@@ -379,7 +379,7 @@ func (s *PolicySuite) TestAHoldCountsAgainstTheSpendHardLimit() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(new(int64(1_000_000)), nil))
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend)
 
@@ -398,7 +398,7 @@ func (s *PolicySuite) admitRunning(enforcer *Enforcer) routing.Admission {
 func (s *PolicySuite) TestWorkAlreadyRunningIsNotRefusedForCreditOtherWorkSetsAside() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
 	s.Require().NoError(enforcer.Reserve(s.owner(), newID(), 1_500_000, time.Minute))
@@ -410,7 +410,7 @@ func (s *PolicySuite) TestWorkAlreadyRunningIsNotRefusedForCreditOtherWorkSetsAs
 func (s *PolicySuite) TestWorkAlreadyRunningIsRefusedOnceItsCreditIsSpent() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	s.Require().NoError(s.admitRunning(enforcer.Enforcer).Spend)
 
@@ -423,7 +423,7 @@ func (s *PolicySuite) TestWorkAlreadyRunningIsRefusedAtTheSpendHardLimitOnlyOnce
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(new(int64(1_000_000)), nil))
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	s.Require().NoError(enforcer.Reserve(s.owner(), newID(), 1_500_000, time.Minute))
 	s.Require().ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrSystemLimit, "new work is refused for what is set aside")
@@ -475,7 +475,7 @@ func (s *PolicySuite) TestTheSpendHardLimitStartsAgainAtMidnightUTC() {
 	})
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(new(int64(1_000_000)), nil))
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.usage().Spend(s.T(), s.org, 1_000_000)
 	s.spendRefused(enforcer.Enforcer, s.app, ErrSystemLimit)
 
@@ -490,7 +490,7 @@ func (s *PolicySuite) TestAnOverrideRaisesTheSpendHardLimit() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(new(int64(1_000_000)), nil))
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.usage().Spend(s.T(), s.org, 1_000_000)
 	s.spendRefused(enforcer.Enforcer, s.app, ErrSystemLimit)
 
@@ -521,7 +521,7 @@ func (s *PolicySuite) TestShadowModeAdmitsAndLogs() {
 			s.SetupTest()
 			enforcer := s.billed(func(settings *Settings) { settings.Mode = config.LimitsShadow })
 			arrange(s.org)
-			enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+			s.joinTier(enforcer, s.app, s.org, openTier)
 			s.read(enforcer.Enforcer, s.org)
 
 			s.eventually(func() bool {
@@ -538,7 +538,7 @@ func (s *PolicySuite) TestShadowModeAdmitsAndLogs() {
 func (s *PolicySuite) TestOffModeChecksNothing() {
 	enforcer := s.billed(func(settings *Settings) { settings.Mode = config.LimitsOff })
 	s.usage().Suspend(s.T(), s.org, "a test")
-	enforcer.Join(s.T().Context(), s.app, s.org, closedTier)
+	s.joinTier(enforcer, s.app, s.org, closedTier)
 
 	s.never(func() bool {
 		admitted, err := enforcer.Admit(s.ctx, ownerOf(s.app))
@@ -552,7 +552,7 @@ func (s *PolicySuite) TestOneCallReadsEveryOrganization() {
 	organizations := make([]string, 150)
 	for i := range organizations {
 		organizations[i] = fmt.Sprintf("%s-%03d", s.org, i)
-		enforcer.Join(s.T().Context(), fmt.Sprintf("%s-%03d", s.app, i), organizations[i], openTier)
+		s.joinTier(enforcer, fmt.Sprintf("%s-%03d", s.app, i), organizations[i], openTier)
 	}
 	s.eventually(func() bool {
 		for _, organization := range organizations {
@@ -580,7 +580,7 @@ func (s *PolicySuite) TestOneCallReadsEveryOrganization() {
 func (s *PolicySuite) TestAnOldAccountAnswersAtOnce() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	// A service that never answers: an admission waiting on it would wait readTimeout.
 	enforcer.front.stalled.Store(true)
@@ -622,7 +622,7 @@ func (s *PolicySuite) TestJoinWarmsTheDecisionAndTheAccount() {
 	s.save(store.ScopeApp, s.app, store.PolicyDocument{DataPolicy: store.PolicyDataPolicy{AllowTraining: &no}})
 	enforcer := s.billed()
 
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
@@ -650,7 +650,7 @@ func (s *PolicySuite) TestJoinWarmsTheDecisionAndTheAccount() {
 func (s *PolicySuite) TestSpendRecordedHereCountsAtOnce() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend)
 
@@ -664,7 +664,7 @@ func (s *PolicySuite) TestAHoldIsKeptUntilAReadAfterItsAck() {
 	// outlast on a loaded machine; it is let go here by the ack alone.
 	enforcer := s.billed(func(settings *Settings) { settings.PendingTTL = time.Hour })
 	s.usage().Credit(s.T(), s.org, 3_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	var over atomic.Int64
 	sampling, stop := make(chan struct{}), make(chan struct{})
@@ -708,7 +708,7 @@ func (s *PolicySuite) TestSpentTwiceUnderOneUsageIDHoldsOnce() {
 
 func (s *PolicySuite) TestAnUnackedHoldExpires() {
 	enforcer := s.billed()
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 
 	enforcer.Settle(s.owner(), uuid.Must(uuid.NewV7()), 1_250_000)
 
@@ -728,7 +728,7 @@ func (s *PolicySuite) TestAHoldOutlivesAnOutageOfTheUsageService() {
 			s.SetupTest()
 			enforcer := s.billed(func(settings *Settings) { settings.PendingTTL = ttl })
 			s.usage().Credit(s.T(), s.org, 1_000_000)
-			enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+			s.joinTier(enforcer, s.app, s.org, openTier)
 			s.read(enforcer.Enforcer, s.org)
 			usageID := uuid.Must(uuid.NewV7())
 			enforcer.Settle(s.owner(), usageID, 1_000_000)
@@ -775,7 +775,7 @@ func (s *PolicySuite) TestAHoldOutlivesAnOutageOfTheUsageService() {
 func (s *PolicySuite) TestAnUnackedHoldGoesOnceTheShardSaysItShipped() {
 	enforcer := s.billed(func(settings *Settings) { settings.PendingTTL = time.Hour })
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	usageID := uuid.Must(uuid.NewV7())
 	enforcer.Settle(s.owner(), usageID, 1_000_000)
@@ -795,12 +795,12 @@ func (s *PolicySuite) TestAnUnackedHoldGoesOnceTheShardSaysItShipped() {
 }
 
 func (s *PolicySuite) TestAShardThatDoesNotAnswerKeepsUnackedHolds() {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	configs := db
 	enforcer := s.billedOn(configs)
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	enforcer.Settle(s.owner(), uuid.Must(uuid.NewV7()), 400_000)
 
@@ -817,7 +817,7 @@ func (s *PolicySuite) TestBalanceHoldsGoOnTheStandingsWhileLimitsCannotBeRead() 
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 10_000_000})
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	s.admit(enforcer.Enforcer, s.app)
 	enforcer.front.windowsDown.Store(true)
@@ -841,7 +841,7 @@ func (s *PolicySuite) TestBalanceHoldsGoOnTheStandingsWhileLimitsCannotBeRead() 
 // the test's own, which mirrors its windows to the suites' Redis.
 func (s *PolicySuite) counted() (*Enforcer, *usagetest.Service, rueidis.Client) {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_counters"), RedisURL: usagetest.RedisURL(s.T()),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_counters_%d", s.workerID)), RedisURL: usagetest.RedisURL(s.T()),
 		ManageKey: "manage-" + uuid.NewString(), Logger: slog.New(slog.DiscardHandler),
 	})
 	counters := usagetest.Redis(s.T())
@@ -892,6 +892,13 @@ func (s *PolicySuite) cuttableRedis() (*cuttable, rueidis.Client) {
 				continue
 			}
 			c.mu.Lock()
+			if c.cut.Load() {
+				// sever may have run while this connection was dialed, and it closes only the ones it sees.
+				c.mu.Unlock()
+				_ = conn.Close()
+				_ = upstream.Close()
+				continue
+			}
 			c.conns = append(c.conns, conn, upstream)
 			c.mu.Unlock()
 			go func() { _, _ = io.Copy(upstream, conn); _ = upstream.Close() }()
@@ -920,7 +927,7 @@ func (c *cuttable) sever() {
 
 func (s *PolicySuite) TestCountersThatFailAreReadThroughTheService() {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_counters"), RedisURL: usagetest.RedisURL(s.T()),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_counters_%d", s.workerID)), RedisURL: usagetest.RedisURL(s.T()),
 		ManageKey: "manage-" + uuid.NewString(), Logger: slog.New(slog.DiscardHandler),
 	})
 	redis, counters := s.cuttableRedis()
@@ -934,12 +941,20 @@ func (s *PolicySuite) TestCountersThatFailAreReadThroughTheService() {
 	})
 	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
 	service.Credit(s.T(), s.org, 10_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	// The app spends before its first read so its counter exists. A missing counter is read
+	// through the service too, and such a read could land after the spend below.
+	service.Spend(s.T(), s.org, 500_000, func(event *usage.Event) { event.AppID = s.app })
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.Require().NoError(s.admit(enforcer, s.app).Spend, "read from the counters")
 	before := windows.Load()
+	s.Require().Zero(before, "the service was not asked while the counters answered")
 
+	// A pass that fails on the counters reads the service once, and that read must see the spend:
+	// the service holds its answers from the cut until the spend is in.
+	front.stalled.Store(true)
 	redis.sever()
-	service.Spend(s.T(), s.org, 1_000_000, func(event *usage.Event) { event.AppID = s.app })
+	service.Spend(s.T(), s.org, 500_000, func(event *usage.Event) { event.AppID = s.app })
+	front.stalled.Store(false)
 
 	s.spendRefused(enforcer, s.app, ErrBudgetSpent)
 	s.Greater(windows.Load(), before, "the service was asked for the counters")
@@ -954,7 +969,7 @@ func (s *PolicySuite) TestALimitIsReadFromTheCounters() {
 	s.limit(store.Limit{Subject: usage.SubjectAPIKey, Level: store.LevelAPIKey, OrganizationID: s.org, AppID: s.app,
 		APIKey: "key-a", LimitMicros: 1_000_000})
 	service.Credit(s.T(), s.org, 10_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.NoError(s.admit(enforcer, s.app).Spend)
 
 	service.Spend(s.T(), s.org, 1_000_000, func(event *usage.Event) { event.AppID, event.APIKey = s.app, "key-a" })
@@ -965,7 +980,7 @@ func (s *PolicySuite) TestALimitIsReadFromTheCounters() {
 		spend = admitted.Spend
 		return err == nil && errors.Is(spend, ErrBudgetSpent)
 	}, 5*time.Second, 10*time.Millisecond, "the counters are read every SpendEvery, though Fresh is an hour")
-	s.ErrorContains(spend, "on key key-a of app "+s.app)
+	s.ErrorContains(spend, `on the key "key-a" of the app with ID "`+s.app+`"`)
 }
 
 func (s *PolicySuite) TestAMissingCounterIsReadThroughTheService() {
@@ -975,7 +990,7 @@ func (s *PolicySuite) TestAMissingCounterIsReadThroughTheService() {
 	service.Spend(s.T(), s.org, 1_000_000, func(event *usage.Event) { event.AppID = s.app })
 	key := usage.SubjectRef{OrganizationID: s.org, Subject: usage.SubjectApp, AppID: s.app}.Key(usage.CounterPrefix)
 	s.Require().NoError(counters.Do(s.ctx, counters.B().Del().Key(key).Build()).Error(), "as a Redis that lost it")
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 
 	s.spendRefused(enforcer, s.app, ErrBudgetSpent)
 	exists, err := counters.Do(s.ctx, counters.B().Exists().Key(key).Build()).AsInt64()
@@ -987,7 +1002,7 @@ func (s *PolicySuite) TestAMirroredAckLetsTheLimitsHoldGoOnTheNextCounterRead() 
 	enforcer, service, _ := s.counted()
 	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 5_000_000})
 	service.Credit(s.T(), s.org, 10_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.admit(enforcer, s.app)
 	usageID := uuid.Must(uuid.NewV7())
 	enforcer.Settle(s.owner(), usageID, 400_000)
@@ -1005,7 +1020,7 @@ func (s *PolicySuite) TestWithNoCountersALimitReadsTheUsageService() {
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	s.limit(store.Limit{Subject: usage.SubjectAPIKey, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.usage().Spend(s.T(), s.org, 1_000_000, func(event *usage.Event) { event.AppID, event.APIKey = s.app, "key-a" })
 
 	var spend error
@@ -1014,7 +1029,7 @@ func (s *PolicySuite) TestWithNoCountersALimitReadsTheUsageService() {
 		spend = admitted.Spend
 		return err == nil && errors.Is(spend, ErrBudgetSpent)
 	}, 5*time.Second, 10*time.Millisecond, "the key's spend is the usage service's")
-	s.ErrorContains(spend, "on every key of app "+s.app+" is spent for key key-a")
+	s.ErrorContains(spend, `on each key of the app with ID "`+s.app+`" is reached for the key "key-a"`)
 	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "work no key started is not the key's")
 }
 
@@ -1032,7 +1047,7 @@ func (s *PolicySuite) TestAHoldMadeBeforeMidnightCountsAgainstTheBalanceButNotTh
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	s.usage().SetLimits(s.T(), s.org, spendHardLimit(new(int64(1_000_000)), nil))
 	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 5_000_000})
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	enforcer.front.down.Store(true)
 	enforcer.Settle(s.owner(), uuid.Must(uuid.NewV7()), 1_000_000)
@@ -1056,7 +1071,7 @@ func (s *PolicySuite) TestAHoldMadeBeforeMidnightCountsAgainstTheBalanceButNotTh
 
 func (s *PolicySuite) TestAnAccountKeepsAtMostSoManyHoldsApart() {
 	enforcer := s.billed()
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	enforcer.front.down.Store(true)
 	ids := s.fold(enforcer)
@@ -1076,7 +1091,7 @@ func (s *PolicySuite) TestAFoldedHoldKeepsItsAck() {
 			s.SetupTest()
 			enforcer := s.billed(func(settings *Settings) { settings.PendingTTL = time.Hour })
 			s.usage().Credit(s.T(), s.org, 1_000_000_000)
-			enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+			s.joinTier(enforcer, s.app, s.org, openTier)
 			s.read(enforcer.Enforcer, s.org)
 			enforcer.front.down.Store(true)
 			var ids []uuid.UUID
@@ -1173,7 +1188,7 @@ func (s *PolicySuite) TestPastMaxStaleLimitsThatCannotBeReadFollowTheTier() {
 			enforcer := s.billed()
 			s.usage().Credit(s.T(), s.org, 1_000_000)
 			s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
-			enforcer.Join(s.T().Context(), s.app, s.org, tier)
+			s.joinTier(enforcer, s.app, s.org, tier)
 			s.read(enforcer.Enforcer, s.org)
 			s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend)
 			s.lockLimits()
@@ -1199,7 +1214,7 @@ func (s *PolicySuite) TestPastMaxStaleLimitsThatCannotBeReadFollowTheTier() {
 				return
 			}
 			spend := s.spendRefused(enforcer.Enforcer, app, ErrBudgetSpent)
-			s.ErrorContains(spend, "spend limits could not be read")
+			s.ErrorContains(spend, "cannot read the spend limits")
 			s.NotErrorIs(spend, ErrNoCredits, "the balance is read on time while the limits wait on Postgres")
 			s.read(enforcer.Enforcer, organization)
 		})
@@ -1212,13 +1227,13 @@ func (s *PolicySuite) TestPastMaxStaleLimitsOfAnAccountWhoseWorkNeedsNoSubjectFo
 	enforcer := s.billed()
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	s.limit(store.Limit{Subject: usage.SubjectUser, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
-	enforcer.Join(s.T().Context(), s.app, s.org, closedTier)
+	s.joinTier(enforcer, s.app, s.org, closedTier)
 	s.read(enforcer.Enforcer, s.org)
 	s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend, "work with no user is under no user's limit")
 	s.lockLimits()
 
 	spend := s.spendRefused(enforcer.Enforcer, s.app, ErrBudgetSpent)
-	s.ErrorContains(spend, "spend limits could not be read")
+	s.ErrorContains(spend, "cannot read the spend limits")
 	s.NotErrorIs(spend, ErrNoCredits, "the balance is read on time while the limits wait on Postgres")
 	s.GreaterOrEqual(time.Since(limitsReadAt(enforcer.Enforcer, s.org)), quick.MaxStale, "after the limits went unread for MaxStale")
 }
@@ -1257,7 +1272,7 @@ func (s *PolicySuite) TestLimitsNeverReadAdmitWhateverTheTier() {
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
 	s.lockLimits()
-	enforcer.Join(s.T().Context(), s.app, s.org, closedTier)
+	s.joinTier(enforcer, s.app, s.org, closedTier)
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
@@ -1285,7 +1300,7 @@ func (s *PolicySuite) TestASubjectsFirstReadThatDoesNotLandFollowsTheTier() {
 			s.usage().Credit(s.T(), s.org, 1_000_000)
 			s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
 			enforcer.front.windowsDown.Store(true)
-			enforcer.Join(s.T().Context(), s.app, s.org, tier)
+			s.joinTier(enforcer, s.app, s.org, tier)
 			s.eventually(func() bool {
 				enforcer.money.mu.Lock()
 				defer enforcer.money.mu.Unlock()
@@ -1300,7 +1315,7 @@ func (s *PolicySuite) TestASubjectsFirstReadThatDoesNotLandFollowsTheTier() {
 				return
 			}
 			s.ErrorIs(spend, ErrBudgetSpent)
-			s.ErrorContains(spend, "spend limits could not be read")
+			s.ErrorContains(spend, "cannot read the spend limits")
 		})
 	}
 }
@@ -1330,7 +1345,7 @@ func (s *PolicySuite) TestAColdStartReadsItsFirstAccountsInBatches() {
 	// Policies cached in Redis, as a router has them, so the admissions reach their first read
 	// of money together rather than as each read of its policies lands.
 	db, err := redisready.Retry(os.Getenv("ROUTER_REDIS_ADDR"), func() (*store.Store, error) {
-		return store.OpenShards(store.Options{DSN: os.Getenv("ROUTER_POSTGRES_DSN"), Redis: store.Redis{Address: os.Getenv("ROUTER_REDIS_ADDR")}})
+		return store.OpenShards(store.Options{DSN: s.dsn, Redis: store.Redis{Address: os.Getenv("ROUTER_REDIS_ADDR")}})
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
@@ -1351,7 +1366,7 @@ func (s *PolicySuite) TestAColdStartReadsItsFirstAccountsInBatches() {
 	for i := range apps {
 		apps[i] = fmt.Sprintf("%s-%02d", s.app, i)
 		organization := fmt.Sprintf("%s-%02d", s.org, i)
-		s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: apps[i], OrganizationID: organization}))
+		s.registerApp(s.store, apps[i], organization)
 		s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: organization, AppID: apps[i], LimitMicros: 1})
 		s.usage().Credit(s.T(), organization, 1_000_000)
 		s.usage().Spend(s.T(), organization, 1, func(event *usage.Event) { event.AppID = apps[i] })
@@ -1417,7 +1432,7 @@ func (s *PolicySuite) TestAnAppInNoOrganizationLetsGoOfItsHoldOnceWritten() {
 
 func (s *PolicySuite) TestAnOrganizationsHoldWaitsForTheUsageServiceNotTheShard() {
 	enforcer := s.billed()
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	usageID := uuid.Must(uuid.NewV7())
 	enforcer.Settle(s.owner(), usageID, 1_000_000)
 
@@ -1430,7 +1445,7 @@ func (s *PolicySuite) TestAnOrganizationsHoldWaitsForTheUsageServiceNotTheShard(
 
 func (s *PolicySuite) TestShadowCountsEveryRefusalAndSaysWhatItRead() {
 	enforcer := s.billed(func(settings *Settings) { settings.Mode = config.LimitsShadow })
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	before := testutil.ToFloat64(wouldRefuse.WithLabelValues(reasonNoCredit))
 
@@ -1450,7 +1465,7 @@ func (s *PolicySuite) TestShadowNeverSaysASuspendedOrganizationWasRefused() {
 	enforcer := s.billed(func(settings *Settings) { settings.Mode = config.LimitsShadow })
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	s.usage().Suspend(s.T(), s.org, "a test")
-	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
 	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
@@ -1485,7 +1500,7 @@ func (s *PolicySuite) TestPastMaxStaleAClosedTierIsRefusedBillableWork() {
 			s.SetupTest()
 			enforcer := s.billed()
 			s.usage().Credit(s.T(), s.org, 1_000_000)
-			enforcer.Join(s.T().Context(), s.app, s.org, tier)
+			s.joinTier(enforcer, s.app, s.org, tier)
 			s.read(enforcer.Enforcer, s.org)
 			s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend)
 
@@ -1497,20 +1512,20 @@ func (s *PolicySuite) TestPastMaxStaleAClosedTierIsRefusedBillableWork() {
 				return
 			}
 			spend := s.spendRefused(enforcer.Enforcer, s.app, ErrNoCredits)
-			s.ErrorContains(spend, "could not be read")
+			s.ErrorContains(spend, "cannot read the balance")
 		})
 	}
 }
 
 func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 	learned := s.billed()
-	learned.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(learned.Enforcer, s.app, s.org, openTier)
 	s.read(learned.Enforcer, s.org)
 	other := s.app + "-other"
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: other, OrganizationID: s.org + "-other"}))
+	s.registerApp(s.store, other, s.org+"-other")
 	learned.front.down.Store(true)
 
-	learned.Join(s.T().Context(), other, s.org+"-other", openTier)
+	s.joinTier(learned.Enforcer, other, s.org+"-other", openTier)
 	s.never(func() bool { return s.admit(learned.Enforcer, other).Spend != nil }, 500*time.Millisecond, 10*time.Millisecond,
 		"a tier whose row was read open admits an organization not read yet")
 
@@ -1518,10 +1533,10 @@ func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 	// that however slow the machine.
 	unknown := s.billed(func(settings *Settings) { settings.MaxStale = time.Second })
 	unknown.front.down.Store(true)
-	unknown.Join(s.T().Context(), s.app, s.org, openTier)
+	s.joinTier(unknown.Enforcer, s.app, s.org, openTier)
 	s.NoError(s.admit(unknown.Enforcer, s.app).Spend, "admitted until the first read is due")
 	spend := s.spendRefused(unknown.Enforcer, s.app, ErrNoCredits)
-	s.ErrorContains(spend, "could not be read", "past MaxStale with no row ever read, the default fails closed")
+	s.ErrorContains(spend, "cannot read the balance", "past MaxStale with no row ever read, the default fails closed")
 }
 
 func (s *PolicySuite) TestWithNoUsageServiceLimitsAreReadFromPostgres() {
@@ -1564,7 +1579,7 @@ func (s *PolicySuite) TestAnAppInNoOrganizationKeepsToItsOwnLimit() {
 // an organization whose id is the app's is another customer's.
 func (s *PolicySuite) TestAnAppInNoOrganizationCountsOnlyItselfTowardItsOrganizationsLimit() {
 	alone, stranger := s.app+"-alone", s.app+"-stranger"
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: stranger, OrganizationID: alone}))
+	s.registerApp(s.store, stranger, alone)
 	s.limit(store.Limit{Subject: usage.SubjectOrganization, Level: store.LevelOrganization, OrganizationID: alone, LimitMicros: 1_000_000})
 	s.spend(stranger, 1_000_000)
 

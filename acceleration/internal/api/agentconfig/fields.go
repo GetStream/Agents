@@ -5,8 +5,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// GreetingOf is the text and mode a greeting is stored as. Left out, there is none.
-func GreetingOf(greeting *schema.Greeting) (string, string) {
+// ParseGreeting returns the text and mode a greeting is stored as. Left out, there is none.
+func ParseGreeting(greeting *schema.Greeting) (string, string) {
 	if greeting == nil {
 		return "", store.GreetingExact
 	}

@@ -52,6 +52,7 @@ type ConnectorLoginSuite struct {
 }
 
 func TestConnectorLoginSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConnectorLoginSuite))
 }
 
@@ -121,7 +122,7 @@ func (s *ConnectorLoginSuite) TestOnlyAnOptionalBindingOfTheCallersOwnWaitsForAL
 		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: c.reason}}, unavailable, name)
 	}
 	_, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(required(s.chosen("crm", "whoami"))), "alice", nil)))
-	s.ErrorContains(err, `required connector "crm" cannot be used: no_selection`, "a required binding still fails the session")
+	s.ErrorContains(err, `required connector binding "crm" cannot be used (reason "no_selection")`, "a required binding still fails the session")
 }
 
 // TestABindingWaitingForALoginKeepsItsPolicy: the two tools a binding offers until its person
@@ -175,6 +176,21 @@ func (s *ConnectorLoginSuite) TestALoginOpensTheBindingOnlyForTheConsentItBegan(
 	s.Equal("primary", said, "the account the login connected")
 	s.JSONEq(`{"tools":[{"name":"whoami","description":"Says which account this is.","input_schema":{"type":"object","properties":{}}}]}`, listed)
 	s.Error(ungranted, "a tool the grant does not name")
+}
+
+// TestACallWaitingForALoginIsReportedAsRefused: until the person logs in, the router answers the
+// call with the login and sends nothing. The agent's line must log it as refused, not as a call
+// that worked, and with the answer's status only, since its message is for the model.
+func (s *ConnectorLoginSuite) TestACallWaitingForALoginIsReportedAsRefused() {
+	s.begun = Consent{ConnectionID: s.pending("alice", "primary"), AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+
+	said, report, err := s.reported(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Contains(said, `"status":"authorization_required"`)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: authorizationRequired, Refused: true}, report)
 }
 
 // TestALoginTheConversationCannotShowIsNotAskedFor: with no reply to show it on, the model is
@@ -260,7 +276,7 @@ func (s *ConnectorLoginSuite) TestALoginWhoseEndpointIsRefusedLogsWhy() {
 	said, _ := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
 
 	s.NotContains(said, "the test's reason")
-	s.Contains(logged.String(), "that resolves: the test's reason")
+	s.Contains(logged.String(), "that has a DNS record: the test's reason")
 }
 
 // refusedWithReason is an error whose message quotes the provider and whose log text is the
@@ -536,7 +552,7 @@ func (s *ConnectorLoginSuite) TestACallThroughALoginIsHeldForApprovalAsAnyOther(
 	s.Require().NoError(err)
 	s.Contains(said, "crm__whoami runs only once the user allows it")
 	s.Zero(s.provider.calls("primary"))
-	s.Equal("declined: nobody can approve it here", s.invocations(mine, 1)[0].ErrorMessage)
+	s.Equal("no person can approve the call in this session", s.invocations(mine, 1)[0].ErrorMessage)
 }
 
 // TestACallThroughALoginRecordsTheShapeOfTheToolsArguments: the row is the inner tool's
@@ -806,12 +822,19 @@ func (s *ConnectorLoginSuite) persisted(spec Spec) Spec {
 
 // The consent is shown on the call's own step and the call waits. Once the person connects, it
 // runs on their account and answers as though they had been connected all along.
+//
+// This is the hand-back of a consent finished on this router. The waiting call also reads its
+// connection every LoginPoll, and a read between connect and loginFinished would open the
+// binding first and leave loginFinished nothing to hand, so the poll is set past the test. The
+// poll's own path is TestALoginFinishedOnAnotherRouterIsPickedUpWhileTheCallWaits.
 func (s *ConnectorLoginSuite) TestACallWaitsForTheLoginOnItsStepAndRunsOnceConnected() {
 	mine := s.pending("alice", "primary")
 	expires := time.Now().Add(10 * time.Minute).UTC()
 	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", LaunchURL: "https://router.example/launch/attempt-alice",
 		HandoffToken: "handoff-alice", Name: "CRM", ExpiresAt: expires}
-	d := s.held()
+	manager := s.managerWith(fixtureRequestTimeout)
+	manager.options.Connectors.LoginPoll = time.Hour
+	d := s.heldOn(manager, s.config(s.chosen("crm", "whoami")))
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
@@ -852,6 +875,23 @@ func (s *ConnectorLoginSuite) TestADeclinedLoginEndsTheCallWithoutRunningIt() {
 		rows, err := s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: mine, Limit: 0, After: nil})
 		return err != nil || len(rows) > 0
 	}, 300*time.Millisecond, 50*time.Millisecond, "nothing reached the provider")
+}
+
+// TestADeclinedLoginIsReportedWithItsStatusOnly: the line of a call the person declined says
+// "declined", not the message the model reads.
+func (s *ConnectorLoginSuite) TestADeclinedLoginIsReportedWithItsStatusOnly() {
+	mine := s.pending("alice", "primary")
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM", ExpiresAt: time.Now().Add(10 * time.Minute)}
+	d := s.held()
+	ctx, report := agent.WithToolReport(s.ctx)
+
+	answer := s.callInBackground(ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.True(d.declineLogin("call-1"))
+	got := s.answerOf(answer)
+
+	s.Require().NoError(got.err)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: persistent.AuthorizationDeclined, Refused: true}, *report)
 }
 
 // The provider refused, or the person came back as another account. The attempt is spent, so
@@ -943,7 +983,7 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolOpensWithTheOtherTools() {
 	s.connect(mine, "primary")
 	_, finished, handed := d.loginFinished(s.ctx, "attempt-alice", mine)
 	got := s.answerOf(answer)
-	drifted, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	drifted, report, err := s.reported(d, "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().NoError(err)
 	listed, err := s.call(d, "crm__list_tools", `{}`)
 	s.Require().NoError(err)
@@ -955,6 +995,8 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolOpensWithTheOtherTools() {
 	s.Equal("you said hi", got.said)
 	s.Equal(persistent.AuthorizationConnected, s.endedOf("call-1"))
 	s.JSONEq(configWhoami, drifted)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report,
+		"the left-out tool's call is logged as refused")
 	s.JSONEq(`{"tools":[{"name":"echo","description":"Answers with the note it was sent.",`+
 		`"input_schema":{"type":"object","properties":{"note":{"type":"string"}}}}],`+
 		`"left_out":[{"name":"whoami","message":"`+configWhy+`"}]}`, listed)
@@ -977,9 +1019,10 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolPickedUpWhileTheCallWaitsS
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.Require().Equal(3*time.Second, loginPoll)
 	s.connect(mine, "primary")
 	got := s.answerOf(answer)
-	time.Sleep(loginPoll + time.Second)
+	time.Sleep(testLoginPoll + 150*time.Millisecond)
 
 	s.Require().NoError(got.err)
 	s.JSONEq(configWhoami, got.said)

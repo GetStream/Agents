@@ -27,11 +27,13 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -235,7 +237,7 @@ type Subscription struct {
 func (s *Service) Add(ctx context.Context, customerID string, wanted Subscription) (store.KnowledgeURL, error) {
 	namespace := strings.TrimSpace(wanted.Namespace)
 	if namespace == "" {
-		return store.KnowledgeURL{}, stack.Wrap(refused{errors.New("urls: a namespace is required, knowledge is never shared")})
+		return store.KnowledgeURL{}, stack.Wrap(refused{errors.New("namespace must not be empty")})
 	}
 	address, err := clean(wanted.URL)
 	if err != nil {
@@ -243,10 +245,10 @@ func (s *Service) Add(ctx context.Context, customerID string, wanted Subscriptio
 	}
 	// Why the check failed is not told: it would say what a name resolves to inside the router.
 	if s.publicURL(ctx, address) != nil {
-		return store.KnowledgeURL{}, stack.Wrap(refused{fmt.Errorf("urls: %s is not a public page that can be fetched", address)})
+		return store.KnowledgeURL{}, stack.Wrap(refused{errors.New("url must be a public page")})
 	}
 	if wanted.RefreshHours < 0 {
-		return store.KnowledgeURL{}, stack.Wrap(refused{fmt.Errorf("urls: refresh_hours cannot be negative, got %d", wanted.RefreshHours)})
+		return store.KnowledgeURL{}, stack.Wrap(refused{errors.New("refresh_hours must be 0 or higher")})
 	}
 
 	page, err := s.store.KnowledgeURLs.GetByURL(ctx, customerID, namespace, address)
@@ -424,6 +426,9 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 	// Checked again at each read: a name public when the page was added can resolve to a
 	// private address since, and a row stored before the check existed never passed it.
 	err = s.publicURL(ctx, page.URL)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errUnreachable, err)
+	}
 	if err == nil {
 		err = owned.Admit(ctx)
 	}
@@ -443,7 +448,7 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 		last = retried >= limit
 		s.logger.Warn("could not read a page into a knowledge base",
 			"url", page.URL, "namespace", page.Namespace, "attempt", retried+1, "error", err)
-		page.Error = reason(err)
+		page.Error, page.ErrorCode = reason(err)
 		if last {
 			page.State = store.KnowledgeURLFailed
 		}
@@ -502,7 +507,7 @@ func (s *Service) write(ctx context.Context, writer knowledge.Writer, page *stor
 	indexed := time.Now().UTC()
 	page.Title = read.Title
 	page.State = store.KnowledgeURLIndexed
-	page.Error = ""
+	page.Error, page.ErrorCode = "", ""
 	page.Passages = len(passages)
 	page.LastIndexedAt = &indexed
 	return nil
@@ -523,7 +528,11 @@ func (r refused) Error() string   { return r.err.Error() }
 func (r refused) Unwrap() []error { return []error{r.err, ErrRefused} }
 
 // errEmpty is a page read whole with no text on it.
-var errEmpty = errors.New("urls: there is nothing to read at the page")
+var errEmpty = errors.New("the page has no text")
+
+// errUnreachable is a page whose URL the check refused when the router read it. The text does
+// not tell the address or the reason, because these tell what a name resolves to in the router.
+var errUnreachable = errors.New("the router could not reach the page")
 
 // spendRefusals are the refusals of an admission that are the customer's own to read and to
 // fix. A spend check that could not be made is the router's, and reads as any other error.
@@ -531,18 +540,24 @@ var spendRefusals = []error{
 	policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit,
 }
 
-// reason is why a read failed, as the row tells the caller. A crawler's or a store's answer
-// names hosts and bodies, so only the reasons this package or a spend refusal wrote are kept.
-func reason(err error) string {
+// reason returns the text and the code of a failed read for the row. An answer of a crawler or
+// a store contains hosts and bodies, so reason returns only the texts that this package or a
+// spend refusal wrote. After any other failure, the router tries again. After the last try, it
+// reads the page again at the next refresh. When refresh_hours is 0, it does not read the page
+// again.
+func reason(err error) (text, code string) {
 	if errors.Is(err, errEmpty) {
-		return errEmpty.Error()
+		return errEmpty.Error(), errcode.DocumentUnreadable
+	}
+	if errors.Is(err, errUnreachable) {
+		return errUnreachable.Error(), errcode.InvalidRequest
 	}
 	for _, refusal := range spendRefusals {
 		if errors.Is(err, refusal) {
-			return refusal.Error()
+			return refusal.Error(), policy.Code(refusal)
 		}
 	}
-	return "urls: the page could not be read"
+	return "the router could not read the page", errcode.Unavailable
 }
 
 // kept is errRemoved once the page is no longer subscribed to.
@@ -562,17 +577,17 @@ func (s *Service) kept(ctx context.Context, page *store.KnowledgeURL) error {
 func clean(address string) (string, error) {
 	address = strings.TrimSpace(address)
 	if address == "" {
-		return "", stack.Wrap(errors.New("urls: a url is required"))
+		return "", stack.Wrap(errors.New("url must not be empty"))
 	}
 	parsed, err := url.Parse(address)
 	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("urls: %s is not a url: %w", address, err))
+		return "", stack.Wrap(fmt.Errorf("the url %q is not a valid URL", quote.Value(address)))
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", stack.Wrap(fmt.Errorf("urls: %s is not a page that can be fetched", address))
+		return "", stack.Wrap(fmt.Errorf("the url %q must start with http:// or https://", quote.Value(address)))
 	}
 	if parsed.Host == "" {
-		return "", stack.Wrap(fmt.Errorf("urls: %s names no host", address))
+		return "", stack.Wrap(fmt.Errorf("the url %q has no host", quote.Value(address)))
 	}
 	return address, nil
 }

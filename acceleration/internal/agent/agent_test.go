@@ -1,14 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"net/http"
 	"runtime"
 	"slices"
 	"strconv"
@@ -42,6 +45,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -868,12 +872,16 @@ func (m *stubMemory) writtenAs() memory.Scope {
 	return m.learnedAs
 }
 
-func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{Billed: memory.Billed{Requests: 1}}, nil
+}
+
+func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
 func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
@@ -1082,9 +1090,6 @@ type AgentSuite struct {
 	// floor is a chorus-asr server the agent asks about turns in floorMode, or nil.
 	floor     *audiofloor.Client
 	floorMode audiofloor.Mode
-	// earsPause has the stub transcriber stand in for chorus-asr's, which an acting agent
-	// has ask about its callers' pauses (pausingSTT).
-	earsPause bool
 	// earsSettlePanics, if set, has the stub transcriber panic when it is told to settle its
 	// words, once the channel is closed (panicsOnSettleSTT).
 	earsSettlePanics chan struct{}
@@ -1097,7 +1102,128 @@ type AgentSuite struct {
 }
 
 func TestAgentSuite(t *testing.T) {
-	suite.Run(t, new(AgentSuite))
+	parallel.RunParallelSuite(t, 8, func(int) *AgentSuite { return new(AgentSuite) })
+}
+
+func (s *AgentSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACallTheRouterRefusesItselfIsLoggedAsRefused":                           true,
+		"TestSoftBargeInPausesOnOnsetAndResumesOnContinue":                           true,
+		"TestSoftBargeInStaysMutedOnStopAndDropsCleanly":                             true,
+		"TestACallersToolFailureIsLoggedWithoutItsWords":                             true,
+		"TestACheckInHeldForTheNextVoiceIsSaidWhenOnlyTheAgentsOwnEchoIsTranscribed": true,
+		"TestAConnectorCallItsRunnerReportsFailedIsLoggedAsFailed":                   true,
+		"TestAConnectorCallThatAnsweredNamesItsConnector":                            true,
+		"TestAConnectorCallsErrorIsWhatItsRunnerReported":                            true,
+		"TestADropIsCountedOnceHoweverOftenTheQueueIsReadAfter":                      true,
+		"TestADropLandingAfterAnotherTurnTookTheFloorLeavesThatTurnPlaying":          true,
+		"TestAGreetingAStopWasRuledOnStillLetsTheHeldReplyGoOut":                     true,
+		"TestAGreetingIsRecordedAsALineSaid":                                         true,
+		"TestAGreetingThatSettlesThenGrowsDropsTheHeldReply":                         true,
+		"TestAHoldLineIsLoggedWithoutItsWords":                                       true,
+		"TestAJoinEndingAsTheConnectionComesUpTimesEachStageOnce":                    true,
+		"TestALineForADelegatedTaskIsAnUpdateAndALineForASilenceACheckIn":            true,
+		"TestALineInterruptedAndThenRefusedIsToldOnce":                               true,
+		"TestALoneGreetingAfterTheReplyReachedTheVoiceDropsItAsBefore":               true,
+		"TestALoneGreetingFromAnotherCallerDoesNotHoldTheReply":                      true,
+		"TestALoneGreetingKeepsTheUnheardReplyUntilItGrows":                          true,
+		"TestALoneGreetingLetsTheHeldReplyGoOutOnceItSettles":                        true,
+		"TestALoneGreetingRevisedStillHoldsTheUnheardReply":                          true,
+		"TestALoneGreetingThatGrowsIntoARequestDropsTheUnheardReply":                 true,
+		"TestALoneGreetingWhileAVoiceIsLostDropsItAsBefore":                          true,
+		"TestALongToolErrorIsCut":                                                    true,
+		"TestAMurmurAfterAHeldGreetingKeepsTheHold":                                  true,
+		"TestAMurmurIsRecordedAsABackchannel":                                        true,
+		"TestAMurmurOrAWordOfAssentLeavesTheReplyToPlay":                             true,
+		"TestANativeCallerTurnIsRecordedAsTheCallerAndParentsTheTurnsAfterIt":        true,
+		"TestANativeReplyTheModelStoppedAndTheAPIInterruptedIsToldOnce":              true,
+		"TestAQuestionAskedIntoSilenceIsLoggedAsACheckIn":                            true,
+		"TestAQueuedTurnNobodySaidMoreAfterIsAskedAsBefore":                          true,
+		"TestAQueuedTurnTheCallerCorrectedSinceIsAnsweredWithTheCorrection":          true,
+		"TestAReplyHeardBeforeTheDropLandsIsNotDropped":                              true,
+		"TestAReplyNobodySaidMoreOverPlaysAsBefore":                                  true,
+		"TestAReplyStartedBeforeTheRulingIsDroppedTheSameWay":                        true,
+		"TestAReplyStartedBeforeTheRulingIsNotUsedForWhatADroppedReplyOwes":          true,
+		"TestAReplyThatEndedWithNothingSaidIsNoReplyToDrop":                          true,
+		"TestAReplyTheCallerSaidMoreOverBeforeHearingAnyIsDropped":                   true,
+		"TestAResumedUtteranceRestatingAnsweredWordsPlusAMurmurLeavesTheReplyToPlay": true,
+		"TestAResumedUtteranceRestatingAnsweredWordsPlusNewWordsDropsTheReply":       true,
+		"TestASettledTurnOverTheAgentIsCountedByItsWords":                            true,
+		"TestASpeculativeCallerTurnIsRecordedAsTheCallerAndParentsTheTurnsAfterIt":   true,
+		"TestAStageThatFailedIsNotTimedWhenItsEndComesAfter":                         true,
+		"TestAStartUpStopsOnceAndNotAfterItEnded":                                    true,
+		"TestAToolAnsweredAsStillRunningIsLoggedSoWhenItComesBack":                   true,
+		"TestAToolCallIsLoggedWhenItComesBack":                                       true,
+		"TestAToolCancelledByTheCallerIsLoggedAsCancelled":                           true,
+		"TestAToolThatFailedIsLoggedAsAnError":                                       true,
+		"TestAToolThatRanOutOfTimeIsLoggedAsATimeout":                                true,
+		"TestATranscriberTheVendorRefusesIsTakenOverByTheNextModel":                  true,
+		"TestATurnTheAgentStartedNamesTheCallerTurnItFollows":                        true,
+		"TestAVoiceLostWhileAReplyIsHeldForAGreetingDropsIt":                         true,
+		"TestAnAnswerAHeldReplyWasPassingOnIsStillOwedOnceItIsDropped":               true,
+		"TestAnAnswerToDelegatedWorkIsRecordedAsAFollowUpToTheCallerTurn":            true,
+		"TestAnInterruptByTheAPIHasNoWords":                                          true,
+		"TestAnOverlapNoModelRuledOnInTimeSaysTheDeadlineStoppedTheAgent":            true,
+		"TestAnUtteranceIsLoggedWithWhatStartedItsTurn":                              true,
+		"TestAnUtteranceTakenIsLoggedWithWhatStartedItsTurn":                         true,
+		"TestAnUtteranceTheAgentLeftBehindIsNoOverlap":                               true,
+		"TestAnotherVoiceLeavesTheReplyToTheController":                              true,
+		"TestAudioDroppedDuringAModelSwitchStillCountsAsReceived":                    true,
+		"TestDropsCountedBeforeTheVoiceWasTakenAreNotCountedAgain":                   true,
+		"TestFinalWordsOverAReplyNobodyHeardDropIt":                                  true,
+		"TestFlowRulingsAreCountedByWhoseAnswerWasUsed":                              true,
+		"TestHowLongAReplyPlayedBeforeAnInterruptionIsMeasured":                      true,
+		"TestInboundAudioAndTranscriptsAreCountedForTheRouter":                       true,
+		"TestOnlyTheLatestTurnsKeepTheirOrigin":                                      true,
+		"TestRelatedOverlapShortensThenAnswersTheAddition":                           true,
+		"TestSayingMoreBeforeAnyReplyIsHeardAnswersARunningToolStillRunning":         true,
+		"TestSayingMoreBeforeAnyReplyIsHeardCancelsAToolWhoseBindingAsksForIt":       true,
+		"TestTheControllerIsNotAskedAboutAGreetingAHeldReplyAnswers":                 true,
+		"TestTheFinishLineSaysWhatTheEdgeQueueDidWithTheUtterance":                   true,
+		"TestTheFloorModelStoppingOnAHeldGreetingLeavesTheReply":                     true,
+		"TestTheIntroductionOfAWarmTransferIsRecordedAsAHandoffToTheCallerTurn":      true,
+		"TestTheSameGreetingInANewUtteranceLetsTheHeldReplyGoOut":                    true,
+		"TestTwoUtterancesPublishedAtOnceAreCountedOpenTogether":                     true,
+		"TestTwoUtterancesPublishedAtOnceAreWarnedAboutOnce":                         true,
+		"TestTwoWordsOfAssentLeaveTheReplyToTheController":                           true,
+		"TestUtterancesPublishedOneAfterAnotherAreNoOverlap":                         true,
+		"TestWhatIsSaidAroundAToolActingOnChorusASRIsTheAgentsOwnTurn":               true,
+		"TestWhatIsSaidAroundAToolActingWithAnotherTranscriberIsTheAgentsOwnTurn":    true,
+		"TestWhatIsSaidAroundAToolIsSaidAsBefore":                                    true,
+		// turn_latency_test.go reads exact deltas from global turnLatencySeconds histogram.
+		"TestACallerTurnIsObservedAtEachOfItsLatencies":                                      true,
+		"TestALegATurnNeverReachedIsNotObserved":                                             true,
+		"TestAReplyInterruptedBeforeItsAudioIsNotObserved":                                   true,
+		"TestAReplyInterruptedAfterItsAudioIsStillObserved":                                  true,
+		"TestATurnIsObservedOnThePipelineItStartedOn":                                        true,
+		"TestATurnTheAgentStartedIsNotObserved":                                              true,
+		"TestANativeTurnIsObservedAsNative":                                                  true,
+		"TestTheLegsFromSpeechEndCarryNoFloatNoise":                                          true,
+		"TestACallerTurnAnsweredThroughADelegateIsObservedAtTheAnswer":                       true,
+		"TestADelegatedTurnWithAFillerIsObservedOnceAtTheFiller":                             true,
+		"TestAGreetingAddsNoObservation":                                                     true,
+		"TestALineSaidOnItsOwnDoesNotEndTheWaitForADelegatedAnswer":                          true,
+		"TestACallerTurnSpokenOverBeforeItsAnswerIsNotObserved":                              true,
+		"TestACallerTurnStillWaitingWhenTheCallEndsIsReportedUnobserved":                     true,
+		"TestATurnWhoseDelegateAnsweredFirstIsObservedAtTheAnswer":                           true,
+		"TestAWrittenTurnThatHandsWorkOverIsReportedAtOnce":                                  true,
+		"TestACallerTurnThatSaidNothingAndHandedNothingOnIsReportedAtOnce":                   true,
+		"TestACallerTurnThatOnlyCalledAToolIsObservedAtTheHoldLine":                          true,
+		"TestACallerTurnThatOnlyCalledAToolIsObservedAtTheToolsAnswer":                       true,
+		"TestADelegatedTurnIsObservedAtTheUpdateSaidWhileItRuns":                             true,
+		"TestAToolsReplyThatCallsAnotherToolIsReportedWhenDone":                              true,
+		"TestAScheduledTaskThatOnlyCallsAToolIsNotObserved":                                  true,
+		"TestAScheduledTaskThatHandsWorkToTheSubagentIsNotObserved":                          true,
+		"TestAScheduledTaskAnsweredWithWordsIsNotObserved":                                   true,
+		"TestLateAudioOfALostVoiceDoesNotEndTheCallersWait":                                  true,
+		"TestANativeCallerTurnAnsweredThroughADelegateIsObservedAtTheReplyAfter":             true,
+		"TestANativeCallerTurnWaitingOnTheSubagentIsNotAnsweredByATypedTurnsReply":           true,
+		"TestANativeCallerTurnTypedOverBeforeItHandsWorkOnIsNotAnsweredByTheTypedTurnsReply": true,
+		"TestANativeReplyAnsweringACallStillRunningIsRecordedAsThatCallsWork":                true,
+		"TestANativeCallerTurnThatSpokeBeforeItDelegatedIsObservedOnceAtItsOwnAudio":         true,
+		"TestAnApprovedCallIsLoggedUnderItsOwnName":                                          true,
+		"TestAnUpdateSaidWhileTheFillerWaitsOnTheTrackKeepsTheFillersWait":                   true,
+	}
 }
 
 func (s *AgentSuite) SetupTest() {
@@ -1133,7 +1259,7 @@ func (s *AgentSuite) SetupTest() {
 	s.duplex = DuplexOptions{}
 	s.speculates = false
 	s.unified = false
-	s.floor, s.floorMode, s.earsPause = nil, "", false
+	s.floor, s.floorMode = nil, ""
 	s.earsSettlePanics = nil
 	s.performing = ""
 	s.voiceName = ""
@@ -1319,9 +1445,6 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		}
 		if opened > 1 && s.earsAfter != nil {
 			return s.earsAfter, nil
-		}
-		if s.earsPause {
-			return pausingSTT{s.ears}, nil
 		}
 		if s.earsSettlePanics != nil {
 			return panicsOnSettleSTT{stubSTT: s.ears, release: s.earsSettlePanics}, nil
@@ -1563,19 +1686,48 @@ func (s *AgentSuite) replyWentOut() {
 	}, "the reply never went out")
 }
 
-// actsOnChorusASR has the agent joined next act on the chorus-asr model, at a server that
-// never answers, so the flow controller rules every turn the model is asked about, with the
-// stub transcriber standing in for chorus-asr's (pausingSTT).
-func (s *AgentSuite) actsOnChorusASR() {
-	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
-	s.earsPause = true
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// inMemoryChorusASR returns a chorus-asr client backed by an in-memory RoundTripper (no TCP
+// sockets, so it runs cleanly inside synctest fake-clock tests too) that ends free-floor pauses
+// immediately and shortens over-agent pauses.
+func inMemoryChorusASR() *audiofloor.Client {
+	return audiofloor.New("http://chorus.test", audiofloor.PCM, &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var body string
+			switch r.URL.Path {
+			case "/v1/info":
+				body = floorInfo
+			case "/v1/agents":
+				body = `{"agent":"a"}`
+			case "/v1/decide":
+				raw, _ := io.ReadAll(r.Body)
+				switch {
+				case bytes.Contains(raw, []byte(`"unfinished":true`)):
+					body = `{"answer":"continue","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+				case bytes.Contains(raw, []byte(`"speaking":true`)):
+					body = `{"answer":"shorten","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"shorten"}}`
+				default:
+					body = endsAtOnce
+				}
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	})
 }
 
-// pausingSTT is the stub transcriber standing in for chorus-asr's, which an acting agent has
-// ask about its callers' pauses (audiofloor.Pauses). It asks about none.
-type pausingSTT struct{ *stubSTT }
-
-func (pausingSTT) AskOnPauses(audiofloor.Asker) {}
+// actsOnChorusASR has the agent joined next act on an in-memory chorus-asr floor model.
+func (s *AgentSuite) actsOnChorusASR() {
+	s.floor, s.floorMode = inMemoryChorusASR(), audiofloor.Act
+}
 
 // panicsOnSettleSTT is a stub transcriber that can be told to settle its words. When it is
 // told, it waits until release is closed and then panics, like a provider with a bug in it.
@@ -1597,6 +1749,23 @@ func (s *AgentSuite) says(participant stt.Participant, text string) {
 
 // saysAfter reports a settled turn the transcriber spent the given time deciding on.
 func (s *AgentSuite) saysAfter(participant stt.Participant, text string, processingMs float64) {
+	if s.floor != nil && s.floorMode == audiofloor.Act {
+		line := &callerLine{s: s, participant: participant}
+		line.sayPaced(300, false, 0)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard the caller")
+		line.sayPaced(400, true, 0)
+		s.eventually(func() bool { return len(s.edge.inbound) == 0 }, "the agent never read the voiced audio")
+		s.ears.emitter.Send(stt.Transcript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			Language:         "en",
+			Confidence:       1,
+			ProcessingTimeMs: processingMs,
+		})
+		line.sayPaced(260, false, 0)
+		return
+	}
 	s.ears.emitter.Send(stt.Transcript{
 		Participant:      participant,
 		Mode:             stt.ModeFinal,
@@ -1859,8 +2028,9 @@ func (s *AgentSuite) TestSomebodyLeavingIsNoLongerKeptForTheAudioFloor() {
 		v := s.agent.audioFloor
 		v.mu.Lock()
 		defer v.mu.Unlock()
-		_, ok := v.streams[participant.ID]
-		return ok
+		_, inStreams := v.streams[participant.ID]
+		_, inFloors := v.floors[participant.ID]
+		return inStreams || inFloors
 	}
 	s.speak(participant)
 	s.eventually(kept, "the audio never reached what the model hears")
@@ -2397,6 +2567,46 @@ func (s *AgentSuite) TestAReplyIsSpokenSentenceBySentence() {
 	s.Len(ids, 1, "one turn is one utterance for a streaming voice")
 }
 
+func (s *AgentSuite) TestStreamingDeltasPreserveWordSeparationAcrossSentences() {
+	s.join(true)
+	s.model.reply = []string{"Hello there. ", "How are you? ", "Glad to help."}
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.says(participant, "hello")
+
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "the reply never finished")
+
+	spoken := s.voice.spoken()
+	s.Require().Len(spoken, 4)
+	s.Equal("Hello there.", spoken[0].Text)
+	s.Equal(" How are you?", spoken[1].Text)
+	s.Equal(" Glad to help.", spoken[2].Text)
+	s.Empty(spoken[3].Text)
+	s.True(spoken[3].Final)
+	s.Equal("Hello there. How are you? Glad to help.", said(spoken),
+		"streaming providers that concatenate deltas verbatim must not lose spaces between sentences")
+}
+
+func (s *AgentSuite) TestStreamingDeltasPreserveNewlineSeparationWithoutFabricatingSpacesForCJK() {
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+	s.speak(participant)
+
+	s.model.reply = []string{"First line here.\n", "Second line follows."}
+	s.says(participant, "english newline")
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "first reply never finished")
+	s.Equal("First line here. Second line follows.", said(s.voice.spoken()),
+		"newline-delimited sentences must preserve word separation")
+
+	before := len(s.voice.spoken())
+	s.model.reply = []string{"你好世界，今天天气真好。明天见！"}
+	s.says(participant, "cjk")
+	s.eventually(func() bool { return countOf[Responded](s.reported()) == 2 }, "cjk reply never finished")
+	s.Equal("你好世界，今天天气真好。明天见！", said(s.voice.spoken()[before:]),
+		"CJK sentences with no original spaces must not get fabricated ASCII spaces")
+}
+
 func (s *AgentSuite) TestAStreamingVoiceReceivesADecimalAsOneTextRequest() {
 	s.join(true)
 	s.model.reply = []string{"That comes to 12.", "63."}
@@ -2600,18 +2810,36 @@ func (s *AgentSuite) TestAnIDInALinkThePersonWroteIsPassedOn() {
 	s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "the channel in the link the person wrote was refused")
 }
 
-func (s *AgentSuite) TestAnIDSummarisedAwayIsStillOneAToolReturned() {
-	// A lookup returns a member ID and a compaction then summarises the result away. A later
-	// call with that ID still names an ID a tool returned, because the call's record keeps it.
-	tools := []string{"find_member_by_phone", "get_member", "renew_loan"}
+func (s *AgentSuite) TestACallersIDWithoutItsKindWordIsPassedOn() {
+	s.runner = &stubToolRunner{result: `{"status":"shipped"}`}
+	s.tools = harness.Tools{Tools: []harness.Tool{{
+		Name:        "get_order_status",
+		Description: "look up an order",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"order_id": map[string]any{"type": "string"}}},
+	}}}
+	s.joinText()
+	s.model.reply = []string{"Let me check."}
+	s.model.then = []string{"It has shipped."}
+	s.asksFor("get_order_status", `{"order_id":"ORD-4821"}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "Has ORD-4821 shipped yet?", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "the caller's order ID was refused")
+}
+
+func (s *AgentSuite) TestATransferNumberSummarisedAwayIsStillOneAToolReturned() {
+	// A lookup returns a transfer number and a compaction then summarises the result away. A
+	// later transfer to that number still names a number a tool returned, because the call's
+	// record keeps it.
 	looked := []llm.Message{
-		{Role: llm.User, Content: "It's five five five dash zero one nine dash four four one six."},
-		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_member_by_phone"}}},
-		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"member_id": "MB7310", "full_name": "Robin Hale"}`},
-		{Role: llm.Assistant, Content: "I found your library card, Robin."},
+		{Role: llm.User, Content: "Can you put me through to sales?"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department"}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"department": "Sales", "phone": "+15550100199"}`},
+		{Role: llm.Assistant, Content: "I found the sales line."},
 	}
 	recent := []llm.Message{
-		{Role: llm.User, Content: "Can you renew my loan for two more weeks?"},
+		{Role: llm.User, Content: "Go ahead and transfer me now."},
 	}
 	emitter := NewEmitter(eventBuffer)
 	defer emitter.Close()
@@ -2619,16 +2847,16 @@ func (s *AgentSuite) TestAnIDSummarisedAwayIsStillOneAToolReturned() {
 		emitter: emitter,
 		history: append(append([]llm.Message(nil), looked...), recent...),
 	}
-	agent.applyCompaction(harness.Compacted{Prefix: looked, Summary: "Robin Hale asked to renew a loan."})
-	renewal := llm.ToolCall{Name: "renew_loan", Arguments: `{"member_id":"MB7310","branch_id":"BR4","weeks":2}`}
+	agent.applyCompaction(harness.Compacted{Prefix: looked, Summary: "Caller asked to reach sales."})
+	transfer := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
 
-	_, _, _, unfound := unfoundID(harness.WithoutNotes(agent.History()), renewal, tools, "")
-	s.True(unfound, "the model's history no longer holds the result")
-	_, _, _, unfound = unfoundID(agent.record(), renewal, tools, "")
-	s.False(unfound, "the call's record still does")
+	_, unsourced := unsourcedTransfer(harness.WithoutNotes(agent.History()), transfer, "", nil)
+	s.True(unsourced, "the model's history no longer holds the result")
+	_, unsourced = unsourcedTransfer(agent.record(), transfer, "", nil)
+	s.False(unsourced, "the call's record still does")
 
 	summary := harness.WithoutNotes(agent.History())[:2]
-	agent.applyCompaction(harness.Compacted{Prefix: harness.WithoutNotes(agent.History())[:3], Summary: "Still Robin Hale."})
+	agent.applyCompaction(harness.Compacted{Prefix: harness.WithoutNotes(agent.History())[:3], Summary: "Still transferring to sales."})
 	s.Equal(slices.Concat(looked, summary, recent, harness.WithoutNotes(agent.History())), agent.record(),
 		"what each compaction took is kept once, in the order it happened, ahead of the history")
 }
@@ -3958,8 +4186,7 @@ func (s *AgentSuite) TestACorrectionOverAnAnswerIsAnsweredAndTheAnswerIsNotSaidA
 		s.stopsOver(participant, answer, "No wait,")
 		model := s.model
 		s.never(func() bool { return len(model.requests()) > 2 }, "the answer started over while the caller was talking")
-		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2,
-			Text: "No wait, I meant Lisbon, not Porto.", Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+		s.says(participant, "No wait, I meant Lisbon, not Porto.")
 
 		s.eventually(func() bool { return len(model.requests()) == 3 }, "the caller was never answered")
 		reply := model.requests()[2]
@@ -3980,8 +4207,7 @@ func (s *AgentSuite) TestAStopOverAnAnswerIsNotFollowedByTheAnswerAgain() {
 		s.stopsOver(participant, answer, "Stop.")
 		// The reply model is asked whether the stop's words ask anything else, and says not.
 		s.model.reply, s.model.then = []string{"[ignore]"}, []string{"[ignore]"}
-		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2,
-			Text: "Stop.", Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+		s.says(participant, "Stop.")
 		s.eventually(func() bool {
 			return slices.ContainsFunc(s.reported(), func(event Event) bool {
 				d, ok := event.(Decided)
@@ -5039,8 +5265,7 @@ func (s *AgentSuite) TestAStopOverAToolFollowUpIsSpentOnWhatTheReplyBehindItSaid
 		pauseAsker{s.agent}.Overheard(participant, stop)
 		s.eventually(func() bool { return s.agent.abandonedTurn(reply) && s.agent.abandonedTurn(toolTurn) }, "the stop was not acted on")
 
-		s.ears.emitter.Send(stt.Transcript{Participant: participant, Mode: stt.ModeFinal, Utterance: 2, Text: "Wait.",
-			Provider: audiofloor.ProviderName, Language: "en", Confidence: 1})
+		s.says(participant, "Wait.")
 		s.eventually(func() bool {
 			return slices.ContainsFunc(s.reported(), func(event Event) bool {
 				d, ok := event.(Decided)
@@ -5212,7 +5437,7 @@ func (s *AgentSuite) TestTheContractIsKeptWhicheverTranscriberHearsTheCaller() {
 
 	s.edge.attending <- Attendance{Participant: participant, Joined: false}
 	s.eventually(func() bool { return !listening() }, "the caller who left is still listened to")
-	s.ears, s.earsPause = newStubSTT(), false
+	s.ears = newStubSTT()
 	s.edge.attending <- Attendance{Participant: participant, Joined: true}
 	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 }, "the caller never came back")
 	s.speak(participant)
@@ -5518,8 +5743,8 @@ func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoin
 	err := agent.Join(s.ctx)
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's to change")
-	s.EqualError(err, "agent: start stt: routing: stub/batch is a batch model for recordings, not live calls; "+
-		"for a live call name stub/stub-model")
+	s.EqualError(err, `the stt model of the session cannot start: the model "stub/batch" is a batch model for recordings: `+
+		`for a live call, use "stub/stub-model"`)
 	s.Zero(built.Load(), "nothing was built, so no vendor was dialled")
 	s.False(s.edge.joined, "the call was never joined, so no frame is heard and refused")
 }
@@ -9429,11 +9654,15 @@ func (s *AgentSuite) TestWordsPutAfterAFailoverCarryTheirFloorChecks() {
 	s.actsOnChorusASR()
 	s.join(true)
 	participant := stt.Participant{ID: "alice"}
-	s.speak(participant)
+	line := &callerLine{s: s, participant: participant}
+	line.sayPaced(300, false, 0)
 	s.eventually(func() bool { return s.listening(participant.ID) }, "the caller is not listened to")
-	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Source: 1, Utterance: 3, At: time.Now(), Paused: 300 * time.Millisecond})
+	line.sayPaced(400, true, 0)
+	s.eventually(func() bool { return len(s.edge.inbound) == 0 }, "the agent never read the voiced audio")
+	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Source: 1, Utterance: 1, At: time.Now(), Paused: 300 * time.Millisecond})
 	s.transcribes(s.ears, participant, stt.ModeReplacement, 3, "book a table")
 	s.transcriberRefuses()
+	line.sayPaced(260, false, 0)
 
 	s.eventually(func() bool {
 		s.agent.audioFloor.mu.Lock()

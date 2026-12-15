@@ -1,12 +1,16 @@
 package anthropic
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +22,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
+	"github.com/anthropics/anthropic-sdk-go/vertex"
+	"golang.org/x/oauth2/google"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -43,17 +49,20 @@ const defaultMaxTokens = 64000
 //
 // A reasoning effort goes out as output_config.effort on the models that take one
 // (efforts), and a replayed turn's thinking as the signed blocks it came as (withThinking).
-// Not carried over from the compatibility endpoint: temperature (Claude 4.7 and later
-// refuse any but the default) and JSON modes (the endpoint ignored them; callers already
-// check what comes back).
+// A JSON Schema answer goes out as output_config.format on the models that hold to one
+// (schemaModels). Not carried over from the compatibility endpoint: temperature (Claude 4.7
+// and later refuse any but the default) and a bare JSON object, which the Messages API has no
+// mode for: without a schema, Claude is only told in the prompt, and Sonnet 5.5 answered
+// in prose first when it did not think.
 type LLM struct {
 	model        string
 	baseURL      string
 	client       anthropic.Client
 	capabilities llm.Capabilities
 	// systemTurns is whether this model takes a system message in the middle of the
-	// conversation (systemTurnModels).
-	systemTurns bool
+	// conversation (systemTurnModels), and relayedSystemTurns whether it takes one the
+	// caller sent as one (relayedSystemTurnModels).
+	systemTurns, relayedSystemTurns bool
 
 	mu sync.Mutex
 	// inFlight cancels the responses that have not settled, so closing the provider
@@ -66,38 +75,89 @@ type LLM struct {
 // defaultMessagesBaseURL is Anthropic's endpoint, the one the SDK itself defaults to.
 const defaultMessagesBaseURL = "https://api.anthropic.com/"
 
-func newMessages(options Options) (*LLM, error) {
-	keys := keypool.FromEnv(options.APIKey, apiKeyEnvVar)
-	if keys.Len() == 0 {
-		return nil, stack.Wrap(errors.New("anthropic: api key is required"))
+const vertexScope = "https://www.googleapis.com/auth/cloud-platform"
+
+// vertexLocation reports whether rawURL points at a Google Cloud Vertex AI regional host
+// (such as https://europe-west4-aiplatform.googleapis.com or https://aiplatform.eu.rep.googleapis.com)
+// and returns its location.
+func vertexLocation(rawURL string) (string, bool) {
+	if rawURL == "" {
+		return "", false
 	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "aiplatform.eu.rep.googleapis.com" {
+		return "eu", true
+	}
+	if location, ok := strings.CutSuffix(host, "-aiplatform.googleapis.com"); ok && location != "" {
+		return location, true
+	}
+	return "", false
+}
+
+func newMessages(options Options) (*LLM, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	clientOptions := []option.RequestOption{
-		// The client reads ANTHROPIC_* itself unless told not to, which would let a stray
-		// ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL override what was configured here.
-		option.WithoutEnvironmentDefaults(),
-		option.WithAPIKey(keys.Peek()),
-		option.WithHTTPClient(keys.WrapDoer(nil, keypool.Header("X-Api-Key", ""))),
+
+	var clientOptions []option.RequestOption
+	baseURL := options.BaseURL
+
+	if location, ok := vertexLocation(options.BaseURL); ok {
+		if options.CustomerKey {
+			return nil, stack.Wrap(errors.New("anthropic: customer API keys are not supported on Vertex AI endpoints"))
+		}
+		projectID := cmp.Or(options.ProjectID, os.Getenv("VERTEX_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"))
+		if projectID == "" {
+			return nil, stack.Wrap(errors.New("anthropic: VERTEX_PROJECT_ID is required for Vertex AI endpoints"))
+		}
+		creds := options.VertexCredentials
+		if creds == nil {
+			var err error
+			creds, err = google.FindDefaultCredentials(context.Background(), vertexScope)
+			if err != nil {
+				return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+			}
+		}
+		clientOptions = []option.RequestOption{
+			option.WithoutEnvironmentDefaults(),
+			vertex.WithCredentials(context.Background(), location, projectID, creds),
+		}
+	} else {
+		keys := keypool.FromEnv(options.APIKey, apiKeyEnvVar)
+		if keys.Len() == 0 {
+			return nil, stack.Wrap(errors.New("anthropic: api key is required"))
+		}
+		clientOptions = []option.RequestOption{
+			// The client reads ANTHROPIC_* itself unless told not to, which would let a stray
+			// ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL override what was configured here.
+			option.WithoutEnvironmentDefaults(),
+			option.WithAPIKey(keys.Peek()),
+			option.WithHTTPClient(keys.WrapDoer(nil, keypool.Header("X-Api-Key", ""))),
+		}
+		// The SDK's own default, named so the host a call went to can be logged.
+		if baseURL == "" {
+			baseURL = defaultMessagesBaseURL
+		}
+		clientOptions = append(clientOptions, option.WithBaseURL(baseURL))
+		if options.WorkspaceID != "" {
+			clientOptions = append(clientOptions, option.WithHeader(workspaceHeader, options.WorkspaceID))
+		}
 	}
-	// The SDK's own default, named so the host a call went to can be logged.
-	if options.BaseURL == "" {
-		options.BaseURL = defaultMessagesBaseURL
-	}
-	clientOptions = append(clientOptions, option.WithBaseURL(options.BaseURL))
-	if options.WorkspaceID != "" {
-		clientOptions = append(clientOptions, option.WithHeader(workspaceHeader, options.WorkspaceID))
-	}
+
 	return &LLM{
 		model:   options.Model,
-		baseURL: options.BaseURL,
+		baseURL: baseURL,
 		client:  anthropic.NewClient(clientOptions...),
 		// Every current Claude model reads images. High is the API's own default effort,
 		// so naming it changes nothing for a request that names none.
-		capabilities: llm.Capabilities{InputModalities: []string{llm.ModalityImage}, CacheTTLs: []time.Duration{5 * time.Minute, time.Hour}, ReasoningEfforts: efforts(options.Model), DefaultEffort: defaultEffort(options.Model), ToolChoices: toolChoices(options.Model)},
-		systemTurns:  takesSystemTurns(options.Model),
-		inFlight:     map[uint64]context.CancelFunc{},
+		capabilities:       llm.Capabilities{InputModalities: []string{llm.ModalityImage}, CacheTTLs: []time.Duration{5 * time.Minute, time.Hour}, ReasoningEfforts: efforts(options.Model), DefaultEffort: defaultEffort(options.Model), ToolChoices: toolChoices(options.Model), JSONSchema: holdsToSchema(options.Model)},
+		systemTurns:        takesSystemTurns(systemTurnModels, options.Model),
+		relayedSystemTurns: takesSystemTurns(relayedSystemTurnModels, options.Model),
+		inFlight:           map[uint64]context.CancelFunc{},
 	}, nil
 }
 
@@ -114,12 +174,43 @@ func toolChoices(model string) []string {
 	return nil
 }
 
+// schemaModels hold an answer to a JSON Schema sent as output_config.format, by the API's
+// structured outputs page (platform.claude.com/docs/en/build-with-claude/structured-outputs),
+// checked on 7 December 2026. That is every model the API still serves; Sonnet 4.5, Opus 4.1
+// and older are retired and not on it.
+//
+// The page has one exception it cannot see from here: an organization that encrypts with its
+// own key (CMEK) has structured outputs turned off on Fable and Mythos. Nothing in a request
+// says whether the organization behind its key does, so the schema goes out regardless.
+var schemaModels = []string{
+	"claude-fable-5", "claude-mythos-5", "claude-mythos-preview", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5",
+	"claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-haiku-4-5",
+}
+
+func holdsToSchema(model string) bool {
+	family := datedModel.ReplaceAllString(model, "")
+	return slices.ContainsFunc(schemaModels, func(prefix string) bool { return strings.HasPrefix(family, prefix) })
+}
+
 // systemTurnModels take a system message after a user turn mid-conversation and follow it,
 // without disturbing the cached prefix before it. The API takes one from more models than
 // these, but Sonnet 5.5 followed one in 6 of 9 tries and Haiku 5.5 in 1 of 8, against every
 // try when it was told on the user's side; the Opus models followed every one. Any other
 // model, measured or not, is told on the user's side, as it always was.
 var systemTurnModels = []string{"claude-opus-5-5", "claude-opus-5"}
+
+// relayedSystemTurnModels also keep a system turn the caller sent as one (llm.Message.Relayed)
+// a system message: that caller wrote its prompt for the turn, as Claude Code does.
+var relayedSystemTurnModels = append([]string{"claude-sonnet-5-5"}, systemTurnModels...)
+
+// betas are the anthropic-beta values a caller may pass on. Any other is dropped: one may
+// change the stream this package reads (thinking-display-updates does) or how a request is
+// billed (context-1m).
+var betas = []string{
+	"claude-code-20250219", "interleaved-thinking-2025-05-14", "context-management-2025-06-27",
+	llm.PerTurnControlBeta, "mid-conversation-tool-changes-2026-07-01",
+	"thinking-token-count-2026-05-13", "effort-2025-11-24",
+}
 
 // xhighModels and maxModels take the efforts above high, by the API's effort page
 // (platform.claude.com/docs/en/build-with-claude/effort): xhigh and max on the first, max
@@ -159,8 +250,8 @@ func defaultEffort(model string) string {
 // datedModel is a model name pinned to a snapshot date, which is the same model.
 var datedModel = regexp.MustCompile(`-\d{8}$`)
 
-func takesSystemTurns(model string) bool {
-	return slices.Contains(systemTurnModels, datedModel.ReplaceAllString(model, ""))
+func takesSystemTurns(models []string, model string) bool {
+	return slices.Contains(models, datedModel.ReplaceAllString(model, ""))
 }
 
 // Client exposes the underlying SDK client.
@@ -198,7 +289,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
 
-	upstream := l.client.Messages.NewStreaming(requestCtx, l.params(params))
+	upstream := l.client.Messages.NewStreaming(requestCtx, l.params(params), passedOn(params.Anthropic)...)
 	if err := upstream.Err(); err != nil {
 		_ = upstream.Close()
 		cancel()
@@ -503,6 +594,33 @@ func incomplete(reason anthropic.StopReason) string {
 	}
 }
 
+// passedOn sends the caller's betas this package supports, and its thinking and
+// context_management objects as given. The driver never sets either itself, and the SDK's
+// Messages params have no field for context_management.
+func passedOn(asked llm.AnthropicParams) []option.RequestOption {
+	var options []option.RequestOption
+	var kept []string
+	for _, beta := range asked.Betas {
+		if slices.Contains(betas, beta) {
+			kept = append(kept, beta)
+		}
+	}
+	if len(kept) > 0 {
+		options = append(options, option.WithHeader("anthropic-beta", strings.Join(kept, ",")))
+	}
+	if asked.Thinking != nil {
+		thinking := maps.Clone(asked.Thinking)
+		if thinking["display"] == "updates" { // needs thinking-display-updates, never passed on
+			delete(thinking, "display")
+		}
+		options = append(options, option.WithJSONSet("thinking", thinking))
+	}
+	if asked.ContextManagement != nil {
+		options = append(options, option.WithJSONSet("context_management", asked.ContextManagement))
+	}
+	return options
+}
+
 // params builds the Messages request from the Responses-shaped one.
 func (l *LLM) params(request llm.ResponseParams) anthropic.MessageNewParams {
 	params := anthropic.MessageNewParams{
@@ -517,7 +635,10 @@ func (l *LLM) params(request llm.ResponseParams) anthropic.MessageNewParams {
 	}
 	// Only a named effort goes out: unnamed, the API applies its own (DefaultEffort).
 	if effort := request.Reasoning.Effort; effort != "" {
-		params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffort(effort)}
+		params.OutputConfig.Effort = anthropic.OutputConfigEffort(effort)
+	}
+	if schema := l.capabilities.Schema(request.Text); schema != nil {
+		params.OutputConfig.Format = anthropic.JSONOutputFormatParam{Schema: schema.Schema}
 	}
 
 	input := openaicompat.StrictToolOrder(request.Input)
@@ -529,7 +650,7 @@ func (l *LLM) params(request llm.ResponseParams) anthropic.MessageNewParams {
 		input = input[1:]
 	}
 	for i, message := range input {
-		if message.Role == llm.System && l.systemTurns && systemTurnFits(params.Messages, input[i+1:]) {
+		if message.Role == llm.System && (l.systemTurns || message.Relayed && l.relayedSystemTurns) && systemTurnFits(params.Messages, input[i+1:]) {
 			params.Messages = appendSystem(params.Messages, message)
 			continue
 		}
@@ -543,6 +664,9 @@ func (l *LLM) params(request llm.ResponseParams) anthropic.MessageNewParams {
 		}
 		if tool.Description != "" {
 			definition.Description = param.NewOpt(tool.Description)
+		}
+		if tool.DeferLoading {
+			definition.DeferLoading = param.NewOpt(true)
 		}
 		params.Tools = append(params.Tools, anthropic.ToolUnionParam{OfTool: &definition})
 	}
@@ -749,7 +873,7 @@ func appendMessage(messages []anthropic.MessageParam, message llm.Message) []ant
 // a block before any call goes after the bytes of text that preceded it (AfterText), which
 // splits the text into the blocks it came as, and a block after a call goes straight after
 // that call. The API refuses a turn whose thinking was moved, edited or left out between two
-// kept blocks, so an unsigned block (which it refuses too) is the only one dropped. Positions
+// kept blocks, so an unsigned block or another provider's (which it refuses too) is all it drops. Positions
 // are checked where they arrive (the socket's respond frame); the bounds here only keep a
 // slice in range.
 func withThinking(text string, calls []anthropic.ContentBlockParamUnion, thinking []llm.ReasoningBlock) []anthropic.ContentBlockParamUnion {
@@ -764,7 +888,8 @@ func withThinking(text string, calls []anthropic.ContentBlockParamUnion, thinkin
 	think := func(after int) {
 		for ; next < len(thinking) && min(thinking[next].AfterToolCalls, len(calls)) <= after; next++ {
 			block := thinking[next]
-			if block.Redacted == "" && block.Signature == "" {
+			if block.Redacted == "" && (block.Signature == "" || block.Signature == llm.PlainSignature ||
+				strings.HasPrefix(block.Signature, llm.OpenAISignaturePrefix)) {
 				continue
 			}
 			if after == 0 {

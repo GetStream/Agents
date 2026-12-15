@@ -230,12 +230,9 @@ func userIDs(entries []UserPolicyEntry) []string {
 	return ids
 }
 
-// staff is Stream staff calling the management API with the manage key.
+// staff is Stream staff calling the management API with a Manage JWT.
 func (s *PoliciesSuite) staff() *testClient {
-	return &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-	}}
+	return s.staffClient()
 }
 
 // customerPolicyPath is where staff reach one of the suite's organization's policies.
@@ -260,7 +257,7 @@ func (s *PoliciesSuite) TestStaffSetAQuotaThroughManage() {
 	entries := s.auditOf("user:" + store.UserScopeID(s.customerID(), "ann lee"))
 	s.Require().Len(entries, 1)
 	s.Equal(AuditSource(store.AuditSourceManage), entries[0].Source)
-	s.Equal(http.StatusUnauthorized, staff.with(manageKeyHeader, "").do(http.MethodGet, path, nil, nil))
+	s.Equal(http.StatusUnauthorized, staff.without("Authorization").do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, path, nil, nil), "an app's own credential is no manage key")
 }
 
@@ -285,10 +282,10 @@ func (s *PoliciesSuite) TestStaffWriteAUsersPolicyByTheCustomersRules() {
 
 	status, failure := s.staff().failure(http.MethodPut, path, map[string]any{"prompt_injection": true})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "a user's policy holds a quota only")
+	s.Contains(failure, "a user policy can have only quota")
 	status, failure = s.staff().failure(http.MethodPut, path, map[string]any{"prompt_injection_fail_closed": true})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "a user's policy holds a quota only")
+	s.Contains(failure, "a user policy can have only quota")
 	status, body := s.staff().call(http.MethodPut, path, map[string]any{"budget": map[string]any{"limit_micros": 1}})
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), `"code":"`+codeBudgetMoved+`"`)

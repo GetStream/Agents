@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -31,6 +34,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
+// testPermissions is the Checker of the sessions a test builds, in enforce as the tests run.
+var testPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
+
 func TestBuildSessionsSupportsAnLLMOnlyDeployment(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	model, err := llmrouter.New(llmrouter.Options{Config: routing.ModalityConfig{
@@ -38,11 +44,11 @@ func TestBuildSessionsSupportsAnLLMOnlyDeployment(t *testing.T) {
 	}, Registry: llmrouter.DefaultRegistry(), Logger: logger})
 	require.NoError(t, err)
 	t.Cleanup(model.Close)
-	manager, err := buildSessions(config.Defaults(), &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, logger)
+	manager, err := buildSessions(config.Defaults(), &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, testPermissions, logger)
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	t.Cleanup(func() { require.NoError(t, manager.Shutdown()) })
-	missing, err := buildSessions(config.Defaults(), &api.Streams{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, logger)
+	missing, err := buildSessions(config.Defaults(), &api.Streams{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, testPermissions, logger)
 	require.NoError(t, err)
 	require.Nil(t, missing)
 }
@@ -60,7 +66,7 @@ func TestBuildSessionsGivesTheProxyBrokerItsProxy(t *testing.T) {
 	settings.CodeSandbox.Broker, settings.CodeSandbox.ProxyPublicURL = config.CodeSandboxBrokerProxy, "http://203.0.113.7:8091"
 	settings.CodeSandbox.ProxyCACert = "cert"
 
-	_, err = buildSessions(settings, &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, logger)
+	_, err = buildSessions(settings, &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, testPermissions, logger)
 	require.ErrorContains(t, err, "redis.addr")
 
 	address := os.Getenv("ROUTER_REDIS_ADDR")
@@ -71,7 +77,7 @@ func TestBuildSessionsGivesTheProxyBrokerItsProxy(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(liveClient.Close)
 	manager, err := buildSessions(settings, &api.Streams{LLM: model}, nil, liveClient, nil, nil, nil, nil, nil, nil, nil, nil,
-		session.Connectors{}, nil, nil, nil, nil, nil, logger)
+		session.Connectors{}, nil, nil, nil, nil, nil, testPermissions, logger)
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	t.Cleanup(func() { require.NoError(t, manager.Shutdown()) })
@@ -127,7 +133,7 @@ func TestKnowledgeURLsAreNotServedWithoutRedis(t *testing.T) {
 func TestTheRoutersLogKeepsAProvidersReasonAndNotTheKeyItEchoed(t *testing.T) {
 	key := rand.Text()
 	var out bytes.Buffer
-	logger := newLogger(&out, slog.LevelWarn)
+	logger := newLoggers(config.Config{LogLevel: "warn"}, nil, &out).Default()
 	logger.Info("below the level")
 	logger.Error("agent failure", "error", errors.New("502 Bad Gateway: upstream error: failed to connect to local service\n"+
 		"request headers: Authorization: Bearer sk-test-"+key))
@@ -142,7 +148,7 @@ func TestTheRoutersLogKeepsAProvidersReasonAndNotTheKeyItEchoed(t *testing.T) {
 func TestTheRoutersLogNamesTheAppAndPublicKeyOfTheRequestAndStillRedacts(t *testing.T) {
 	key := rand.Text()
 	var out bytes.Buffer
-	logger := newLogger(&out, slog.LevelInfo)
+	logger := newLoggers(config.Config{}, nil, &out).Default()
 	ctx := api.WithLoggedApp(context.Background(), "1732479", "pubkey123")
 
 	logger.InfoContext(ctx, "probe", "reason", "Authorization: Bearer sk-test-"+key)
@@ -153,6 +159,32 @@ func TestTheRoutersLogNamesTheAppAndPublicKeyOfTheRequestAndStillRedacts(t *test
 	require.Contains(t, lines[0], " app_id=1732479 api_key=pubkey123")
 	require.NotContains(t, lines[0], key)
 	require.NotContains(t, lines[1], "app_id")
+}
+
+// The turn logger writes JSON to stdout, which a log pipeline routes by its name, at a level of
+// its own, redacted and with the request's app like the router's; turned off, sessions log no
+// turns.
+func TestTheTurnLoggerWritesJSONAtItsOwnLevel(t *testing.T) {
+	key := rand.Text()
+	var stdout, stderr bytes.Buffer
+	loggers := newLoggers(config.Config{LogLevel: `{"*": "warn", "turn": "info"}`}, &stdout, &stderr)
+	ctx := api.WithLoggedApp(context.Background(), "1732479", "pubkey123")
+
+	loggers.Named(session.TurnLogger).InfoContext(ctx, session.TurnLine, "client_ip", "203.0.113.9",
+		"prompt", "Authorization: Bearer sk-test-"+key)
+	loggers.Default().Info("below the router's level")
+
+	require.Empty(t, stderr.String())
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &line), stdout.String())
+	require.Equal(t, "turn", line["logger"])
+	require.Equal(t, session.TurnLine, line["msg"])
+	require.Equal(t, "203.0.113.9", line["client_ip"])
+	require.Equal(t, "1732479", line["app_id"])
+	require.NotContains(t, stdout.String(), key)
+
+	off := newLoggers(config.Config{LogLevel: `{"turn": "off"}`}, &stdout, &stderr).Named(session.TurnLogger)
+	require.False(t, off.Enabled(context.Background(), slog.LevelError))
 }
 
 // The router's Sentry events carry a failure's text: the key a provider echoed in it is taken
@@ -212,6 +244,34 @@ func TestTheRoutersSentryEventsCarryNoStaffKey(t *testing.T) {
 	}
 }
 
+// A socket's JWT rides in Sec-WebSocket-Protocol, which sentry-go's header filter does not
+// scrub, so the router's own redaction takes the header out.
+func TestTheRoutersSentryEventsCarryNoSocketToken(t *testing.T) {
+	token := rand.Text()
+	options := sentryOptions()
+	var sent []*sentry.Event
+	redact := options.BeforeSend
+	options.BeforeSend = func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+		sent = append(sent, redact(event, hint))
+		return nil
+	}
+	client, err := sentry.NewClient(options)
+	require.NoError(t, err)
+	scope := sentry.NewScope()
+	request := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key=k", nil)
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("X-Stream-Client", "stream-agents-go")
+	request.Header.Set("Sec-WebSocket-Protocol", "stream-agents.v1, stream-auth."+token)
+	scope.SetRequest(request)
+	sentry.NewHub(client, scope).CaptureException(errors.New("boom"))
+
+	require.Len(t, sent, 1)
+	require.Equal(t, "stream-agents-go", sent[0].Request.Headers["X-Stream-Client"])
+	for header, value := range sent[0].Request.Headers {
+		require.NotContains(t, value, token, header)
+	}
+}
+
 // The logger main builds takes a key out of a startup failure: a config path that names one is
 // unreadable, and the failure is logged without it. A path, not ROUTER_ENV: the integration
 // build's testenv resets ROUTER_ENV in the child.
@@ -230,4 +290,20 @@ func TestTheRouterBinaryLogsAStartupFailureWithoutTheKeyInIt(t *testing.T) {
 
 	require.NotContains(t, stderr.String(), key)
 	require.Contains(t, stderr.String(), `msg="router stopped" error="config: read /missing/[redacted] open /missing/[redacted]`)
+}
+
+// The line the router writes when it stops for a key set pasted without its key id names the
+// setting and holds no secret.
+func TestTheStartLineForABadKeySetHoldsNoSecret(t *testing.T) {
+	for _, secret := range []string{"PROBE0123456789abcdefghijklmnopqrstuv", "Zq3vR8pLx2Nw7Ks9Tb4Hc6Md1Fg5Jy0Ae8Uo2Wi"} {
+		t.Setenv("ROUTER_AUTH_MANAGE_KEYS", secret)
+		_, _, err := config.Load("")
+		require.Error(t, err)
+		var out bytes.Buffer
+
+		newLoggers(config.Config{LogLevel: "info"}, io.Discard, &out).Default().Error("router stopped", "error", err)
+
+		require.Contains(t, out.String(), "ROUTER_AUTH_MANAGE_KEYS")
+		require.NotContains(t, out.String(), secret)
+	}
 }

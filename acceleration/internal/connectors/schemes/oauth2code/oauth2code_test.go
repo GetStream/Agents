@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // OAuth2CodeSuite drives the scheme against the fake provider, with the built-in manifests
@@ -228,7 +229,7 @@ func (s *OAuth2CodeSuite) TestARefusedRegistrationSaysTheProvidersError() {
 
 	_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().ErrorIs(err, oauth2code.ErrRegistration)
-	s.Equal("oauth2code: register: HTTP 400: invalid_client_metadata: scope is required", err.Error())
+	s.Equal("the provider did not register an OAuth client: invalid_client_metadata: scope is required", err.Error())
 }
 
 // TestARefusedRegistrationQuotesAtMost256BytesOfItsDescription: core.DescriptionBytes, so a
@@ -239,18 +240,18 @@ func (s *OAuth2CodeSuite) TestARefusedRegistrationQuotesAtMost256BytesOfItsDescr
 
 	_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().Error(err)
-	s.Equal("oauth2code: register: HTTP 400: invalid_client_metadata: "+strings.Repeat("x", 256), err.Error())
+	s.Equal("the provider did not register an OAuth client: invalid_client_metadata: "+strings.Repeat("x", 256), err.Error())
 }
 
-// TestARefusedRegistrationWithoutAnErrorBodySaysItsStatus is the answer before AI-1363 (probed
-// on d34abd15): a body that is not RFC 7591's error response is not quoted.
-func (s *OAuth2CodeSuite) TestARefusedRegistrationWithoutAnErrorBodySaysItsStatus() {
+// TestARefusedRegistrationWithoutAnErrorBodyQuotesNothing: a body that is not RFC 7591's error
+// response is not quoted.
+func (s *OAuth2CodeSuite) TestARefusedRegistrationWithoutAnErrorBodyQuotesNothing() {
 	srv, _ := s.registrar(http.StatusBadRequest, `<html>registration is closed</html>`)
 	scheme := s.scheme(srv.Client(), oauth2code.Config{})
 
 	_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().ErrorIs(err, oauth2code.ErrRegistration)
-	s.Equal("oauth2code: register: HTTP 400", err.Error())
+	s.Equal("the provider did not register an OAuth client: the provider answered with the HTTP status 400", err.Error())
 }
 
 // TestARefusedRegistrationQuotesAtMost256BytesOfItsError: the error member is the provider's
@@ -261,18 +262,18 @@ func (s *OAuth2CodeSuite) TestARefusedRegistrationQuotesAtMost256BytesOfItsError
 
 	_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().ErrorIs(err, oauth2code.ErrRegistration)
-	s.Equal("oauth2code: register: HTTP 400: "+strings.Repeat("e", 256), err.Error())
+	s.Equal("the provider did not register an OAuth client: "+strings.Repeat("e", 256), err.Error())
 }
 
-// TestARefusedRegistrationWithJSONButNoErrorSaysItsStatus: JSON that is not RFC 7591's error
+// TestARefusedRegistrationWithJSONButNoErrorQuotesNothing: JSON that is not RFC 7591's error
 // response is the server's to fill, so none of it is quoted.
-func (s *OAuth2CodeSuite) TestARefusedRegistrationWithJSONButNoErrorSaysItsStatus() {
+func (s *OAuth2CodeSuite) TestARefusedRegistrationWithJSONButNoErrorQuotesNothing() {
 	srv, _ := s.registrar(http.StatusBadRequest, `{"message":"x"}`)
 	scheme := s.scheme(srv.Client(), oauth2code.Config{})
 
 	_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().ErrorIs(err, oauth2code.ErrRegistration)
-	s.Equal("oauth2code: register: HTTP 400", err.Error())
+	s.Equal("the provider did not register an OAuth client: the provider answered with the HTTP status 400", err.Error())
 }
 
 // TestARefusedRegistrationQuotesOnlyTheHostOfAURLInItsDescription: a server may echo what it
@@ -283,7 +284,7 @@ func (s *OAuth2CodeSuite) TestARefusedRegistrationQuotesOnlyTheHostOfAURLInItsDe
 
 	_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().ErrorIs(err, oauth2code.ErrRegistration)
-	s.Equal("oauth2code: register: HTTP 400: invalid_redirect_uri: https://idp.example", err.Error())
+	s.Equal("the provider did not register an OAuth client: invalid_redirect_uri: https://idp.example", err.Error())
 }
 
 // TestARegistrationServerThatDropsTheRequestIsARegistrationError: the API answers a
@@ -483,7 +484,7 @@ func (s *OAuth2CodeSuite) TestTheClientMetadataDocumentNamesItsOwnURLAndNoSecret
 	s.Require().NoError(err)
 	s.JSONEq(`{
 		"client_id": "https://router.example/oauth/client-metadata.json",
-		"client_name": "Vision Agents",
+		"client_name": "Stream Agents",
 		"redirect_uris": ["https://router.example/callback"],
 		"grant_types": ["authorization_code", "refresh_token"],
 		"response_types": ["code"],
@@ -554,7 +555,7 @@ func (s *OAuth2CodeSuite) TestByDefaultEndpointsAreHeldToTheEgressPolicy() {
 	s.Require().NoError(err)
 
 	_, err = scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: resolved, RedirectURI: fakeprovider.RedirectURI})
-	s.Require().ErrorContains(err, "is not an https URL of a public host that resolves", "the fake listens on loopback, which egress refuses")
+	s.Require().ErrorContains(err, "must be an https URL of a public host that has a DNS record", "the fake listens on loopback, which egress refuses")
 }
 
 func (s *OAuth2CodeSuite) TestAMismatchedPathDocumentFallsBackToTheRootDocument() {
@@ -746,6 +747,129 @@ func (s *OAuth2CodeSuite) TestARegistrationForACustomConnectorAsksForTheScopesSu
 	s.Require().NoError(err)
 	s.Equal("issues:read issues:write", (<-sent)["scope"])
 	s.Equal("issues:read issues:write", s.query(out.AuthorizeURL).Get("scope"))
+}
+
+// A Metabase host that is a web server but no MCP server answers its well-known URLs with a
+// page or a 404, so the consent stops at discovery with a DiscoveryError naming the endpoint
+// it looked up, which the API tells the app apart from an outage by.
+func (s *OAuth2CodeSuite) TestAHostThatIsNoMCPServerFailsDiscoveryNamingTheEndpoint() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html>Welcome</html>")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(srv.Close)
+	resolved := s.resolve("../../providers/metabase.yaml", map[string]string{"host": "metabase.example.com"})
+	resolved.Endpoints = map[string]string{"mcp": srv.URL + "/api/metabase-mcp"}
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{}).Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: resolved, RedirectURI: fakeprovider.RedirectURI})
+
+	discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(srv.URL+"/api/metabase-mcp", discovery.URL)
+}
+
+// An issuer whose metadata cannot be read fails the same way, naming the issuer.
+func (s *OAuth2CodeSuite) TestAnIssuerWithoutMetadataFailsDiscoveryNamingTheIssuer() {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	s.T().Cleanup(srv.Close)
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.discovering(map[string]string{"issuer": srv.URL}), RedirectURI: fakeprovider.RedirectURI})
+
+	discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(srv.URL, discovery.URL)
+}
+
+// AI-4862: a custom connector's endpoint can carry a token in its path, and a discovery
+// failure names the endpoint and every well-known URL built from it. Its log line keeps each
+// to its host.
+func (s *OAuth2CodeSuite) TestADiscoveryFailureLogsTheHostsAndNotTheEndpointsPath() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	s.T().Cleanup(srv.Close)
+	const segment = "path-segment-only-the-endpoint-holds"
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+segment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
+		"oauth2code: GET "+srv.URL+" HTTP 500\n"+
+		"oauth2code: GET "+srv.URL+" HTTP 500", core.LoggedError(err), "KeepHosts takes the colon after a URL with it")
+	s.NotContains(core.LoggedError(err), segment)
+}
+
+// AI-4862: a discovery the caller's deadline ends is no DiscoveryError, and its log line still
+// keeps the well-known URL built from the endpoint's path to its host.
+func (s *OAuth2CodeSuite) TestADiscoveryTheCallersDeadlineEndsLogsTheHostsAndNotTheEndpointsPath() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	s.T().Cleanup(srv.Close)
+	const segment = "path-segment-only-the-endpoint-holds"
+	ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+	defer cancel()
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+segment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.False(discovery, "a deadline is not the app's mistake")
+	s.Contains(core.LoggedError(err), srv.URL)
+	s.NotContains(core.LoggedError(err), segment)
+}
+
+// AI-4862: the resource a server's protected resource metadata names is the server's to write,
+// as long as the 1 MiB response, and its path can carry a token. The failure repeats its scheme
+// and host, cut to quote.Limit bytes.
+func (s *OAuth2CodeSuite) TestAMismatchedResourceIsRepeatedAsItsHostCut() {
+	host := strings.Repeat("r", 5000) + ".example"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/oauth-protected-resource/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"resource": "https://" + host + "/mcp/s/path-segment-the-server-sent/mcp",
+			"authorization_servers": []string{"https://issuer.example"}})
+	}))
+	s.T().Cleanup(srv.Close)
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
+		"oauth2code: protected resource metadata at "+srv.URL+" names resource "+strconv.Quote(("https://" + host)[:quote.Limit])+
+		", not "+strconv.Quote(srv.URL), core.LoggedError(err))
+}
+
+// AI-4862: an issuer an authorization server's metadata names without a scheme is no URL
+// core.KeepHosts finds, so the failure says only that it is not one.
+func (s *OAuth2CodeSuite) TestAMismatchedIssuerWithoutASchemeIsNotRepeated() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/oauth-authorization-server" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": "issuer.example/s/path-segment-the-server-sent"})
+	}))
+	s.T().Cleanup(srv.Close)
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.discovering(map[string]string{"issuer": srv.URL}), RedirectURI: fakeprovider.RedirectURI})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: no usable authorization server metadata for "+srv.URL+"\n"+
+		"oauth2code: metadata at "+srv.URL+` names issuer "<not an absolute URL>", not `+strconv.Quote(srv.URL), core.LoggedError(err))
 }
 
 // resolve is a manifest file resolved for oauth2_code.

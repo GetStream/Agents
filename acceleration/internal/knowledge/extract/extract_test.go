@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ import (
 	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/stretchr/testify/suite"
 	"github.com/xuri/excelize/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 type ExtractSuite struct {
@@ -36,7 +39,34 @@ type ExtractSuite struct {
 }
 
 func TestExtractSuite(t *testing.T) {
-	suite.Run(t, new(ExtractSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *ExtractSuite { return new(ExtractSuite) })
+}
+
+func (s *ExtractSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACellIsCountedAsItsNumberFormatWritesIt":                                   true,
+		"TestADocumentTableIsWrittenOnlyUntilTheDeadline":                               true,
+		"TestAPartMayHoldAsManyElementsOutsideItsCellsAsTheLimitAndNoMore":              true,
+		"TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":                         true,
+		"TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":               true,
+		"TestARowOfOneLongSharedStringIsRefusedBeforeItIsBuilt":                         true,
+		"TestASharedStringIsCountedAtTheIndexItIsReadAt":                                true,
+		"TestAStringOfMoreRunsThanACellShowsIsRefusedBeforeItIsDecoded":                 true,
+		"TestATableLongerThanTheTextBudgetIsRefused":                                    true,
+		"TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead":                   true,
+		"TestAWideTableOfTwoColumnsReadsWithinItsDeadline":                              true,
+		"TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":       true,
+		"TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead": true,
+		"TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":                   true,
+		"TestAWorkbookIsRefusedPastItsTextBudget":                                       true,
+		"TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNoMore":                 true,
+		"TestAWorkbookOfSheetsReachingTheirLastRowIsRefusedWithinABudget":               true,
+		"TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBeforeItIsRead":             true,
+		"TestAWorkbookWithAValueInItsLastColumnOfEveryRowIsRefusedWithinABudget":        true,
+		"TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":          true,
+		"TestTablesAfterARefusedTableAreNotWritten":                                     true,
+		"TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger":                     true,
+	}
 }
 
 func (s *ExtractSuite) SetupSuite() {
@@ -546,6 +576,61 @@ func (s *ExtractSuite) TestALegacyWordDocumentWhosePiecesGoBackIsRefused() {
 
 	s.Require().Error(err)
 	s.Empty(text)
+}
+
+// Monotonic character positions that all point at the same byte offset in the WordDocument
+// stream would amplify a small upload into unbounded text if aliased offsets were allowed.
+func (s *ExtractSuite) TestALegacyWordDocumentWithAliasedPieceOffsetsIsRefused() {
+	const pieceCount = 1000
+	chunk := strings.Repeat("A", 1024)
+	const lw = fibCsw + 4
+	word := make([]byte, lw+4*4+2+(clxIndex+1)*8)
+	binary.LittleEndian.PutUint16(word[fibCsw+2:], 4)
+	binary.LittleEndian.PutUint32(word[lw+12:], uint32(pieceCount*len(chunk)))
+	textAt := len(word)
+	word = append(word, chunk...)
+
+	table := []byte{0x02}
+	table = binary.LittleEndian.AppendUint32(table, uint32(12*pieceCount+4))
+	for i := 0; i <= pieceCount; i++ {
+		table = binary.LittleEndian.AppendUint32(table, uint32(i*len(chunk)))
+	}
+	for range pieceCount {
+		table = binary.LittleEndian.AppendUint16(table, 0)
+		table = binary.LittleEndian.AppendUint32(table, 0x40000000|uint32(textAt)*2)
+		table = binary.LittleEndian.AppendUint16(table, 0)
+	}
+	pair := lw + 4*4 + 2 + clxIndex*8
+	binary.LittleEndian.PutUint32(word[pair+4:], uint32(len(table)))
+
+	text, err := docText(context.Background(), word, table)
+
+	s.Require().Error(err)
+	s.Empty(text)
+}
+
+func (s *ExtractSuite) TestAnRTFDocumentNestedTooDeepIsRefused() {
+	// Exactly maxRTFDepth groups (including the root group) is allowed.
+	okRTF := []byte(`{\rtf1` + strings.Repeat("{", maxRTFDepth-1) + "hello" + strings.Repeat("}", maxRTFDepth-1) + "}")
+	doc, err := s.extractor.Extract(context.Background(), "ok.rtf", okRTF)
+	s.Require().NoError(err)
+	s.Equal(RTF, doc.Format)
+	s.Contains(doc.Pages[0].Text, "hello")
+
+	// One deeper than maxRTFDepth is refused as TooLarge.
+	tooDeep := []byte(`{\rtf1` + strings.Repeat("{", maxRTFDepth) + "hello" + strings.Repeat("}", maxRTFDepth) + "}")
+	_, err = s.extractor.Extract(context.Background(), "deep.rtf", tooDeep)
+	s.requireReason(err, TooLarge)
+
+	// A large bomb of unclosed braces is refused quickly without growing the RTF group stack.
+	bomb := append([]byte(`{\rtf1`), bytes.Repeat([]byte{'{'}, 1<<20)...)
+	_, err = s.extractor.Extract(context.Background(), "bomb.rtf", bomb)
+	s.requireReason(err, TooLarge)
+
+	// Unmatched closing braces fail fast as Corrupt instead of letting depth go negative.
+	unmatched := []byte(`{\rtf1}` + strings.Repeat("}", 300) + strings.Repeat("{", 500) + "hello")
+	_, err = s.extractor.Extract(context.Background(), "unmatched.rtf", unmatched)
+	s.requireReason(err, Corrupt)
 }
 
 // wordStream is the WordDocument and table streams of a .doc holding text as one-byte
@@ -1330,6 +1415,41 @@ func (c *stopsAfter) Err() error {
 	return nil
 }
 
+// workBudget is a context that is done once Err has been asked more often than it was given, or
+// once the process has allocated more bytes than it was given since the context was made. A read
+// stopped by it stops for the work it did, not for how long a busy machine took to do it.
+type workBudget struct {
+	*stopsAfter
+	sample [1]metrics.Sample
+	start  uint64
+	limit  uint64
+}
+
+// allocationEvery is how many asks pass between two looks at the allocation.
+const allocationEvery = 64
+
+func newWorkBudget(asks int, bytes uint64) *workBudget {
+	budget := &workBudget{stopsAfter: &stopsAfter{Context: context.Background(), left: asks}, limit: bytes}
+	budget.sample[0].Name = "/gc/heap/allocs:bytes"
+	budget.start = budget.allocated()
+	return budget
+}
+
+func (b *workBudget) allocated() uint64 {
+	metrics.Read(b.sample[:])
+	return b.sample[0].Value.Uint64()
+}
+
+func (b *workBudget) Err() error {
+	if err := b.stopsAfter.Err(); err != nil {
+		return err
+	}
+	if b.left%allocationEvery == 0 && b.allocated()-b.start > b.limit {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // The deadline is checked between the rows of a sheet, not only between sheets.
 func (s *ExtractSuite) TestASheetIsReadOnlyUntilTheDeadline() {
 	data := s.workbook(500, 1)
@@ -1421,7 +1541,7 @@ func (s *ExtractSuite) TestASheetWhoseRowsCannotBeReadIsRefusedAsCorrupt() {
 		// says is what the error says, when the rows are what cannot be read.
 		says string
 	}{
-		"a row past the last row a sheet has": {data: s.sheet(row("1", "A1") + row("1048577", "A1048577")), reason: Corrupt, says: `sheet "Sheet1" cannot be read`},
+		"a row past the last row a sheet has": {data: s.sheet(row("1", "A1") + row("1048577", "A1048577")), reason: Corrupt, says: `the router cannot read the sheet "Sheet1"`},
 		"a sheet whose part is missing":       {data: s.withoutPart(s.workbook(1, 1), "xl/worksheets/sheet1.xml"), reason: Corrupt},
 		"a cell named by no column":           {data: s.sheet(row("1", "A1") + row("2", "ZZZZ2")), reason: Corrupt},
 	} {
@@ -2043,7 +2163,7 @@ func (s *ExtractSuite) TestAWorkbookMayHoldAsManyElementsAsTheLimitAndNoMore() {
 	s.Require().NoError(count.workbook(data))
 	s.Equal(s.elementsIn(data), count.counts.elements)
 
-	s.checksLimit(tally{elements: maxWorkbookElements}, tally{elements: maxWorkbookElements + 1}, "XML elements allowed.")
+	s.checksLimit(tally{elements: maxWorkbookElements}, tally{elements: maxWorkbookElements + 1}, fmt.Sprintf("the workbook has more than the %d XML elements allowed", maxWorkbookElements))
 }
 
 // checksLimit checks that counts at a limit are within it, and counts past it are refused with the
@@ -2267,7 +2387,7 @@ func (s *ExtractSuite) requireRefusedWithinABudget(format Format, data []byte) {
 	var failed *Error
 	s.Require().ErrorAs(err, &failed)
 	s.Equal(format, failed.Format)
-	s.Contains(err.Error(), "the document's tables are longer than")
+	s.Contains(err.Error(), "the tables of the document have more than")
 	// Writing the table up to the budget and refusing it there allocates about six times the
 	// budget. Refused before any of it is written, the read allocates only for the rows the file
 	// holds, a small part of the budget.
@@ -2371,16 +2491,22 @@ func (s *ExtractSuite) TestTablesAfterARefusedTableAreNotWritten() {
 }
 
 // The work of writing a table is that of its kept columns, not of its widest row: a row of a
-// million empty cells and one filled, over many empty rows, is read within the deadline.
+// million empty cells and one filled, over many empty rows, is read in work that does not grow
+// with the width times the rows. The work is counted, not timed, so a busy runner cannot fail it.
 func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
 	const width, rows = 1 << 20, 200000
 	body := `<w:tbl><w:tr>` + strings.Repeat(`<w:tc/>`, width) + `<w:tc><w:p>x</w:p></w:tc></w:tr>` +
 		strings.Repeat(`<w:tr/>`, rows) + `<w:tr><w:tc><w:p>end</w:p></w:tc></w:tr></w:tbl>`
 	data := s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(`<w:document><w:body>` + body + `</w:body></w:document>`)})
-	extractor := New(Options{Timeout: 10 * time.Second})
-	defer extractor.Close()
+	// The reader asks the deadline once for every token, and the table writer once for every row
+	// after the first. The 4 more are the table's last row, which it asks for too, and the 3 tokens
+	// after the table.
+	asks := s.tokensThroughTable(data, "word/document.xml", "tbl") + rows + 4
+	// Reading the million cells allocates about 400 MB. A read that pads each row to the full width
+	// allocates 16 MB more for every row, so it passes this limit within a few dozen rows.
+	ctx := newWorkBudget(asks, 1<<30)
 
-	read, err := extractor.Extract(context.Background(), "wide.docx", data)
+	read, err := readDOCX(ctx, data)
 
 	s.Require().NoError(err)
 	s.Require().Len(read.Pages, 1)

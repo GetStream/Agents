@@ -464,33 +464,43 @@ func (r *CallLegs) HasParticipant(ctx context.Context, scope AppScope, callType,
 	return known, nil
 }
 
-// EndParticipant ends the open leg of a phone that left a call, at at, and returns it.
+// EndParticipant ends the open leg of a phone that left a call, at at (falling back to now
+// if at precedes started_at), and returns it.
 func (r *CallLegs) EndParticipant(ctx context.Context, scope AppScope, callType, callID, participant string,
-	at time.Time) ([]CallLeg, error) {
+	at, now time.Time) ([]CallLeg, error) {
 	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
 		return q.Where("call_type = ?", callType).Where("call_id = ?", callID).
 			Where("participant_session = ?", participant).ApplyQueryBuilder(scope.where)
-	}, LegLeft, at)
+	}, LegLeft, at, now)
 }
 
-// EndCall ends the legs of one call still open in one Stream app, at at, and returns them:
-// one whose phone joined is ended, and one still ringing is unanswered. A call's id is only
-// unique within its app. A leg already ended is not ended again, so a repeated event ends
-// nothing.
-func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID string, at time.Time) ([]CallLeg, error) {
+// EndCall ends the legs of one call still open in one Stream app, at at (falling back to now
+// if at precedes started_at), and returns them: one whose phone joined is ended, and one still
+// ringing is unanswered. A call's id is only unique within its app. A leg already ended is not
+// ended again, so a repeated event ends nothing.
+func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID string, at, now time.Time) ([]CallLeg, error) {
 	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
 		return q.Where("call_type = ?", callType).Where("call_id = ?", callID).ApplyQueryBuilder(scope.where)
-	}, LegEnded, at)
+	}, LegEnded, at, now)
 }
 
 // endLegs ends the open legs where narrows to at at, or when each began if that is later, for
-// reason, or as unanswered when the leg's phone never joined.
+// reason, or as unanswered when the leg's phone never joined. If a connected leg receives an
+// end timestamp strictly earlier than started_at (e.g. a backdated hook created_at), it falls
+// back to now rather than clamping the billable duration to zero.
 func (r *CallLegs) endLegs(ctx context.Context, where func(*bun.UpdateQuery) *bun.UpdateQuery, reason string,
-	at time.Time) ([]CallLeg, error) {
+	at, now time.Time) ([]CallLeg, error) {
 	at = at.UTC().Truncate(time.Microsecond)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	if now.Before(at) {
+		now = at
+	}
 	var ended []CallLeg
 	err := where(r.store.shard.NewUpdate().Model((*CallLeg)(nil)).
-		Set("ended_at = GREATEST(?, COALESCE(started_at, dialed_at))", at).
+		Set("ended_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN GREATEST(?, started_at) ELSE GREATEST(?, COALESCE(started_at, dialed_at)) END", at, now, at).
 		Set("end_reason = CASE WHEN started_at IS NULL THEN ? ELSE ? END", LegUnanswered, reason).
 		Where("ended_at IS NULL").Where("dialed_at IS NOT NULL")).
 		Returning("*").
@@ -618,7 +628,7 @@ func (r *CallLegs) MarkRefused(ctx context.Context, customer string, app int64, 
 		return nil
 	}
 	client := r.store.cache.Client()
-	command := client.B().Set().Key(refusedKey(customer, app, callType, callID, session)).Value("1").Ex(ttl).Build()
+	command := client.B().Set().Key(r.store.redisKey(refusedKey(customer, app, callType, callID, session))).Value("1").Ex(ttl).Build()
 	if err := client.Do(ctx, command).Error(); err != nil {
 		return stack.Wrap(fmt.Errorf("store: mark a refused call: %w", err))
 	}
@@ -632,7 +642,7 @@ func (r *CallLegs) Refused(ctx context.Context, leg CallLeg) (bool, error) {
 		return false, nil
 	}
 	client := r.store.cache.Client()
-	command := client.B().Exists().Key(refusedKey(leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID, leg.StreamSessionID)).Build()
+	command := client.B().Exists().Key(r.store.redisKey(refusedKey(leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID, leg.StreamSessionID))).Build()
 	found, err := client.Do(ctx, command).AsInt64()
 	if err != nil {
 		return false, stack.Wrap(fmt.Errorf("store: read a refused call: %w", err))
@@ -831,9 +841,11 @@ type NamedCall struct {
 	// Holder, when set, is the customer whose running session is on the call, or empty. It is
 	// asked under the call's lock. A session holds the call before it has a leg or a row.
 	Holder func(context.Context) (string, error)
+	// Alone refuses the call when any running session or call leg is on it, the customer's own too.
+	Alone bool
 }
 
-// held refuses a call another customer's running session is on.
+// held refuses a call another customer's running session is on, or with Alone any session.
 func (c NamedCall) held(ctx context.Context, customerID string) error {
 	if c.Holder == nil {
 		return nil
@@ -842,7 +854,7 @@ func (c NamedCall) held(ctx context.Context, customerID string) error {
 	if err != nil {
 		return errors.Join(ErrCallUnchecked, err)
 	}
-	if holder != "" && holder != customerID {
+	if holder != "" && (c.Alone || holder != customerID) {
 		return ErrCallTaken
 	}
 	return nil
@@ -927,7 +939,7 @@ func (r *CallLegs) claim(ctx context.Context, customerID, callType, callID strin
 		if err != nil {
 			return err
 		}
-		if owner != "" && owner != customerID {
+		if owner != "" && (on.Alone || owner != customerID) {
 			return ErrCallTaken
 		}
 		if owner == "" {
@@ -1135,8 +1147,9 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 	db := r.store.shard
 	var renamed int64
 	for {
+		limit := r.store.currentWriteBatch()
 		batch := db.NewSelect().Model((*CallLeg)(nil)).Column("id").
-			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(writeBatch)
+			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(limit)
 		result, err := db.NewUpdate().Model((*CallLeg)(nil)).Set("user_id = ?", replacement).Where("id IN (?)", batch).Exec(ctx)
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
@@ -1146,7 +1159,7 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
 		}
-		if n < int64(writeBatch) {
+		if n < int64(limit) {
 			return renamed, nil
 		}
 	}

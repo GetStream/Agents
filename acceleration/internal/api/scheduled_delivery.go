@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -33,7 +34,7 @@ import (
 // its conversation. It is served by hand and named in no spec: only a peer
 // calls it, and only through the peer forwarder, which is what
 // node.Forwarded(ctx) attests.
-const scheduledPeerPath = "/internal/scheduled-tasks/deliver"
+const scheduledPeerPath = routes.ScheduledPeerPath
 
 // Custom fields marking a session a scheduled occurrence opened or carried on,
 // so it can be told from one the user opened.
@@ -671,14 +672,14 @@ func (s *Server) readBackReply(ctx context.Context, found *session.Session, id s
 	deadline := time.Now().Add(s.replyWindow)
 	for {
 		state, _, _ := found.FollowUpReply(id)
-		switch state {
-		case "completed":
+		switch {
+		case state == "completed":
 			reply := found.FollowUpFinished(id)
 			if _, _, err := captured([]string{reply.Text}, reply.Files); err != nil {
 				return conversation.FinishedReply{}, err
 			}
 			return reply, nil
-		case "cancelled", "interrupted", "failed":
+		case cutOff(state):
 			// A turn the organization may not pay for failed on the model's refusal: the run records
 			// the money, as the attempt that ran the turn would have.
 			if refusal := turnRefusal(found, id); refusal != nil {
@@ -693,6 +694,12 @@ func (s *Server) readBackReply(ctx context.Context, found *session.Session, id s
 			return conversation.FinishedReply{}, err
 		}
 	}
+}
+
+// cutOff is whether a follow-up's reply in state ended without finishing: cancelled, interrupted
+// or failed.
+func cutOff(state string) bool {
+	return state == "cancelled" || state == "interrupted" || state == "failed"
 }
 
 // captured is what a captured turn said and made, or why there is nothing to
@@ -784,13 +791,13 @@ func (s *Server) withOccurrence(ctx context.Context, claimed store.ClaimedSchedu
 		s.logger.Warn("could not read a re-dued scheduled task's runs", "task", task.ID, "error", err)
 		return claimed
 	}
-	claimed.Task = occurrenceOf(task, runs)
+	claimed.Task = nextOccurrence(task, runs)
 	return claimed
 }
 
-// occurrenceOf is the one-shot with its next run at the scheduled run, newest
+// nextOccurrence is the one-shot with its next run at the scheduled run, newest
 // first, whose time reads as the start; the task as it is when none does.
-func occurrenceOf(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
+func nextOccurrence(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
 	for _, run := range runs {
 		if run.Trigger == store.ScheduledTaskTriggerSchedule && readsAsStart(task, run.ScheduledFor) {
 			at := run.ScheduledFor
@@ -869,6 +876,11 @@ func (s *Server) handDeliveryToPeer(ctx context.Context, delivery scheduledDeliv
 		return none, false, nil
 	}
 	address, err := s.directory.Node(ctx, delivery.CustomerID, delivery.SessionID)
+	// A router cannot reach a node of another shard, and reopened here the session would be a
+	// second one writing in its conversation: the scheduler tries again later.
+	if errors.Is(err, node.ErrInAnotherShard) {
+		return none, false, err
+	}
 	if err != nil || address == "" || address == s.directory.Address() {
 		return none, false, nil
 	}
@@ -908,6 +920,9 @@ func (s *Server) handDeliveryToPeer(ctx context.Context, delivery scheduledDeliv
 			return none, false, err
 		}
 		current, err := s.directory.Node(ctx, delivery.CustomerID, delivery.SessionID)
+		if errors.Is(err, node.ErrInAnotherShard) {
+			return none, false, err
+		}
 		if err != nil || current == "" || current == s.directory.Address() {
 			return none, false, nil
 		}
@@ -925,20 +940,20 @@ func (s *Server) handDeliveryToPeer(ctx context.Context, delivery scheduledDeliv
 // one, is answered as no such task and nothing is delivered.
 func (s *Server) deliverScheduledForPeer(w http.ResponseWriter, r *http.Request) {
 	if !node.Forwarded(r.Context()) {
-		writeError(w, notFound("no such route"))
+		writeError(w, notFound("the route does not exist"))
 		return
 	}
 	var handOff scheduledHandOff
 	if err := json.NewDecoder(r.Body).Decode(&handOff); err != nil {
-		writeError(w, invalidRequest("the delivery could not be read"))
+		writeError(w, invalidRequest("the body of the request is not a valid delivery"))
 		return
 	}
 	if s.sessions == nil || handOff.SessionID == "" {
-		writeError(w, notFound("no such session"))
+		writeError(w, sessionNotFound(handOff.SessionID))
 		return
 	}
 	if s.store == nil || handOff.CustomerID == "" || handOff.TaskID == "" || handOff.RunID == "" {
-		writeError(w, errUnknownScheduledTask)
+		writeError(w, scheduledTaskNotFound(handOff.TaskID))
 		return
 	}
 	claimed, err := s.handedOccurrence(r.Context(), handOff)
@@ -946,7 +961,7 @@ func (s *Server) deliverScheduledForPeer(w http.ResponseWriter, r *http.Request)
 	case errors.Is(err, store.ErrNoScheduledTask), errors.Is(err, store.ErrNoScheduledTaskRun), errors.Is(err, errNotHandedOff):
 		s.logger.Warn("refused a peer's scheduled task that its stored task does not match",
 			"task", handOff.TaskID, "session", handOff.SessionID)
-		writeError(w, errUnknownScheduledTask)
+		writeError(w, scheduledTaskNotFound(handOff.TaskID))
 		return
 	case err != nil:
 		s.logger.Error("could not read a peer's scheduled task", "task", handOff.TaskID, "error", err)
@@ -962,7 +977,7 @@ func (s *Server) deliverScheduledForPeer(w http.ResponseWriter, r *http.Request)
 	deliveredTo, sessionID, err := s.deliverChainHere(ctx, delivery)
 	switch {
 	case errors.Is(err, errScheduledNotHere):
-		writeError(w, notFound("no such session"))
+		writeError(w, sessionNotFound(handOff.SessionID))
 	case err != nil:
 		// The peer took the occurrence and it failed here: the answer is its
 		// outcome, under the reason the run records, not the words.
@@ -1059,6 +1074,7 @@ func (s *Server) openTaskSession(ctx context.Context, delivery scheduledDelivery
 	spec.Greeting = ""
 	spec.Caller = CallerFrom(ctx)
 	spec.CallerKind = auth.Kind(delivery.CallerKind)
+	spec.Origin = session.OriginScheduledRun
 	spec.Attribution = delivery.attribution()
 	spec.Timezone = delivery.Timezone
 	spec.SetCustom(scheduledTaskIDField, delivery.TaskID)
@@ -1183,6 +1199,7 @@ func callSpec(config store.AgentConfig, delivery scheduledDelivery, caller routi
 	spec.ConversationID = delivery.ConversationID
 	spec.Caller = caller
 	spec.CallerKind = auth.Kind(delivery.CallerKind)
+	spec.Origin = session.OriginScheduledRun
 	spec.Attribution = delivery.attribution()
 	spec.Timezone = delivery.Timezone
 	// The agent placed this call, so it is told how to get past whatever

@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/xai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
@@ -104,8 +105,10 @@ func (s *LLMRouterSuite) TestAnEndpointOnAFactoryThatDoesNotTakeOneIsRefusedAtSt
 	s.ErrorContains(err, "cerebras/gpt-oss-120b in eu sets an endpoint, which the cerebras factory does not take")
 }
 
-func (s *LLMRouterSuite) TestAKeyVariableThatIsUnsetIsRefusedAtStart() {
-	_, err := New(Options{Registry: DefaultRegistry(), Config: s.regionalConfig(`
+func (s *LLMRouterSuite) TestAKeyVariableThatIsUnsetLeavesTheInstanceUnavailable() {
+	s.T().Setenv("ANTHROPIC_API_KEY", "us-key")
+	s.T().Setenv("ANTHROPIC_EU_KEY_NOBODY_SET", "")
+	router, err := New(Options{Registry: DefaultRegistry(), Config: s.regionalConfig(`
     - provider: anthropic
       model: claude-haiku-5-5
       languages: [en]
@@ -113,8 +116,15 @@ func (s *LLMRouterSuite) TestAKeyVariableThatIsUnsetIsRefusedAtStart() {
       endpoint: https://eu.anthropic.example
       api_key_env: ANTHROPIC_EU_KEY_NOBODY_SET
 `)})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
 
-	s.ErrorContains(err, "names its key in ANTHROPIC_EU_KEY_NOBODY_SET, which is not set")
+	_, _, err = router.Select(s.ctx, routing.Request{
+		CustomerID: "acme",
+		Target:     "anthropic/claude-haiku-5-5",
+		DataPolicy: options.DataPolicy{Region: pricing.RegionEU},
+	})
+	s.ErrorContains(err, "ANTHROPIC_EU_KEY_NOBODY_SET")
 }
 
 func (s *LLMRouterSuite) TestTheSameModelTwiceInOneRegionIsRefused() {
@@ -126,4 +136,32 @@ llm:
 `)
 
 	s.ErrorContains(err, "anthropic/claude-haiku-5-5 in eu is declared twice")
+}
+
+func (s *LLMRouterSuite) TestDefaultConfigServesEUShortcutsAndModels() {
+	config, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+	router, err := New(Options{Registry: DefaultRegistry(), Config: config[routing.LLM]})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+
+	for _, target := range []string{
+		"llm-conversational",
+		"llm-flow",
+		"llm-fast",
+		"llm-smart",
+		"llm-thinking",
+		"vlm",
+		"llm-moderator",
+		"openai/gpt-6.2-sol",
+		"anthropic/claude-sonnet-5-5",
+		"gemini/gemini-3.8-flash",
+		"xai/grok-4.7",
+		"mistral/mistral-large-latest",
+		"mistral/mistral-small-latest",
+	} {
+		ok, err := router.InRegion(s.ctx, target, pricing.RegionEU, nil)
+		s.Require().NoErrorf(err, "target %s", target)
+		s.Truef(ok, "expected %s to be available in EU", target)
+	}
 }

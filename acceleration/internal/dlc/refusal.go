@@ -54,6 +54,12 @@ func RefusalResets(code string) bool {
 	return false
 }
 
+// SandboxMinutesSpent reports whether err is the refusal of a call because the sandbox's call
+// minutes for the day are spent.
+func SandboxMinutesSpent(err error) bool {
+	return RefusalCode(err) == codeSandboxMinutes
+}
+
 // TierLimit is which of its organization's tier limits refused err: country, per_day,
 // recipients_per_day or concurrent. It is "" for any other error, a refusal of the sandbox or of
 // an opt-out among them.

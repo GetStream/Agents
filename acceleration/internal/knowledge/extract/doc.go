@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -40,7 +41,7 @@ func detectOLE(data []byte) (Format, error) {
 func oleStreams(data []byte, read map[string][]byte) (map[string]bool, error) {
 	file, err := mscfb.New(bytes.NewReader(data))
 	if err != nil {
-		return nil, fail(Corrupt, "", fmt.Errorf("the OLE file cannot be opened: %w", err))
+		return nil, fail(Corrupt, "", fmt.Errorf("the router cannot open the OLE file: %w", err))
 	}
 	names := map[string]bool{}
 	for entry, err := file.Next(); err == nil; entry, err = file.Next() {
@@ -48,7 +49,7 @@ func oleStreams(data []byte, read map[string][]byte) (map[string]bool, error) {
 		if _, wanted := read[entry.Name]; wanted && read[entry.Name] == nil {
 			content, err := io.ReadAll(io.LimitReader(entry, int64(len(data))+1))
 			if err != nil {
-				return nil, fail(Corrupt, DOC, fmt.Errorf("stream %s cannot be read: %w", entry.Name, err))
+				return nil, fail(Corrupt, DOC, fmt.Errorf("the router cannot read the stream %q: %w", entry.Name, err))
 			}
 			read[entry.Name] = content
 		}
@@ -66,6 +67,8 @@ const (
 	fibCsw        = 0x20
 	// clxIndex is the place of fcClx among the FibRgFcLcb97 pairs.
 	clxIndex = 33
+	// maxDOCText caps the total characters extracted from a legacy .doc file (~64 MiB as []rune).
+	maxDOCText = maxUnzipped / 4
 )
 
 // readDOC reads a Word 97-2003 document's text from its piece table ([MS-DOC] 2.9.177):
@@ -105,7 +108,7 @@ func docText(ctx context.Context, word, tableStream []byte) ([]rune, error) {
 	at := fibCsw
 	read16 := func() (int, error) {
 		if at+2 > len(word) {
-			return 0, errors.New("the File Information Block is cut short")
+			return 0, errors.New("the File Information Block is too short")
 		}
 		value := int(binary.LittleEndian.Uint16(word[at:]))
 		at += 2
@@ -123,7 +126,7 @@ func docText(ctx context.Context, word, tableStream []byte) ([]rune, error) {
 	lw := at
 	at += cslw * 4
 	if cslw < 4 || at > len(word) {
-		return nil, errors.New("the File Information Block is cut short")
+		return nil, errors.New("the File Information Block is too short")
 	}
 	// ccpText is how many characters the main document has; footnotes, headers and the
 	// rest follow it in the same pieces.
@@ -145,11 +148,11 @@ func docText(ctx context.Context, word, tableStream []byte) ([]rune, error) {
 	// The piece table is after any number of property runs, each opened by 0x01.
 	for len(clx) > 0 && clx[0] == 0x01 {
 		if len(clx) < 3 {
-			return nil, errors.New("a property run is cut short")
+			return nil, errors.New("a property run is too short")
 		}
 		size := int(int16(binary.LittleEndian.Uint16(clx[1:])))
 		if size < 0 || 3+size > len(clx) {
-			return nil, errors.New("a property run is cut short")
+			return nil, errors.New("a property run is too short")
 		}
 		clx = clx[3+size:]
 	}
@@ -159,15 +162,24 @@ func docText(ctx context.Context, word, tableStream []byte) ([]rune, error) {
 	size := int(binary.LittleEndian.Uint32(clx[1:]))
 	plc := clx[5:]
 	if size > len(plc) || (size-4)%12 != 0 {
-		return nil, errors.New("the piece table is cut short")
+		return nil, errors.New("the piece table is too short")
 	}
 	pieces := (size - 4) / 12
 	descriptors := plc[(pieces+1)*4:]
 
-	var text []rune
+	type pieceSpan struct {
+		offset     int
+		byteEnd    int
+		count      int
+		compressed bool
+	}
+	spans := make([]pieceSpan, 0, min(pieces, 1024))
 	// read is where the last piece ended. The pieces' character positions only increase, so
 	// a piece starting before it would read the same text again, once per such piece.
 	read := 0
+	totalChars := 0
+	ordered := true
+	prevByteEnd := 0
 	for i := range pieces {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -175,7 +187,7 @@ func docText(ctx context.Context, word, tableStream []byte) ([]rune, error) {
 		start := int(binary.LittleEndian.Uint32(plc[i*4:]))
 		end := min(int(binary.LittleEndian.Uint32(plc[(i+1)*4:])), ccpText)
 		if start < read {
-			return nil, errors.New("the piece table goes back over text it already holds")
+			return nil, errors.New("two pieces of the piece table overlap")
 		}
 		read = max(read, end)
 		if start >= end {
@@ -183,24 +195,63 @@ func docText(ctx context.Context, word, tableStream []byte) ([]rune, error) {
 		}
 		fc := binary.LittleEndian.Uint32(descriptors[i*8+2:])
 		count := end - start
+		totalChars += count
+		if totalChars > maxDOCText {
+			return nil, overLimit{fmt.Errorf("the document holds more than %d characters of text", maxDOCText)}
+		}
+		var span pieceSpan
 		if fc&0x40000000 != 0 {
 			// A compressed piece is one byte a character, in Windows-1252.
 			offset := int(fc&0x3FFFFFFF) / 2
-			if offset+count > len(word) {
+			if offset < 0 || count > len(word)-offset {
 				return nil, errors.New("a piece is outside the document")
 			}
-			for _, b := range word[offset : offset+count] {
+			span = pieceSpan{offset: offset, byteEnd: offset + count, count: count, compressed: true}
+		} else {
+			offset := int(fc)
+			if offset < 0 || count > (len(word)-offset)/2 {
+				return nil, errors.New("a piece is outside the document")
+			}
+			span = pieceSpan{offset: offset, byteEnd: offset + count*2, count: count}
+		}
+		if span.offset < prevByteEnd {
+			ordered = false
+		}
+		prevByteEnd = span.byteEnd
+		spans = append(spans, span)
+	}
+
+	// Reject aliased pieces that read overlapping bytes of the WordDocument stream,
+	// which would otherwise amplify a small upload into unbounded text.
+	if !ordered {
+		byOffset := slices.Clone(spans)
+		slices.SortFunc(byOffset, func(a, b pieceSpan) int {
+			if a.offset != b.offset {
+				return a.offset - b.offset
+			}
+			return a.byteEnd - b.byteEnd
+		})
+		for i := 1; i < len(byOffset); i++ {
+			if byOffset[i].offset < byOffset[i-1].byteEnd {
+				return nil, errors.New("the piece table reads overlapping bytes of the document")
+			}
+		}
+	}
+
+	text := make([]rune, 0, totalChars)
+	for _, span := range spans {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if span.compressed {
+			for _, b := range word[span.offset:span.byteEnd] {
 				text = append(text, charmap.Windows1252.DecodeByte(b))
 			}
 			continue
 		}
-		offset := int(fc)
-		if offset+count*2 > len(word) {
-			return nil, errors.New("a piece is outside the document")
-		}
-		units := make([]uint16, count)
+		units := make([]uint16, span.count)
 		for j := range units {
-			units[j] = binary.LittleEndian.Uint16(word[offset+j*2:])
+			units[j] = binary.LittleEndian.Uint16(word[span.offset+j*2:])
 		}
 		text = append(text, utf16.Decode(units)...)
 	}

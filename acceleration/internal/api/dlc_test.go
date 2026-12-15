@@ -303,7 +303,7 @@ func (s *dlcRegistration) SetupSuite() {
 // Every test is an app of its own, so what one spent of its sandbox is not another's.
 func (s *dlcRegistration) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *dlcRegistration) completeProfile() {
@@ -345,7 +345,7 @@ func (s *dlcRegistration) submitted() UseCase {
 
 func (s *dlcRegistration) review(id string, decision ReviewDecision, notes string) (int, UseCaseForReview) {
 	var reviewed UseCaseForReview
-	status := s.staff.do(http.MethodPost, "/v1/ops/use-cases/"+id+"/review",
+	status := s.staff.do(http.MethodPost, "/v1/manage/use-cases/"+id+"/review",
 		ReviewUseCaseRequest{Decision: decision, Notes: notes, Reviewer: "reviewer@getstream.io"}, &reviewed)
 	return status, reviewed
 }
@@ -1350,7 +1350,7 @@ func (s *DLCSuite) TestARefusedReportIsAnsweredWithoutTheReason() {
 	s.Equal(http.StatusUnauthorized, response.StatusCode)
 	var failure ErrorResponse
 	s.Require().NoError(json.Unmarshal(answered, &failure), string(answered))
-	s.Equal("that is not a report from the registrar", failure.Error.Message)
+	s.Equal("the router cannot verify that the report is from the registrar", failure.Error.Message)
 	s.NotContains(string(answered), "dlc:")
 	s.Contains(s.logged.String()[before:], "dlc: refused", "the operator still learns why")
 }
@@ -1366,7 +1366,7 @@ func (s *DLCSuite) TestAUseCaseNamingANumberTheAppDoesNotHoldIsRefusedNamingIt()
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/phone/use-cases", request)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, stranger+" is not a number this app holds")
+	s.Contains(failure, fmt.Sprintf("the phone number %q is not a number of this app", stranger))
 	s.NotContains(failure, "store:")
 	s.Empty(s.useCases(), "a refused create leaves no use case")
 }
@@ -1401,10 +1401,10 @@ func (s *DLCSuite) TestAUseCaseWhoseNumbersTheDatabaseFailsIsAnInternalError() {
 }
 
 func (s *DLCSuite) TestOnlyStreamStaffReviewUseCases() {
-	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, "/v1/ops/use-cases", nil, nil),
+	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, "/v1/manage/use-cases", nil, nil),
 		"an app's own backend is not staff")
-	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {"guess"}}, kind: noCredential}
-	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, "/v1/ops/use-cases", nil, nil))
+	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer guess"}}, kind: noCredential}
+	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, "/v1/manage/use-cases", nil, nil))
 
 	sent := s.submitted()
 	// The queue is shared by every app on the database, so the use case may be on a later page.
@@ -1416,7 +1416,7 @@ func (s *DLCSuite) TestOnlyStreamStaffReviewUseCases() {
 		s.Require().Less(pages, maxQueuePages, "the staff queue does not end")
 		var queue ReviewQueue
 		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet,
-			"/v1/ops/use-cases?limit=200&cursor="+url.QueryEscape(cursor), nil, &queue))
+			"/v1/manage/use-cases?limit=200&cursor="+url.QueryEscape(cursor), nil, &queue))
 		for _, item := range queue.Items {
 			if item.Id == sent.Id {
 				found = true
@@ -1469,6 +1469,17 @@ func (s *DLCSuite) TestAUseCaseMissingWhatTheRegistryAsksForIsNotSubmitted() {
 	s.Contains(failure, "message_samples")
 }
 
+func (s *DLCSuite) TestAUseCaseWithoutRequiredValuesGetsAnExceptionFieldForEachValue() {
+	var created UseCase
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "bare"}, &created))
+	s.completeProfile()
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/use-cases/"+created.Id+"/submit", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("Enter a value.", failure.ExceptionFields["use_case.use_case_type"])
+}
+
 func (s *DLCSuite) TestOnlyABackendManagesUseCases() {
 	s.assertPosture(serverOnly, func(as *testClient) int {
 		return as.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "posture"}, nil)
@@ -1509,19 +1520,21 @@ func (s *DLCSuite) TestAnIMessageHandlesAddressIsAnOptOutOnIMessageOnly() {
 	}
 }
 
-func (s *DLCSuite) TestADialToSomebodyWhoOptedOutIsRefused() {
+func (s *DLCSuite) TestADialToSomebodyWhoOptedOutIsRefusedAsACallRefused() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/sandbox/recipients",
 		SetSandboxRecipientsRequest{Recipients: []string{"+15551110000"}}, nil))
 	var optOut OptOut
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/opt-outs",
 		CreateOptOutRequest{Recipient: "+15551110000", Channel: OptOutChannel(dlc.Voice)}, &optOut))
 
-	status, failure := s.dial("+15551110000")
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls",
+		PlaceCallRequest{From: "+15550000001", To: "+15551110000"})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "opted out")
+	s.Equal("call_refused", refusal.Code)
+	s.Contains(refusal.Message, "opted out")
 
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/phone/opt-outs/"+optOut.Id, nil, nil))
-	status, failure = s.dial("+15551110000")
+	status, failure := s.dial("+15551110000")
 	s.Equal(http.StatusBadRequest, status, "past the gate, the call fails for want of Stream")
 	s.Contains(failure, "no Stream app")
 }
@@ -1540,15 +1553,17 @@ func (s *DLCSuite) TestASandboxedAppReachesOnlyItsTwoRecipients() {
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *DLCSuite) TestATransferToSomebodyWhoOptedOutIsRefused() {
+func (s *DLCSuite) TestATransferToSomebodyWhoOptedOutIsRefusedAsACallRefused() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/sandbox/recipients",
 		SetSandboxRecipientsRequest{Recipients: []string{"+15551110000"}}, nil))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/opt-outs",
 		CreateOptOutRequest{Recipient: "+15551110000", Channel: OptOutChannel(dlc.Voice)}, nil))
 
-	status, failure := s.transfer("+15551110000")
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls/transfer",
+		TransferCallRequest{From: "+15550000001", To: "+15551110000", SessionId: s.data.storedSession()})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "opted out")
+	s.Equal("call_refused", refusal.Code)
+	s.Contains(refusal.Message, "opted out")
 }
 
 func (s *DLCSuite) TestASandboxedAppTransfersOnlyToItsRecipients() {
@@ -1563,14 +1578,20 @@ func (s *DLCSuite) TestASandboxedAppTransfersOnlyToItsRecipients() {
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *DLCSuite) TestThirtyMinutesOfCallsInADayRefuseTheNextDial() {
+func (s *DLCSuite) TestThirtyMinutesOfCallsInADayRefuseTheNextDialAndTransferAsSandboxMinutesReached() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/sandbox/recipients",
 		SetSandboxRecipientsRequest{Recipients: []string{"+15551110000"}}, nil))
 	s.spend("audio_seconds", 30*60)
 
-	status, failure := s.dial("+15551110000")
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls",
+		PlaceCallRequest{From: "+15550000001", To: "+15551110000"})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "30 minutes")
+	s.Equal("sandbox_minutes_reached", refusal.Code)
+	s.Contains(refusal.Message, "30 minutes")
+	status, refusal = s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls/transfer",
+		TransferCallRequest{From: "+15550000001", To: "+15551110000", SessionId: s.data.storedSession()})
+	s.Equal(http.StatusForbidden, status)
+	s.Equal("sandbox_minutes_reached", refusal.Code)
 	var sandbox PhoneSandbox
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/phone/sandbox", nil, &sandbox))
 	s.Equal(int64(30*60), sandbox.AudioSecondsToday)

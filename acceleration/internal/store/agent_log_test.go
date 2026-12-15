@@ -62,6 +62,22 @@ func (s *StoreSuite) TestAgentLogRedactsBeforeStorage() {
 	s.Equal(map[string]any{"tool": "lookup"}, row.Details)
 }
 
+// TestARefusedRunsDetailsAreStored: the agent log keeps only the details it allows, so a
+// refused run's would be dropped on the way in, leaving a bare warning.
+func (s *StoreSuite) TestARefusedRunsDetailsAreStored() {
+	entry := AgentLog{CustomerID: "refused-test", Source: "tool", Severity: "warn", EventType: "tool_finished",
+		Message: "run_code completed, but its output suggests the sandbox refused a connection",
+		Details: map[string]any{"tool": "run_code", "egress_refused": true, "reachable_hosts": "example.com, api.github.com",
+			"hint": "Code in this sandbox reaches only the hosts in sandbox_options.allowed_domains and its connectors' hosts."}}
+	s.Require().NoError(s.store.AgentLogs.Insert(s.ctx, &entry))
+
+	row, err := s.store.AgentLogs.Get(s.ctx, "refused-test", entry.ID)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]any{"tool": "run_code", "egress_refused": "true", "reachable_hosts": "example.com, api.github.com",
+		"hint": "Code in this sandbox reaches only the hosts in sandbox_options.allowed_domains and its connectors' hosts."}, row.Details)
+}
+
 func (s *StoreSuite) TestAgentLogProviderFailureDetails() {
 	request := &Request{Modality: "search", CustomerID: "failure-details", AgentID: "test-agent", Provider: "perplexity", Model: "search", StartedAt: time.Now(), Success: false, ErrorCode: "build_failed", ErrorMessage: "perplexity: PERPLEXITY_API_KEY is required; api_key=private-key-value"}
 	s.Require().NoError(insertRequest(s.ctx, s.store, request))

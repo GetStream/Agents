@@ -9,16 +9,16 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | Path              | What it is                                                              |
 | ----------------- | ----------------------------------------------------------------------- |
 | `acceleration/`   | Go model router: STT, TTS, LLM and search behind one API, plus the agent that joins a call. `cmd/router` serves it |
-| `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
-| `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
-| `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
-| `sdks/swift/`     | One iOS package, `core`: state and API, the chat channel, and voice over Stream Video. Its views are Stream Chat's AI components (`StreamChatAI`) |
-| `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
+| Python SDK        | Not here: [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python) (`stream-agents` on PyPI), with its provider plugins and Python examples |
+| `examples/`       | Runnable Go agents and router demos |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
-| `sdks/kotlin/` | Client-side SDK for Android: one module, `core`; its views are Stream Chat's AI components |
-| `sdks/dart/` | Client-side SDK for Flutter: one package, `stream_agents`, with core, chat and rtc kept apart inside it; its views are Stream Chat's AI components (`stream_chat_flutter_ai`) |
-| `sdks/dotnet/`, `sdks/ruby/`, `sdks/rust/`, `sdks/php/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
-| `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
+| Android SDK | Not here: [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android) (`io.getstream:stream-agents-android-*`), with its sample apps |
+| Flutter SDK | Not here: [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter) (`stream_agents_core`, `stream_agents_ui`, `stream_agents_voice`), with its sample apps |
+| .NET SDK | Not here: [GetStream/stream-agents-dotnet](https://github.com/GetStream/stream-agents-dotnet) (`stream-agents` on NuGet) |
+| PHP SDK | Not here: [GetStream/stream-agents-php](https://github.com/GetStream/stream-agents-php) (`getstream/stream-agents` on Packagist) |
+| Ruby SDK | Not here: [GetStream/stream-agents-ruby](https://github.com/GetStream/stream-agents-ruby) (`stream-agents` on RubyGems) |
+| Rust SDK | Not here: [GetStream/stream-agents-rust](https://github.com/GetStream/stream-agents-rust) (`stream-agents` on crates.io) |
+| Go SDK | Not here: [GetStream/stream-agents-go](https://github.com/GetStream/stream-agents-go) (`github.com/GetStream/stream-agents-go`) |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
 ## Go
@@ -31,7 +31,7 @@ For any change to Go code or Go tests in this repository, use the `go` skill
 - A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
 - A log line, or a value that you log: `.claude/skills/go/logging.md`.
 - A goroutine or background work: `.claude/skills/go/async.md`.
-- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule), or a
+- What an HTTP request accepts (a request field, a struct tag, a `Validate` rule), or a
   description of the API (a `doc:` tag, the summary of an operation): `.claude/skills/go/api.md`.
 - A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
 
@@ -42,10 +42,7 @@ Leave a note that the other SDKs also need to update, as a new file in `.claude/
 (see «SDK updates» in the sdk skill). Never add it to the end of the skill itself.
 We run this periodically, you don't need to change all SDKs at once.
 Go goes first, and later on we update the others.
-Generated code that CI checks is the exception. Regenerate it for every SDK in the same PR, with the commands in «Regenerate the HTTP layer» in `acceleration/README.md`. The note is for hand-written code only.
-
-To publish every SDK at once, or one of them, read the `release-sdks` skill
-(`.claude/skills/release-sdks/SKILL.md`). A release of the whole repo publishes them all.
+The spec is the exception. Regenerate `acceleration/api/openapi.yaml` in the same PR, with «Regenerate the HTTP layer» in `acceleration/README.md`. Each SDK regenerates its own code in its own repository.
 
 ## Local dev
 
@@ -88,30 +85,6 @@ it, since a local organization has no credit; set `enforce` there to work on lim
 
 Logs: `docker compose logs -f router`.
 
-An agent, once the router is up:
-
-```bash
-cd examples/voice_agents/simple_voice_ai
-uv sync && uv run simple_voice_ai.py
-```
-
-It stores the agent's directory on the router, then opens a demo call in the browser; talk into it.
-
-The client generators (`plugins/stream/generate.py`, `sdks/swift/generate.py`) are standalone uv scripts with inline metadata: `uv run <script>` does not resolve the workspace.
-
-Python commands all use `uv`. Never `python -m`. If you hit dependency issues, stop and ask.
-
-```bash
-uv run --no-sync dev.py check              # ruff + mypy + unit tests
-uv run --no-sync pytest -m "not integration"
-uv run --no-sync pytest -m "integration"   # needs .env secrets
-uv run --no-sync ruff check .
-uv run --no-sync ruff format .
-uv run --no-sync mypy
-```
-
-`--no-sync` avoids a uv panic in sandboxed environments.
-
 ## HTTP API
 
 The router serves its API with [chi](https://github.com/go-chi/chi) and [Huma](https://huma.rocks).
@@ -119,8 +92,8 @@ The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rende
 is never edited by hand.
 
 - A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
-  still in `package api` use `register` (the function in `internal/api/validate.go`, not
-  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
+  still in `package api` are mounted with `route.<Method>` and `apirouting.LegacyHumaController`,
+  as `internal/api/session_update.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
@@ -128,33 +101,46 @@ is never edited by hand.
 - Validate input as `internal/api/validate.go` describes, in this order:
   - The request is a struct. A required field (the body) is a value, an optional one a pointer;
     never a pointer tagged `required:"true"`, and never a `nil` check in a handler.
-  - Tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...). Huma
-    checks them before the handler runs; a handler never re-checks what a tag says.
+  - Huma's tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...).
+    Huma checks them before the handler runs; a handler never re-checks what a tag says.
+  - A rule on one value that Huma has no tag for is a `validate:"..."` tag
+    (`internal/api/valuerule`). Today there is one rule, `notblank`: the text has a character that
+    is not a space of any kind (what `strings.TrimSpace` removes). Huma checks it with its own tags, in the same 400 `validation_failed`, and it
+    shows in `openapi.yaml`. A new rule is one entry in the table in `valuerule.go`. It works on a
+    field of a request body, not on a path or query parameter.
   - A field only a backend may send carries `serverside:"true"`
-    and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
-    client-side request that sends it with a 403 `server_side_only`, naming each field. The
-    session socket calls `refuseServerSideFields` to do the same. Never write that check by hand.
-  - A rule a tag cannot say (two fields that exclude each other, a value that must parse) is a
-    `Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error` method on the request type
-    (`huma.ResolverWithPath`). Build its errors with `invalid(prefix, "field", "message", value)`,
-    a `*huma.ErrorDetail` located at the field, and keep the Resolve free of stored state: what
-    only a store can decide stays in the handler. The message follows "Messages for a caller" in
-    `.claude/skills/go/errors.md`. A refusal that needs its own status or code is returned from
-    `Resolve` as an `APIError`.
+    and is a pointer, slice, map or interface, so nil is "not sent". The validators in
+    `internal/api/validate.go` refuse a client-side request that sends it with a 403
+    `server_side_only`, naming each field. The
+    session socket calls `serverside.Refuse` to do the same. Never write that check by hand.
+  - A rule across fields (two fields that exclude each other) or on a value that must be parsed
+    is a `Validate(ctx context.Context) error` method on the body type, or on the request type
+    when it needs a path or query parameter too. It returns `field.Errors`
+    (`internal/api/validation/field`), which is a 400 `validation_failed` that names each field,
+    or an `apierr.APIError` when the refusal needs its own status or code. Keep it free of stored
+    state: what only a store can decide stays in the handler. The message follows "Messages for a
+    caller" in `.claude/skills/go/errors.md`. Some old operations in `package api` still have a
+    `Resolve` method; new code writes `Validate`.
   - Never `UnmarshalJSON` (or `SkipValidateBody`) to validate: a type that keeps raw JSON to be
-    read later has its `Resolve` read it.
+    read later has its `Validate` read it.
   - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
-    or the like to a published field is a `Resolve` when the spec must not move.
+    or the like to a published field is a `Validate` when the spec must not move.
   - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
     `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
-    body tagged `required`, and `SkipValidateBody`.
+    body tagged `required`, `SkipValidateBody`, and a wrong `validate` tag. A `validate` tag is wrong
+    when it names an unknown rule, or sits on a parameter, on a field that has a `pattern` tag too, or
+    on a field that is not a `string` or `*string`.
 - Fail with an `APIError` (`internal/api/apierror.go`, which wraps the constructors in `internal/api/apierr`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
   `notConfigured(...)` for a feature the deployment lacks), returned as is: one code, one status,
   everywhere. Every failure is the `{"error": {"message", "type", "code",
-  "doc_url"}}` envelope; any other error an operation returns is a 500 saying only "something went
-  wrong", logged with its stack. A request that fails validation is a 400 `validation_failed`.
+  "doc_url"}}` envelope; any other error an operation
+  returns is a 500 saying only "something went wrong", logged with its stack. A request that fails
+  validation is a 400 `validation_failed`, and `exception_fields` lists each field. A refusal about
+  one field sets `exception_fields` too. The context of one code is a field of `context`
+  (`limit`, `feature`, `uses`), and `not_configured` sets its `feature`. `exception_fields`
+  copies Stream Chat. Do not change the envelope to the shape of the Chat error.
   Write the message and select the code as "Messages for a caller" in
   `.claude/skills/go/errors.md` tells. In short: a code tells the caller what to do, and one code
   has one status. An existing error keeps its code and status unless the task says to change them.
@@ -162,8 +148,7 @@ is never edited by hand.
   the deployment does not have is a 400 `not_configured`. A wrong state is a 409: `conflict`, or a
   code of its own when the caller must act first. An incorrect field is a 400 `validation_failed`. A
   socket error frame carries `error`, `code`, `error_type` and `doc_url`, and the `error` field of
-  a resource has an `error_code` field next to it. The envelope is different from the error of
-  Stream Chat on purpose: do not change it to match Chat.
+  a resource has an `error_code` field next to it.
 - An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`
   (a controller: `Access: endpoint.AccessClientAccessible` in its `Spec`).
 - List endpoints page by cursor. Read the `pagination` skill
@@ -174,19 +159,14 @@ is never edited by hand.
 
 - A query parameter a request may leave out is an `optionalParam[T]`; `ptr()` is nil when it was
   left out. Huma takes no pointer for one.
-- A route served by hand (a socket, a stream) is still declared, in `internal/api/handwritten.go`,
-  so readers and client generators see it and the server-side check reads its marks.
+- A hand-written route, such as a socket or a stream, is still declared in
+  `internal/api/handwritten.go`, so readers and client generators see it. Its
+  `x-client-accessible` mark only documents it. The route is server-side only when
+  `internal/api/routes/api.go` mounts it in the `auth.ServerOnly` group. `PostureSuite` asks each
+  declared route that takes an app credential as a device. A route that answers a device
+  differently from its mark fails a test.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
-
-The JavaScript SDK is its own npm package, checked with node 22, with one runtime dependency (`@stream-io/state-store`):
-
-```bash
-cd sdks/js
-npm install
-npm run types   # regenerate src/generated/api.ts from the spec; --check in CI
-npm test        # typecheck, then the suite against a real http and ws server
-```
 
 ## Benchmark
 
@@ -260,13 +240,7 @@ Before you run more than one coding agent at once (parallel PRs, reviewers, fixe
 `parallel-agents` skill (`.claude/skills/parallel-agents/SKILL.md`): test databases, migration
 slots, merge order and how not to burn tokens.
 
-- Framework: pytest. Never mock.
-- `@pytest.mark.asyncio` is not needed (asyncio_mode = auto).
-- Integration tests use `@pytest.mark.integration`.
-- NEVER adjust `sys.path`.
-- Keep unit-tests for the class under the same test class. Do not spread them around different test classes. For example, tests for `Agent` must be inside `TestAgent`, etc.
 - ALWAYS test behavior, not calling a path.
-- Use pytest.fixture for test setup, not helper methods
 - NEVER observe method calls in tests; assert on outputs and state.
 - Every new test catches a defect you can name. If a plausible broken implementation still
   passes, fix the test or drop it. "No crash", non-empty or a 200 rarely qualifies.
@@ -277,57 +251,7 @@ slots, merge order and how not to burn tokens.
 - Never weaken or delete a meaningful test to get green.
 - Wait for async state with a deadline, not a sleep.
 
-## Python rules
-
-- Never use `from __future__ import annotations`.
-- Prefer specific exceptions if they are known. If the exception type is not clear, it is ok to use `except Exception as e`.
-- Avoid `getattr`, `hasattr`, `delattr`, `setattr`; prefer normal attribute access.
-- Docstrings: Google style, keep them short.
-- Do not use section comments like `# -- some section --`
-- Prefer `logger.exception()` when logging an error with a traceback instead of `logger.error("Error: {exc}")`
-- Do not use local imports, import at the top of the module
-- Avoid `# type: ignore` comments.
-- Avoid using `Any` type.
-- When adding code to an existing file, follow the patterns already established in that file (e.g. error handling style, import guards, naming).
-
 ## Code style
-
-### Imports:
-
-- ordered as: stdlib, third-party, local package, relative. Use `TYPE_CHECKING` guard for imports only needed by type annotations.
-- Never import from private modules (`_foo`) outside of the package's own `__init__.py`. Use the public re-export (e.g. `from vision_agents.testing import TestResponse`, not
-  `from vision_agents.testing._run_result import TestResponse`).
-
-### Naming:
-
-- private attributes and methods use a leading underscore (`_sessions`, `_warmup_agent`). Public API is plain snake_case.
-
-### Type annotations:
-
-- use them everywhere. Modern syntax: `X | Y` unions, `dict[str, T]` generics, full `Callable` signatures, `Optional` for nullable params.
-
-### Logging:
-
-module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, `info` for notable events, `error` for failures without a traceback,
-`exception` for errors with traceback.
-
-- In hot paths (audio processing, event handling), guard debug logging behind `if logger.isEnabledFor(logging.DEBUG):` to avoid formatting overhead when debug is disabled.
-
-### Constructor validation:
-
-- raise `ValueError` with a descriptive message for invalid args. Prefer custom domain exceptions over generic ones.
-
-### Async patterns:
-
-- async-first lifecycle methods (`start`/`stop`). Support `__aenter__`/`__aexit__` for context manager usage.
-- Use `asyncio.Lock`, `asyncio.Task`, `asyncio.gather` for concurrency.
-- Clean up resources in `finally` blocks.
-
-### Method order:
-
-- `__init__`, public lifecycle methods, properties, public feature methods, private helpers, dunder methods.
-
-### Other
 
 - Smallest possible diff. Prefer deleting code over adding it.
 - Don't add error handling, logging, validation, comments, abstractions, config options, or "future-proofing" I didn't
@@ -342,11 +266,6 @@ module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, 
 - Change only what I asked for. Don't refactor adjacent code — ask first.
 - Do not remove valid comments when editing/refactoring code.
 
-## Plugins
-
-- In every `plugins/*/pyproject.toml`, the wheel target must be `packages = ["vision_agents"]`. Listing `"."` pulls `tests/`, `README.md`, `example/`, etc. into the published wheel.
-- Each plugin must keep `readme = "README.md"` in `[project]` and a `README.md` next to its `pyproject.toml` so PyPI renders a description page.
-
 ## Token efficiency
 
 - When making multiple related changes to the same file, combine them into fewer Edit calls with enough surrounding context, rather than one edit per change.
@@ -355,13 +274,13 @@ module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, 
 
 ## Changelog
 
-- Lives in the root `CHANGELOG.md`, not the Dart package's own `CHANGELOG.md`. A pull request does not edit it: when every PR added
+- Lives in the root `CHANGELOG.md`. A pull request does not edit it: when every PR added
   lines at the same place, any two open PRs conflicted there. One exception: a PR that breaks a
   published SDK's API (Go: a renamed or removed field or signature) adds one line under
   `# Unreleased` → **Breaking Changes**.
 - It is written once per release, with the `release` skill (`.claude/skills/release/SKILL.md`).
-  A release is one version of the whole repo (router, SDKs, Python packages, apps): a `vX.Y.Z`
-  tag on `main`, whose GitHub release also publishes the Python packages. Router deploy tags
+  A release is one version of the whole repo (router, SDKs, apps): a `vX.Y.Z`
+  tag on `main`. Router deploy tags
   (`accelerate-v*`) and SDK tags get no section.
 - The release PR turns `# Unreleased` and every user-facing PR merged since the previous release
   into one version heading (`# v0.4.0`), with sections **Breaking Changes**, **New Features**,

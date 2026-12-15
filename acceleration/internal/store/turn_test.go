@@ -58,7 +58,7 @@ func (s *StoreSuite) TestTurnsAreKeptForAnHour() {
 	s.Equal("new", turns[0].TurnID)
 
 	redis := s.store.sharedRedis()
-	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(turnsKey("acme", "agent-1")).Build()).AsInt64()
+	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(turnsKey("acme", "agent-1"))).Build()).AsInt64()
 	s.Require().NoError(err)
 	s.InDelta(RecentFor.Milliseconds(), ttl, float64(time.Minute.Milliseconds()))
 }

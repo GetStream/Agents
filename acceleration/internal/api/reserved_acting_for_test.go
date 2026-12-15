@@ -5,6 +5,8 @@ package api
 import (
 	"net/http"
 	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 )
 
 // ReservedActingForSuite covers a backend acting for a user id Stream keeps for itself (!),
@@ -20,7 +22,7 @@ func TestReservedActingForSuite(t *testing.T) {
 
 func (s *ReservedActingForSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.T().Cleanup(reservedIDsSwitch.EnableForApp(s.customerID()))
+	s.T().Cleanup(actingfor.Switch.EnableForApp(s.customerID()))
 }
 
 // reserved is the backend acting for a user id Stream keeps for itself.
@@ -33,7 +35,7 @@ func (s *ReservedActingForSuite) TestNoSessionIsOpenedForAReservedUserID() {
 		CreateSessionRequest{})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "may not start with !")
+	s.Contains(failure, `starts with "!"`)
 }
 
 func (s *ReservedActingForSuite) TestNoSessionIsForkedOrResumedForAReservedUserID() {
@@ -41,7 +43,7 @@ func (s *ReservedActingForSuite) TestNoSessionIsForkedOrResumedForAReservedUserI
 		status, failure := s.reserved().failure(http.MethodPost, "/v1/agents/sessions/"+s.utils.uuid()+path, nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Contains(failure, "may not start with !", path)
+		s.Contains(failure, `starts with "!"`, path)
 	}
 }
 
@@ -49,14 +51,22 @@ func (s *ReservedActingForSuite) TestNoTaskIsScheduledForAReservedUserID() {
 	status, failure := s.reserved().failure(http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(s.utils.uuid()))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "may not start with !")
+	s.Contains(failure, `starts with "!"`)
+}
+
+func (s *ReservedActingForSuite) TestNoRunIsStartedForAReservedUserID() {
+	status, failure := s.reserved().failure(http.MethodPost, "/v1/agents/runs",
+		CreateRunRequest{ConfigId: s.utils.uuid(), Input: "hi"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, `starts with "!"`)
 }
 
 func (s *ReservedActingForSuite) TestNoConnectionIsCreatedForAReservedUserID() {
 	status, failure := s.reserved().failure(http.MethodPost, "/v1/agents/connections", appOwned("linear"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "may not start with !")
+	s.Contains(failure, `starts with "!"`)
 }
 
 // Reading and deleting stay open, so whatever is already kept under such an id can still be

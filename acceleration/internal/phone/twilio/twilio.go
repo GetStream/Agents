@@ -194,7 +194,7 @@ func (p *Provider) SearchNumbers(ctx context.Context, search phone.Search) ([]ph
 	}
 	resource, ok := resources[kind]
 	if !ok {
-		return nil, stack.Wrap(phone.Invalid(fmt.Errorf("twilio: does not sell %s numbers", kind)))
+		return nil, stack.Wrap(phone.Invalid(fmt.Errorf("the vendor \"twilio\" does not sell %q numbers", kind)))
 	}
 	path := fmt.Sprintf("/2010-04-01/Accounts/%s/AvailablePhoneNumbers/%s/%s.json",
 		p.accountSID, strings.ToUpper(search.Country), resource)
@@ -414,8 +414,8 @@ func (p *Provider) callHook(publicURL string) (string, error) {
 	parsed, err := url.Parse(publicURL)
 	if err != nil || (parsed.Scheme != "https" && !(p.plainHTTPHook && parsed.Scheme == "http")) ||
 		parsed.Host == "" || strings.ContainsAny(publicURL, "?#@") {
-		return "", stack.Wrap(phone.NotConfigured(errors.New("twilio: ROUTER_PUBLIC_URL must be an https " +
-			"address with no user, query or fragment")))
+		return "", stack.Wrap(phone.NotConfigured(errors.New("twilio: ROUTER_REGION_PUBLIC_URL, or ROUTER_PUBLIC_URL " +
+			"when that is unset, must be an https address with no user, query or fragment")))
 	}
 	return strings.TrimSuffix(publicURL, "/") + phone.TwilioCallHookPath, nil
 }
@@ -460,8 +460,7 @@ func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dia
 		seconds := int(outbound.RingTimeout.Seconds())
 		if seconds > maxRingSeconds {
 			return phone.Dialed{}, stack.Wrap(phone.Invalid(fmt.Errorf(
-				"twilio: %ds is longer than the %ds twilio will ring for",
-				seconds, maxRingSeconds)))
+				"ring_timeout_seconds must be %d or lower for the vendor \"twilio\"", maxRingSeconds)))
 		}
 		form.Set("Timeout", strconv.Itoa(seconds))
 	}

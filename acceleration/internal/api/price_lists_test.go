@@ -48,11 +48,7 @@ func (s *PriceListsSuite) SetupSuite() {
 
 func (s *PriceListsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-		actorNameHeader: {"Ada"},
-	}}
+	s.staff = s.manageClient("manage", "staff:"+s.utils.uuid(), "Ada")
 }
 
 // token is twelve characters of [a-f0-9] no other test has, for a name or an item: the random
@@ -500,6 +496,31 @@ func (s *PriceListsSuite) TestARenamedModelKeepsItsSKUThroughTheAPI() {
 	s.Equal(sku, quote.SKU)
 }
 
+func (s *PriceListsSuite) TestAnEntryInTheChangeTwiceIsRefusedAtThatEntry() {
+	a, b := entry("m"+s.token(), 1), entry("m"+s.token(), 1)
+
+	status, failure := s.staff.with(idempotencyHeader, s.utils.uuid()).failureDetail(http.MethodPost, "/v1/manage/price-lists/changes", s.change(a, b, b))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"entries.2": failure.Message}, failure.ExceptionFields)
+}
+
+// The writes of the change contain a BYOK twin after each entry. The router finds the entry of a
+// SKU refusal by its item. The place of the entry among the writes does not change the result.
+func (s *PriceListsSuite) TestASKUInUseByAnotherItemIsRefusedAtTheSKUOfThatEntry() {
+	held := entry("m"+s.token(), 1)
+	s.created(s.change(held))
+	taker := entry("m"+s.token(), 1)
+	taker.SKU = "llm-t1c-" + held.Model + "-us"
+
+	status, failure := s.staff.with(idempotencyHeader, s.utils.uuid()).failureDetail(http.MethodPost, "/v1/manage/price-lists/changes",
+		s.change(entry("m"+s.token(), 1), taker))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeSKUInUse, failure.Code)
+	s.Equal(map[string]string{"entries.1.sku": failure.Message}, failure.ExceptionFields)
+}
+
 func (s *PriceListsSuite) TestAnItemInForceKeepsItsSKUThroughTheAPI() {
 	priced := entry("m"+s.token(), 1)
 	s.created(s.change(priced))
@@ -781,11 +802,11 @@ func (s *PriceListsSuite) TestAScheduledChangeCanBeCancelled() {
 	s.Require().Equal(http.StatusOK, s.staff.with(idempotencyHeader, s.utils.uuid()).
 		do(http.MethodPost, path, CancelPriceChangeInput{Reason: "The vendor withdrew it."}, &cancelled))
 	s.Require().NotNil(cancelled.CancelledAt)
-	s.Equal(s.staff.header.Get(actorIDHeader), cancelled.CancelledBy)
+	s.Equal(s.staff.actorID, cancelled.CancelledBy)
 	s.Equal("The vendor withdrew it.", cancelled.CancelReason)
 	s.Len(cancelled.Entries, 2, "the entry and its BYOK twin")
 
-	other := s.staff.with(actorIDHeader, "staff:"+s.utils.uuid())
+	other := s.staffClient()
 	var again PriceChange
 	s.Require().Equal(http.StatusOK, other.do(http.MethodPost, path, CancelPriceChangeInput{Reason: "Again."}, &again))
 	s.Equal(cancelled.CancelledBy, again.CancelledBy, "a cancel sent again changes nothing")
@@ -802,7 +823,7 @@ func (s *PriceListsSuite) TestAChangeInForceCannotBe() {
 		CancelPriceChangeInput{Reason: "Too late."})
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(message, "write a new change instead")
+	s.Contains(message, "create a new price change")
 }
 
 func (s *PriceListsSuite) TestAnUnknownChangeIsNotFound() {
@@ -868,7 +889,7 @@ func (s *PriceListsSuite) TestAChangeIsAudited() {
 	s.Equal(store.AuditCreated, audit[0].Action)
 	s.Equal(store.AuditSourceManage, audit[0].Source)
 	s.Equal(store.AuditResourcePriceList, audit[0].ResourceType)
-	s.Equal(s.staff.header.Get(actorIDHeader), audit[0].ActorID)
+	s.Equal(s.staff.actorID, audit[0].ActorID)
 	s.Equal("Ada", audit[0].ActorName)
 	s.Empty(audit[0].CustomerID)
 }
@@ -955,8 +976,9 @@ func TestAnEmptyListIsNotReady(t *testing.T) {
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Store:   pgStore, Prices: active, Logger: slog.New(slog.DiscardHandler),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Store:       pgStore, Prices: active, Logger: slog.New(slog.DiscardHandler),
 	})
 	require.NoError(t, err)
 	listener := httptest.NewServer(server.Handler())

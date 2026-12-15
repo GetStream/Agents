@@ -46,3 +46,7 @@ func (s *Session) ToolSource(name string) ToolSource {
 	}
 	return ToolBuiltIn
 }
+
+// UngroupedWorkerTools are the names of the tools a connected worker hosted when the session
+// opened that it does not offer, because no tool group of its config names them. Sorted.
+func (s *Session) UngroupedWorkerTools() []string { return s.ungroupedWorkerTools }

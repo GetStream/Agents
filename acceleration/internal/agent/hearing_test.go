@@ -233,7 +233,7 @@ func (s *AgentSuite) TestCountingWhatIsHeardChangesNothingTheCallerHearsOrIsAnsw
 	for _, request := range s.voice.spoken() {
 		spoken = append(spoken, request.Text)
 	}
-	s.Equal([]string{"Hello there.", "How are you?", ""}, spoken)
+	s.Equal([]string{"Hello there.", " How are you?", ""}, spoken)
 	s.Equal([]llm.Message{
 		{Role: llm.User, Content: "book a table"},
 		{Role: llm.Assistant, Content: "Hello there. How are you?"},

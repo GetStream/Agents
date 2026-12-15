@@ -72,6 +72,7 @@ func (s *ContainerSuite) TestContainerImportsOnlyCorePackages() {
 		repoPrefix + "acceleration/internal/api/apierr":      true,
 		repoPrefix + "acceleration/internal/api/reqctx":      true,
 		repoPrefix + "acceleration/internal/api/userteams":   true,
+		repoPrefix + "acceleration/internal/auth":            true,
 		repoPrefix + "acceleration/internal/session":         true,
 		repoPrefix + "acceleration/internal/store":           true,
 		repoPrefix + "acceleration/internal/streamapp":       true,

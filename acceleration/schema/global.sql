@@ -33,6 +33,7 @@ TABLE agent_configs
     keyterms jsonb NOT NULL DEFAULT '[]'::jsonb
     knowledge_namespace text NOT NULL DEFAULT ''::text
     left_out_connectors jsonb NOT NULL DEFAULT '[]'::jsonb
+    limits jsonb
     llm text NOT NULL DEFAULT ''::text
     llm_fallbacks jsonb
     mode text NOT NULL DEFAULT 'voice'::text
@@ -148,7 +149,7 @@ TABLE audit_log
     source text NOT NULL
     CONSTRAINT audit_log_action_check CHECK ((action = ANY (ARRAY['created'::text, 'updated'::text, 'deleted'::text, 'synced'::text, 'cancelled'::text]))) NOT VALID
     CONSTRAINT audit_log_pkey PRIMARY KEY (id)
-    CONSTRAINT audit_log_resource_type_check CHECK ((resource_type = ANY (ARRAY['agent_config'::text, 'skill'::text, 'knowledge'::text, 'knowledge_url'::text, 'router_config'::text, 'plugin'::text, 'policy'::text, 'price_list'::text, 'end_user'::text, 'limit'::text, 'provider_key'::text]))) NOT VALID
+    CONSTRAINT audit_log_resource_type_check CHECK ((resource_type = ANY (ARRAY['agent_config'::text, 'skill'::text, 'knowledge'::text, 'knowledge_url'::text, 'router_config'::text, 'plugin'::text, 'policy'::text, 'price_list'::text, 'end_user'::text, 'limit'::text, 'provider_key'::text, 'organization'::text, 'app'::text]))) NOT VALID
     CONSTRAINT audit_log_source_check CHECK ((source = ANY (ARRAY['dashboard'::text, 'cli'::text, 'sdk'::text, 'api'::text, 'manage'::text]))) NOT VALID
     CREATE INDEX audit_log_agent_idx ON public.audit_log USING btree (customer_id, agent_id, created_at DESC, id DESC)
     CREATE INDEX audit_log_customer_idx ON public.audit_log USING btree (customer_id, created_at DESC, id DESC)
@@ -686,6 +687,19 @@ TABLE connector_oauth_clients
     CONSTRAINT connector_oauth_clients_signing_secret_app CHECK (((signing_secret_sealed = '\x'::bytea) OR (provider_app_id <> ''::text)))
     CREATE UNIQUE INDEX connector_oauth_clients_provider_app ON public.connector_oauth_clients USING btree (connector_id, provider_app_id) WHERE (provider_app_id <> ''::text)
 
+TABLE connector_scope_subsets
+    connector_id text NOT NULL
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+    customer_id text NOT NULL
+    scopes jsonb NOT NULL
+    updated_at timestamp with time zone NOT NULL DEFAULT now()
+    CONSTRAINT connector_scope_subsets_pkey PRIMARY KEY (customer_id, connector_id)
+    CONSTRAINT connector_scope_subsets_scopes_check CHECK (
+CASE
+    WHEN (jsonb_typeof(scopes) = 'array'::text) THEN (jsonb_array_length(scopes) > 0)
+    ELSE false
+END)
+
 TABLE connector_tool_pins
     connected_at timestamp with time zone
     connection_id text NOT NULL
@@ -933,11 +947,13 @@ TABLE knowledge_documents
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text NOT NULL DEFAULT ''::text
+    error_code text
     id text NOT NULL
     namespace text NOT NULL
     object_key text NOT NULL DEFAULT ''::text
     pages integer NOT NULL DEFAULT 0
     passages integer NOT NULL DEFAULT 0
+    sha256 text
     source text NOT NULL
     state text NOT NULL DEFAULT 'indexed'::text
     text text NOT NULL DEFAULT ''::text
@@ -963,6 +979,7 @@ TABLE knowledge_urls
     deleted_at timestamp with time zone
     description text NOT NULL DEFAULT ''::text
     error text NOT NULL DEFAULT ''::text
+    error_code text
     id text NOT NULL
     last_indexed_at timestamp with time zone
     namespace text NOT NULL
@@ -1079,6 +1096,7 @@ TABLE organizations
     created_at timestamp with time zone NOT NULL DEFAULT now()
     id text NOT NULL
     name text NOT NULL
+    tier text NOT NULL DEFAULT ''::text
     CONSTRAINT organizations_pkey PRIMARY KEY (id)
 
 TABLE phone_number_orders
@@ -1594,6 +1612,7 @@ TABLE simulation_cases
     call_id text
     ended text NOT NULL DEFAULT ''::text
     error text
+    error_code text
     finished_at timestamp with time zone
     id text NOT NULL
     passed boolean
@@ -1616,6 +1635,7 @@ TABLE simulation_runs
     config_id text NOT NULL DEFAULT ''::text
     customer_id text NOT NULL
     error text
+    error_code text
     failed integer NOT NULL DEFAULT 0
     finished_at timestamp with time zone
     id text NOT NULL
@@ -1804,6 +1824,7 @@ TABLE users
 TABLE voice_bindings
     created_at timestamp with time zone NOT NULL DEFAULT now()
     error text NOT NULL DEFAULT ''::text
+    error_code text
     external_id text NOT NULL DEFAULT ''::text
     id text NOT NULL
     provider text NOT NULL

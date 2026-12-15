@@ -27,7 +27,6 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
@@ -57,7 +56,7 @@ func (s *DataMoveSuite) SetupSuite() {
 	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	// The built-in connectors an imported agent config binds (datamove_sensitive_test.go).
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 func (s *DataMoveSuite) SetupTest() {
@@ -223,7 +222,7 @@ func (s *DataMoveSuite) TestAnImportedConnectorNamingTheOperatorsClientIsRefused
 			"endpoints": {"mcp": "https://mcp.acme.example/mcp"}, "scopes": {"list": ["read"]}, "category": "CRM", "description": "Acme's CRM"`)}), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "client.registration cannot be operator for a custom connector")
+	s.Contains(failure, `client.registration must not contain "operator" for a custom connector`)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+refused, nil, nil))
 	s.Equal(http.StatusOK, taking)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+taken, nil, nil))
@@ -238,7 +237,7 @@ func (s *DataMoveSuite) TestAnImportedConnectorNamingTheOperatorsClientAfterAnot
 			"endpoints": {"mcp": "https://mcp.acme.example/mcp"}`)}))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "client.registration cannot be operator for a custom connector")
+	s.Contains(failure, `client.registration must not contain "operator" for a custom connector`)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+refused, nil, nil))
 }
 
@@ -258,7 +257,7 @@ func (s *DataMoveSuite) TestAnImportedHTTPConnectorIsCheckedAsTheAPIChecksIt() {
 	taking := s.serverClient.do(http.MethodPost, "/v1/data/import?full=true", ndjson([]dataLine{line(taken, "https://8.8.8.8")}), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "base_url must be a public https URL without userinfo, query or fragment")
+	s.Contains(failure, `the host "10.0.0.1" of base_url does not resolve to a public address: check the host name`)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+refused, nil, nil))
 	s.Equal(http.StatusOK, taking)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+taken, nil, nil))
@@ -397,7 +396,7 @@ func (s *DataMoveSuite) TestAnImportedAgentNamedLikeOneHereIsRefusedWithoutTheIn
 		ndjson([]dataLine{{Table: "agent_configs", Row: s.withID(exported.Row, store.NewID())}}))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "another row here already holds")
+	s.Contains(failure, `a row in the table "agent_configs" has a value, such as a name, that another row has`)
 	s.NotContains(failure, "agent_configs_name_idx")
 }
 
@@ -420,7 +419,7 @@ func (s *DataMoveSuite) TestAnImportedRowWhoseKeyAnotherAppHoldsIsRefusedNamingI
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
 
 		s.Equal(http.StatusBadRequest, status)
-		s.Equal(`store: import agent_configs:{"id":"`+theirs.Id+`"}: this row cannot be written here`, failure)
+		s.Equal(`the row with the key {"id":"`+theirs.Id+`"} in the table "agent_configs" cannot be imported`, failure)
 	}
 }
 
@@ -548,7 +547,7 @@ func (s *DataMoveSuite) TestAnImportedRowThatNamesARowTheAppDoesNotHoldIsRefused
 			status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import?full=true", ndjson([]dataLine{line}))
 
 			s.Equal(http.StatusBadRequest, status)
-			s.Equal(`store: import agent_responses:{"id":"`+turn+`"}: this row cannot be written here`, failure, "whoever holds the session")
+			s.Equal(`the row with the key {"id":"`+turn+`"} in the table "agent_responses" cannot be imported`, failure, "whoever holds the session")
 		}
 	}
 }
@@ -559,7 +558,7 @@ func (s *DataMoveSuite) TestAnImportedRunOfATaskTheAppDoesNotHoldIsRefusedTheSam
 			"delivered_to": "", "session_id": "", "texted": [], "scheduled_for": "2026-01-01T00:00:00Z", "created_at": "2026-01-01T00:00:00Z"}`)}}))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`store: import scheduled_task_runs:{"id":"run"}: this row cannot be written here`, failure)
+	s.Equal(`the row with the key {"id":"run"} in the table "scheduled_task_runs" cannot be imported`, failure)
 }
 
 // An import keeps a task's and a campaign's config id without checking that the config exists
@@ -788,7 +787,7 @@ func (s *DataMoveSuite) TestABadFullIsRefusedWhileAnImportOfTheAppRuns() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import?full=maybe", emptyImport)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "full is true or false")
+	s.Contains(failure, "full must be true or false")
 }
 
 func (s *DataMoveSuite) TestAnImportRefusedAtTheRoutersCapLeavesItsAppFree() {
@@ -810,7 +809,7 @@ func (s *DataMoveSuite) TestAnImportRefusedAtTheRoutersCapLeavesItsAppFree() {
 }
 
 func (s *DataMoveSuite) TestAnImportWhoseBodyStallsLetsGoOfItsPlace() {
-	s.withImportLineWait(2 * time.Second)
+	s.withImportLineWait(250 * time.Millisecond)
 	// A declared length is longer than what is sent, and small enough that net/http reads the
 	// rest of it before answering, so the answer needs the stalled read to stay bounded.
 	const chunked, declared = -1, 100
@@ -832,13 +831,13 @@ func (s *DataMoveSuite) TestAnImportWhoseBodyStallsLetsGoOfItsPlace() {
 		s.Run(stall.name, func() {
 			status, payload, took, _ := s.stalledImport(stall.sent, stall.length)
 
-			s.Less(took, 4*time.Second, "answered after one wait for the line, not two")
+			s.Less(took, 2*time.Second, "answered after one wait for the line, not two")
 			s.Require().Equal(http.StatusGatewayTimeout, status, payload)
 			var failure ErrorResponse
 			s.Require().NoError(json.Unmarshal([]byte(payload), &failure))
 			s.Equal(ErrorType("timeout"), failure.Error.Type)
 			s.Equal("timeout", failure.Error.Code)
-			s.Equal("the import's next line did not arrive in time: send the body without pausing", failure.Error.Message)
+			s.Equal(errImportStalled.Message, failure.Error.Message)
 			s.Eventually(func() bool {
 				status, _ := s.serverClient.failure(http.MethodPost, "/v1/data/import", emptyImport)
 				return status == http.StatusOK
@@ -851,10 +850,10 @@ func (s *DataMoveSuite) TestAnImportWhoseBodyStallsLetsGoOfItsPlace() {
 // A body that breaks for another reason than the wait is the caller's to correct, whether what
 // broke it is its length, its framing or a line cut short.
 func (s *DataMoveSuite) TestAnImportWhoseBodyBreaksIsRefusedAsNotAnExport() {
-	for _, broken := range []struct{ name, head, body, says string }{
-		{"cut short after a line", "Content-Length: 100", "{\"cursor\":1}\n", "unexpected EOF"},
-		{"cut short inside a line", "Content-Length: 100", "{\"cursor\":1}\n{\"cur", "unexpected EOF"},
-		{"a chunk of no size", "Transfer-Encoding: chunked", "zz\r\n", "invalid byte in chunk length"},
+	for _, broken := range []struct{ name, head, body string }{
+		{"cut short after a line", "Content-Length: 100", "{\"cursor\":1}\n"},
+		{"cut short inside a line", "Content-Length: 100", "{\"cursor\":1}\n{\"cur"},
+		{"a chunk of no size", "Transfer-Encoding: chunked", "zz\r\n"},
 	} {
 		s.Run(broken.name, func() {
 			base, err := url.Parse(s.serverClient.base())
@@ -865,7 +864,9 @@ func (s *DataMoveSuite) TestAnImportWhoseBodyBreaksIsRefusedAsNotAnExport() {
 			s.Require().NoError(conn.SetDeadline(time.Now().Add(10 * time.Second)))
 			var head strings.Builder
 			s.Require().NoError(s.serverClient.header.Write(&head))
-			_, err = io.WriteString(conn, "POST /v1/data/import HTTP/1.1\r\nHost: "+base.Host+"\r\n"+head.String()+broken.head+"\r\n\r\n"+broken.body)
+			importTarget, err := url.Parse(s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"))
+			s.Require().NoError(err)
+			_, err = io.WriteString(conn, "POST "+importTarget.RequestURI()+" HTTP/1.1\r\nHost: "+base.Host+"\r\n"+head.String()+broken.head+"\r\n\r\n"+broken.body)
 			s.Require().NoError(err)
 			s.Require().NoError(conn.(*net.TCPConn).CloseWrite())
 
@@ -879,7 +880,7 @@ func (s *DataMoveSuite) TestAnImportWhoseBodyBreaksIsRefusedAsNotAnExport() {
 			var failure ErrorResponse
 			s.Require().NoError(json.Unmarshal(payload, &failure))
 			s.Equal("invalid_request", failure.Error.Code)
-			s.Equal("this is not an export: "+broken.says, failure.Error.Message)
+			s.Equal("the import body is incomplete or its format is incorrect", failure.Error.Message)
 		})
 	}
 }
@@ -928,7 +929,7 @@ func (s *DataMoveSuite) TestAnImportWhoseLinesKeepArrivingOutlastsTheLineWait() 
 		}
 		_ = writer.Close()
 	}()
-	request, err := http.NewRequest(http.MethodPost, s.serverClient.base()+"/v1/data/import", body)
+	request, err := http.NewRequest(http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"), body)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	transport := &http.Transport{}
@@ -969,7 +970,7 @@ func (s *DataMoveSuite) TestARowWrittenPastTheLineWaitKeepsItsConnection() {
 		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
 			GotConn: func(info httptrace.GotConnInfo) { *reused = info.Reused },
 		})
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/data/import?full=true", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import?full=true"), strings.NewReader(body))
 		s.Require().NoError(err)
 		request.Header = s.serverClient.header.Clone()
 		response, err := client.Do(request)
@@ -1040,7 +1041,7 @@ func (s *DataMoveSuite) TestAnImportOverTheRoutersCapIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", emptyImport)
 
 	s.Require().Equal(http.StatusServiceUnavailable, status)
-	s.Contains(failure, "as many imports as it takes at once")
+	s.Contains(failure, "this router runs the maximum number of imports")
 }
 
 func (s *DataMoveSuite) TestAnImportThatFailsLetsGoOfItsPlace() {
@@ -1106,7 +1107,7 @@ func (s *DataMoveSuite) stalledImport(sent string, length int64) (int, string, t
 	defer cancel()
 	// The client's send waits on the body, which only closing it ends.
 	context.AfterFunc(ctx, func() { _ = writer.Close() })
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/data/import", body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"), body)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.ContentLength = length
@@ -1132,7 +1133,7 @@ func (s *DataMoveSuite) heldImport() context.CancelFunc {
 		hangUp()
 		_ = writer.Close()
 	})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/data/import", body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/import"), body)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	transport := &http.Transport{}
@@ -1264,7 +1265,7 @@ func (s *DataMoveSuite) TestAnExportOutOfTimeBeforeItsFirstRowIsToldToTryAgain()
 	status, failure := s.serverClient.failure(http.MethodGet, "/v1/data/export", nil)
 
 	s.Equal(http.StatusServiceUnavailable, status)
-	s.Contains(failure, "ran out of time before its first row")
+	s.Contains(failure, "reached its time limit before the first row")
 }
 
 func (s *DataMoveSuite) TestAnImportWithBlankLinesIsRead() {
@@ -1300,7 +1301,7 @@ func (s *DataMoveSuite) TestAnImportWithAnObjectOverSeveralLinesIsToldToWriteOne
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import?full=true", strings.Join(lines, "\n"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "one JSON object per line")
+	s.Contains(failure, "write one object on each line")
 }
 
 func (s *DataMoveSuite) TestAnImportWithTwoObjectsOnALineIsToldToWriteOnePerLine() {
@@ -1315,7 +1316,7 @@ func (s *DataMoveSuite) TestAnImportWithTwoObjectsOnALineIsToldToWriteOnePerLine
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import?full=true", strings.Join(objects, ""))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "one JSON object per line")
+	s.Contains(failure, "write one object on each line")
 }
 
 func (s *DataMoveSuite) TestAnImportStopsAtTheLineItRefuses() {
@@ -1326,7 +1327,7 @@ func (s *DataMoveSuite) TestAnImportStopsAtTheLineItRefuses() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import?full=true", "{\n"+ndjson(exported))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "one JSON object per line")
+	s.Contains(failure, "write one object on each line")
 	s.Equal("edited here", s.instructionsOf(agent.Id), "no line after the refused one is written")
 }
 
@@ -1346,7 +1347,7 @@ func (s *DataMoveSuite) TestSomethingThatIsNotAnExportIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", "not an export at all")
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "not an export")
+	s.Contains(failure, "a line of the import is not a JSON object of an export")
 }
 
 func (s *DataMoveSuite) TestOnlyTheAppsOwnBackendMayTakeTheDataOut() {
@@ -1404,7 +1405,7 @@ func (s *DataMoveSuite) TestAnExportWaitsForAWriteOpenWhenItStartedToCommit() {
 		body   []byte
 		err    error
 	}
-	request, err := http.NewRequest(http.MethodGet, s.serverClient.base()+"/v1/data/export", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/export"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	answered := make(chan answer, 1)
@@ -1552,7 +1553,7 @@ func (s *DataMoveSuite) TestAFollowerBackAfterTheRecordingExpiredIsToldToExportA
 	s.Require().NoError(json.Unmarshal(body, &refused))
 	s.Equal(http.StatusGone, status)
 	s.Equal("gone", refused.Error.Code)
-	s.Contains(refused.Error.Message, "export again")
+	s.Contains(refused.Error.Message, "export the data again")
 
 	again := s.export()
 	s.Contains(ndjson(again), missed.Id, "the write made while nothing was recorded is in the new export")
@@ -1602,7 +1603,7 @@ func (s *DataMoveSuite) refusesToBeTheSource(options store.Options) {
 
 		s.Equal(http.StatusBadRequest, status, path)
 		s.Equal(codeNotConfigured, refused.Error.Code, path)
-		s.Contains(refused.Error.Message, "with shards is not supported yet", path)
+		s.Contains(refused.Error.Message, "with shards is not available", path)
 	}
 	var capturing bool
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
@@ -1644,7 +1645,7 @@ FROM generate_series(1, 32)`, s.customerID())
 
 // stalledExport starts an export on a connection of its own and reads nothing past the headers.
 func (s *DataMoveSuite) stalledExport() *http.Response {
-	request, err := http.NewRequest(http.MethodGet, s.serverClient.base()+"/v1/data/export", nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(s.serverClient.base(), "/v1/data/export"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	transport := &http.Transport{}
@@ -1660,7 +1661,7 @@ func (s *DataMoveSuite) stalledExport() *http.Response {
 // anotherRequest creates an agent config of the app, giving up after settleFor, and answers its
 // status.
 func (s *DataMoveSuite) anotherRequest() int {
-	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodPost, s.serverClient.base()+"/v1/agents/configs",
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/configs"),
 		strings.NewReader(`{"name":"agent-`+s.utils.uuid()+`","llm":"llm-flow"}`))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()

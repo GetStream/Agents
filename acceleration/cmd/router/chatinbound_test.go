@@ -37,6 +37,7 @@ func TestChatInboundStartupSuite(t *testing.T) {
 func (s *ChatInboundStartupSuite) SetupTest() {
 	s.settings = config.Defaults()
 	s.logger = slog.New(slog.DiscardHandler)
+	s.settings.Development = true
 	s.settings.Auth.Mode = string(auth.NoAuth)
 	s.settings.Limits.Mode = config.LimitsOff
 }

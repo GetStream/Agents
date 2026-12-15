@@ -16,6 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -38,6 +39,9 @@ type Connectors struct {
 	// ApprovalWait is how long a call held for its person's approval waits for them. Zero is
 	// approvalWait, ten minutes; a test sets less.
 	ApprovalWait time.Duration
+	// LoginPoll is how often a waiting login or approval checks the store / reply state. Zero is
+	// loginPoll, three seconds; a test sets less.
+	LoginPoll time.Duration
 }
 
 // defaultConnectorTimeout bounds one connector tool call whose binding sets no timeout_ms.
@@ -88,7 +92,8 @@ const (
 	// unavailableTool: the provider no longer offers a granted tool with the schema it was
 	// granted against, or for a grant by name or a pattern match, pinned at for the connection
 	// (pinGrants, patternGrants). The tools it still offers are kept. A tool the connector's
-	// manifest leaves out for a scope it never asks for (AI-1394) is not offered either.
+	// manifest leaves out for a scope it never asks for (AI-1394) is not offered either, nor is
+	// one that needs a scope outside the app's scope subset or the connection's grant.
 	unavailableTool = "tool_unavailable"
 	// unavailableDropped: a fork's or a reopened chat's selection for an alias its config no
 	// longer declares as a session binding.
@@ -128,19 +133,20 @@ func requiredRefusal(binding store.ConnectorBinding, reason string, err error) e
 
 // unavailableWhy is each reason in words, for the error a required binding fails with.
 var unavailableWhy = map[string]string{
-	unavailableNoSelection: "the session named no connection for it in connector_bindings",
-	unavailableShared:      "more than one person writes in this conversation, so it uses the app's connections only",
-	unavailableUnverified:  "it is the caller's own connection, and the caller is anonymous, a guest or a backend acting for nobody",
-	unavailableConnection:  "there is no such connection that it may use",
-	unavailableProvider:    "the connection is to another connector",
-	unavailableReauthorize: "the provider no longer takes the connection's credential; reconnect it",
-	unavailableCredentialRejected: "the provider rejected the connection's token or key, or the connector " +
-		"revision it was saved on is marked broken; save it again with PUT /v1/agents/connections/{id}/credentials",
+	unavailableNoSelection: "connector_bindings of the session has no connection for it",
+	unavailableShared:      "more than one person writes in the conversation, and such a conversation uses only the connections of the app",
+	unavailableUnverified:  "it uses the connection of the caller, and the caller is anonymous, a guest or a backend that acts for no user",
+	unavailableConnection:  "the connection does not exist, or the binding cannot use it",
+	unavailableProvider:    "the connection is for a different connector",
+	unavailableReauthorize: "the provider does not accept the credential of the connection now: reconnect the connection",
+	unavailableCredentialRejected: "the provider rejected the token or key of the connection, or the connector revision of the " +
+		"connection is marked as broken: save the credentials again with PUT /v1/agents/connections/{id}/credentials",
 	unavailableNotConnected: "the connection is not connected",
-	unavailableOpenFailed:   "its tools could not be listed",
-	unavailableTool: "the provider no longer offers a granted tool with the schema it was granted against, " +
-		"or the connector leaves a granted tool out because it needs a scope the connector never asks for",
-	unavailableSandbox: "its connection was saved on a connector revision that gives a sandbox no access; reconnect it",
+	unavailableOpenFailed:   "the list of its tools is not available",
+	unavailableTool: "the provider does not offer a granted tool with the schema of the grant now, " +
+		"or a granted tool needs a scope that the connector does not ask for, that the app does not ask for, " +
+		"or that the connection was not granted",
+	unavailableSandbox: "the connector revision of its connection gives no access to a sandbox: reconnect the connection",
 }
 
 // attachConnectors opens the connector bindings the session may use and returns the
@@ -177,15 +183,23 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 	}
 	// A config stored past a config write's check, as one stored before the rule held was,
 	// opens no session while it breaks the rule alone.
+	latest, err := m.readLatest(ctx, *spec)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	config := store.AgentConfig{Connectors: spec.ConnectorBindings, Sandbox: store.AgentSandbox{Provider: spec.Sandbox, Options: spec.SandboxOptions}}
-	if message, ok, err := sensitive.ConfigComplaint(ctx, m.options.Store.ConnectorDefinitions, spec.CustomerID, config); err != nil {
+	if message, ok, err := sensitive.ConfigComplaint(ctx, latest, spec.CustomerID, config); err != nil {
 		return nil, nil, nil, err
 	} else if !ok {
-		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New("session: " + message)))
+		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New(message)))
+	}
+	if message, ok := latest.ownerComplaint(spec.ConnectorBindings); !ok {
+		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New(message)))
 	}
 	d := &dispatcher{store: m.options.Store, spec: *spec, routes: map[string]route{}, invocations: m.invocations,
 		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger,
-		approvals: approvals{wait: m.options.Connectors.ApprovalWait}}
+		approvals: approvals{wait: m.options.Connectors.ApprovalWait, poll: m.options.Connectors.LoginPoll,
+			permissions: m.options.Permissions}}
 	// Opened on the context a call runs on (dispatcher.correlated): a refresh while the tools
 	// are listed is audited as one during a call is, with no request or session id for an
 	// incognito session. The MCP client keeps the values of the context it connected on for
@@ -202,7 +216,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 				return nil, nil, nil, err
 			}
 		}
-		reason, err := m.openBinding(opening, *spec, binding, selection, d)
+		reason, err := m.openBinding(opening, *spec, binding, selection, latest, d)
 		if err != nil {
 			d.Close()
 			return nil, nil, nil, err
@@ -213,7 +227,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		// A required binding is used without a tool whose schema changed, as an optional one is.
 		if binding.Required && (reason != unavailableTool || !d.onlyLeftOut(binding)) {
 			d.Close()
-			return nil, nil, nil, stack.Wrap(requiredRefusal(binding, reason, fmt.Errorf("session: required connector %q cannot be used: %s: %s",
+			return nil, nil, nil, stack.Wrap(requiredRefusal(binding, reason, fmt.Errorf("the required connector binding %q cannot be used (reason %q) because %s",
 				binding.Name, reason, unavailableWhy[reason])))
 		}
 		m.logger.Warn("opening the session without a connector", "connector", binding.Name, "reason", reason)
@@ -227,6 +241,54 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		}
 	}
 	return d, d.tools, unavailable, nil
+}
+
+// latestDefinitions are the latest definitions of a session's connectors by id, read once when
+// the session opens. A connector that a forced delete removed has none.
+type latestDefinitions map[string]store.ConnectorDefinition
+
+// readLatest reads the latest definition of each connector that spec binds.
+func (m *Manager) readLatest(ctx context.Context, spec Spec) (latestDefinitions, error) {
+	latest := latestDefinitions{}
+	for _, binding := range spec.ConnectorBindings {
+		// A config may bind one connector under two aliases.
+		if _, seen := latest[binding.ConnectorID]; seen {
+			continue
+		}
+		definition, err := m.options.Store.ConnectorDefinitions.Latest(ctx, spec.CustomerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		latest[binding.ConnectorID] = definition
+	}
+	return latest, nil
+}
+
+// Latest serves the sensitive check from what readLatest read, so the check reads nothing again.
+func (l latestDefinitions) Latest(_ context.Context, _, id string) (store.ConnectorDefinition, error) {
+	definition, found := l[id]
+	if !found {
+		return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
+	}
+	return definition, nil
+}
+
+// ownerComplaint names a binding whose connection.type needs an owner its connector does not
+// take. The session is refused even for an optional binding, since only a fix of the config helps.
+func (l latestDefinitions) ownerComplaint(bindings []store.ConnectorBinding) (string, bool) {
+	for _, binding := range bindings {
+		definition, found := l[binding.ConnectorID]
+		if !found {
+			continue
+		}
+		if message, ok := definition.Manifest.OwnerComplaint(binding.ConnectorID, binding.Name, binding.Connection.Type); !ok {
+			return message, false
+		}
+	}
+	return "", true
 }
 
 // impliedSelection is the connection a session binding the session named none for uses: the
@@ -274,35 +336,37 @@ func selections(spec Spec) (map[string]string, []ConnectorUnavailable, error) {
 	var dropped []ConnectorUnavailable
 	for _, selection := range spec.ConnectorSelections {
 		if selection.Name == "" || selection.ConnectionID == "" {
-			return nil, nil, stack.Wrap(invalid(errors.New("session: a connector binding needs a name and a connection_id")))
+			return nil, nil, stack.Wrap(invalid(errors.New("each item of connector_bindings must have name and connection_id")))
 		}
 		if _, twice := selected[selection.Name]; twice {
-			return nil, nil, stack.Wrap(invalid(fmt.Errorf("session: connector %q is chosen twice", selection.Name)))
+			return nil, nil, stack.Wrap(invalid(fmt.Errorf("the binding %q is in connector_bindings more than once", quote.Value(selection.Name))))
 		}
-		index := slices.IndexFunc(spec.ConnectorBindings, func(b store.ConnectorBinding) bool { return b.Name == selection.Name })
-		if index >= 0 && spec.ConnectorBindings[index].Connection.Type == selectionSession {
+		binding, bound := spec.binding(selection.Name)
+		if bound && binding.Connection.Type == selectionSession {
 			selected[selection.Name] = selection.ConnectionID
 			continue
 		}
 		switch {
 		case spec.ForkedFrom != "" || !spec.Reopened.IsZero():
 			connectorID := ""
-			if index >= 0 {
-				connectorID = spec.ConnectorBindings[index].ConnectorID
+			if bound {
+				connectorID = binding.ConnectorID
 			}
 			dropped = append(dropped, ConnectorUnavailable{Name: selection.Name, ConnectorID: connectorID, Reason: unavailableDropped})
-		case index >= 0:
-			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: connector %q has the agent config's fixed connection, which a session cannot replace", selection.Name)))
+		case bound:
+			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("the connector binding %q has a fixed connection in the agent config: "+
+				"remove the binding from connector_bindings", quote.Value(selection.Name))))
 		default:
-			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: the agent config has no connector binding %q to choose a connection for", selection.Name)))
+			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("the agent config has no connector binding %q", quote.Value(selection.Name))))
 		}
 	}
 	return selected, dropped, nil
 }
 
-// openBinding opens one binding's tools into d, or says why the binding cannot be used. An
-// error is the store failing, not the binding.
-func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, d *dispatcher) (string, error) {
+// openBinding opens one binding's tools into d, or returns why it cannot be used. An error refuses
+// the session: a store failure, or a fixed connection with an owner the connector does not take.
+func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string,
+	latest latestDefinitions, d *dispatcher) (string, error) {
 	id := binding.Connection.ConnectionID
 	if binding.Connection.Type == selectionSession {
 		switch {
@@ -327,6 +391,12 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	}
 	if err != nil {
 		return "", err
+	}
+	// ownerComplaint has refused a binding type the connector does not take, so a fixed binding here
+	// can hold only a user connection of an app-only connector. A session binding's connection is checked by mayUse.
+	if manifest := latest[binding.ConnectorID].Manifest; binding.Connection.Type == selectionFixed && !manifest.AllowsOwner(connection.OwnerType) {
+		return "", stack.Wrap(connectorSetup(fmt.Errorf("%s: set connection.connection_id of the connector binding %q to an app connection",
+			manifest.OwnerRule(binding.ConnectorID), quote.Value(binding.Name))))
 	}
 	if !mayUse(spec, binding, connection) {
 		return unavailableConnection, nil
@@ -375,6 +445,10 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		m.logger.Warn("a connector binding cannot be opened", "connector", binding.Name, "error", err)
 		return unavailableOpenFailed, nil
 	}
+	subset, err := m.options.Store.ConnectorScopeSubsets.Asked(ctx, connection.CustomerID, connection.ConnectorID, manifest.Scopes)
+	if err != nil {
+		return "", err
+	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	resolved := core.ResolvedBinding{
 		// No Timeout: the dispatcher bounds every call itself, the one envelope for every
@@ -384,6 +458,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		Manifest:   manifest,
 		HTTP:       transports.Client(ref, scheme),
 	}
+	resolved.Connection.ScopeSubset = subset
 	var grants []core.ToolGrant
 	var patternMiss []string
 	digests := make(map[string]string, len(binding.Tools))
@@ -756,7 +831,7 @@ func connectorCollision(connectors, others, own []harness.Tool) error {
 		if !slices.ContainsFunc(others, named(tool.Name)) {
 			continue
 		}
-		err := fmt.Errorf("session: the tool %q is both a connector's and another of the session's", tool.Name)
+		err := fmt.Errorf("the session has two tools with the name %q, and one of them is from a connector", quote.Value(tool.Name))
 		if slices.ContainsFunc(own, named(tool.Name)) {
 			return stack.Wrap(invalid(err))
 		}
@@ -788,5 +863,6 @@ func coreConnection(connection store.ConnectorConnection) core.Connection {
 		Inputs:             maps.Clone(connection.Inputs),
 		Metadata:           maps.Clone(connection.Metadata),
 		Status:             connection.Status,
+		GrantedScopes:      slices.Clone(connection.GrantedScopes),
 	}
 }

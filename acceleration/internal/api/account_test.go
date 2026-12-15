@@ -38,10 +38,7 @@ func (s *AccountSuite) SetupSuite() {
 // SetupTest gives every test an organization of its own.
 func (s *AccountSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-	}}
+	s.staff = s.staffClient()
 }
 
 func (s *AccountSuite) organization() string { return s.app.organization.ID }
@@ -290,6 +287,34 @@ func (s *AccountSuite) TestUsageEventsAreTheAppsOwnAsTheCustomerMaySeeThem() {
 	s.Equal(usageIDs(page), usageIDs(s.events("app_id="+url.QueryEscape(s.customerID()))), "the calling app named is the default")
 }
 
+// Defect: the usage log named the decision model behind the router's checks
+// (typesafe/jev-latest) as though the customer had chosen it.
+func (s *AccountSuite) TestTheDecisionModelsUsageIsNamedForWhatItDidAndKeepsItsModel() {
+	at := time.Now().UTC().Truncate(time.Second)
+	checked := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.AgentID = at, "agent-1"
+		event.Meter, event.Provider, event.Model = "decision_model", "typesafe", "jev-latest"
+	})
+	classified := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.Meter, event.Provider, event.Model = at.Add(-time.Second), "decision_model", "typesafe", "jev-latest"
+		event.Purpose = "classify"
+	})
+	// The prompt injection screen of a model call made with no agent, such as a review's.
+	screened := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.Meter, event.Provider, event.Model = at.Add(-2*time.Second), "decision_model", "typesafe", "jev-latest"
+	})
+	answered := s.spend(1_000, func(event *usage.Event) { event.OccurredAt, event.AgentID = at.Add(-time.Minute), "agent-1" })
+
+	page := s.events("")
+	s.Require().Equal([]string{checked.UsageID.String(), classified.UsageID.String(), screened.UsageID.String(), answered.UsageID.String()}, usageIDs(page))
+	s.Equal("Guardrail and turn-taking checks", page.Items[0].Label)
+	s.Equal("typesafe", page.Items[0].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", page.Items[0].Model)
+	s.Empty(page.Items[1].Label, "a customer's own classify request named the model it asked for")
+	s.Equal("Guardrail and turn-taking checks", page.Items[2].Label, "a check the router made for no agent is still its own")
+	s.Empty(page.Items[3].Label, "a model the customer chose is shown as it is")
+}
+
 func (s *AccountSuite) TestUsageEventsFilter() {
 	at := time.Now().UTC().Truncate(time.Second)
 	finance := s.spend(1_000, func(event *usage.Event) {
@@ -368,7 +393,7 @@ func (s *AccountSuite) TestUsageEventsRefuseTheOldNameAPIKeyID() {
 		"api_key=" + key + "&api_key_id=hook%3Achat", "scope=organization&api_key_id=hook%3Achat"} {
 		status, message := s.serverClient.failure(http.MethodGet, "/v1/usage/events?"+query, nil)
 		s.Equal(http.StatusBadRequest, status, "%s: %s", query, message)
-		s.Contains(message, "api_key_id is now named origin", query)
+		s.Contains(message, "api_key_id is not accepted: use origin", query)
 	}
 	s.Len(s.events("api_key_id=").Items, 1, "an empty api_key_id names nothing")
 }
@@ -416,8 +441,8 @@ func (s *AccountSuite) TestUsageEventsPage() {
 func (s *AccountSuite) TestUsageEventsRefuseWhatTheyCannotAnswer() {
 	for query, says := range map[string]string{
 		"app_id=another-app":                                "another app",
-		"scope=organization&user_id=u1":                     "user_id needs app_id",
-		"team=finance&category=support":                     "team or category",
+		"scope=organization&user_id=u1":                     "you must also set app_id",
+		"team=finance&category=support":                     "you cannot set both team and category",
 		"from=2026-10-02T00:00:00Z&to=2026-10-01T00:00:00Z": "to must be after from",
 	} {
 		status, failure := s.serverClient.failure(http.MethodGet, "/v1/usage/events?"+query, nil)
@@ -532,6 +557,8 @@ func (s *SelfHostedAccountSuite) TestNoUsageServiceAnswersNotConfigured() {
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 		s.Equal("not_configured", answered.Error.Code, path)
+		s.Require().NotNil(answered.Error.Context, path)
+		s.Equal("billing", answered.Error.Context.Feature, path)
 	}
 }
 

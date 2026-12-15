@@ -18,6 +18,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 )
 
@@ -151,8 +152,8 @@ func (s *StoreSuite) TestMetabaseRevisionTwoSeedsOverTheRevisionOneTheBuildBefor
 }
 
 // TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildBeforeStored: revision 6 takes a
-// grant of drive in place of drive.file (AI-1935). testdata/google_drive-revision-4.yaml is the
-// file a database already holds.
+// grant of drive in place of drive.file (AI-1935), and the latest (8) keeps it.
+// testdata/google_drive-revision-4.yaml is the file a database already holds.
 func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildBeforeStored() {
 	four, err := os.ReadFile("testdata/google_drive-revision-4.yaml")
 	s.Require().NoError(err)
@@ -165,7 +166,7 @@ func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildB
 
 	now, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "google_drive")
 	s.Require().NoError(err)
-	s.Equal(6, now.Revision)
+	s.Equal(8, now.Revision)
 	s.NotEmpty(now.Manifest.Scopes.CoveredBy)
 }
 
@@ -175,7 +176,7 @@ func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildB
 // TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeStored: revision 6 says what 5
 // says and marks 1 to 4 broken, which is a change, so it is a new revision rather than an
 // edit the seeder refuses. The marks are stored with it, and every other built-in stays.
-// Revision 7 keeps the marks and lists the tools that only read (AI-2756).
+// Revision 7 keeps the marks and lists the tools that only read (AI-2756), and later revisions keep them.
 func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeStored() {
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -190,7 +191,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().True(found)
 	_, rest, found := strings.Cut(marks, "\n# [proto]:3-5\n")
 	s.Require().True(found)
-	five = strings.Replace(five, "\nrevision: 7\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
+	five = strings.Replace(five, "\nrevision: 13\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
 	before["slack.yaml"] = &fstest.MapFile{Data: []byte(five)}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
 	latest := func() map[string]int {
@@ -211,11 +212,11 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the marks are a new revision, not refused")
 
 	now := latest()
-	s.Equal(7, now["slack"])
+	s.Equal(13, now["slack"])
 	delete(was, "slack")
 	delete(now, "slack")
 	s.Equal(was, now)
-	for revision, want := range map[int]bool{1: true, 2: true, 3: true, 4: true, 5: false, 6: false, 7: false} {
+	for revision, want := range map[int]bool{1: true, 2: true, 3: true, 4: true, 5: false, 6: false, 7: false, 8: false, 9: false} {
 		reason, broken, err := s.store.ConnectorBrokenRevisions.Get(s.ctx, "slack", revision)
 		s.Require().NoError(err)
 		s.Equal(want, broken, "revision %d", revision)
@@ -228,11 +229,14 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 // TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored (AI-2777): each of these files
 // lists read_only_tools at the revision here, which is a change, so a new revision rather than
 // an edit the seeder refuses. The build before held each file without the list, one revision
-// down. Every other built-in stays. github's list came at 10 and its file is at 11 (an LFS read),
-// so its build before is taken as 11 without the list, at 10: the table is emptied for each test,
-// and a list added at a new revision is what this checks.
+// down. Every other built-in stays. github's list came at 10 and its file is at 12 (an LFS read,
+// then fewer scopes), so its build before is taken as 12 without the list, at 11: the table is
+// emptied for each test, and a list added at a new revision is what this checks. hubspot's list
+// came at revision 2 and revision 3 added client.auth_method, so its build before is revision 3
+// without the list, stored at 2. gong and linear_app are the same at 4: their list came at 3 and
+// revision 4 added setup steps, so the build before is revision 4 without the list, stored at 3.
 func (s *StoreSuite) TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored() {
-	listed := map[string]int{"calcom": 3, "calendly": 3, "github": 11, "gong": 3, "hubspot": 2, "linear_app": 3,
+	listed := map[string]int{"calcom": 3, "calendly": 3, "github": 12, "gong": 4, "hubspot": 3, "linear_app": 4,
 		"metabase": 3, "notion": 2, "sentry": 2}
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -334,6 +338,61 @@ func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBefore
 	_, broken, err = s.store.ConnectorBrokenRevisions.Get(s.ctx, "shopify", 2)
 	s.Require().NoError(err)
 	s.False(broken)
+}
+
+// The shipped whatsapp.yaml is stored beside the revisions 4 to 6 a shared database holds and becomes
+// the latest, and the stored revisions and every other built-in stay as they were.
+func (s *StoreSuite) TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheDatabaseHolds() {
+	before := fstest.MapFS{}
+	files, err := fs.ReadDir(providers.FS, ".")
+	s.Require().NoError(err)
+	for _, file := range files {
+		raw, err := fs.ReadFile(providers.FS, file.Name())
+		s.Require().NoError(err)
+		before[file.Name()] = &fstest.MapFile{Data: raw}
+	}
+	stored := map[int]core.Manifest{}
+	for _, revision := range []int{4, 5, 6} {
+		raw, err := os.ReadFile(fmt.Sprintf("testdata/whatsapp-revision-%d.yaml", revision))
+		s.Require().NoError(err)
+		stored[revision], err = core.ParseManifest(raw)
+		s.Require().NoError(err)
+		before["whatsapp.yaml"] = &fstest.MapFile{Data: raw}
+		s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
+	}
+	latest := func() map[string]int {
+		revisions := map[string]int{}
+		for name := range before {
+			definition, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, strings.TrimSuffix(name, ".yaml"))
+			s.Require().NoError(err)
+			revisions[definition.ID] = definition.Revision
+		}
+		return revisions
+	}
+	was := latest()
+	s.Require().Equal(6, was["whatsapp"])
+	shipped, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
+	s.Require().NoError(err)
+	asFour := strings.Replace(string(shipped), "\nrevision: 8\n", "\nrevision: 4\n", 1)
+	s.Require().Contains(asFour, "\nrevision: 4\n")
+	s.ErrorContains(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: []byte(asFour)}}),
+		"whatsapp.yaml says revision 4, which is already stored with other content")
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the shipped revision is new, not an edit of 4 to 6")
+
+	now := latest()
+	s.Equal(8, now["whatsapp"])
+	delete(was, "whatsapp")
+	delete(now, "whatsapp")
+	s.Equal(was, now)
+	var revisions []int
+	for _, definition := range s.revisions("whatsapp") {
+		revisions = append(revisions, definition.Revision)
+		if want, ok := stored[definition.Revision]; ok {
+			s.Equal(want, definition.Manifest, "revision %d stays as it was stored", definition.Revision)
+		}
+	}
+	s.Equal([]int{4, 5, 6, 8}, revisions)
 }
 
 // acmeMarking is acme at revision 3, marking revisions 1 and 2 broken.
@@ -534,9 +593,11 @@ func (s *StoreSuite) TestAConnectionIsComparedWithItsOwnCustomersRevisionsOnly()
 // database the build before it seeded with revision 2, stores 3 as the latest, keeps 2
 // unmarked, moves no other built-in, and leaves a connection pinned to 2 current.
 // testdata/bigquery-revision-2.yaml is the file the base, 8e132bd37, shipped; revision 3 is
-// today's file without the sandbox block revision 4 adds.
+// testdata/bigquery-revision-4.yaml without the sandbox block revision 4 adds.
 func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurrent() {
 	two, err := os.ReadFile("testdata/bigquery-revision-2.yaml")
+	s.Require().NoError(err)
+	four, err := os.ReadFile("testdata/bigquery-revision-4.yaml")
 	s.Require().NoError(err)
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -548,7 +609,7 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	}
 	after := maps.Clone(before)
 	before["bigquery.yaml"] = &fstest.MapFile{Data: two}
-	threeAndFour, _, found := strings.Cut(string(after["bigquery.yaml"].Data), "\nsandbox:\n")
+	threeAndFour, _, found := strings.Cut(string(four), "\nsandbox:\n")
 	s.Require().True(found)
 	after["bigquery.yaml"] = &fstest.MapFile{Data: []byte(strings.Replace(threeAndFour, "revision: 4\n", "revision: 3\n", 1))}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
@@ -586,21 +647,140 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	s.Equal(map[string]DefinitionStatus{"bigquery 2": {Status: DefinitionCurrent}}, statuses)
 }
 
+// The whatsapp revisions after 6 add only catalog text and owners, so a connection pinned to 6 stays
+// current. One pinned to 3, which has no waba_id input, is outdated before and after.
+func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurrent() {
+	for _, revision := range []int{3, 6} {
+		raw, err := os.ReadFile(fmt.Sprintf("testdata/whatsapp-revision-%d.yaml", revision))
+		s.Require().NoError(err)
+		s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: raw}}))
+	}
+	pinned := []ConnectorConnection{pinnedTo("whatsapp 3", "whatsapp", 3), pinnedTo("whatsapp 6", "whatsapp", 6)}
+	want := map[string]DefinitionStatus{"whatsapp 3": {Status: DefinitionOutdated}, "whatsapp 6": {Status: DefinitionCurrent}}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(want, statuses)
+	seven, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: seven}}))
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "whatsapp")
+	s.Require().NoError(err)
+	s.Equal(8, latest.Revision)
+	s.Equal("Phone number ID", latest.Manifest.Inputs[0].Label)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(want, statuses)
+}
+
+// slack.yaml revision 11 adds only the provider app's text to revision 10, so a connection on 10
+// stays current. One on 8, whose tools differ, is outdated before and after.
+func (s *StoreSuite) TestSlackRevisionElevenLeavesAConnectionOnRevisionTenCurrent() {
+	s.seedSlackRevisions(8, 10)
+	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10)}
+	want := map[string]DefinitionStatus{"slack 8": {Status: DefinitionOutdated}, "slack 10": {Status: DefinitionCurrent}}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(want, statuses)
+
+	s.seedSlackRevisions(11)
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
+	s.Require().NoError(err)
+	s.Equal(11, latest.Revision)
+	s.Equal("Slack App ID", latest.Manifest.ProviderApp.IDLabel)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(want, statuses)
+}
+
+// slack.yaml revision 12 adds only owners to revision 11, which a connection does not read, so
+// connections on 10 and 11 stay current. Defect caught: every slack connection shown as outdated.
+func (s *StoreSuite) TestSlackRevisionTwelveLeavesConnectionsOnRevisionsTenAndElevenCurrent() {
+	s.seedSlackRevisions(8, 10, 11)
+	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10), pinnedTo("slack 11", "slack", 11)}
+	want := map[string]DefinitionStatus{
+		"slack 8":  {Status: DefinitionOutdated},
+		"slack 10": {Status: DefinitionCurrent},
+		"slack 11": {Status: DefinitionCurrent},
+	}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(want, statuses)
+
+	s.seedSlackRevisions(12)
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
+	s.Require().NoError(err)
+	s.Equal(12, latest.Revision)
+	s.Equal([]string{"user"}, latest.Manifest.Owners)
+	s.Equal("Slack App ID", latest.Manifest.ProviderApp.IDLabel)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(want, statuses)
+}
+
+// The shipped slack.yaml (revision 13) only marks slack sensitive, which a connection does not read,
+// so connections on 10 to 12 stay current and no one has to log in again.
+func (s *StoreSuite) TestSlackRevisionThirteenLeavesConnectionsOnRevisionsTenToTwelveCurrent() {
+	s.seedSlackRevisions(8, 10, 11, 12)
+	pinned := []ConnectorConnection{
+		pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10),
+		pinnedTo("slack 11", "slack", 11), pinnedTo("slack 12", "slack", 12),
+	}
+	want := map[string]DefinitionStatus{
+		"slack 8":  {Status: DefinitionOutdated},
+		"slack 10": {Status: DefinitionCurrent},
+		"slack 11": {Status: DefinitionCurrent},
+		"slack 12": {Status: DefinitionCurrent},
+	}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(want, statuses)
+	thirteen, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: thirteen}}))
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
+	s.Require().NoError(err)
+	s.Equal(13, latest.Revision)
+	s.True(latest.Manifest.Sensitive)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(want, statuses)
+}
+
+// seedSlackRevisions seeds slack.yaml at each revision from its stored copy in testdata.
+func (s *StoreSuite) seedSlackRevisions(revisions ...int) {
+	for _, revision := range revisions {
+		file := fmt.Sprintf("testdata/slack-revision-%d.json", revision)
+		raw, err := os.ReadFile(file)
+		s.Require().NoError(err)
+		s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: raw}}), file)
+	}
+}
+
 func (s *StoreSuite) TestSeedingAnEmptyTableStoresEachShippedBuiltInAtTheRevisionItNames() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS))
-	shipped, err := builtinManifests(providers.FS)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, internaltest.FS))
+	public, err := builtinManifests(providers.FS)
 	s.Require().NoError(err)
+	internal, err := builtinManifests(internaltest.FS)
+	s.Require().NoError(err)
+	shipped := slices.Concat(public, internal)
+	slices.SortFunc(shipped, func(a, b core.Manifest) int { return strings.Compare(a.ID, b.ID) })
 	on := true
 	flagged := s.appWith(AppSettings{InternalConnectors: &on})
 
 	// acme has no app row, so it sees no internal built-in (visibleTo).
-	public := slices.DeleteFunc(slices.Clone(shipped), func(m core.Manifest) bool { return m.Internal })
 	noRow, err := s.store.ConnectorDefinitions.Select(s.ctx, "acme", ConnectorDefinitionFilter{})
 	s.Require().NoError(err)
 	s.Require().Len(noRow, 23)
 	s.Equal(manifestIDs(public), definitionIDs(noRow))
 
-	// An app with the flag lists every shipped built-in, the internal ones included.
+	// An app with the flag lists every shipped built-in, the internal one included.
 	listed, err := s.store.ConnectorDefinitions.Select(s.ctx, flagged, ConnectorDefinitionFilter{})
 	s.Require().NoError(err)
 	s.Require().Len(listed, 24)
@@ -922,7 +1102,12 @@ func (s *StoreSuite) crm(customerID string) string {
 
 // crmConnection is an app-owned connection of the customer's to custom_crm.
 func (s *StoreSuite) crmConnection(customerID string) ConnectorConnection {
-	connection := &ConnectorConnection{CustomerID: customerID, ConnectorID: "custom_crm", DefinitionRevision: 1,
+	return s.crmConnectionAt(customerID, 1)
+}
+
+// crmConnectionAt is crmConnection made from revision.
+func (s *StoreSuite) crmConnectionAt(customerID string, revision int) ConnectorConnection {
+	connection := &ConnectorConnection{CustomerID: customerID, ConnectorID: "custom_crm", DefinitionRevision: revision,
 		OwnerType: OwnerApp, AuthScheme: "test_key"}
 	s.Require().NoError(s.store.ConnectorConnections.Insert(s.ctx, testSchemes, connection))
 	return *connection
@@ -1521,21 +1706,23 @@ func (s *StoreSuite) TestACustomDefinitionIsInternalRevisionByRevision() {
 // existed: every embedded built-in that is not internal, each found by ConnectorDefinitions.Latest
 // and ConnectorDefinitions.Get at its latest revision. An app with the flag sees the internal ones too.
 func (s *StoreSuite) TestWithoutTheFlagEveryAppSeesTheCatalogItSawBefore() {
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS))
-	files, err := fs.ReadDir(providers.FS, ".")
-	s.Require().NoError(err)
 	var before, all []string
-	for _, file := range files {
-		if !strings.HasSuffix(file.Name(), ".yaml") {
-			continue
-		}
-		raw, err := fs.ReadFile(providers.FS, file.Name())
+	for _, fsys := range []fs.FS{providers.FS, internaltest.FS} {
+		s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fsys))
+		files, err := fs.ReadDir(fsys, ".")
 		s.Require().NoError(err)
-		manifest, err := core.ParseManifest(raw)
-		s.Require().NoError(err)
-		all = append(all, manifest.ID)
-		if !manifest.Internal {
-			before = append(before, manifest.ID)
+		for _, file := range files {
+			if !strings.HasSuffix(file.Name(), ".yaml") {
+				continue
+			}
+			raw, err := fs.ReadFile(fsys, file.Name())
+			s.Require().NoError(err)
+			manifest, err := core.ParseManifest(raw)
+			s.Require().NoError(err)
+			all = append(all, manifest.ID)
+			if !manifest.Internal {
+				before = append(before, manifest.ID)
+			}
 		}
 	}
 	slices.Sort(before)
@@ -1561,7 +1748,7 @@ func (s *StoreSuite) TestWithoutTheFlagEveryAppSeesTheCatalogItSawBefore() {
 // one or a deleted one.
 func (s *StoreSuite) TestAClientsGrantedConnectionsAreTheLiveOnesItIssuedAGrantTo() {
 	issued := func(connection ConnectorConnection, registration core.ClientRegistrationMethod, clientID string, grant bool) {
-		s.Require().NoError(s.store.ConnectorConnections.PutClient(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionClient{
+		s.Require().NoError(s.store.ConnectorConnections.SetClient(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionClient{
 			Registration: registration, ClientID: clientID,
 		}))
 		if grant {
@@ -1585,6 +1772,67 @@ func (s *StoreSuite) TestAClientsGrantedConnectionsAreTheLiveOnesItIssuedAGrantT
 
 	s.Require().NoError(err)
 	s.Equal([]string{first.ID, second.ID}, connectionIDs(found))
+}
+
+// TestACustomConnectorsGrantedConnectionsAreItsLiveOnesWithAGrantToRevoke: what a forced delete
+// of a custom connector revokes first is its live connections with a grant, made from a revision
+// that sets revoke_on_delete, in one query. A pending one, a deleted one, one made from a revision
+// that does not opt in, another customer's and a built-in's are not among them. The other
+// customer's revision 1 opts in where this customer's does not, so the revision read is this
+// customer's own.
+func (s *StoreSuite) TestACustomConnectorsGrantedConnectionsAreItsLiveOnesWithAGrantToRevoke() {
+	connector := s.crm("acme-app")
+	notOptedIn := s.crmConnection("acme-app")
+	s.granted(notOptedIn)
+	s.revokingCRM("acme-app")
+	first := s.crmConnectionAt("acme-app", 2)
+	s.granted(first)
+	second := s.crmConnectionAt("acme-app", 2)
+	s.granted(second)
+	s.crmConnectionAt("acme-app", 2)
+	gone := s.crmConnectionAt("acme-app", 2)
+	s.granted(gone)
+	s.deletedKeepingCredentials(gone)
+	s.revokingCRM("other-app")
+	s.granted(s.crmConnection("other-app"))
+	builtin := s.connection("acme-app", nil)
+	s.granted(builtin)
+
+	var found []ConnectorConnection
+	queries := s.countQueries(func() {
+		var err error
+		found, err = s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", connector)
+		s.Require().NoError(err)
+	})
+
+	s.Equal(1, queries)
+	s.Equal([]string{first.ID, second.ID}, connectionIDs(found))
+	ofBuiltin, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", builtin.ConnectorID)
+	s.Require().NoError(err)
+	s.Empty(ofBuiltin, "a built-in's connection is never revoked by a connector delete, which refuses its id")
+}
+
+// A custom connector none of whose revisions sets revoke_on_delete has no grant for a forced
+// delete to revoke, however many connections hold one.
+func (s *StoreSuite) TestACustomConnectorThatNeverOptedInHasNoGrantToRevoke() {
+	connector := s.crm("acme-app")
+	s.granted(s.crmConnection("acme-app"))
+	s.granted(s.crmConnection("acme-app"))
+	// Another connector of the customer opts in at the same revision number, so only the connector id in the select keeps custom_crm's grant out.
+	_, err := s.store.ConnectorDefinitions.Revise(s.ctx, "acme-app",
+		parsed(s.T(), strings.Replace(customCRM, "id: custom_crm", "id: custom_ticketing", 1)+"revoke_on_delete: true\n"))
+	s.Require().NoError(err)
+
+	found, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", connector)
+
+	s.Require().NoError(err)
+	s.Empty(found)
+}
+
+// revokingCRM stores custom_crm with revoke_on_delete as the customer's next revision of it.
+func (s *StoreSuite) revokingCRM(customerID string) {
+	_, err := s.store.ConnectorDefinitions.Revise(s.ctx, customerID, parsed(s.T(), customCRM+"revoke_on_delete: true\n"))
+	s.Require().NoError(err)
 }
 
 func (s *StoreSuite) TestConnectorDefinitionQueryBudgets() {

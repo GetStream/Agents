@@ -463,7 +463,7 @@ func (s *StreamAppSuite) TestAUserTokenSaysTheRoleItIsMintedWith() {
 	s.Require().NoError(err)
 
 	for role, said := range map[string]any{"guest": "guest", "": nil} {
-		token, _, err := clients.MintUserTokenAs(context.Background(), bound, "", "guest-1", role, time.Hour)
+		token, _, err := clients.MintUserTokenAs(context.Background(), bound, "", "guest-1", role, "", time.Hour)
 		s.Require().NoError(err)
 		claims := jwt.MapClaims{}
 		_, err = jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return []byte("deploy-secret"), nil })
@@ -473,6 +473,24 @@ func (s *StreamAppSuite) TestAUserTokenSaysTheRoleItIsMintedWith() {
 		s.Require().NoError(err)
 		s.Require().NotNil(expires)
 		s.WithinDuration(time.Now().Add(time.Hour), expires.Time, time.Minute)
+	}
+}
+
+// A self-hosted router refuses a token that names no kind of caller, so a token the router mints
+// for a guest has to say it, with or without a role.
+func (s *StreamAppSuite) TestAUserTokenSaysTheKindItIsMintedWith() {
+	clients := NewClients(deployment(), ClientsOptions{})
+	bound, err := clients.For(context.Background(), "acme")
+	s.Require().NoError(err)
+
+	for kind, said := range map[string]any{"guest": "guest", "": nil} {
+		token, _, err := clients.MintUserTokenAs(context.Background(), bound, "", "guest-1", "", kind, time.Hour)
+		s.Require().NoError(err)
+		claims := jwt.MapClaims{}
+		_, err = jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return []byte("deploy-secret"), nil })
+		s.Require().NoError(err)
+		s.Equal(said, claims["kind"])
+		s.Equal("guest-1", claims["user_id"])
 	}
 }
 

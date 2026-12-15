@@ -453,7 +453,7 @@ func (s *StoreSuite) TestABindInProgressDoesNotHoldUpACredentialSave() {
 		connection.Revision = 2
 		connection.CredentialsSealed = []byte("sealed for revision 2")
 		connection.CredentialsKEKVersion = 1
-		credentials <- s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1)
+		credentials <- s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1)
 	}()
 	select {
 	case err := <-credentials:
@@ -593,7 +593,7 @@ func (s *StoreSuite) TestValidatedToolsSurviveACredentialsSaveThatReadTheRowBefo
 	readBefore.Revision++
 	readBefore.CredentialsSealed = []byte("renewed")
 	readBefore.CredentialsKEKVersion = 1
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &readBefore, readBefore.Revision-1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &readBefore, readBefore.Revision-1))
 
 	found, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 	s.Require().NoError(err)
@@ -919,12 +919,12 @@ func (s *StoreSuite) TestAConnectionIsUsedByTheFixedBindingsOfLiveConfigsThatNam
 
 func (s *StoreSuite) TestAnotherCustomersWriteToAConnectionIdChangesNothing() {
 	writes := map[string]func(id string) error{
-		"PutClient": func(id string) error {
-			return s.store.ConnectorConnections.PutClient(s.ctx, "other-app", id, ConnectorConnectionClient{
+		"SetClient": func(id string) error {
+			return s.store.ConnectorConnections.SetClient(s.ctx, "other-app", id, ConnectorConnectionClient{
 				Registration: core.ClientDCR, ClientID: "their-client"})
 		},
-		"PutValidation": func(id string) error {
-			return s.store.ConnectorConnections.PutValidation(s.ctx, "other-app", id, ConnectorConnectionValidation{
+		"SetValidation": func(id string) error {
+			return s.store.ConnectorConnections.SetValidation(s.ctx, "other-app", id, ConnectorConnectionValidation{
 				Revision: 99, Status: "failed", Code: "401", Error: "theirs", CheckedAt: time.Now().UTC().Truncate(time.Microsecond)})
 		},
 	}
@@ -944,10 +944,10 @@ func (s *StoreSuite) TestAnotherCustomersWriteToAConnectionIdChangesNothing() {
 func (s *StoreSuite) TestALaterValidationReplacesTheLastOne() {
 	connection := s.connection("acme-app", userOwned("alice"))
 	first := time.Now().UTC().Truncate(time.Microsecond)
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Status: "failed", Code: "503", Error: "Service Unavailable", CheckedAt: first}))
 
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Status: "connected", CheckedAt: first.Add(time.Second)}))
 
 	got := s.storedConnection(connection.ID).Validation
@@ -962,10 +962,10 @@ func (s *StoreSuite) TestALaterValidationReplacesTheLastOne() {
 func (s *StoreSuite) TestAValidationThatRanEarlierNeverReplacesALaterOne() {
 	connection := s.connection("acme-app", userOwned("alice"))
 	later := time.Now().UTC().Truncate(time.Microsecond)
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Status: "connected", CheckedAt: later}))
 
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Status: "failed", Code: "500", CheckedAt: later.Add(-time.Second)}))
 
 	got := s.storedConnection(connection.ID).Validation
@@ -979,10 +979,10 @@ func (s *StoreSuite) TestAValidationThatRanEarlierNeverReplacesALaterOne() {
 func (s *StoreSuite) TestAValidationOfOlderCredentialsNeverReplacesOneOfNewerOnes() {
 	connection := s.connection("acme-app", userOwned("alice"))
 	checked := time.Now().UTC().Truncate(time.Microsecond)
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Revision: 3, Status: "connected", CheckedAt: checked}))
 
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Revision: 2, Status: "failed", Code: "503", CheckedAt: checked.Add(time.Second)}))
 
 	got := s.storedConnection(connection.ID).Validation
@@ -995,10 +995,10 @@ func (s *StoreSuite) TestAValidationOfOlderCredentialsNeverReplacesOneOfNewerOne
 func (s *StoreSuite) TestAValidationOfNewerCredentialsReplacesOneThatRanLater() {
 	connection := s.connection("acme-app", userOwned("alice"))
 	checked := time.Now().UTC().Truncate(time.Microsecond)
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Revision: 2, Status: "failed", Code: "503", CheckedAt: checked}))
 
-	s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+	s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 		Revision: 3, Status: "connected", CheckedAt: checked.Add(-time.Second)}))
 
 	got := s.storedConnection(connection.ID).Validation
@@ -1026,13 +1026,13 @@ func (s *StoreSuite) TestConnectionsByIdentityFindTheAccountInEveryCustomer() {
 	s.connection("acme-app", withAccount("T1", "U2"))
 	s.connection("acme-app", withAccount("T2", "U1"))
 
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1", "user_id": "U1"})
+	connections, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1", "user_id": "U1"})
 
 	s.Require().NoError(err)
 	s.ElementsMatch([]core.ConnectionRef{
 		{CustomerID: "acme-app", ConnectionID: mine.ID},
 		{CustomerID: "other-app", ConnectionID: theirs.ID},
-	}, refs)
+	}, refsOf(connections))
 }
 
 // Fewer parts than the identity, such as a workspace uninstall that names no user, are every
@@ -1042,29 +1042,38 @@ func (s *StoreSuite) TestConnectionsByIdentityWithFewerPartsFindEveryAccountWith
 	bob := s.connection("acme-app", withAccount("T1", "U2"))
 	s.connection("acme-app", withAccount("T2", "U1"))
 
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
+	connections, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
 
 	s.Require().NoError(err)
 	s.ElementsMatch([]core.ConnectionRef{
 		{CustomerID: "acme-app", ConnectionID: alice.ID},
 		{CustomerID: "acme-app", ConnectionID: bob.ID},
-	}, refs)
+	}, refsOf(connections))
 }
 
 func (s *StoreSuite) TestConnectionsByIdentityLeaveOutADeletedConnection() {
 	gone := s.connection("acme-app", withAccount("T1", "U1"))
 	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", gone.ID))
 
-	refs, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
+	connections, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, map[string]string{"team_id": "T1"})
 
 	s.Require().NoError(err)
-	s.Empty(refs)
+	s.Empty(connections)
 }
 
 func (s *StoreSuite) TestConnectionsByIdentityNeedAPart() {
 	_, err := s.store.ConnectorConnections.SelectByIdentity(s.ctx, "acme", nil, nil)
 
 	s.ErrorContains(err, "at least one identity part are required")
+}
+
+// refsOf is the customer and id of each connection.
+func refsOf(connections []ConnectorConnection) []core.ConnectionRef {
+	refs := make([]core.ConnectionRef, 0, len(connections))
+	for _, connection := range connections {
+		refs = append(refs, core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID})
+	}
+	return refs
 }
 
 func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
@@ -1100,24 +1109,24 @@ func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
 		s.Require().NoError(err)
 	}), "Uses")
 	for _, id := range ids {
-		s.Require().NoError(s.store.ConnectorConnections.PutClient(s.ctx, "acme-app", id, ConnectorConnectionClient{
+		s.Require().NoError(s.store.ConnectorConnections.SetClient(s.ctx, "acme-app", id, ConnectorConnectionClient{
 			Registration: core.ClientDCR, ClientID: "dcr-client"}))
-		s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, "acme-app", id, ConnectorConnectionValidation{
+		s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, "acme-app", id, ConnectorConnectionValidation{
 			Revision: 1, Status: "ok", CheckedAt: now}))
 	}
 	s.Equal(1, s.countQueries(func() {
-		s.Require().NoError(s.store.ConnectorConnections.PutClient(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionClient{
+		s.Require().NoError(s.store.ConnectorConnections.SetClient(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionClient{
 			Registration: core.ClientDCR, ClientID: "dcr-client"}))
-	}), "PutClient")
+	}), "SetClient")
 	s.Equal(1, s.countQueries(func() {
 		granted, err := s.store.ConnectorConnections.SelectGrantedOfClient(s.ctx, "acme-app", "acme", core.ClientDCR, "dcr-client")
 		s.Require().NoError(err)
 		s.Len(granted, 30)
 	}), "SelectGrantedOfClient")
 	s.Equal(1, s.countQueries(func() {
-		s.Require().NoError(s.store.ConnectorConnections.PutValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
+		s.Require().NoError(s.store.ConnectorConnections.SetValidation(s.ctx, connection.CustomerID, connection.ID, ConnectorConnectionValidation{
 			Revision: 1, Status: "ok", CheckedAt: now.Add(time.Second)}))
-	}), "PutValidation")
+	}), "SetValidation")
 	s.Equal(1, s.countQueries(func() {
 		listed, err := s.store.ConnectorConnections.Select(s.ctx, "acme-app", ConnectionFilter{OwnerType: OwnerUser, OwnerID: "alice", Limit: 50})
 		s.Require().NoError(err)
@@ -1130,8 +1139,8 @@ func (s *StoreSuite) TestConnectorConnectionQueryBudgets() {
 		saved := s.storedConnection(connection.ID)
 		saved.Revision++
 		saved.CredentialsSealed = []byte("rotated")
-		s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &saved, saved.Revision-1))
-	})-1, "SaveAtRevision")
+		s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &saved, saved.Revision-1))
+	})-1, "UpdateAtRevision")
 	s.Equal(3, s.countQueries(func() {
 		s.Require().NoError(s.store.ConnectorConnections.WithLocked(s.ctx, "acme-app", connection.ID,
 			func(*ConnectorConnection, func() error) (bool, error) { return false, nil }))

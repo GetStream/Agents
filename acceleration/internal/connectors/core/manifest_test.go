@@ -63,6 +63,149 @@ func minimal(extra string) []byte {
 	return []byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code]\n" + extra)
 }
 
+// A manifest that leaves owners out, or sets it to null, takes both owners, as every manifest did
+// before the field. Defect caught: a missing list read as "nobody", which would refuse every connection.
+func (s *ManifestSuite) TestAManifestWithoutOwnersTakesBothOwners() {
+	for _, extra := range []string{"", "owners:\n", "owners: null\n"} {
+		parsed, err := ParseManifest(minimal(extra))
+		s.Require().NoError(err, extra)
+
+		s.Nil(parsed.Owners, extra)
+		s.Equal([]string{"app", "user"}, parsed.AllowedOwners(), extra)
+		s.True(parsed.AllowsOwner("app"), extra)
+		s.True(parsed.AllowsOwner("user"), extra)
+		s.False(parsed.AllowsOwner("org"), extra)
+	}
+}
+
+func (s *ManifestSuite) TestAManifestListingOneOwnerTakesOnlyThatOwner() {
+	user, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	app, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+
+	s.Equal([]string{"user"}, user.AllowedOwners())
+	s.True(user.AllowsOwner("user"))
+	s.False(user.AllowsOwner("app"))
+	s.Equal([]string{"app"}, app.AllowedOwners())
+	s.True(app.AllowsOwner("app"))
+	s.False(app.AllowsOwner("user"))
+}
+
+func (s *ManifestSuite) TestAManifestListingBothOwnersTakesBothInItsOrder() {
+	parsed, err := ParseManifest(minimal("owners: [user, app]\n"))
+	s.Require().NoError(err)
+
+	s.Equal([]string{"user", "app"}, parsed.AllowedOwners())
+	s.True(parsed.AllowsOwner("app"))
+	s.True(parsed.AllowsOwner("user"))
+}
+
+// AllowedOwners hands out a copy, so a caller that changes it changes no manifest.
+func (s *ManifestSuite) TestAllowedOwnersIsACopy() {
+	listed, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	listed.AllowedOwners()[0] = "app"
+	both.AllowedOwners()[0] = "user"
+
+	s.Equal([]string{"user"}, listed.AllowedOwners())
+	s.Equal([]string{"app", "user"}, both.AllowedOwners())
+}
+
+// A fixed binding uses the app's connection and a session binding the session user's own, so
+// each is refused only where the manifest leaves out that owner.
+func (s *ManifestSuite) TestOwnerComplaintRefusesTheBindingWhoseOwnerTheManifestLeavesOut() {
+	user, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	app, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	fixed, fixedOK := user.OwnerComplaint("chat", "inbox", "fixed")
+	session, sessionOK := app.OwnerComplaint("line", "sms", "session")
+
+	s.False(fixedOK)
+	s.Equal(`the connector with ID "chat" takes only connections with owner.type "user": `+
+		`set connection.type of the connector binding "inbox" to session`, fixed)
+	s.False(sessionOK)
+	s.Equal(`the connector with ID "line" takes only connections with owner.type "app": `+
+		`set connection.type of the connector binding "sms" to fixed and connection.connection_id to an app connection`, session)
+	for name, kept := range map[string]struct {
+		manifest  Manifest
+		selection string
+	}{
+		"a session binding of a user-only connector": {user, "session"},
+		"a fixed binding of an app-only connector":   {app, "fixed"},
+		"a fixed binding of a connector taking both": {both, "fixed"},
+		"a session binding of one taking both":       {both, "session"},
+	} {
+		message, ok := kept.manifest.OwnerComplaint("chat", "inbox", kept.selection)
+		s.True(ok, name)
+		s.Empty(message, name)
+	}
+}
+
+// An empty list would refuse every connection, so it is refused rather than read as "both".
+func (s *ManifestSuite) TestAnEmptyOwnersListIsRefused() {
+	_, err := ParseManifest(minimal("owners: []\n"))
+
+	s.ErrorContains(err, `manifest "example": owners: must list app, user or both: leave it out to allow both`)
+}
+
+func (s *ManifestSuite) TestAnOwnerThatIsNotAppOrUserIsRefused() {
+	for value, want := range map[string]string{
+		"[app, org]": `owners[1]: "org" is not one of [app user]`,
+		"[App]":      `owners[0]: "App" is not one of [app user]`,
+		`[""]`:       `owners[0]: "" is not one of [app user]`,
+		"[1]":        `owners[0]: "1" is not one of [app user]`,
+	} {
+		_, err := ParseManifest(minimal("owners: " + value + "\n"))
+
+		s.ErrorContains(err, want, value)
+	}
+}
+
+// owners is a list of names: a bare name or an object is not one.
+func (s *ManifestSuite) TestOwnersThatIsNotAListOfNamesIsRefused() {
+	for _, value := range []string{"app", "{app: true}", "[{type: app}]", "[[app]]"} {
+		_, err := ParseManifest(minimal("owners: " + value + "\n"))
+
+		s.ErrorContains(err, "cannot unmarshal", value)
+	}
+}
+
+func (s *ManifestSuite) TestAnOwnerListedTwiceIsRefused() {
+	_, err := ParseManifest(minimal("owners: [app, user, app]\n"))
+
+	s.ErrorContains(err, `owners[2]: "app" is listed twice`)
+	s.NotContains(err.Error(), "owners[0]")
+	s.NotContains(err.Error(), "owners[1]")
+}
+
+// A stored manifest keeps owners in its JSON and reads it back, and one without owners has no
+// owners key, so its JSON is the bytes it was stored with.
+func (s *ManifestSuite) TestOwnersIsStoredOnlyWhenTheManifestListsThem() {
+	listed, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	stored, err := json.Marshal(listed)
+	s.Require().NoError(err)
+	var read Manifest
+	s.Require().NoError(json.Unmarshal(stored, &read))
+	plain, err := json.Marshal(both)
+	s.Require().NoError(err)
+
+	s.Contains(string(stored), `"owners":["app"]`)
+	s.Equal([]string{"app"}, read.Owners)
+	s.NotContains(string(plain), "owners")
+}
+
 func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescription() {
 	parsed, err := ParseManifest(minimal("setup:\n  url: https://example.com/apps\n  steps:\n    - title: Create an app\n      description: Make one.\n"))
 	s.Require().NoError(err)
@@ -72,6 +215,21 @@ func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescriptio
 	s.ErrorContains(err, `setup.url: "http://example.com/apps" is not an https URL`)
 	_, err = ParseManifest(minimal("setup:\n  steps:\n    - title: Create an app\n"))
 	s.ErrorContains(err, "setup.steps[0]: a step needs a title and a description")
+}
+
+// An endpoint whose template names an input points where the connection's value says, as
+// Metabase's {host}; a fixed one, or one that names only a vars entry, does not.
+func (s *ManifestSuite) TestAnEndpointTakesAnInputOnlyWhenItsTemplateNamesOne() {
+	parsed, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code]\n" +
+		"inputs:\n  - name: host\n    pattern: \"[a-z.]+\"\n  - name: region\n    enum: [eu, us]\n" +
+		"vars:\n  login:\n    from: region\n    values: {eu: login.eu.example.com, us: login.us.example.com}\n" +
+		"endpoints:\n  mcp: https://{host}/mcp\n  issuer: https://{login}/oauth\n  token: https://example.com/token\n"))
+	s.Require().NoError(err)
+
+	s.True(parsed.EndpointTakesInput("mcp"))
+	s.False(parsed.EndpointTakesInput("issuer"), "a vars entry is the manifest's, whatever input picks it")
+	s.False(parsed.EndpointTakesInput("token"))
+	s.False(parsed.EndpointTakesInput("revoke"), "no such endpoint")
 }
 
 // A manifest without setup marshals as it did before the field existed, so the seeder finds
@@ -216,12 +374,68 @@ func (s *ManifestSuite) TestARevisionChangingOnlyWhatTheCatalogShowsReadsAsTheOn
 	s.True(s.pinned().ReadsAsConnection(later))
 }
 
+// An input's label and description and the provider app's text only the catalog shows too
+// (AI-2915); the input's name, pattern and default still count.
+func (s *ManifestSuite) TestARevisionChangingOnlyAnInputsOrTheProviderAppsTextReadsAsTheOneBefore() {
+	const input = "inputs:\n  - name: shop\n    pattern: \"[a-z]+\"\n"
+	pinned, err := ParseManifest(minimal(input))
+	s.Require().NoError(err)
+	labelled := ProviderAppText{IDLabel: "App ID", IDDescription: "Where the id is.", SecretLabel: "App Secret", SecretDescription: "Where the secret is."}
+	later := pinned
+	later.Revision, later.ProviderApp = 2, labelled
+	later.Inputs = []Input{{Name: "shop", Pattern: "[a-z]+", Label: "Shop", Description: "The shop's name."}}
+
+	s.True(pinned.ReadsAsConnection(later))
+	s.True(later.ReadsAsConnection(pinned))
+	s.Equal("Shop", later.Inputs[0].Label, "the comparison changes neither manifest")
+	s.Equal(labelled, later.ProviderApp)
+
+	later.Inputs[0].Pattern = "[a-z0-9]+"
+	s.False(pinned.ReadsAsConnection(later))
+}
+
+// registeredBy is the pinned manifest with client.registration methods, and the same at
+// revision 2 with later.
+func (s *ManifestSuite) registeredBy(methods, later []ClientRegistrationMethod) (Manifest, Manifest) {
+	pinned := s.pinned()
+	pinned.Client.Registration = methods
+	revised := pinned
+	revised.Revision, revised.Client.Registration = 2, later
+	return pinned, revised
+}
+
+// A connection keeps the client its grant came from, so a later revision that only adds a way
+// to register one reads the same, in any order.
+func (s *ManifestSuite) TestARevisionThatOnlyAddsAClientRegistrationReadsAsTheOneBefore() {
+	pinned, later := s.registeredBy([]ClientRegistrationMethod{ClientOperator, ClientDCR},
+		[]ClientRegistrationMethod{ClientCustomer, ClientDCR, ClientOperator})
+
+	s.True(pinned.ReadsAsConnection(later))
+	s.Equal([]ClientRegistrationMethod{ClientCustomer, ClientDCR, ClientOperator}, later.Client.Registration,
+		"the comparison changes neither manifest")
+}
+
+func (s *ManifestSuite) TestARevisionThatDropsAClientRegistrationReadsOtherwise() {
+	pinned, later := s.registeredBy([]ClientRegistrationMethod{ClientOperator, ClientCustomer},
+		[]ClientRegistrationMethod{ClientOperator})
+
+	s.False(pinned.ReadsAsConnection(later))
+}
+
+func (s *ManifestSuite) TestARevisionThatReplacesAClientRegistrationReadsOtherwise() {
+	pinned, later := s.registeredBy([]ClientRegistrationMethod{ClientOperator, ClientDCR},
+		[]ClientRegistrationMethod{ClientOperator, ClientCustomer})
+
+	s.False(pinned.ReadsAsConnection(later))
+}
+
 // readsAsConnectionIgnores is every field ReadsAsConnection leaves out, by name. Any other
-// field of Manifest or SourceRule counts, so one added later counts until it is named here
+// field of Manifest, Input or SourceRule counts, so one added later counts until it is named here
 // with the check that reads it.
 var readsAsConnectionIgnores = map[string]bool{
-	"Revision": true, "BrokenRevisions": true, "Sensitive": true,
-	"Category": true, "Description": true, "Setup": true,
+	"Revision": true, "BrokenRevisions": true, "Sensitive": true, "Owners": true,
+	"Category": true, "Description": true, "Setup": true, "ProviderApp": true,
+	"Input.Label": true, "Input.Description": true,
 	"SourceRule.Outbound": true, "SourceRule.ReadOnlyTools": true,
 	"SandboxRule.Reads": true, "ReplyRule.Flags": true,
 }
@@ -258,7 +472,7 @@ func filled(t reflect.Type) reflect.Value {
 	return v
 }
 
-// Every field of a manifest, and of each source, counts for a connection unless named in
+// Every field of a manifest, of each input and of each source, counts for a connection unless named in
 // readsAsConnectionIgnores: a connection reads the rest from its pinned revision (headers
 // sources/mcp/source.go, refresh schemes/oauth2cc/scheme.go, channel channelbridge/bridge.go,
 // sandbox per google_drive.yaml revision 5).
@@ -288,6 +502,16 @@ func (s *ManifestSuite) TestEveryFieldCountsForAConnectionUnlessItIsNamedAsIgnor
 		check("SourceRule."+f.Name, func(m *Manifest) {
 			reflect.ValueOf(&m.ToolSources[0]).Elem().Field(i).Set(filled(f.Type))
 		})
+	}
+	it := reflect.TypeFor[Input]()
+	for i := range it.NumField() {
+		f := it.Field(i)
+		name := "Input." + f.Name
+		seen[name] = true
+		base, changed := Manifest{Inputs: []Input{{}}}, Manifest{Inputs: []Input{{}}}
+		reflect.ValueOf(&changed.Inputs[0]).Elem().Field(i).Set(filled(f.Type))
+		s.Equal(readsAsConnectionIgnores[name], base.ReadsAsConnection(changed), name)
+		s.Equal(readsAsConnectionIgnores[name], changed.ReadsAsConnection(base), name)
 	}
 	sb := reflect.TypeFor[SandboxRule]()
 	for i := range sb.NumField() {
@@ -329,7 +553,7 @@ func (s *ManifestSuite) TestReadsAsConnectionLeavesBothManifestsAsTheyWere() {
 	s.True(sandboxed.ReadsAsConnection(Manifest{Sandbox: &SandboxRule{Env: "EXAMPLE_TOKEN", Hosts: []string{"api.example.com"}}}))
 	s.Equal(reads, sandboxed.Sandbox.Reads)
 
-	flags := map[string]bool{"preview": false}
+	flags := BodyFlags{"preview": false}
 	flagged := Manifest{Channel: &ChannelRule{Reply: ReplyRule{URL: "https://api.example.com/reply", Flags: flags}}}
 	s.True(flagged.ReadsAsConnection(Manifest{Channel: &ChannelRule{Reply: ReplyRule{URL: "https://api.example.com/reply"}}}))
 	s.Equal(flags, flagged.Channel.Reply.Flags)
@@ -436,7 +660,7 @@ func (s *ManifestSuite) TestSalesforceSandboxUsesTheSandboxHosts() {
 
 func (s *ManifestSuite) TestSalesforceRefusesAnEnvironmentOutsideTheEnum() {
 	_, err := s.load("salesforce").Resolve("oauth2_code", map[string]string{"environment": "staging"}, nil)
-	s.ErrorContains(err, `input "environment": "staging" is not one of [production sandbox]`)
+	s.ErrorContains(err, `inputs.environment must be "production" or "sandbox"`)
 }
 
 func (s *ManifestSuite) TestSalesforceAPIBaseIsTheInstanceURLOnceCaptured() {
@@ -673,12 +897,12 @@ func (s *ManifestSuite) TestZohoRegionPicksTheAccountsHost() {
 
 func (s *ManifestSuite) TestZohoNeedsARegion() {
 	_, err := s.load("zoho").Resolve("oauth2_code", nil, nil)
-	s.ErrorContains(err, `input "region" is required`)
+	s.ErrorContains(err, `inputs.region must not be empty`)
 }
 
 func (s *ManifestSuite) TestShopifyRefusesAShopOutsideMyshopify() {
 	_, err := s.load("shopify").Resolve("oauth2_code", map[string]string{"shop": "example.com"}, nil)
-	s.ErrorContains(err, `input "shop": "example.com" does not match`)
+	s.ErrorContains(err, `inputs.shop must match the pattern`)
 }
 
 func (s *ManifestSuite) TestShopifyAccountIsTheShopAndItsCallbackGoesThroughTheHook() {
@@ -731,12 +955,12 @@ func (s *ManifestSuite) TestGitHubInstallationIDIsUnverifiedUntilConfirmed() {
 
 func (s *ManifestSuite) TestASchemeTheManifestDoesNotListIsRefused() {
 	_, err := s.load("twilio").Resolve("oauth2_code", map[string]string{"account_sid": "AC" + strings.Repeat("0", 32)}, nil)
-	s.ErrorContains(err, `scheme "oauth2_code" is not one of [basic]`)
+	s.ErrorContains(err, `the connector with ID "twilio" has no auth scheme "oauth2_code"`)
 }
 
 func (s *ManifestSuite) TestAnUndeclaredVarIsRejectedWithItsName() {
 	_, err := ParseManifest(minimal("endpoints:\n  token: https://{regoin}.example.com/token\n"))
-	s.ErrorContains(err, "endpoints.token: {regoin} is not a declared input, a vars entry or a captured name")
+	s.ErrorContains(err, `endpoints.token: must not have the placeholder "{regoin}"`)
 }
 
 func (s *ManifestSuite) TestAMetadataVarThatIsNotCapturedIsRejected() {
@@ -824,6 +1048,101 @@ func (s *ManifestSuite) TestAnInputWithoutAnEnumOrAPatternIsRejected() {
 	s.ErrorContains(err, `inputs[0]: input "host" needs an enum or a pattern`)
 }
 
+// optionalInputs is a required region beside an optional account id, the shape of WhatsApp's
+// phone_number_id and waba_id.
+const optionalInputs = "inputs:\n  - name: region\n    enum: [eu, us]\n" +
+	"  - name: account\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+
+// A connection made without an optional input has no value for it, not an empty one, so a
+// later reader can tell a connection without the account from one with it.
+func (s *ManifestSuite) TestAnOptionalInputTheConnectionDoesNotGiveIsLeftOut() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu"}, resolved.Inputs)
+}
+
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsKept() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": "102290129340398"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu", "account": "102290129340398"}, resolved.Inputs)
+}
+
+// Optional says only that the value may be absent: one that is sent, empty included, still has
+// to match the pattern or the enum.
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsCheckedLikeAnyOther() {
+	m, err := ParseManifest(minimal(optionalInputs +
+		"  - name: plan\n    enum: [basic, pro]\n    optional: true\n"))
+	s.Require().NoError(err)
+
+	for value, want := range map[string]string{
+		"12a":                               `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"":                                  `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"../123":                            `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"123 456":                           `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"123456789012345678901234567890123": `inputs.account must match the pattern`,
+	} {
+		_, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": value}, nil)
+		s.ErrorContains(err, want, value)
+	}
+	_, err = m.Resolve("oauth2_code", map[string]string{"region": "eu", "plan": "free"}, nil)
+	s.ErrorContains(err, `inputs.plan must be "basic" or "pro"`)
+}
+
+// The control: an input that is not optional is still required beside one that is.
+func (s *ManifestSuite) TestARequiredInputBesideAnOptionalOneIsStillRequired() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_code", map[string]string{"account": "102290129340398"}, nil)
+
+	s.ErrorContains(err, `inputs.region must not be empty`)
+}
+
+// A default fills the value whenever the connection gives none, so the input is never absent.
+func (s *ManifestSuite) TestAnOptionalInputCannotHaveADefault() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: region\n    enum: [eu, us]\n    default: eu\n    optional: true\n"))
+	s.ErrorContains(err, `inputs[0].optional: input "region" has a default, so it is never absent`)
+}
+
+// A template, an identity and a vars entry each need a value on every connection, so none of
+// them may name an input a connection can leave out.
+func (s *ManifestSuite) TestAnEndpointCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{account}/token\n"))
+	s.ErrorContains(err, "endpoints.token: {account} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ManifestSuite) TestAnEndpointMayNameARequiredInputBesideAnOptionalOne() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{region}/token\n"))
+	s.NoError(err)
+}
+
+func (s *ManifestSuite) TestAnIdentityCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "identity: [account]\n"))
+	s.ErrorContains(err, `identity[0]: "account" is optional, and an account id cannot be`)
+}
+
+func (s *ManifestSuite) TestAVarCannotComeFromAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod, test]\n    optional: true\n" +
+		"vars:\n  host:\n    from: env\n    values:\n      prod: example.com\n      test: test.example.com\n"))
+	s.ErrorContains(err, `vars.host.from: "env" is optional, and a connection made without it has no value for this entry: remove optional or the entry`)
+}
+
+// An input that is not optional marshals as it did before the field existed, so the seeder
+// finds every stored built-in with inputs unchanged (store.sameManifest).
+func (s *ManifestSuite) TestAnInputThatIsNotOptionalMarshalsWithoutIt() {
+	raw, err := json.Marshal(Input{Name: "region", Enum: []string{"eu"}})
+	s.Require().NoError(err)
+	s.JSONEq(`{"name":"region","enum":["eu"]}`, string(raw))
+}
+
 func (s *ManifestSuite) TestAHookNameThatIsNotAStringIsRejected() {
 	_, err := ParseManifest(minimal("hooks:\n  before_complete: 5\n"))
 	s.ErrorContains(err, "a hook name must be a string, not !!int")
@@ -883,6 +1202,79 @@ func (s *ManifestSuite) TestUnaskedScopesAreTheOnesScopesListLeavesOut() {
 	s.Equal([]string{"channels:manage"}, rule.UnaskedScopes(m.Scopes, "delete_channel"))
 	s.Empty(rule.UnaskedScopes(m.Scopes, "list_channels"), "every scope it needs is asked for")
 	s.Empty(rule.UnaskedScopes(m.Scopes, "post_message"), "the manifest does not name it")
+}
+
+// A subset asks for the listed scopes it names, in the list's order, and drops a scope the
+// list does not hold.
+func (s *ManifestSuite) TestANarrowedPolicyAsksForTheSubsetInTheListsOrder() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Separator: ","}
+
+	narrowed := policy.Narrowed([]string{"files:read", "admin", "search:read"})
+
+	s.Equal(ScopePolicy{List: []string{"search:read", "files:read"}, Separator: ","}, narrowed)
+	s.Equal([]string{"search:read", "chat:write", "files:read"}, policy.List, "the policy it was made from is unchanged")
+}
+
+// A consent refuses such a subset (consents.askedScopes), so it never falls back to every scope.
+func (s *ManifestSuite) TestASubsetThatNamesNoListedScopeLeavesNothingToAskFor() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Empty(policy.Narrowed([]string{"admin"}).List)
+	s.Empty(policy.Asked([]string{"admin"}).List)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyAsksForTheAppsSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Asked([]string{"chat:write"}).List)
+	s.Equal(policy, policy.Asked(nil), "no subset asks for every scope")
+}
+
+func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableAsksForItsListWhateverTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}}
+
+	s.Equal(policy, policy.Asked([]string{"chat:write"}))
+	s.Equal(policy, policy.Offered([]string{"chat:write"}, []string{"chat:write"}))
+}
+
+// An app that asks for no subset is offered every tool the list covers, whatever the grant.
+func (s *ManifestSuite) TestWithoutASubsetTheGrantCutsNoTool() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal(policy, policy.Offered(nil, []string{"chat:write"}))
+}
+
+// A grant can hold more than the subset, so the tools follow the scopes both hold.
+func (s *ManifestSuite) TestASubsetOffersTheScopesItAndTheGrantBothHold() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Narrowable: true}
+
+	offered := policy.Offered([]string{"search:read", "chat:write"}, []string{"files:read", "chat:write", "search:read.im"})
+
+	s.Equal([]string{"chat:write"}, offered.List)
+}
+
+// A connection with no stored grant is unknown, not one granted nothing, so only the subset
+// cuts its tools.
+func (s *ManifestSuite) TestASubsetWithNoStoredGrantOffersTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Offered([]string{"chat:write"}, nil).List)
+}
+
+func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {
+	m, err := ParseManifest(minimal("scopes:\n  list: [chat:write]\n  narrowable: true\n"))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", nil, nil)
+
+	s.Require().NoError(err)
+	s.True(resolved.Scopes.Narrowable)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyWithoutAListIsRejected() {
+	_, err := ParseManifest(minimal("scopes:\n  narrowable: true\n"))
+
+	s.ErrorContains(err, "scopes.narrowable: must be false if scopes.list is empty")
 }
 
 // coveredSource is a manifest asking for files.readonly and files.all, whose create_file needs

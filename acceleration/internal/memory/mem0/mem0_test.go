@@ -309,7 +309,7 @@ func (s *Mem0Suite) TestForgettingASessionDeletesExactlyWhatItsFiltersList() {
 	billed, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
 	s.Require().NoError(err)
 
-	s.Equal(memory.Billed{Requests: 3}, billed, "two listings and a delete")
+	s.Equal(memory.Forgot{Billed: memory.Billed{Requests: 3}, Deleted: 2}, billed, "two listings and a delete of two memories")
 	s.Equal([]string{
 		"POST /v3/memories/?page=1&page_size=100",
 		"DELETE /v1/batch/",
@@ -330,7 +330,87 @@ func (s *Mem0Suite) TestTruncatingDeletesEveryPageOfTheUsersMemories() {
 
 	s.Len(s.platform.requests, 5, "each page is deleted before the next is read")
 	s.EqualValues(5, billed.Requests)
+	s.Equal(2, billed.Deleted, "one memory on each page")
 	s.Equal(map[string]any{"filters": map[string]any{"app_id": "acme", "user_id": "222"}}, s.platform.body)
+}
+
+// A listing reads one page of mem0's, the one asked for, with when each memory was stored.
+func (s *Mem0Suite) TestListingAUserReadsOnePageOfTheirMemories() {
+	s.platform.respond = `{"results":[{"id":"m1","memory":"Has a cat called Wibbleton","user_id":"alice","session_id":"session-1",` +
+		`"agent_id":"support","created_at":"2026-06-21T05:51:11.007223-07:00","updated_at":"2026-06-21T05:51:11.626562-07:00"}],` +
+		`"next":"https://api.mem0.ai/v3/memories/?page=3"}`
+
+	listed, err := s.store.List(s.ctx, "acme", memory.Of{UserID: "alice"}, memory.Page{Number: 2, Size: 10})
+	s.Require().NoError(err)
+
+	s.Equal([]string{"POST /v3/memories/?page=2&page_size=10"}, s.platform.requests)
+	s.Equal(map[string]any{"filters": map[string]any{"app_id": "acme", "user_id": "alice"}}, s.platform.body)
+	learned := time.Date(2026, 6, 21, 5, 51, 11, 7223000, time.FixedZone("", -7*60*60))
+	rewritten := time.Date(2026, 6, 21, 5, 51, 11, 626562000, time.FixedZone("", -7*60*60))
+	s.Require().Len(listed.Memories, 1)
+	kept := listed.Memories[0]
+	s.Equal(memory.Kept{ID: "m1", Text: "Has a cat called Wibbleton", UserID: "alice", RunID: "session-1", AgentID: "support"},
+		memory.Kept{ID: kept.ID, Text: kept.Text, UserID: kept.UserID, RunID: kept.RunID, AgentID: kept.AgentID})
+	s.True(learned.Equal(kept.CreatedAt), "created at %s", kept.CreatedAt)
+	s.True(rewritten.Equal(kept.UpdatedAt), "updated at %s", kept.UpdatedAt)
+	s.True(listed.More, "mem0 named a next page")
+	s.EqualValues(1, listed.Requests)
+}
+
+func (s *Mem0Suite) TestListingAUsersMemoriesOfOneSessionFiltersOnBoth() {
+	s.platform.respond = `{"results":[],"next":null}`
+
+	listed, err := s.store.List(s.ctx, "acme", memory.Of{UserID: "alice", RunID: "session-1"}, memory.Page{Number: 1, Size: 50})
+	s.Require().NoError(err)
+
+	s.Equal(map[string]any{"filters": map[string]any{"app_id": "acme", "user_id": "alice", "run_id": "session-1"}}, s.platform.body)
+	s.Empty(listed.Memories)
+	s.False(listed.More)
+}
+
+func (s *Mem0Suite) TestAPageIsNeverLargerThanMem0Reads() {
+	_, err := s.store.List(s.ctx, "acme", memory.Of{RunID: "session-1"}, memory.Page{Number: 1, Size: 5000})
+	s.Require().NoError(err)
+
+	s.Equal([]string{"POST /v3/memories/?page=1&page_size=200"}, s.platform.requests)
+}
+
+func (s *Mem0Suite) TestListingWithoutAnAppOrAnOwnerIsRejectedBeforeTheNetwork() {
+	_, err := s.store.List(s.ctx, "", memory.Of{UserID: "alice"}, memory.Page{Number: 1, Size: 50})
+	s.ErrorContains(err, "app id")
+	_, err = s.store.List(s.ctx, "acme", memory.Of{}, memory.Page{Number: 1, Size: 50})
+	s.ErrorContains(err, "user id or a run id")
+	s.Empty(s.platform.requests, "a filter on the app alone would list every user's memories")
+}
+
+// A listing that deletes reads no timestamps, so a timestamp mem0 writes in another form fails
+// the listing alone.
+func (s *Mem0Suite) TestATimestampInAnotherFormDoesNotStopADeletion() {
+	s.platform.replies = []string{
+		`{"results":[{"id":"m1","created_at":"21 June 2026"}]}`,
+		`{"message":"ok"}`,
+		`{"results":[]}`,
+	}
+
+	forgot, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().NoError(err)
+	s.Equal(1, forgot.Deleted)
+}
+
+// mem0 reads "*" in a filter as any value, so an id holding it would reach every user's memories.
+func (s *Mem0Suite) TestAnIdHoldingTheWildcardIsRefusedBeforeTheNetwork() {
+	_, err := s.store.List(s.ctx, "acme", memory.Of{UserID: "*"}, memory.Page{Number: 1, Size: 50})
+	s.ErrorContains(err, "wildcard")
+	_, err = s.store.Truncate(s.ctx, "acme", "ali*")
+	s.ErrorContains(err, "wildcard")
+	_, err = s.store.ForgetRun(s.ctx, "acme", "*")
+	s.ErrorContains(err, "wildcard")
+	s.scope.UserID = "*"
+	_, err = s.store.Recall(s.ctx, memory.Query{Scope: s.scope, Text: "where do they live"})
+	s.ErrorContains(err, "wildcard")
+
+	s.Empty(s.platform.requests)
 }
 
 func (s *Mem0Suite) TestAMemoryStillListedAfterDeletingStopsTheLoop() {

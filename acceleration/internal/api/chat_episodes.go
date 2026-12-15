@@ -154,7 +154,7 @@ func (s *Server) checksTokens(ctx context.Context, origin hookOrigin, customer s
 // the agent that answers is the config the channel's owner holds (ownerOf), from a read made
 // already, so a config with episode_cards off costs no read of its own. heardFor is that
 // config's spec when a voice recording read it; declared is the config ownerOf read: the one
-// the channel names, also when its last call (lastCallOn) ran under it (heldConfigOf).
+// the channel names, also when its last call (lastCallOn) ran under it (loadHeldConfig).
 func (s *Server) chatEpisodeUnopened(ctx context.Context, origin hookOrigin, event messageEvent, declared *store.AgentConfig,
 	heardFor session.Spec, recorded bool) {
 	switch {

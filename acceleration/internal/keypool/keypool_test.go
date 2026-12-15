@@ -486,3 +486,47 @@ func (s *KeyPoolSuite) TestAHandshakeEveryKeyRefusesFailsWithThe429() {
 	s.Equal(http.StatusTooManyRequests, response.StatusCode)
 	s.Equal([]string{"k1", "k2"}, s.keysSeen())
 }
+
+func (s *KeyPoolSuite) TestDialCancelsAStalledUpgradeHandshake() {
+	requestSeen := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requestSeen <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	}()
+
+	pool := New("k1")
+	endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
+	ctx, cancel := context.WithCancel(s.T().Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := pool.Dial(ctx, &websocket.Dialer{HandshakeTimeout: 15 * time.Second}, func(key string) (string, http.Header) {
+			return endpoint, http.Header{"Authorization": {"Bearer " + key}}
+		})
+		done <- err
+	}()
+
+	select {
+	case <-requestSeen:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Dial did not reach server")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		s.Require().ErrorIs(err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Dial hung waiting on stalled upgrade after ctx cancellation")
+	}
+}

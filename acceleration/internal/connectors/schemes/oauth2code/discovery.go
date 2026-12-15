@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // maxResponseBytes caps what is read from any discovery, registration or token response.
@@ -141,7 +142,7 @@ func (s *Scheme) checkEndpoint(ctx context.Context, endpoint string) error {
 	bare := *u
 	bare.RawQuery, bare.ForceQuery = "", false
 	if err := s.cfg.PublicEndpoint(ctx, bare.String()); err != nil {
-		return fmt.Errorf("oauth2code: %w", &core.EndpointError{Endpoint: endpoint, Err: err})
+		return &core.EndpointError{Endpoint: endpoint, Err: err}
 	}
 	return nil
 }
@@ -232,7 +233,7 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		found, err := s.getJSON(ctx, c.url, &metadata)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return protectedResourceMetadata{}, err
+			return protectedResourceMetadata{}, &hostsLogged{err}
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -240,14 +241,15 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		case metadata.Resource != c.identifier:
 			// RFC 9728 section 3.3: resource «MUST be identical» to the identifier the
 			// well-known suffix was inserted into, or the document «MUST NOT be used».
-			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, metadata.Resource, c.identifier))
+			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, sentValue(metadata.Resource), origin(c.identifier)))
 		case len(metadata.AuthorizationServers) == 0:
 			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names no authorization server", c.url))
 		default:
 			return metadata, nil
 		}
 	}
-	return protectedResourceMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", endpoint)}, failures...)...)
+	return protectedResourceMetadata{}, &DiscoveryError{URL: endpoint,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", origin(endpoint))}, failures...)...)}
 }
 
 type authorizationServerMetadata struct {
@@ -288,7 +290,7 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		found, err := s.getJSON(ctx, candidate, &metadata)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return authorizationServerMetadata{}, err
+			return authorizationServerMetadata{}, &hostsLogged{err}
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -296,12 +298,35 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		case metadata.Issuer != issuer:
 			// RFC 8414 section 3.3 and OpenID Connect Discovery 1.0 section 4.3: the issuer
 			// «MUST be identical» to the one the URL was built from, or the metadata is not used.
-			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, metadata.Issuer, issuer))
+			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, sentValue(metadata.Issuer), origin(issuer)))
 		default:
 			return metadata, nil
 		}
 	}
-	return authorizationServerMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", issuer)}, failures...)...)
+	return authorizationServerMetadata{}, &DiscoveryError{URL: issuer,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", origin(issuer))}, failures...)...)}
+}
+
+// hostsLogged is a discovery that ended with the caller's context. It is no DiscoveryError,
+// which the API refuses as the app's mistake, while the caller's deadline is not; its text
+// still names the well-known URL built from the endpoint's path, so a log line keeps it to its
+// host (core.HostsLogged).
+type hostsLogged struct{ error }
+
+func (e *hostsLogged) Unwrap() error { return e.error }
+
+func (*hostsLogged) LoggedWithHostsOnly() {}
+
+// sentValue is a resource or issuer a server's metadata named, as a discovery error repeats
+// it: its scheme and host cut to quote.Limit, or "<not an absolute URL>". The server writes
+// it, as long as the 1 MiB response, and a path or a value without a scheme, such as
+// host/mcp/s/<token>/mcp, can carry a token core.KeepHosts does not find.
+func sentValue(value string) string {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "<not an absolute URL>"
+	}
+	return quote.Value(u.Scheme + "://" + u.Host)
 }
 
 // getJSON reads one metadata document. found is false for a 404 or 410, which is how a
@@ -340,13 +365,23 @@ func (s *Scheme) getJSON(ctx context.Context, target string, into any) (found bo
 func read(body io.Reader) ([]byte, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("oauth2code: read response: %w", err)
+		return nil, &readError{cause: err}
 	}
 	if len(raw) > maxResponseBytes {
-		return nil, errors.New("oauth2code: response is larger than 1 MiB")
+		return nil, errors.New("the answer of the provider is larger than 1 MiB")
 	}
 	return bytes.TrimSpace(raw), nil
 }
+
+// readError is a response body that the router could not read. Its text has no cause, because
+// the cause can contain hosts and addresses. The log line has the cause (core.LoggedError).
+type readError struct{ cause error }
+
+func (e *readError) Error() string { return "the router cannot read the answer of the provider" }
+
+func (e *readError) LoggedText() string { return e.Error() + ": " + e.cause.Error() }
+
+func (e *readError) Unwrap() error { return e.cause }
 
 // firstSet is the first of its arguments that is set.
 func firstSet(values ...string) string {

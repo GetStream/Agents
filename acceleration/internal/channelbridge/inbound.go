@@ -266,7 +266,7 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 	// longer: it returns, and the worker that took the lease writes.
 	uploaded := uploads(media)
 	if len(uploaded) > len(uploads(inbound.Media)) {
-		changed, err := b.store.ChannelInbounds.SaveMedia(ctx, message, media)
+		changed, err := b.store.ChannelInbounds.SetMedia(ctx, message, media)
 		if err != nil {
 			return err
 		}

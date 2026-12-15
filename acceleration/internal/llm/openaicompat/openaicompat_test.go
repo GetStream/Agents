@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
@@ -61,7 +62,15 @@ type OpenAICompatSuite struct {
 }
 
 func TestOpenAICompatSuite(t *testing.T) {
-	suite.Run(t, new(OpenAICompatSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *OpenAICompatSuite { return new(OpenAICompatSuite) })
+}
+
+func (s *OpenAICompatSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestAKeylessEndpointIsSentNoAuthorization":               true,
+		"TestARateLimitSentMidStreamIsCountedOnTheKeyItWasSentOn": true,
+		"TestWhatTheResponseHoldsStaysNearTheLimit":               true,
+	}
 }
 
 func (s *OpenAICompatSuite) SetupTest() {
@@ -99,6 +108,8 @@ func (s *OpenAICompatSuite) SetupTest() {
 		}
 
 		if s.status != 0 {
+			// The client's own retries would only slow the test down.
+			w.Header().Set("X-Should-Retry", "false")
 			w.WriteHeader(s.status)
 			if s.errorBody != "" {
 				fmt.Fprint(w, s.errorBody)
@@ -402,6 +413,40 @@ func (s *OpenAICompatSuite) TestAnErrorSentAsAListStillSaysWhy() {
 	var apiError *openai.Error
 	s.Require().ErrorAs(err, &apiError, "the router still tells a refused request from an outage")
 	s.Equal(http.StatusBadRequest, apiError.StatusCode)
+}
+
+// A 429 before the stream began is the provider's rate limit, which passes, as one sent inside
+// the stream is. The client's error stays in the chain for the router's fallback to read.
+func (s *OpenAICompatSuite) TestARateLimitBeforeTheStreamIsTransient() {
+	s.status = http.StatusTooManyRequests
+
+	_, err := s.provider(Options{}).Create(s.T().Context(), hello())
+
+	s.Require().Error(err)
+	s.True(llm.Transient(err))
+	apiError, ok := errors.AsType[*openai.Error](err)
+	s.Require().True(ok)
+	s.Equal(http.StatusTooManyRequests, apiError.StatusCode)
+}
+
+// Every other status refused before the stream began is returned as the client gave it, so
+// nothing reads it differently from before.
+func (s *OpenAICompatSuite) TestAnyOtherStatusBeforeTheStreamIsLeftAsTheClientGaveIt() {
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusPaymentRequired,
+		http.StatusForbidden, http.StatusNotFound, http.StatusRequestTimeout, http.StatusInternalServerError,
+		http.StatusServiceUnavailable} {
+		s.status = status
+
+		_, err := s.provider(Options{}).Create(s.T().Context(), hello())
+
+		s.Require().Error(err, status)
+		_, named := errors.AsType[*llm.ProviderFailure](err)
+		s.False(named, status)
+		s.False(llm.Transient(err), status)
+		apiError, ok := errors.AsType[*openai.Error](err)
+		s.Require().True(ok, status)
+		s.Equal(status, apiError.StatusCode)
+	}
 }
 
 func (s *OpenAICompatSuite) TestStreamedDeltasAssembleIntoTheAnswer() {
@@ -1159,7 +1204,7 @@ func (s *OpenAICompatSuite) TestAnEffortTheModelDoesNotAcceptIsRefused() {
 	})
 
 	s.Require().Error(err)
-	s.ErrorContains(err, "low, high", "the caller is told what is valid")
+	s.ErrorContains(err, `["low" "high"]`, "the caller is told what is valid")
 }
 
 func (s *OpenAICompatSuite) TestChatCompletionsCannotStoreOrCacheByKey() {
@@ -1526,6 +1571,93 @@ func (s *OpenAICompatSuite) TestEarlierThinkingIsSentBackOnlyToAProviderThatRepl
 		sent := s.sentMessages(len(s.requests) - 1)
 		s.Equal(want, []any{sent[1]["reasoning"], sent[2]["reasoning"]}, "replay=%v", replay)
 	}
+}
+
+// plainWhenThinking reports plain blocks for a request that names an effort.
+func plainWhenThinking(_ llm.ResponseParams, effort string) bool { return effort != "" }
+
+func (s *OpenAICompatSuite) TestThinkingIsReportedAsAPlainBlockAheadOfTheAnswerWhenTheModelSaysSo() {
+	ask := func(options Options, effort string) (llm.Response, []llm.Event) {
+		options.Capabilities = llm.Capabilities{ReasoningEfforts: []string{"high"}}
+		s.frames = []string{
+			reasoningFrame("Look it "), reasoningFrame("up."),
+			toolFrame(0, "call-1", "lookup", "{}"),
+			textFrame("Looking."),
+			usageFrame(20, 0, 9, 4, "tool_calls"),
+		}
+		return s.ask(s.provider(options), llm.ResponseParams{
+			Input: []llm.Message{{Role: llm.User, Content: "find roses"}}, Reasoning: llm.ReasoningParams{Effort: effort},
+		})
+	}
+
+	response, events := ask(Options{ReasoningBlocks: plainWhenThinking}, "high")
+	s.Equal([]llm.ReasoningBlock{{Text: "Look it up.", Signature: llm.PlainSignature}}, response.ReasoningBlocks)
+	s.Equal("Look it up.", response.ReasoningText)
+	var kinds []string
+	for _, event := range events {
+		switch event.(type) {
+		case llm.ReasoningTextDelta:
+			kinds = append(kinds, "thinking")
+		case llm.ReasoningBlockDone:
+			kinds = append(kinds, "block")
+		case llm.OutputTextDelta:
+			kinds = append(kinds, "text")
+		}
+	}
+	s.Equal([]string{"thinking", "thinking", "block", "text"}, kinds, "the block stands before all of the answer")
+
+	for _, c := range []struct {
+		options Options
+		effort  string
+	}{{Options{}, "high"}, {Options{ReasoningBlocks: plainWhenThinking}, ""}} {
+		response, events := ask(c.options, c.effort)
+		s.Empty(response.ReasoningBlocks, "%+v", c)
+		s.Equal("Look it up.", response.ReasoningText, "the thinking still streams")
+		for _, event := range events {
+			s.NotEqual("llm.ReasoningBlockDone", fmt.Sprintf("%T", event))
+		}
+	}
+}
+
+func (s *OpenAICompatSuite) TestPlainBlocksAreSentBackOnlyWhenTheModelSaysSo() {
+	input := []llm.Message{
+		{Role: llm.User, Content: "find roses"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "lookup", Arguments: "{}"}}, ReasoningBlocks: []llm.ReasoningBlock{
+			{Text: "Look it up.", Signature: llm.PlainSignature},
+			{Text: "Claude's.", Signature: "sig-1"},
+		}},
+		{Role: llm.ToolResult, ToolCallID: "call-1", Content: "found"},
+	}
+	for _, c := range []struct {
+		options Options
+		effort  string
+		want    any
+	}{
+		{Options{ReasoningBlocks: plainWhenThinking}, "high", "Look it up."},
+		{Options{ReasoningBlocks: plainWhenThinking}, "", nil},
+		{Options{}, "high", nil},
+	} {
+		c.options.Capabilities = llm.Capabilities{ReasoningEfforts: []string{"high"}}
+		s.frames = []string{textFrame("done"), usageFrame(30, 0, 4, 0, "stop")}
+		s.ask(s.provider(c.options), llm.ResponseParams{Input: input, Reasoning: llm.ReasoningParams{Effort: c.effort}})
+		sent := s.sentMessages(len(s.requests) - 1)[1]
+		s.Equal(c.want, sent["reasoning_content"], "%+v", c)
+		s.NotContains(sent, "reasoning")
+	}
+}
+
+func (s *OpenAICompatSuite) TestBothReplayFieldsAreSentWhenAProviderReplaysBoth() {
+	options := Options{ReplayReasoning: true, ReasoningBlocks: plainWhenThinking, Capabilities: llm.Capabilities{ReasoningEfforts: []string{"high"}}}
+	s.frames = []string{textFrame("done"), usageFrame(30, 0, 4, 0, "stop")}
+	s.ask(s.provider(options), llm.ResponseParams{Input: []llm.Message{
+		{Role: llm.User, Content: "find roses"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "lookup", Arguments: "{}"}}, Reasoning: "Router note.",
+			ReasoningBlocks: []llm.ReasoningBlock{{Text: "Look it up.", Signature: llm.PlainSignature}}},
+		{Role: llm.ToolResult, ToolCallID: "call-1", Content: "found"},
+	}, Reasoning: llm.ReasoningParams{Effort: "high"}})
+	sent := s.sentMessages(len(s.requests) - 1)[1]
+	s.Equal("Router note.", sent["reasoning"])
+	s.Equal("Look it up.", sent["reasoning_content"])
 }
 
 func (s *OpenAICompatSuite) TestCallsAnotherModelMadeAreSignedForAProviderThatRefusesThemUnsigned() {

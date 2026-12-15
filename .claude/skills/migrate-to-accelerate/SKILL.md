@@ -36,7 +36,7 @@ Read exactly one of these before mapping anything, plus this file:
 - GPT Live: [references/gpt-live.md](references/gpt-live.md)
 - Deepgram Agents: [references/deepgram-agents.md](references/deepgram-agents.md)
 
-Then set up with the CLI skill at https://getstream.io/SKILL-agents.md (`getstream init`,
+Then set up with the CLI skill at https://getstream.io/SKILL.md (`getstream init`,
 `getstream agents init --template voice|text`, `getstream docs` for anything not covered
 here). For Stream Chat, Video, or Moderation work the migration touches, use the Stream
 skills at https://www.skills.sh/getstream/agent-skills/stream.
@@ -109,7 +109,7 @@ filter becomes `tools:`. Pick the shape by how the server signs in:
 | --- | --- | --- |
 | Public, no credential | `["none"]` | The app's, saved with empty credentials. Keep `connection` in the binding: without it the binding gets no tools |
 | An API key in a header | `["api_key"]` | The app's, with the key and the header name (never `Authorization`). The key is never copied into the folder |
-| Each user signs in (OAuth) | `["oauth2_code"]` with `client: {registration: ["cimd", "dcr"]}` | Each user's own: leave `connection` out. The server must publish its OAuth protected resource metadata |
+| Each user signs in (OAuth) | `["oauth2_code"]` with `client: {registration: ["cimd", "dcr"]}` | Each user's own, a user connection: leave `connection` out (`connection: user` says the same, but only for the SDK releases that include #3319 and a CLI release that includes GetStream/cli#189; CLI 1.17.0 and earlier read `user` as a label). The server must publish its OAuth protected resource metadata |
 
 Creating the connector and its connection takes the app's server token, so unless you were
 given one, report each server under "migrated" with the one-time setup call the app's backend

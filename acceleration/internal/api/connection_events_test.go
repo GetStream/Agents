@@ -301,7 +301,7 @@ func (s *ConnectionEventsSuite) TestAnEventNoLongerDeclaredIsUnsubscribedAndGone
 	s.validate(connection)
 	s.Require().Eventually(func() bool { return len(s.atTheFake(connection)) == 1 }, settleFor, 20*time.Millisecond)
 	sub := s.atTheFake(connection)[0]
-	delete(binding, "events")
+	withoutEvents(binding)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config,
 		map[string]any{"connectors": []map[string]any{binding}}, nil))
 
@@ -316,7 +316,7 @@ func (s *ConnectionEventsSuite) TestAnEventNoLongerDeclaredIsUnsubscribedAndGone
 func (s *ConnectionEventsSuite) TestABindingWithNoEventsSubscribesToNothing() {
 	connection := s.connection()
 	binding := s.binding(connection, issueCreated)
-	delete(binding, "events")
+	withoutEvents(binding)
 	s.config(binding)
 
 	s.validate(connection)
@@ -332,7 +332,7 @@ func (s *ConnectionEventsSuite) TestAnEventWithNoNameIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "crm" declares an event with no name`)
+	s.Contains(failure, `the connector binding "crm" has an event with no name`)
 }
 
 // TestAStoredEventWithNoNameDoesNotFailTheValidate: a config whose event has no name, stored
@@ -364,7 +364,7 @@ func (s *ConnectionEventsSuite) TestASessionBindingCannotDeclareEvents() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "crm" declares events, and only a fixed binding may`)
+	s.Contains(failure, `the connector binding "crm" is not fixed and must not have events`)
 }
 
 func (s *ConnectionEventsSuite) TestABindingsEventsAreReadBackAsWritten() {
@@ -522,6 +522,13 @@ func (s *ConnectionEventsSuite) binding(connection, event string) map[string]any
 		"tools":      []map[string]any{},
 		"events": []map[string]any{{"event": event, "arguments": map[string]any{"project": "web"},
 			"instructions": "Say what broke."}}}
+}
+
+// withoutEvents takes the events out of binding, which then grants every tool of the connector
+// instead: a binding that grants nothing is refused (toollessBindingRefusal).
+func withoutEvents(binding map[string]any) {
+	delete(binding, "events")
+	binding["tool_patterns"] = []string{"*"}
 }
 
 // config is a new text agent config of the app, on a model each session notes, binding binding.

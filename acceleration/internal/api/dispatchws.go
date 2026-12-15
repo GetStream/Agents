@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -41,9 +41,9 @@ const maxCapacity = 1024
 //
 // Server-side only, and this is the clearest case of why: a worker is offered other
 // people's callers, so anything that can open this socket can answer for the whole app.
-// withServerSide already refuses a client-side caller in the middleware; the same question
-// is asked again here because this is the socket where being wrong is worst, and a second
-// check costs one comparison.
+// routes/api.go mounts this socket in the ServerOnly group, which already refuses a device.
+// The handler asks the same question again. This socket is the one where a wrong answer
+// costs most. A second check costs one comparison.
 func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 	customerID, ok := CustomerFrom(r.Context())
 	if !ok {
@@ -54,11 +54,11 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.dispatch == nil {
-		writeError(w, notConfigured("this deployment does not dispatch calls"))
+		writeError(w, notConfigured("dispatch", "this deployment cannot dispatch work to workers"))
 		return
 	}
 
-	registration, failure := registrationOf(r)
+	registration, failure := parseDispatchRegistration(r)
 	if failure != "" {
 		writeError(w, invalidRequest(failure))
 		return
@@ -98,8 +98,12 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 		if s.workers == nil {
 			return
 		}
+		// r.Context() may already be cancelled when the socket closes; bound cleanup
+		// on a detached context so Redis still withdraws or updates this node's offer.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
 		for _, agentID := range hosted {
-			s.workers.Offer(r.Context(), customerID, agentID)
+			s.workers.Offer(cleanupCtx, customerID, agentID)
 		}
 	}()
 	if s.directory != nil {
@@ -134,28 +138,27 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 var errWorkerShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
 	Message: "no region this app's routing policy keeps its work in could be reached"}
 
-// workerNode is a node of the shard a customer's dispatch worker registers in, empty when that
-// is this node's. Workers register in the home shard, which every other shard carries tool calls
-// and hooks to, unless the app is kept in a geography, whose shards alone may reach its workers
-// (workerShards), tried in their order. With no node of the home shard up, the worker registers
-// here rather than nowhere.
+// workerNode returns the address of the node a customer's dispatch worker must register on, or
+// empty when this node is the one. A worker of an app with a strict routing policy registers here
+// when this shard is in the app's geography (workerShards). When it is not, the worker is refused
+// with errWorkerShardDown, so its work never leaves the geography: the directory names no node of
+// another shard (NodeInShard), since a router cannot reach one. Any other worker registers on the
+// node it connected to, because the gateway sends an app's work to the app's region and the
+// sessions there reach the worker over the work bus.
 func (s *Server) workerNode(ctx context.Context, customerID string) (string, error) {
 	policy, err := s.store.Apps.RoutingPolicy(ctx, customerID, "")
-	if err != nil {
+	if err != nil || !policy.Strict() {
 		return "", err
 	}
 	here := s.directory.Shard()
-	shards := []string{cmp.Or(s.shards.Home, here)}
-	if policy.Strict() {
-		first, err := s.shards.Place(policy, here)
-		if err != nil {
-			return "", errWorkerShardDown
-		}
-		shards = []string{first}
-		for _, other := range s.shards.Allowed(policy) {
-			if other != first {
-				shards = append(shards, other)
-			}
+	first, err := s.shards.Place(policy, here)
+	if err != nil {
+		return "", errWorkerShardDown
+	}
+	shards := []string{first}
+	for _, other := range s.shards.Allowed(policy) {
+		if other != first {
+			shards = append(shards, other)
 		}
 	}
 	for _, shard := range shards {
@@ -166,14 +169,9 @@ func (s *Server) workerNode(ctx context.Context, customerID string) (string, err
 		switch {
 		case address != "":
 			return address, nil
-		case policy.Strict() && err != nil:
+		case err != nil:
 			return "", stack.Wrap(err)
-		case policy.Strict():
-			continue
 		}
-		s.logger.Warn("no node of the shard dispatch workers register in is up; registering one here",
-			"shard", shard, "app_id", customerID, "error", err)
-		return "", nil
 	}
 	return "", errWorkerShardDown
 }
@@ -188,30 +186,30 @@ func (s *Server) workerShards(ctx context.Context, customerID string) ([]string,
 	return s.shards.Allowed(policy), nil
 }
 
-// registrationOf reads what a worker says about itself off its query string, returning why
+// parseDispatchRegistration reads what a worker says about itself off its query string, returning why
 // it cannot be registered if anything in there is not something a worker can be.
 //
 // Saying `active` at all, even as zero, is what says the worker reports each piece of work
 // finished. A worker that says nothing is one built against an older router, which can only
 // be held to its queue.
-func registrationOf(r *http.Request) (dispatch.Registration, string) {
+func parseDispatchRegistration(r *http.Request) (dispatch.Registration, string) {
 	asked := r.URL.Query()
 	registration := dispatch.Registration{Capacity: defaultCapacity}
 
 	if capacity := asked.Get("capacity"); capacity != "" {
 		parsed, err := strconv.Atoi(capacity)
 		if err != nil || parsed < 1 {
-			return registration, "capacity has to be a positive number of calls"
+			return registration, "capacity must be an integer, 1 or higher"
 		}
 		if parsed > maxCapacity {
-			return registration, "capacity can be at most " + strconv.Itoa(maxCapacity) + " calls"
+			return registration, "capacity must be " + strconv.Itoa(maxCapacity) + " or lower"
 		}
 		registration.Capacity = parsed
 	}
 	if asked.Has("active") {
 		parsed, err := strconv.Atoi(asked.Get("active"))
 		if err != nil || parsed < 0 {
-			return registration, "active has to be the amount of work this worker is already holding"
+			return registration, "active must be an integer, 0 or higher"
 		}
 		registration.Active = parsed
 		registration.Tracking = true
@@ -227,7 +225,7 @@ func registrationOf(r *http.Request) (dispatch.Registration, string) {
 			case dispatch.Calls, dispatch.Messages:
 				registration.Handles = append(registration.Handles, dispatch.Kind(kind))
 			default:
-				return registration, "handles takes " + string(dispatch.Calls) + ", " + string(dispatch.Messages) + ", or both"
+				return registration, `the items of handles must be "` + string(dispatch.Calls) + `" or "` + string(dispatch.Messages) + `"`
 			}
 		}
 	}
@@ -270,11 +268,15 @@ func (s *Server) writeCalls(connection *websocket.Conn, worker *dispatch.Worker,
 		case call := <-worker.ToolCalls():
 			connection.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := connection.WriteJSON(toolCallFrame(call)); err != nil {
-				// The session waiting on it is failed when the worker is released, which
-				// returning here leads to.
+				// The call never reached this worker (Delivered was not called), so
+				// releasing the worker marks it undelivered and lets RunHosted reroute
+				// immediately to another connected worker.
 				s.logger.Error("could not hand a tool call to a worker",
 					"worker", worker.ID, "tool", call.Name, "error", err)
 				return writeEnd(err, gone)
+			}
+			if !call.Cancel {
+				worker.Delivered(call.ID)
 			}
 
 		case call := <-worker.Calls():
@@ -379,10 +381,7 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 		if large != nil {
 			s.largeFrame(worker, large.named())
 			select {
-			case replies <- frame{
-				"type": "error", "error": errLargeFrame.Message,
-				"code": errLargeFrame.Code, "error_type": errLargeFrame.Type,
-			}:
+			case replies <- errorFrame(errLargeFrame, nil):
 			case <-writerDone:
 				return nil
 			}
@@ -495,10 +494,10 @@ func readWorkerFrame(connection *websocket.Conn) ([]byte, *frameNames, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return workerFrameOf(reader)
+	return parseWorkerFrame(reader)
 }
 
-func workerFrameOf(reader io.Reader) ([]byte, *frameNames, error) {
+func parseWorkerFrame(reader io.Reader) ([]byte, *frameNames, error) {
 	payload, err := io.ReadAll(io.LimitReader(reader, maxSocketMessage+1))
 	if err != nil || len(payload) <= maxSocketMessage {
 		return payload, nil, err
@@ -648,18 +647,18 @@ func (s *Server) hostTools(ctx context.Context, worker *dispatch.Worker, agentID
 	// An agent id left out by mistake would otherwise offer the tools to every agent.
 	switch {
 	case everyAgent && agentID != "":
-		return refuse("host tools for one agent_id or for every_agent, not both")
+		return refuse("you cannot set both agent_id and every_agent")
 	case !everyAgent && agentID == "":
-		return refuse("hosted tools need the agent_id they are for, or every_agent")
+		return refuse("agent_id or every_agent must be set")
 	}
 	tools := make([]dispatch.Tool, 0, len(declared))
 	names := make([]string, 0, len(declared))
 	for _, tool := range declared {
 		if tool.Name == "" || tool.Description == "" {
-			return refuse("every hosted tool needs a name and a description")
+			return refuse("each hosted tool must have a name and a description")
 		}
 		if tool.TimeoutMs < 0 {
-			return refuse(tool.Name + "'s timeout_ms cannot be negative")
+			return refuse(fmt.Sprintf("the timeout_ms of the tool %q must be 0 or higher", quote.Value(tool.Name)))
 		}
 		hosted := dispatch.Tool{
 			Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters,
@@ -668,7 +667,7 @@ func (s *Server) hostTools(ctx context.Context, worker *dispatch.Worker, agentID
 		}
 		if tool.Approval != nil {
 			if hosted.Approval = strings.TrimSpace(tool.Approval.Title); hosted.Approval == "" {
-				return refuse(tool.Name + "'s approval needs a title")
+				return refuse(fmt.Sprintf("the approval of the tool %q must have a title", quote.Value(tool.Name)))
 			}
 		}
 		tools = append(tools, hosted)
@@ -705,7 +704,7 @@ func (s *Server) unknownHostedAgent(ctx context.Context, customerID, agentID str
 		s.logger.Warn("could not check the agent a worker hosts tools for", "agent", agentID, "error", err)
 		return ""
 	}
-	return "there is no agent called " + agentID + "; check the name, or sync the agent before starting the worker"
+	return fmt.Sprintf("the agent config %q does not exist: sync the agent config before you start the worker", quote.Value(agentID))
 }
 
 // hostedAgentLookup bounds reading the config a worker's tools are offered for.

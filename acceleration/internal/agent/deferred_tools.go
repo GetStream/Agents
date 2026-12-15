@@ -75,7 +75,12 @@ func (a *Agent) load(names []string) error {
 	}
 	a.mu.Lock()
 	current := a.harness
+	a.contextVersion++
+	stale := a.takePrefetchesLocked()
 	a.mu.Unlock()
+	for _, spec := range stale {
+		spec.drop()
+	}
 	if current == nil {
 		return nil
 	}

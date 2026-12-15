@@ -25,6 +25,7 @@ func TestTransientTellsAFailureAnotherTryCanPassFromOneItCannot(t *testing.T) {
 		"25006": true,  // read-only transaction: a primary a failover demoted
 		"40001": true,  // serialization failure
 		"40P01": true,  // deadlock
+		"55P03": true,  // lock not available: lock_timeout
 		"53300": true,  // too many connections
 		"57014": true,  // statement_timeout or pg_cancel_backend
 		"57P01": true,  // admin shutdown
@@ -35,7 +36,6 @@ func TestTransientTellsAFailureAnotherTryCanPassFromOneItCannot(t *testing.T) {
 		"23503": false, // foreign key violation
 		"42P01": false, // undefined table
 		"28P01": false, // invalid password
-		"55P03": false, // lock not available
 	} {
 		t.Run(code, func(t *testing.T) {
 			err := pingPostgres(t, refusingServer(t, code), time.Second)

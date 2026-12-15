@@ -38,15 +38,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/concurrency"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -65,12 +69,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
@@ -88,22 +93,11 @@ import (
 // tracer records the spans this package opens around work a route pattern does not say.
 var tracer = tracing.Tracer("api")
 
-// CustomerHeader names the tenant directly, with no organization around it. It is what a
-// local deployment with no proxy and no keys uses, and it is read in noauth and proxy
-// modes and ignored entirely in api_key mode.
-const CustomerHeader = auth.CustomerHeader
-
-// CustomerParam carries the same identifier on the sockets, because the browser WebSocket
-// API cannot set a header.
-const CustomerParam = auth.CustomerParam
-
-// requestKeyContextKey holds the key of the app the proxy vouched for the request with.
-type requestKeyContextKey struct{}
-
 // clientAccessibleExtension is what the spec marks the few operations an end user's device
-// may reach with. Everything else is server-side only, and the check reads the mark from
-// the operations themselves rather than from a list kept here, so what a generated SDK documents
-// and what the server refuses cannot drift apart.
+// may reach with. Everything else is server-side only. For a Huma operation, the check reads the
+// mark from the operation itself, not from a list kept here. So what a generated SDK
+// documents and what the server refuses cannot drift apart. For a hand-written route, the
+// ServerOnly group in routes/api.go refuses a device. The mark of that route only documents it.
 //
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
@@ -138,14 +132,10 @@ type Options struct {
 	// Sessions runs conversations. Absent when the deployment only inspects routing, in
 	// which case the session paths report that there are none rather than 500ing.
 	Sessions *session.Manager
-	// Relay reaches the sessions the other nodes of this deployment are running, so a
-	// watcher's socket need not land on the node holding the conversation. Absent when
-	// there is no Redis to carry it, in which case this node is the whole deployment as
-	// far as a socket is concerned.
-	Relay *relay.Bus
 	// Directory says which node of this deployment is running which session, so a request
-	// only that node can answer is carried to it rather than answered with a 404. Absent
-	// when there is no Redis to keep it in, or no address this node's peers reach it at.
+	// or events socket only that node can answer is carried to it rather than answered with
+	// a 404. Absent when there is no Redis to keep it in, or no address this node's peers
+	// reach it at.
 	Directory *node.Directory
 	// ShardRouting is which shard a hook's work is done in, the same on every router. A hook
 	// meant for another shard than the Directory's is handed to a node there. The zero Map, or
@@ -171,10 +161,6 @@ type Options struct {
 	Stream *streamapp.Clients
 	// UserTeams reads the teams of end users. When it is nil, the server builds one from Store and Stream.
 	UserTeams *userteams.Resolver
-	// ProxyDeclaresKind is auth.proxy_declares_kind: the proxy in front says which kind of
-	// caller it verified. The server tokens it forwards are trusted only with it, since
-	// without it every caller passes as a backend.
-	ProxyDeclaresKind bool
 	// Simulations puts an agent through a conversation somebody wrote down and rules on
 	// how it went. Absent without sessions or model routing, in which case a simulation
 	// can be written down but not run.
@@ -188,14 +174,11 @@ type Options struct {
 	DLC *dlc.Service
 	// Gate is what the sandbox and opt-out paths read. Nil enforces nothing.
 	Gate *dlc.Gate
-	// OpsKey is what Stream staff's review paths are reached with. Empty turns them off.
-	OpsKey string
-	// ManageKey is the key for the billing paths of Stream staff, under /v1/manage. If it is
-	// empty, these paths answer 400 not_configured.
-	ManageKey string
-	// ActivityKeys are what a job reads the two activity paths with, and nothing else: the
-	// current key and the one being rotated out. An empty one is no key.
-	ActivityKeys []string
+	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
+	// Empty turns off /v1/manage/*: every management operation answers 400 not_configured.
+	ManageKeys auth.KeySet
+	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
+	ManageAuth auth.ManageAuthenticator
 	// Documents reads the files a person sends with a question (createResponse files). Nil
 	// refuses them as a feature this deployment does not offer.
 	Documents *extract.Extractor
@@ -258,6 +241,10 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
+	// CallbackURL is the public address of this region's routers only, which telephony vendors call
+	// back on, with no trailing slash. Empty means PublicURL, and then no request is refused with
+	// wrong_region.
+	CallbackURL string
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string
@@ -266,6 +253,8 @@ type Options struct {
 	// where the tenant is a header rather than something anybody proved. Empty means
 	// noauth, matching Auth being absent.
 	AuthMode auth.Mode
+	// Permissions decides what an end user's device may call (ROUTER_PERMISSIONS_MODE).
+	Permissions *permission.Checker
 	// DataRetention is how long a customer moving away has to finish, which is how long
 	// their changes are recorded for.
 	DataRetention time.Duration
@@ -376,7 +365,6 @@ type Server struct {
 	live               *live.Client
 	phone              *phone.Service
 	sessions           *session.Manager
-	relayed            *relayed
 	directory          *node.Directory
 	shards             shardmap.Map
 	shardNames         []string
@@ -386,7 +374,6 @@ type Server struct {
 	streams            *Streams
 	audioFloor         *audiofloor.Client // nil without a chorus-asr server
 	stream             *streamapp.Clients
-	proxyDeclaresKind  bool
 	hookSecret         string
 	telnyxPublicKey    ed25519.PublicKey
 	chatInboundKeys    []ed25519.PublicKey
@@ -404,6 +391,9 @@ type Server struct {
 	library            *voices.Catalogue
 	dispatch           *dispatch.Pool
 	secrets            *auth.Sealer
+	// callbackURL is options.CallbackURL, empty when this region has no URL of its own.
+	// refusedAtForeignEdge sends a caller here too.
+	callbackURL string
 	// dataKeys seals new provider keys, custom model keys and channel line credentials under the
 	// app's data key when its sealing is on. It is options.ConnectorDataKeys, and nil when no KMS key wraps data keys.
 	dataKeys         *appkeys.Keys
@@ -414,27 +404,24 @@ type Server struct {
 	channels         *channels.Service
 	dlc              *dlc.Service
 	gate             *dlc.Gate
-	opsKey           string
-	manageKey        string
-	activityKeys     []string
+	manageAuth       auth.ManageAuthenticator
 	authenticator    auth.Authenticator
 	authMode         auth.Mode
+	permissions      *permission.Checker
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
 	exportLineWait   time.Duration
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	forcedDeleteWait time.Duration
+	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
-	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
-	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
-	// closed. Fields so a test need not wait out the real intervals.
-	healthcheckEvery  time.Duration
-	relayRefreshEvery time.Duration
-	relayQuietWait    time.Duration
-	quota             *quota.Limiter
-	policies          *policy.Enforcer
-	connectors        core.Registry
+	// Field so a test need not wait out the real interval.
+	healthcheckEvery time.Duration
+	quota            *quota.Limiter
+	policies         *policy.Enforcer
+	connectors       core.Registry
 	// exporting holds the customers with an export running on this router, one each, and
 	// exports a place for each export running on it, of maxExports.
 	exporting sync.Map
@@ -448,6 +435,17 @@ type Server struct {
 	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
+	// shardLogs throttles the lines that work meant for another shard logs, done here or refused,
+	// to once a minute per shard and work, and the line of a policy that could not be read to once a
+	// minute per app. Placement by a number's country or a user's last shard names another shard for
+	// every such call or message, and no router reaches its nodes.
+	shardLogs quota.Throttle
+	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
+	// give back what a device's check took out, to once a minute per app.
+	restoreLogs quota.Throttle
+	// chatWriterLogs throttles the two warnings that chatWriterKind logs when it cannot read a writer's kind,
+	// to once a minute per app and read. Every message of a channel asks again while the store or Chat is down.
+	chatWriterLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
@@ -531,16 +529,15 @@ type Server struct {
 	// an hour the wall clock is not in.
 	resumedAt func() time.Time
 
-	// serverSide matches the requests the spec marks server-side only. What is registered on
-	// it is the patterns, and matching one is the answer; its handlers only name the operation
-	// (operationName).
-	serverSide *http.ServeMux
 	// operations are those of the spec by "METHOD path", for forwardedBody.
 	operations map[string]operationSummary
-	upgrader   websocket.Upgrader
-	popularity *popularity
-	userTeams  *userteams.Resolver
-	logger     *slog.Logger
+	// handOpNames maps "METHOD pattern" -> operation_type for hand-written chi routes so
+	// access logs still carry operation_type when auth rejects a request before the handler runs.
+	handOpNames map[string]string
+	upgrader    websocket.Upgrader
+	popularity  *popularity
+	userTeams   *userteams.Resolver
+	logger      *slog.Logger
 	// release is Options.Release.
 	release string
 
@@ -577,6 +574,10 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	for _, option := range with {
 		option(&options)
 	}
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
+	if options.Permissions == nil {
+		return nil, errors.New("api: a permission checker is required")
+	}
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
@@ -594,12 +595,15 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 
 	authenticator := options.Auth
 	if authenticator == nil {
-		// A deployment that names no mode is a local one, where the customer header is
-		// the whole of the story.
+		// A deployment that names no mode in code is a local/test one, running noauth.
 		var err error
-		if authenticator, err = auth.New(auth.NoAuth, nil); err != nil {
+		if authenticator, err = auth.New(auth.Options{Mode: auth.NoAuth, Development: true}); err != nil {
 			return nil, err
 		}
+	}
+	manageAuth := options.ManageAuth
+	if manageAuth == nil {
+		manageAuth = auth.NewManage(options.ManageKeys)
 	}
 
 	authMode := options.AuthMode
@@ -652,7 +656,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		streams:            options.Streams,
 		audioFloor:         options.AudioFloor,
 		stream:             options.Stream,
-		proxyDeclaresKind:  options.ProxyDeclaresKind,
 		hookSecret:         options.HookSecret,
 		telnyxPublicKey:    options.TelnyxPublicKey,
 		chatInboundKeys:    options.ChatInboundKeys,
@@ -672,18 +675,20 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		privateModels:      options.PrivateModelEndpoints,
 		corsOrigins:        options.CORSOrigins,
 		publicURL:          options.PublicURL,
+		callbackURL:        options.CallbackURL,
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
+		permissions:        options.Permissions,
 		dataRetention:      retention,
 		exportWritesWait:   exportWritesWait,
 		exportLineWait:     exportLineWait,
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		forcedDeleteWait:   forcedDeleteWait,
+		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
-		relayRefreshEvery:  pingEvery,
-		relayQuietWait:     pongWait,
 		exports:            make(chan struct{}, maxExports),
 		imports:            make(chan struct{}, maxImports),
 		scheduledPoll:      2 * time.Second,
@@ -713,9 +718,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		channels:           options.Channels,
 		dlc:                options.DLC,
 		gate:               options.Gate,
-		opsKey:             options.OpsKey,
-		manageKey:          options.ManageKey,
-		activityKeys:       options.ActivityKeys,
+		manageAuth:         manageAuth,
 		popularity:         newPopularity(options.Store, logger),
 		userTeams:          options.UserTeams,
 		logger:             logger,
@@ -767,22 +770,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if cards, err := omnichannel.New(omnichannel.Options{Store: options.Store, Stream: options.Stream}); err == nil {
 		server.chatCards = cards
 	}
-	serverSide, err := serverSideRoutes(server.newAPI(chi.NewRouter()).OpenAPI())
-	if err != nil {
-		return nil, err
-	}
-	server.serverSide = serverSide
 
-	// The subscriptions outlive every request, so they are held against the server rather
-	// than against a context a handler brought with it. Close is what ends them.
-	background, stopBackground := context.WithCancel(context.Background())
+	// Background work outlives every request, so it is held against the server rather
+	// than against a context a handler brought with it. Close is what ends it.
+	_, stopBackground := context.WithCancel(context.Background())
 	server.stopBackground = stopBackground
-	if options.Relay != nil {
-		if server.relayed, err = server.newRelayed(background, options.Relay); err != nil {
-			stopBackground()
-			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
-		}
-	}
 	if options.Directory != nil {
 		var credential []byte
 		if options.Secrets == nil {
@@ -853,100 +845,83 @@ func (s *Server) Close(ctx context.Context) error {
 
 // methodNotAllowed is the answer to a method a route does not serve.
 func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
-	writeError(w, newAPIError(ErrorTypeMethodNotAllowed, r.Method+" is not served on this route"))
+	writeError(w, newAPIError(ErrorTypeMethodNotAllowed, fmt.Sprintf("the method %q is not allowed on this route", quote.Value(r.Method))))
 }
 
-// Handler returns the HTTP handler for the whole API.
-//
-// The routes served by hand are registered first, on the router the Huma operations are then
-// added to. The sockets are written by hand because an operation returns a response and an
-// upgrade returns a connection, and the logs, exports and imports because they stream;
-// documentHandWritten declares them in the spec. The answer host serves a vendor's XML rather
-// than this API's JSON, and the call and message hooks are reached by somebody other than a
-// customer, a telephony vendor and Stream, so those three are not in the spec at all.
-func (s *Server) Handler() http.Handler {
+// NewRouter creates a *routing.Router configured with this Server's OpenAPI
+// schema, validators, 404/405 handlers, operation naming, and post-mount hooks.
+// Callers (such as cmd/router) mount route groups from internal/api/routes onto
+// it and call router.Bind(srv, server.WrapHTTP(router), ...) to attach it to an
+// *http.Server.
+func (s *Server) NewRouter() *apirouting.Router {
 	mux := chi.NewRouter()
-	mux.NotFound(func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, notFound("no such route"))
-	})
-	mux.MethodNotAllowed(methodNotAllowed)
-	handle(mux, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
-	handle(mux, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
-	handle(mux, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
-	handle(mux, "GET /v1/data/export", "ExportData", s.exportData)
-	handle(mux, "POST /v1/data/import", "ImportData", s.importData)
-	handle(mux, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
-	handle(mux, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
-	handle(mux, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
-	handle(mux, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-	handle(mux, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
-	handle(mux, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
-	handle(mux, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
-	handle(mux, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
-	handle(mux, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
-	handle(mux, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
-	handle(mux, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
-	handle(mux, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
-	handle(mux, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
-	handle(mux, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-	handle(mux, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
-	handle(mux, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
-	handle(mux, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
-	handle(mux, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
-	handle(mux, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
-	handle(mux, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
-	handle(mux, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
-	handle(mux, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
-	handle(mux, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
-	handle(mux, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
-	handle(mux, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
-	handle(mux, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
-	handle(mux, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
-	handle(mux, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
-	handle(mux, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
-	handle(mux, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
-	// With connectors off (no transports) the proxy is no route at all, as before it existed.
-	if s.connectorTransports != nil {
-		for _, method := range proxyMethods {
-			handle(mux, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
-		}
-	}
-	handle(mux, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
-	handle(mux, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
-	handle(mux, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
-	handle(mux, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
-	s.operations = map[string]operationSummary{}
-	for _, operation := range specifiedOperations(s.newAPI(mux).OpenAPI()) {
-		s.operations[operation.method+" "+operation.path] = operation
-	}
 	s.mux = mux
-	var handler http.Handler = mux
-	// Sentry is outermost so it sees panics from every middleware below it, not
-	// only from the route handlers.
-	//
-	// Tracing sits directly inside it, so a span covers authentication and the quota
-	// as well as the handler, which is the whole of what a caller waited for.
-	//
-	// Repanic is false, which is a change in behaviour worth knowing about: this
-	// service had no recovery anywhere, so a panic in one request used to take
-	// the process down, and the router runs as a single pod -- every call it was
-	// carrying went with it. Answering that one request with a 500 and leaving
-	// the rest connected is the better trade.
-	//
-	// WaitForDelivery is false because most of what is served here is a long-
-	// lived socket; blocking the handler's return on event delivery would hold
-	// the connection open past its use. The flush in cmd/router covers shutdown.
-	served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode,
-		s.withCustomer(s.onOwningNode(s.withCost(s.withRequestLog(mux, s.withQuota(s.withServerSide(handler))))))))))))
-	if s.directory == nil {
-		return served
+
+	notFoundHandler := s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, notFound("the route does not exist"))
+	}))
+	methodNotAllowedHandler := s.withRequestLog(mux, http.HandlerFunc(methodNotAllowed))
+	forwardNotFound := s.wrapAppHTTP(false, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, notFound("the route does not exist"))
+	}))
+	forwardMethodNotAllowed := s.wrapAppHTTP(false, http.HandlerFunc(methodNotAllowed))
+
+	return apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithOpenAPI(s.openAPIConfig(), validators...),
+		apirouting.WithOperationNamer(nameOperation),
+		apirouting.WithNotFound(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardNotFound.ServeHTTP(w, r)
+				return
+			}
+			notFoundHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithMethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardMethodNotAllowed.ServeHTTP(w, r)
+				return
+			}
+			methodNotAllowedHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			s.handOpNames = r.OperationNames()
+			if humaAPI := r.HumaAPI(); humaAPI != nil {
+				documentHandWritten(humaAPI)
+				s.operations = map[string]operationSummary{}
+				for _, operation := range specifiedOperations(humaAPI.OpenAPI()) {
+					s.operations[operation.method+" "+operation.path] = operation
+				}
+			}
+		}),
+	)
+}
+
+// WrapHTTP returns the server-level HTTP middleware chain (CORS, timing,
+// metrics, tracing, request ID, Sentry, and peer transport auth) for router.
+func (s *Server) WrapHTTP(router *apirouting.Router) func(http.Handler) http.Handler {
+	return func(handler http.Handler) http.Handler {
+		mux := router.Mux()
+		served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
+		if s.directory == nil {
+			return served
+		}
+		// Peers reach this node on the same port its callers do, so what they forward is
+		// served beside everything else rather than on a listener of its own.
+		return node.Serve(served, s.peerCredentials)
 	}
-	// Peers reach this node on the same port its callers do, so what they forward is
-	// served beside everything else rather than on a listener of its own.
-	return node.Serve(served, s.peerCredentials)
+}
+
+// Handler returns the HTTP handler for the whole API with all route surfaces
+// mounted.
+//
+// The sockets are written by hand because an operation returns a response and an upgrade
+// returns a connection, and the logs, exports and imports because they stream;
+// documentHandWritten declares them in the spec.
+func (s *Server) Handler() http.Handler {
+	router := s.NewRouter()
+	routes.All(router, s.RouteDeps())
+	return router.Handler(s.WrapHTTP(router))
 }
 
 // withSentry reports what goes wrong serving a request to Sentry.
@@ -1113,11 +1088,16 @@ func withTrace(mux *chi.Mux, next http.Handler) http.Handler {
 
 // withRequestLog records one line per request served.
 //
-// It sits inside withCustomer so it can name the caller, and outside withServerSide so a
-// refusal is a logged 403 rather than a request that appears not to have arrived. It is
-// inside withCORS, which means a preflight goes unlogged: it carries nothing worth routing
-// and doubling the volume to record that a browser asked permission is a poor trade. What
-// withCustomer refuses itself is logged through it all the same (refuseLogged).
+// It sits inside the authentication of wrapAppHTTP, so it can name the caller. It sits outside
+// the server-side check, so a refusal is a logged 403, not a request that appears not to have
+// arrived. The server-side check is auth.RequireApp for an operation and auth.ServerOnly for a
+// hand-written route.
+// It is inside withCORS, so it does not log a preflight. A preflight carries nothing worth
+// routing. A log line for each one doubles the volume and records only that a browser
+// asked permission.
+// wrapAppHTTP refuses a request for a level or for usage categories it does not accept.
+// refuseLogged logs that refusal too. Sometimes wrapAppHTTP cannot check a credential. Then
+// refuseUnchecked logs the refusal where it makes it.
 //
 // The path is logged without the query, because a socket names its customer there and a
 // vendor names a token, and an access log is the last place either should end up.
@@ -1195,7 +1175,13 @@ func (s *Server) withRequestLog(routes *chi.Mux, next http.Handler) http.Handler
 		if failure.connector != "" {
 			fields = append(fields, "connector", failure.connector)
 		}
-		fields = append(fields, s.accessFields(r, recorder, failure.operation)...)
+		opName := failure.operation
+		if opName == "" && s.handOpNames != nil {
+			if pattern := findRoute(routes, r, r.Method); pattern != "" {
+				opName = s.handOpNames[r.Method+" "+pattern]
+			}
+		}
+		fields = append(fields, s.accessFields(r, recorder, opName)...)
 		if recorder.status() >= http.StatusInternalServerError {
 			s.logger.ErrorContext(logged, "served a request", fields...)
 			return
@@ -1253,9 +1239,10 @@ const maxLoggedValue = 256
 // its id would name a trace nobody can open.
 // operation_type is the name the operation's handler gave itself (nameOperation), so a request
 // no handler took has none: an unknown path, a method its route does not take, a caller withQuota
-// refused. withServerSide names what it refuses. user_id is the end user's: a backend's request
-// is its own, whichever user it says it acts for. request_size is the declared Content-Length, so
-// a chunked body names none.
+// refused. The server-side check does name what it refuses. auth.RequireApp records the
+// operation. A hand-written route gets its name from its declaration in routes/api.go. user_id
+// is the end user's. A backend's request is its own, whichever user it says it acts for.
+// request_size is the declared Content-Length, so a chunked body names none.
 func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operation string) []any {
 	var fields []any
 	if span := trace.SpanContextFromContext(r.Context()); span.IsValid() && span.IsSampled() {
@@ -1275,8 +1262,12 @@ func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operati
 			fields = append(fields, header.field, value)
 		}
 	}
-	if declared := trimmedTo(auth.DeclaredAuthType(r), maxLoggedValue); declared != "" {
-		fields = append(fields, "stream_auth_type", declared)
+	// The address the router takes as the caller's, as the trusted proxies vouch for it.
+	if address := clientIP(r, s.trusted); address != "" {
+		fields = append(fields, "client_ip", address)
+	}
+	if kind := KindFrom(r.Context()); kind != "" {
+		fields = append(fields, "caller_kind", string(kind))
 	}
 	if r.ContentLength > 0 {
 		fields = append(fields, "request_size", r.ContentLength)
@@ -1345,42 +1336,6 @@ func (l *loggedResponse) Unwrap() http.ResponseWriter {
 	return l.ResponseWriter
 }
 
-// serverSideRoutes builds the matcher for every operation an end user's device may not
-// reach, which is every operation the spec does not mark client-accessible.
-//
-// The spec's own path templates are the patterns, because OpenAPI writes a parameter as
-// {id} and so does ServeMux: a route is registered rather than translated. Matching is
-// then the same routing the generated handlers get, so an operation cannot be reached by
-// a path that spells it differently.
-//
-// An operation declaring no security at all is skipped in both directions. It is reached
-// before there is a caller to classify — the health check and the consent callback, where
-// the browser arrives from the identity provider — so there is nobody to refuse.
-func serverSideRoutes(document *huma.OpenAPI) (*http.ServeMux, error) {
-	operations := specifiedOperations(document)
-
-	routes := http.NewServeMux()
-	for _, operation := range operations {
-		// The connection proxy refuses a client-side caller itself (proxyConnection), on every
-		// path; with connectors off it is no route, and a 403 here would answer for it.
-		if operation.public || operation.open || strings.HasPrefix(operation.path, connectionProxyPath) {
-			continue
-		}
-		routes.Handle(operation.method+" "+operation.path, operationName(pascalCase(operation.id)))
-	}
-	return routes, nil
-}
-
-// handle registers handler for pattern on mux, naming its operation for the access line as a
-// huma operation is named (nameHumaOperation): with the id the spec declares for it, its first
-// letter upper-cased, or, for a route the spec leaves out, a name of its own.
-func handle(mux chi.Router, pattern, name string, handler http.HandlerFunc) {
-	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		nameOperation(r.Context(), name)
-		handler(w, r)
-	})
-}
-
 // pascalCase is id with its first letter upper-cased, the way the Stream platform's access logs
 // name a handler: getSession is GetSession.
 func pascalCase(id string) string {
@@ -1390,33 +1345,21 @@ func pascalCase(id string) string {
 	return strings.ToUpper(id[:1]) + id[1:]
 }
 
-// operationName is an entry of serverSideRoutes: serving it names the operation for the access
-// line, as its handler would have.
-type operationName string
-
-func (n operationName) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
-	nameOperation(r.Context(), string(n))
-}
-
-// withServerSide refuses the generated operations only a backend may reach.
-//
-// It sits after withCustomer, because refusing a caller for what it is means having worked
-// out what it is first. The routes served by hand are in the spec too (documentHandWritten),
-// so none is open by omission.
-//
-// A caller that authenticated and asked for one of these gets a 403 rather than a 401: it
-// has already proved who it is, so there is nothing to be learned from a specific answer
-// and a caller told "unauthenticated" would go looking for a credential problem it does
-// not have. One that never authenticated is left to the handler's own 401.
-func (s *Server) withServerSide(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if named, matched := s.serverSide.Handler(r); matched != "" && s.refuseClientSide(w, r) {
-			// The operation's handler, which names it, never runs: its entry here names it.
-			named.ServeHTTP(w, r)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+// appAuthMiddleware builds the Router API auth middleware configuration for routes.MountRouterAPI.
+func (s *Server) appAuthMiddleware() *apiauth.AppAuth {
+	return &apiauth.AppAuth{
+		WrapHTTP: s.wrapAppHTTP,
+		OnOperation: func(ctx context.Context, op *huma.Operation) {
+			if op != nil {
+				nameOperation(ctx, pascalCase(op.OperationID))
+			}
+		},
+		RefuseUnauthenticated: func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, errMissingCustomer)
+		},
+		RefuseClientSide:        s.refuseClientSide,
+		RefuseWithoutPermission: s.refuseWithoutPermission,
+	}
 }
 
 // refuseClientSide answers a caller that has authenticated as an end user's device and
@@ -1431,63 +1374,85 @@ func (s *Server) refuseClientSide(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// refuseWithoutPermission refuses a device that lacks a permission the operation needs and returns
+// true. In shadow mode it only logs and counts the refusal.
+func (s *Server) refuseWithoutPermission(w http.ResponseWriter, r *http.Request, operation string) bool {
+	refusal, refused := s.requestRefusal(r.Context(), operation)
+	if refused {
+		writeError(w, refusal)
+	}
+	return refused
+}
+
+// requestRefusal is permissionRefusal for the device that sent the request of ctx. A backend is
+// refused nothing.
+func (s *Server) requestRefusal(ctx context.Context, operation string) (APIError, bool) {
+	customer, known := CustomerFrom(ctx)
+	if !known || ServerSideFrom(ctx) {
+		return APIError{}, false
+	}
+	return s.permissionRefusal(ctx, permission.For(KindFrom(ctx), CallerFrom(ctx)), operation, customer)
+}
+
+// permissionRefusal is the refusal of a device of appID with set that lacks a permission
+// operation needs. In shadow mode it only logs and counts the refusal, and refuses nothing.
+func (s *Server) permissionRefusal(ctx context.Context, set permission.Set, operation, appID string) (APIError, bool) {
+	check := s.permissions.Operation(ctx, set, operation, appID)
+	if !check.Refuse {
+		return APIError{}, false
+	}
+	if !check.Listed {
+		return errNoPermissionsListed, true
+	}
+	return permissionDenied((&permission.DeniedError{Kind: set.CallerKind(), Missing: check.Missing}).Error()), true
+}
+
+// errNoPermissionsListed is the refusal for an operation that permission.Operations does not list.
+// A route served by hand is not in the spec, so the operations test cannot check that it names a listed operation.
+var errNoPermissionsListed = APIError{
+	Type: ErrorTypePermission, Code: codePermissionDenied,
+	Message: "a client device cannot call this operation: call it from your server",
+}
+
 var errServerSideOnly = APIError{
 	Type: ErrorTypePermission, Code: codeServerSideOnly,
-	Message: "this operation is server-side only: it needs " + auth.AuthTypeHeader + ": " +
-		auth.AuthTypeServer + " and a token carrying server: true",
+	Message: `only a server-side caller can call this operation: use a JWT with "kind": "server"`,
 }
 
 // statusClientClosed is what a request whose caller hung up before it was answered is counted
 // as, nginx's 499: no caller reads it.
 const statusClientClosed = 499
 
-// withCustomer lifts the authenticated principal into the request context so handlers can
-// read it without each one reaching into the raw request.
-//
-// A request that does not authenticate is passed along without one rather than refused
-// here. Every handler that needs a customer already reports a 401 when there is none, and
-// the paths that legitimately have no customer — the health check, a vendor fetching a call
-// plan, the hook Stream signs — are reached by somebody who has no key to present. Failing
-// here instead would mean keeping a list of the exceptions in two places.
-//
-// It also means one 401 for every reason authentication failed. A caller that could tell an
-// unknown key from a bad token could use the difference to find out which keys exist.
-//
-// The one failure it does answer is a caller whose level the app turns away. That caller
-// proved who it is, so there is nothing to protect by staying quiet, and the advice it
-// needs is the opposite of the advice a 401 gives: its credential is fine and this app
-// does not take guests.
-//
-// The caller is recorded for a backend too, even though a backend is charged no limit. It
-// is how a backend says which of its users it is opening a session for, so that the user's
-// own device can reach that session afterwards; what keeps the limit off it is that
-// withQuota looks at whether the caller is server-side rather than at whether there is one.
-func (s *Server) withCustomer(next http.Handler) http.Handler {
+// wrapAppHTTP authenticates a Router API request and checks its tenant and guest level before
+// calling next.
+func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handler {
+	// Only a Server built without New has no authenticator: Spec and unit tests that put the
+	// caller in the context themselves. New always sets one, noauth included.
+	if s.authenticator == nil {
+		return next
+	}
+	inner := s.onOwningNode(s.withCost(s.withRequestLog(s.mux, s.withQuota(next))))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Stream is not a customer, and a delivery is authenticated by its signature. Who a
-		// request to a hook claims to be is not read, so it cannot name a tenant or record
-		// one under an organization.
-		if isHook(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		ctx, span := tracer.Start(r.Context(), "auth.authenticate")
 		principal, err := s.authenticator.Authenticate(ctx, r)
+		if allowAnonymous && errors.Is(err, auth.ErrUnauthenticated) && !auth.HasCredentials(r) {
+			if anon, ok := s.authenticator.(auth.AnonymousAuthenticator); ok {
+				principal, err = anon.AuthenticateAnonymous(ctx, r)
+			}
+		}
 		span.End()
 		if errors.Is(err, auth.ErrLevelRefused) {
-			s.refuseLevel(w, r, principal)
+			s.refuseLevel(w, r, principal, principal.Kind)
 			return
 		}
 		// The categories are what the request's usage is counted under, so a request naming
 		// ones that break the rule is refused rather than counted under fewer.
 		if errors.Is(err, auth.ErrInvalidUsageCategories) {
-			// The credential was good, so the access line names the app and the refusal is
-			// counted under it, which shows staff the app that keeps sending bad categories.
 			ctx := reqctx.WithCustomer(r.Context(), principal.AppID)
 			ctx = reqctx.WithOrganization(ctx, principal.OrganizationID)
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			s.refuseLogged(w, r.WithContext(ctx), APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
-				Message: strings.TrimPrefix(err.Error(), "auth: ")})
+				Message: strings.TrimPrefix(err.Error(), auth.ErrInvalidUsageCategories.Error()+": ")})
 			return
 		}
 		if err != nil && !errors.Is(err, auth.ErrUnauthenticated) {
@@ -1509,7 +1474,7 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 					return
 				}
 				if !admitted {
-					s.refuseLevel(w, r, principal)
+					s.refuseLevel(w, r, principal, auth.KindGuest)
 					return
 				}
 			}
@@ -1526,12 +1491,17 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 				Kind:       principal.Kind,
 				ServerSide: principal.ServerSide,
 			})
-			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
+			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
-			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
-			ctx = routing.WithAttribution(ctx, attributionOf(principal))
+			ctx = routing.WithClient(ctx, s.clientOf(r))
+			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = context.WithValue(ctx, ownerContextKey{}, owner{
+				organization: store.Organization{ID: principal.OrganizationID, Name: principal.OrganizationName},
+				app:          store.App{ID: principal.AppID, OrganizationID: principal.OrganizationID, Name: principal.AppName},
+			})
+			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
-			s.policies.Join(ctx, principal.AppID, principal.OrganizationID, principal.OrganizationTier)
+			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
 			recorded := recordsActingFor(principal)
 			if recorded {
 				s.recordUser(ctx, principal)
@@ -1540,9 +1510,8 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 			if recorded {
 				s.recordEmail(ctx, principal)
 			}
-			s.keepServerToken(ctx, r, principal.AppID)
 		}
-		next.ServeHTTP(w, r)
+		inner.ServeHTTP(w, r)
 	})
 }
 
@@ -1567,15 +1536,14 @@ func (s *Server) refuseUnchecked(w http.ResponseWriter, r *http.Request, err err
 	writeError(w, internalError())
 }
 
-// refuseLevel answers a caller whose level the app turns away.
-func (s *Server) refuseLevel(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+// refuseLevel answers a caller of a kind the app turns away.
+func (s *Server) refuseLevel(w http.ResponseWriter, r *http.Request, principal auth.Principal, kind auth.Kind) {
 	s.logger.Debug("refused a level of user this app turns away",
-		"method", r.Method, "path", loggedPath(s.mux, r), "kind", principal.Kind)
+		"method", r.Method, "path", loggedPath(s.mux, r), "kind", kind)
 	// The caller proved which app it is of, so its lines name the app, though it is
 	// no customer here: nothing it asked for is counted under the app.
 	r = r.WithContext(WithLoggedApp(r.Context(), principal.AppID, principal.APIKey))
-	s.refuseLogged(w, r, forbidden("this app does not accept "+
-		"requests from this level of user"))
+	s.refuseLogged(w, r, forbidden(fmt.Sprintf("this app does not accept requests from a caller of the kind %q", kind)))
 }
 
 // guestUser reports whether a user a credential of that kind named is a guest: by kind, or one
@@ -1586,7 +1554,12 @@ func (s *Server) guestUser(ctx context.Context, customerID, userID string, kind 
 	if kind != auth.KindAuthenticated {
 		return kind == auth.KindGuest, nil
 	}
-	if s.store == nil || !strings.HasPrefix(userID, guestPrefix) {
+	if s.store == nil {
+		// Without a store no row says which ids this router minted, so an id shaped like a minted one counts as a guest.
+		// If it did not, that guest would get every permission of a signed-in user.
+		return mintedGuestID.MatchString(userID), nil
+	}
+	if !strings.HasPrefix(userID, guestPrefix) {
 		return false, nil
 	}
 	return s.store.Users.Minted(ctx, customerID, userID)
@@ -1602,17 +1575,16 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 	return principal.Levels.Admits(auth.KindGuest), nil
 }
 
-// attributionOf is who a request's usage is recorded as asked for by. The user is recorded as
+// toAttribution is who a request's usage is recorded as asked for by. The user is recorded as
 // given, a backend's included, since per-user usage and limits are counted by it, unless the
 // usage service would refuse its events for the id (routing.RecordedUser); an anonymous
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
-func attributionOf(principal auth.Principal) routing.Attribution {
+func toAttribution(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
-		OrganizationID:   principal.OrganizationID,
-		OrganizationTier: principal.OrganizationTier,
-		OrganizationKYC:  principal.OrganizationKYC,
-		APIKey:           principal.APIKey,
-		UsageCategories:  principal.UsageCategories,
+		OrganizationID:  principal.OrganizationID,
+		OrganizationKYC: principal.OrganizationKYC,
+		APIKey:          principal.APIKey,
+		UsageCategories: principal.UsageCategories,
 	}
 	switch principal.Kind {
 	case auth.KindServer:
@@ -1630,30 +1602,12 @@ func attributionOf(principal auth.Principal) routing.Attribution {
 	return attribution
 }
 
-// keepServerToken holds the server token the proxy forwarded for the caller's app. Only a
-// proxy that declares kinds is believed to write it, rather than pass on a caller's own.
-// A failure is logged: the request is served with whatever token was held before.
-func (s *Server) keepServerToken(ctx context.Context, r *http.Request, customer string) {
-	if s.stream == nil || s.authMode != auth.Proxy || !s.proxyDeclaresKind {
-		return
-	}
-	token := strings.TrimSpace(r.Header.Get(auth.ServerTokenHeader))
-	if token == "" {
-		return
-	}
-	if err := s.stream.KeepToken(ctx, customer, strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader)), token); err != nil {
-		s.logger.Warn("stream: could not keep the server token the proxy forwarded", "customer_id", customer, "error", err)
-	}
-}
-
-// vouchedKey is the app's key the proxy forwarded a server token with, which is the key the
-// caller used. A proxy that could not mint that token names the key it authenticated the
-// caller with instead. It is believed only where that token is, from a proxy that declares kinds.
-func (s *Server) vouchedKey(r *http.Request, principal auth.Principal) string {
-	if s.authMode != auth.Proxy || !s.proxyDeclaresKind {
+// vouchedKey is the app's key passed for usage attribution in proxy mode.
+func (s *Server) vouchedKey(principal auth.Principal) string {
+	if s.authMode != auth.Proxy {
 		return ""
 	}
-	return cmp.Or(strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader)), principal.APIKey)
+	return principal.APIKey
 }
 
 // recordUser writes down the end user a request is for, so an app can ask who its users
@@ -1673,16 +1627,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || principal.UserID == "" {
 		return
 	}
-	var err error
-	switch principal.Kind {
-	case auth.KindAnonymous:
+	userKind, ok := principal.Kind.UserRecordKind()
+	if !ok {
 		return
-	case auth.KindAuthenticated:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindAuthenticated)
-	case auth.KindGuest:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindGuest)
-	default:
+	}
+	var err error
+	if principal.Kind.IsServer() {
 		err = s.store.Users.Named(ctx, principal.AppID, principal.UserID)
+	} else {
+		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, userKind)
 	}
 	if err != nil {
 		s.logger.Error("could not record an end user",
@@ -1691,15 +1644,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 }
 
 // recordsActingFor reports whether a request's user is written down (recordUser, recordEmail).
-// A backend acting for a user id Stream keeps for itself (!) is not, once reservedIDsSwitch is
-// on: no session, run, task or connection is made for such an id then (refuseReservedActingFor),
+// A backend acting for a user id Stream keeps for itself (!) is not, once actingfor.Switch is
+// on: no session, run, task or connection is made for such an id then (actingfor.Refuse),
 // and the reads left open to it should not leave a users row behind either. Off, it is recorded
 // as before. Not counted here: the switch's count is of requests it would refuse, and a read is not one.
 func recordsActingFor(principal auth.Principal) bool {
-	if !principal.ServerSide || !strings.HasPrefix(strings.TrimSpace(principal.UserID), reservedUserIDPrefix) {
+	if !principal.ServerSide || !validation.ReservedUserID(principal.UserID) {
 		return true
 	}
-	return !reservedIDsSwitch.On(principal.AppID)
+	return !actingfor.Switch.On(principal.AppID)
 }
 
 // recordShard keeps the shard that served a request the user's own client sent, which the load
@@ -1710,7 +1663,7 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || s.directory == nil || s.directory.Shard() == "" || node.Forwarded(ctx) {
 		return
 	}
-	if principal.Kind != auth.KindAuthenticated && principal.Kind != auth.KindGuest {
+	if !principal.Kind.IsEndUser() {
 		return
 	}
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
@@ -1719,11 +1672,11 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	}
 }
 
-// recordEmail keeps the address a backend said its user signs in with (auth.EmailHeader),
-// which a consent for a connector whose manifest sets owner_email is checked against. Only a
-// server-side caller has one (auth.Principal.Email), and store.Users.Email does nothing
-// without one or without a user, nor for the address it last wrote. A failure is logged, as
-// recordUser's is: the consent it would have served then finds no address and is refused.
+// recordEmail keeps the address a backend said its user signs in with (the email claim of its
+// server token), which a consent for a connector whose manifest sets owner_email is checked
+// against. Only a server-side caller has one (auth.Principal.Email), and store.Users.Email does
+// nothing without one or without a user, nor for the address it last wrote. A failure is logged,
+// as recordUser's is: the consent it would have served then finds no address and is refused.
 func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
 	if s.store == nil {
 		return
@@ -1734,23 +1687,7 @@ func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
 }
 
 // corsRequestHeaders are the request headers a browser may send.
-//
-// They cover both ways a caller proves itself, because one deployment's browser is not the
-// other's: reached through Stream's proxy a token arrives in Authorization with its kind
-// named in Stream-Auth-Type, while a deployment running without a proxy and without keys
-// names its tenant in X-Customer-Id instead. X-Stream-Client is what Stream's own clients
-// tag themselves with, and arrives whether or not anything here reads it.
-//
-// A preflight refuses any header it was not asked about, and the browser reports that as a
-// blocked request naming only the header, so a list covering one mode alone fails in a way
-// that looks like the origin was never allowed.
-//
-// The two actor headers are here because the dashboard is a browser app: it is the client
-// that knows which person clicked save, and the audit is only worth reading if that name
-// reaches the router.
-const corsRequestHeaders = "Authorization, " + auth.AuthTypeHeader + ", " + auth.APIKeyHeader +
-	", " + clientHeader + ", " + actorIDHeader + ", " + actorNameHeader +
-	", " + auth.UserHeader + ", " + CustomerHeader + ", Content-Type"
+const corsRequestHeaders = "Authorization, " + clientHeader + ", " + actorIDHeader + ", " + actorNameHeader + ", Content-Type"
 
 // corsMethods are the methods this API serves: every method an operation in the spec
 // uses, PATCH included for patchAgentConfig and updateScheduledTask, and OPTIONS.
@@ -1758,7 +1695,7 @@ const corsMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
 // corsExposedHeaders are the response headers a page's script may read.
 const corsExposedHeaders = "Server-Timing, " + RequestIDHeader + ", " + quotaLimitHeader + ", " +
-	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader
+	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader + ", " + regionURLHeader
 
 // withCORS lets a browser at the API from the origins originAllowed accepts.
 //
@@ -1794,6 +1731,22 @@ func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFr
 // OrganizationFrom returns the organization the request's customer belongs to.
 func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
 
+// ownerContextKey holds the organization and the app a request was made for.
+type ownerContextKey struct{}
+
+// owner is the organization and the app a request was made for.
+type owner struct {
+	organization store.Organization
+	app          store.App
+}
+
+// ownerFrom returns the organization and the app the request was made for. Their names are
+// empty outside proxy mode or when the proxy named none.
+func ownerFrom(ctx context.Context) owner {
+	held, _ := ctx.Value(ownerContextKey{}).(owner)
+	return held
+}
+
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.
 func ServerSideFrom(ctx context.Context) bool { return reqctx.ServerSideFrom(ctx) }
@@ -1806,8 +1759,7 @@ func KindFrom(ctx context.Context) auth.Kind { return reqctx.KindFrom(ctx) }
 
 // requestKeyFrom is the app's key the request was made with, empty where no proxy said.
 func requestKeyFrom(ctx context.Context) string {
-	key, _ := ctx.Value(requestKeyContextKey{}).(string)
-	return key
+	return streamapp.RequestKeyFrom(ctx)
 }
 
 // OwnerFrom is who the request may reach sessions as: the customer, the end user behind
@@ -1833,7 +1785,7 @@ func (s *Server) routerFor(modality Modality) (routing.Inspector, bool) {
 // HealthStatus is whether the router is serving, and how each dependency answered.
 type HealthStatus struct {
 	Status       HealthStatusStatus `json:"status" enum:"ok,degraded"`
-	Dependencies map[string]string  `json:"dependencies" doc:"Dependency name to \"ok\" or a failure description." example:"{\"postgres\":\"ok\",\"redis\":\"ok\"}"`
+	Dependencies map[string]string  `json:"dependencies" doc:"The status of each dependency, by name: \"ok\", \"not configured\", \"unavailable\" or a description of the failure." example:"{\"postgres\":\"ok\",\"redis\":\"ok\"}"`
 }
 
 // HealthStatusStatus is whether every dependency answered.
@@ -1852,17 +1804,17 @@ type healthResponse struct {
 	Body   HealthStatus
 }
 
-func (s *Server) registerHealth(api huma.API) {
-	register(api, huma.Operation{
+// healthController declares GET /health via LegacyHumaController.
+func (s *Server) healthController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getHealth",
-		Method:      http.MethodGet,
-		Path:        healthPath,
-		Summary:     "Liveness and dependency check",
+		Summary:     "Check the health of the router",
+		Description: "Returns the status of the router and of each dependency. A caller needs no credentials.",
 		Security:    []map[string][]string{},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The router is serving"},
+			"200": {Description: "The router is available"},
 			"503": {
-				Description: "A dependency is unavailable",
+				Description: "A dependency is not available",
 				Content: map[string]*huma.MediaType{
 					"application/json": {Schema: &huma.Schema{Ref: "#/components/schemas/HealthStatus"}},
 				},
@@ -1950,20 +1902,20 @@ func (s *Server) listProviders(ctx context.Context, request *listProvidersReques
 			Languages:   candidate.Config.Languages,
 			Realtime:    candidate.Config.Realtime,
 			Region:      cmp.Or(candidate.Config.Region, pricing.DefaultRegion),
-			Supports:    supportsOf(candidate.Config.Terms),
-			Tier:        tierOf(candidate.Config),
+			Supports:    supportedTerms(candidate.Config.Terms),
+			Tier:        toTier(candidate.Config),
 			Health:      providerHealth(candidate.Health),
 			UsageShare:  &share,
 			Benchmark:   providerBenchmark(candidate.Config.Benchmark),
 			Price:       s.providerPrice(request.Modality, candidate.Config),
-			Voices:      voicesOf(candidate.Config.Voices),
+			Voices:      toModelVoices(candidate.Config.Voices),
 		})
 	}
 	return &listProvidersResponse{Body: providers}, nil
 }
 
-// voicesOf renders a model's built-in voices for the wire, nil when it declares none.
-func voicesOf(voices []routing.ModelVoice) []ModelVoice {
+// toModelVoices renders a model's built-in voices for the wire, nil when it declares none.
+func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	if len(voices) == 0 {
 		return nil
 	}
@@ -1983,8 +1935,8 @@ func voicesOf(voices []routing.ModelVoice) []ModelVoice {
 	return listed
 }
 
-// supportsOf is the terms a model declared, as the names a request's options use.
-func supportsOf(terms []options.Term) []string {
+// supportedTerms is the terms a model declared, as the names a request's options use.
+func supportedTerms(terms []options.Term) []string {
 	var names []string
 	for _, term := range terms {
 		names = append(names, string(term))
@@ -2015,7 +1967,7 @@ func (s *Server) listRoutes(ctx context.Context, request *listRoutesRequest) (*l
 			Id:          name,
 			Title:       alias.Title,
 			Description: alias.Description,
-			Candidates:  s.candidatesOf(request.Modality, candidates),
+			Candidates:  s.renderCandidates(request.Modality, candidates),
 		})
 	}
 	return &listRoutesResponse{Body: routes}, nil
@@ -2041,12 +1993,12 @@ func (s *Server) resolveTarget(ctx context.Context, request *resolveTargetReques
 		return nil, notFound(err.Error())
 	}
 
-	return &resolveTargetResponse{Body: s.candidatesOf(request.Modality, candidates)}, nil
+	return &resolveTargetResponse{Body: s.renderCandidates(request.Modality, candidates)}, nil
 }
 
-// candidatesOf is what a target resolved to, as the routes say it. Each comes from the live
+// renderCandidates is what a target resolved to, as the routes say it. Each comes from the live
 // router, so a text-to-speech candidate also says whether a recording can use it.
-func (s *Server) candidatesOf(modality Modality, candidates []routing.Candidate) []Candidate {
+func (s *Server) renderCandidates(modality Modality, candidates []routing.Candidate) []Candidate {
 	resolved := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		var canRecord *bool
@@ -2075,7 +2027,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
@@ -2083,10 +2035,10 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		return nil, invalidRequest(err.Error())
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.Buckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.Buckets.Shipped
@@ -2102,6 +2054,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		stats = append(stats, StatsBucket{
 			Provider:               bucket.Provider,
 			Model:                  bucket.Model,
+			Label:                  checksLabelFor(string(request.Modality)),
 			Bucket:                 bucket.Bucket,
 			AudioMsTotal:           bucket.AudioMsTotal,
 			CharactersTotal:        bucket.CharactersTotal,
@@ -2129,14 +2082,14 @@ func (s *Server) getTagStats(ctx context.Context, request *getTagStatsRequest) (
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TagBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TagBuckets.Shipped
@@ -2179,11 +2132,11 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
 	var agentID string
@@ -2191,7 +2144,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 		agentID = *request.AgentId.ptr()
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TurnBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TurnBuckets.Shipped
@@ -2233,24 +2186,24 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	who, failure := usageFilterOf(request)
+	who, failure := buildUsageFilter(request)
 	if failure != nil {
 		return nil, failure
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 	if scope := request.Scope.ptr(); scope != nil && *scope == spendScopeOrganization {
 		// An app in no organization is its own.
 		if organization := OrganizationFrom(ctx); organization != "" {
-			apps, err := s.store.AppOrganizations.Apps(ctx, organization)
+			apps, err := s.store.Apps.Apps(ctx, organization)
 			if err != nil {
 				return nil, err
 			}
@@ -2271,7 +2224,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	}
 
 	buckets, err := s.store.Requests.Spend(ctx, customerID, groupBy,
-		granularityOf(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
+		toStoreGranularity(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
 	if err != nil {
 		return nil, err
 	}
@@ -2289,9 +2242,9 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	return &getSpendResponse{Body: spend}, nil
 }
 
-// usageFilterOf is who a spend request narrows the usage to. A team is the category
+// buildUsageFilter is who a spend request narrows the usage to. A team is the category
 // team:<name>, which every row the team's users asked for carries.
-func usageFilterOf(request *getSpendRequest) (store.UsageFilter, error) {
+func buildUsageFilter(request *getSpendRequest) (store.UsageFilter, error) {
 	var who store.UsageFilter
 	if request.APIKeyID != "" {
 		return store.UsageFilter{}, errOriginRenamed
@@ -2309,8 +2262,7 @@ func usageFilterOf(request *getSpendRequest) (store.UsageFilter, error) {
 		who.Categories = append(who.Categories, usage.TeamPrefix+*team)
 	}
 	if err := usage.CheckCategories(who.Categories); err != nil {
-		return store.UsageFilter{}, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories,
-			Message: strings.TrimPrefix(err.Error(), "usage: ")}
+		return store.UsageFilter{}, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidUsageCategories, Message: err.Error()}
 	}
 	return who, nil
 }
@@ -2329,7 +2281,7 @@ func (s *Server) getTagKeys(ctx context.Context, request *getTagKeysRequest) (*g
 		return nil, invalidRequest(err.Error())
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
 	found, err := s.store.Requests.TagKeys(ctx, customerID, request.From, request.To, tags)
@@ -2370,11 +2322,11 @@ func (s *Server) getActivity(ctx context.Context, request *getActivityRequest) (
 		return nil, invalidRequest("to must be after from")
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
 	buckets, err := s.store.CustomerActivity(ctx, customerID,
-		activityGranularityOf(request.Granularity.ptr()), request.From, request.To)
+		toStoreActivityGranularity(request.Granularity.ptr()), request.From, request.To)
 	if err != nil {
 		return nil, err
 	}
@@ -2404,7 +2356,7 @@ func (s *Server) getAgentStats(ctx context.Context, request *getAgentStatsReques
 		return nil, invalidRequest("to must be after from")
 	}
 	if s.store == nil {
-		return nil, invalidRequest("statistics are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
 	configID := value(request.Agent.ptr())
@@ -2432,16 +2384,16 @@ func (s *Server) getAgentStats(ctx context.Context, request *getAgentStatsReques
 		PeakAt:                 peak.At,
 		Sessions:               turns.Sessions,
 		AvgTurns:               share(turns.Turns, turns.Sessions),
-		ToolCalls:              toolStatsOf(overall, turns.Sessions),
+		ToolCalls:              toToolStats(overall, turns.Sessions),
 		Tools:                  make([]ToolStats, 0, len(tools)),
 	}
 	for _, tool := range tools {
-		stats.Tools = append(stats.Tools, toolStatsOf(tool, turns.Sessions))
+		stats.Tools = append(stats.Tools, toToolStats(tool, turns.Sessions))
 	}
 	return &getAgentStatsResponse{Body: stats}, nil
 }
 
-func toolStatsOf(usage store.ToolUsage, sessions int64) ToolStats {
+func toToolStats(usage store.ToolUsage, sessions int64) ToolStats {
 	return ToolStats{
 		Tool:              usage.Tool,
 		Calls:             usage.Calls,
@@ -2474,10 +2426,10 @@ func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*run
 		return nil, invalidRequest("to must be after from")
 	}
 	if s.store == nil {
-		return nil, invalidRequest("rollups are not available: no database configured")
+		return nil, invalidRequest("this deployment cannot store statistics")
 	}
 
-	granularity := granularityOf(request.Body.Granularity)
+	granularity := toStoreGranularity(request.Body.Granularity)
 	written, err := s.store.Buckets.Rollup(ctx, granularity, request.Body.From, request.Body.To)
 	if err != nil {
 		return nil, err
@@ -2498,15 +2450,15 @@ func parseTagFilter(raw *[]string) (map[string]string, error) {
 	for _, entry := range *raw {
 		key, value, found := strings.Cut(entry, ":")
 		if !found || key == "" {
-			return nil, stack.Wrap(fmt.Errorf("tag %q must be written key:value", entry))
+			return nil, stack.Wrap(fmt.Errorf("the tag %q must have the format key:value", quote.Value(entry)))
 		}
 		tags[key] = value
 	}
 	return tags, nil
 }
 
-// granularityOf defaults to hourly, matching the spec.
-func granularityOf(requested *Granularity) store.Granularity {
+// toStoreGranularity defaults to hourly, matching the spec.
+func toStoreGranularity(requested *Granularity) store.Granularity {
 	if requested != nil && *requested == GranularityDaily {
 		return store.Daily
 	}
@@ -2535,8 +2487,8 @@ func checkStatsSpan(granularity store.Granularity, from, to, now time.Time) erro
 		return nil
 	}
 	days := int((span-1)/(24*time.Hour)) + 1
-	return invalidRequest(fmt.Sprintf("%s statistics cover at most %d days, and from and to span %d days",
-		granularity, limit, days))
+	return invalidRequest(fmt.Sprintf("the window is %d days long: with granularity %q, it must be %d days or shorter",
+		days, granularity, limit))
 }
 
 // The spend defaults, matching the spec: the whole bill by where it went, and few enough
@@ -2550,16 +2502,16 @@ const (
 // no label key holds a ':', so it would answer the whole spend as one group.
 const spendGroupByOldOrigin = "who:api_key"
 
-// activityGranularityOf defaults to daily, matching the spec.
-func activityGranularityOf(requested *ActivityGranularity) store.ActivityGranularity {
+// toStoreActivityGranularity defaults to daily, matching the spec.
+func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGranularity {
 	if requested != nil && *requested == ActivityGranularityMonthly {
 		return store.ActivityMonthly
 	}
 	return store.ActivityDaily
 }
 
-// tierOf reports the effective tier, which is low-latency for a model that declares none.
-func tierOf(config routing.ProviderConfig) Tier {
+// toTier reports the effective tier, which is low-latency for a model that declares none.
+func toTier(config routing.ProviderConfig) Tier {
 	if config.Tier == routing.HighQuality {
 		return HighQuality
 	}
@@ -2629,181 +2581,159 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return notConfigured("this deployment does not route " + string(modality))
+	return notConfigured(string(modality), fmt.Sprintf("this deployment does not route the modality %q", quote.Value(string(modality))))
 }
 
 // registerServer declares the operations served in server.go.
-func (s *Server) registerServer(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerServer(route *apirouting.Router) {
+	route.Get("/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviders",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/providers",
-		Summary:     "List the providers configured for a modality and their live health",
+		Summary:     "List the models of a modality",
+		Description: "Lists the models that this deployment routes for the modality, with the health, the benchmarks and the price of each. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The configured providers"},
+			"200": {Description: "The models"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listProviders)
-	register(api, huma.Operation{
+	}, s.listProviders))
+	route.Get("/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRoutes",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes",
-		Summary:     "List the capability shortcuts offered as a choice, each with the models it resolves to",
-		Description: "The shortcuts a person picking a model is shown, in the order the deployment offers " +
-			"them, so the first is the one a conversation gets by default. Shortcuts that exist only " +
-			"for the router's own use are left out, though they can still be named as a target.",
+		Summary:     "List the capability shortcuts",
+		Description: "Lists the capability shortcuts that have a title, in the order that the deployment sets. " +
+			"Each shortcut has the models that it resolves to now. " +
+			"A shortcut with no title is not in the list, but you can use it as a target. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The offered shortcuts, default first"},
+			"200": {Description: "The capability shortcuts"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listRoutes)
-	register(api, huma.Operation{
+	}, s.listRoutes))
+	route.Get("/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resolveTarget",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes/{target}",
-		Summary:     "Resolve a provider name or capability shortcut to a ranked candidate list",
+		Summary:     "Resolve a target",
+		Description: "Returns the candidates for a provider/model name or a capability shortcut. The best candidate is first. " +
+			"If the target does not exist, or no model of the shortcut supports the languages, the response is a 404. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "Candidates in preference order, best first"},
+			"200": {Description: "The candidates. The best candidate is first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.resolveTarget)
-	register(api, huma.Operation{
+	}, s.resolveTarget))
+	route.Get("/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats",
-		Summary:     "Aggregated usage for the calling customer",
+		Summary:     "Get the usage of a modality",
+		Description: "Returns the usage of the calling app for the modality. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One row per bucket, provider and model"},
+			"200": {Description: "One row for each bucket, provider and model"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getStats)
-	register(api, huma.Operation{
+	}, s.getStats))
+	route.Get("/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats/tags",
-		Summary:     "Aggregated usage broken down by the values of one cost label",
-		Description: "What drives the spend. Requests are labelled with whatever keys the customer chooses, " +
-			"so asking for key=project returns one row per project per bucket.",
+		Summary:     "Get the usage by cost label",
+		Description: "Returns the usage of the calling app for the modality, grouped by the values of one cost label. " +
+			"For example, with key=project, the response has one row for each project and bucket. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One row per bucket and label value"},
+			"200": {Description: "One row for each bucket and label value"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTagStats)
-	register(api, huma.Operation{
+	}, s.getTagStats))
+	route.Get("/turns/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTurnStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/turns/stats",
-		Summary:     "Conversational latency for the calling customer",
-		Description: "One row per bucket and agent. A request row measures one provider call; a turn measures " +
-			"what the caller felt, from finishing a sentence to hearing the answer start, with the " +
-			"transcription, model and voice legs kept apart so a slow conversation can be attributed. " +
-			"The percentiles are read off a histogram and are within 5% of the true ones.",
+		Summary:     "Get the turn latency",
+		Description: "Returns the latency of the turns of the calling app. " +
+			"The latency of a turn is the time from the final transcript of the user to the first audio of the agent. " +
+			"The response also has separate latencies for the transcriber, the model and the voice. " +
+			"The percentiles come from a histogram and are within 5% of the true values. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One row per bucket and agent"},
+			"200": {Description: "One row for each bucket and agent"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTurnStats)
-	register(api, huma.Operation{
+	}, s.getTurnStats))
+	route.Get("/stats/spend", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpend",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/spend",
-		Summary:     "What the calling customer spent, grouped",
-		Description: "Spend across every modality at once, which is what a bill is. group_by decides what the " +
-			"series are: \"modality\" for where the money went, who asked for it (\"who:app\", " +
-			"\"who:origin\", \"who:user\", \"who:team\" or \"who:category\"), or a cost label for what it " +
-			"was spent on. \"who:origin\" groups by the key the work was started with, or the origin of work " +
-			"no key started, such as hook:chat. A label key holds no ':', so a label named app is still grouped by as " +
-			"group_by=app. \"who:team\" groups by the team the user's token named, work with none under the " +
-			"empty value; \"who:category\" by the other usage categories, and a request carrying several " +
-			"counts once in each, so those rows add up to more than the total.\n" +
-			"scope=organization counts every app of the caller's organization rather than the caller's " +
-			"app alone; grouped by \"who:user\" the value is then <app_id>/<user_id>, since a user id is " +
-			"only unique within its app.\n" +
-			"Only the biggest values keep a series of their own, because a label such as customer_id " +
-			"has as many values as the customer has customers. The rest are summed into a row marked " +
-			"other, whose value is \"other\", and spend carrying no such label at all into the empty " +
-			"value, so the rows still add up to the total.\n" +
-			"Reads the request rows rather than the rollups, so today's spend is there without a " +
-			"rollup having run.",
+		Summary:     "Get the spend",
+		Description: "Returns the spend of the calling app across all modalities, grouped by group_by. " +
+			"With \"modality\", each modality has a series. " +
+			"With \"who:app\", \"who:origin\", \"who:user\", \"who:team\" or \"who:category\", each app, origin, user, team or usage category has a series. " +
+			"With a cost label key, each value of the label has a series. " +
+			"The origin is the API key that started the work, or the source of work that no key started, for example hook:chat. " +
+			"Work with no team has the empty value under \"who:team\". " +
+			"Under \"who:category\", a request with several usage categories counts once in each, so the rows add up to more than the total.\n" +
+			"With scope=organization, the spend includes all apps of the organization. " +
+			"Then each value under \"who:user\" is <app_id>/<user_id>.\n" +
+			"Only the largest values have their own series. The other values are summed into one row with other set to true and the value \"other\". " +
+			"Spend with no value of the label is in the row with the empty value. Because of this, the rows add up to the total.\n" +
+			"The response includes the spend of today before a rollup runs. " +
+			"A client device cannot call it.",
 		// Declared rather than read off the input, so the default is documented without
 		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
-			{Name: "group_by", In: "query", Description: "\"modality\", who asked (who:app, who:origin, who:user, who:team or who:category), or the cost label to group by.", Schema: &huma.Schema{Type: huma.TypeString, Default: "modality"}},
-			{Name: "limit", In: "query", Description: "How many values keep a series of their own.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(50), Default: 6}},
+			{Name: "group_by", In: "query", Description: "The grouping of the spend: \"modality\", \"who:app\", \"who:origin\", \"who:user\", \"who:team\", \"who:category\" or a cost label key.", Schema: &huma.Schema{Type: huma.TypeString, Default: "modality"}},
+			{Name: "limit", In: "query", Description: "The number of values that have their own series.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(50), Default: 6}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One row per bucket and group, oldest bucket first"},
+			"200": {Description: "One row for each bucket and group. The oldest bucket is first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getSpend)
-	register(api, huma.Operation{
+	}, s.getSpend))
+	route.Get("/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagKeys",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/tags/keys",
-		Summary:     "Which cost labels the calling customer's spend carries",
-		Description: "Cost labels are the customer's own, so nothing here knows in advance whether spend is " +
-			"broken down by product, by environment or by the end customer it was incurred for. This " +
-			"reports the keys in use and what each covers, so a reader can be shown the breakdown " +
-			"that means something rather than a list to guess from.\n" +
-			"A key every request carries with a single value -- environment: production and nothing " +
-			"else -- is context rather than a breakdown, and value_count says so.",
+		Summary:     "List the cost label keys",
+		Description: "Lists the cost label keys on the requests of the calling app in the window, with the spend and the largest values of each key. " +
+			"Use value_count to find a key that has only one value. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One row per label key, largest spend first"},
+			"200": {Description: "One row for each label key. The key with the largest spend is first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTagKeys)
-	register(api, huma.Operation{
+	}, s.getTagKeys))
+	route.Get("/stats/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivity",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/activity",
-		Summary:     "Who used the calling customer's agents, and how much",
-		Description: "Sessions opened, responses produced and calls held, counted per bucket, alongside how " +
-			"many distinct people were behind them.\n" +
-			"Distinct users are counted rather than summed, which is why the granularity here is " +
-			"days or months rather than the hours the spend paths take: a month's active users are " +
-			"the people who came back, not the sum of its days, so a month has to be asked for as a " +
-			"month.",
+		Summary:     "Get the activity",
+		Description: "Returns the activity of the agents of the calling app for each bucket: the sessions, the responses, the calls and the active users. " +
+			"The active users of a month are the distinct users in the month, so they are not the sum of the days. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One row per bucket, oldest first"},
+			"200": {Description: "One row for each bucket. The oldest bucket is first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getActivity)
-	register(api, huma.Operation{
+	}, s.getActivity))
+	route.Get("/stats/agents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/agents",
-		Summary:     "How the calling customer's agents ran, across all of them",
-		Description: "The most agents that were running at once, and which tools they called: how often, " +
-			"in how many sessions and after how many turns, how much each call put in front of the model, " +
-			"what the tool's definition costs every turn that carries it and how long a call took.\n" +
-			"With agent, the sessions, turns and tools are that agent config's alone; the peak is still " +
-			"every agent's.\n" +
-			"One figure for the whole window rather than a row per bucket, because neither a peak nor " +
-			"a percentile can be summed out of smaller ones.",
+		Summary:     "Get the agent statistics",
+		Description: "Returns the statistics of the agents of the calling app for the whole window: the maximum number of sessions at the same time, and the calls of each tool. " +
+			"With agent, the sessions, turns and tools are only those of that agent config. The peak is the peak of all agents. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The window's figures"},
+			"200": {Description: "The statistics of the window"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentStats)
-	register(api, huma.Operation{
+	}, s.getAgentStats))
+}
+
+func (s *Server) registerManageRollup(route *apirouting.Router) {
+	route.Post("/stats/rollup", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runRollup",
-		Method:      http.MethodPost,
-		Path:        "/v1/ops/stats/rollup",
-		Summary:     "Aggregate request rows into a rollup table",
-		Description: "Covers every modality and customer in the window, widened to whole buckets. " +
-			"Idempotent: re-running it over the same window recomputes those buckets, so a missed run " +
-			"is fixed by running it again.\n\nStream staff only: it needs the ops key.",
+		Summary:     "Run a rollup",
+		Description: "Sums the requests of all modalities and customers of the region that answers into the rollup buckets. " +
+			"The window extends to whole buckets. " +
+			"If you run it again over the same window, it calculates the same buckets again. " +
+			"Only Stream staff can call it, with a management JWT that has the scope `manage`. A client device cannot call it.",
 		Tags:     []string{staffTag},
-		Security: opsSecurity,
+		Security: manageSecurity,
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The rollup completed"},
+			"200": {Description: "The rollup is complete"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
-	}, s.runRollup)
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, s.runRollup))
 }
 
 type listProvidersRequest struct {
-	Modality Modality `path:"modality" doc:"Which kind of model to route."`
+	Modality Modality `path:"modality" doc:"The modality of the models."`
 }
 
 type listProvidersResponse struct {
@@ -2811,7 +2741,7 @@ type listProvidersResponse struct {
 }
 
 type listRoutesRequest struct {
-	Modality Modality `path:"modality" doc:"Which kind of model to route."`
+	Modality Modality `path:"modality" doc:"The modality of the models."`
 }
 
 type listRoutesResponse struct {
@@ -2819,9 +2749,9 @@ type listRoutesResponse struct {
 }
 
 type resolveTargetRequest struct {
-	Modality Modality                `path:"modality" doc:"Which kind of model to route."`
-	Target   string                  `path:"target" doc:"A \"provider/model\" name or a capability shortcut such as en-low-latency."`
-	Language optionalParam[[]string] `query:"language,explode" doc:"Language hints that candidates must cover. Repeat for several."`
+	Modality Modality                `path:"modality" doc:"The modality of the models."`
+	Target   string                  `path:"target" doc:"A provider/model name or a capability shortcut, for example en-low-latency."`
+	Language optionalParam[[]string] `query:"language,explode" doc:"The languages that each candidate must support. It applies to a capability shortcut. Repeat the parameter for each language."`
 }
 
 type resolveTargetResponse struct {
@@ -2829,11 +2759,11 @@ type resolveTargetResponse struct {
 }
 
 type getStatsRequest struct {
-	Modality    Modality                   `path:"modality" doc:"Which kind of model to route."`
+	Modality    Modality                   `path:"modality" doc:"The modality of the usage."`
 	Granularity optionalParam[Granularity] `query:"granularity"`
-	From        time.Time                  `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To          time.Time                  `query:"to" doc:"End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it." required:"true"`
-	Tag         optionalParam[[]string]    `query:"tag,explode" doc:"Only count requests carrying every one of these cost labels, each written \"key:value\". Repeat for several. Filtering reads the request rows rather than the rollups, since a rollup bucket no longer knows which labels its requests carried."`
+	From        time.Time                  `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To          time.Time                  `query:"to" doc:"The end of the window. The window does not include this time. With granularity hourly, the window must be 31 days or shorter. With daily, it must be 400 days or shorter. The part of the window after now does not count toward this limit. If from or to is not at the start of a bucket, the response can include all of that bucket." required:"true"`
+	Tag         optionalParam[[]string]    `query:"tag,explode" doc:"Cost labels, each in the format key:value. Only requests with all these labels count. Repeat the parameter for each label."`
 }
 
 type getStatsResponse struct {
@@ -2841,11 +2771,11 @@ type getStatsResponse struct {
 }
 
 type getTagStatsRequest struct {
-	Modality    Modality                   `path:"modality" doc:"Which kind of model to route."`
-	Key         string                     `query:"key" doc:"The cost label to group by." required:"true"`
+	Modality    Modality                   `path:"modality" doc:"The modality of the usage."`
+	Key         string                     `query:"key" doc:"The cost label key to group by." required:"true"`
 	Granularity optionalParam[Granularity] `query:"granularity"`
-	From        time.Time                  `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To          time.Time                  `query:"to" doc:"End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it." required:"true"`
+	From        time.Time                  `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To          time.Time                  `query:"to" doc:"The end of the window. The window does not include this time. With granularity hourly, the window must be 31 days or shorter. With daily, it must be 400 days or shorter. The part of the window after now does not count toward this limit. If from or to is not at the start of a bucket, the response can include all of that bucket." required:"true"`
 }
 
 type getTagStatsResponse struct {
@@ -2853,10 +2783,10 @@ type getTagStatsResponse struct {
 }
 
 type getTurnStatsRequest struct {
-	AgentId     optionalParam[string]      `query:"agent_id" doc:"Narrow to one agent. Omit for every agent the customer runs."`
+	AgentId     optionalParam[string]      `query:"agent_id" doc:"The ID of an agent. Only its turns count. By default, the turns of all agents count."`
 	Granularity optionalParam[Granularity] `query:"granularity"`
-	From        time.Time                  `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To          time.Time                  `query:"to" doc:"End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it." required:"true"`
+	From        time.Time                  `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To          time.Time                  `query:"to" doc:"The end of the window. The window does not include this time. With granularity hourly, the window must be 31 days or shorter. With daily, it must be 400 days or shorter. The part of the window after now does not count toward this limit. If from or to is not at the start of a bucket, the response can include all of that bucket." required:"true"`
 }
 
 type getTurnStatsResponse struct {
@@ -2872,22 +2802,22 @@ const (
 )
 
 func (SpendScope) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SpendScope", "Whose spend is counted, or whose usage events are listed: the calling "+
-		"app's, or every app's of its organization. organization is server-side only.", string(spendScopeApp), string(spendScopeOrganization))
+	return namedEnum(registry, "SpendScope", "The apps that the result covers. "+
+		"With app, the result covers only the calling app. With organization, it covers all apps of the organization of the calling app.", string(spendScopeApp), string(spendScopeOrganization))
 }
 
 type getSpendRequest struct {
-	GroupBy     optionalParam[string]      `query:"group_by" doc:"\"modality\", who asked (who:app, who:origin, who:user, who:team or who:category), or the cost label to group by."`
-	Scope       optionalParam[SpendScope]  `query:"scope" doc:"Whose spend: app, the default, or organization."`
+	GroupBy     optionalParam[string]      `query:"group_by" doc:"The grouping of the spend: \"modality\", \"who:app\", \"who:origin\", \"who:user\", \"who:team\", \"who:category\" or a cost label key."`
+	Scope       optionalParam[SpendScope]  `query:"scope" doc:"The apps that the result covers. With app, the result covers only the calling app. With organization, it covers all apps of the organization of the calling app. Defaults to app."`
 	Granularity optionalParam[Granularity] `query:"granularity"`
-	From        time.Time                  `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To          time.Time                  `query:"to" doc:"End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it." required:"true"`
-	Limit       optionalParam[int]         `query:"limit" doc:"How many values keep a series of their own." minimum:"1" maximum:"50"`
-	Tag         optionalParam[[]string]    `query:"tag,explode" doc:"Only count requests carrying every one of these cost labels, each written \"key:value\". Repeat for several."`
-	Origin      optionalParam[string]      `query:"origin" doc:"Only count usage started with this public API key, or by this origin of work no key started, such as hook:chat." maxLength:"255"`
-	UserID      optionalParam[string]      `query:"user_id" doc:"Only count usage for this end user of the app." maxLength:"255"`
-	Team        optionalParam[string]      `query:"team" doc:"Only count usage for this team: its users' tokens name it in their team claim." pattern:"^[A-Za-z0-9_.-]{1,59}$"`
-	Category    optionalParam[[]string]    `query:"category,explode" doc:"Only count usage carrying every one of these usage categories, as the tokens name them. Repeat for several."`
+	From        time.Time                  `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To          time.Time                  `query:"to" doc:"The end of the window. The window does not include this time. With granularity hourly, the window must be 31 days or shorter. With daily, it must be 400 days or shorter. The part of the window after now does not count toward this limit. If from or to is not at the start of a bucket, the response can include all of that bucket." required:"true"`
+	Limit       optionalParam[int]         `query:"limit" doc:"The maximum number of group_by values that get a series of their own. The router adds up all other values in one series with the value \"other\"." minimum:"1" maximum:"50"`
+	Tag         optionalParam[[]string]    `query:"tag,explode" doc:"Cost labels, each in the format key:value. Only requests with all these labels count. Repeat the parameter for each label."`
+	Origin      optionalParam[string]      `query:"origin" doc:"An origin: a public API key, or the source of work that no key started, for example hook:chat. Only usage of this origin counts." maxLength:"255"`
+	UserID      optionalParam[string]      `query:"user_id" doc:"The ID of an end user of the app. Only usage of this user counts." maxLength:"255"`
+	Team        optionalParam[string]      `query:"team" doc:"The team. The team claim of the user tokens sets it. Only usage of this team counts." pattern:"^[A-Za-z0-9_.-]{1,59}$"`
+	Category    optionalParam[[]string]    `query:"category,explode" doc:"The usage categories that the tokens set. Only usage with all these categories counts. Repeat the parameter for each category."`
 
 	// APIKeyID is origin's old name, refused rather than ignored: a caller still sending it
 	// would otherwise read every key's spend as if it were one key's.
@@ -2899,9 +2829,9 @@ type getSpendResponse struct {
 }
 
 type getTagKeysRequest struct {
-	From time.Time               `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To   time.Time               `query:"to" doc:"End of the window, exclusive." required:"true"`
-	Tag  optionalParam[[]string] `query:"tag,explode" doc:"Only consider requests carrying every one of these cost labels, each written \"key:value\". Repeat for several."`
+	From time.Time               `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To   time.Time               `query:"to" doc:"The end of the window. The window does not include this time." required:"true"`
+	Tag  optionalParam[[]string] `query:"tag,explode" doc:"Cost labels, each in the format key:value. Only requests with all these labels count. Repeat the parameter for each label."`
 }
 
 type getTagKeysResponse struct {
@@ -2910,8 +2840,8 @@ type getTagKeysResponse struct {
 
 type getActivityRequest struct {
 	Granularity optionalParam[ActivityGranularity] `query:"granularity"`
-	From        time.Time                          `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To          time.Time                          `query:"to" doc:"End of the window, exclusive." required:"true"`
+	From        time.Time                          `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To          time.Time                          `query:"to" doc:"The end of the window. The window does not include this time." required:"true"`
 }
 
 type getActivityResponse struct {
@@ -2919,9 +2849,9 @@ type getActivityResponse struct {
 }
 
 type getAgentStatsRequest struct {
-	From  time.Time             `query:"from" doc:"Start of the window, inclusive." required:"true"`
-	To    time.Time             `query:"to" doc:"End of the window, exclusive." required:"true"`
-	Agent optionalParam[string] `query:"agent" doc:"The id of an agent config: only its sessions are counted. Omitted is every agent."`
+	From  time.Time             `query:"from" doc:"The start of the window. The window includes this time." required:"true"`
+	To    time.Time             `query:"to" doc:"The end of the window. The window does not include this time." required:"true"`
+	Agent optionalParam[string] `query:"agent" doc:"The ID of an agent config. Only its sessions count. By default, the sessions of all agents count."`
 }
 
 type getAgentStatsResponse struct {
@@ -2930,28 +2860,28 @@ type getAgentStatsResponse struct {
 
 // AgentStats is how a customer's agents ran over a window, across all of them.
 type AgentStats struct {
-	PeakConcurrentSessions int64       `json:"peak_concurrent_sessions" doc:"The most sessions open at the same time, each one an agent running. A session still open counts up to now."`
-	PeakAt                 *time.Time  `json:"peak_at" nullable:"true" doc:"When that peak was first reached. Null when no session was open in the window."`
-	Sessions               int64       `json:"sessions" doc:"Sessions that took a turn in the window: what a tool's session_share is out of."`
-	AvgTurns               *float64    `json:"avg_turns" nullable:"true" doc:"Turns a session took in the window, on average. A turn is a reply that was not rewound, delegated work that came back after its turn ended included. Null when no session took one."`
-	ToolCalls              ToolStats   `json:"tool_calls" doc:"Every tool call in the window, as one. Its tool is empty."`
-	Tools                  []ToolStats `json:"tools" nullable:"false" doc:"One row per tool, most called first."`
+	PeakConcurrentSessions int64       `json:"peak_concurrent_sessions" doc:"The maximum number of sessions that were open at the same time. A session that is still open counts until now."`
+	PeakAt                 *time.Time  `json:"peak_at" nullable:"true" doc:"The time when the number of open sessions first reached the peak. It is null if no session was open in the window."`
+	Sessions               int64       `json:"sessions" doc:"The number of sessions with a turn in the window. The session_share of a tool is a share of this number."`
+	AvgTurns               *float64    `json:"avg_turns" nullable:"true" doc:"The average number of turns of a session in the window. A turn is a reply that was not rewound. Delegated work that returns after its turn ended also counts. It is null if no session had a turn."`
+	ToolCalls              ToolStats   `json:"tool_calls" doc:"The totals of all tool calls in the window. On this row, tool is empty."`
+	Tools                  []ToolStats `json:"tools" nullable:"false" doc:"One row for each tool. The tool with the most calls is first."`
 }
 
 // ToolStats is how often a tool ran and what it cost.
 type ToolStats struct {
 	Tool              string   `json:"tool"`
 	Calls             int64    `json:"calls"`
-	Failed            int64    `json:"failed" doc:"Calls that ended in an error."`
-	Sessions          int64    `json:"sessions" doc:"Sessions that called it at least once."`
-	SessionShare      *float64 `json:"session_share" nullable:"true" minimum:"0" doc:"Sessions that called it, out of the window's sessions, from 0 to 1. Null when no session took a turn."`
-	AvgTurnsBeforeUse *float64 `json:"avg_turns_before_use" nullable:"true" doc:"Turns a session took before its first call, on average: 0 is a call on the first turn. Null on the row over every tool."`
-	AvgTokens         float64  `json:"avg_tokens" doc:"What a call put in front of the model, its arguments and its result, estimated at four characters a token."`
-	AvgMs             *float64 `json:"avg_ms" nullable:"true" doc:"From the call starting to its result. Null when none was timed."`
+	Failed            int64    `json:"failed" doc:"The number of calls that ended with an error."`
+	Sessions          int64    `json:"sessions" doc:"The number of sessions that called the tool at least once."`
+	SessionShare      *float64 `json:"session_share" nullable:"true" minimum:"0" doc:"The share of the sessions of the window that called the tool, from 0 to 1. It is null if no session had a turn."`
+	AvgTurnsBeforeUse *float64 `json:"avg_turns_before_use" nullable:"true" doc:"The average number of turns of a session before its first call of the tool. The value 0 is a call on the first turn. It is null on the row of all tools."`
+	AvgTokens         float64  `json:"avg_tokens" doc:"The average size of the arguments and the result of a call, in tokens. The size is an estimate."`
+	AvgMs             *float64 `json:"avg_ms" nullable:"true" doc:"The average time from the start of a call to its result, in milliseconds. It is null if no call has a time."`
 	P99Ms             *float64 `json:"p99_ms" nullable:"true"`
-	Loading           string   `json:"loading" doc:"How the latest call had the tool offered: full, summary or deferred. Empty when no call recorded it, as calls made before it was recorded and built-in tools."`
-	DefinitionTokens  *int64   `json:"definition_tokens" nullable:"true" doc:"What the tool's whole definition, its name, description and schema, costs every turn that carries it, estimated at four characters a token. Null when no call recorded it."`
-	SummaryTokens     *int64   `json:"summary_tokens" nullable:"true" doc:"What its definition costs offered as a summary. Null unless its loading is summary."`
+	Loading           string   `json:"loading" doc:"How the model got the tool in the latest call: full, summary or deferred. It is empty if no call recorded it, for example for old calls and built-in tools."`
+	DefinitionTokens  *int64   `json:"definition_tokens" nullable:"true" doc:"The size of the full definition of the tool in each turn that has it, in tokens: the name, the description and the schema. The size is an estimate. It is null if no call recorded it."`
+	SummaryTokens     *int64   `json:"summary_tokens" nullable:"true" doc:"The size of the definition as a summary, in tokens. It is null if loading is not summary."`
 }
 
 type runRollupRequest struct {
@@ -2964,13 +2894,13 @@ type runRollupResponse struct {
 
 // ActivityBucket is the ActivityBucket schema.
 type ActivityBucket struct {
-	ActiveUsers  int64     `json:"active_users" doc:"Distinct end users who opened a session or asked something of an agent in the bucket. A guest who later turned out to be a known user counts as that user.\nA caller that named nobody is not counted, and neither is an anonymous one: an anonymous name is a claim nothing verified, so counting it would make guessing a name enough to inflate this."`
+	ActiveUsers  int64     `json:"active_users" doc:"The number of distinct end users who opened a session or asked an agent something in the bucket. A guest who later became a known user counts as that user. A caller with no user ID and an anonymous user do not count."`
 	Bucket       time.Time `json:"bucket"`
 	Calls        int64     `json:"calls"`
-	Messages     int64     `json:"messages" doc:"Responses the agents produced, which is one per thing asked of them."`
-	PhoneMinutes float64   `json:"phone_minutes" doc:"The part of voice_minutes that arrived over a phone number."`
+	Messages     int64     `json:"messages" doc:"The number of responses of the agents."`
+	PhoneMinutes float64   `json:"phone_minutes" doc:"The part of voice_minutes from calls with a phone number."`
 	Sessions     int64     `json:"sessions"`
-	VoiceMinutes float64   `json:"voice_minutes" doc:"How long those calls lasted. One still running counts up to now."`
+	VoiceMinutes float64   `json:"voice_minutes" doc:"The total length of the calls, in minutes. A call that still runs counts until now."`
 }
 
 // ActivityGranularity Separate from Granularity, and coarser, because distinct users cannot be summed: a month of them is who came back rather than the sum of its days.
@@ -2995,14 +2925,14 @@ func (e ActivityGranularity) Valid() bool {
 }
 
 func (ActivityGranularity) Schema(registry huma.Registry) *huma.Schema {
-	ref := namedEnum(registry, "ActivityGranularity", "Separate from Granularity, and coarser, because distinct users cannot be summed: a month of them is who came back rather than the sum of its days.", "daily", "monthly")
+	ref := namedEnum(registry, "ActivityGranularity", "The length of an activity bucket. With daily, a bucket is one day. With monthly, a bucket is one month.", "daily", "monthly")
 	registry.Map()["ActivityGranularity"].Default = "daily"
 	return ref
 }
 
 // Candidate is the Candidate schema.
 type Candidate struct {
-	CanRecord *bool          `json:"can_record,omitempty" doc:"Whether RecordSpeech can use this candidate. Only set for text to speech: most of its vendors only stream, and a recording passes over them."`
+	CanRecord *bool          `json:"can_record,omitempty" doc:"If true, the candidate can record speech. The router sets it only for the modality tts."`
 	Health    ProviderHealth `json:"health"`
 	Model     string         `json:"model"`
 	Provider  string         `json:"provider"`
@@ -3037,14 +2967,14 @@ func (Granularity) Schema(registry huma.Registry) *huma.Schema {
 
 // ProviderBenchmark What Artificial Analysis measured for this model, refreshed by hand rather than live. A field is absent when the model was not measured on it.
 type ProviderBenchmark struct {
-	CharactersPerSecond   *float64 `json:"characters_per_second,omitempty" doc:"Characters a text-to-speech model synthesises per second on the vendor's API." example:"115"`
-	CostPerTask           *float64 `json:"cost_per_task,omitempty" doc:"US dollars one task of the search benchmark cost, searches and the answering model's tokens together." example:"0.127"`
-	Elo                   *int     `json:"elo,omitempty" doc:"Speech arena Elo rating of a text-to-speech model." example:"1273"`
-	IntelligenceIndex     *int     `json:"intelligence_index,omitempty" doc:"Artificial Analysis Intelligence Index of a text model at the reasoning effort the router asks for." example:"33"`
-	LatencyMs             *int     `json:"latency_ms,omitempty" doc:"Milliseconds a speech-to-text model takes to its final transcript after speech ends." example:"490"`
-	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty" doc:"Tokens a text model writes per second on the host the router calls." example:"330"`
-	SearchIndex           *int     `json:"search_index,omitempty" doc:"Artificial Analysis Search Index of a search provider, from 0 to 100." example:"74"`
-	WordErrorRate         *float64 `json:"word_error_rate,omitempty" doc:"Streaming AA-WER of a speech-to-text model, from 0 to 1." example:"0.027"`
+	CharactersPerSecond   *float64 `json:"characters_per_second,omitempty" doc:"The number of characters that a text-to-speech model makes into speech each second, on the API of the vendor." example:"115"`
+	CostPerTask           *float64 `json:"cost_per_task,omitempty" doc:"The cost of one task of the search benchmark, in US dollars. It includes the searches and the tokens of the model that answers." example:"0.127"`
+	Elo                   *int     `json:"elo,omitempty" doc:"The Elo rating of a text-to-speech model in the speech arena." example:"1273"`
+	IntelligenceIndex     *int     `json:"intelligence_index,omitempty" doc:"The Artificial Analysis Intelligence Index of a text model, at the reasoning effort that the router uses." example:"33"`
+	LatencyMs             *int     `json:"latency_ms,omitempty" doc:"The time from the end of speech to the final transcript of a speech-to-text model, in milliseconds." example:"490"`
+	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty" doc:"The number of tokens that a text model writes each second, on the host that the router calls." example:"330"`
+	SearchIndex           *int     `json:"search_index,omitempty" doc:"The Artificial Analysis Search Index of a search provider, from 0 to 100." example:"74"`
+	WordErrorRate         *float64 `json:"word_error_rate,omitempty" doc:"The streaming AA-WER of a speech-to-text model, from 0 to 1." example:"0.027"`
 }
 
 func (*ProviderBenchmark) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -3052,17 +2982,17 @@ func (*ProviderBenchmark) TransformSchema(_ huma.Registry, schema *huma.Schema) 
 	schema.Properties["intelligence_index"].Format = ""
 	schema.Properties["latency_ms"].Format = ""
 	schema.Properties["search_index"].Format = ""
-	schema.Description = "What Artificial Analysis measured for this model, refreshed by hand rather than live. A field is absent when the model was not measured on it."
+	schema.Description = "The Artificial Analysis measurements of the model. A field is absent if Artificial Analysis did not measure it."
 	return schema
 }
 
 // ProviderHealth is the ProviderHealth schema.
 type ProviderHealth struct {
-	Available    bool    `json:"available" doc:"False once the health window holds enough requests to judge and their error rate crosses the configured threshold, and for a speech-to-text model for one health window after a fatal error, such as an account the vendor refuses."`
+	Available    bool    `json:"available" doc:"If true, the model is healthy. It is false when the health window has 3 or more requests and the error rate is 0.5 or higher. It is also false for one health window after a fatal error, for example an account that the vendor does not accept."`
 	ErrorRate    float64 `json:"error_rate"`
 	Errors       int64   `json:"errors"`
 	LatencyMsAvg float64 `json:"latency_ms_avg"`
-	Requests     int64   `json:"requests" doc:"Requests seen in the current health window."`
+	Requests     int64   `json:"requests" doc:"The number of requests in the current health window."`
 }
 
 // ProviderPrice What this deployment is billed for the model, in US dollars. A rate is absent when the model is not billed by that unit.
@@ -3072,7 +3002,7 @@ type ProviderPrice struct {
 }
 
 func (*ProviderPrice) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What this deployment is billed for the model, in US dollars. A rate is absent when the model is not billed by that unit."
+	schema.Description = "The token prices of the model, in US dollars for each million tokens. It is absent if the model has no token prices."
 	return schema
 }
 
@@ -3092,39 +3022,40 @@ type RollupResult struct {
 // SpendBucket is the SpendBucket schema.
 type SpendBucket struct {
 	Bucket          time.Time `json:"bucket"`
-	CostMicrosTotal int64     `json:"cost_micros_total" doc:"Millionths of a dollar, priced from the configured rates."`
-	Other           bool      `json:"other,omitempty" doc:"True on the row that is everything outside the biggest few, summed. Its value is \"other\", which a label can also have: a label of that value is a row of its own, without other."`
+	CostMicrosTotal int64     `json:"cost_micros_total" doc:"The cost, in millionths of a US dollar."`
+	Other           bool      `json:"other,omitempty" doc:"If true, the row adds up all values that have no series of their own, and its value is \"other\". It is not set for a real value that is named \"other\"."`
 	RequestCount    int64     `json:"request_count"`
-	Value           string    `json:"value" doc:"The modality or label value this row is for. \"other\" with other true is everything outside the biggest few, and the empty string is spend carrying no such label at all, so a customer that labels only part of its traffic can see which part." example:"support"`
+	Value           string    `json:"value" doc:"The value of the group_by grouping for the row, for example a modality or a label value. The empty string is the spend with no value for the grouping." example:"support"`
 }
 
 // StatsBucket is the StatsBucket schema.
 type StatsBucket struct {
-	AudioMsTotal           int64     `json:"audio_ms_total" doc:"Billable audio, transcribed or produced."`
+	AudioMsTotal           int64     `json:"audio_ms_total" doc:"The billable audio, transcribed or made, in milliseconds."`
 	Bucket                 time.Time `json:"bucket"`
-	CachedInputTokensTotal int64     `json:"cached_input_tokens_total" doc:"The part of the prompt served from the provider's cache."`
-	CharactersTotal        int64     `json:"characters_total" doc:"Billable text. Zero for providers that bill by audio."`
-	CostMicrosTotal        int64     `json:"cost_micros_total" doc:"Millionths of a dollar, priced from the configured rates."`
+	CachedInputTokensTotal int64     `json:"cached_input_tokens_total" doc:"The part of the input tokens that came from the cache of the provider."`
+	CharactersTotal        int64     `json:"characters_total" doc:"The billable characters of text. It is 0 for providers that bill by audio."`
+	CostMicrosTotal        int64     `json:"cost_micros_total" doc:"The cost, in millionths of a US dollar."`
 	ErrorCount             int64     `json:"error_count"`
-	ImagesTotal            int64     `json:"images_total" doc:"Pictures drawn. Zero outside image."`
-	InputTokensTotal       int64     `json:"input_tokens_total" doc:"Prompt tokens read, cached ones included. Zero outside llm."`
+	ImagesTotal            int64     `json:"images_total" doc:"The number of billable images."`
+	InputTokensTotal       int64     `json:"input_tokens_total" doc:"The number of input tokens, with the cached tokens."`
+	Label                  string    `json:"label,omitempty" doc:"The name to show in place of provider and model. Only the model that the router selects for its own checks has it: guardrails, the prompt injection screen and turn-taking."`
 	LatencyP50Ms           *float64  `json:"latency_p50_ms,omitempty" nullable:"true"`
 	LatencyP95Ms           *float64  `json:"latency_p95_ms,omitempty" nullable:"true"`
 	Model                  string    `json:"model"`
-	OutputTokensTotal      int64     `json:"output_tokens_total" doc:"Generated tokens, reasoning included. Zero outside llm."`
+	OutputTokensTotal      int64     `json:"output_tokens_total" doc:"The number of output tokens, with the reasoning tokens."`
 	Provider               string    `json:"provider"`
 	RequestCount           int64     `json:"request_count"`
-	Uptime                 *float64  `json:"uptime,omitempty" doc:"Successes over total requests in the bucket." nullable:"true"`
+	Uptime                 *float64  `json:"uptime,omitempty" doc:"The share of the requests in the bucket that succeeded." nullable:"true"`
 }
 
 // TagKeySummary is the TagKeySummary schema.
 type TagKeySummary struct {
 	CostMicrosTotal int64             `json:"cost_micros_total"`
-	Coverage        float64           `json:"coverage" doc:"The share of the window's requests that carry this key, from 0 to 1. A key on half the traffic breaks down half the bill, which is worth knowing before it is read as the whole of it."`
+	Coverage        float64           `json:"coverage" doc:"The share of the requests of the window that have this key, from 0 to 1."`
 	Key             string            `json:"key" example:"product"`
 	RequestCount    int64             `json:"request_count"`
-	TopValues       []TagValueSummary `json:"top_values" doc:"The ten largest values, biggest spend first." nullable:"false"`
-	ValueCount      int64             `json:"value_count" doc:"How many distinct values the key was used with. One means it is context rather than a breakdown; hundreds mean it identifies something, such as an end customer, and only its largest values are worth a chart."`
+	TopValues       []TagValueSummary `json:"top_values" doc:"The ten values with the largest spend. The value with the largest spend is first." nullable:"false"`
+	ValueCount      int64             `json:"value_count" doc:"The number of distinct values of the key."`
 }
 
 // TagStatsBucket is the TagStatsBucket schema.
@@ -3133,7 +3064,7 @@ type TagStatsBucket struct {
 	Bucket                 time.Time `json:"bucket"`
 	CachedInputTokensTotal int64     `json:"cached_input_tokens_total"`
 	CharactersTotal        int64     `json:"characters_total"`
-	CostMicrosTotal        int64     `json:"cost_micros_total" doc:"Millionths of a dollar, priced from the configured rates."`
+	CostMicrosTotal        int64     `json:"cost_micros_total" doc:"The cost, in millionths of a US dollar."`
 	ErrorCount             int64     `json:"error_count"`
 	ImagesTotal            int64     `json:"images_total"`
 	InputTokensTotal       int64     `json:"input_tokens_total"`
@@ -3150,7 +3081,7 @@ type TagStatsBucket struct {
 type TagValueSummary struct {
 	CostMicrosTotal int64   `json:"cost_micros_total"`
 	RequestCount    int64   `json:"request_count"`
-	Share           float64 `json:"share" doc:"This value's share of what the key covers, from 0 to 1."`
+	Share           float64 `json:"share" doc:"The share of the spend of the key that has this value, from 0 to 1. If the key has no spend, it is the share of the requests."`
 	Value           string  `json:"value" example:"support"`
 }
 
@@ -3176,18 +3107,18 @@ func (e Tier) Valid() bool {
 }
 
 func (Tier) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "Tier", "What the model optimises for.", "low-latency", "high-quality")
+	return namedEnum(registry, "Tier", "The tier of the model. With low-latency, the model answers fast. With high-quality, the model gives better answers more slowly.", "low-latency", "high-quality")
 }
 
 // TurnStatsBucket is the TurnStatsBucket schema.
 type TurnStatsBucket struct {
 	AgentId          string    `json:"agent_id"`
-	AudioOutMsTotal  float64   `json:"audio_out_ms_total" doc:"How much speech the agent published in the bucket."`
+	AudioOutMsTotal  float64   `json:"audio_out_ms_total" doc:"The total speech of the agent in the bucket, in milliseconds."`
 	Bucket           time.Time `json:"bucket"`
-	InterruptedCount int64     `json:"interrupted_count" doc:"Turns a participant talked over before they finished."`
+	InterruptedCount int64     `json:"interrupted_count" doc:"The number of turns that a participant interrupted before the turn ended."`
 	LlmTtftP50Ms     *float64  `json:"llm_ttft_p50_ms,omitempty" nullable:"true"`
 	LlmTtftP95Ms     *float64  `json:"llm_ttft_p95_ms,omitempty" nullable:"true"`
-	RoundtripP50Ms   *float64  `json:"roundtrip_p50_ms,omitempty" doc:"Settled transcript to first audio published." nullable:"true"`
+	RoundtripP50Ms   *float64  `json:"roundtrip_p50_ms,omitempty" doc:"The median time from the final transcript to the first audio of the agent, in milliseconds." nullable:"true"`
 	RoundtripP95Ms   *float64  `json:"roundtrip_p95_ms,omitempty" nullable:"true"`
 	RoundtripP99Ms   *float64  `json:"roundtrip_p99_ms,omitempty" nullable:"true"`
 	SttLatencyP50Ms  *float64  `json:"stt_latency_p50_ms,omitempty" nullable:"true"`

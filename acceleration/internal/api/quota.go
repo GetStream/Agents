@@ -80,9 +80,8 @@ func startsModelWork(r *http.Request) bool {
 // and none of the generated operations declare a 429, so without this the caller would be
 // told 500 by a server that knew perfectly well what was wrong.
 //
-// It sits inside withRequestLog so a refusal is logged, and outside withServerSide for the
-// same reason that one sits where it does: refusing a caller for who they are means having
-// worked out who they are first.
+// It sits inside withRequestLog, so withRequestLog logs a refusal from this handler. It sits
+// after authentication, because only authentication says which caller a quota belongs to.
 func (s *Server) withQuota(next http.Handler) http.Handler {
 	if s.quota == nil {
 		return next

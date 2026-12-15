@@ -220,7 +220,7 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 	if err != nil {
 		return TrunkLine{}, err
 	}
-	if err := tx.SaveTrunk(trunk); err != nil {
+	if err := tx.UpsertTrunk(trunk); err != nil {
 		return TrunkLine{}, err
 	}
 	if err := tx.SetLine(held.E164, trunk.ID, routeID); err != nil {
@@ -328,7 +328,7 @@ func (s *Service) adopt(ctx context.Context, stream *Stream, tx *store.TrunkGrou
 	if err != nil {
 		return TrunkLine{}, err
 	}
-	err = tx.SaveTrunk(store.StreamTrunk{
+	err = tx.UpsertTrunk(store.StreamTrunk{
 		ID: held.StreamTrunkID, BridgeURI: own.BridgeURI, BridgeUsername: own.BridgeUsername,
 		BridgePasswordSealed: sealed.Blob, BridgePasswordKEKVersion: sealed.KEKVersion,
 		BridgePasswordDataKeyVersion: sealed.DataKeyVersion,

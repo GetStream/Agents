@@ -1,10 +1,9 @@
 ![StreamAgents](assets/stream_agents.png)
 
-> [!NOTE]
-> Using Python for Agents no longer makes sense. For 0.7 we've moved to Go, with SDKs for other languages.
+Stream Agents is a Go backend for building text, voice and video agents, with server SDKs for Python, Node, Go, Ruby, PHP, .NET and Rust.
 
-Stream Agents is a Go backend for building text, voice and video agents.
 You can build AI/agentic apps like Muse, Decagon and Harvey in a day.
+
 Built for speed & sovereign AI.
 
 #### It's faster to build agents:
@@ -116,11 +115,9 @@ The design here is that it should be trivial to switch from a frontier model to 
 
 Full apps with chat, voice and tools, one per client SDK:
 
-* [Kotlin](examples/voice_agents/android_assistant)
-* [Swift](examples/voice_agents/swift_assistant)
-* [React Native](examples/voice_agents/react_native_assistant)
-* [React](examples/voice_agents/react_assistant)
-* [Flutter](examples/voice_agents/flutter_assistant)
+* [Kotlin](https://github.com/GetStream/stream-agents-android/tree/develop/stream-agents-android-sample)
+* [Swift](https://github.com/GetStream/stream-agents-swift/tree/main/DemoApp)
+* [Flutter](https://github.com/GetStream/stream-agents-flutter/tree/main/examples/flutter_assistant)
 
 ## Tool Calling
 
@@ -165,11 +162,9 @@ Nora then reviews the context of a user's profile, past abuse etc to make a mode
 
 ## Simple Examples
 
-* Simple chat: text, knowledge, skills, function calling, a connector and an MCP server
-* [Simple voice](examples/voice_agents/simple_voice_ai)
-* [Inbound calling](examples/voice_agents/restaurant_orders): answers a restaurant's number and takes an order
-* [Outbound calling](examples/voice_agents/recruiter_voice): rings a candidate and screens them
-* Video: [security camera](examples/video_agents/security_camera), avatar
+* Go examples: [`GetStream/stream-agents-go/examples`](https://github.com/GetStream/stream-agents-go/tree/main/examples) (`quickstart`, `text`, `voice`, `dispatch`, `caregiving`)
+* Flutter examples: moved to [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter)
+* Python examples: moved to [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python)
 
 ## Features included
 
@@ -228,12 +223,28 @@ custom connector. See the [connectors docs](https://getstream.io/agents/docs/con
 * Commerce: Shopify, Instacart
 * Analytics: BigQuery, Metabase
 
-## Benchmarks (coming soon)
+## Benchmarks
 
-* Agent development speed
-* Edge performance
-* Agent concurrency
-* Voice benchmark
+The open-source [agents-benchmark](https://github.com/GetStream/agents-benchmark) repo tracks voice
+and chat latency, RTC audio/video latency, concurrency, SDK size, and agentic build speed (how fast
+you can build an app with Claude Code, Cursor, etc.).
+
+Latest voice & RTC run (Dec 8, 2026, `us-east4` server, 96 voice calls & 420 RTC probes across
+US-East, US-West, and EU, 0 errors, identical Deepgram Flux + GPT-6 Luna + Inworld TTS stack):
+
+* **Voice agent TTFA p50:** Stream Agents was **281–481 ms faster than LiveKit** across all three
+  regions (`1638–1778 ms` vs `1919–2139 ms`), and faster on TTFA average (`1770–2053 ms` vs
+  `2060–2134 ms`) and total turn time p50 (`6380–6619 ms` vs `6837–7439 ms`).
+* **Audio RTC latency:** Stream Video Edge was faster than LiveKit Cloud in all three regions
+  (`3.4–10.4 ms` vs `5.2–11.7 ms` RTT avg) with tighter p95 jitter; 640x360 VP8 video RTC was
+  closely matched (`10.5–16.9 ms` vs `9.7–16.9 ms` RTT avg).
+* **Mobile SDK binary size (`arm64` download delta):** Closely matched between Stream Video RTC
+  and LiveKit on Android (+8.24 MB vs +7.51 MB), iOS (+9.04 MB vs +8.49 MB), Flutter (+8.21 MB vs
+  +8.17 MB), and React Native (+7.05 MB vs +6.32 MB).
+
+See the [Stream Agents benchmarks guide](https://getstream.io/agents/docs/benchmarks/) and full
+reproducible reports in
+[github.com/GetStream/agents-benchmark](https://github.com/GetStream/agents-benchmark).
 
 ## Alternatives
 
@@ -274,3 +285,15 @@ Past those limits, usage costs:
 | Tokens, telephony, knowledge, search & other forwarded costs | cost + 5% + payment fees |
 
 See [agent pricing](https://getstream.io/agents/pricing/).
+
+## FAQ
+
+### Is Stream Agents HIPAA compliant?
+
+Yes. Stream is HIPAA compliant with a Business Associate Agreement (BAA), alongside SOC 2 Type II,
+ISO 27001, and GDPR compliance, encryption in transit and at rest, audit logs, and dedicated
+single-tenant shards. Because Stream Agents is built around Sovereign AI, you also control which
+providers touch PHI: route only to HIPAA-eligible model and telephony vendors, use zero-retention
+sessions, or self-host the open-source Go stack and open-weight models on your own infrastructure.
+See [Stream security](https://getstream.io/security/) and
+[healthcare solutions](https://getstream.io/chat/solutions/healthcare/).

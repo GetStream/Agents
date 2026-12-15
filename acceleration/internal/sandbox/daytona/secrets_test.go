@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/brokertest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 func TestSecretsBrokerContract(t *testing.T) {
@@ -79,7 +80,7 @@ type SecretsSuite struct {
 }
 
 func TestSecretsSuite(t *testing.T) {
-	suite.Run(t, new(SecretsSuite))
+	parallel.RunParallelSuite(t, 8, func(int) *SecretsSuite { return new(SecretsSuite) })
 }
 
 func (s *SecretsSuite) SetupTest() {
@@ -681,6 +682,21 @@ func (s *SecretsSuite) TestAGrantOpensItsHostsInASandboxThatReachesNothingElse()
 	created := s.platform.requests()[0]
 	s.Equal(false, created["networkBlockAll"])
 	s.Equal("api.github.com,uploads.github.com", created["domainAllowList"])
+}
+
+// TestARefusedConnectInAGrantOnlySandboxNamesTheGrantsHosts: the grant's hosts are Daytona's
+// domain allow list, so its proxy refuses any other host, and they are what code may reach.
+func (s *SecretsSuite) TestARefusedConnectInAGrantOnlySandboxNamesTheGrantsHosts() {
+	s.platform.mu.Lock()
+	s.platform.runBody = `{"result":"URLError: <urlopen error Tunnel connection failed: 403 Forbidden>","exitCode":1}`
+	s.platform.mu.Unlock()
+
+	result, err := s.box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Equal([]string{"api.github.com", "uploads.github.com"}, result.Refused.Reachable)
+	s.False(result.Refused.Router)
 }
 
 func (s *SecretsSuite) TestAGrantAddsItsHostsToTheConfigsDomains() {

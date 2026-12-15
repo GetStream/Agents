@@ -46,10 +46,10 @@ type Actor struct {
 	Name   string
 }
 
-// actorOf reads the actor a request names. A caller that is not server-side gets none:
+// extractActor reads the actor a request names. A caller that is not server-side gets none:
 // every audited operation is server-side only, so a client header on anything else is
 // somebody asking to be written into a log they cannot write to anyway.
-func actorOf(r *http.Request, serverSide bool) Actor {
+func extractActor(r *http.Request, serverSide bool) Actor {
 	actor := Actor{Source: store.AuditSourceAPI}
 	if !serverSide {
 		return actor

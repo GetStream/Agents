@@ -21,29 +21,30 @@ func TestRenderSuite(t *testing.T) {
 }
 
 // A state mapped to the wrong side would tell a caller that a session still running has ended, or the other way round.
-func (s *RenderSuite) TestSessionStateOfMapsLifecycleStatesToWireEnum() {
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Starting))
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Live))
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Retiring))
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Closing))
-	s.Equal(payload.SessionState("ended"), sessionStateOf(session.Ended))
+func (s *RenderSuite) TestToSessionStateMapsLifecycleStatesToWireEnum() {
+	s.Equal(payload.SessionState("live"), toSessionState(session.Starting))
+	s.Equal(payload.SessionState("live"), toSessionState(session.Live))
+	s.Equal(payload.SessionState("live"), toSessionState(session.Retiring))
+	s.Equal(payload.SessionState("live"), toSessionState(session.Closing))
+	s.Equal(payload.SessionState("ended"), toSessionState(session.Ended))
 }
 
 // Reading the team from the spec's own field would report a team that the session's usage is not counted under.
 func (s *RenderSuite) TestASessionReportsTheTeamItsUsageIsCountedUnder() {
 	var rendered payload.Session
-	describe(&rendered, session.Spec{Team: "sales", Attribution: routing.Attribution{UsageCategories: []string{"team:finance"}}})
+	describe(&rendered, session.Spec{Origin: session.OriginBackend, Team: "sales", Attribution: routing.Attribution{UsageCategories: []string{"team:finance"}}})
 	s.Equal(new("finance"), rendered.Team, "the token's team, which the session is counted under")
 
 	none := payload.Session{}
-	describe(&none, session.Spec{})
+	describe(&none, session.Spec{Origin: session.OriginBackend})
 	s.Nil(none.Team, "a session counted under no team reports none")
 }
 
 // A label written to the wrong field, or not at all, would not read back as the caller set it.
 func (s *RenderSuite) TestASessionReadsBackEveryLabelItWasGiven() {
 	var rendered payload.Session
-	describe(&rendered, session.Spec{
+	describe(&rendered, session.Spec{Origin: session.OriginBackend,
+
 		AgentName: "support", ConfigID: "config-1", Incognito: true, Title: "Refund", Description: "Where the order went",
 		Project: "project-1", Custom: map[string]any{"order": "42"}, ForkedFrom: "session-1",
 		ModelOverwrites: store.ModelOverwrites{LLM: "noted/noted-model"},
@@ -59,7 +60,7 @@ func (s *RenderSuite) TestASessionReadsBackEveryLabelItWasGiven() {
 // A missing check for an empty label would send an empty string for a label the caller never set.
 func (s *RenderSuite) TestALabelThatWasNotGivenIsLeftOut() {
 	var rendered payload.Session
-	describe(&rendered, session.Spec{Custom: map[string]any{}})
+	describe(&rendered, session.Spec{Origin: session.OriginBackend, Custom: map[string]any{}})
 
 	s.Equal(payload.Session{}, rendered)
 }
@@ -67,7 +68,7 @@ func (s *RenderSuite) TestALabelThatWasNotGivenIsLeftOut() {
 // A check of the model alone would leave out an overwrite of the transcriber.
 func (s *RenderSuite) TestASessionWithOnlyATranscriberOverwriteReadsItBack() {
 	var rendered payload.Session
-	describe(&rendered, session.Spec{ModelOverwrites: store.ModelOverwrites{STT: "s/s"}})
+	describe(&rendered, session.Spec{Origin: session.OriginBackend, ModelOverwrites: store.ModelOverwrites{STT: "s/s"}})
 
 	s.Equal(&schema.ModelOverwrites{Stt: new("s/s")}, rendered.ModelOverwrites)
 }
@@ -78,7 +79,7 @@ func (s *RenderSuite) TestEveryModelOverwriteReadsBackInItsOwnField() {
 		Llm: new("l/l"), Stt: new("s/s"), Tts: new("t/t"), Sts: new("ss/ss"), Search: new("se/se"),
 		Thinking: new(schema.ModelOverwritesThinkingHigh), Verbosity: new(schema.ModelOverwritesVerbosityLow),
 		Temperature: new(0.2), MaxOutputTokens: new(64),
-	}, ModelOverwritesFor(store.ModelOverwrites{
+	}, RenderModelOverwrites(store.ModelOverwrites{
 		LLM: "l/l", STT: "s/s", TTS: "t/t", STS: "ss/ss", Search: "se/se", Thinking: "high", Verbosity: "low",
 		Temperature: new(0.2), MaxOutputTokens: new(64),
 	}))
@@ -86,5 +87,5 @@ func (s *RenderSuite) TestEveryModelOverwriteReadsBackInItsOwnField() {
 
 // A missing check for an empty overwrite would send an empty model name for one the caller left alone.
 func (s *RenderSuite) TestAModelOverwriteThatWasNotGivenIsLeftOut() {
-	s.Equal(&schema.ModelOverwrites{}, ModelOverwritesFor(store.ModelOverwrites{}))
+	s.Equal(&schema.ModelOverwrites{}, RenderModelOverwrites(store.ModelOverwrites{}))
 }

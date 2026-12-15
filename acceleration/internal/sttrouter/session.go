@@ -283,6 +283,7 @@ func (s *Session) forward(startedAt time.Time) {
 
 	current := &relay{provider: s.provider, config: s.config, startedAt: startedAt}
 	var refused []string
+	attemptedFailover := false
 	for {
 		event, open := s.next(current)
 		if !open {
@@ -291,7 +292,8 @@ func (s *Session) forward(startedAt time.Time) {
 			s.logTiming(current)
 			return
 		}
-		if failure, ok := event.(stt.Error); ok && failure.Fatal && !transportDrop(failure) && s.reopen != nil {
+		if failure, ok := event.(stt.Error); ok && failure.Fatal && !transportDrop(failure) && s.reopen != nil && !attemptedFailover && !s.isClosed() {
+			attemptedFailover = true
 			from := current.config.Name()
 			refused = append(refused, from)
 			if next, nextConfig, err := s.reopenAnswering(refused); err == nil && s.swap(current.provider, next, nextConfig) {
@@ -300,12 +302,19 @@ func (s *Session) forward(startedAt time.Time) {
 				s.logTiming(current)
 				// Before the Failover is passed on: a write that fails meanwhile went to next.
 				current = &relay{provider: next, config: nextConfig, startedAt: time.Now()}
+				attemptedFailover = false
 				s.pass(current, stt.Failover{Provider: nextConfig.Provider, Model: nextConfig.Model, From: from, Err: failure.Err})
 				continue
 			}
 		}
 		s.pass(current, event)
 	}
+}
+
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 // reopenAnswering starts the next candidate, and answers a failed write while it does: the
@@ -320,7 +329,15 @@ func (s *Session) reopenAnswering(refused []string) (stt.STT, routing.ProviderCo
 	}
 	result := make(chan opened, 1)
 	goroutine.Go(s.call, func() {
+		delivered := false
+		defer func() {
+			if !delivered {
+				// goroutine.Go recovers panics; always deliver a result so forward cannot hang.
+				result <- opened{err: errors.New("sttrouter: reopen panicked")}
+			}
+		}()
 		next, config, err := s.reopen(refused)
+		delivered = true
 		result <- opened{provider: next, config: config, err: err}
 	})
 	for {

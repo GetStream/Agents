@@ -539,7 +539,7 @@ func (j *sandboxJob) owner(ctx context.Context, id string, recorded store.Sandbo
 		}
 		// Only the router writes the labels in the deployment's organization, but the customer
 		// can write them in its own.
-		if organization, err = j.store.AppOrganizations.OrganizationOf(ctx, app); err != nil {
+		if organization, err = j.store.Apps.OrganizationOf(ctx, app); err != nil {
 			return routing.Owner{}, "", "", ownerUnknown, err
 		}
 	}

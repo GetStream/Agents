@@ -43,11 +43,38 @@ func (s *ImportableDefinitionSuite) TestAnHTTPConnectorAndAnMCPOneAreKept() {
 	}
 }
 
+// Only a built-in connector sets accepted and flags, so an import stores the manifest AsCustom
+// returns, which has neither, and not the manifest it was given.
+func (s *ImportableDefinitionSuite) TestAnImportedHTTPToolKeepsNeitherAcceptedNorFlags() {
+	withBoth := strings.Replace(importedHTTP, `"path": "/items/{id}",`,
+		`"path": "/items/{id}", "accepted": {"$.ok": "true"}, "flags": {"unfurl_links": false},`, 1)
+
+	row, err := importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+withBoth+`}`))
+
+	s.Require().NoError(err)
+	var kept map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(row, &kept))
+	s.JSONEq(importedHTTP, string(kept["manifest"]))
+}
+
 // AI-3674 S1.5: an import checks an http connector's base URL as the API does, with AC-7 of AI-3669's addresses, and
-// answers each the same, so an import cannot tell a private address from one that does not resolve.
+// answers each the same but for the host, so an import cannot tell a private address from one that does not resolve.
+func (s *ImportableDefinitionSuite) TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefused() {
+	for base, host := range map[string]string{"https://127.0.0.1": "127.0.0.1", "https://10.0.0.1": "10.0.0.1",
+		"https://169.254.169.254": "169.254.169.254", "https://[::1]": "::1", "https://router-probe.invalid": "router-probe.invalid"} {
+		manifest := strings.Replace(importedHTTP, "https://8.8.8.8/api", base, 1)
+
+		_, err := importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+manifest+`}`))
+
+		s.ErrorIs(err, ErrNotACustomConnector, base)
+		s.EqualError(err, `store: the connector definition with ID "custom_crm" cannot be imported: `+
+			`the host "`+host+`" of base_url does not resolve to a public address: check the host name`, base)
+	}
+}
+
+// AI-3674 S1.2: a base URL whose shape is refused gets one answer, whichever rule refused it.
 func (s *ImportableDefinitionSuite) TestAnHTTPConnectorWhoseAPIIsNotPublicIsRefused() {
-	for _, base := range []string{"https://127.0.0.1", "https://10.0.0.1", "https://169.254.169.254", "https://[::1]",
-		"https://router-probe.invalid",
+	for _, base := range []string{
 		// S1.2: refused by core's rules too, which would answer each in their own words.
 		"http://8.8.8.8/api", "HTTPS://8.8.8.8/api", "https://8.8.8.8/{x}", "https://8.8.8.8/" + strings.Repeat("a", 2048),
 		// 2049 bytes, one over the cap: pins the cap as maxHTTPPath, not maxHTTPPath+1.
@@ -57,8 +84,8 @@ func (s *ImportableDefinitionSuite) TestAnHTTPConnectorWhoseAPIIsNotPublicIsRefu
 		_, err := importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+manifest+`}`))
 
 		s.ErrorIs(err, ErrNotACustomConnector, base)
-		s.EqualError(err, `store: imported connector definition "custom_crm": `+ErrNotACustomConnector.Error()+
-			": base_url must be a public https URL without userinfo, query or fragment", base)
+		s.EqualError(err, `store: the connector definition with ID "custom_crm" cannot be imported: `+
+			"base_url must be a public https URL without userinfo, query or fragment", base)
 	}
 }
 
@@ -122,7 +149,8 @@ func TestAnImportedDefinitionsSyncHashIsPrintableASCIIOfAtMost128(t *testing.T) 
 	for _, hash := range []string{`"` + strings.Repeat("a", 129) + `"`, `"a b"`, `"a\u0000"`, `"é"`, `12`, `["a"]`} {
 		_, err := importableDefinition(context.Background(), definitionRow(`, "sync_hash": `+hash, `"schemes": ["bearer"]`))
 		require.ErrorIs(t, err, ErrInvalidImport, hash)
-		require.ErrorContains(t, err, "sync_hash is not printable ASCII without a space of at most 128 characters", hash)
+		require.ErrorContains(t, err, `the sync_hash of the connector definition with ID "custom_acme" must be printable ASCII without a space, `+
+			"128 characters or fewer", hash)
 	}
 }
 
@@ -170,4 +198,33 @@ func TestAClientCredentialsDefinitionWithAnIDOrRevisionTheAPIRefusesIsNotNamed(t
 	longest := "custom_a" + strings.Repeat("x", 56)
 	require.Equal(t, `connector_definitions:{"id":"`+longest+`","revision":1}`,
 		SkippedRow("connector_definitions", definitionRow(`, "id": "`+longest+`", "revision": 1`, `"schemes": ["oauth2_client_credentials"]`)))
+}
+
+// importedProtected is the manifest the API stores for a custom MCP connector with every protection it takes.
+const importedProtected = `{"id": "custom_crm", "revision": 1, "name": "CRM", "sensitive": true,
+	"endpoints": {"mcp": "https://mcp.crm.example/mcp"}, "schemes": ["oauth2_code"],
+	"client": {"registration": ["customer"], "auth_method": "client_secret_basic"}, "scopes": {"list": ["mcp", "openid"]},
+	"identity": ["sub"], "capture": [{"name": "sub", "from": "id_token", "path": "$.sub"},
+	{"name": "email", "from": "id_token", "path": "$.email"},
+	{"name": "email_verified", "from": "id_token", "path": "$.email_verified", "optional": true}],
+	"refresh": {"refresh_ttl": "24h0m0s"}, "rate_limit": {"per": "user"},
+	"sources": [{"kind": "mcp", "endpoint": "mcp", "outbound": false}], "owner_email": true, "revoke_on_delete": true}`
+
+// An app's export of a connector with protections imports as it was, and one whose identity reads the token response,
+// which the API never stores, is refused.
+func (s *ImportableDefinitionSuite) TestAConnectorWithProtectionsIsKeptAndOneTheAPICannotMakeIsRefused() {
+	row, err := importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+importedProtected+`}`))
+
+	s.Require().NoError(err)
+	var kept map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(row, &kept))
+	s.JSONEq(importedProtected, string(kept["manifest"]))
+
+	fromTokens := strings.Replace(importedProtected, `{"name": "sub", "from": "id_token"`, `{"name": "sub", "from": "token_response"`, 1)
+	_, err = importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+fromTokens+`}`))
+	s.ErrorIs(err, ErrNotACustomConnector)
+	withoutOpenID := strings.Replace(importedProtected, `["mcp", "openid"]`, `["mcp"]`, 1)
+	_, err = importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+withoutOpenID+`}`))
+	s.ErrorIs(err, ErrNotACustomConnector)
+	s.ErrorContains(err, "owner_email needs oauth2_code in schemes and openid in scopes")
 }

@@ -9,6 +9,7 @@ package emit
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,9 +18,11 @@ import (
 // The read lock is what makes closing the channel safe: Close cannot run while a Send is
 // in flight, and a Send after Close is dropped instead of panicking.
 type Emitter[E any] struct {
-	ch     chan E
-	ctx    context.Context
-	cancel context.CancelFunc
+	ch      chan E
+	ctx     context.Context
+	cancel  context.CancelFunc
+	blocked atomic.Int32
+	sent    atomic.Uint64
 
 	mu     sync.RWMutex
 	closed bool
@@ -42,6 +45,16 @@ func (e *Emitter[E]) Send(event E) {
 
 	select {
 	case e.ch <- event:
+		e.sent.Add(1)
+		return
+	default:
+	}
+
+	e.blocked.Add(1)
+	defer e.blocked.Add(-1)
+	select {
+	case e.ch <- event:
+		e.sent.Add(1)
 	case <-e.ctx.Done():
 	}
 }
@@ -60,6 +73,7 @@ func (e *Emitter[E]) SendWithin(event E, wait time.Duration) bool {
 	// succeeds without racing a pre-expired timer.
 	select {
 	case e.ch <- event:
+		e.sent.Add(1)
 		return true
 	default:
 	}
@@ -68,12 +82,20 @@ func (e *Emitter[E]) SendWithin(event E, wait time.Duration) bool {
 	defer timer.Stop()
 	select {
 	case e.ch <- event:
+		e.sent.Add(1)
 		return true
 	case <-e.ctx.Done():
 		return false
 	case <-timer.C:
 		return false
 	}
+}
+
+// Blocked reports whether at least one Send is currently waiting for buffer space and how
+// many events have been queued so far. Two samples separated by a wait that both report
+// blocked with an unchanged sent count confirm the consumer is not draining.
+func (e *Emitter[E]) Blocked() (blocked bool, sent uint64) {
+	return e.blocked.Load() > 0, e.sent.Load()
 }
 
 // Events returns the consumer channel. It is closed by Close, and any events already

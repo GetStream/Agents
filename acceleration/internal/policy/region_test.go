@@ -61,7 +61,7 @@ func (s *PolicySuite) started(router *decisionrouter.Router, built *builtIn, reg
 }
 
 func (s *PolicySuite) TestAPolicyReadThatFailsChangesNothingAboutWhereWorkIsDone() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed

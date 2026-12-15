@@ -16,9 +16,9 @@ import (
 )
 
 // clientName is how the router names itself to an authorization server, in a registration
-// and in its client metadata document, as the prototype did (internal/mcp/oauth.go:661,740
-// on codex/connector-support at cf62af0d).
-const clientName = "Vision Agents"
+// and in its client metadata document: the product's name, which a consent screen shows the
+// person who signs in (README.md, «Stream Agents is a Go backend»).
+const clientName = "Stream Agents"
 
 // grantTypes and responseTypes are what a registered client asks for: the code grant and
 // its refresh (RFC 7591 section 2, grant_types and response_types).
@@ -127,7 +127,7 @@ func (s *Scheme) pickClient(ctx context.Context, ref core.ConnectionRef, m core.
 			return s.register(ctx, ref, m, d, redirectURI)
 		}
 	}
-	return client{}, fmt.Errorf("%w (client.registration %v)", ErrNoClient, m.Client.Registration)
+	return client{}, ErrNoClient
 }
 
 // ClientRemovedError is a preregistered client the lookup no longer finds: the app removed
@@ -138,11 +138,27 @@ type ClientRemovedError struct {
 }
 
 func (e *ClientRemovedError) Error() string {
+	return theClient(e.Registration) + " was removed; the connection needs a reconnect"
+}
+
+// ClientChangedError means the client has another client_id than the one the grant was issued to,
+// so the resolver moves the connection to needs_reauthorization.
+type ClientChangedError struct {
+	Registration core.ClientRegistrationMethod
+}
+
+func (e *ClientChangedError) Error() string {
+	return theClient(e.Registration) + " changed after this connection was made, so the connection needs a reconnect"
+}
+
+// theClient names a connector's preregistered client by who set it up: the operator, or else
+// the app.
+func theClient(registration core.ClientRegistrationMethod) string {
 	whose := "app's"
-	if e.Registration == core.ClientOperator {
+	if registration == core.ClientOperator {
 		whose = "operator's"
 	}
-	return "oauth2code: the " + whose + " OAuth client for this connector was removed; the connection needs a reconnect"
+	return "oauth2code: the " + whose + " OAuth client for this connector"
 }
 
 // ClientError is a preregistered client the scheme cannot use as it is: it changed during the
@@ -153,7 +169,11 @@ type ClientError struct {
 	Reason string
 }
 
-func (e *ClientError) Error() string { return "oauth2code: " + e.Reason }
+func (e *ClientError) Error() string { return e.Reason }
+
+// errClientChanged is what clientSecret returns when the record names another client_id. A
+// consent returns it as it is, and a refresh turns it into ClientChangedError.
+var errClientChanged = &ClientError{Reason: "the OAuth client changed during the consent: start the consent again"}
 
 // clientSecret is c with the secret the token request needs: a preregistered client's is
 // looked up again, so the attempt never carried it.
@@ -178,11 +198,11 @@ func (s *Scheme) clientSecret(ctx context.Context, ref core.ConnectionRef, m cor
 		}
 	}
 	if found.ID != c.ID {
-		return client{}, &ClientError{Reason: fmt.Sprintf("the %s client changed during the consent; start it again", c.RegistrationMethod)}
+		return client{}, errClientChanged
 	}
 	c.Secret = found.Secret
 	if c.AuthMethod != core.AuthNone && c.Secret == "" {
-		return client{}, &ClientError{Reason: fmt.Sprintf("the %s client has no secret for %s", c.RegistrationMethod, c.AuthMethod)}
+		return client{}, &ClientError{Reason: fmt.Sprintf("the OAuth client has no client_secret for the client authentication %q", c.AuthMethod)}
 	}
 	return c, nil
 }
@@ -202,7 +222,7 @@ func preregisteredMethod(m core.ResolvedManifest, d server, c Client) (core.Clie
 		case slices.Contains(d.AuthMethods, string(core.AuthClientSecretPost)):
 			method = core.AuthClientSecretPost
 		default:
-			return "", &ManifestError{Reason: fmt.Sprintf("the authorization server supports neither client_secret_basic nor client_secret_post, only %v", d.AuthMethods)}
+			return "", &ManifestError{Reason: fmt.Sprintf("the authorization server accepts only these client authentications: %s", core.OneOf(d.AuthMethods))}
 		}
 	}
 	return method, checkMethod(method, d)
@@ -224,7 +244,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 		case slices.Contains(d.AuthMethods, string(core.AuthClientSecretPost)):
 			method = core.AuthClientSecretPost
 		default:
-			return client{}, &ManifestError{Reason: fmt.Sprintf("the authorization server offers no client authentication this scheme has: %v", d.AuthMethods)}
+			return client{}, &ManifestError{Reason: fmt.Sprintf("the authorization server accepts no client authentication that the router supports: %s", core.OneOf(d.AuthMethods))}
 		}
 	}
 	if err := checkMethod(method, d); err != nil {
@@ -265,7 +285,11 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 	// RFC 7591 section 3.2.1 answers 201 Created. Any 2xx is taken, as the prototype did
 	// (internal/mcp/oauth.go:760), since the body is what carries the client.
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return client{}, fmt.Errorf("%w: HTTP %d%s", ErrRegistration, response.StatusCode, registrationError(response.Body))
+		reason := registrationError(response.Body)
+		if reason == "" {
+			return client{}, fmt.Errorf("%w: the provider answered with the HTTP status %d", ErrRegistration, response.StatusCode)
+		}
+		return client{}, fmt.Errorf("%w%s", ErrRegistration, reason)
 	}
 	raw, err := read(response.Body)
 	if err != nil {
@@ -277,7 +301,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 		Method       core.ClientAuthMethod `json:"token_endpoint_auth_method"`
 	}
 	if err := json.Unmarshal(raw, &registered); err != nil {
-		return client{}, fmt.Errorf("%w: %w", ErrRegistration, err)
+		return client{}, fmt.Errorf("%w: the answer of the provider is not valid JSON", ErrRegistration)
 	}
 	if registered.ClientID == "" {
 		// RFC 7591 section 3.2.1: client_id is REQUIRED.
@@ -289,10 +313,10 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 		method = registered.Method
 	}
 	if !slices.Contains(supportedMethods, method) {
-		return client{}, fmt.Errorf("%w: the server assigned %q, which this scheme does not implement", ErrRegistration, method)
+		return client{}, fmt.Errorf("%w: the router does not support the client authentication %q that the provider gave", ErrRegistration, method)
 	}
 	if method != core.AuthNone && registered.ClientSecret == "" {
-		return client{}, fmt.Errorf("%w: %s without a client_secret", ErrRegistration, method)
+		return client{}, fmt.Errorf("%w: the provider gave no client_secret for the client authentication %q", ErrRegistration, method)
 	}
 	// The one record of the registration outside the sealed attempt and credentials (AI-990
 	// F16): who registered which client at which server. A client_id is not a secret (RFC 6749
@@ -344,10 +368,11 @@ func hostOf(raw string) string {
 // methods (RFC 8414 section 2), accepts it.
 func checkMethod(method core.ClientAuthMethod, d server) error {
 	if !slices.Contains(supportedMethods, method) {
-		return &ManifestError{Reason: fmt.Sprintf("client authentication %q is not implemented (only %v)", method, supportedMethods)}
+		return &ManifestError{Reason: fmt.Sprintf(`the client authentication %q is not supported: use "none", "client_secret_basic" or "client_secret_post"`, method)}
 	}
 	if len(d.AuthMethods) > 0 && !slices.Contains(d.AuthMethods, string(method)) {
-		return &ManifestError{Reason: fmt.Sprintf("the authorization server does not accept %s, only %v", method, d.AuthMethods)}
+		return &ManifestError{Reason: fmt.Sprintf("the authorization server does not accept the client authentication %q: it accepts %s",
+			method, strings.Join(d.AuthMethods, ", "))}
 	}
 	return nil
 }

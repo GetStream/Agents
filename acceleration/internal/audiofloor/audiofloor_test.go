@@ -17,14 +17,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"github.com/thesyncim/gopus"
@@ -58,9 +56,8 @@ type fakeServer struct {
 	known      map[string]bool
 	infos      int
 	turns      []Turn
-	audio      [][]byte
-	types      []string
-	languages  []string
+	audio [][]byte
+	types []string
 	// refuse is the status /v1/agents answers an agent with tools, fail has /v1/decide
 	// answer 500, info is /v1/info's body, and noPolicy has /v1/info answer 501, as a
 	// server started without a policy for its model does.
@@ -68,34 +65,16 @@ type fakeServer struct {
 	fail     bool
 	info     string
 	noPolicy bool
-	// failing is how many transcription requests to answer failWith, before answering,
-	// busy how many to answer without words, every lane busy, failDecide has every decision
-	// fail, and failingDecides the next that many.
-	failing        int
-	failWith       int
-	busy           int
+	// failDecide has every decision fail, failingDecides the next that many (with failWith, or
+	// 500 when zero, and optional retryAfter header).
 	failDecide     bool
 	failingDecides int
+	failWith       int
+	retryAfter     string
 	// decidesAt is when each decision was asked for, answered or not.
 	decidesAt []time.Time
-	// transcribeGate, when set, holds every transcription request until it is closed, or
-	// with holdOne the next one alone, and held counts the requests waiting at it. failHeld
-	// has a request let go of answer failWith.
-	transcribeGate chan struct{}
-	holdOne        bool
-	held           int
-	failHeld       bool
-	// language is the language the server says it heard words in, English unless set, and
-	// noise, when set, has it answer transcriptions with no words and that as the reason.
-	language string
-	noise    string
-	// decideAfter is how long a decision takes, and wordsAfter how long its words take after
-	// it.
+	// decideAfter is how long a decision takes.
 	decideAfter time.Duration
-	wordsAfter  time.Duration
-	// wordsGate, when set, holds the words of the next decision asked for them until it is
-	// closed: that decision's alone, the ones after it answering as they come.
-	wordsGate chan struct{}
 	// decideGate, when set, holds the next decision until it is closed, and decideHeld counts
 	// the decisions that waited at it.
 	decideGate chan struct{}
@@ -103,29 +82,22 @@ type fakeServer struct {
 	// unfinishedAfter is how long a decision about words still coming, a check over the
 	// agent, takes on top of decideAfter.
 	unfinishedAfter time.Duration
-	// withWords counts the decisions asked for their words too, and agents the agents each
-	// decision was about.
+	// withWords counts decisions that unexpectedly asked for ?transcript=true, and agents the
+	// agents each decision was about.
 	withWords int
 	agents    []string
 	decision  string
-	words     string
-	// speakingDecision and speakingWords, when set, answer a check at a pause over the agent
-	// (speaking), and unfinishedDecision and unfinishedWords one over the agent without a
-	// pause (unfinished), in place of decision and words: the server's other frames.
+	// speakingDecision, when set, answers a check at a pause over the agent (speaking), and
+	// unfinishedDecision one over the agent without a pause (unfinished), in place of decision.
 	speakingDecision, unfinishedDecision string
-	speakingWords, unfinishedWords       *string
-	// blanked is the reason a decision's words give for being none, as the server says why
-	// it wrote nothing of a murmur it ruled ignored.
-	blanked string
 	// unknown has every decision answer 404, as a replica behind the address that was never
-	// told the agent does, however often another is told; retryAfter is the Retry-After a
-	// transcription answered failWith carries; wordsBusy has a decision's words answer that
-	// every lane that writes them is busy; and deadlines are the TimeoutHeader of each
-	// decision and transcription asked for.
-	unknown    bool
-	retryAfter string
-	wordsBusy  bool
-	deadlines  []string
+	// told the agent does, however often another is told; deadlines are the TimeoutHeader of
+	// each decision asked for.
+	unknown          bool
+	deadlines        []string
+	sessions         []string
+	hasSessionHeader []bool
+	turnRaw          [][]byte
 }
 
 // requests is how many decisions the server was asked for.
@@ -160,64 +132,21 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("agent-%d", len(f.registered))
 		f.known[id] = true
 		_ = json.NewEncoder(w).Encode(map[string]string{"agent": id})
-	case "/v1/transcribe":
-		if f.fail {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		f.deadlines = append(f.deadlines, r.Header.Get(TimeoutHeader))
-		if f.failing > 0 {
-			f.failing--
-			if f.retryAfter != "" {
-				w.Header().Set("Retry-After", f.retryAfter)
-			}
-			w.WriteHeader(f.failWith)
-			_, _ = w.Write([]byte(`{"error":"every lane is busy"}`))
-			return
-		}
-		if f.busy > 0 {
-			f.busy--
-			_, _ = w.Write([]byte(`{"transcript_error":"busy"}` + "\n"))
-			return
-		}
-		// The audio comes as a decision's does, in a part of its own, which a gateway that
-		// changes a raw body's type passes as it was sent.
-		parts, types, ok := formParts(r, "audio")
-		if !ok {
-			w.WriteHeader(http.StatusUnsupportedMediaType)
-			_, _ = w.Write([]byte(`{"error":"not a multipart body of one audio part"}`))
-			return
-		}
-		f.audio, f.types = append(f.audio, parts[0]), append(f.types, types[0])
-		f.languages = append(f.languages, r.URL.Query().Get("languages"))
-		if gate := f.transcribeGate; gate != nil {
-			f.held++
-			if f.holdOne {
-				f.transcribeGate = nil
-			}
-			f.mu.Unlock()
-			<-gate
-			f.mu.Lock()
-			if f.failHeld {
-				f.failHeld = false
-				w.WriteHeader(f.failWith)
-				_, _ = w.Write([]byte(`{"error":"every lane is busy"}`))
-				return
-			}
-		}
-		if f.noise != "" {
-			_, _ = fmt.Fprintf(w, `{"transcript":{"text":"","language":%q,"noise":%q}}`+"\n", f.spoken(), f.noise)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"transcript":{"text":%q,"language":%q}}`+"\n", f.words, f.spoken())
 	case "/v1/decide":
 		f.decidesAt = append(f.decidesAt, time.Now())
 		f.deadlines = append(f.deadlines, r.Header.Get(TimeoutHeader))
+		_, hasSession := r.Header[SessionHeader]
+		f.hasSessionHeader = append(f.hasSessionHeader, hasSession)
+		f.sessions = append(f.sessions, r.Header.Get(SessionHeader))
 		if f.fail || f.failDecide || f.failingDecides > 0 {
 			if f.failingDecides > 0 {
 				f.failingDecides--
 			}
-			w.WriteHeader(http.StatusInternalServerError)
+			if f.retryAfter != "" {
+				w.Header().Set("Retry-After", f.retryAfter)
+			}
+			status := cmp.Or(f.failWith, http.StatusInternalServerError)
+			w.WriteHeader(status)
 			return
 		}
 		if f.unknown || !f.known[r.URL.Query().Get("agent")] {
@@ -232,6 +161,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var turn Turn
 		_ = json.Unmarshal(parts[0], &turn)
+		f.turnRaw = append(f.turnRaw, append([]byte(nil), parts[0]...))
 		f.audio, f.types = append(f.audio, parts[1]), append(f.types, types[1])
 		f.turns = append(f.turns, turn)
 		f.agents = append(f.agents, r.URL.Query().Get("agent"))
@@ -247,35 +177,17 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-gate
 			f.mu.Lock()
 		}
-		decision, words := f.decision, f.words
+		decision := f.decision
 		switch {
 		case turn.Unfinished:
-			decision, words = cmp.Or(f.unfinishedDecision, decision), *cmp.Or(f.unfinishedWords, &words)
+			decision = cmp.Or(f.unfinishedDecision, decision)
 		case turn.Speaking:
-			decision, words = cmp.Or(f.speakingDecision, decision), *cmp.Or(f.speakingWords, &words)
+			decision = cmp.Or(f.speakingDecision, decision)
 		}
-		_, _ = w.Write([]byte(decision + "\n"))
 		if r.URL.Query().Get("transcript") == "true" {
 			f.withWords++
-			if f.wordsAfter > 0 {
-				w.(http.Flusher).Flush()
-				f.mu.Unlock()
-				time.Sleep(f.wordsAfter)
-				f.mu.Lock()
-			}
-			if gate := f.wordsGate; gate != nil {
-				f.wordsGate = nil
-				w.(http.Flusher).Flush()
-				f.mu.Unlock()
-				<-gate
-				f.mu.Lock()
-			}
-			if f.wordsBusy {
-				_, _ = w.Write([]byte(`{"transcript_error":"busy"}` + "\n"))
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"transcript":{"text":%q,"language":%q,"noise":%q},"transcript_ms":3}`+"\n", words, f.spoken(), f.blanked)
 		}
+		_, _ = w.Write([]byte(decision + "\n"))
 	}
 }
 
@@ -305,9 +217,6 @@ func formParts(r *http.Request, names ...string) ([][]byte, []string, bool) {
 	}
 	return parts, types, true
 }
-
-// spoken is the language the server says it heard. The caller holds the lock.
-func (f *fakeServer) spoken() string { return cmp.Or(f.language, "English") }
 
 // serverSuite is a Client of a fake server.
 type serverSuite struct {
@@ -350,23 +259,13 @@ func (s *ClientSuite) TestAnAgentIsRegisteredOnceAndTheMomentGoesInTheBody() {
 	s.Equal("audio/pcm;rate=16000;channels=1;format=s16le", s.server.types[0])
 }
 
-// The settings open a client whose transcribers write the words so far while the caller
-// talks unless they say off.
-func TestTheSettingsSayWhetherTheWordsAreWrittenWhileTheCallerTalks(t *testing.T) {
-	for setting, interims := range map[string]bool{"": true, "on": true, "off": false} {
-		client := Open(config.Agent{AudioFloorURL: "http://floor:8080", AudioFloorInterims: setting})
-		require.NotNil(t, client, setting)
-		require.Equal(t, interims, NewTranscriber(client, "", nil, slog.New(slog.DiscardHandler)).interims, "interims %q", setting)
-	}
-	require.Nil(t, Open(config.Agent{}))
-}
-
 // A gateway's address has a path of its own, and every route goes under it, with the key when
 // there is one.
 func TestEveryRequestGoesUnderTheAddressesPathWithTheKey(t *testing.T) {
+	require.Nil(t, Open(config.Agent{}))
 	const prefix = "/environments/production/sync"
 	for _, key := range []string{"", "a-key"} {
-		fake := &fakeServer{known: map[string]bool{}, info: testInfo, decision: `{"answer":"respond","p_eot":0.9,"options":[{"name":"respond","p":0.9}],"ruling":{"disposition":"respond","floor":"continue"}}`, words: "hello"}
+		fake := &fakeServer{known: map[string]bool{}, info: testInfo, decision: `{"answer":"respond","p_eot":0.9,"options":[{"name":"respond","p":0.9}],"ruling":{"disposition":"respond","floor":"continue"}}`}
 		var (
 			mu     sync.Mutex
 			routes []string
@@ -394,12 +293,7 @@ func TestEveryRequestGoesUnderTheAddressesPathWithTheKey(t *testing.T) {
 			require.NoError(t, err)
 			_, err = client.Decide(context.Background(), booking, Turn{Speaker: caller}, some)
 			require.NoError(t, err)
-			_, said, err := client.DecideWords(context.Background(), booking, Turn{Speaker: caller}, some)
-			require.NoError(t, err)
-			require.NoError(t, (<-said).Err)
-			_, err = client.Transcribe(context.Background(), some, nil)
-			require.NoError(t, err)
-			require.Equal(t, []string{"/v1/info", "/v1/agents", "/v1/decide", "/v1/decide", "/v1/transcribe"}, routes)
+			require.Equal(t, []string{"/v1/info", "/v1/agents", "/v1/decide"}, routes)
 		}
 	}
 }
@@ -417,9 +311,7 @@ func TestARefusedKeyIsMisconfiguredAndInNoError(t *testing.T) {
 		client := New(srv.URL, PCM, srv.Client()).WithAPIKey(key)
 		_, policy := client.PolicyNow(context.Background())
 		_, decide := client.Decide(context.Background(), booking, Turn{Speaker: caller}, some)
-		_, _, words := client.DecideWords(context.Background(), Agent{}, Turn{Speaker: caller}, some)
-		_, transcribe := client.Transcribe(context.Background(), some, nil)
-		for name, err := range map[string]error{"policy": policy, "decide": decide, "words": words, "transcribe": transcribe} {
+		for name, err := range map[string]error{"policy": policy, "decide": decide} {
 			require.Error(t, err, name)
 			require.True(t, Misconfigured(err), "%s: %d is misconfigured", name, status)
 			require.False(t, Unreachable(err), "%s: %d is not a server down", name, status)
@@ -577,21 +469,6 @@ func (s *ClientSuite) TestAServerWithoutAPolicyIsUnsupported() {
 	}
 }
 
-// The words alone need no agent and no policy, and name the callers' languages. The audio goes
-// in a part of its own, as a decision's does: a gateway may change a raw body's type.
-func (s *ClientSuite) TestTheWordsAloneAreAskedForAlone() {
-	s.server.words = "What time is the last ferry?"
-	got, err := s.client.Transcribe(context.Background(), some, []string{"en", "pt-BR"})
-	s.Require().NoError(err)
-	s.Equal("What time is the last ferry?", got.Text)
-	s.Equal("English", got.Language, "the language the server heard, by its name for it")
-	s.Equal([]string{"en,pt-BR"}, s.server.languages)
-	s.Equal([][]byte{some.Data}, s.server.audio)
-	s.Equal([]string{pcmType}, s.server.types)
-	s.Empty(s.server.registered)
-	s.Zero(s.server.infos)
-}
-
 // The body carries no more than a prompt can show: the reply's last 800 characters, and the
 // lines of the last six turns, a run of one side's lines being one turn.
 func (s *ClientSuite) TestTheBodyCarriesWhatAPromptCanShow() {
@@ -615,6 +492,23 @@ func (s *ClientSuite) TestNoAudioIsNotAsked() {
 	_, err := s.client.Decide(context.Background(), booking, Turn{}, harness.Audio{})
 	s.Require().Error(err)
 	s.Zero(s.server.requests())
+}
+
+func (s *ClientSuite) TestDecideSendsSessionHeaderWithoutAddingItToTurnJSON() {
+	_, err := s.client.Decide(s.T().Context(), booking, Turn{Speaker: caller, SessionID: "stream-abc-1"}, some)
+	s.Require().NoError(err)
+	_, err = s.client.Decide(s.T().Context(), booking, Turn{Speaker: caller}, some)
+	s.Require().NoError(err)
+
+	s.Require().Equal([]string{"stream-abc-1", ""}, s.server.sessions)
+	s.Require().Equal([]bool{true, false}, s.server.hasSessionHeader, "empty SessionID must omit X-Session-Id completely")
+	s.Require().Len(s.server.turnRaw, 2)
+	for _, raw := range s.server.turnRaw {
+		var fields map[string]any
+		s.Require().NoError(json.Unmarshal(raw, &fields))
+		s.NotContains(fields, "SessionID")
+		s.NotContains(fields, "session_id")
+	}
 }
 
 // The bar is the last of the bars to have begun by the check's time into the pause,
@@ -649,6 +543,51 @@ func TestHearerSuite(t *testing.T) {
 func (s *HearerSuite) SetupTest() {
 	s.serverSuite.SetupTest()
 	s.hearer = NewHearer(s.client, EndOfTurn{}, slog.New(slog.DiscardHandler))
+}
+
+func (s *HearerSuite) TestChecksForOneParticipantShareSessionHeaderAndAnotherGetsItsOwn() {
+	s.answering(0.2, `{"disposition":"respond","floor":"continue"}`)
+	// 1-2: same turn (Waited=true, Paused grows) must reuse one session ID.
+	_, err := s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: some, Paused: 200 * time.Millisecond})
+	s.Require().NoError(err)
+	_, err = s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: some, Waited: true, Paused: 500 * time.Millisecond})
+	s.Require().NoError(err)
+	// 3: new turn for same participant (Waited=false) must rotate the session ID.
+	_, err = s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: some, Paused: 200 * time.Millisecond})
+	s.Require().NoError(err)
+	// 4: different participant (with non-ASCII ID) gets an isolated, PII-free ASCII session ID.
+	_, err = s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-2-nonascii-é", Audio: some, Paused: 200 * time.Millisecond})
+	s.Require().NoError(err)
+	// 5: full rolling Window (16 s) omits X-Session-Id so sliding windows do not thrash server LRU.
+	fullWindow := harness.Audio{Type: pcmType, Data: some.Data, Duration: Window}
+	_, err = s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: fullWindow, Waited: true, Paused: 800 * time.Millisecond})
+	s.Require().NoError(err)
+	// 6: a separate Hearer instance uses an independent random prefix.
+	other := NewHearer(s.client, EndOfTurn{}, slog.New(slog.DiscardHandler))
+	_, err = other.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: some, Paused: 200 * time.Millisecond})
+	s.Require().NoError(err)
+
+	s.Require().Len(s.server.sessions, 6)
+	s.Require().Equal([]bool{true, true, true, true, false, true}, s.server.hasSessionHeader)
+	s.NotEmpty(s.server.sessions[0])
+	s.Equal(s.server.sessions[0], s.server.sessions[1], "repeated ticks of one turn must share X-Session-Id")
+	s.NotEqual(s.server.sessions[0], s.server.sessions[2], "a new turn for the same participant must rotate X-Session-Id")
+	s.NotEqual(s.server.sessions[0], s.server.sessions[3], "another participant must get an isolated streaming session")
+	s.NotEqual(s.server.sessions[2], s.server.sessions[3])
+	s.Empty(s.server.sessions[4], "full-Window rolling audio must omit X-Session-Id")
+	s.NotEqual(s.server.sessions[0], s.server.sessions[5], "separate Hearer instances must not collide")
+	for i, id := range s.server.sessions {
+		if !s.server.hasSessionHeader[i] {
+			continue
+		}
+		s.NotContains(id, "caller-1", "session ID must not expose participant ID")
+		s.NotContains(id, "caller-2", "session ID must not expose participant ID")
+		s.LessOrEqual(len(id), 128)
+		for j := range len(id) {
+			s.GreaterOrEqual(id[j], byte(0x21), "X-Session-Id must be printable non-space ASCII")
+			s.LessOrEqual(id[j], byte(0x7e), "X-Session-Id must be printable ASCII")
+		}
+	}
 }
 
 func (s *HearerSuite) answering(pEOT float64, ruling string) {
@@ -767,25 +706,12 @@ func (s *HearerSuite) TestATurnThatHasSaidNothingYetLeavesTheLineBeforeIt() {
 	}}, s.server.turns[0])
 }
 
-// TranscriberSuite runs the transcriber on frames of voice, of noise and of quiet, asking
-// about no pauses: the words alone, which is how a session ends up once the server has said
-// it can't rule on them, and what any pause falls to when a check of it fails.
-type TranscriberSuite struct{ transcribing }
-
-// transcribing is a transcriber of a fake server, and the frames it is sent.
+// transcribing is a floor (NewFloor) of a fake server, and the frames it is sent.
 type transcribing struct {
 	serverSuite
 	transcriber *Transcriber
-	// wordsAlone opens each transcriber asking about no pauses (AskOnPauses(nil)), interims
-	// has it write the words so far while the caller talks, which the suites that count each
-	// request leave off, and languages are the callers' it is opened for.
-	wordsAlone bool
-	interims   bool
-	languages  []string
-	// rulesAlone opens each as a floor that rules alone (NewFloor), whose words another
-	// transcriber writes, asking it for its final with finalize.
-	rulesAlone bool
-	finalize   func() (bool, error)
+	languages   []string
+	finalize    func() (bool, error)
 	// phase and at keep the voice going from one frame to the next, and noise the line's
 	// noise, floor loud.
 	phase float64
@@ -794,18 +720,8 @@ type transcribing struct {
 	floor float64
 }
 
-func TestTranscriberSuite(t *testing.T) {
-	suite.Run(t, new(TranscriberSuite))
-}
-
-func (s *TranscriberSuite) SetupTest() {
-	s.wordsAlone, s.interims = true, false
-	s.transcribing.SetupTest()
-}
-
 func (s *transcribing) SetupTest() {
 	s.serverSuite.SetupTest()
-	s.server.words = "Two tickets to Bilbao, please."
 	s.client.format = Opus
 	s.languages = []string{"en", "pt-BR"}
 	s.floor = 16 // about -66 dBFS
@@ -816,36 +732,29 @@ func (s *transcribing) SetupTest() {
 	s.open()
 }
 
-// open starts the transcriber, and sends the speech detector's warm-up, as a call's first
-// moments.
+// open starts the floor, and sends the speech detector's warm-up, as a call's first moments.
 func (s *transcribing) open() { s.openReading(time.Now) }
 
-// reopen closes the transcriber and opens another, reading the clock now.
+// reopen closes the floor and opens another, reading the clock now.
 func (s *transcribing) reopen(now func() time.Time) {
 	s.Require().NoError(s.transcriber.Close())
 	s.openReading(now)
 }
 
 func (s *transcribing) openReading(now func() time.Time) {
-	if s.rulesAlone {
-		s.transcriber = NewFloor(s.client, s.languages, s.finalize, slog.New(slog.DiscardHandler))
-	} else {
-		s.transcriber = NewTranscriber(s.client, "", s.languages, slog.New(slog.DiscardHandler))
-		s.transcriber.interims = s.interims
-	}
+	s.transcriber = NewFloor(s.client, s.languages, s.finalize, slog.New(slog.DiscardHandler))
 	s.transcriber.now = now
-	if s.wordsAlone {
-		s.transcriber.AskOnPauses(nil)
-	}
 	s.Require().NoError(s.transcriber.Start(context.Background()))
 	transcriber := s.transcriber
 	s.T().Cleanup(func() { s.Require().NoError(transcriber.Close()) })
 	s.say(300, false)
 }
 
-// pauseMs is long enough to have the words written: the detector's window ends 10 ms before
-// the newest sample, so a pause is heard a frame late.
-const pauseMs = int((writeAfter + 2*frame) / time.Millisecond)
+// writes hands the floor what the other transcriber wrote of run, and says whether it took it.
+func (s *transcribing) writes(run int64, mode stt.Mode, text string) bool {
+	return s.transcriber.Heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: mode, Utterance: run, Text: text,
+		Provider: "stub", Model: "stub-1"})
+}
 
 // requests are the server's transcription requests, by how much audio each carried.
 func (s *transcribing) requests() []int {
@@ -885,13 +794,6 @@ func (s *transcribing) say(ms int, voiced bool) {
 
 func (s *transcribing) send(frame []int16) {
 	s.Require().NoError(s.transcriber.ProcessAudio(audio.PcmData{Samples: frame, SampleRate: SampleRate, Channels: 1}, stt.Participant{ID: "p"}))
-}
-
-// transcribed is how many requests for words alone (POST /v1/transcribe) the server has had.
-func (s *transcribing) transcribed() int {
-	s.server.mu.Lock()
-	defer s.server.mu.Unlock()
-	return len(s.server.audio) - len(s.server.turns)
 }
 
 // answered waits for the check asked to have answered.
@@ -950,390 +852,9 @@ func (s *transcribing) none() {
 	}
 }
 
-// An utterance's words are written at its pauses, the whole of it each time, and it ends
-// at a pause of endAfter with one final on the words last written. The callers' languages
-// go with each request.
-func (s *TranscriberSuite) TestAnUtteranceIsWrittenAtItsPausesAndEndsOnce() {
-	s.say(1700, false)
-	s.say(1000, true)
-	s.say(180, false)
-	s.Empty(s.requests())
-	s.say(pauseMs-180, false)
-	said := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeReplacement, said.Mode)
-	s.Equal(int64(1), said.Utterance)
-	s.Equal("Two tickets to Bilbao, please.", said.Text)
-	s.InDelta(float64(300+1000+writeAfter.Milliseconds()), said.AudioDurationMs, 40, "300 ms before the voice, then the voice and the pause")
-	s.Equal("audio/ogg", s.server.types[0])
-	s.InDelta(said.AudioDurationMs*SampleRate/1000-104, float64(s.requests()[0]), 1, "less the pre-skip")
-	s.Equal("en,pt-BR", s.server.languages[0])
-
-	s.say(500, true)
-	s.say(pauseMs, false)
-	more := next[stt.Transcript](&s.transcribing)
-	s.Equal(int64(1), more.Utterance)
-	s.InDelta(said.AudioDurationMs+float64(500+writeAfter.Milliseconds()), more.AudioDurationMs, 60)
-
-	s.say(int(endAfter/time.Millisecond), false)
-	end := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeFinal, end.Mode)
-	s.Equal(int64(1), end.Utterance)
-	s.Len(s.requests(), 2, "a final with no speech since the last words asks for none")
-}
-
-// An interim of the next utterance waits for the last one's final, which a slow server is
-// still writing: asked meanwhile, it would go out first and the final behind it would be
-// dropped as words of an utterance that is over, or arrive after the next utterance's words.
-func (s *TranscriberSuite) TestAnInterimOfTheNextUtteranceWaitsForTheLastFinal() {
-	s.interims = true
-	s.reopen(time.Now)
-	s.say(1000, true)
-	first := next[stt.Transcript](&s.transcribing)
-	s.True(first.Interim)
-	s.Equal(int64(1), first.Utterance)
-
-	gate := make(chan struct{})
-	s.T().Cleanup(func() {
-		select {
-		case <-gate:
-		default:
-			close(gate)
-		}
-	})
-	s.server.mu.Lock()
-	s.server.transcribeGate, s.server.holdOne = gate, true
-	s.server.mu.Unlock()
-	s.say(int(endAfter/time.Millisecond)+40, false)
-	s.Eventually(func() bool {
-		s.server.mu.Lock()
-		defer s.server.mu.Unlock()
-		return s.server.held == 1
-	}, 5*time.Second, time.Millisecond, "the pause's words, which the final is asked for on, are held")
-	s.say(1200, true)
-	s.none()
-	s.Equal(2, s.transcribed(), "no interim of the next utterance while the last one's final is still to come")
-
-	close(gate)
-	written := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeReplacement, written.Mode, "the pause's words")
-	s.False(written.Interim)
-	s.Equal(int64(1), written.Utterance)
-	end := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeFinal, end.Mode)
-	s.Equal(int64(1), end.Utterance)
-	s.Equal("Two tickets to Bilbao, please.", end.Text)
-	s.server.mu.Lock()
-	s.server.words = "Is the ferry running tomorrow?"
-	s.server.mu.Unlock()
-	s.say(40, true)
-	again := next[stt.Transcript](&s.transcribing)
-	s.True(again.Interim)
-	s.Equal(int64(2), again.Utterance)
-	s.Equal("Is the ferry running tomorrow?", again.Text)
-}
-
-// Silence after a final writes nothing more: the utterance is over, and the next waits for
-// speech.
-func (s *TranscriberSuite) TestSilenceAfterAFinalWritesNothing() {
-	s.say(1000, true)
-	s.say(int(endAfter/time.Millisecond)+100, false)
-	s.Equal(stt.ModeReplacement, next[stt.Transcript](&s.transcribing).Mode)
-	s.Equal(stt.ModeFinal, next[stt.Transcript](&s.transcribing).Mode)
-	s.say(15000, false)
-	s.none()
-	s.Len(s.requests(), 1)
-}
-
-// A line whose noise hovers about -48 dBFS, as loud as quiet speech, writes nothing of its
-// own, however long the silence: only speech asks for words. Taken by its level alone, as
-// the transcriber once did, the noise asked for the words again at every crossing.
-func (s *TranscriberSuite) TestANoisyLineWritesNothingOfItsOwn() {
-	s.Require().NoError(s.transcriber.Close())
-	s.floor = 230 // a frame's root mean square about voiceLevel
-	s.open()
-	s.say(1000, true)
-	// Over noise as loud as voiceLevel the pause is heard once the detector's score has let
-	// go of the voice, about 200 ms later.
-	s.say(int(endAfter/time.Millisecond)+400, false)
-	s.Equal(stt.ModeReplacement, next[stt.Transcript](&s.transcribing).Mode)
-	s.Equal(stt.ModeFinal, next[stt.Transcript](&s.transcribing).Mode)
-	s.say(15000, false)
-	s.none()
-	s.Len(s.requests(), 1)
-}
-
-// Audio is never written twice: once an utterance has ended, the next one, however soon it
-// begins, carries none of its audio.
-func (s *TranscriberSuite) TestNoAudioIsWrittenTwice() {
-	s.say(1000, true)
-	s.say(int(endAfter/time.Millisecond)+100, false)
-	next[stt.Transcript](&s.transcribing)
-	s.True(next[stt.Transcript](&s.transcribing).Final())
-	s.say(600, true)
-	s.say(pauseMs, false)
-	again := next[stt.Transcript](&s.transcribing)
-	s.Equal(int64(2), again.Utterance)
-	s.InDelta(float64(100+600+writeAfter.Milliseconds()), again.AudioDurationMs, 40, "the 100 ms since the final, the new speech and its pause")
-	s.Len(s.requests(), 2, "one pass over each utterance")
-}
-
-// A caller who says more after a final starts a new utterance: a final is the last word on
-// its own, and nothing about its audio follows it.
-func (s *TranscriberSuite) TestSpeechAfterAFinalIsANewUtterance() {
-	s.say(1000, true)
-	s.say(int(endAfter/time.Millisecond)+100, false)
-	next[stt.Transcript](&s.transcribing)
-	first := next[stt.Transcript](&s.transcribing)
-	s.True(first.Final())
-	s.say(800, true)
-	s.say(int(endAfter/time.Millisecond)+100, false)
-	for _, mode := range []stt.Mode{stt.ModeReplacement, stt.ModeFinal} {
-		said := next[stt.Transcript](&s.transcribing)
-		s.Equal(mode, said.Mode)
-		s.Equal(int64(2), said.Utterance)
-	}
-	s.none()
-}
-
-// The transcriber asks for the words alone: no agent, no decision and no policy, so a
-// server that serves no policy transcribes as well.
-func (s *TranscriberSuite) TestItNeedsNoAgentNorPolicy() {
-	s.server.mu.Lock()
-	s.server.info = ""
-	s.server.mu.Unlock()
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	s.Equal("Two tickets to Bilbao, please.", next[stt.Transcript](&s.transcribing).Text)
-	s.Empty(s.server.registered)
-	s.Empty(s.server.turns)
-	s.Zero(s.server.infos)
-}
-
-// Empty words are nothing heard: what the server dropped as noise, or what had no words.
-func (s *TranscriberSuite) TestEmptyWordsAreNothingHeard() {
-	s.server.mu.Lock()
-	s.server.words = ""
-	s.server.mu.Unlock()
-	s.say(200, true)
-	s.say(int(endAfter/time.Millisecond)+100, false)
-	s.none()
-	s.Len(s.requests(), 1, "the pause's words, and none at the end, which has nothing more")
-}
-
-// Words that come back empty at a later pause don't take back the words before them, and
-// the utterance ends on those.
-func (s *TranscriberSuite) TestAnUtteranceEndsOnItsLastWords() {
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	s.Equal("Two tickets to Bilbao, please.", next[stt.Transcript](&s.transcribing).Text)
-	s.server.mu.Lock()
-	s.server.words = ""
-	s.server.mu.Unlock()
-	s.say(300, true)
-	s.say(int(endAfter/time.Millisecond)+100, false)
-	end := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeFinal, end.Mode)
-	s.Equal("Two tickets to Bilbao, please.", end.Text)
-}
-
-// A server that is busy, down or restarting costs a request, not the session: the words it
-// didn't write are asked for again, of the whole utterance, at its end.
-func (s *TranscriberSuite) TestABusyServerCostsARequestNotTheSession() {
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusNotFound, http.StatusTooManyRequests} {
-		s.Run(http.StatusText(status), func() {
-			s.SetupTest()
-			failed := testutil.ToFloat64(transcribeFailures.WithLabelValues(strconv.Itoa(status)))
-			s.server.mu.Lock()
-			s.server.failing, s.server.failWith = 1, status
-			s.server.mu.Unlock()
-			s.say(1000, true)
-			s.say(pauseMs, false)
-			s.say(int(endAfter/time.Millisecond), false)
-			end := next[stt.Transcript](&s.transcribing)
-			s.Equal(stt.ModeFinal, end.Mode, "no error, and the utterance ends on its words")
-			s.Equal("Two tickets to Bilbao, please.", end.Text)
-			s.Len(s.requests(), 1, "the failed request carried nothing back, and the end asked again")
-			s.InDelta(float64(300+1000+int(endAfter/time.Millisecond)), float64(s.requests()[0])*1000/SampleRate, 80, "of the whole utterance")
-			s.Equal(failed+1, testutil.ToFloat64(transcribeFailures.WithLabelValues(strconv.Itoa(status))))
-		})
-	}
-}
-
-// A pause's words that fail after the utterance's end was asked for are asked for again at
-// the end, as they are when they fail before it: a server slow to fail, or a session that
-// hears faster than the server answers, costs a request, not the utterance.
-func (s *TranscriberSuite) TestWordsThatFailAfterTheEndIsAskedForAreAskedForAtTheEnd() {
-	gate := make(chan struct{})
-	s.T().Cleanup(func() {
-		select {
-		case <-gate:
-		default:
-			close(gate)
-		}
-	})
-	s.server.mu.Lock()
-	s.server.transcribeGate, s.server.holdOne, s.server.failHeld, s.server.failWith = gate, true, true, http.StatusServiceUnavailable
-	s.server.mu.Unlock()
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	s.Eventually(func() bool {
-		s.server.mu.Lock()
-		defer s.server.mu.Unlock()
-		return s.server.held == 1
-	}, 5*time.Second, time.Millisecond, "the pause's words are out")
-	s.say(int(endAfter/time.Millisecond), false)
-	close(gate)
-
-	end := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeFinal, end.Mode, "the utterance ends on its words")
-	s.Equal("Two tickets to Bilbao, please.", end.Text)
-	asked := s.requests()
-	s.Require().Len(asked, 2, "the pause's words, which failed, and the end's")
-	s.InDelta(float64(300+1000+int(endAfter/time.Millisecond)), float64(asked[1])*1000/SampleRate, 80, "of the whole utterance")
-}
-
-// Words written at a pause are what the utterance ends on, with nothing asked again.
-func (s *TranscriberSuite) TestAnEndWithNothingNewEndsOnTheWordsWritten() {
-	s.say(1000, true)
-	s.say(int(endAfter/time.Millisecond), false)
-	written := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeReplacement, written.Mode)
-	end := next[stt.Transcript](&s.transcribing)
-	s.Equal(stt.ModeFinal, end.Mode)
-	s.Equal("Two tickets to Bilbao, please.", end.Text)
-	s.Len(s.requests(), 1, "the end had nothing new to write")
-}
-
-// A server that isn't there, or doesn't answer in time, is asked again as well.
-func (s *TranscriberSuite) TestAServerThatIsGoneCostsARequestNotTheSession() {
-	failed := testutil.ToFloat64(transcribeFailures.WithLabelValues("connection"))
-	s.client.url = "http://127.0.0.1:1"
-	s.say(1000, true)
-	s.say(pauseMs+100, false)
-	s.Eventually(func() bool { return testutil.ToFloat64(transcribeFailures.WithLabelValues("connection")) > failed }, 5*time.Second, 10*time.Millisecond)
-	s.none()
-}
-
-// noFatal says no fatal error comes.
-func (s *transcribing) noFatal() {
-	s.T().Helper()
-	for {
-		select {
-		case event := <-s.transcriber.Events():
-			failure, ok := event.(stt.Error)
-			s.Require().False(ok && failure.Fatal, "a fatal error: %+v", event)
-		case <-time.After(100 * time.Millisecond):
-			return
-		}
-	}
-}
-
 // skewed is a clock running skew ahead of the wall.
 func skewed(skew *atomic.Int64) func() time.Time {
 	return func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
-}
-
-// A server that answers none of three requests for words in a row, the last a window after
-// the first, is down for the call rather than restarting: the session is fatal, and the call
-// goes to the next transcriber rather than on without words. A connection refused counts,
-// as a 5xx and a timeout would.
-func (s *TranscriberSuite) TestAServerDownForTheCallIsFatal() {
-	var skew atomic.Int64
-	s.reopen(skewed(&skew))
-	s.client.url = "http://127.0.0.1:1"
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	s.say(int(endAfter/time.Millisecond), false)
-	s.noFatal()
-
-	skew.Store(int64(failoverWindow))
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	failure := next[stt.Error](&s.transcribing)
-	s.True(failure.Fatal)
-	s.Equal("transcribe", failure.Context)
-	s.ErrorContains(failure.Err, "none of 3 requests for words")
-}
-
-// A server shedding load with 503 or 429 is up, however long it does: those requests are
-// asked again, and never give the session up. Words answered start the count over, so a
-// server that fails now and then is never down for the call.
-func (s *TranscriberSuite) TestABusyServerIsUpAndWordsAnsweredStartTheCountOver() {
-	var skew atomic.Int64
-	s.reopen(skewed(&skew))
-	// failing has the server answer status to the next utterances' requests, two each: the
-	// pause's and the end's, which asks again what the pause was refused. The clock moves a
-	// window on once the transcriber has counted both, not once they are asked for: it
-	// weighs a failure when it reads its answer, which on a busy machine is later.
-	failing := func(status, utterances int) {
-		s.server.mu.Lock()
-		s.server.failing, s.server.failWith = 2*utterances, status
-		s.server.mu.Unlock()
-		counted := transcribeFailures.WithLabelValues(strconv.Itoa(status))
-		for range utterances {
-			before := testutil.ToFloat64(counted)
-			s.say(1000, true)
-			s.say(pauseMs, false)
-			s.say(int(endAfter/time.Millisecond), false)
-			s.Eventually(func() bool { return testutil.ToFloat64(counted) == before+2 }, 5*time.Second, time.Millisecond,
-				"the pause's and the end's words, refused")
-			skew.Add(int64(failoverWindow))
-		}
-	}
-	failing(http.StatusServiceUnavailable, 2)
-	failing(http.StatusTooManyRequests, 1)
-	s.noFatal()
-
-	// Two not answered, then words, then two more: never three in a row.
-	failing(http.StatusInternalServerError, 1)
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	s.Equal(stt.ModeReplacement, next[stt.Transcript](&s.transcribing).Mode)
-	failing(http.StatusInternalServerError, 1)
-	s.noFatal()
-
-	// The third since the words were answered, a window on: down.
-	s.server.mu.Lock()
-	s.server.failing, s.server.failWith = 1, http.StatusInternalServerError
-	s.server.mu.Unlock()
-	s.say(1000, true)
-	s.say(pauseMs, false)
-	s.True(next[stt.Error](&s.transcribing).Fatal)
-}
-
-// A server the router is misconfigured for will never answer, and hands the call to the
-// next transcriber.
-func (s *TranscriberSuite) TestAMisconfiguredServerIsFatal() {
-	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusUnsupportedMediaType, http.StatusNotImplemented} {
-		s.Run(http.StatusText(status), func() {
-			s.SetupTest()
-			s.server.mu.Lock()
-			s.server.failing, s.server.failWith = 1, status
-			s.server.mu.Unlock()
-			s.say(1000, true)
-			s.say(pauseMs, false)
-			s.True(next[stt.Error](&s.transcribing).Fatal)
-		})
-	}
-}
-
-// An utterance whose final was dropped, for a server too far behind, leaves its words to
-// nothing after it: the next utterance, with no words of its own, writes nothing.
-func (s *TranscriberSuite) TestADroppedFinalLeavesItsWordsBehind() {
-	stream, err := s.client.NewStream(time.Second)
-	s.Require().NoError(err)
-	s.Require().NoError(stream.Write(speech(SampleRate)))
-	heard := stream.Last(time.Second)
-	participant := stt.Participant{ID: "p"}
-	s.transcriber.requests <- request{participant: participant, utterance: 1, audio: heard}
-	s.Equal("Two tickets to Bilbao, please.", next[stt.Transcript](&s.transcribing).Text)
-	s.server.mu.Lock()
-	s.server.words = ""
-	s.server.mu.Unlock()
-	// Utterance 1's final never came: the queue was full.
-	s.transcriber.requests <- request{participant: participant, utterance: 2, audio: heard}
-	s.transcriber.requests <- request{participant: participant, utterance: 2, final: true}
-	s.none()
 }
 
 // speech is a voice-like test signal: a falling pitch with its harmonics, swelling and
@@ -1511,6 +1032,45 @@ func TestAStreamWritesWithoutAllocating(t *testing.T) {
 		require.NoError(t, stream.Write(quiet))
 	}
 	require.Zero(t, testing.AllocsPerRun(100, func() { _ = stream.Write(quiet) }))
+}
+
+// Growing slices of an Opus stream decode to bit-identical leading PCM across completed 1 s chunks,
+// across the 255-frame (5.1 s) Ogg page boundary, and for later utterances starting mid-stream,
+// which is what lets the server's strict-causal encoder cache reuse prior chunks on every tick.
+func TestAnOpusStreamPreservesBitExactLeadingPCMAsAudioGrows(t *testing.T) {
+	stream, err := newStream(Opus, Window)
+	require.NoError(t, err)
+	written := speech(10 * SampleRate)
+
+	var prev []int16
+	at := 0
+	for _, ms := range []int{1200, 1500, 2100, 2700, 3300, 5200, 6000} {
+		end := ms * SampleRate / 1000
+		require.NoError(t, stream.Write(written[at:end]))
+		at = end
+		got := decode(t, stream.Last(time.Duration(ms)*time.Millisecond).Data)
+		if prev != nil {
+			require.Greater(t, len(got), len(prev))
+			require.Equal(t, prev, got[:len(prev)], "leading decoded PCM must stay bit-exact at %d ms", ms)
+		}
+		prev = got
+	}
+
+	// Second utterance starting mid-stream (after 6 s already written): Last(utLen) starts at a
+	// non-zero ring frame offset and must still preserve bit-exact leading PCM as it grows.
+	prev = nil
+	utStart := at
+	for _, utMs := range []int{1200, 1800, 2600, 3400} {
+		end := utStart + utMs*SampleRate/1000
+		require.NoError(t, stream.Write(written[at:end]))
+		at = end
+		got := decode(t, stream.Last(time.Duration(utMs)*time.Millisecond).Data)
+		if prev != nil {
+			require.Greater(t, len(got), len(prev))
+			require.Equal(t, prev, got[:len(prev)], "mid-stream utterance leading PCM must stay bit-exact at %d ms", utMs)
+		}
+		prev = got
+	}
 }
 
 // benchSpeech is CHORUS_ASR_WAV's audio, a 16 kHz mono 16-bit WAV, or the test signal.

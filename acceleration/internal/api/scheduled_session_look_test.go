@@ -21,9 +21,8 @@ import (
 
 // beforeItsLook is how long a delivery that waits scheduledPoll = an hour is watched for answering
 // early (past the 2 s a hardcoded default would wait), and the bound for an answer after the entry
-// moves or the call ends. On the early checks a loaded machine can only pass a broken wait; on the
-// answer waits it can fail a sound one that is slower than this.
-const beforeItsLook = 10 * time.Second
+// moves or the call ends.
+const beforeItsLook = 2500 * time.Millisecond
 
 // looksEvery has the router's deliveries look at a holding session again after d, and puts the
 // look back when the test ends. It checks the look's default first.

@@ -211,8 +211,8 @@ func (r *Notices) InsertQueued(ctx context.Context, notice *Notice, delivery Eve
 		}
 		err = tx.NewSelect().TableExpr("connector_event_destinations AS ced").
 			ColumnExpr("ced.id, ced.customer_id").
-			Join("JOIN app_organizations AS ao ON ao.app_id = ced.customer_id").
-			Where("ao.organization_id = ?", notice.OrganizationID).
+			Join("JOIN apps AS ap ON ap.id = ced.customer_id").
+			Where("ap.organization_id = ?", notice.OrganizationID).
 			Where("ced.connector_id = ?", StreamSource).
 			Scan(ctx, &destinations)
 		if err != nil || len(destinations) == 0 {

@@ -27,6 +27,7 @@ func TestTwilioTokenStartupSuite(t *testing.T) {
 // refuse every webhook Twilio sends. The error names the setting and not the token.
 func (s *TwilioTokenStartupSuite) TestATokenWithANewlineStopsTheRouter() {
 	settings := config.Defaults()
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	settings.Limits.Mode = config.LimitsOff
 	settings.Addr = "127.0.0.1:0"

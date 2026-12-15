@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -61,6 +62,7 @@ func (r *Runner) speak(ctx context.Context, spec session.Spec) (transport, error
 	greeting := spec.Greeting
 	spec.Greeting = ""
 
+	spec.Origin = session.OriginRouter
 	created, err := r.sessions.Create(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("simulation: open the conversation: %w", err)
@@ -112,7 +114,7 @@ func (w *written) Say(ctx context.Context, text string) (store.SimulationLine, e
 			answer, quiet, failure, gone := w.state()
 			switch {
 			case gone:
-				return store.SimulationLine{}, &told{"simulation: the conversation ended before the agent answered"}
+				return store.SimulationLine{}, &told{reason: "the conversation ended before the agent answered", code: errcode.ModelFailed}
 			// The agent having said something is not enough: it may be about to say the
 			// rest. Waiting until it has nothing left to do and has been quiet about it is
 			// what keeps the caller from talking over the second half of an answer.

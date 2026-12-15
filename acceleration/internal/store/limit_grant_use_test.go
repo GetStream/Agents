@@ -81,9 +81,10 @@ func (s *StoreSuite) unresolved(app string, cost int64, grant int64) Request {
 	}
 }
 
-// member records the app as seen under the organization.
+// member registers the app under the organization.
 func (s *StoreSuite) member(app, organization string) {
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &App{ID: app, OrganizationID: organization, Name: app}))
 }
 
 func (s *StoreSuite) TestARowWithoutItsOrganizationCountsTowardItsAppsGrants() {

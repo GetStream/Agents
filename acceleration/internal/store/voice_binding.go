@@ -34,6 +34,7 @@ type VoiceBinding struct {
 	// State is one of VoicePending, VoiceReady or VoiceFailed.
 	State     string    `bun:"state,notnull"`
 	Error     string    `bun:"error,notnull"`
+	ErrorCode string    `bun:"error_code,nullzero"`
 	CreatedAt time.Time `bun:"created_at,notnull"`
 	UpdatedAt time.Time `bun:"updated_at,notnull"`
 	// SyncedAt is when this provider last came back with a voice that can be spoken in,
@@ -88,6 +89,7 @@ func (r *VoiceBindings) Upsert(ctx context.Context, binding *VoiceBinding) error
 			Set("external_id = EXCLUDED.external_id").
 			Set("state = EXCLUDED.state").
 			Set("error = EXCLUDED.error").
+			Set("error_code = EXCLUDED.error_code").
 			Set("updated_at = EXCLUDED.updated_at").
 			Set("synced_at = COALESCE(EXCLUDED.synced_at, vb.synced_at)").
 			Returning("(SELECT v.customer_id FROM voices AS v WHERE v.id = vb.voice_id)").

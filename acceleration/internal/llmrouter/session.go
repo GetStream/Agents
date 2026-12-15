@@ -328,6 +328,9 @@ func label(stat *routing.Stat, params llm.ResponseParams, hedge *hedgeAttempt) {
 	stat.Attribute(routing.AttributeHedge, id)
 	kept = kept && stat.Attributes[routing.AttributeKept] != "false"
 	stat.Attribute(routing.AttributeKept, strconv.FormatBool(kept))
+	if stat.HedgeLost {
+		stat.Attribute(routing.AttributeHedgeLost, "true")
+	}
 }
 
 // Provider is the provider serving this session.
@@ -670,7 +673,7 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	}
 	alternate, fallbackErr := s.fallback(ctx, params)
 	if fallbackErr != nil {
-		return nil, stack.Wrap(routing.Join(err, fallbackErr))
+		return nil, stack.Wrap(routing.Join(fmt.Errorf("for the model %q, %w", s.config.Name(), err), fallbackErr))
 	}
 	routing.CountHandover(routing.LLM, s.config, err)
 	handed = true

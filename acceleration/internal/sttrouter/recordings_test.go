@@ -38,7 +38,7 @@ func (s *RecordingsSuite) SetupSuite() {
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	s.recordings, err = NewRecordings(Options{Config: s.config, Transcribers: transcribers})
 	s.Require().NoError(err)
 }
@@ -101,7 +101,7 @@ func (s *RecordingsSuite) TestTheHintsOfARecordingDecideWhichRecordedShortcutSer
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	recordings, err := NewRecordings(Options{Config: config, Transcribers: transcribers})
 	s.Require().NoError(err)
 
@@ -159,14 +159,14 @@ func (s *RecordingsSuite) TestAPriorityListNamingALiveShortcutIsStillRefused() {
 		Options:    options.STT{Providers: []string{"en-low-latency"}},
 	})
 
-	s.ErrorContains(err, "nothing in the priority list en-low-latency can serve this request")
+	s.ErrorContains(err, `no model in the priority list "en-low-latency" can serve the request`)
 }
 
 func (s *RecordingsSuite) TestALiveSessionOnTheEnglishShortcutStillStreamsAtFlux() {
 	registry := NewRegistry()
 	registry.Register("deepgram", func(routing.Spec) (stt.STT, error) {
 		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	router, err := New(Options{Config: s.config, Registry: registry})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -182,7 +182,7 @@ func (s *RecordingsSuite) TestMicrosoftMAITranscribe25ServesBatchRecordingsAndNo
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{provider: "deepgram", model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	transcribers.Register("microsoft", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{provider: "microsoft", model: spec.Model}, nil
 	})
@@ -221,6 +221,58 @@ func (s *RecordingsSuite) TestMicrosoftMAITranscribe25ServesBatchRecordingsAndNo
 	err = s.config.Live("microsoft/MAI-Transcribe-2.5")
 	s.ErrorContains(err, "batch model for recordings")
 	s.ErrorContains(err, "microsoft/MAI-Transcribe-2-Streaming")
+}
+
+func (s *RecordingsSuite) TestGeminiTranscribe1ServesBatchRecordingsAndNotLiveCalls() {
+	transcribers := NewTranscriberRegistry()
+	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "deepgram", model: spec.Model}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	transcribers.Register("gemini", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "gemini", model: spec.Model}, nil
+	})
+	recordings, err := NewRecordings(Options{Config: s.config, Transcribers: transcribers})
+	s.Require().NoError(err)
+
+	_, served, err := recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "gemini/gemini-transcribe-1"},
+	})
+	s.Require().NoError(err)
+	s.Equal("gemini/gemini-transcribe-1", served.Name())
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Providers: []string{"gemini"}},
+	})
+	s.Require().NoError(err)
+	s.Equal("gemini/gemini-transcribe-1", served.Name())
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "en-recorded", Mode: options.ModeSmart},
+	})
+	s.Require().NoError(err)
+	s.Equal("gemini/gemini-transcribe-1", served.Name(), "only Gemini Transcribe 1 declares smart mode on batch recordings")
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "multilingual-recorded", Languages: []string{"am"}},
+	})
+	s.Require().NoError(err)
+	s.Equal("gemini/gemini-transcribe-1", served.Name())
+
+	wantSummary := true
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "en-recorded", Summary: &wantSummary},
+	})
+	s.Require().NoError(err)
+	s.Equal("deepgram/nova-3", served.Name(), "Gemini Transcribe 1 does not claim summary")
+
+	err = s.config.Live("gemini/gemini-transcribe-1")
+	s.ErrorContains(err, "batch model for recordings")
+	s.ErrorContains(err, "gemini/gemini-transcribe-live-1")
 }
 
 // servedBy transcribes an empty recording with these options and returns the

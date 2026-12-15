@@ -73,10 +73,10 @@ func (s *ResolverSuite) TestARenewalWhoseEndpointIsRefusedTellsItsCallerOneSente
 		_, err := s.f.router(s.f.srv.Client()).Resolve(s.f.ctx, ref, core.CredentialRequest{})
 
 		s.f.endpointRefused = nil
-		s.Require().ErrorContains(err, "is not an https URL of a public host that resolves")
+		s.Require().ErrorContains(err, "must be an https URL of a public host that has a DNS record")
 		s.ErrorIs(err, reason)
 		s.NotContains(err.Error(), "the test's reason")
-		s.Contains(s.f.logs.String(), "is not an https URL of a public host that resolves: the test's reason for "+ref.ConnectionID)
+		s.Contains(s.f.logs.String(), "must be an https URL of a public host that has a DNS record: the test's reason for "+ref.ConnectionID)
 	}
 }
 
@@ -93,6 +93,24 @@ func (s *ResolverSuite) TestARefreshAfterTheClientWasRemovedMovesTheConnectionTo
 	var gone *oauth2code.ClientRemovedError
 	s.Require().ErrorAs(err, &gone)
 	s.ErrorContains(err, "OAuth client for this connector was removed; the connection needs a reconnect")
+	stored := s.f.stored(ref)
+	s.Equal(store.ConnectionNeedsReauthorization, stored.Status)
+	s.Equal(rejectedGrant, stored.LastError)
+	s.Equal(0, s.f.srv.Refreshes(), "nothing was sent")
+}
+
+// A refresh after the operator set a new client_id cannot pass, since the grant belongs to the
+// old client: the connection needs a reconnect instead of staying connected.
+func (s *ResolverSuite) TestARefreshAfterTheClientIDChangedMovesTheConnectionToNeedsReauthorization() {
+	ref := s.f.connected()
+	s.f.clientChanged.Store(true)
+	s.f.due()
+
+	_, err := s.f.router(s.f.srv.Client()).Resolve(s.f.ctx, ref, core.CredentialRequest{})
+	s.ErrorIs(err, resolver.ErrNotConnected)
+	var changed *oauth2code.ClientChangedError
+	s.Require().ErrorAs(err, &changed)
+	s.Equal(core.ClientOperator, changed.Registration)
 	stored := s.f.stored(ref)
 	s.Equal(store.ConnectionNeedsReauthorization, stored.Status)
 	s.Equal(rejectedGrant, stored.LastError)

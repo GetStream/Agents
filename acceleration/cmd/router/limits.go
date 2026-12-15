@@ -74,7 +74,7 @@ func newPolicies(settings config.Config, configs *store.Store, usageClient *usag
 	policySettings := policy.Settings{
 		Mode: settings.Limits.Mode, Usage: usageClient, Counters: counters, Holds: holds,
 		BalanceNotices: balanceNoticeEnqueuer(configs, notified, logger),
-		LimitHits:      limitHitPublisher(notices),
+		LimitHits:      limitHitPublisher(notices, settings.Limits.RefusalsByAppOrganizations),
 	}
 	enforcer, err := policy.New(configs, policySettings, logger)
 	if err != nil {
@@ -107,7 +107,8 @@ func noticeSenderOptions(settings config.Config, db *store.Store, logger *slog.L
 		return limitnotice.SenderOptions{}, false
 	}
 	return limitnotice.SenderOptions{
-		Store: db.Notices, Poster: limitnotice.NewSlack(token, channel), Environment: sandboxEnvironment(),
+		Store: db.Notices, Organizations: db.Organizations, Apps: db.Apps,
+		Poster: limitnotice.NewSlack(token, channel), Environment: sandboxEnvironment(),
 		Links:  limitnotice.Links{App: settings.Limits.AppURL, Staff: settings.Limits.StaffURL},
 		Logger: logger,
 	}, true

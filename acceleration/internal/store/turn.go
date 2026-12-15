@@ -108,7 +108,7 @@ func (r *Turns) Insert(ctx context.Context, turn Turn) error {
 		return stack.Wrap(fmt.Errorf("store: encode turn: %w", err))
 	}
 
-	key := turnsKey(turn.CustomerID, turn.AgentID)
+	key := r.store.redisKey(turnsKey(turn.CustomerID, turn.AgentID))
 	forgotten := time.Now().Add(-RecentFor).UnixMilli()
 	for _, response := range client.DoMulti(ctx,
 		client.B().Zadd().Key(key).ScoreMember().ScoreMember(float64(turn.StartedAt.UnixMilli()), string(member)).Build(),
@@ -136,7 +136,7 @@ func (r *Turns) Select(ctx context.Context, customerID, agentID string, from tim
 	if to != nil {
 		until = strconv.FormatInt(to.UnixMilli(), 10)
 	}
-	members, err := client.Do(ctx, client.B().Zrange().Key(turnsKey(customerID, agentID)).
+	members, err := client.Do(ctx, client.B().Zrange().Key(r.store.redisKey(turnsKey(customerID, agentID))).
 		Min(strconv.FormatInt(from.UnixMilli(), 10)).Max(until).Byscore().Build()).AsStrSlice()
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: call turns: %w", err))

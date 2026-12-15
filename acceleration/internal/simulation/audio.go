@@ -9,6 +9,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/loopback"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -68,7 +69,7 @@ type spoken struct {
 // converse opens a conversation out loud against the agent under test.
 func (r *Runner) converse(ctx context.Context, spec session.Spec, simulation store.Simulation) (transport, error) {
 	if r.tts == nil || r.stt == nil {
-		return nil, &told{"simulation: this deployment cannot give the caller a voice or ears"}
+		return nil, &told{reason: "this deployment cannot run audio simulations", code: errcode.NotConfigured}
 	}
 
 	held := &spoken{within: spokenWithin, lastAt: time.Now()}
@@ -110,6 +111,7 @@ func (r *Runner) converse(ctx context.Context, spec session.Spec, simulation sto
 	greeting := spec.Greeting
 	spec.Greeting = ""
 
+	spec.Origin = session.OriginRouter
 	created, err := r.sessions.Create(ctx, spec)
 	if err != nil {
 		held.Close()
@@ -162,7 +164,7 @@ func (s *spoken) Say(ctx context.Context, text string) (store.SimulationLine, er
 			answer, meant, quiet, failure, gone := s.state()
 			switch {
 			case gone:
-				return store.SimulationLine{}, &told{"simulation: the call ended before the agent answered"}
+				return store.SimulationLine{}, &told{reason: "the call ended before the agent answered", code: errcode.ModelFailed}
 			// Out loud there is a third thing to wait for: the agent may have written the
 			// whole reply and still be several seconds from the end of saying it.
 			case answer != "" && quiet >= spokenSettle && !s.created.Busy() && !s.edge.Talking():
@@ -213,7 +215,7 @@ func (s *spoken) speak(ctx context.Context, text string) (audio.PcmData, error) 
 			return audio.PcmData{}, ctx.Err()
 		case event, open := <-s.voice.Events():
 			if !open {
-				return audio.PcmData{}, &told{"simulation: the caller's voice closed mid-sentence"}
+				return audio.PcmData{}, &told{reason: "the voice of the simulated caller stopped before the end of the sentence", code: errcode.ModelFailed}
 			}
 			switch typed := event.(type) {
 			case tts.AudioChunk:
@@ -227,7 +229,7 @@ func (s *spoken) speak(ctx context.Context, text string) (audio.PcmData, error) 
 					continue
 				}
 				if len(samples) == 0 {
-					return audio.PcmData{}, &told{"simulation: the caller's voice said nothing"}
+					return audio.PcmData{}, &told{reason: "the voice of the simulated caller returned no audio", code: errcode.ModelFailed}
 				}
 				// A provider emits whatever its model produces, and the call carries
 				// 16 kHz mono, so this is where the two are reconciled.

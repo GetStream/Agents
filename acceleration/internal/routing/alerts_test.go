@@ -198,7 +198,7 @@ func (s *UsageAlertsSuite) TestUnownedSaysWhyTheRowsWaitAndWhatToCheck() {
 	described := s.named("unowned").Describe("app")
 	s.Contains(described, "joined no organization")
 	s.Contains(described, "not billed")
-	s.Contains(described, "app_organizations")
+	s.Contains(described, "apps")
 	s.Contains(described, "api_key")
 }
 

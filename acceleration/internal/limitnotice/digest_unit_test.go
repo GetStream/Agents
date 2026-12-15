@@ -260,6 +260,20 @@ func (s *DigestMessageSuite) TestAnOrganizationLinksItsStaffPage() {
 	s.Contains(message, "  • <https://staff.example.test/orgs/org-new|org-new>   reached: dashboard_reads   dashboard_reads (dashboard)\n")
 }
 
+// Defect: an organization the router knows the name of named by its id alone.
+func (s *DigestMessageSuite) TestAnOrganizationIsNamed() {
+	digest := DayDigest{Day: digestDay, Organizations: []OrganizationDay{
+		{ID: "org-new", New: true, Areas: []store.ActivityArea{answered(activity.AreaDashboardReads, "dashboard", 1)}},
+		{ID: "org-unnamed", New: true, Areas: []store.ActivityArea{answered(activity.AreaDashboardReads, "dashboard", 1)}},
+	}, Known: map[string]store.Organization{"org-new": {ID: "org-new", Name: "Acme & Co"}}}
+
+	s.Contains(digestMessage("prod", Links{Staff: "https://staff.example.test/orgs/{organization}"}, digest),
+		"  • <https://staff.example.test/orgs/org-new|org-new> (Acme & Co)   reached: dashboard_reads")
+	message := digestMessage("prod", Links{}, digest)
+	s.Contains(message, "  • `org-new` (Acme & Co)   reached: dashboard_reads")
+	s.Contains(message, "  • `org-unnamed`   reached: dashboard_reads")
+}
+
 // Defect: an organization that answered only areas that are no step of the ladder shown with a
 // leading "+" in front of them.
 func (s *DigestMessageSuite) TestAnOrganizationThatAnsweredOnlyNoStepAreaHasNoLeadingPlus() {

@@ -28,6 +28,7 @@ type InvocationLogSuite struct {
 }
 
 func TestInvocationLogSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(InvocationLogSuite))
 }
 

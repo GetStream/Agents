@@ -127,6 +127,75 @@ func (s *BridgeSuite) TestAKeywordIsReadWithoutItsCaseOrPunctuation() {
 	s.NotContains(stopWords, keywordOf("stop texting me"), "a sentence is the agent's to read")
 }
 
+// whatsAppMessages are a typed message and a tap on a button, as one WhatsApp delivery batches
+// them: the tap is found by its id beside the typed message.
+func whatsAppMessages() (typed, tap func(text string) core.InboundMessage) {
+	raw := []byte(`{"entry":[{"changes":[{"value":{"messages":[
+		{"id":"wamid.typed","type":"text"},
+		{"id":"wamid.tap","type":"button"}]}}]}]}`)
+	message := func(id string) func(text string) core.InboundMessage {
+		return func(text string) core.InboundMessage {
+			return core.InboundMessage{ConnectorID: "whatsapp", ProviderMessageID: id, Text: text, Raw: raw}
+		}
+	}
+	return message("wamid.typed"), message("wamid.tap")
+}
+
+// A tap opts out when its label starts with the word STOP or UNSUBSCRIBE, or holds OPT OUT, read
+// as a typed keyword is. Defect caught: a person who taps «Stop updates» or «Unsubscribe from All»
+// stays on the line and keeps getting templates.
+func (s *BridgeSuite) TestATapOptsOutWhenItsLabelStartsWithStopOrUnsubscribeOrHoldsOptOut() {
+	_, tap := whatsAppMessages()
+	for _, label := range []string{"Stop", "unsubscribe", "Opt-out", "OPT OUT.", "Stop updates", "Unsubscribe from All",
+		"Stop promotions", "Stop all", "Tap to opt out of reminders"} {
+		s.True(optsOut(tap(label)), label)
+	}
+}
+
+// A tap on any other label reaches the agent, even when the label is a keyword typed: «Cancel» may
+// cancel an appointment, and «Help» or «Start» answers the template. Defect caught: a person who
+// taps «Cancel» on a reminder is opted out of the line, or one who taps «Help» gets the canned
+// keyword answer and no turn.
+func (s *BridgeSuite) TestATapOnAnyOtherLabelIsNoKeyword() {
+	_, tap := whatsAppMessages()
+	for _, label := range []string{"Cancel", "End", "Quit", "STOPALL", "Revoke", "Help", "Start", "Unstop",
+		"Cancel appointment", "Don't stop", "Stopwatch", "Unsubscribed already", "Opt outside"} {
+		stop, start, help := keywordsOf(tap(label))
+		s.False(stop || start || help, label)
+		s.False(optsOut(tap(label)), label)
+	}
+}
+
+// Typed text keeps the exact-word rule whatever a tap's label does: a keyword alone is one, and a
+// sentence that starts with one is the agent's. Defect caught: the tap's looser rule applied to
+// typed text, so «Stop sending me the old address» opts the person out.
+func (s *BridgeSuite) TestTypedTextIsAKeywordOnlyWhenItIsNothingElse() {
+	typed, _ := whatsAppMessages()
+	for _, word := range []string{"Cancel", "End", "Quit", "STOPALL", "Revoke", "Stop"} {
+		s.True(optsOut(typed(word)), word)
+	}
+	_, start, _ := keywordsOf(typed("Start"))
+	s.True(start)
+	_, _, help := keywordsOf(typed("Help"))
+	s.True(help)
+	for _, text := range []string{"Stop updates", "Unsubscribe from All", "Stop sending me the old address"} {
+		stop, start, help := keywordsOf(typed(text))
+		s.False(stop || start || help, text)
+	}
+}
+
+// The claim of a dropped tap is kept per customer and per line. Defect caught: the same message id delivered to a
+// second customer, or on a second line, is taken as already claimed, and that person's opt-out is never recorded.
+func (s *BridgeSuite) TestADroppedTapIsClaimedPerCustomerAndLine() {
+	_, tap := whatsAppMessages()
+	message := tap("Stop promotions")
+	message.ProviderUnitID = "1000000000000001"
+	onAnotherLine := message
+	onAnotherLine.ProviderUnitID = "1000000000000002"
+	s.NotEqual(droppedLine("app-one", message), droppedLine("app-two", message))
+	s.NotEqual(droppedLine("app-one", message), droppedLine("app-one", onAnotherLine))
+}
+
 // Only a connector whose episode source names an opt-out channel has keywords and passes the
 // sandbox gate: SMS, WhatsApp (AI-879) and, since T62a (AI-921), iMessage, so a STOP in Slack
 // reaches the agent as before.

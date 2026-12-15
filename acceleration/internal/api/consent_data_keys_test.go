@@ -349,7 +349,7 @@ func (s *ConsentDataKeysSuite) TestWithoutDataKeysAConsentIsSealedAndAnsweredAsB
 	s.Equal(http.StatusFound, answer.Code)
 	s.Equal("https://dashboard.example/connections?connection_id="+s.connection.ID+"&status=failed", answer.Header().Get("Location"))
 	s.Equal(http.StatusBadRequest, again.Code)
-	s.Contains(again.Body.String(), "this consent is unknown, expired or already finished: start it again")
+	s.Contains(again.Body.String(), errNoAttempt.Message)
 }
 
 func (s *ConsentDataKeysSuite) TestARotatedConfigTokenIsSealedUnderTheAppsDataKey() {
@@ -512,7 +512,7 @@ func (s *ConsentDataKeysSuite) server(dataKeys *appkeys.Keys) *Server {
 
 // serverWith is server with sealer as the router's key.
 func (s *ConsentDataKeysSuite) serverWith(sealer *auth.Sealer, dataKeys *appkeys.Keys) *Server {
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: sealer, ConnectorDataKeys: dataKeys, Connectors: s.registry,
 		PublicURL: consentPublicURL, DashboardURL: consentDashboard, SlackApps: s.slackApps,
 		Logger: slog.New(slog.NewTextHandler(s.logged, nil))})
@@ -531,7 +531,7 @@ func (s *ConsentDataKeysSuite) keys(seal bool) *appkeys.Keys {
 
 // start is the app's backend starting a consent for the test's connection.
 func (s *ConsentDataKeysSuite) start(router *Server) Authorization {
-	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "")
+	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "", "")
 	s.Require().NoError(err)
 	return started
 }

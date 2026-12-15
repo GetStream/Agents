@@ -23,7 +23,7 @@ func TestATaskIsRenderedWithoutItsLastRunWhenThatCannotBeRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	rendered := server.scheduledTaskOf(ctx, store.ScheduledTask{
+	rendered := server.renderScheduledTask(ctx, store.ScheduledTask{
 		ID: "task", CustomerID: "acme", Title: "Stretch", Timezone: "UTC",
 		StartLocal: next, NextRunAt: &next, State: store.ScheduledTaskActive,
 	})

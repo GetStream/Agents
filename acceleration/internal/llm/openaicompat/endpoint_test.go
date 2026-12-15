@@ -230,8 +230,12 @@ func (s *OpenAICompatSuite) TestAServerThatSaysNothingAfterItsHeadersTimesOut() 
 func (s *OpenAICompatSuite) TestTheFirstTokenDeadlineDoesNotCutALongAnswerShort() {
 	s.frames = []string{textFrame("Hel")}
 	s.hold = make(chan struct{})
-	provider := s.provider(Options{FirstTokenTimeout: 50 * time.Millisecond})
+	// The first token has to beat the deadline for this test to say anything, and on a loaded
+	// runner the local server's headers alone have taken longer than 50ms.
+	const deadline = time.Second
+	provider := s.provider(Options{FirstTokenTimeout: deadline})
 
+	sent := time.Now()
 	stream, err := provider.Create(context.Background(), hello())
 	s.Require().NoError(err)
 	for stream.Next() {
@@ -239,7 +243,9 @@ func (s *OpenAICompatSuite) TestTheFirstTokenDeadlineDoesNotCutALongAnswerShort(
 			break
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
+	// The rest of the answer is held until the deadline has passed, when it would have cut a
+	// stream whose first token did not stop it.
+	time.Sleep(time.Until(sent.Add(deadline)) + 200*time.Millisecond)
 	close(s.hold)
 	response := drain(stream)
 

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -42,6 +42,8 @@ type ChildAgentsSuite struct {
 	offered   [][]string
 	// logged is what the router logs, for the tests about what a refused delegation logs.
 	logged *lockedLog
+	// retire deletes the parent that retiring's first reply comes from.
+	retire func()
 }
 
 func TestChildAgentsSuite(t *testing.T) {
@@ -58,6 +60,8 @@ func (s *ChildAgentsSuite) SetupSuite() {
 		{Provider: "parked", Model: "parked-model", Languages: []string{"la"}},
 		{Provider: "offering", Model: "offering-model", Languages: []string{"la"}},
 		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "retiring", Model: "retiring-model", Languages: []string{"la"}, Region: pricing.RegionEU},
+		{Provider: "answering", Model: "answering-model", Languages: []string{"la"}, Region: pricing.RegionEU},
 	}
 	s.llmFactories = func(registry *llmrouter.Registry) {
 		// Calls all three tools in its first reply, then recites what came back.
@@ -80,6 +84,15 @@ func (s *ChildAgentsSuite) SetupSuite() {
 				ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`,
 			}}}, offered: s.offer}, nil
 		})
+		// Calls one tool, ask, after the test has deleted the config it runs under.
+		registry.Register("retiring", func(routing.Spec) (llmrouter.Provider, error) {
+			return &retiringLLM{retire: s.retire, scriptedLLM: scriptedLLM{recites: true, calls: []llm.ToolCall{{
+				ID: store.NewID(), Name: "ask", Arguments: `{"input":"review"}`,
+			}}}}, nil
+		}, routing.OverrideRegion)
+		registry.Register("answering", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{reply: "answered in the eu"}, nil
+		}, routing.OverrideRegion)
 		registry.Register("chaining", func(routing.Spec) (llmrouter.Provider, error) {
 			return &chainingLLM{}, nil
 		})
@@ -89,7 +102,7 @@ func (s *ChildAgentsSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.RouterSuite.SetupSuite()
 	// The catalog, for the children that bind its connectors (child_agents_sensitive_test.go).
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 func (s *ChildAgentsSuite) SetupTest() {
@@ -291,7 +304,7 @@ func (s *ChildAgentsSuite) TestAnotherAppsAgentIsNoChild() {
 	theirs := s.text("echo/echo-model")
 	s.useApp(s.data.createApp())
 
-	s.refused([]ChildAgent{{Config: theirs, Tool: "ask"}}, "the app has no agent config")
+	s.refused([]ChildAgent{{Config: theirs, Tool: "ask"}}, "in agents[0] does not exist")
 }
 
 func (s *ChildAgentsSuite) TestAVoiceAgentIsNoChild() {
@@ -299,7 +312,7 @@ func (s *ChildAgentsSuite) TestAVoiceAgentIsNoChild() {
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "voice-" + s.utils.uuid(), "llm": "echo/echo-model"}, &voice))
 
-	s.refused([]ChildAgent{{Config: voice.Name, Tool: "ask"}}, "is not a text agent")
+	s.refused([]ChildAgent{{Config: voice.Name, Tool: "ask"}}, "must be a text agent")
 }
 
 func (s *ChildAgentsSuite) TestAVoiceAgentHasNoChildren() {
@@ -307,13 +320,13 @@ func (s *ChildAgentsSuite) TestAVoiceAgentHasNoChildren() {
 		"agents": []ChildAgent{{Config: s.textNamed("echo/echo-model"), Tool: "ask"}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure.Message, "only for text agents")
+	s.Contains(failure.Message, "only a text agent can have agents")
 }
 
 func (s *ChildAgentsSuite) TestAChildWithChildrenOfItsOwnIsRefused() {
 	middle := s.saveParent(http.StatusCreated, []ChildAgent{{Config: s.textNamed("echo/echo-model"), Tool: "ask"}})
 
-	s.refused([]ChildAgent{{Config: middle.Name, Tool: "ask"}}, "agents are one level deep")
+	s.refused([]ChildAgent{{Config: middle.Name, Tool: "ask"}}, "a child agent cannot have agents")
 }
 
 func (s *ChildAgentsSuite) TestAChildCannotHandWorkBackToItsParent() {
@@ -327,7 +340,7 @@ func (s *ChildAgentsSuite) TestAChildCannotHandWorkBackToItsParent() {
 		map[string]any{"agents": []ChildAgent{{Config: parent.Name, Tool: "back"}}})
 
 	s.Equal(http.StatusBadRequest, status, string(payload))
-	s.Contains(string(payload), "one level deep")
+	s.Contains(string(payload), "a child agent cannot have agents")
 }
 
 func (s *ChildAgentsSuite) TestAnAgentCannotHandWorkToItself() {
@@ -337,7 +350,7 @@ func (s *ChildAgentsSuite) TestAnAgentCannotHandWorkToItself() {
 		map[string]any{"agents": []ChildAgent{{Config: created.Name, Tool: "me"}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(payload), "cannot hand work to itself")
+	s.Contains(string(payload), "must not be this agent config")
 }
 
 func (s *ChildAgentsSuite) TestAChildStaysATextAgent() {
@@ -350,7 +363,7 @@ func (s *ChildAgentsSuite) TestAChildStaysATextAgent() {
 	status, payload := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+found[0].Id, map[string]any{"mode": "voice"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(payload), "stays a text agent")
+	s.Contains(string(payload), "a child agent must be a text agent")
 }
 
 func (s *ChildAgentsSuite) TestAChildKeepsItsNameWhileAParentCallsIt() {
@@ -360,7 +373,7 @@ func (s *ChildAgentsSuite) TestAChildKeepsItsNameWhileAParentCallsIt() {
 	status, payload := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+child.Id, map[string]any{"name": "renamed-" + s.utils.uuid()})
 
 	s.Equal(http.StatusBadRequest, status, "a parent names its child by name, and another config could take the old one")
-	s.Contains(string(payload), "keeps it")
+	s.Contains(string(payload), "remove it from agents first, then change the name")
 }
 
 func (s *ChildAgentsSuite) TestAChildIsNotDeletedWhileAParentCallsIt() {
@@ -376,7 +389,7 @@ func (s *ChildAgentsSuite) TestAChildIsNotDeletedWhileAParentCallsIt() {
 func (s *ChildAgentsSuite) TestTwoChildrenCannotShareATool() {
 	child := s.textNamed("echo/echo-model")
 
-	s.refused([]ChildAgent{{Config: child, Tool: "ask"}, {Config: child, Tool: "ask"}}, `two called "ask"`)
+	s.refused([]ChildAgent{{Config: child, Tool: "ask"}, {Config: child, Tool: "ask"}}, `the tool names in agents must be unique: "ask" occurs more than once`)
 }
 
 // change writes a change to a config through the config store, past the API.
@@ -577,6 +590,19 @@ type offeringLLM struct {
 func (o *offeringLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	o.offered(params.Tools)
 	return o.scriptedLLM.Create(ctx, params)
+}
+
+// retiringLLM is scriptedLLM that has the test delete the config it runs under before it first
+// answers.
+type retiringLLM struct {
+	scriptedLLM
+	retire func()
+	once   sync.Once
+}
+
+func (r *retiringLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	r.once.Do(r.retire)
+	return r.scriptedLLM.Create(ctx, params)
 }
 
 // chainedRounds is how many tool results chainingLLM reads before it answers of its own accord.

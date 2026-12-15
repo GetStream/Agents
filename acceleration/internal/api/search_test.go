@@ -74,7 +74,7 @@ func (s *SearchSuite) TestAQuestionOfNothingIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/search", SearchRequest{Query: "  "})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "nothing to look for")
+	s.Contains(failure, "must not be empty (body.query")
 }
 
 func (s *SearchSuite) TestATargetNothingAnswersToIsRefused() {
@@ -90,7 +90,7 @@ func (s *SearchSuite) TestATermTheNamedModelDoesNotTakeIsRefused() {
 		Query: "how much does a call cost", Options: &SearchOptions{Target: &target, Category: pointerTo("news")}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "routing: "+target+" does not take category")
+	s.Contains(failure, `the model "`+target+`" does not accept "category"`)
 }
 
 func (s *SearchSuite) TestATermNoListedProviderTakesIsRefused() {
@@ -99,7 +99,7 @@ func (s *SearchSuite) TestATermNoListedProviderTakesIsRefused() {
 			"down/" + failingSearchModels["down"], "broke/" + failingSearchModels["broke"]}}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "routing: no provider can express category")
+	s.Contains(failure, `no model for the request accepts "category"`)
 }
 
 func (s *SearchSuite) TestAVendorThatFailsTheQuestionIsAServerError() {
@@ -148,7 +148,7 @@ func (s *SearchSuite) TestACallerThatHangsUpMidSearchIsNoServerError() {
 	s.Require().NoError(err)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/search", bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/search"), bytes.NewReader(encoded))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.Header.Set("Content-Type", "application/json")
@@ -205,10 +205,11 @@ func (s *SearchSuite) TestARouterWithNoSearchModelIsNotConfigured() {
 	s.Contains(string(body), `"code":"not_configured"`)
 }
 
-func (s *SearchSuite) TestAnybodyHoldingTheAppsKeyMayAskAQuestion() {
+func (s *SearchSuite) TestASignedInUserOrTheBackendMayAskAQuestion() {
 	// Search is reachable from a device, unlike the other modalities: a question carries
-	// no conversation and answering one is what an agent's own tools do anyway.
-	s.assertPosture(anyAppCaller, func(as *testClient) int {
+	// no conversation and answering one is what an agent's own tools do anyway. A guest or an
+	// anonymous caller has no search.run, since each question costs the app money.
+	s.assertPosture(signedInOnly, func(as *testClient) int {
 		status, _ := as.call(http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"})
 		return status
 	})

@@ -316,3 +316,23 @@ func (s *MuseSuite) TestAudioBeforeStartIsRefused() {
 
 	s.ErrorContains(err, "not started")
 }
+
+func (s *MuseSuite) TestPushToTalkBackToBackFinalsAdvanceUtteranceAndKeepBoth() {
+	provider, err := New(Options{APIKey: "k", Mode: ModePushToTalk})
+	s.Require().NoError(err)
+
+	provider.handleMessage(serverMessage{
+		Type: messageTranscript, Transcript: "First turn.", Final: true, AudioProcessedMs: 1000,
+	})
+	provider.handleMessage(serverMessage{
+		Type: messageTranscript, Transcript: "Second turn.", Final: true, AudioProcessedMs: 2500,
+	})
+
+	heard := s.transcripts(provider)
+	s.Require().Len(heard, 2, "second push-to-talk final must not be dropped as already settled")
+	s.Equal(int64(1), heard[0].Utterance)
+	s.Equal("First turn.", heard[0].Text)
+	s.Equal(int64(2), heard[1].Utterance)
+	s.Equal("Second turn.", heard[1].Text)
+	s.True(heard[1].Final())
+}

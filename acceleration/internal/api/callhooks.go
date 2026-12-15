@@ -88,7 +88,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notConfigured("call events are not configured"))
+		writeError(w, notConfigured("call_events", "this deployment cannot take call events"))
 		return
 	}
 
@@ -108,7 +108,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 
 	eventType := getstream.GetEventType(payload)
 	if eventType == "" {
-		writeError(w, invalidRequest("could not read that call event"))
+		writeError(w, invalidRequest("the router cannot read the call event"))
 		return
 	}
 
@@ -116,7 +116,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	case getstream.EventTypeCallSessionStarted:
 		var event callEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
-			writeError(w, invalidRequest("could not read that call event"))
+			writeError(w, invalidRequest("the router cannot read the call event"))
 			return
 		}
 		// A call this router placed, or one already answered, is the shard's that holds its
@@ -131,7 +131,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	case getstream.EventTypeCallSessionEnded:
 		var event callEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
-			writeError(w, invalidRequest("could not read that call event"))
+			writeError(w, invalidRequest("the router cannot read the call event"))
 			return
 		}
 		if s.handedHome(w, r, origin, event, payload) {
@@ -148,7 +148,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	case getstream.EventTypeCallSessionParticipantJoined, getstream.EventTypeCallSessionParticipantLeft:
 		var event callEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
-			writeError(w, invalidRequest("could not read that call event"))
+			writeError(w, invalidRequest("the router cannot read the call event"))
 			return
 		}
 		if s.handedHome(w, r, origin, event, payload) {
@@ -156,7 +156,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 		}
 		if !s.phoneJoinedOrLeft(r, origin, eventType, event) {
 			// Stream delivers it again, which a join or leave already recorded is nothing to.
-			writeError(w, unavailable("could not record that call event"))
+			writeError(w, unavailable("the router could not record the call event: send it again"))
 			return
 		}
 
@@ -196,7 +196,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 		// send a worker to a call its caller has left, so it is dropped as before.
 		if at := eventTime(event.CreatedAt); !at.IsZero() && time.Since(at) <= arrivingCallRetryFor {
 			s.logger.Warn("could not tell whether the router placed a call, asking for it again", "cid", event.CallCid, "error", err)
-			writeError(w, unavailable("could not tell whose call this is"))
+			writeError(w, unavailable("the router cannot check now if it placed the call: send the event again"))
 			return false
 		}
 		s.logger.Error("dropped an arriving call: could not tell whether the router placed it", "cid", event.CallCid, "error", err)
@@ -213,10 +213,18 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 	// another app rings somebody else's phone.
 	// A number attached today names each caller's call for the session answering it and
 	// puts itself on the call; one attached before that names a call of its own.
-	custom := customOf(event.Call.Custom)
+	custom := extractCustomFields(event.Call.Custom)
 	rung, fresh := custom[phone.NumberKey]
 	var number store.PhoneNumber
 	if fresh {
+		// In deployment mode, any call in the shared Stream app can set custom.phone_number.
+		// Require an actual SIP phone participant before routing by custom.phone_number so a
+		// regular video call cannot hijack another tenant's number, agent, or billing.
+		if extractPhoneCaller(event).number == "" {
+			s.logger.Warn("ignored an arriving call claiming a phone number without a SIP phone participant",
+				"call", event.CallCid, "stream_app", origin.app)
+			return true
+		}
 		number, err = s.store.NumberRungInApp(r.Context(), origin.scope(), rung)
 	} else {
 		number, err = s.store.NumberByCallInApp(r.Context(), origin.scope(), callType, callID)
@@ -279,7 +287,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 	// session, however often or late this is delivered; a delivery another node handed over
 	// was opened there, unless it was handed to this node's shard before it was opened.
 	if s.phone != nil && (!node.Forwarded(r.Context()) || node.HandedToShard(r.Context())) {
-		caller := phoneCallerOf(event)
+		caller := extractPhoneCaller(event)
 		s.phone.OpenLeg(r.Context(), routing.Owner{
 			CustomerID:  number.CustomerID,
 			Attribution: routing.Attribution{APIKey: routing.OriginPhoneInbound},
@@ -344,7 +352,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 		CallID:       callID,
 		CallType:     callType,
 		CalledNumber: number.E164,
-		CallerNumber: callerOf(event),
+		CallerNumber: extractCallEventCaller(event),
 		Custom:       custom,
 		At:           time.Now().UTC(),
 	}
@@ -404,6 +412,7 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 	spec.Tags = tags
 	// Before Create: the manager picks the Stream app the agent joins in from this pin.
 	s.pinHook(origin, number.CustomerID, event.CallCid)
+	spec.Origin = session.OriginRouter
 	created, err := sessions.Create(ctx, spec)
 	if errors.Is(err, session.ErrSessionExists) {
 		// Delivered again: deployment mode acts on every delivery. Refusing would hang up
@@ -523,19 +532,19 @@ func (s *Server) endCallEpisodes(r *http.Request, origin hookOrigin, event callE
 	}
 }
 
-// callerOf reads the calling number off the SIP participant the routing rule named.
+// extractCallEventCaller reads the calling number off the SIP participant the routing rule named.
 //
 // It is empty when the caller has not been added to the session yet, which is normal: the
 // call is dispatched the moment it starts, and the agent joining it will see the participant
 // whether or not this did.
-func callerOf(event callEvent) string {
-	return phoneCallerOf(event).number
+func extractCallEventCaller(event callEvent) string {
+	return extractPhoneCaller(event).number
 }
 
-// phoneNumberOf is phone.CallerNumber in E.164, as every other number in the API is, when the
+// parsePhoneNumber is phone.CallerNumber in E.164, as every other number in the API is, when the
 // carrier wrote it with 00 for the plus. One that does not say it is international is kept as
 // it came, since its country cannot be told.
-func phoneNumberOf(participantID string) (string, bool) {
+func parsePhoneNumber(participantID string) (string, bool) {
 	number, ok := phone.CallerNumber(participantID)
 	if person, err := omnichannel.Phone(number); ok && err == nil {
 		return person.Address, true
@@ -549,13 +558,13 @@ type phoneCaller struct {
 	UserSessionID string
 }
 
-// phoneCallerOf is the first phone among the participants an event lists, or nobody.
-func phoneCallerOf(event callEvent) phoneCaller {
+// extractPhoneCaller is the first phone among the participants an event lists, or nobody.
+func extractPhoneCaller(event callEvent) phoneCaller {
 	if event.Call.Session == nil {
 		return phoneCaller{}
 	}
 	for _, participant := range event.Call.Session.Participants {
-		if caller, ok := phoneNumberOf(participant.User.ID); ok {
+		if caller, ok := parsePhoneNumber(participant.User.ID); ok {
 			return phoneCaller{number: caller, UserSessionID: participant.UserSessionID}
 		}
 	}
@@ -586,7 +595,7 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	participant := event.Participant.UserSessionID
 	var err error
 	if eventType == getstream.EventTypeCallSessionParticipantJoined {
-		number, _ := phoneNumberOf(event.Participant.User.ID)
+		number, _ := parsePhoneNumber(event.Participant.User.ID)
 		err = s.phone.Connect(r.Context(), origin.scope(), callType, callID, event.SessionID, participant, number,
 			eventTime(event.CreatedAt))
 	} else {
@@ -600,12 +609,12 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	return true
 }
 
-// customOf narrows the call's custom data to the strings a worker can read.
+// extractCustomFields narrows the call's custom data to the strings a worker can read.
 //
 // Stream takes arbitrary JSON there, but everything this service puts on a call is a string,
 // and passing nested objects through the socket would make the field's type depend on who
 // set it.
-func customOf(custom map[string]any) map[string]string {
+func extractCustomFields(custom map[string]any) map[string]string {
 	if len(custom) == 0 {
 		return nil
 	}

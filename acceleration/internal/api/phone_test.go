@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,8 +74,7 @@ func (s *PhoneSuite) TestSearchingAtAVendorNobodyHasWrittenYetIsNotConfigured() 
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), `"code":"not_configured"`)
-	s.Contains(string(body), "not implemented")
-	s.Contains(string(body), "bics")
+	s.Contains(string(body), `this deployment cannot search numbers of the vendor \"bics\"`)
 }
 
 func (s *PhoneSuite) TestBuyingAtAVendorNobodyHasWrittenYetIsNotConfigured() {
@@ -108,7 +108,7 @@ func (s *PhoneSuite) TestSearchingAtAVendorThatIsNotOneIsRefused() {
 		"/v1/phone/numbers/available?vendor=carrier-pigeon&country=US", nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "not a known vendor")
+	s.Contains(failure, `the vendor "carrier-pigeon" does not exist`)
 }
 
 func (s *PhoneSuite) TestSearchingEveryVendorSaysNoneCanBeAsked() {
@@ -134,6 +134,15 @@ func (s *PhoneSuite) TestAnAppThatHasBoughtNothingHoldsNoNumbers() {
 	s.Empty(numbers)
 }
 
+func (s *PhoneSuite) TestANumberTheAppDoesNotHoldIsNotFoundWithTheNumber() {
+	number := s.utils.number()
+
+	status, failure := s.serverClient.failure(http.MethodDelete, "/v1/phone/numbers/"+number, nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(`the phone number "`+number+`" does not exist`, failure)
+}
+
 func (s *PhoneSuite) TestANumberCannotBeBoughtWithLabelsTheRollupsCannotCarry() {
 	// A key longer than the rollups index is refused before the vendor is called, so a
 	// number is never bought under a label nothing can be reported on.
@@ -150,7 +159,7 @@ func (s *PhoneSuite) TestASearchOutsideTheUSAndCanadaIsTheClientsToChange() {
 	status, failure := s.serverClient.failure(http.MethodGet, "/v1/phone/numbers/available?country=GB", nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "US and Canada")
+	s.Equal(`numbers in the country "GB" are not for sale: use "US" or "CA"`, failure)
 }
 
 func (s *PhoneSuite) TestANumberInJamaicaIsNotBoughtThoughTheRequestSaysUS() {
@@ -159,7 +168,7 @@ func (s *PhoneSuite) TestANumberInJamaicaIsNotBoughtThoughTheRequestSaysUS() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "US and Canada")
+	s.Contains(failure, "are not for sale")
 }
 
 func (s *PhoneSuite) TestBuyingWithoutSayingWhatToBuyIsRefused() {
@@ -174,7 +183,7 @@ func (s *PhoneSuite) TestACallCannotRingForLessThanNoTime() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "less than no time")
+	s.Contains(failure, "must be 0 or higher")
 }
 
 func (s *PhoneSuite) TestACallCannotNameTheNumberItRangUnder() {
@@ -300,7 +309,7 @@ func (s *PhoneSuite) TestTheAnswerPathIsReachedByAVendorThatHasNoCustomerToName(
 
 	s.Equal(http.StatusConflict, status)
 	s.Contains(string(body), `"code":"conflict"`)
-	s.Contains(string(body), "not waiting to be answered")
+	s.Contains(string(body), "the call with this token is not waiting for an answer")
 }
 
 func (s *PhoneSuite) TestOnlyTheAppsOwnBackendMayBuyNumbers() {
@@ -381,7 +390,8 @@ type CallStatusSuite struct {
 }
 
 func TestCallStatusSuite(t *testing.T) {
-	runSuite(t, new(CallStatusSuite))
+	// A database of its own: one of its tests puts a trigger on call_legs.
+	runSuite(t, &CallStatusSuite{RouterSuite: RouterSuite{database: "call_status"}})
 }
 
 // unreachableVendor is where the suite's vendors are pointed: port 1 on this host refuses
@@ -488,7 +498,8 @@ func (s *CallStatusSuite) TestACallIntoASessionWhoseCallCarriesOtherCustomIsAnIn
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal("invalid_request", answered.Error.Code)
-	s.Contains(answered.Error.Message, "already carries other custom data")
+	s.Equal("the call of the session already has other custom data: remove custom or use a new session",
+		answered.Error.Message)
 }
 
 func (s *CallStatusSuite) TestATwilioStatusIsReachedWithoutACustomer() {
@@ -550,7 +561,7 @@ func (s *CallStatusSuite) TestAMachineReportForATokenNoCallWaitsOnIsAConflict() 
 
 	s.Equal(http.StatusConflict, status)
 	s.Contains(failure, `"code":"conflict"`)
-	s.Contains(failure, "that call is not waiting for its status")
+	s.Contains(failure, "the call with this token is not waiting for a status")
 }
 
 func (s *CallStatusSuite) TestAMachineReportThatCannotBeReadIs400() {
@@ -559,13 +570,13 @@ func (s *CallStatusSuite) TestAMachineReportThatCannotBeReadIs400() {
 	status, failure := s.postMachine(token, url.Values{"CallSid": {"CA1"}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "AnsweredBy")
+	s.Contains(failure, "the router cannot read the machine report")
 }
 
 // hangsUpOnMachines opens on sessions a placed call's session whose plan is to hang up on an
 // answering machine, with a call kept for it, and returns its id and the call's token.
 func (s *CallStatusSuite) hangsUpOnMachines(sessions *session.Manager) (string, string) {
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: s.customerID(),
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(),
 		Phone: &session.PhoneSpec{VendorCallID: "CA1"}, Voicemail: &session.VoicemailPlan{},
 		Attribution: routing.Attribution{APIKey: "key-phone"}})
 	s.Require().NoError(err)
@@ -627,7 +638,7 @@ func (s *CallStatusSuite) TestAStatusPostForATokenNoCallWaitsOnIsAConflict() {
 
 	s.Equal(http.StatusConflict, status)
 	s.Contains(failure, `"code":"conflict"`)
-	s.Contains(failure, "that call is not waiting for its status")
+	s.Contains(failure, "the call with this token is not waiting for a status")
 }
 
 func (s *CallStatusSuite) TestAStatusPostOnARouterWithoutTelephonyIsNotConfigured() {
@@ -640,7 +651,7 @@ func (s *CallStatusSuite) TestAStatusPostOnARouterWithoutTelephonyIsNotConfigure
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `"code":"not_configured"`)
-	s.Contains(failure, "telephony is not configured")
+	s.Contains(failure, "this deployment has no telephony")
 }
 
 func (s *CallStatusSuite) TestAPlanFetchOnARouterWithoutTelephonyIsNotConfigured() {
@@ -653,7 +664,7 @@ func (s *CallStatusSuite) TestAPlanFetchOnARouterWithoutTelephonyIsNotConfigured
 
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"code":"not_configured"`)
-	s.Contains(string(body), "telephony is not configured")
+	s.Contains(string(body), "this deployment has no telephony")
 }
 
 func (s *CallStatusSuite) TestAStatusThatCannotBeReadIs400() {
@@ -742,7 +753,7 @@ func (s *CallStatusSuite) TestADeviceIsNotShownTheCallOutcome() {
 func (s *CallStatusSuite) TestABusyStatusEndsItsSessionBeforeTheStartTimeout() {
 	// The suite's vendors have no credentials to place a call with, so the session is opened
 	// as the phone service opens one, by the manager.
-	opened, err := s.manager.Create(context.Background(), session.Spec{CustomerID: s.customerID(),
+	opened, err := s.manager.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(),
 		Phone: &session.PhoneSpec{VendorCallID: "CA1"}, Attribution: routing.Attribution{APIKey: "key-phone"}})
 	s.Require().NoError(err)
 	token, _ := s.placedFor(opened.ID())
@@ -756,7 +767,7 @@ func (s *CallStatusSuite) TestABusyStatusEndsItsSessionBeforeTheStartTimeout() {
 // openedHere is a session on the suite's node opened as the phone service opens one for a
 // placed call. The suite's vendors have no credentials to place a call with.
 func (s *CallStatusSuite) openedHere() string {
-	opened, err := s.manager.Create(context.Background(), session.Spec{CustomerID: s.customerID(),
+	opened, err := s.manager.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(),
 		Phone: &session.PhoneSpec{VendorCallID: "CA1"}, Attribution: routing.Attribution{APIKey: "key-phone"}})
 	s.Require().NoError(err)
 	return opened.ID()
@@ -818,7 +829,7 @@ func (s *CallStatusSuite) TestAnotherNodeDoesNotTakeTheSuitesUnansweredCalls() {
 // as the phone service opens one for a placed call. Each of adjust changes the node's options.
 func (s *CallStatusSuite) peerHolding(logged *lockedLog, adjust ...func(*Options)) (*httptest.Server, *session.Manager, string) {
 	other, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.NewTextHandler(logged, nil)), adjust...)
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: s.customerID(),
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(),
 		Phone: &session.PhoneSpec{VendorCallID: "CA1"}, Attribution: routing.Attribution{APIKey: "key-phone"}})
 	s.Require().NoError(err)
 	return other, sessions, opened.ID()
@@ -968,7 +979,7 @@ func (s *CallStatusSuite) TestANodeThatCannotReadTheStoredCallKeepsTheSession() 
 	closed := s.phoneOnAClosedStore()
 	_, server, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.NewTextHandler(logged, nil)),
 		func(options *Options) { options.Phone = closed })
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: s.customerID(),
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(),
 		Phone: &session.PhoneSpec{VendorCallID: "CA1"}, Attribution: routing.Attribution{APIKey: "key-phone"}})
 	s.Require().NoError(err)
 	s.busy(opened.ID())
@@ -1100,7 +1111,7 @@ func (s *CallStatusSuite) TestLeavingAMessageOnASpeechToSpeechAgentIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status, "%s", payload)
-	s.Contains(string(payload), "cannot say a fixed voicemail message")
+	s.Contains(string(payload), `a speech-to-speech agent cannot leave a voicemail message: set action to \"hang_up\"`)
 }
 
 func (s *CallStatusSuite) TestAVoicemailMessageOver1000CharactersIsRefused() {
@@ -1286,7 +1297,7 @@ func (s *PhoneSuite) TestTheRefusedDeleteSaysHowToFreeTheConfig() {
 	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), first, config))
 
 	_, failure := s.serverClient.failure(http.MethodDelete, "/v1/agents/configs/"+config, nil)
-	s.Contains(failure, "number "+first+" answers")
+	s.Contains(failure, "the phone number "+strconv.Quote(first)+" uses this agent config")
 	s.Contains(failure, "DELETE /v1/phone/numbers/{e164}/agent")
 
 	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), second, config))
@@ -1308,7 +1319,7 @@ func (s *PhoneSuite) TestANumberThatIsNotAttachedCannotBeGivenAnAgent() {
 		SetNumberAgentRequest{ConfigId: &config})
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(failure, "attach the number first")
+	s.Equal("the phone number is not attached: attach it first", failure)
 }
 
 func (s *PhoneSuite) TestANumberAttachedToACallOfItsOwnCannotBeGivenAnAgent() {
@@ -1449,24 +1460,24 @@ func (s *CallStatusSuite) TestACallCannotBeRoutedIntoACallDispatchedToAnotherCus
 	status, payload := s.callInto(theirs)
 
 	s.Equal(http.StatusConflict, status, payload)
-	s.Contains(payload, "session_id is taken")
+	s.Contains(payload, "the session_id is already in use")
 }
 
-// A call to a vendor nothing answers is phone_vendor_failed: one let past the router's own checks.
+// A call to a vendor nothing answers is call_not_confirmed: one let past the router's own checks.
 func (s *CallStatusSuite) TestACallMayBeRoutedIntoACallDispatchedToTheCaller() {
 	s.useApp(s.data.createApp())
 
 	status, payload := s.callInto(s.arrivedFor(s.customerID()))
 
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 }
 
 // An incognito session has no row, so only the node running it says whose its call is.
 func (s *CallStatusSuite) TestACallCannotBeRoutedIntoAnotherCustomersSessionOnAnotherNode() {
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: "customer-" + s.utils.uuid(), Text: true,
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: "customer-" + s.utils.uuid(), Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.Require().NoError(err)
 
@@ -1478,14 +1489,14 @@ func (s *CallStatusSuite) TestACallCannotBeRoutedIntoAnotherCustomersSessionOnAn
 func (s *CallStatusSuite) TestACallMayBeRoutedIntoTheCallersSessionOnAnotherNode() {
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: s.customerID(), Text: true,
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.Require().NoError(err)
 
 	status, payload := s.callInto(opened.ID())
 
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 }
 
 func (s *CallStatusSuite) TestASessionCannotBeCreatedOnACallDispatchedToAnotherCustomer() {
@@ -1505,7 +1516,7 @@ func (s *CallStatusSuite) TestASessionMayBeCreatedOnACallDispatchedToItsCustomer
 func (s *CallStatusSuite) TestASessionCannotBeCreatedUnderTheIdOfAnotherCustomersOnAnotherNode() {
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: "customer-" + s.utils.uuid(), Text: true,
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: "customer-" + s.utils.uuid(), Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.Require().NoError(err)
 	id := opened.ID()
@@ -1519,7 +1530,7 @@ func (s *CallStatusSuite) TestASessionMayBeCreatedUnderTheNameOfAnotherAppsCall(
 	theirs := s.arrivedFor("customer-" + s.utils.uuid())
 	s.giveApp(s.customerID(), streamAppID(), "key-"+s.customerID())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: "customer-" + s.utils.uuid(), Text: true,
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: "customer-" + s.utils.uuid(), Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.Require().NoError(err)
 
@@ -1535,7 +1546,7 @@ func (s *CallStatusSuite) TestACallCannotBeRoutedIntoASessionOfTheDeploymentsApp
 	s.giveApp(theirs, suiteStreamApp, "key-"+theirs)
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
 	hold := func(customer string) string {
-		opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: customer, Text: true,
+		opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: customer, Text: true,
 			Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 		s.Require().NoError(err)
 		return opened.ID()
@@ -1562,7 +1573,7 @@ func (s *CallStatusSuite) TestASessionOfNoStreamAppIsOnNoCallOfAnothers() {
 	s.stream.Invalidate(s.customerID())
 	s.T().Cleanup(func() { s.setApps(theirs, func(apps *suiteApps) { apps.perApp = false; apps.nowhere = nil }) })
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: theirs, Text: true,
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: theirs, Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.Require().NoError(err)
 	request := textSession(pointerTo(opened.ID()))
@@ -1574,7 +1585,7 @@ func (s *CallStatusSuite) TestASessionOfNoStreamAppIsOnNoCallOfAnothers() {
 func (s *CallStatusSuite) TestASessionMayBeCreatedUnderTheIdOfTheCallersOnAnotherNode() {
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened, err := sessions.Create(context.Background(), session.Spec{CustomerID: s.customerID(), Text: true,
+	opened, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.Require().NoError(err)
 	request := textSession(pointerTo(opened.ID()))
@@ -1585,7 +1596,7 @@ func (s *CallStatusSuite) TestASessionMayBeCreatedUnderTheIdOfTheCallersOnAnothe
 
 // heldOn opens an incognito session of a customer's with sessions, in writing.
 func heldOn(sessions *session.Manager, customer, id string) error {
-	_, err := sessions.Create(context.Background(), session.Spec{CustomerID: customer, ID: id, Text: true,
+	_, err := sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: customer, ID: id, Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	return err
 }
@@ -1613,6 +1624,7 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, "CREATE OR REPLACE FUNCTION slow_call() RETURNS trigger AS $$ BEGIN IF NEW.customer_id = '"+s.customerID()+
 		"' THEN PERFORM pg_sleep(1); END IF; RETURN NEW; END $$ LANGUAGE plpgsql")
 	s.Require().NoError(err)
@@ -1628,9 +1640,10 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 		status, _ := s.callInto(id)
 		called <- status
 	}()
+	// Other suites sleep in triggers of their own, so the wait is for a statement that names this customer.
 	s.Require().Eventually(func() bool {
 		var asleep bool
-		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())").Scan(ctx, &asleep))
+		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE ?)", "%'"+s.customerID()+"'%").Scan(ctx, &asleep))
 		return asleep
 	}, settleFor, 5*time.Millisecond)
 
@@ -1644,7 +1657,7 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 func (s *CallStatusSuite) TestASessionResumedInAnotherAppIsRefusedACallOfAnotherCustomersThere() {
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	spec := session.Spec{CustomerID: s.customerID(), Text: true, PersistConversation: true, Caller: routing.Caller{UserID: "user-" + s.utils.uuid()},
+	spec := session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), Text: true, PersistConversation: true, Caller: routing.Caller{UserID: "user-" + s.utils.uuid()},
 		AgentID: "agent-" + s.utils.uuid(), Attribution: routing.Attribution{APIKey: "key"}}
 	first, err := sessions.Create(context.Background(), spec)
 	s.Require().NoError(err)
@@ -1674,7 +1687,7 @@ func (s *CallStatusSuite) TestACallIsLeftWhenItsSessionEnds() {
 	s.Require().NoError(heldOn(sessions, mine, id))
 	s.ErrorIs(heldOn(s.manager, "customer-"+s.utils.uuid(), id), session.ErrSessionExists)
 	s.Require().True(sessions.Close(id, session.Owner{CustomerID: mine, Kind: auth.KindServer}))
-	failing := session.Spec{CustomerID: mine, ID: id, Text: true, PersistConversation: true, ConversationID: "agent:" + s.utils.uuid(), Attribution: routing.Attribution{APIKey: "key"}}
+	failing := session.Spec{Origin: session.OriginBackend, CustomerID: mine, ID: id, Text: true, PersistConversation: true, ConversationID: "agent:" + s.utils.uuid(), Attribution: routing.Attribution{APIKey: "key"}}
 	_, err := sessions.Create(context.Background(), failing)
 	s.Require().Error(err)
 
@@ -1684,7 +1697,7 @@ func (s *CallStatusSuite) TestACallIsLeftWhenItsSessionEnds() {
 func (s *CallStatusSuite) TestASessionOfAMintedIdOrReopenedIsAskedNothing() {
 	s.useApp(s.data.createApp())
 	theirs := s.arrivedFor("customer-" + s.utils.uuid())
-	spec := session.Spec{CustomerID: s.customerID(), ID: theirs, Text: true, Incognito: true, Attribution: routing.Attribution{APIKey: "key"}}
+	spec := session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), ID: theirs, Text: true, Incognito: true, Attribution: routing.Attribution{APIKey: "key"}}
 	_, err := s.manager.Create(context.Background(), spec)
 	s.Require().ErrorIs(err, session.ErrSessionExists)
 
@@ -1692,7 +1705,7 @@ func (s *CallStatusSuite) TestASessionOfAMintedIdOrReopenedIsAskedNothing() {
 	minted, err := s.manager.Create(context.Background(), spec)
 	s.Require().NoError(err)
 	s.Require().True(s.manager.Close(minted.ID(), session.OwnerOf(minted.Spec())))
-	kept := session.Spec{CustomerID: s.customerID(), Text: true, PersistConversation: true, Caller: routing.Caller{UserID: "user-" + s.utils.uuid()},
+	kept := session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), Text: true, PersistConversation: true, Caller: routing.Caller{UserID: "user-" + s.utils.uuid()},
 		AgentID: "agent-" + s.utils.uuid(), Attribution: routing.Attribution{APIKey: "key"}}
 	first, err := s.manager.Create(context.Background(), kept)
 	s.Require().NoError(err)
@@ -1786,7 +1799,7 @@ func (s *CallStatusSuite) TestADirectoryThatDoesNotAnswerHoldsUpNoSession() {
 	s.Require().ErrorAs(refusedRequest(err), &answer)
 	s.Equal(ErrorTypeUnavailable, answer.Type)
 	s.NoError(heldOn(sessions, s.customerID(), ""))
-	_, err = sessions.Create(context.Background(), session.Spec{CustomerID: s.customerID(), ID: s.utils.uuid(), MintedID: true, Text: true,
+	_, err = sessions.Create(context.Background(), session.Spec{Origin: session.OriginBackend, CustomerID: s.customerID(), ID: s.utils.uuid(), MintedID: true, Text: true,
 		Incognito: true, Attribution: routing.Attribution{APIKey: "key"}})
 	s.NoError(err)
 	s.Less(time.Since(began), 10*time.Second)
@@ -1805,7 +1818,7 @@ func (s *CallStatusSuite) TestADirectoryThatDoesNotAnswerHoldsUpNoSession() {
 	status, payload := s.callInto(s.utils.uuid())
 	s.Less(time.Since(began), 2900*time.Millisecond)
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "could not tell whose call")
+	s.Contains(payload, "the router cannot check the owner of the call now")
 	s.Contains(s.logged.String(), "refused a phone call: could not tell whose its call is")
 }
 
@@ -1813,7 +1826,8 @@ func (s *CallStatusSuite) TestADirectoryThatDoesNotAnswerHoldsUpNoSession() {
 func (s *CallStatusSuite) sessionsWith(directory *node.Directory) *session.Manager {
 	logger := slog.New(slog.NewTextHandler(s.logged, nil))
 	sessions, err := session.NewManager(session.ManagerOptions{
-		LLM: s.streams.LLM, Conversations: s.conversations, Stream: s.stream, Store: s.store, AgentLog: s.agentLog(s.store, logger), Directory: directory, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         s.streams.LLM, Conversations: s.conversations, Stream: s.stream, Store: s.store, AgentLog: s.agentLog(s.store, logger), Directory: directory, Logger: logger,
 		Writer: s.routerWriter(s.store, s.live, nil, logger),
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return &silentEdge{inbound: make(chan agent.InboundAudio, 4)}, nil

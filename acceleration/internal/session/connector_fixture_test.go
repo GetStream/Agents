@@ -66,6 +66,26 @@ type connectorFixture struct {
 // by internal/api's ChatLoginsSuite (AI-990).
 type consented struct{ core.Scheme }
 
+var migratedDBs sync.Map
+
+type migratedDB struct {
+	once sync.Once
+	err  error
+}
+
+func migrateSharedOnce(ctx context.Context, db *store.Store) error {
+	var name string
+	if err := db.GlobalDB().QueryRowContext(ctx, "SELECT current_database()").Scan(&name); err != nil {
+		return err
+	}
+	v, _ := migratedDBs.LoadOrStore(name, &migratedDB{})
+	entry := v.(*migratedDB)
+	entry.once.Do(func() {
+		entry.err = db.Migrate(ctx)
+	})
+	return entry.err
+}
+
 func (s *connectorFixture) SetupSuite() {
 	dsn := os.Getenv("ROUTER_POSTGRES_DSN")
 	if dsn == "" {
@@ -74,7 +94,7 @@ func (s *connectorFixture) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(dsn)
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 
@@ -92,6 +112,8 @@ func (s *connectorFixture) SetupSuite() {
 	s.manager = s.managerWith(fixtureRequestTimeout)
 }
 
+const testLoginPoll = 100 * time.Millisecond
+
 // managerWith is a manager whose connections' clients bound each request by requestTimeout,
 // as connectorHTTPTimeout does in the router. egress refuses loopback, so the clients reach
 // the provider over its own transport.
@@ -105,7 +127,7 @@ func (s *connectorFixture) managerWith(requestTimeout time.Duration) *Manager {
 	invocations := newInvocationRecorder(s.store, logger)
 	s.T().Cleanup(invocations.Close)
 	return &Manager{logger: logger, invocations: invocations, options: ManagerOptions{
-		Store: s.store, Logger: logger, Connectors: Connectors{Registry: s.registry, Transports: transports},
+		Store: s.store, Logger: logger, Connectors: Connectors{Registry: s.registry, Transports: transports, LoginPoll: testLoginPoll},
 		Sandboxes: metered.NewSandboxes(metered.SandboxesOptions{Logger: logger}),
 	}}
 }
@@ -220,7 +242,7 @@ func required(binding store.ConnectorBinding) store.ConnectorBinding {
 
 // spec is a session of config for a verified end user, choosing connections by alias.
 func (s *connectorFixture) spec(config store.AgentConfig, user string, chosen map[string]string) Spec {
-	spec := Spec{CustomerID: s.customerID, ConfigID: config.ID, ConnectorBindings: config.Connectors,
+	spec := Spec{Origin: OriginOf(routing.Caller{UserID: user}.ServerSide, auth.KindAuthenticated), CustomerID: s.customerID, ConfigID: config.ID, ConnectorBindings: config.Connectors,
 		Caller: routing.Caller{UserID: user}, CallerKind: auth.KindAuthenticated}
 	for alias, id := range chosen {
 		spec.ConnectorSelections = append(spec.ConnectorSelections, ConnectorSelection{Name: alias, ConnectionID: id})

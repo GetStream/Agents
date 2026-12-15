@@ -20,11 +20,18 @@ type ResumeHistories interface {
 
 // restoring is ctx with the session's resume_history applied to every conversation it
 // reads back, and a thread channel's history cut at the boundary of its number's link
-// (store.UserPhones.ThreadHistorySince). A session asking for nothing, on no linked number's thread, gets
+// (store.UserPhones.ThreadHistorySince). A session asking for nothing, on no thread, gets
 // ctx as it was, and the default with it. The boundary that cannot be read refuses the session:
 // it is the linked user's word on what they may be told.
+//
+// A thread session gets its replies back with their tool calls unless include_tools is set
+// at some level or the session offers no tools (Manager.Create). Each message in a thread
+// opens a new session, so without the calls the model reads its own earlier "I have
+// scheduled your reminder" with no tool call before it, and copies that answer instead of
+// calling the tool again.
 func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, error) {
 	asked := spec.ResumeHistory
+	tools := asked.Tools() || spec.Thread && asked.IncludeTools == nil
 	var since time.Time
 	if spec.Thread && m.options.Store != nil {
 		var err error
@@ -32,15 +39,22 @@ func (m *Manager) restoring(ctx context.Context, spec Spec) (context.Context, er
 			return nil, err
 		}
 	}
-	if asked == (store.ResumeHistory{}) && since.IsZero() {
+	if asked == (store.ResumeHistory{}) && since.IsZero() && !tools {
 		return ctx, nil
 	}
 	restore := persistent.Restore{MaxMessages: asked.MaxMessages, MaxRunes: asked.MaxCharacters, Since: since}
-	if asked.Tools() && m.options.Store != nil {
+	if tools && m.options.Store != nil {
 		restore.Recorded = recordedConversation{store: m.options.Store, customerID: spec.CustomerID, logger: m.logger,
-			reader: store.SessionOwner{UserID: spec.Caller.UserID, CallerKind: string(spec.CallerKind)}}
+			reader: store.SessionOwner{UserID: spec.Caller.UserID, CallerKind: string(spec.CallerKind)}, ownOnly: spec.Thread}
 	}
 	return persistent.WithRestore(ctx, restore), nil
+}
+
+// textOnly is history without the tool calls and results a restore replayed into it (roundsOf).
+func textOnly(history []llm.Message) []llm.Message {
+	return slices.DeleteFunc(slices.Clone(history), func(m llm.Message) bool {
+		return m.Role == llm.ToolResult || len(m.ToolCalls) > 0 && m.Content == ""
+	})
 }
 
 // recordedConversation is what a customer's sessions recorded about a conversation.
@@ -54,11 +68,15 @@ type recordedConversation struct {
 	// reader is the owner of the session this conversation is read for. A read for its own
 	// sessions finds only the replies those sessions wrote.
 	reader store.SessionOwner
+	// ownOnly reads only the reader's own sessions, on any page. A thread is answered by the
+	// router's own sessions, and a backend may open a session on it for one of its users, whose
+	// tools run with that user's connections. Their results are not for the thread's next session.
+	ownOnly bool
 }
 
 func (r recordedConversation) Rounds(ctx context.Context, cid string, turns []string, own bool) map[string][]llm.Message {
 	var owner *store.SessionOwner
-	if own {
+	if own || r.ownOnly {
 		owner = &r.reader
 	}
 	replies, err := r.store.Responses.Replies(ctx, r.customerID, cid, turns, owner)
@@ -80,7 +98,11 @@ func (r recordedConversation) Rounds(ctx context.Context, cid string, turns []st
 }
 
 func (r recordedConversation) Opening(ctx context.Context, cid string) (string, time.Time) {
-	opening, err := r.store.Responses.Opening(ctx, r.customerID, cid)
+	var owner *store.SessionOwner
+	if r.ownOnly {
+		owner = &r.reader
+	}
+	opening, err := r.store.Responses.Opening(ctx, r.customerID, cid, owner)
 	if err != nil {
 		r.logger.Warn("resuming a conversation without its first message", "conversation", cid, "error", err)
 		return "", time.Time{}

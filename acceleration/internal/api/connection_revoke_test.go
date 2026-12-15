@@ -43,7 +43,7 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseManifestOptsInEndsItsG
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	// The refresh token, which a provider must revoke (RFC 7009 section 2); an access token
-	// past its expiry may revoke nothing, as at Nessy.
+	// past its expiry may revoke nothing.
 	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
 	var refused *core.OutcomeError
 	s.Require().ErrorAs(s.renew(stored, manifest), &refused)
@@ -85,7 +85,7 @@ func (s *AuthorizationsSuite) TestARefusedDeleteRevokesNothing() {
 	s.connect(id)
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "binder-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": s.get(id).ConnectorID,
-			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}}},
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}, "tool_patterns": []string{"*"}}},
 	}, nil))
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
@@ -102,7 +102,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteOfABoundConnectionEndsItsGrantAtT
 	s.connect(id)
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "binder-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": s.get(id).ConnectorID,
-			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}}},
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}, "tool_patterns": []string{"*"}}},
 	}, nil))
 	stored, manifest := s.held(id)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -156,7 +156,7 @@ func (s *AuthorizationsSuite) TestACallerThatHangsUpStillEndsTheGrantAtTheProvid
 
 	ctx, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
-	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.server.URL+"/v1/agents/connections/"+id, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.serverClient.requestURL(s.server.URL, "/v1/agents/connections/"+id), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	answered := make(chan error, 1)

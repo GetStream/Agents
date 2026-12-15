@@ -301,8 +301,9 @@ func (s *MeteredSuite) TestInShadowASandboxOfAnOrganizationWithNoCreditIsMadeAnd
 	owner := routing.Owner{CustomerID: fmt.Sprintf("app-%d", stamp), Attribution: routing.Attribution{OrganizationID: fmt.Sprintf("org-%d", stamp)}}
 	owner.SessionID = "session-" + uuid.NewString()
 	s.owner = owner
-	s.Require().NoError(money.Store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: owner.CustomerID, OrganizationID: owner.OrganizationID}))
-	money.Enforcer.Join(s.ctx, owner.CustomerID, owner.OrganizationID, usage.DefaultTier)
+	s.Require().NoError(money.Store.Organizations.Ensure(s.ctx, owner.OrganizationID))
+	s.Require().NoError(money.Store.Apps.Upsert(s.ctx, &store.App{ID: owner.CustomerID, OrganizationID: owner.OrganizationID, Name: owner.CustomerID}))
+	money.Enforcer.Join(s.ctx, owner.CustomerID, owner.OrganizationID)
 	s.Require().Eventually(func() bool {
 		_, err := money.Enforcer.Admit(s.ctx, owner)
 		return err == nil && len(heard()) > 0

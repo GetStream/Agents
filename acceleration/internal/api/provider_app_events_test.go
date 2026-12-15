@@ -4,8 +4,10 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,9 +22,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -57,8 +63,10 @@ type SlackChannelSuite struct {
 // bot_user_id): https://docs.slack.dev/messaging/formatting-message-text.
 const botMention = "<@U0000BOT> "
 
+// Serialized because TestAMessageOnTheProviderAppRouteIsCountedHandledUnderItsConnector
+// asserts exact counts on the process-wide slack_bot Prometheus counter that other suites increment.
 func TestSlackChannelSuite(t *testing.T) {
-	runSuite(t, new(SlackChannelSuite))
+	runSerialSuite(t, new(SlackChannelSuite))
 }
 
 // SetupSuite registers hmac_header and the real oauth2_code, whose Wrap puts the bot token on
@@ -71,10 +79,26 @@ func (s *SlackChannelSuite) SetupSuite() {
 	code, err := oauth2code.New(oauth2code.Config{HTTP: http.DefaultClient})
 	s.Require().NoError(err)
 	s.connectors = core.Registry{
-		Schemes:   map[string]core.Scheme{oauth2code.Name: code},
-		Verifiers: map[string]core.Verifier{verifier.Name(): verifier},
+		Schemes:     map[string]core.Scheme{oauth2code.Name: code},
+		ToolSources: map[string]core.ToolSource{httpsource.Kind: httpsource.New()},
+		Verifiers:   map[string]core.Verifier{verifier.Name(): verifier},
 	}
 	s.channelProvider = func() string { return strings.TrimPrefix(s.slack.URL, "https://") }
+	// The session's connector tools call the test's Slack through this client, as the bridge's replies do.
+	s.connectorHTTP = &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, s.channelProvider())
+		},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the server is the test's own fake Slack
+	}}
+	s.llmInstances = []routing.ProviderConfig{{Provider: "posting", Model: "posting-model", Languages: []string{"la"}}}
+	s.llmFactories = func(registry *llmrouter.Registry) {
+		// Posts a report to a channel as the bot on its first turn.
+		registry.Register("posting", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{reply: "Posted.", calls: []llm.ToolCall{{ID: store.NewID(), Name: botPostTool,
+				Arguments: `{"channel":"C0000REPORTS","text":"Weekly report"}`}}}, nil
+		})
+	}
 	s.transcribed = &openedTranscripts{}
 	s.transcripts = s.transcribed.open
 	s.logged = &lockedLog{}
@@ -522,7 +546,7 @@ func (s *SlackChannelSuite) TestAConnectionPinnedToRevisionFiveAsksSlackForNoLin
 	s.Require().NoError(err)
 	flags := "    flags:\n      unfurl_links: false\n      unfurl_media: false\n"
 	s.Require().Contains(string(raw), flags)
-	older := strings.Replace(strings.Replace(string(raw), flags, "", 1), "\nrevision: 6\n", "\nrevision: 5\n", 1)
+	older := strings.Replace(strings.Replace(withoutOwners(s.T(), string(raw)), flags, "", 1), "\nrevision: 8\n", "\nrevision: 5\n", 1)
 	manifest, err := core.ParseManifest([]byte(older))
 	s.Require().NoError(err)
 	s.Require().Equal(5, manifest.Revision)
@@ -976,6 +1000,31 @@ func (s *SlackChannelSuite) TestAReplySlackRefusesForItsTokenMovesTheConnection(
 		return s.status(s.bot) == store.ConnectionNeedsReauthorization
 	}, settleFor, 10*time.Millisecond)
 	s.Empty(s.slack.Posts())
+}
+
+// A reply whose connection cannot be read is not claimed, so the next hand-off sends it once the
+// store reads it again. Defect caught: the claim is taken before the connection is read, and the
+// reply is never sent.
+func (s *SlackChannelSuite) TestAReplyWhoseConnectionCannotBeReadIsSentByTheNextHandOff() {
+	ctx := context.Background()
+	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
+	s.Require().Equal(http.StatusOK, s.streamDelivers(channel, 0))
+	s.posted(1)
+	var revision int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(ctx,
+		"SELECT definition_revision FROM connector_connections WHERE customer_id = ? AND deleted_at IS NULL LIMIT 1", s.customerID()).Scan(&revision))
+	_, err := s.store.GlobalDB().ExecContext(ctx, "UPDATE connector_connections SET definition_revision = 9999 WHERE customer_id = ?", s.customerID())
+	s.Require().NoError(err)
+	bridge := s.bridge.(*channelbridge.Bridge)
+	finished := conversation.FinishedReply{Customer: s.customerID(), CID: "agent:" + channel, MessageID: "later-reply", Text: "Later."}
+
+	s.Require().Error(bridge.Send(finished))
+	s.Equal(1, s.claimed(channel, "reply"), "only the first reply is kept as sent")
+
+	_, err = s.store.GlobalDB().ExecContext(ctx, "UPDATE connector_connections SET definition_revision = ? WHERE customer_id = ?", revision, s.customerID())
+	s.Require().NoError(err)
+	s.Require().NoError(bridge.Send(finished))
+	s.Len(s.slack.Posts(), 2)
 }
 
 // messaged is the thread channel a Slack message lands in, once the bridge wrote it there.

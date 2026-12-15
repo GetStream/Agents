@@ -77,7 +77,8 @@ func (s *ReserveSuite) SetupSuite() {
 func (s *ReserveSuite) SetupTest() {
 	stamp := time.Now().UnixNano()
 	s.app, s.org = fmt.Sprintf("app-%d", stamp), fmt.Sprintf("org-%d", stamp)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: s.org}))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, s.org))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: s.app, OrganizationID: s.org, Name: s.app}))
 	configs := s.store
 	client, err := usage.NewClient(usage.ClientOptions{URL: s.service.URL, Token: s.service.Token})
 	s.Require().NoError(err)
@@ -103,7 +104,7 @@ func (s *ReserveSuite) credit(micros int64) {
 	if micros > 0 {
 		s.service.Credit(s.T(), s.org, micros)
 	}
-	s.enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.enforcer.Join(s.T().Context(), s.app, s.org)
 	// An account never read admits; once read, holding all of its credit leaves none.
 	probe := uuid.Must(uuid.NewV7())
 	s.Eventually(func() bool {

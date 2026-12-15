@@ -115,6 +115,112 @@ func (c *Conversation) FollowUpFinished(id string) FinishedReply {
 		Text: record.Reply, Files: append([]sandbox.Attachment(nil), record.Files...)}
 }
 
+// TemplateReply is the reply a WhatsApp template is sent for, as MaySendTemplate let it send one.
+type TemplateReply struct {
+	message, command string
+}
+
+// MarkTemplateSent records that reply sent its person a WhatsApp template, so a scheduled delivery
+// can tell that its turn reached them (FollowUpSentTemplate). The mark goes on the reply's command
+// even when an error has ended the reply, because the template can still be on its way and Meta
+// may take it. The reply's message is marked too while it is the one in memory, and written to
+// Stream before this returns, so a retry after the router stopped mid-turn reads it back.
+func (c *Conversation) MarkTemplateSent(reply TemplateReply) {
+	c.mu.Lock()
+	written := false
+	if m := c.data.Current; m != nil && m.ID == reply.message {
+		m.templateSent = true
+		c.save()
+		written = true
+	}
+	if record, ok := c.data.Commands[reply.command]; ok {
+		record.TemplateSent = true
+		c.data.Commands[reply.command] = record
+	}
+	c.mu.Unlock()
+	// A write that fails stays queued for the next flush. Until it lands, Stream holds the mark of
+	// MarkTemplateUnconfirmed, so a retry sends no second template either way.
+	if written {
+		c.flush()
+	}
+}
+
+// MarkTemplateUnconfirmed records that reply is about to send its person a WhatsApp template, and
+// returns once the reply's message in Stream holds the mark. Meta bills a template even when its
+// answer never reaches the router, so the mark has to survive a router that stops mid-send. A
+// scheduled delivery that is tried again reads it back (FollowUpTemplateUnconfirmed) and runs no
+// second turn. If Stream does not take the write, the mark is removed and an error returned, and
+// the caller must not send the template. While the mark stands the reply sends no other template.
+func (c *Conversation) MarkTemplateUnconfirmed(reply TemplateReply) error {
+	c.mu.Lock()
+	m := c.data.Current
+	if c.stopping || m == nil || m.ID != reply.message {
+		c.mu.Unlock()
+		return stack.Wrap(errors.New("conversation: the template send was not marked, because the reply it belongs to has ended or the conversation is stopping"))
+	}
+	m.templateTried, m.templateUnconfirmed = true, true
+	if record, ok := c.data.Commands[reply.command]; ok {
+		record.TemplateUnconfirmed = true
+		c.data.Commands[reply.command] = record
+	}
+	c.save()
+	c.mu.Unlock()
+	if !c.flush() {
+		c.MarkTemplateNotSent(reply)
+		return stack.Wrap(errors.New("conversation: Stream did not save the mark, so the template was not sent"))
+	}
+	return nil
+}
+
+// MarkTemplateNotSent takes back the mark of MarkTemplateUnconfirmed when the template did not go
+// out, because Meta refused it or the send stopped before its request, so the reply may send another.
+func (c *Conversation) MarkTemplateNotSent(reply TemplateReply) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m := c.data.Current; m != nil && m.ID == reply.message {
+		m.templateUnconfirmed = false
+		c.save()
+	}
+	if record, ok := c.data.Commands[reply.command]; ok {
+		record.TemplateUnconfirmed = false
+		c.data.Commands[reply.command] = record
+	}
+}
+
+// MaySendTemplate returns the reply being written when it may send its person a WhatsApp template.
+// It may when it has sent none (MarkTemplateSent) and none may have gone out
+// (MarkTemplateUnconfirmed). A reply that has ended may not, because its turn can still run tools
+// after an error ended it. A new turn starts a new reply, which may send one again.
+func (c *Conversation) MaySendTemplate() (TemplateReply, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.data.Current
+	if m == nil || m.FinishedAt != nil || m.templateSent || m.templateUnconfirmed {
+		return TemplateReply{}, false
+	}
+	return TemplateReply{message: m.ID, command: m.CommandID}, true
+}
+
+// FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
+// template (MarkTemplateSent). A conversation opened again reads it back from the reply's message.
+// The mark can be missing after a reopen when its write to Stream failed, or when it was made after
+// the next reply began. FollowUpTemplateUnconfirmed still reports the send then.
+func (c *Conversation) FollowUpSentTemplate(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.Commands[id].TemplateSent
+}
+
+// FollowUpTemplateUnconfirmed is whether the turn of the follow-up under id started a WhatsApp
+// template send that Meta did not refuse (MarkTemplateUnconfirmed). Meta may have sent and billed
+// that template, so the follow-up's turn must not run again. A conversation opened again reads it
+// back from the reply's message.
+func (c *Conversation) FollowUpTemplateUnconfirmed(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.Commands[id].TemplateUnconfirmed
+}
+
 // rememberAsked keeps a finished reply that asked for a login, to mark it once the login is
 // made. Only the latest few are kept: an older button is one nobody is waiting on.
 func (c *Conversation) rememberAsked(m Message) {

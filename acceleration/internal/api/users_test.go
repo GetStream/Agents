@@ -54,6 +54,19 @@ func (s *UsersSuite) TestAGuestIsWrittenDownAsOne() {
 	s.Equal(store.UserKindGuest, kind, "only a guest is claimable, so the kind has to survive")
 }
 
+// A backend acting for a guest names them and does not prove they hold an account, so the guest
+// stays a guest.
+func (s *UsersSuite) TestABackendActingForAGuestLeavesThemAGuest() {
+	guest := s.data.createGuest()
+	guest.querySessions(SessionQuery{})
+	s.serverClient.actingFor(guest).querySessions(SessionQuery{})
+
+	kind, found := s.recorded(guest.userID)
+
+	s.True(found)
+	s.Equal(store.UserKindGuest, kind)
+}
+
 func (s *UsersSuite) TestAnAnonymousCallerIsNotWrittenDown() {
 	// The name they go by is a claim nobody checked, so a row would record what the
 	// caller asked to be called rather than who they are.

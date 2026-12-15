@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -27,6 +30,9 @@ func (s *Server) getConversationMessages(ctx context.Context, req *getConversati
 		return nil, invalidRequest(err.Error())
 	}
 	page, err := service.HistoryForCaller(conversation.WithCallerKind(ctx, KindFrom(ctx)), owner, req.AgentId, req.Cid, value(req.Before.ptr()), CallerFrom(ctx).UserID)
+	if errors.Is(err, conversation.ErrNotYours) {
+		return nil, notFound(fmt.Sprintf("the conversation with CID %q does not exist", quote.Value(req.Cid)))
+	}
 	if refused, ok := errors.AsType[conversation.RefusedRead](err); ok {
 		return nil, invalidRequest(refused.Error())
 	}
@@ -55,13 +61,13 @@ func (s *Server) getConversationCommand(ctx context.Context, req *getConversatio
 	}
 	service, err := s.sessions.Conversations()
 	if err != nil {
-		return nil, errUnknownCommand
+		return nil, commandNotFound(req.RequestId)
 	}
 	receipt, err := service.CommandForCaller(conversation.WithCallerKind(ctx, KindFrom(ctx)), owner, req.AgentId, req.Cid, CallerFrom(ctx).UserID, req.RequestId)
 	if err != nil {
-		return nil, unknownOr(err, conversation.ErrCommandNotFound, errUnknownCommand)
+		return nil, unknownOr(err, conversation.ErrCommandNotFound, commandNotFound(req.RequestId))
 	}
-	return &getConversationCommandResponse{Body: receiptOf(receipt)}, nil
+	return &getConversationCommandResponse{Body: toCommandReceipt(receipt)}, nil
 }
 
 // errNoApprovalHeld answers an approval no call of a running session waits for.
@@ -89,7 +95,7 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 		return nil, errNoSessions
 	}
 	by := OwnerFrom(ctx)
-	backend := by.Kind == auth.KindServer
+	backend := by.Kind.IsServer()
 	if !backend && !by.Kind.Verified() {
 		return nil, errApprovalNeedsPerson
 	}
@@ -130,21 +136,17 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 }
 
 // registerConversations declares the operations served in conversations.go.
-func (s *Server) registerConversations(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConversations(route *apirouting.Router) {
+	route.Get("/agents/conversations/{cid}/messages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConversationMessages",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/conversations/{cid}/messages",
 		Summary:     "Read a persistent text conversation",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Conversation messages, oldest first, with an older-page cursor"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getConversationMessages)
-	register(api, huma.Operation{
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, s.getConversationMessages))
+	route.Get("/agents/conversations/{cid}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConversationCommand",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/conversations/{cid}/commands/{request_id}",
 		Summary:     "What a command in this conversation ended as",
 		Description: "Reads one command's receipt from the conversation's own durable record. It opens " +
 			"nothing and starts nothing, so a client whose stop found no session left to reach " +
@@ -155,11 +157,9 @@ func (s *Server) registerConversations(api huma.API) {
 			"200": {Description: "The command's current receipt"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.getConversationCommand)
-	register(api, huma.Operation{
-		OperationID: "answerConversationToolApproval",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/conversations/{cid}/tool_approvals",
+	}, s.getConversationCommand))
+	route.Post("/agents/conversations/{cid}/tool_approvals", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: permission.AnswerConversationToolApproval,
 		Summary:     "Answer a call waiting for a person's approval",
 		Description: "Allows or declines a connector call whose binding sets `require_approval`. The router " +
 			"keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the " +
@@ -181,7 +181,7 @@ func (s *Server) registerConversations(api huma.API) {
 			"204": {Description: "The answer reached the call"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
-	}, s.answerToolApproval)
+	}, s.answerToolApproval))
 }
 
 // ToolApprovalAnswer is a person's answer to a connector call waiting for their approval.

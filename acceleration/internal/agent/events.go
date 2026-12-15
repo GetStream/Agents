@@ -5,6 +5,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
@@ -185,6 +186,13 @@ type Responding struct {
 	// Continues is the turn whose tools or delegated work this reply delivers, empty on a
 	// reply to something somebody said.
 	Continues string
+	// Client is the device or process a typed turn was sent from (routing.WithClient), and
+	// zero for a turn that was heard or that a webhook or a job started.
+	Client routing.Client
+	// Scheduled says a scheduled task fired the turn, not somebody asking just now.
+	Scheduled bool
+	// Photos is how many photos a typed turn came with, not counting the frames of a video.
+	Photos int
 }
 
 func (Responding) isAgentEvent() {}
@@ -273,6 +281,9 @@ type Blocked struct {
 	// what screening in parallel costs a caller. Zero in blocking mode, where the model
 	// was not asked until the verdict was in.
 	HeldMs float64
+	// Kind is how the guardrail that refused it checked the turn: decision_model, llm or
+	// webhook. The model that answered is not reported: it is internal to Stream.
+	Kind string
 }
 
 func (Blocked) isAgentEvent() {}
@@ -494,7 +505,10 @@ type ToolRan struct {
 	Result string
 	// Files are what code the tool ran handed back, published where the person sees them.
 	Files []sandbox.Attachment
-	Err   error
+	// Refused is set when the code the tool ran was likely refused a connection by its
+	// sandbox's proxy (sandbox.Result.Refused).
+	Refused *sandbox.Refusal
+	Err     error
 	// Asked says the call was answered with its approval question and not run: it runs, if
 	// at all, once the caller says yes (ToolApprovalDecided).
 	Asked bool

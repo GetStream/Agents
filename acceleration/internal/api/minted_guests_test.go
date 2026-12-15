@@ -12,25 +12,36 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
 // A guest this router minted holds a token that names no role, so it authenticates as a full
 // user does, and the router knows it for a guest by its row.
 
 // mintedGuest is a guest of the suite's app the router minted, holding the token it was handed.
+//
+// The app's Stream secret is its API key's secret here, as it is for an app that holds its token
+// for the router, Chat and Video alike, so the router verifies the token it minted.
 func (s *RouterSuite) mintedGuest() *testClient {
+	identity, err := s.apps.deployment.For(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	identity.Secret = streamapp.NewSecret(s.app.secret)
+	s.apps.mu.Lock()
+	s.apps.own[s.customerID()] = identity
+	s.apps.mu.Unlock()
+	s.stream.Invalidate(s.customerID())
+
 	var minted GuestUser
 	s.Require().Equal(http.StatusCreated, s.data.createAnonymous().do(http.MethodPost, "/v1/agents/guests",
 		GuestUserRequest{}, &minted))
-	client := s.data.signedInAs(minted.Id)
-	client.token = minted.Token
-	return client
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+minted.Token)
+	return &testClient{suite: s, header: header, apiKey: s.app.key, secret: s.app.secret, kind: user, userID: minted.Id, token: minted.Token}
 }
 
 // recordedGuest is a minted guest of an app that no longer admits guests, so it is not minted
@@ -128,9 +139,14 @@ func (s *ScheduledTasksSuite) TestAMintedGuestsSessionDoesNotRunInTheirStoredTim
 // guestsTask is a task of the guest's, scheduled before minted guests stopped being offered the
 // tools, with no session yet.
 func (s *ScheduledTasksSuite) guestsTask(guest *testClient, configID string) store.ScheduledTask {
+	return s.taskInto(guest, "authenticated", configID, "")
+}
+
+// taskInto is a task of user's, stored with the caller kind, whose runs continue the session id.
+func (s *ScheduledTasksSuite) taskInto(user *testClient, kind, configID, id string) store.ScheduledTask {
 	next := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
 	task := store.ScheduledTask{
-		CustomerID: s.customerID(), UserID: guest.userID, CallerKind: "authenticated", APIKey: s.app.key,
+		CustomerID: s.customerID(), UserID: user.userID, CallerKind: kind, APIKey: s.app.key, SessionID: id,
 		ConfigID: configID, Title: "Stretch", Instructions: "Remind them to stretch.",
 		StartLocal: next, Timezone: "UTC", RRule: "FREQ=DAILY", NextRunAt: &next,
 		State: store.ScheduledTaskActive, Channels: []string{store.ScheduledTaskDeliveredConversation}, CreatedBy: "agent",
@@ -163,7 +179,52 @@ func (s *ScheduledTasksSuite) TestAMintedGuestsTaskStillRunsInSessionsThatOfferT
 	live, running := s.router.sessions.Get(stored.SessionID, owner)
 	s.Require().True(running, "the second run carried the conversation on")
 	s.True(live.Spec().Caller.Guest)
+	s.Equal(!s.enforced(), live.Spec().Scheduling.Enabled, "the run's carry-on is checked as the guest's own would be")
 	s.NotContains(s.model().toolsOffered(), "schedule_task", "in the session a later run carried on")
+}
+
+// The session a run opens for a minted guest's task goes without the config's scheduling in
+// enforce, as the guest's own session does. Shadow keeps it, and a signed-in user's run keeps it.
+func (s *ScheduledTasksSuite) TestARunOpensTheSessionOfAMintedGuestsTaskWithoutScheduling() {
+	config := s.agentWithScheduling(nil)
+	scheduling := func(user *testClient) bool {
+		task := s.guestsTask(user, config)
+		_, err := s.deliverNow(task, time.Now(), "")
+		s.Require().NoError(err)
+		stored := s.taskReloaded(task)
+		owner := session.Owner{CustomerID: s.customerID(), UserID: user.userID, Kind: auth.KindAuthenticated}
+		live, running := s.router.sessions.Get(stored.SessionID, owner)
+		s.Require().True(running, "the run opened the task's session")
+		return live.Spec().Scheduling.Enabled
+	}
+
+	s.Equal(!s.enforced(), scheduling(s.mintedGuest()))
+	s.True(scheduling(s.data.createUser()))
+}
+
+// The check reads only the kind of caller that opened the session. A guest resumes a session that a run opened for it,
+// and the check gives the same result whether the session ended in this process or loads from its row after a restart.
+func (s *ScheduledTasksSuite) TestAGuestsCarryOnOfARunsSessionIsCheckedTheSameHereAndFromItsRow() {
+	config, guest := s.agentWithScheduling(nil), s.mintedGuest()
+	task := s.guestsTask(guest, config)
+	s.runWorker()
+	s.makeDue(task)
+	s.delivered(task)
+	s.awaitHeard("Remind them to stretch.", "the task never ran")
+	id := s.taskReloaded(task).SessionID
+	carriedOn := func() bool {
+		s.Require().Equal(http.StatusOK, guest.do(http.MethodPost, "/v1/agents/sessions/"+id+"/resume", ResumeSessionRequest{}, nil))
+		return s.heldSession(id).Spec().Scheduling.Enabled
+	}
+
+	s.endHere(id)
+	here := carriedOn()
+	_, err := s.router.sessions.Close(id, session.Owner{CustomerID: s.customerID(), UserID: guest.userID, Kind: auth.KindAuthenticated})
+	s.Require().NoError(err)
+	fromRow := carriedOn()
+
+	s.Equal(fromRow, here, "the same carry-on is checked differently here and from the row")
+	s.False(here, "a guest's carry-on of a session opened for it is checked in full")
 }
 
 // unreadMinted makes whether the user is minted unreadable, and unknown to the router again.
@@ -261,20 +322,44 @@ func (s *ScheduledTasksSuite) TestATasksUserIsAGuestByItsRowOrTheKindItWasMadeBy
 	s.False(guest(s.mintedGuest(), auth.KindServer), "a task their backend made")
 }
 
-func (s *ScheduledTasksSuite) TestAMintedGuestManagesATaskTheyHaveOverREST() {
+// A minted guest's own task is found and managed over REST. A minted guest has no task.read or task.manage, so in
+// enforce each call is refused and the task stays as it was.
+func (s *ScheduledTasksSuite) TestAMintedGuestManagesATaskTheyHaveOverRESTUnlessEnforced() {
 	guest := s.mintedGuest()
 	task := s.guestsTask(guest, s.agentWithScheduling(nil))
 	path := "/v1/agents/scheduled-tasks/" + task.ID
 
-	var listed ScheduledTaskPage
-	s.Require().Equal(http.StatusOK, guest.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &listed))
-	s.Require().Len(listed.Items, 1)
-	s.Equal(task.ID, listed.Items[0].Id)
-	s.Equal(http.StatusOK, guest.do(http.MethodGet, path, nil, nil))
-	s.Equal(http.StatusOK, guest.do(http.MethodPost, path+"/pause", nil, nil))
-	s.Equal(http.StatusOK, guest.do(http.MethodPost, path+"/resume", nil, nil))
-	s.Equal(http.StatusOK, guest.do(http.MethodPatch, path, map[string]any{"title": "Walk"}, nil))
-	s.Equal(http.StatusNoContent, guest.do(http.MethodDelete, path, nil, nil))
+	if !s.enforced() {
+		var listed ScheduledTaskPage
+		s.Require().Equal(http.StatusOK, guest.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &listed))
+		s.Require().Len(listed.Items, 1)
+		s.Equal(task.ID, listed.Items[0].Id)
+		s.Equal(http.StatusOK, guest.do(http.MethodGet, path, nil, nil))
+		s.Equal(http.StatusOK, guest.do(http.MethodPost, path+"/pause", nil, nil))
+		s.Equal(http.StatusOK, guest.do(http.MethodPost, path+"/resume", nil, nil))
+		s.Equal(http.StatusOK, guest.do(http.MethodPatch, path, map[string]any{"title": "Walk"}, nil))
+		s.Equal(http.StatusNoContent, guest.do(http.MethodDelete, path, nil, nil))
+		return
+	}
+	for _, call := range []struct {
+		method, path string
+		body         any
+		needs        string
+	}{
+		{http.MethodGet, "/v1/agents/scheduled-tasks", nil, "task.read"},
+		{http.MethodGet, path, nil, "task.read"},
+		{http.MethodPost, path + "/pause", nil, "task.manage"},
+		{http.MethodPost, path + "/resume", nil, "task.manage"},
+		{http.MethodPatch, path, map[string]any{"title": "Walk"}, "task.manage"},
+		{http.MethodDelete, path, nil, "task.manage"},
+	} {
+		status, failure := guest.failure(call.method, call.path, call.body)
+		s.Equal(http.StatusForbidden, status, "%s %s", call.method, call.path)
+		s.Contains(failure, `"`+call.needs+`"`, "%s %s", call.method, call.path)
+	}
+	stored := s.taskReloaded(task)
+	s.Equal(store.ScheduledTaskActive, stored.State)
+	s.Equal("Stretch", stored.Title)
 }
 
 // MintedGuestsSuite covers what a minted guest may reach, asked of two routers.
@@ -320,7 +405,7 @@ func (s *MintedGuestsSuite) TestAnAppThatTakesNoGuestsRefusesTheOnesTheRouterMin
 
 	status, failure := guest.failure(http.MethodPost, "/v1/agents/sessions/query", SessionQuery{})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "this app does not accept requests from this level of user")
+	s.Contains(failure, `this app does not accept requests from a caller of the kind "guest"`)
 	s.Equal(http.StatusForbidden, s.lists(guest.on(s.other)))
 	s.Equal(http.StatusForbidden, s.lists(s.data.createGuest()))
 	_, status = guest.watch("/v1/agents/sessions/any/events")
@@ -363,7 +448,7 @@ func (s *MintedGuestsSuite) TestWhileAGuestsRowCannotBeReadAnAppThatTakesNoGuest
 	status, body := own.call(http.MethodPost, "/v1/agents/sessions/query", SessionQuery{})
 	s.Equal(http.StatusInternalServerError, status)
 	s.Contains(string(body), "something went wrong")
-	s.NotContains(string(body), "level of user")
+	s.NotContains(string(body), "a caller of the kind")
 	s.Equal(http.StatusOK, s.lists(account))
 
 	s.failing.value.Store(nil)
@@ -375,8 +460,8 @@ func (s *MintedGuestsSuite) TestWhileAGuestsRowCannotBeReadAnAppThatAdmitsGuests
 	s.failQueries("(minted OR")
 
 	s.Equal(http.StatusInternalServerError, s.lists(guest))
-	s.Equal(http.StatusInternalServerError, s.lists(s.behindProxy(guest.userID, auth.AuthTypeJWT)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest.userID, auth.AuthTypeServer)))
+	s.Equal(http.StatusInternalServerError, s.lists(s.behindProxy(guest.userID, auth.KindAuthenticated)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest.userID, auth.KindServer)))
 
 	s.failing.value.Store(nil)
 	s.Equal(http.StatusOK, s.lists(guest))
@@ -407,13 +492,13 @@ func (s *MintedGuestsSuite) TestWhileSettingsCannotBeReadAnAppTakesGuestsAsItsKe
 func (s *MintedGuestsSuite) TestBehindAProxyAMintedGuestIsAnsweredA500WhileSettingsCannotBeRead() {
 	s.closedToGuests()
 	minted, own := s.recordedGuest().userID, guestPrefix+"app-"+s.utils.uuid()
-	guest, other, backend := s.behindProxy(minted, auth.AuthTypeJWT), s.behindProxy(own, auth.AuthTypeJWT), s.behindProxy(minted, auth.AuthTypeServer)
+	guest, other, backend := s.behindProxy(minted, auth.KindAuthenticated), s.behindProxy(own, auth.KindAuthenticated), s.behindProxy(minted, auth.KindServer)
 	s.failQueries(`"ap"."settings"`)
 
 	status, body := guest.call(http.MethodPost, "/v1/agents/sessions/query", SessionQuery{})
 	s.Equal(http.StatusInternalServerError, status)
 	s.Contains(string(body), "something went wrong")
-	s.NotContains(string(body), "level of user", "one answer")
+	s.NotContains(string(body), "a caller of the kind", "one answer")
 	s.Equal(http.StatusOK, s.lists(other))
 	s.Equal(http.StatusOK, s.lists(backend))
 
@@ -451,11 +536,11 @@ func (s *MintedGuestsSuite) TestAnAppThatTurnsGuestsBackOnServesANewOneWithinThe
 	s.closedToGuests()
 	_, err := s.configs.Apps.GetSettings(context.Background(), s.customerID())
 	s.Require().NoError(err)
-	s.Require().Equal(http.StatusForbidden, s.lists(s.behindProxy(s.recordedGuest().userID, auth.AuthTypeJWT)))
+	s.Require().Equal(http.StatusForbidden, s.lists(s.behindProxy(s.recordedGuest().userID, auth.KindAuthenticated)))
 
 	s.admitGuests()
 
-	next := s.behindProxy(s.mintedGuest().userID, auth.AuthTypeJWT)
+	next := s.behindProxy(s.mintedGuest().userID, auth.KindAuthenticated)
 	s.Eventually(func() bool { return s.lists(next) == http.StatusOK }, settleFor, 20*time.Millisecond)
 }
 
@@ -494,36 +579,41 @@ func (s *MintedGuestsSuite) TestAGuestByRoleIsAdmittedAsTheirKeySays() {
 	s.Equal(http.StatusOK, s.lists(s.data.createGuest()))
 }
 
-// behindProxy is a client of a second router, one behind a proxy that declares kinds, as the user.
-func (s *MintedGuestsSuite) behindProxy(userID, kind string) *testClient {
+// behindProxy is a client of a second router, one behind a proxy, as the user.
+func (s *MintedGuestsSuite) behindProxy(userID string, kind auth.Kind) *testClient {
 	router, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
-		o.Auth, o.AuthMode, o.ProxyDeclaresKind = auth.NewProxy(auth.ProxyOptions{DeclaresKind: true}), auth.Proxy, true
+		keys, err := auth.ParseKeySet(suiteProxyKeyID + ":" + suiteProxySigningKey)
+		s.Require().NoError(err)
+		proxyAuth, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: keys})
+		s.Require().NoError(err)
+		o.Auth, o.AuthMode = proxyAuth, auth.Proxy
 	})
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.UserHeader, userID)
-	header.Set(auth.AuthTypeHeader, kind)
-	return (&testClient{suite: &s.RouterSuite, header: header, userID: userID}).on(router)
+	token := s.proxiedToken(auth.TokenClaims{Kind: kind, UserID: userID})
+	return (&testClient{
+		suite:  &s.RouterSuite,
+		header: http.Header{"Authorization": {"Bearer " + token}},
+		userID: userID,
+	}).on(router)
 }
 
 func (s *MintedGuestsSuite) TestAnAppThatTakesNoGuestsRefusesTheOnesTheRouterMintedBehindAProxy() {
 	s.closedToGuests()
 	guest := s.recordedGuest().userID
 
-	s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest, auth.AuthTypeJWT)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest, auth.AuthTypeServer)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.utils.uuid(), auth.AuthTypeJWT)))
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(guestPrefix+"app-"+s.utils.uuid(), auth.AuthTypeJWT)))
+	s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest, auth.KindAuthenticated)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(guest, auth.KindServer)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.utils.uuid(), auth.KindAuthenticated)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(guestPrefix+"app-"+s.utils.uuid(), auth.KindAuthenticated)))
 }
 
 func (s *MintedGuestsSuite) TestAMintedGuestIsServedBehindAProxyByAnAppThatAdmitsGuests() {
-	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.recordedGuest().userID, auth.AuthTypeJWT)))
+	s.Equal(http.StatusOK, s.lists(s.behindProxy(s.recordedGuest().userID, auth.KindAuthenticated)))
 }
 
 func (s *MintedGuestsSuite) TestAMintedGuestsSessionsAreKeptAsAnAuthenticatedUsers() {
 	guest := s.mintedGuest()
 	opened := guest.createSession(textSession(nil))
-	sameIDByRole := s.signedIn(jwt.MapClaims{"user_id": guest.userID, "role": "guest"}, auth.AuthTypeJWT, user, guest.userID)
+	sameIDByRole := s.signedIn(auth.KindGuest, guest.userID, user)
 
 	s.Equal(opened.Id, guest.getSession(opened.Id).Id)
 	s.Equal(http.StatusNotFound, sameIDByRole.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil, nil))
@@ -562,8 +652,8 @@ func (s *MintedGuestsSuite) TestAMintedGuestAnImportBroughtIsAGuestInEitherKindO
 
 			_, err := s.store.GlobalDB().ExecContext(context.Background(), `UPDATE apps SET settings = '{"allow_guest": false}' WHERE id = ?`, s.customerID())
 			s.Require().NoError(err)
-			s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest.userID, auth.AuthTypeJWT)))
-			s.Equal(http.StatusOK, s.lists(s.behindProxy(account.userID, auth.AuthTypeJWT)))
+			s.Equal(http.StatusForbidden, s.lists(s.behindProxy(guest.userID, auth.KindAuthenticated)))
+			s.Equal(http.StatusOK, s.lists(s.behindProxy(account.userID, auth.KindAuthenticated)))
 		})
 	}
 }
@@ -592,6 +682,21 @@ func (s *MintedGuestsSuite) importedAsAnAccount(id string) {
 
 func (s *MintedGuestsSuite) sessionsHere() *session.Manager { return s.router.sessions }
 
+// ShadowRouterOpenedConnectorsSuite reruns the minted guest tests of RouterOpenedConnectorsSuite with
+// ROUTER_PERMISSIONS_MODE=shadow. Enforce answers those with a 403 first.
+type ShadowRouterOpenedConnectorsSuite struct{ RouterOpenedConnectorsSuite }
+
+func TestShadowRouterOpenedConnectorsSuite(t *testing.T) {
+	shadow := new(ShadowRouterOpenedConnectorsSuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowRouterOpenedConnectorsSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAMintedGuestUsesNoConnectionOfTheirOwn", "TestAMintedGuestAnImportBroughtUsesNoConnectionOfTheirOwn")
+	s.RouterOpenedConnectorsSuite.BeforeTest(suiteName, testName)
+}
+
 // The connector tests run beside the ones of sessions the router opens, whose suite holds the fake.
 func (s *RouterOpenedConnectorsSuite) TestAMintedGuestUsesNoConnectionOfTheirOwn() {
 	s.usesNoConnectionOfTheirOwn(s.mintedGuest())
@@ -604,6 +709,9 @@ func (s *RouterOpenedConnectorsSuite) TestAMintedGuestAnImportBroughtUsesNoConne
 	s.usesNoConnectionOfTheirOwn(guest)
 }
 
+// usesNoConnectionOfTheirOwn checks that a minted guest's session uses no connection of its own. In shadow the guest
+// gets caller_unverified for an optional connection and a 400 for a required one. In enforce the guest's session opens
+// without the config's bindings, optional or required.
 func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClient) {
 	connector := s.connector()
 	grant := s.grant(s.userConnection(connector, guest.userID))
@@ -620,11 +728,21 @@ func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClie
 	}
 	optional, required := config(false), config(true)
 
-	opened := guest.createSession(CreateSessionRequest{ConfigId: &optional})
-	s.Equal("caller_unverified", s.await(guest.opens("/v1/agents/sessions/"+opened.Id+"/events"), "connector_unavailable")["reason"])
-	status, failure := guest.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &required})
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(deviceSetupRefusal, failure)
+	if s.enforced() {
+		// A minted guest has the guest permissions, which lack session.connectors. Its session of a config with connector
+		// bindings, required or not, opens without those bindings.
+		for _, configID := range []string{optional, required} {
+			opened := guest.createSession(CreateSessionRequest{ConfigId: &configID})
+			s.Empty(s.heldSession(opened.Id).Spec().ConnectorBindings)
+			guest.stopSession(opened.Id)
+		}
+	} else {
+		opened := guest.createSession(CreateSessionRequest{ConfigId: &optional})
+		s.Equal("caller_unverified", s.await(guest.opens("/v1/agents/sessions/"+opened.Id+"/events"), "connector_unavailable")["reason"])
+		status, failure := guest.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &required})
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(deviceSetupRefusal, failure)
+	}
 
 	owner.createSession(CreateSessionRequest{ConfigId: &required})
 	s.serverClient.actingFor(guest).createSession(CreateSessionRequest{ConfigId: &required})

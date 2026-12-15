@@ -91,6 +91,8 @@ type Message struct {
 	Error                   string                   `json:"persistence_error,omitempty"`
 	// Refused is a reply the prompt injection screen refused (RefusedField).
 	Refused bool `json:"refused,omitempty"`
+	// Blocked is a reply that is a guardrail's refusal, and which guardrail (BlockedField).
+	Blocked *Blocked `json:"blocked,omitempty"`
 	// Branch is the message's place among the conversation's branches (BranchField), nil on
 	// a message written without a response id.
 	Branch *Branch `json:"branch,omitempty"`
@@ -105,6 +107,14 @@ type Message struct {
 	mentioned []string
 	// refusal is the refusal for money a reply failed on (moneyRefusalField).
 	refusal error
+	// templateSent is a reply whose turn sent its person a WhatsApp template (templateSentField).
+	templateSent bool
+	// templateUnconfirmed is true once a template send has started and Meta has not refused it, so
+	// the reply's turn may have sent the template (templateUnconfirmedField).
+	templateUnconfirmed bool
+	// templateTried is a reply whose turn started a template send. Every later write of it carries
+	// templateUnconfirmedField, so a write after Meta refused the template clears the mark in Stream.
+	templateTried bool
 }
 type Page struct {
 	memoryScope memory.Scope
@@ -166,16 +176,25 @@ type commandRecord struct {
 	// Heard is what the voice note sent with the command said, for a retry to carry rather
 	// than hear it again (CheckBegin).
 	Heard string `json:",omitempty"`
+	// TemplateSent is whether the command's turn sent its person a WhatsApp template
+	// (FollowUpSentTemplate).
+	TemplateSent bool `json:",omitempty"`
+	// TemplateUnconfirmed is whether the command's turn may have sent its person a WhatsApp
+	// template (FollowUpTemplateUnconfirmed).
+	TemplateUnconfirmed bool `json:",omitempty"`
 	// Failure is the error the agent.Error that failed the command's reply carried
 	// (FollowUpFailure). A conversation opened again reads back a refusal for money alone,
 	// which the reply's message keeps (moneyRefusalField), and none of a regenerated reply.
 	Failure error `json:"-"`
 }
 
-var ErrCommandNotFound = errors.New("command not found")
+var ErrCommandNotFound = errors.New("the command does not exist")
+
+// errCommandOfAnotherUser is ErrCommandNotFound for an id that a command of another user has.
+var errCommandOfAnotherUser = marked{errors.New("the request_id is in use by another user: set a different request_id"), ErrCommandNotFound}
 
 // ErrAlreadyOpen is a conversation another session holds open.
-var ErrAlreadyOpen = errors.New("conversation is already open")
+var ErrAlreadyOpen = errors.New("the conversation is already open in a different session")
 
 // ErrNotYours is a conversation that belongs to another customer, agent or user. A caller who
 // gets it must be answered as if the conversation did not exist, since a different answer for
@@ -196,13 +215,10 @@ var ErrInvalid = errors.New("conversation: invalid request")
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
 
-// notYours is refused, the refusal of a conversation that is somebody else's, for a caller of
-// kind. The app's own backend gets refused as it is, since whether a conversation exists is no
-// secret from it. Anybody else gets it marked ErrNotYours, to be answered as an unknown one.
-func notYours(kind auth.Kind, refused error) error {
-	if kind == auth.KindServer {
-		return refused
-	}
+// notYours marks refused with ErrNotYours, for a conversation of somebody else. The router
+// answers it as an unknown conversation. Every caller gets this answer, the backend of the app
+// included.
+func notYours(refused error) error {
 	return marked{refused, ErrNotYours}
 }
 
@@ -229,7 +245,7 @@ func ValidAuthor(id string) bool { return validAuthorID.MatchString(id) }
 // maxCommandText is the most text one command carries, in bytes.
 const maxCommandText = 1024 * 1024
 
-var errInvalidCommand = invalid(errors.New("invalid command ID or text"))
+var errInvalidCommand = invalid(errors.New("request_id must have 1 to 128 characters of A-Z, a-z, 0-9, _ and -, and the text must be 1 MiB or smaller"))
 
 var validCommandID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
@@ -327,9 +343,11 @@ type Conversation struct {
 	created  map[string]bool
 	emit     func(Updated)
 	dirty    bool
-	// tools describes the caller's tools for this session: titles, and which a person's
-	// device runs.
+	// tools describes the caller's tools for this session: which a person's device runs,
+	// and which ask a person first.
 	tools map[string]ToolDisplay
+	// titles is what a call of a tool is shown doing, by the tool's name (TitleTools).
+	titles func(name string) string
 	// asked are the finished replies that asked the end user for a login (authorizations.go).
 	asked []Message
 	// expiring is the reply whose calls still waiting for a person expire when it ends
@@ -419,28 +437,11 @@ type threadOpen struct{}
 
 // RouterOpensThread is ctx carrying the Router's word that it opens the conversation on the
 // thread channel cid itself, having found the channel's channel_threads row
-// (internal/api/threadhooks.go and internal/api/sessions/controller/thread.go). A conversation id a request names is a session command
+// (internal/api/threadhooks.go and internal/session/manager.go). A conversation id a request names is a session command
 // channel, as it always was: only a ctx from here opens one on a thread channel, and only on
 // the one channel it names.
 func RouterOpensThread(ctx context.Context, cid string) context.Context {
 	return context.WithValue(ctx, threadOpen{}, cid)
-}
-
-// threadBarred is the context key BarThread keeps its channel under.
-type threadBarred struct{}
-
-// BarThread is ctx carrying the Router's word that cid is a thread channel the caller may not
-// write in: an end user's device named it by its agent id
-// (internal/api/sessions/controller/thread.go). A session it opens writes no transcript there
-// (Barred), as a request naming it opens no conversation there (Openable).
-func BarThread(ctx context.Context, cid string) context.Context {
-	return context.WithValue(ctx, threadBarred{}, cid)
-}
-
-// Barred is whether ctx bars the caller from writing in the channel cid (BarThread).
-func Barred(ctx context.Context, cid string) bool {
-	barred, _ := ctx.Value(threadBarred{}).(string)
-	return barred != "" && barred == cid
 }
 
 // Openable is whether cid names a channel a conversation can be held on: an agent channel,
@@ -570,16 +571,90 @@ func SessionCommandChannel(channelType, id string, custom map[string]any) bool {
 const TriggerField = "support_trigger"
 const SessionCommandTrigger = "session_commands"
 
+// SourceField marks every message the router writes as its own, so the router never answers its own
+// messages. The name is the router's own because a customer's app may put a "source" field on a message it wants
+// answered.
+const SourceField = "stream_agents_source"
+
+// LegacySourceField is the old name of SourceField. The router still writes it with the same value, because
+// clients and Stream Chat's delivery filter still read it.
+const LegacySourceField = "source"
+
+// SetSource marks fields as written by the router, under both names.
+func SetSource(fields map[string]any, source any) {
+	fields[SourceField] = source
+	fields[LegacySourceField] = source
+}
+
+// What chatlog and the conversation write under SourceField. An episode card holds its episode's source instead
+// (store.EpisodeSources).
+const (
+	// SourceSpeech is a participant's turn, transcribed.
+	SourceSpeech = "speech"
+	// SourceAgent is anything the agent wrote.
+	SourceAgent = "agent"
+)
+
+// legacySources are the values the router writes under LegacySourceField. A customer's app may write any value
+// there, so only these mark a message as the router's.
+var legacySources = append([]string{SourceSpeech, SourceAgent}, store.EpisodeSources...)
+
+// SourceOf is the source of a message the router wrote, and false for any other message. A message with
+// SourceField is the router's, whatever the value. A message with only LegacySourceField is the router's when the
+// value is one the router writes: an older router and the Python agent write only that name. Its cost: a
+// customer's own "source": "agent" is taken as the router's too.
+func SourceOf(custom map[string]any) (any, bool) {
+	if source, sourced := custom[SourceField]; sourced {
+		return source, true
+	}
+	source, _ := custom[LegacySourceField].(string)
+	if !slices.Contains(legacySources, source) {
+		return nil, false
+	}
+	return source, true
+}
+
 // RefusedField marks a reply the prompt injection screen refused. It is a field of its own
 // rather than a state, because a client waiting for a reply to settle knows the states it
 // settles in, and a refused reply has failed as far as it is concerned.
 const RefusedField = "refused"
+
+// BlockedField marks a reply that is a guardrail's refusal rather than the model's answer. A
+// refused turn completes as any other does, so without it the refusal reads as an answer.
+const BlockedField = "blocked"
+
+// Blocked is the guardrail that refused a turn, by its kind: decision_model, llm or webhook.
+// The model that answered is internal to Stream and is not written where end users read.
+type Blocked struct {
+	Kind string `json:"kind"`
+}
+
+// blockedFrom reads BlockedField back as Chat returns it, a JSON object. One with no kind is
+// not the router's: a person's message can carry a custom field of the same name.
+func blockedFrom(custom map[string]any) *Blocked {
+	field, _ := custom[BlockedField].(map[string]any)
+	kind, _ := field["kind"].(string)
+	if kind == "" {
+		return nil
+	}
+	return &Blocked{Kind: kind}
+}
 
 // moneyRefusalField keeps, on a reply that failed on a refusal for money, the refusal's code
 // (policy.Code) and whether the money could not be checked (policy.Transient), so a conversation
 // opened again reads the failure back (commandsIn): a scheduled delivery retried after a reopen
 // ends under the money as the attempt that ran the turn would have.
 const moneyRefusalField = "support_money_refusal"
+
+// templateSentField marks a reply whose turn sent its person a WhatsApp template
+// (MarkTemplateSent). The mark stays on the message, so a scheduled delivery tried again after a
+// reopen still knows the person got the template (commandsIn).
+const templateSentField = "support_template_sent"
+
+// templateUnconfirmedField marks a reply whose turn may have sent its person a WhatsApp template
+// (MarkTemplateUnconfirmed). It is in Stream before the send starts, so a scheduled delivery tried
+// again after the router stopped mid-send knows Meta may have billed one (commandsIn).
+const templateUnconfirmedField = "support_template_unconfirmed"
 
 // ownerKindField is the channel field saying what sort of caller support_owner_id was when the
 // conversation was made. A channel made before the field has none (ownedBy).
@@ -743,7 +818,7 @@ func (s *Service) CreateInApp(ctx context.Context, app int64, customer, agentID,
 
 func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid string, fresh bool, caller, voiceAgent string, custom map[string]any, team string, scopes ...memory.Scope) (*Conversation, []llm.Message, bool, error) {
 	if voiceAgent != "" && !validAuthorID.MatchString(voiceAgent) {
-		return nil, nil, false, stack.Wrap(invalid(errors.New("invalid voice transcript author")))
+		return nil, nil, false, stack.Wrap(invalid(errors.New(`the user ID of the agent must have 1 to 128 letters, digits, "_", "." or "-"`)))
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -752,7 +827,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		scope = scopes[0]
 	}
 	if !Openable(ctx, cid) {
-		return nil, nil, false, stack.Wrap(invalid(errors.New("invalid conversation channel")))
+		return nil, nil, false, stack.Wrap(invalid(errors.New(`the conversation channel must have the type "agent" and a session ID as its ID`)))
 	}
 	// Everything from here is this conversation's turn: what it holds is read, Stream is
 	// asked, and what came back is written, with nothing else opening it in between. The
@@ -769,19 +844,17 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 	}
 	if c := held; c != nil {
 		c.mu.Lock()
-		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
+		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) {
 			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another customer or agent"))))
+			return nil, nil, false, stack.Wrap(notYours(invalid(errors.New("the conversation belongs to another app or agent"))))
+		}
+		if c.data.Owner == "" && caller != "" {
+			c.mu.Unlock()
+			return nil, nil, false, stack.Wrap(notYours(invalid(errors.New("the conversation has no user, so a caller that acts for a user cannot open it"))))
 		}
 		agentID = c.data.Agent
 		in := c.data.StreamApp
-		// The app's own backend is told the conversation is open before anything is read, as it
-		// always was: whether a conversation exists is no secret from it.
-		openToBackend := c.active && callerKind(ctx) == auth.KindServer
 		c.mu.Unlock()
-		if openToBackend {
-			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
-		}
 
 		client, err := s.chats.ForApp(ctx, customer, in)
 		if err != nil {
@@ -812,13 +885,13 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 			}
 		}
 		if !page.dispatched && !sameMemoryScope(page.memoryScope, scope) {
-			return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another memory scope; reopen with its original organization")))
+			return nil, nil, false, stack.Wrap(invalid(errors.New("the conversation was created with different memory settings: open it with the same memory.user_id, memory.app_id and memory.filter")))
 		}
 
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.data.Owner != caller && !page.shared {
-			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another user"))))
+			return nil, nil, false, stack.Wrap(notYours(invalid(errors.New("the conversation belongs to another user"))))
 		}
 		c.data.Owner, c.data.OwnerKind = caller, callerKind(ctx)
 		c.shared, c.thread, c.dispatched, c.sessionCommand = page.shared, page.thread, page.dispatched, page.sessionCommand
@@ -866,7 +939,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 	// Chat answers 400 or 404 for a channel it does not have, as in history. That caller gets
 	// the same refusal as one who names somebody else's conversation, so the two look alike.
 	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && !fresh && (refused.StatusCode == http.StatusBadRequest || refused.StatusCode == http.StatusNotFound) {
-		return nil, nil, false, stack.Wrap(marked{RefusedRead("invalid conversation channel"), ErrNotYours})
+		return nil, nil, false, stack.Wrap(marked{RefusedRead("the conversation channel is not valid"), ErrNotYours})
 	}
 	if err != nil {
 		return nil, nil, false, stack.Wrap(err)
@@ -884,7 +957,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		}
 	}
 	if !page.dispatched && !sameMemoryScope(page.memoryScope, scope) {
-		return nil, nil, false, stack.Wrap(invalid(errors.New("conversation belongs to another memory scope; reopen with its original organization")))
+		return nil, nil, false, stack.Wrap(invalid(errors.New("the conversation was created with different memory settings: open it with the same memory.user_id, memory.app_id and memory.filter")))
 	}
 	if agentID == "" {
 		agentID = page.agent
@@ -994,7 +1067,7 @@ func (s *Service) SharedContextForCaller(ctx context.Context, customer, agentID,
 		return nil, false, false, nil
 	}
 	if len(voiceAgent) > 1 || (len(voiceAgent) == 1 && voiceAgent[0] != "" && !validAuthorID.MatchString(voiceAgent[0])) {
-		return nil, false, false, stack.Wrap(invalid(errors.New("invalid voice transcript author")))
+		return nil, false, false, stack.Wrap(invalid(errors.New(`the user ID of the agent must have 1 to 128 letters, digits, "_", "." or "-"`)))
 	}
 	pending, hidden := s.unwritten(customer, cid)
 	page, err := s.history(ctx, customer, agentID, cid, "", caller, pending, hidden, voiceAgent...)
@@ -1038,7 +1111,7 @@ func (s *Service) Describe(ctx context.Context, customer, cid, title, descriptio
 	// session holds (internal/session), which OpenInApp already let through. A channel of another
 	// type is the customer's own, and keeps its name: the session renaming it holds no word for it.
 	if !Openable(ctx, cid) {
-		return stack.Wrap(invalid(errors.New("invalid conversation channel")))
+		return stack.Wrap(invalid(errors.New(`the conversation channel must have the type "agent" and a session ID as its ID`)))
 	}
 	set := map[string]any{}
 	if title != "" {
@@ -1086,41 +1159,46 @@ func (r RefusedRead) Error() string { return string(r) }
 // one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
 func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
 	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
-		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another customer or agent")))
+		return stack.Wrap(notYours(RefusedRead("the conversation belongs to another app or agent")))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
 	if bound && !valid {
-		return stack.Wrap(RefusedRead("conversation has invalid ownership metadata"))
+		return stack.Wrap(RefusedRead("the conversation has owner data that is not valid"))
 	}
 	ownerKind := kind
 	if raw, recorded := custom[ownerKindField]; recorded {
 		name, _ := raw.(string)
 		if name == "" {
-			return stack.Wrap(RefusedRead("conversation has invalid ownership metadata"))
+			return stack.Wrap(RefusedRead("the conversation has owner data that is not valid"))
 		}
 		ownerKind = auth.Kind(name)
 	}
 	if mode, present := custom["support_access"]; present {
 		switch mode {
 		case "members":
+			if caller == "" && kind == auth.KindServer {
+				// The backend passed the customer and agent check, so the conversation is its
+				// own. The missing user is its mistake.
+				return stack.Wrap(RefusedRead("the conversation is shared: set the user_id claim of the token"))
+			}
 			if owner == "" || caller == "" {
-				return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
+				return stack.Wrap(notYours(RefusedRead("only a verified user can open a shared conversation")))
 			}
 			// A member is known by id alone, so only a caller whose id was checked is one.
 			if owner != caller {
 				if !kind.Verified() {
-					return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
+					return stack.Wrap(notYours(RefusedRead("only a verified user can open a shared conversation")))
 				}
 				return nil
 			}
 		case "owner":
 		default:
-			return stack.Wrap(RefusedRead("conversation has invalid access metadata"))
+			return stack.Wrap(RefusedRead("the conversation has access data that is not valid"))
 		}
 	}
 	if owner != caller || !kind.Reaches(ownerKind, caller) {
-		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another user")))
+		return stack.Wrap(notYours(RefusedRead("the conversation belongs to another user")))
 	}
 	return nil
 }
@@ -1261,7 +1339,8 @@ func commandsIn(messages []Message) map[string]commandRecord {
 			continue
 		}
 		if !ok {
-			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal}
+			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal,
+				TemplateSent: m.templateSent, TemplateUnconfirmed: m.templateUnconfirmed}
 			if readBack(m.CommandID) {
 				record.Reply, record.Files = m.Text, m.Files
 			}
@@ -1271,6 +1350,10 @@ func commandsIn(messages []Message) map[string]commandRecord {
 		record.AssistantMessageID = m.ID
 		record.State = m.State
 		record.Failure = m.refusal
+		// An earlier message of the same command may have sent the template, so keep the mark
+		// when a later message does not carry it.
+		record.TemplateSent = record.TemplateSent || m.templateSent
+		record.TemplateUnconfirmed = record.TemplateUnconfirmed || m.templateUnconfirmed
 		// Only a follow-up, which has no message of a person's, is read back; its
 		// latest message is the one a retry after an abandoned turn answered with.
 		if record.UserMessageID == "" && readBack(m.CommandID) {
@@ -1291,7 +1374,7 @@ func (s *Service) history(ctx context.Context, customer, agentID, cid, before, c
 	// Read without Data, a channel Chat does not have is refused as input (400: server-side
 	// auth must name a creator) or not found, and is refused as one the caller may not read.
 	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && (refused.StatusCode == http.StatusBadRequest || refused.StatusCode == http.StatusNotFound) {
-		return Page{}, stack.Wrap(RefusedRead("invalid conversation channel"))
+		return Page{}, stack.Wrap(RefusedRead("the conversation channel is not valid"))
 	}
 	return page, err
 }
@@ -1308,7 +1391,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 	defer cancel()
 	channelType, id := channelOf(cid)
 	if !Openable(ctx, cid) {
-		return Page{}, stack.Wrap(RefusedRead("invalid conversation channel"))
+		return Page{}, stack.Wrap(RefusedRead("the conversation channel is not valid"))
 	}
 	limit := 100
 	state := true
@@ -1335,11 +1418,11 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 	// a request names reads nothing there.
 	thread := opensThread(ctx, cid)
 	if !thread && threadChannel(id, r.Data.Channel.Custom) {
-		return Page{}, stack.Wrap(RefusedRead("invalid conversation channel"))
+		return Page{}, stack.Wrap(RefusedRead("the conversation channel is not valid"))
 	}
 	if caller != "" {
 		if r.Data.Channel.Custom[TriggerField] != SessionCommandTrigger {
-			return Page{}, stack.Wrap(RefusedRead("conversation is not a session-command channel"))
+			return Page{}, stack.Wrap(RefusedRead("the conversation channel is not a channel for session commands"))
 		}
 		member := false
 		for _, candidate := range r.Data.Members {
@@ -1349,7 +1432,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			}
 		}
 		if !member {
-			return Page{}, stack.Wrap(notYours(callerKind(ctx), RefusedRead("conversation caller is not a channel member")))
+			return Page{}, stack.Wrap(notYours(RefusedRead("the caller is not a member of the conversation channel")))
 		}
 	}
 	p := Page{agent: stored, shared: Shared(r.Data.Channel.Custom), thread: thread, named: channelType != streamapp.AgentChannelType, dispatched: dispatched, empty: len(r.Data.Messages) == 0, Messages: []Message{}, Truncated: len(r.Data.Messages) == limit,
@@ -1413,6 +1496,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			msg.ConnectorAuthorizations = connectorAuthorizationsFromAttachments(m.Attachments)
 			msg.Saved = true
 			msg.Refused = m.Custom[RefusedField] == true
+			msg.Blocked = blockedFrom(m.Custom)
 			msg.authorID = m.User.ID
 			if m.User.Name != nil {
 				msg.authorName = *m.User.Name
@@ -1734,7 +1818,7 @@ func (c *Conversation) CheckBegin(id, text string) (heard string, err error) {
 	}
 	if previous, ok := c.data.Commands[id]; ok {
 		if previous.Initiator != c.data.Owner {
-			return "", stack.Wrap(ErrCommandNotFound)
+			return "", stack.Wrap(errCommandOfAnotherUser)
 		}
 		if previous.Heard == "" {
 			return "", stack.Wrap(ErrCommandConflict)
@@ -1786,7 +1870,7 @@ func (c *Conversation) beginCommand(turn Turn, id, text, clientID string, action
 	digest := commandDigest(text, action, photos)
 	if previous, ok := c.data.Commands[id]; ok {
 		if previous.Initiator != c.data.Owner {
-			return CommandReceipt{}, stack.Wrap(ErrCommandNotFound)
+			return CommandReceipt{}, stack.Wrap(errCommandOfAnotherUser)
 		}
 		if previous.Digest != digest {
 			return CommandReceipt{}, stack.Wrap(ErrCommandConflict)
@@ -2202,6 +2286,11 @@ func (c *Conversation) Observe(event agent.Event) {
 		}
 		c.finish("cancelled")
 		return
+	case agent.Blocked:
+		if !c.acceptTurn(e.TurnID, false) {
+			return
+		}
+		m.Blocked = &Blocked{Kind: e.Kind}
 	default:
 		return
 	}
@@ -2508,15 +2597,25 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		return err
 	}
 	runtime := runtimeOf(wire)
-	fields := map[string]any{"text": text, "generating": m.FinishedAt == nil, "source": "agent", "support_message": metadata, "support_runtime": runtime}
+	fields := map[string]any{"text": text, "generating": m.FinishedAt == nil, "support_message": metadata, "support_runtime": runtime}
+	SetSource(fields, SourceAgent)
 	if ui != nil {
 		fields["ai_ui"] = ui
 	}
 	if m.Refused {
 		fields[RefusedField] = true
 	}
+	if m.Blocked != nil {
+		fields[BlockedField] = m.Blocked
+	}
 	if m.refusal != nil {
 		fields[moneyRefusalField] = map[string]any{"code": policy.Code(m.refusal), "unchecked": policy.Transient(m.refusal)}
+	}
+	if m.templateSent {
+		fields[templateSentField] = true
+	}
+	if m.templateTried {
+		fields[templateUnconfirmedField] = m.templateUnconfirmed
 	}
 	if m.Branch != nil {
 		fields[BranchField] = m.Branch
@@ -2531,8 +2630,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		fields["attachments"] = attachments
 	}
 	if op.Create {
-		custom := map[string]any{"source": "agent", "generating": m.FinishedAt == nil,
+		custom := map[string]any{"generating": m.FinishedAt == nil,
 			"support_message": metadata, "support_runtime": runtime}
+		SetSource(custom, SourceAgent)
 		if m.ClientID != "" {
 			custom["client_id"] = m.ClientID
 		}

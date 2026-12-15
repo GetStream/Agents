@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -54,8 +55,9 @@ type Store struct {
 	globalDSN, shardDSN string
 	// cache is the shared Redis, holding copies of rows read on every request, and redis the
 	// shard's, holding the state of its running calls. Both are nil without Redis.
-	cache rueidisaside.CacheAsideClient
-	redis rueidis.Client
+	cache     rueidisaside.CacheAsideClient
+	redis     rueidis.Client
+	keyPrefix string
 	// shardName names this shard, and shardNames every shard of the deployment, this one's
 	// first, for what is kept per shard in the shared database.
 	shardName  string
@@ -79,13 +81,25 @@ type Store struct {
 	retries  chan struct{}
 	lost     chan struct{}
 	polls    chan struct{}
-	closing  context.Context
-	stop     context.CancelFunc
-	retrying sync.WaitGroup
-	retryMu  sync.Mutex
-	closed   bool
+	closing       context.Context
+	stop          context.CancelFunc
+	retrying      sync.WaitGroup
+	activeRetries atomic.Int64
+	retryMu       sync.Mutex
+	closed        bool
 	// writeTimeout bounds detachedWrite.
 	writeTimeout time.Duration
+	// writeBatch overrides defaultWriteBatch on this store when non-zero (tests set it to 1).
+	writeBatch atomic.Int64
+	// logger overrides slog.Default() for this store's background cache logs in parallel tests.
+	logger *slog.Logger
+}
+
+func (s *Store) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
 }
 
 // writeTimeout is how long the statements of a write of a cached row may take when Options
@@ -193,25 +207,33 @@ func boundTransaction(ctx context.Context, tx bun.Tx, statement, lock, idle time
 	return err
 }
 
-// writeBatch is how many rows one statement of a prune or a rename touches. A backlog is
+// defaultWriteBatch is how many rows one statement of a prune or a rename touches. A backlog is
 // worked through in statements of this many, each well inside the statement limit: one
 // statement over all of it would run out of time and roll back, every time, while the backlog
 // grew.
-var writeBatch = 5000
+const defaultWriteBatch = 5000
 
-// deleteInBatches deletes the rows of table that where matches, writeBatch of them per
+func (s *Store) currentWriteBatch() int {
+	if n := s.writeBatch.Load(); n > 0 {
+		return int(n)
+	}
+	return defaultWriteBatch
+}
+
+// deleteInBatches deletes the rows of table that where matches, currentWriteBatch of them per
 // statement, and returns how many it deleted.
-func deleteInBatches(ctx context.Context, db bun.IDB, table, where string, args ...any) (int64, error) {
+func (s *Store) deleteInBatches(ctx context.Context, db bun.IDB, table, where string, args ...any) (int64, error) {
 	var deleted int64
 	for {
-		batch := db.NewSelect().TableExpr(table).Column("ctid").Where(where, args...).Limit(writeBatch)
+		limit := s.currentWriteBatch()
+		batch := db.NewSelect().TableExpr(table).Column("ctid").Where(where, args...).Limit(limit)
 		result, err := db.NewDelete().TableExpr(table).Where("ctid IN (?)", batch).Exec(ctx)
 		if err != nil {
 			return deleted, err
 		}
 		n, err := result.RowsAffected()
 		deleted += n
-		if err != nil || n < int64(writeBatch) {
+		if err != nil || n < int64(limit) {
 			return deleted, err
 		}
 	}

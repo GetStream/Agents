@@ -6,7 +6,30 @@ import (
 	"crypto/rand"
 	"errors"
 	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
+
+// Defect: the store stored the error of a failed binding without its code. Or the binding still
+// had the code after the voice was made.
+func (s *StoreSuite) TestAFailedBindingKeepsItsCodeAndAReadyOneHasNone() {
+	voice := Voice{CustomerID: "acme", Name: "founder " + rand.Text()}
+	s.Require().NoError(s.store.Voices.Insert(s.ctx, &voice))
+	failed := VoiceBinding{VoiceID: voice.ID, Provider: "elevenlabs", State: VoiceFailed,
+		Error: "the provider could not make a voice from these recordings", ErrorCode: errcode.ModelFailed}
+	s.Require().NoError(s.store.VoiceBindings.Upsert(s.ctx, &failed))
+
+	bindings, err := s.store.VoiceBindings.Select(s.ctx, voice.ID)
+	s.Require().NoError(err)
+	s.Require().Len(bindings, 1)
+	s.Equal(errcode.ModelFailed, bindings[0].ErrorCode)
+
+	ready := VoiceBinding{VoiceID: voice.ID, Provider: "elevenlabs", ExternalID: "made", State: VoiceReady}
+	s.Require().NoError(s.store.VoiceBindings.Upsert(s.ctx, &ready))
+	bindings, err = s.store.VoiceBindings.Select(s.ctx, voice.ID)
+	s.Require().NoError(err)
+	s.Empty(bindings[0].ErrorCode)
+}
 
 func (s *StoreSuite) TestPreparingAVoiceTwiceLeavesOneAnswerPerProvider() {
 	voice := Voice{CustomerID: "acme", Name: "founder"}

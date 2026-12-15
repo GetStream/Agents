@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
@@ -19,6 +22,8 @@ import (
 // each is, and what a connector's manifest lets one be created with.
 type ConnectionsSuite struct {
 	RouterSuite
+	// logged is what the router logged, for the access line of a refused request.
+	logged *lockedLog
 }
 
 func TestConnectionsSuite(t *testing.T) {
@@ -29,6 +34,8 @@ func TestConnectionsSuite(t *testing.T) {
 // allow two schemes, and bearer, the static one github allows beside oauth2_code; and seeds
 // the built-ins as a router start does.
 func (s *ConnectionsSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.connectors = core.Registry{Schemes: map[string]core.Scheme{
 		"oauth2_code": namedScheme("oauth2_code"),
 		"test_key":    namedScheme("test_key"),
@@ -93,7 +100,7 @@ func (s *ConnectionsSuite) TestAUserOwnedConnectionFromABackendActingForNobodyIs
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", userOwned("linear", alice))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "X-Stream-User-Id")
+	s.Contains(failure, "user_id claim")
 }
 
 func (s *ConnectionsSuite) TestAUserOwnedConnectionForAnotherUserIsRefused() {
@@ -102,7 +109,7 @@ func (s *ConnectionsSuite) TestAUserOwnedConnectionForAnotherUserIsRefused() {
 	status, failure := s.serverClient.actingFor(alice).failure(http.MethodPost, "/v1/agents/connections", userOwned("linear", bob))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "X-Stream-User-Id")
+	s.Contains(failure, "user_id claim")
 	s.Empty(s.list(s.serverClient.actingFor(bob), "user", "").Items, "nothing was made in Bob's name")
 }
 
@@ -302,7 +309,7 @@ func (s *ConnectionsSuite) TestAnotherAppsCustomConnectorIsRefusedLikeAnUnknownO
 		withScheme(appOwned(theirs, "shop", "acme"), "test_key"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "no such connector")
+	s.Contains(failure, `the connector with ID "`+theirs+`" does not exist`)
 }
 
 func (s *ConnectionsSuite) TestAnInputTheConnectorRequiresIsRefusedByName() {
@@ -311,8 +318,7 @@ func (s *ConnectionsSuite) TestAnInputTheConnectorRequiresIsRefusedByName() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", withScheme(appOwned(id), "test_key"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"shop"`)
-	s.Contains(failure, "required")
+	s.Contains(failure, "inputs.shop must not be empty")
 }
 
 func (s *ConnectionsSuite) TestAnInputTheConnectorDoesNotDeclareIsRefusedByName() {
@@ -331,12 +337,12 @@ func (s *ConnectionsSuite) TestAnInputOutsideItsEnumOrPatternIsRefusedByName() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
 		withScheme(appOwned(id, "shop", "acme", "region", "mars"), "test_key"))
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"region"`)
+	s.Contains(failure, "inputs.region")
 
 	status, failure = s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
 		withScheme(appOwned(id, "shop", "../admin"), "test_key"))
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"shop"`)
+	s.Contains(failure, "inputs.shop")
 }
 
 func (s *ConnectionsSuite) TestAnOmittedInputTakesItsDefault() {
@@ -431,7 +437,7 @@ func (s *ConnectionsSuite) TestAConnectionAnAgentBindsIsNotDeletedUnlessForced()
 
 	status, failure := s.serverClient.failure(http.MethodDelete, "/v1/agents/connections/"+created.ID, nil)
 	s.Equal(http.StatusConflict, status)
-	s.Contains(failure, "force=true")
+	s.Contains(failure, "set force to true")
 	kept := s.get(s.serverClient, created.ID)
 	s.Len(kept.UsedBy, 1, "and says what binds it")
 	kept.UsedBy = created.UsedBy
@@ -567,11 +573,12 @@ func (s *ConnectionsWithoutConnectorsSuite) TestTheListStillAnswers() {
 // took is left out, since no two answers agree on it.
 func (s *ConnectionsSuite) assertNotFoundLikeAMissingOne(as *testClient, method, id string) {
 	status, answered := as.call(method, "/v1/agents/connections/"+id, nil)
-	missingStatus, missing := as.call(method, "/v1/agents/connections/"+s.utils.uuid(), nil)
+	missingID := s.utils.uuid()
+	missingStatus, missing := as.call(method, "/v1/agents/connections/"+missingID, nil)
 
 	s.Equal(http.StatusNotFound, missingStatus)
 	s.Equal(missingStatus, status, "%s %s", method, id)
-	s.Equal(withoutDuration(missing), withoutDuration(answered), "%s %s", method, id)
+	s.Equal(strings.ReplaceAll(withoutDuration(missing), missingID, id), withoutDuration(answered), "%s %s", method, id)
 }
 
 // customConnector stores one of the app's own connectors with a required input, an input
@@ -670,6 +677,13 @@ func userOwned(connector string, user *testClient) map[string]any {
 		"connector_id": connector,
 		"owner":        map[string]any{"type": "user", "user_id": user.userID},
 	}
+}
+
+// withoutOwners is a manifest file without its owners line, as every revision before that line was.
+func withoutOwners(t testing.TB, file string) string {
+	line := regexp.MustCompile(`(?m)^owners: \[[a-z, ]+\]\n`)
+	require.Len(t, line.FindAllString(file, -1), 1)
+	return line.ReplaceAllString(file, "")
 }
 
 func withScheme(sent map[string]any, scheme string) map[string]any {

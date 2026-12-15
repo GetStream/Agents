@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -35,9 +36,10 @@ type heldRecorder struct {
 }
 
 type finishedTurn struct {
-	id      string
-	status  string
-	failure string
+	id          string
+	status      string
+	failure     string
+	failureCode string
 }
 
 func (r *heldRecorder) Responding(row store.AgentResponse) {
@@ -46,10 +48,10 @@ func (r *heldRecorder) Responding(row store.AgentResponse) {
 	r.responses = append(r.responses, row)
 }
 
-func (r *heldRecorder) Responded(_, id, status, failure string, _ time.Time) {
+func (r *heldRecorder) Responded(_, id, status, failure, failureCode string, _ time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.finished = append(r.finished, finishedTurn{id: id, status: status, failure: failure})
+	r.finished = append(r.finished, finishedTurn{id: id, status: status, failure: failure, failureCode: failureCode})
 }
 
 func (r *heldRecorder) Item(item store.AgentResponseItem) {
@@ -107,7 +109,7 @@ func (s *RecordSuite) SetupTest() {
 	s.held = &heldRecorder{}
 	s.session = &Session{
 		id:      "session-1",
-		spec:    Spec{CustomerID: "acme"},
+		spec:    Spec{Origin: OriginBackend, CustomerID: "acme"},
 		records: s.held,
 		// The manager has queued the session's row.
 		recording: true,
@@ -152,7 +154,7 @@ func (s *RecordSuite) TestALineSaidAsWrittenIsAnAnswerOfItsOwn() {
 }
 
 func (s *RecordSuite) TestWhatHappenedBeforeTheRowWasQueuedIsWrittenAfterItInOrder() {
-	joining := &Session{id: "session-1", spec: Spec{CustomerID: "acme"}, records: s.held}
+	joining := &Session{id: "session-1", spec: Spec{Origin: OriginBackend, CustomerID: "acme"}, records: s.held}
 
 	joining.record(agent.Said{TurnID: "say-1", Text: "Hi, I'm listening.", Purpose: agent.PurposeGreeting})
 	joining.record(agent.Responding{TurnID: "turn-1", Prompt: "Hello?"})
@@ -185,7 +187,7 @@ func (s *RecordSuite) TestItemsKeepTheOrderTheyHappenedIn() {
 }
 
 func (s *RecordSuite) TestACallRecordsWhatItsToolsDefinitionAndItsUseCost() {
-	spec := Spec{ToolGroups: []store.ToolGroup{{Name: "orders", Loading: store.ToolLoadingSummary, Tools: []string{"lookup_order"}}}}
+	spec := Spec{Origin: OriginBackend, ToolGroups: []store.ToolGroup{{Name: "orders", Loading: store.ToolLoadingSummary, Tools: []string{"lookup_order"}}}}
 	s.session.spec = spec
 	s.session.loading = newToolLoading(spec)
 	s.session.otherTools = []harness.Tool{{
@@ -319,7 +321,7 @@ func (s *RecordSuite) TestAnInterruptedTurnIsCancelledRatherThanFailed() {
 func (s *RecordSuite) TestARefusedTurnIsRecordedAsTheRefusalItIs() {
 	s.took(
 		agent.Responding{TurnID: "turn-1", Prompt: "something against the policy"},
-		agent.Blocked{TurnID: "turn-1", Reason: "off topic", Probability: 0.9},
+		agent.Blocked{TurnID: "turn-1", Reason: "off topic", Probability: 0.9, Kind: "llm"},
 		agent.Responded{TurnID: "turn-1", Text: "I cannot help with that."},
 	)
 
@@ -327,6 +329,8 @@ func (s *RecordSuite) TestARefusedTurnIsRecordedAsTheRefusalItIs() {
 	// agent's answer: a conversation read back should not show the agent agreeing.
 	s.Equal([]string{store.ItemSaid, store.ItemBlocked, store.ItemBlocked}, s.held.kinds())
 	s.Equal("off topic", s.held.items[1].Payload["reason"])
+	s.Equal("llm", s.held.items[1].Payload["kind"])
+	s.NotContains(s.held.items[1].Payload, "model", "the guardrail's model is internal to Stream")
 }
 
 func (s *RecordSuite) TestAFailureFailsWhateverWasInFlight() {
@@ -355,9 +359,49 @@ func (s *RecordSuite) TestAFailedTurnKeepsWhichPartFailedAndNothingOfTheCause() 
 
 	s.Require().Len(s.held.finished, 1)
 	s.Equal(store.ResponseFailed, s.held.finished[0].status)
-	s.Equal("llm failed", s.held.finished[0].failure)
+	s.Equal("the session could not use its llm model", s.held.finished[0].failure)
+	s.Equal(errcode.InternalError, s.held.finished[0].failureCode)
 	s.Equal([]string{store.ItemSaid, store.ItemError}, s.held.kinds())
-	s.Equal("llm failed", s.held.items[1].Text)
+	s.Equal("the session could not use its llm model", s.held.items[1].Text)
+}
+
+// Defect: the session stored a turn whose model failed with a code different from the code of
+// its error frame. A client then read two answers for one failure.
+func (s *RecordSuite) TestATurnWhoseModelFailedKeepsModelFailed() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: &llm.ProviderFailure{Err: errors.New("openai: http 503"), Transient: true}},
+		agent.Responding{TurnID: "turn-2", Prompt: "Hello again"},
+		agent.Error{Context: "llm", Err: fmt.Errorf("llm: %w", context.DeadlineExceeded)},
+	)
+
+	s.Require().Len(s.held.finished, 2)
+	s.Equal(errcode.ModelFailed, s.held.finished[0].failureCode, "the vendor failed")
+	s.Equal(errcode.ModelFailed, s.held.finished[1].failureCode, "time ran out")
+}
+
+// Defect: the session stored a turn refused for a mistake of the caller as a failure of the
+// router. Its error frame has invalid_request.
+func (s *RecordSuite) TestATurnRefusedForTheCallersMistakeKeepsInvalidRequest() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: routing.Refused(errors.New("routing: down/news does not take category"))},
+	)
+
+	s.Require().Len(s.held.finished, 1)
+	s.Equal(errcode.InvalidRequest, s.held.finished[0].failureCode)
+}
+
+// Defect: the session stored a turn that stopped for no credit as a failed model. The client
+// then did not know that it must top up.
+func (s *RecordSuite) TestATurnStoppedForMoneyKeepsTheMoneyCode() {
+	s.took(
+		agent.Responding{TurnID: "turn-1", Prompt: "Hello"},
+		agent.Error{Context: "llm", Err: fmt.Errorf("llm: %w", policy.Refusal(errcode.InsufficientCredits, false))},
+	)
+
+	s.Require().Len(s.held.finished, 1)
+	s.Equal(errcode.InsufficientCredits, s.held.finished[0].failureCode)
 }
 
 func (s *RecordSuite) TestARefusedTurnKeepsWhatTheScreenRefusedItFor() {
@@ -368,6 +412,7 @@ func (s *RecordSuite) TestARefusedTurnKeepsWhatTheScreenRefusedItFor() {
 
 	s.Require().Len(s.held.finished, 1)
 	s.Equal(policy.ErrPromptInjection.Error(), s.held.finished[0].failure)
+	s.Equal(errcode.PromptInjection, s.held.finished[0].failureCode)
 }
 
 func (s *RecordSuite) TestARefusedTurnTheScreenCouldNotCheckIsNotRecordedAsAnInjection() {
@@ -379,6 +424,7 @@ func (s *RecordSuite) TestARefusedTurnTheScreenCouldNotCheckIsNotRecordedAsAnInj
 	s.Require().Len(s.held.finished, 1)
 	s.Equal(store.ResponseRefused, s.held.finished[0].status)
 	s.Equal(policy.ErrScreenUnchecked.Error(), s.held.finished[0].failure)
+	s.Equal(errcode.PromptInjectionUnchecked, s.held.finished[0].failureCode)
 	s.Equal([]string{store.ItemSaid, store.ItemError}, s.held.kinds())
 	s.Equal(policy.ErrScreenUnchecked.Error(), s.held.items[1].Text)
 }
@@ -464,7 +510,7 @@ func (s *RecordSuite) TestAnItemForATurnNobodyAnnouncedIsDropped() {
 func (s *RecordSuite) TestASessionWithNoRecorderWritesNothing() {
 	// This is what incognito is: the manager hands over no recorder, so there is nowhere to
 	// write rather than a flag every writer has to remember to check.
-	quiet := &Session{id: "session-1", spec: Spec{CustomerID: "acme"}}
+	quiet := &Session{id: "session-1", spec: Spec{Origin: OriginBackend, CustomerID: "acme"}}
 
 	quiet.record(agent.Responding{TurnID: "turn-1", Prompt: "off the record"})
 	quiet.record(agent.Responded{TurnID: "turn-1", Text: "understood"})
@@ -477,7 +523,8 @@ func (s *RecordSuite) TestTheRowSaysWhoseSessionItIsRatherThanWhoTheAgentJoinedA
 	created := &Session{
 		id:      "session-1",
 		created: time.Now(),
-		spec: Spec{
+		spec: Spec{Origin: OriginOf(routing.Caller{UserID: "jlahey"}.ServerSide, auth.KindAuthenticated),
+
 			CustomerID: "acme",
 			ConfigID:   "cfg-docs",
 			AgentName:  "docs",
@@ -505,7 +552,7 @@ func (s *RecordSuite) TestTheRowOfASessionCarriedOnIsOpenedWhenThisRouterOpenedI
 	first := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	began := first.Add(time.Hour).Add(1500 * time.Nanosecond)
 	carried := &Session{id: "session-1", created: first, began: began,
-		spec: Spec{CustomerID: "acme", Reopened: first}}
+		spec: Spec{Origin: OriginBackend, CustomerID: "acme", Reopened: first}}
 
 	row := sessionRow(carried)
 
@@ -519,7 +566,7 @@ func (s *RecordSuite) TestMatchesLiveAnswersTheSameFiltersAsTheStore() {
 	live := &Session{
 		id:      "b",
 		created: created,
-		spec:    Spec{Caller: routing.Caller{UserID: "jlahey"}},
+		spec:    Spec{Origin: OriginBackend, Caller: routing.Caller{UserID: "jlahey"}},
 	}
 
 	s.True(matchesLive(live, store.SessionFilter{}))
@@ -555,7 +602,8 @@ func (s *RecordSuite) TestMatchesLiveAppliesTheRequestsFilterInsideTheCallersOwn
 	live := &Session{
 		id:      "b",
 		created: time.Now(),
-		spec: Spec{
+		spec: Spec{Origin: OriginOf(routing.Caller{UserID: "jlahey"}.ServerSide, auth.KindAuthenticated),
+
 			Caller:     routing.Caller{UserID: "jlahey"},
 			CallerKind: auth.KindAuthenticated,
 			AgentName:  "docs",
@@ -607,7 +655,8 @@ func (s *RecordSuite) TestMatchesLiveReadsTheConfigStateStartAndLabelsAsTheStore
 		id:      "b",
 		created: began,
 		state:   Live,
-		spec: Spec{
+		spec: Spec{Origin: OriginBackend,
+
 			ConfigID: "cfg-docs",
 			Custom:   map[string]any{"origin": "test"},
 		},

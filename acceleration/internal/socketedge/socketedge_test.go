@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/suite"
 
@@ -730,4 +731,38 @@ func (s *SocketEdgeSuite) TestDropSpeechWhilePausedClearsPauseAndAllowsNextReply
 
 	s.Require().NoError(s.edge.PublishAudio(speech(60 * time.Millisecond)))
 	s.Require().Eventually(func() bool { return s.sentMs() >= atDrop+60 }, 2*time.Second, 5*time.Millisecond)
+}
+
+func (s *SocketEdgeSuite) TestContinuousPlayoutReusesQueueBackingArrayWithoutUnboundedGrowth() {
+	// Keep the queue non-empty while playout advances past half of it so PublishAudio
+	// compacts in place and reuses the same backing array instead of reallocating.
+	s.Require().NoError(s.edge.PublishAudio(speech(200 * time.Millisecond)))
+	s.Require().Eventually(func() bool {
+		s.edge.mu.Lock()
+		defer s.edge.mu.Unlock()
+		return s.edge.queueAt > 0 && s.edge.queueAt >= len(s.edge.queue)/2 && s.edge.queueAt < len(s.edge.queue)
+	}, 2*time.Second, 5*time.Millisecond)
+
+	s.edge.mu.Lock()
+	baseBefore := unsafe.SliceData(s.edge.queue)
+	capBefore := cap(s.edge.queue)
+	s.edge.mu.Unlock()
+	s.Require().Positive(capBefore)
+
+	// Publishing a small chunk while queueAt >= len/2 compacts to index 0 in the same array.
+	s.Require().NoError(s.edge.PublishAudio(speech(40 * time.Millisecond)))
+	s.edge.mu.Lock()
+	baseAfter := unsafe.SliceData(s.edge.queue)
+	capAfter := cap(s.edge.queue)
+	queueAtAfter := s.edge.queueAt
+	s.edge.mu.Unlock()
+
+	s.Equal(baseBefore, baseAfter, "compacting must reuse the existing backing array")
+	s.Equal(capBefore, capAfter, "compacting must not grow queue capacity")
+	s.Less(queueAtAfter, 24_000*40/1000, "PublishAudio must compact queueAt back to zero")
+
+	s.Require().Eventually(func() bool { return !s.edge.SpeechPending() }, 2*time.Second, 5*time.Millisecond)
+	s.edge.mu.Lock()
+	defer s.edge.mu.Unlock()
+	s.Zero(s.edge.queueAt)
 }

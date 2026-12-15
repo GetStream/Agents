@@ -23,7 +23,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // MoneySuite covers a session whose organization's money is refused while it streams, through
@@ -572,7 +571,7 @@ func (s *MoneySuite) TestARouterThatDoesNotEnforceItsLimitsRefusesNoAudio() {
 		app, organization := "app-"+uuid.NewString(), "org-"+uuid.NewString()
 		money.Usage.Suspend(s.T(), organization, "a test")
 		owner := routing.Owner{CustomerID: app, Attribution: routing.Attribution{OrganizationID: organization}}
-		money.Enforcer.Join(s.T().Context(), app, organization, usage.DefaultTier)
+		money.Enforcer.Join(s.T().Context(), app, organization)
 		provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
 		session := listening(s.T(), money, owner, provider)
 		if mode == config.LimitsShadow {

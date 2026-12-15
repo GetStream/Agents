@@ -24,7 +24,7 @@ type KnowledgeSuite struct {
 }
 
 func TestKnowledgeSuite(t *testing.T) {
-	runSuite(t, new(KnowledgeSuite))
+	runSuite(t, &KnowledgeSuite{RouterSuite: RouterSuite{withKnowledgeURLs: true}})
 }
 
 // SetupTest gives every test an app of its own, because deleting a knowledge base reads every

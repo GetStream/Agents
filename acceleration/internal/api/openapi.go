@@ -18,104 +18,68 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
-const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, wants an API key and a token signed with its secret; ` + "`proxy`" + ` believes the X-Stream- headers something in front of the router set; ` + "`noauth`" + ` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
+const specDescription = `The router sends speech-to-text, text-to-speech, LLM, search and other model requests to providers. It also runs agents and records the cost of each request.
 
-Every operation is server-side only unless it is marked ` + "`x-client-accessible`" + `, and eight are: ` + "`createSession`, `querySessions`, `getSession`, `updateSession`, `stopSession`, `deleteSession`" + `, the session events socket and ` + "`search`" + `. Those are the whole of holding a conversation and looking something up, which is all an end user's device has any business doing. Everything else is refused with a 403 unless the caller is a process the customer runs, because a device holding a token its own backend minted may hold a conversation and may not rewrite the agent holding it. A server-side caller sends ` + "`Stream-Auth-Type: server`" + ` and a token carrying ` + "`server: true`" + ` and no ` + "`user_id`" + ` claim. Both are required, and the token is what proves it, since nothing signs the header.
+The auth mode of the deployment (ROUTER_AUTH_MODE) sets how the router identifies the caller. With ` + "`api_key`" + `, the default, the caller sets an API key in the ` + "`api_key`" + ` query parameter. The caller also sets a JWT that is signed with HS256 and the secret of the key. With ` + "`proxy`" + `, a proxy in front of the router signs the JWT with HS256 and a key of ` + "`ROUTER_AUTH_SIGNING_KEYS`" + `. With ` + "`noauth`" + `, the JWT has no signature and no ` + "`alg`" + `, and the router does not verify it. The ` + "`noauth`" + ` mode is only for development and needs ` + "`DEVELOPMENT=true`" + `.
 
-The default is that way round because the cost of forgetting is asymmetric. An operation left unmarked is one nobody decided to open, and refusing it is a bug report; opening it silently is a breach.
+An operation is server-side only unless it has ` + "`x-client-accessible: true`" + `. A server-side caller has a JWT with ` + "`kind: server`" + `. If another caller calls a server-side operation, the response is a 403 with the code ` + "`server_side_only`" + `.
 
-An end user comes at one of three levels — anonymous, guest or authenticated — and an app may turn the first two away, in which case their requests are refused with a 403 whatever they ask for.
+An end user is anonymous, a guest or authenticated. The ` + "`kind`" + ` claim of the token is the kind of caller. In api_key mode, a token can have no ` + "`kind`" + ` claim. Then the caller is anonymous if the token has no ` + "`user_id`" + ` claim. The caller is a guest if the token has ` + "`role: guest`" + ` or if createGuestUser made the user. The settings of an app can forbid anonymous users and guests. Their requests then get a 403.
 
-A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side caller may send X-Stream-User-Id to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
+A server-side caller can get all sessions of the app. An end user can get a session only if the session has the same user ID and the same kind of caller (anonymous, guest or authenticated). For other sessions, the response is a 404. An anonymous caller cannot get the sessions of an authenticated user with the same user ID. A server-side caller can set ` + "`user_id`" + ` in its JWT to act for a user. An authenticated user or a guest can then get the sessions that the server-side caller opened for them.
 
-An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from, an IPv6 address by its /64. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by ` + "`X-Stream-User-Id`" + `, or by a ` + "`user_id`" + ` query parameter on a socket.
+The router limits each end user to a number of model responses and a number of tokens per UTC day. The deployment sets the default limits with ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY. The default limits apply only to client devices. The router counts them for the user ID and for the IP address. For an IPv6 address, the router counts the /64 prefix. The policies of the customer can set daily limits for an organization, an app or a user. These limits also apply to a server-side caller that sets ` + "`user_id`" + ` in its JWT. If a limit is spent, the response is a 429 with the code ` + "`rate_limited`" + `. ` + "`Retry-After`" + ` has the number of seconds until the limit resets. On an open socket, the router sends an ` + "`error`" + ` frame. After a limit is spent, a client device can still read data, and stop and delete sessions. A server-side caller gets a 429 only for a request that starts model work. These are the requests for a session, a response, a voice, a run, a search or a socket. If the deployment has no Redis, the router applies no daily limits.
 `
 
-// Either the customer header, or an API key and the token signed with its secret. Which of
-// the two a deployment accepts is ROUTER_AUTH_MODE, not a per-request choice: noauth reads
-// the header and ignores keys, api_key verifies the pair and ignores the header.
+// Router API authentication: a Bearer JWT (and ?api_key= in api_key mode).
 var specSecurity = []map[string][]string{
-	{"CustomerId": {}},
-	{"ApiKey": {}, "AppToken": {}, "AuthType": {}},
+	{"BearerAuth": {}, "ApiKey": {}},
+	{"BearerAuth": {}},
 }
 
 var securitySchemes = map[string]*huma.SecurityScheme{
-	"OpsKey": {
-		Type: "apiKey",
-		In:   "header",
-		Name: opsKeyHeader,
-		Description: "Stream staff's own key, for reviewing 10DLC use cases across apps. It is " +
-			"held by Stream's internal tools and never by an app or a browser.",
-	},
-	"ActivityKey": {
-		Type: "apiKey",
-		In:   "header",
-		Name: activityKeyHeader,
-		Description: "Stream staff's read-only key for organizations' activity, held by the job that " +
-			"reads it. It reaches listActivity and getOrganizationActivity and nothing else, and is " +
-			"never held by an app or a browser.",
-	},
-	"ManageKey": {
-		Type: "apiKey",
-		In:   "header",
-		Name: manageKeyHeader,
-		Description: "Stream staff's billing key, for price lists. Held by Stream's proxy, which " +
-			"adds it to a staff member's call, or by a self-hosted router's operator, and never " +
-			"by an app or a browser. A deployment without one serves no management operation.",
-	},
-	"CustomerId": {
-		Type: "apiKey",
-		In:   "header",
-		Name: "X-Customer-Id",
-		Description: "The customer, taken at face value. Read in noauth mode, where there is " +
-			"nothing else to go on, and in proxy mode, where something in front has already " +
-			"decided who the caller is. X-Stream-App-Id and X-Stream-Organization-Id say the " +
-			"same thing with the organization around it. It is ignored entirely in api_key " +
-			"mode, where the key decides and a header would only be a way around it.",
-	},
 	"ApiKey": {
 		Type: "apiKey",
-		In:   "header",
-		Name: "X-Api-Key",
-		Description: "The public half of a credential, which names the app and the secret to " +
-			"verify with. A socket sends it as the api_key query parameter, because a browser " +
-			"WebSocket cannot set a header.",
+		In:   "query",
+		Name: "api_key",
+		Description: "The API key of the app. In api_key mode, it is required, and the router verifies the JWT with " +
+			"the secret of the key. In noauth mode, the router does not check it and only records it with the request. " +
+			"In proxy mode, the router ignores it and reads the api_key claim of the JWT.",
 	},
-	"AppToken": {
+	"BearerAuth": {
 		Type:         "http",
 		Scheme:       "bearer",
 		BearerFormat: "JWT",
-		Description: "A token signed HS256 with the secret belonging to the API key. A socket " +
-			"sends it as the token query parameter. A token minted for an end user to hold " +
-			"names them in a user_id claim; one a backend mints for itself carries server: " +
-			"true instead, and is what every operation not marked x-client-accessible " +
-			"requires. The user_id claim is also what owns the sessions that end user opens, " +
-			"so a token is what stops one person reading another's conversation. A backend, " +
-			"which names no user in its token, says which of its users it is acting for in " +
-			"X-Stream-User-Id instead; that header is unsigned and needs to be, since a caller " +
-			"holding the secret could mint a token for anyone. Beside it, X-Stream-User-Email says " +
-			"the email that user signs in with, which the router keeps, the latest one per user, " +
-			"for a connector that checks who consents (nessy). It is read from a server-side caller " +
-			"only: an end user's device cannot set it.",
+		Description: "A JWT. The `kind` claim is the kind of caller: `server`, `authenticated`, `guest` or `anonymous`. " +
+			"The `user_id` claim is the ID of the end user. It is required for `authenticated` and `guest`. " +
+			"A server-side caller can set `user_id` to act for one of its users, and `email` to the email of that user. " +
+			"Some connectors compare this email with the email of the account that the user connects. " +
+			"In proxy and noauth modes, the JWT also has `organization_id` and `app_id`. " +
+			"In api_key and proxy modes, the JWT is signed with HS256. In api_key mode, it must have an `exp` claim. " +
+			"In noauth mode, the JWT has no signature and no `alg`. " +
+			"For a WebSocket in api_key or noauth mode, set `stream-auth.<jwt>` next to `stream-agents.v1` in " +
+			"`Sec-WebSocket-Protocol`. In proxy mode, set the JWT in `Authorization: Bearer`, also for a WebSocket.",
 	},
-	"AuthType": {
-		Type: "apiKey",
-		In:   "header",
-		Name: "Stream-Auth-Type",
-		Description: "Which kind of credential is presented: server for a process the " +
-			"customer runs, jwt for a request made on an end user's behalf, which is what a " +
-			"caller that names neither is taken to be. A socket in proxy mode, with no proxy " +
-			"that declares kinds, may send jwt or anonymous as the stream-auth-type query " +
-			"parameter instead, but never server, so a browser socket cannot claim to be a " +
-			"backend. The header is the caller's " +
-			"declaration and AppToken is the proof, so both have to say the same thing.",
+	"ManageAuth": {
+		Type:         "http",
+		Scheme:       "bearer",
+		BearerFormat: "JWT",
+		Description: "A JWT for the management operations of Stream staff. Apps do not get it. It is signed with HS256 " +
+			"and a key of `ROUTER_AUTH_MANAGE_KEYS`, and its header has the `kid` of that key. It must have the claims " +
+			"`scope` (`manage` or `activity:read`), `actor_id`, `iat` and `exp`. `exp` must be no later than 15 minutes after `iat`. " +
+			"The `actor_name` claim is optional. On a deployment with no manage keys, the response of each management " +
+			"operation is a 400 `not_configured`.",
 	},
 }
 
@@ -132,55 +96,51 @@ var sharedResponses = map[string]string{
 }
 
 var responseDescriptions = map[string]string{
-	"BadRequest": "The router refused the request. The code gives the reason. For a field that is " +
+	"BadRequest": "The router refused the request. The code identifies the reason. For a field that is " +
 		"not valid, the code is validation_failed. For a feature that this deployment does not " +
-		"have, the code is not_configured. The description of ErrorDetail.code gives the other codes.",
-	"Unauthorized": "The customer header is missing",
-	"PaymentRequired": "The organization may not spend money now, so work that costs money is " +
-		"refused: its credit is spent (insufficient_credits), its spend hard limit for the day " +
-		"or the month is reached whatever its credit (system_limit_reached), or a budget is " +
-		"spent (spend_limit_reached). The message says which, and for a limit when it resets. " +
-		"Work on a model that costs nothing is still served.",
-	"Forbidden": "The caller is known and may not do this. Usually the operation is " +
-		"server-side only: it needs Stream-Auth-Type: server and a token carrying server: true, " +
-		"which means it cannot be reached from an end user's device. With code " +
-		"account_suspended, the organization is suspended, and every request is refused until " +
-		"it is restored; the message says to contact support.",
+		"have, the code is not_configured. The description of ErrorDetail.code has the other codes.",
+	"Unauthorized": "The credentials of the request are missing or not valid.",
+	"PaymentRequired": "The organization cannot spend money now. The router refuses work that costs money. Work on a model " +
+		"that costs nothing is still allowed. With the code insufficient_credits, the organization has no credit " +
+		"left. With the code top_up_required, the organization has only trial credit. A purchase of a phone number " +
+		"or a 10DLC registration needs a top-up. With the code system_limit_reached, the organization reached its daily or monthly spend hard " +
+		"limit. With the code spend_limit_reached, a spend limit that the customer set is spent. For a limit, " +
+		"the message has the time when it resets.",
+	"Forbidden": "The caller cannot do this operation. With the code server_side_only, only a server-side caller can do " +
+		"the operation: a caller with a JWT with kind: server. With the code account_suspended, the organization is " +
+		"suspended: contact support.",
 	"NotFound": "The resource does not exist. The code is not_found.",
-	"InternalError": "Something went wrong that is not the caller's doing. The body says " +
-		"only that: quote the response's X-Request-Id to find out more.",
-	"Unavailable": "The request cannot be served now and may be retried. With code " +
-		"spend_check_unavailable, the router could not share what the organization is spending " +
-		"with the other routers for a while, so work that costs money is refused until it can; " +
-		"Retry-After says when to try again, and work on a model that costs nothing is still served.",
+	"InternalError": "An error occurred in the router. The message is only \"something went wrong\". " +
+		"The X-Request-Id header of the response identifies the request.",
+	"Unavailable": "The router cannot do the request now. With the code spend_check_unavailable, the router " +
+		"cannot share the spend of the organization with the other routers. It refuses work that costs money, " +
+		"and Retry-After has the number of seconds to wait. Work on a model that costs nothing is still allowed.",
 }
 
 // answerHeaders are what an answer to a customer's backend says of money, declared once under
 // components/headers and referred to from every answer that can carry them.
 var answerHeaders = map[string]*huma.Header{
 	headerCostMicros: {
-		Description: "What the request cost, in millionths of a dollar: the sum of the usage it recorded. " +
-			"Sent on a success to a server-side caller when the request recorded any, and never to an end user's " +
-			"device. An operation that answers before its work runs, such as createResponse or respondSession, sends none.",
+		Description: "The cost of the request, in millionths of a dollar. It is the sum of the usage that the request recorded. " +
+			"Only a server-side caller gets it, on a success, if the request recorded usage. The responses of " +
+			"createResponse, respondSession, rewindSession and activateResponse do not have it.",
 		Schema: &huma.Schema{Type: huma.TypeInteger, Format: "int64"},
 	},
 	headerCostEstimated: {
-		Description: "true when some of X-Stream-Cost-Micros is the router's own count, because the " +
-			"vendor never said what the work used. Absent otherwise.",
+		Description: "If true, a part of X-Stream-Cost-Micros is an estimate by the router. The provider did not report " +
+			"the usage of that part.",
 		Schema: &huma.Schema{Type: huma.TypeString, Enum: []any{"true"}},
 	},
 	headerBalanceMicros: {
-		Description: "The organization's credit left, in millionths of a dollar, less what its work under " +
-			"way holds: the figure admission refuses at. Sent on a success and on a refusal for money to " +
-			"a server-side caller once the router has read the organization's account, and never to " +
-			"an end user's device. A router that " +
-			"bills nobody sends none.",
+		Description: "The amount that the organization can spend now, in millionths of a dollar. It is the credit, less the " +
+			"amount reserved for work in progress. Only a server-side caller gets it, on a success or a 402, after " +
+			"the router reads the account of the organization. A deployment without billing does not send it.",
 		Schema: &huma.Schema{Type: huma.TypeInteger, Format: "int64"},
 	},
 	headerBalanceWarning: {
-		Description: "low when X-Stream-Balance-Micros is at or below the organization's warning " +
-			"threshold (its policy's balance_warning_micros, else its tier's), exhausted at or below " +
-			"0. Absent while the balance is above the threshold.",
+		Description: "The state of X-Stream-Balance-Micros. With low, the balance is at or below balance_warning_micros of " +
+			"the account. With exhausted, the balance is 0 or lower. It is absent while the balance is above " +
+			"balance_warning_micros.",
 		Schema: &huma.Schema{Type: huma.TypeString, Enum: []any{balanceLow, balanceExhausted}},
 	},
 }
@@ -217,7 +177,7 @@ func init() {
 		if status == http.StatusUnprocessableEntity {
 			failure := invalidRequest(message)
 			failure.Code = codeValidationFailed
-			return failure
+			return failure.WithExceptionFields(exceptionFields(errs))
 		}
 		return statusError(status, message)
 	}
@@ -288,9 +248,28 @@ func errorResponse(description string) *huma.Response {
 	return humabind.ErrorResponse(description)
 }
 
-// newAPI registers every operation declared in Go on router, and returns the API whose
-// OpenAPI document describes them.
-func (s *Server) newAPI(router chi.Router) huma.API {
+// bodyLocation is the location Huma gives a refusal of the request body as a whole, and the start of every body
+// field's location (body.name).
+const bodyLocation = "body"
+
+// jsonFormat reads and writes JSON as Huma's own format does, and refuses a body with two keys that fill one struct
+// field, such as name and NAME. Huma decodes a body twice: into an any for the schema check, where a failure is
+// answered as a body that does not parse, and then into the request's own type, where a failure is answered as one
+// that does not validate. An any has no struct to fill, so the check refuses only on the second decode, and the
+// caller gets a 400 validation_failed.
+var jsonFormat = huma.Format{
+	Marshal: huma.DefaultJSONFormat.Marshal,
+	Unmarshal: func(data []byte, v any) error {
+		if err := json.Unmarshal(data, v); err != nil {
+			return err
+		}
+		return jsonkeys.Check(data, bodyLocation, v)
+	},
+}
+
+// openAPIConfig builds the Huma/OpenAPI configuration shared by every Router
+// serving this API.
+func (s *Server) openAPIConfig() huma.Config {
 	responses := make(map[string]*huma.Response, len(responseDescriptions))
 	for name, description := range responseDescriptions {
 		responses[name] = &huma.Response{
@@ -317,85 +296,180 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 				Headers:         answerHeaders,
 				SecuritySchemes: securitySchemes,
 			},
-			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams},
+			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams, valuerule.ApplyToOperation},
 		},
-		Formats:       huma.DefaultFormats,
+		// Huma reads every JSON media type with the format of its suffix, so "json" covers application/foo+json.
+		Formats:       map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat},
 		DefaultFormat: "application/json",
 		Transformers:  []huma.Transformer{noteRefusals},
 	}
 	// The generated operations ignore a field they do not know, and a client written
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
+	return config
+}
 
-	api := humabind.New(humachi.New(router, config), validators...)
-	// First, so a request its next middleware refuses still names its operation.
-	api.UseMiddleware(nameHumaOperation)
-	api.UseMiddleware(s.requireStaffKey())
-	api.UseMiddleware(requireCustomer())
-	s.registerHealth(api)
-	s.registerPolicies(api)
-	s.registerUserPolicies(api)
-	s.registerLimitGrants(api)
-	s.registerLimits(api)
-	s.registerAccount(api)
-	s.registerPrices(api)
-	s.registerSettings(api)
-	s.registerSessionQuery(api)
-	s.registerSessionUpdate(api)
-	s.registerSessionStop(api)
-	s.registerSessionVoice(api)
-	s.registerSessionDelete(api)
-	s.registerMemories(api)
-	s.registerUserPhones(api)
-	s.registerSessionTools(api)
-	s.registerConfigs(api)
-	s.registerServer(api)
-	s.registerRouterconfigs(api)
-	s.registerVoices(api)
-	s.registerCustomModels(api)
-	s.registerProviderKeys(api)
-	s.registerScheduledTasks(api)
-	s.registerKnowledge(api)
-	s.registerKnowledgeurls(api)
-	s.registerPhone(api)
-	s.registerConversations(api)
-	s.registerCampaigns(api)
-	s.registerCampaignContacts(api)
-	simulations.Register(api, s.simulationDeps())
-	s.registerCalls(api)
-	s.registerReviews(api)
-	sessions.Register(api, s.sessionDeps())
-	s.registerRuns(api)
-	s.registerGuests(api)
-	s.registerSessions(api)
-	s.registerResponses(api)
-	s.registerBranches(api)
-	s.registerSearch(api)
-	s.registerClassify(api)
-	s.registerRecordings(api)
-	s.registerImages(api)
-	s.registerDetection(api)
-	s.registerOCR(api)
-	documentHandWritten(api)
-	s.registerConfigPatch(api)
-	s.registerSync(api)
-	s.registerAudit(api)
-	s.registerConnectors(api)
-	s.registerOAuthClients(api)
-	s.registerConnectorProviderApps(api)
-	s.registerEventDestinations(api)
-	s.registerConnections(api)
-	s.registerAuthorizations(api)
-	s.registerConnectionTools(api)
-	s.registerConnectionRecords(api)
-	s.registerChannels(api)
-	s.registerDLC(api)
-	s.registerSuspensions(api)
-	s.registerOrganizationActivity(api)
-	s.registerActivity(api)
-	s.registerManage(api)
-	s.registerPriceLists(api)
-	return api
+// RouteDeps builds the route-level dependency container from this Server's
+// config-wired dependencies and auth middleware. Route files in internal/api/routes
+// attach auth and logging middleware from the returned *routes.Deps.
+func (s *Server) RouteDeps() *routes.Deps {
+	d := &routes.Deps{
+		Container:     s.deps(),
+		AppAuth:       s.appAuthMiddleware(),
+		ManageAuth:    s.manageAuthMiddleware(),
+		RequestLog:    apirouting.MiddlewareFunc(func(next http.Handler) http.Handler { return s.withRequestLog(s.mux, next) }),
+		NameOperation: nameHumaOperation,
+		Sessions:      s.sessionDeps(),
+		Simulations:   s.simulationDeps(),
+		Health:        s.healthController(),
+		CreateGuest:   s.createGuestController(),
+
+		WatchSession:        s.watchSession,
+		OpenSocketSession:   s.openSocketSession,
+		ListAgentLogs:       s.listAgentLogs,
+		StreamAgentLogs:     s.streamAgentLogs,
+		GetAgentLog:         s.getAgentLog,
+		UploadKnowledgeFile: s.uploadKnowledgeFile,
+		ExportData:          s.exportData,
+		ImportData:          s.importData,
+		ListDataChanges:     s.listDataChanges,
+		StreamModality:      s.streamModality,
+		DispatchCalls:       s.dispatchCalls,
+
+		RegisterLegacyApp: func(app *apirouting.Router) {
+			s.registerPolicies(app)
+			s.registerPrices(app)
+			s.registerSettings(app)
+			s.registerSessionQuery(app)
+			s.registerSessionUpdate(app)
+			s.registerSessionStop(app)
+			s.registerSessionVoice(app)
+			s.registerSessionDelete(app)
+			s.registerMemories(app)
+			s.registerUserPhones(app)
+			s.registerSessionTools(app)
+			s.registerConfigs(app)
+			s.registerServer(app)
+			s.registerRouterconfigs(app)
+			s.registerVoices(app)
+			s.registerCustomModels(app)
+			s.registerProviderKeys(app)
+			s.registerScheduledTasks(app)
+			s.registerKnowledge(app)
+			s.registerKnowledgeurls(app)
+			s.registerPhone(app)
+			s.registerConversations(app)
+			s.registerCampaigns(app)
+			s.registerCampaignContacts(app)
+			s.registerCalls(app)
+			s.registerReviews(app)
+			s.registerRuns(app)
+			s.registerClaimGuest(app)
+			s.registerSessions(app)
+			s.registerResponses(app)
+			s.registerBranches(app)
+			s.registerSearch(app)
+			s.registerClassify(app)
+			s.registerRecordings(app)
+			s.registerImages(app)
+			s.registerDetection(app)
+			s.registerOCR(app)
+			s.registerConfigPatch(app)
+			s.registerSync(app)
+			s.registerAudit(app)
+			s.registerConnectors(app)
+			s.registerOAuthClients(app)
+			s.registerConnectorProviderApps(app)
+			s.registerEventDestinations(app)
+			s.registerConnections(app)
+			s.registerAuthorizations(app)
+			s.registerConnectionTools(app)
+			s.registerConnectionRecords(app)
+			s.registerChannels(app)
+			s.registerDLC(app)
+			s.registerUserPolicies(app, nil)
+			s.registerLimitGrants(app, nil)
+			s.registerLimits(app, nil)
+			s.registerAccount(app, nil)
+		},
+
+		RegisterLegacyActivity: func(act *apirouting.Router) {
+			s.registerOrganizationActivity(act)
+			s.registerActivity(act)
+		},
+
+		RegisterLegacyAdmin: func(admin *apirouting.Router) {
+			s.registerManage(admin)
+			s.registerPriceLists(admin)
+			s.registerSuspensions(admin)
+			s.registerManageConnectorProviderApps(admin)
+			s.registerManageDLC(admin)
+			s.registerManageRollup(admin)
+			s.registerUserPolicies(nil, admin)
+			s.registerLimitGrants(nil, admin)
+			s.registerLimits(nil, admin)
+			s.registerAccount(nil, admin)
+		},
+
+		Webhooks: routes.WebhookHandlers{
+			AnswerPhoneCall:            s.inTokenShard("", s.answerPhoneCall),
+			ReceiveCallStatus:          s.inTokenShard("status", s.receiveCallStatus),
+			ReceiveCallMachine:         s.inTokenShard("machine report", s.receiveCallMachine),
+			ReceiveCallEvent:           s.receiveCallEvent,
+			ReceiveTelnyxCall:          s.receiveTelnyxCall,
+			ReceiveTelnyxEvent:         s.receiveTelnyxEvent,
+			ReceiveTwilioCall:          s.receiveTwilioCall,
+			ReceiveTwilioEvent:         s.receiveTwilioEvent,
+			ReceiveDLCReport:           s.receiveDLCReport,
+			ReceiveMessageEvent:        s.receiveMessageEvent,
+			ReceiveChatInbound:         s.receiveChatInbound,
+			ReceiveConnectorEvent:      s.receiveConnectorEvent,
+			ReceiveProviderAppEvent:    s.receiveProviderAppEvent,
+			AnswerProviderAppHandshake: s.answerProviderAppHandshake,
+			ReceiveConnectionEvent:     s.receiveConnectionEvent,
+			ReceiveChannelMessage:      s.receiveChannelMessage,
+		},
+
+		Consent: routes.ConsentHandlers{
+			ServeLaunch:         s.serveConnectorLaunch,
+			HandOffLaunch:       s.handOffConnectorLaunch,
+			FinishConsent:       s.finishConnectorConsent,
+			ServeClientMetadata: s.serveConnectorClientMetadata,
+		},
+
+		Peers: routes.PeerHandlers{
+			DeliverScheduled:  s.deliverScheduledForPeer,
+			AnswerChatInbound: s.answerChatInboundForPeer,
+			AcceptTask:        s.acceptTaskForPeer,
+			AnswerThreadTurn:  s.answerThreadTurnForPeer,
+			EndUnanswered:     s.endUnansweredForPeer,
+			TellMachine:       s.tellMachineForPeer,
+		},
+	}
+	if s.connectorTransports != nil {
+		d.ProxyConnection = s.proxyConnection
+	}
+	return d
+}
+
+// newAPI registers every operation declared in Go on router, and returns the API whose
+// OpenAPI document describes them.
+func (s *Server) newAPI(router chi.Router) huma.API {
+	var mux *chi.Mux
+	if m, ok := router.(*chi.Mux); ok {
+		mux = m
+	}
+	humaAPI := humabind.New(humachi.New(router, s.openAPIConfig()), validators...)
+	rt := apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithAPI(humaAPI),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			documentHandWritten(r.HumaAPI())
+		}),
+	)
+	routes.All(rt, s.RouteDeps())
+	rt.Mount()
+	return humaAPI
 }
 
 // deps is what this server's controllers run on.
@@ -416,21 +490,6 @@ func (s *Server) sessionDeps() sessions.Deps {
 
 func (s *Server) simulationDeps() simulations.Deps {
 	return simulations.NewDeps(s.deps(), s.simulations)
-}
-
-// requireCustomer answers a request nobody authenticated with a 401 before its input is
-// read, so a caller with no credential is told that rather than what is wrong with its body.
-// An operation declaring no security at all is reached before there is a caller to ask for.
-func requireCustomer() func(huma.Context, func(huma.Context)) {
-	return func(ctx huma.Context, next func(huma.Context)) {
-		// A staff operation is answered for no customer: requireStaffKey let it through.
-		public := ctx.Operation().Security != nil && len(ctx.Operation().Security) == 0 || staffOperation(ctx.Operation())
-		if _, known := CustomerFrom(ctx.Context()); !known && !public {
-			writeOperationError(ctx, errMissingCustomer)
-			return
-		}
-		next(ctx)
-	}
 }
 
 // shareErrorResponses points an operation's error responses at the shared ones, and folds

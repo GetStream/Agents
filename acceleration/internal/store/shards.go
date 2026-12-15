@@ -44,6 +44,10 @@ type Options struct {
 	Redis Redis
 	// ShardRedis is where this shard's running calls keep their state. Empty is Redis.
 	ShardRedis Redis
+	// MaxOpenConns caps each serving pool (global and shard). Zero uses maxConns.
+	MaxOpenConns int
+	// MaxLockConns caps the credential and provider-app lock pool. Zero uses lockConns.
+	MaxLockConns int
 	// redisHook sees every Redis command, for the tests counting round trips.
 	redisHook rueidishook.Hook
 	// writeTimeout bounds a write of a cached row. Zero is writeTimeout; a test shortens it.
@@ -55,11 +59,13 @@ func OpenShards(options Options) (*Store, error) {
 	if options.DSN == "" {
 		return nil, errors.New("store: dsn is required")
 	}
-	db, err := connect(options.DSN, maxConns)
+	servingConns := cmp.Or(options.MaxOpenConns, maxConns)
+	locksConns := cmp.Or(options.MaxLockConns, lockConns)
+	db, err := connect(options.DSN, servingConns)
 	if err != nil {
 		return nil, err
 	}
-	locks, err := connect(options.DSN, lockConns)
+	locks, err := connect(options.DSN, locksConns)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
@@ -68,7 +74,7 @@ func OpenShards(options Options) (*Store, error) {
 		retries: make(chan struct{}, forgetSlots), lost: make(chan struct{}, forgetSlots), polls: make(chan struct{}, pollSlots), writeTimeout: cmp.Or(options.writeTimeout, writeTimeout)}
 	s.closing, s.stop = context.WithCancel(context.Background())
 	if options.ShardDSN != "" && options.ShardDSN != options.DSN {
-		shard, err := connect(options.ShardDSN, maxConns)
+		shard, err := connect(options.ShardDSN, servingConns)
 		if err != nil {
 			return nil, errors.Join(err, s.Close())
 		}

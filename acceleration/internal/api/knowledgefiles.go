@@ -29,7 +29,7 @@ const maxKnowledgeSource = 256
 // second, as an upload from a shop's connection can be.
 const fileReadTimeout = 10 * time.Minute
 
-var errNoKnowledgeFiles = notConfigured("this deployment is not set up to take files for knowledge")
+var errNoKnowledgeFiles = notConfigured("knowledge_files", "this deployment cannot read knowledge files")
 
 // errFileTooLarge is a file past files.MaxBytes.
 var errFileTooLarge = errors.New("api: the file is larger than a knowledge upload takes")
@@ -52,7 +52,7 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace := strings.TrimSpace(r.URL.Query().Get("namespace"))
 	if namespace == "" {
-		writeError(w, invalidRequest("a namespace is required, knowledge is never shared"))
+		writeError(w, invalidRequest("namespace must not be empty"))
 		return
 	}
 	// Reading the file is paid for, so a customer who may spend nothing is told now, as a
@@ -64,7 +64,7 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.logger.Warn("could not admit a knowledge file", "namespace", namespace, "error", err)
-		writeError(w, unavailable("the file could not be taken now: try again shortly"))
+		writeError(w, unavailable("the router cannot accept the file now: try again later"))
 		return
 	}
 
@@ -73,7 +73,7 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, files.MaxBytes+maxFormOverhead)
 	form, err := r.MultipartReader()
 	if err != nil {
-		writeError(w, invalidRequest("send the file as multipart/form-data, in a part named file"))
+		writeError(w, invalidRequest("the body must be multipart/form-data with a part named file"))
 		return
 	}
 	var part io.ReadCloser
@@ -103,11 +103,11 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 		source = strings.TrimSpace(name)
 	}
 	if source == "" {
-		writeError(w, invalidRequest("the file part has no filename, so pass source to say what its passages are keyed by"))
+		writeError(w, invalidRequest("the file part has no filename: set source"))
 		return
 	}
 	if len(source) > maxKnowledgeSource {
-		writeError(w, invalidRequest("a source is at most 256 bytes"))
+		writeError(w, invalidRequest("source must have 256 bytes or fewer"))
 		return
 	}
 
@@ -115,7 +115,7 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 		CustomerID:  customerID,
 		Namespace:   namespace,
 		Source:      source,
-		ContentType: contentTypeOf(sent, source),
+		ContentType: detectContentType(sent, source),
 		Body:        &capped{reader: part, left: files.MaxBytes},
 	})
 	if refusal, ok := files.Refusal(err); ok {
@@ -146,22 +146,22 @@ func (s *Server) uploadKnowledgeFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusAccepted)
 	// The status is sent: a caller that hung up meanwhile has nothing to be told.
-	_ = json.NewEncoder(w).Encode(indexedKnowledgeDocumentOf(document))
+	_ = json.NewEncoder(w).Encode(toIndexedKnowledgeDocument(document))
 }
 
 // uploadFailure is the answer to an upload that failed while its body was read or kept.
 func (s *Server) uploadFailure(err error) APIError {
 	var tooLarge *http.MaxBytesError
 	if errors.Is(err, errFileTooLarge) || errors.As(err, &tooLarge) {
-		return payloadTooLarge("a knowledge file is at most 50 MB: split a larger one, or compress its pictures")
+		return payloadTooLarge("a knowledge file must be 50 MiB or smaller: split the file, or compress its pictures")
 	}
 	s.logger.Warn("could not keep a knowledge file", "error", err)
-	return unavailable("the file could not be kept: upload it again")
+	return unavailable("the router could not store the file: upload it again")
 }
 
-// contentTypeOf is the type the file was sent as, or the one its name says when the sender
+// detectContentType is the type the file was sent as, or the one its name says when the sender
 // named none. It is recorded rather than trusted: the file is read by its bytes.
-func contentTypeOf(sent, source string) string {
+func detectContentType(sent, source string) string {
 	if media, _, err := mime.ParseMediaType(sent); err == nil && media != "application/octet-stream" {
 		return media
 	}

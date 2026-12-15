@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
@@ -98,6 +99,19 @@ func (s *ConfigSuite) TestTheTestingFileWinsOverTheEnvironment() {
 	s.Require().NoError(err)
 
 	s.Contains(config.Postgres.DSN, "model_router_test")
+}
+
+func (s *ConfigSuite) TestTestingPortOverridesKeepTheTestDatabase() {
+	s.T().Setenv(EnvVar, Testing)
+	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://prod.example:5432/model_router")
+	s.T().Setenv("ROUTER_TEST_POSTGRES_PORT", "45432")
+	s.T().Setenv("ROUTER_TEST_REDIS_PORT", "46379")
+
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Equal("postgres://postgres:postgres@localhost:45432/model_router_test?sslmode=disable", config.Postgres.DSN)
+	s.Equal("localhost:46379", config.Redis.Addr)
 }
 
 func (s *ConfigSuite) TestAFileOfYourOwn() {
@@ -660,6 +674,66 @@ func (s *ConfigSuite) TestAPlacedCallWaitsTenSecondsForAnAgentUnlessAskedFor() {
 	s.Equal(25*time.Second, config.Phone.AgentJoinTimeout)
 }
 
+func (s *ConfigSuite) TestPhoneCallsHaveTheirEchoCancelledOnlyWhenTurnedOn() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.False(config.Phone.EchoCancellation)
+
+	s.T().Setenv("ROUTER_PHONE_ECHO_CANCELLATION", "true")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.True(config.Phone.EchoCancellation)
+}
+
+func (s *ConfigSuite) TestAnEchoIsLookedForASecondLateUnlessAskedFor() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(time.Second, config.Phone.EchoMaxDelay)
+
+	s.T().Setenv("ROUTER_PHONE_ECHO_MAX_DELAY", "600ms")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.Equal(600*time.Millisecond, config.Phone.EchoMaxDelay)
+}
+
+// The other commands in this repository read the settings from the environment, so echo
+// cancellation set in a file has to reach it.
+func (s *ConfigSuite) TestPhoneEchoSettingsFromTheFileAreExported() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("phone:\n  echo_cancellation: true\n  echo_max_delay: 600ms\n"), 0o600))
+
+	_, _, err := Load(path)
+	s.Require().NoError(err)
+
+	s.Equal("true", os.Getenv("ROUTER_PHONE_ECHO_CANCELLATION"))
+	s.Equal("600ms", os.Getenv("ROUTER_PHONE_ECHO_MAX_DELAY"))
+}
+
+// refusesEchoMaxDelay checks a phone.echo_max_delay of delay is refused for being out of bounds.
+func (s *ConfigSuite) refusesEchoMaxDelay(delay string) {
+	s.T().Setenv("ROUTER_PHONE_ECHO_MAX_DELAY", delay)
+	parsed, err := time.ParseDuration(delay)
+	s.Require().NoError(err)
+
+	_, _, err = Load("")
+
+	s.ErrorIs(err, echodelay.ErrOutOfBounds)
+	s.ErrorContains(err, "phone.echo_max_delay "+parsed.String())
+}
+
+// Under one of AEC3's matched filters there is nothing to look with; zero would otherwise read
+// as the default and be exported as 0s.
+func (s *ConfigSuite) TestAnEchoLookedForLessThanOneMatchedFilterIsRefused() {
+	s.refusesEchoMaxDelay("0s")
+	s.refusesEchoMaxDelay("100ms")
+	s.refusesEchoMaxDelay("-1s")
+}
+
+// 1.2 s is half again the longest a voice takes to come back as echo.
+func (s *ConfigSuite) TestAnEchoLookedForLaterThanOnePointTwoSecondsIsRefused() {
+	s.refusesEchoMaxDelay("1500ms")
+}
+
 // Zero is how a deployment turns the agent check off.
 func (s *ConfigSuite) TestAWaitForAnAgentOfZeroIsAccepted() {
 	s.T().Setenv("ROUTER_PHONE_AGENT_JOIN_TIMEOUT", "0s")
@@ -691,165 +765,85 @@ func (s *ConfigSuite) TestAnEpisodeIdlePeriodOfADayOrOfNothingIsRefused() {
 	s.NoError(err)
 }
 
-func (s *ConfigSuite) TestTheProxyDeclaresNoKindUnlessAskedFor() {
-	config, _, err := Load("")
-	s.Require().NoError(err)
-	s.False(config.Auth.ProxyDeclaresKind)
-
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "true")
-	config, _, err = Load("")
-	s.Require().NoError(err)
-	s.True(config.Auth.ProxyDeclaresKind)
-}
-
-func (s *ConfigSuite) TestTheManageKeyIsNeverTheOpsKey() {
-	s.T().Setenv("ROUTER_AUTH_OPS_KEY", "one-staff-key")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", "one-staff-key")
-
+func (s *ConfigSuite) TestNoAuthRequiresDevelopment() {
+	s.T().Setenv("ROUTER_AUTH_MODE", "noauth")
 	_, _, err := Load("")
+	s.Require().ErrorContains(err, "DEVELOPMENT")
 
-	s.Require().ErrorContains(err, "auth.manage_key")
-	s.ErrorContains(err, "auth.ops_key")
-	s.NotContains(err.Error(), "one-staff-key", "the error names the settings, never the key")
+	s.T().Setenv("DEVELOPMENT", "true")
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.True(config.Development)
 }
 
-func (s *ConfigSuite) TestAManageKeyOfItsOwnIsTaken() {
-	s.T().Setenv("ROUTER_AUTH_OPS_KEY", "the-ops-key")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", "the-manage-key")
+func (s *ConfigSuite) TestSigningKeysAndManageKeysAreValidated() {
+	sign1 := "signing-key-one-at-least-32-bytes-long"
+	sign2 := "signing-key-two-at-least-32-bytes-long"
+	manage1 := "manage-key-one-at-least-32-bytes-long!"
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "k1:"+sign1+",k2:"+sign2)
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+manage1)
 
 	config, _, err := Load("")
-
 	s.Require().NoError(err)
-	s.Equal("the-manage-key", config.Auth.ManageKey)
+	s.Equal("k1:"+sign1+",k2:"+sign2, config.Auth.SigningKeys)
+	s.Equal("m1:"+manage1, config.Auth.ManageKeys)
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "broken-no-colon")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:too-short")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	// Sharing a secret between signing_keys and manage_keys is refused.
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+sign1)
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
 }
 
-// The keys the activity key tests set: each at least 32 bytes and starting "the-", so an
-// error can be checked to name no key.
-const (
-	theActivityKey    = "the-activity-key-0123456789abcdef"
-	theOldActivityKey = "the-old-activity-key-0123456789abcdef"
-	theOpsKey         = "the-ops-key-0123456789abcdef0123456789"
-	theManageKey      = "the-manage-key-0123456789abcdef0123"
-)
-
-func (s *ConfigSuite) TestThereIsNoActivityKeyUnlessOneIsSet() {
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Empty(config.Auth.ActivityKey)
-	s.Empty(config.Auth.ActivityKeyPrevious)
-}
-
-func (s *ConfigSuite) TestTheActivityKeysAreReadFromAFileAndExported() {
-	path := filepath.Join(s.T().TempDir(), "router.yaml")
-	s.Require().NoError(os.WriteFile(path, []byte("auth:\n  ops_key: "+theOpsKey+"\n  manage_key: "+theManageKey+"\n"+
-		"  activity_key: "+theActivityKey+"\n  activity_key_previous: "+theOldActivityKey+"\n"), 0o600))
-
-	config, _, err := Load(path)
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey, config.Auth.ActivityKey)
-	s.Equal(theOldActivityKey, config.Auth.ActivityKeyPrevious)
-	s.Equal(theActivityKey, os.Getenv("ROUTER_AUTH_ACTIVITY_KEY"))
-	s.Equal(theOldActivityKey, os.Getenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS"))
-}
-
-func (s *ConfigSuite) TestTheActivityKeysAreReadFromTheirVariables() {
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theActivityKey)
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", theOldActivityKey)
-
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey, config.Auth.ActivityKey)
-	s.Equal(theOldActivityKey, config.Auth.ActivityKeyPrevious)
-}
-
-func (s *ConfigSuite) TestAnActivityKeyIsNeverTheOpsOrTheManageKey() {
-	for _, tc := range []struct {
-		activity, previous, setting, same string
-	}{
-		{activity: theOpsKey, setting: "auth.activity_key (", same: "auth.ops_key"},
-		{activity: theManageKey, setting: "auth.activity_key (", same: "auth.manage_key"},
-		{activity: theActivityKey, previous: theOpsKey, setting: "auth.activity_key_previous", same: "auth.ops_key"},
-		{activity: theActivityKey, previous: theManageKey, setting: "auth.activity_key_previous", same: "auth.manage_key"},
-		// A rotation that has not started yet: only the previous key is set.
-		{previous: theOpsKey, setting: "auth.activity_key_previous", same: "auth.ops_key"},
+// A setting the router stopped reading is refused, not ignored, so a deployment that still sets it
+// fails at start and is told what to set instead. A variable set empty, as a compose file passes
+// one through from an .env that lacks it, holds nothing to refuse.
+func (s *ConfigSuite) TestARetiredAuthSettingRefusesTheStart() {
+	for _, row := range []struct{ env, key, instead string }{
+		{"ROUTER_AUTH_MANAGE_KEY", "auth.manage_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_OPS_KEY", "auth.ops_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY", "auth.activity_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", "auth.activity_key_previous", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_PROXY_DECLARES_KIND", "auth.proxy_declares_kind", "ROUTER_AUTH_SIGNING_KEYS"},
 	} {
-		s.Run(tc.setting+" "+tc.same, func() {
-			s.T().Setenv("ROUTER_AUTH_OPS_KEY", theOpsKey)
-			s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", theManageKey)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", tc.activity)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", tc.previous)
-
+		s.Run(row.env, func() {
+			s.T().Setenv(row.env, "")
 			_, _, err := Load("")
+			s.Require().NoError(err, "set empty")
 
-			s.Require().ErrorContains(err, tc.setting)
-			s.ErrorContains(err, tc.same)
-			s.NotContains(err.Error(), "the-", "the error names the settings, never the key")
+			s.T().Setenv(row.env, "an-old-value-that-must-not-be-echoed")
+			_, _, err = Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, row.key+" ("+row.env+") is no longer read")
+			s.ErrorContains(err, row.instead)
+			s.NotContains(err.Error(), "an-old-value-that-must-not-be-echoed")
 		})
 	}
 }
 
-// Defect: the activity keys checked against the manage key only when an ops key is set.
-func (s *ConfigSuite) TestAnActivityKeyIsNeverTheManageKeyOnARouterWithNoOpsKey() {
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", theManageKey)
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theManageKey)
-
-	_, _, err := Load("")
-
-	s.Require().ErrorContains(err, "auth.activity_key (")
-	s.ErrorContains(err, "auth.manage_key")
-	s.NotContains(err.Error(), "the-", "the error names the settings, never the key")
-}
-
-// Defect: a short activity key, which a guess can reach, or one that is the ops key and a
-// space, which net/http trims back to the ops key, taken.
-func (s *ConfigSuite) TestAnActivityKeyIsLongAndHasNoSpaceAtEitherEnd() {
-	for name, tc := range map[string]struct{ activity, previous, setting string }{
-		"one byte":                   {activity: "a", setting: "auth.activity_key ("},
-		"31 bytes":                   {activity: theActivityKey[:31], setting: "auth.activity_key ("},
-		"a short previous key":       {activity: theActivityKey, previous: "the-old-key", setting: "auth.activity_key_previous"},
-		"the ops key and a space":    {activity: theOpsKey + " ", setting: "auth.activity_key ("},
-		"a space and the key":        {activity: " " + theActivityKey, setting: "auth.activity_key ("},
-		"the ops key and a tab":      {activity: theActivityKey, previous: theOpsKey + "\t", setting: "auth.activity_key_previous"},
-		"the manage key and a space": {previous: theManageKey + " ", setting: "auth.activity_key_previous"},
-	} {
+// Load's refusal of a key set is what the router logs when it stops, so a secret pasted without
+// its key id must not be in it.
+func (s *ConfigSuite) TestAKeySetRefusalNamesNoSecret() {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, name := range []string{"ROUTER_AUTH_SIGNING_KEYS", "ROUTER_AUTH_MANAGE_KEYS"} {
 		s.Run(name, func() {
-			s.T().Setenv("ROUTER_AUTH_OPS_KEY", theOpsKey)
-			s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", theManageKey)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", tc.activity)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", tc.previous)
+			s.T().Setenv(name, secret)
 
 			_, _, err := Load("")
 
-			s.Require().ErrorContains(err, tc.setting)
-			s.ErrorContains(err, "at least 32 bytes with no space at either end")
-			s.NotContains(err.Error(), "the-", "the error names the setting, never the key")
+			s.Require().Error(err)
+			s.ErrorContains(err, name)
+			s.NotContains(err.Error(), secret)
 		})
 	}
-}
-
-// Defect: the shortest key taken refused, so a 32-byte key from `openssl rand -hex 16` stops
-// the router.
-func (s *ConfigSuite) TestAnActivityKeyOf32BytesIsTaken() {
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theActivityKey[:32])
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", theOldActivityKey[:32])
-
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey[:32], config.Auth.ActivityKey)
-	s.Equal(theOldActivityKey[:32], config.Auth.ActivityKeyPrevious)
-}
-
-func (s *ConfigSuite) TestAnActivityKeyIsTakenWithoutAnOpsOrAManageKey() {
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theActivityKey)
-
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey, config.Auth.ActivityKey)
 }
 
 func (s *ConfigSuite) TestTheInboundKeysAreACommaSeparatedListAndExported() {
@@ -948,11 +942,224 @@ func (s *ConfigSuite) TestTheUsageManageKeyIsReadAndExported() {
 	s.Equal("the-manage-key", os.Getenv("ROUTER_USAGE_MANAGE_KEY"))
 }
 
+// A region's own URL is read from a file and exported, and none is the default, which gives
+// vendors the public URL.
+func (s *ConfigSuite) TestARegionsOwnURLIsReadAndExported() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Empty(config.RegionPublicURL)
+
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("public_url: https://router.example.com\n"+
+		"region_public_url: https://region-1.router.example.com\n"), 0o600))
+	config, _, err = Load(path)
+
+	s.Require().NoError(err)
+	s.Equal("https://region-1.router.example.com", config.RegionPublicURL)
+	s.Equal("https://region-1.router.example.com", os.Getenv("ROUTER_REGION_PUBLIC_URL"))
+}
+
+// Vendors get the region's own URL with a path after it, so its trailing slashes are cut once, as
+// it is read, and every URL built on it has one slash before the path.
+func (s *ConfigSuite) TestARegionsOwnURLIsReadWithoutItsTrailingSlashes() {
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://region-1.router.example.com//")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal("https://region-1.router.example.com", config.RegionPublicURL)
+	s.Equal("https://region-1.router.example.com", os.Getenv("ROUTER_REGION_PUBLIC_URL"))
+}
+
+// Vendors get the region's own URL with a path after it, so only a bare http or https address
+// is taken.
+func (s *ConfigSuite) TestARegionsOwnURLThatNoPathCanFollowIsRefused() {
+	for _, region := range []string{
+		"region-1.router.example.com",
+		"ftp://region-1.router.example.com",
+		"https://",
+		"https://user@region-1.router.example.com",
+		"https://region-1.router.example.com/?region=1",
+		"https://region-1.router.example.com/#region",
+		"https://region 1.router.example.com",
+	} {
+		s.T().Setenv("ROUTER_REGION_PUBLIC_URL", region)
+
+		_, _, err := Load("")
+
+		s.ErrorContains(err, "region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address", region)
+	}
+	s.T().Setenv("ROUTER_PUBLIC_URL", "http://localhost:8080")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "http://localhost:8080/")
+	_, _, err := Load("")
+	s.NoError(err, "a local router's address is taken")
+}
+
+// A region URL with a password in it is refused without the password, since the error goes to
+// the router's log.
+func (s *ConfigSuite) TestARefusedRegionURLLeavesItsPasswordOutOfTheError() {
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://ops:region-password@region-1.router.example.com")
+
+	_, _, err := Load("")
+
+	s.Require().ErrorContains(err, "region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address")
+	s.NotContains(err.Error(), "region-password")
+}
+
+// The app's Stream call hook only goes to the public URL, so a region URL without one would
+// leave every inbound call unanswered: the router does not start.
+func (s *ConfigSuite) TestARegionsOwnURLWithoutAPublicURLIsRefused() {
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://region-1.router.example.com")
+
+	_, _, err := Load("")
+
+	s.ErrorContains(err, "public_url (ROUTER_PUBLIC_URL) is not: set public_url as well")
+
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	_, _, err = Load("")
+	s.NoError(err)
+}
+
 func (s *ConfigSuite) TestNoUsageServiceIsTheDefault() {
 	config, _, err := Load("")
 
 	s.Require().NoError(err)
 	s.Empty(config.Usage.URL)
+}
+
+func (s *ConfigSuite) TestPermissionsModeMustBeKnown() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode, "a deployment that says nothing runs in shadow")
+
+	for _, mode := range []PermissionsMode{PermissionsEnforce, PermissionsShadow, PermissionsOff} {
+		s.T().Setenv("ROUTER_PERMISSIONS_MODE", string(mode))
+		config, _, err := Load("")
+		s.Require().NoError(err, mode)
+		s.Equal(mode, config.Permissions.Mode)
+		s.Equal(string(mode), os.Getenv("ROUTER_PERMISSIONS_MODE"), "exported")
+	}
+
+	for _, mode := range []string{"Enforce", "strict", "true"} {
+		s.T().Setenv("ROUTER_PERMISSIONS_MODE", mode)
+		_, _, err := Load("")
+		s.Require().ErrorContains(err, "permissions.mode (ROUTER_PERMISSIONS_MODE)", mode)
+		s.ErrorContains(err, "enforce, shadow or off")
+	}
+}
+
+// A deployment manifest can set the variable to an empty value. The router then runs in shadow, as when the variable is
+// not set. It does not refuse to start.
+func (s *ConfigSuite) TestAnEmptyPermissionsModeRunsInShadow() {
+	s.T().Setenv("ROUTER_PERMISSIONS_MODE", "")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode)
+}
+
+func (s *ConfigSuite) TestTheAppsInEnforceAreACommaSeparatedListAndExported() {
+	s.T().Setenv("ROUTER_PERMISSIONS_ENFORCE_APPS", " app-1, app-2,,")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
+	s.Equal("app-1,app-2", os.Getenv("ROUTER_PERMISSIONS_ENFORCE_APPS"))
+}
+
+// A file is not split like a variable, so an id with spaces or an empty one would never match an app.
+func (s *ConfigSuite) TestAnAppInEnforceWithSpacesOrNoIDIsRefused() {
+	for _, apps := range []string{`[" app-1"]`, `["app-1", ""]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS)", apps)
+	}
+}
+
+// A file is not split at commas either, so "a1,b2", "a1 b2" or "a1;b2" would be one id that matches no app.
+func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
+	for _, apps := range []string{`"app-1,app-2"`, `["app-1,app-2"]`, `["a1 b2"]`, `["a1;b2"]`, `["a1\tb2"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps holds one app id per item", apps)
+	}
+}
+
+// Catches an id rule that refuses a real app id: real Stream ids are digits, and the rule also allows letters, '.', '_', '~' and '-'.
+func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOrLettersAndDotsDashes() {
+	for _, apps := range []string{`["123456"]`, `["App_1.x~y-z"]`, `[1234, "654321"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().NoError(err, apps)
+	}
+}
+
+func (s *ConfigSuite) TestTheRefusalsByAppOrganizationsAreACommaSeparatedListAndExported() {
+	s.T().Setenv("ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS", " org-1, org-2,,")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal([]string{"org-1", "org-2"}, config.Limits.RefusalsByAppOrganizations)
+	s.Equal("org-1,org-2", os.Getenv("ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS"))
+}
+
+// A file is not split like a variable, so an id with spaces or an empty one would never match an organization.
+func (s *ConfigSuite) TestARefusalsByAppOrganizationWithSpacesOrNoIDIsRefused() {
+	for _, organizations := range []string{`[" org-1"]`, `["org-1", ""]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("limits:\n  refusals_by_app_organizations: "+organizations+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "limits.refusals_by_app_organizations (ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS)", organizations)
+	}
+}
+
+// A file is not split at commas either, so "o1,o2", "o1 o2" or "o1;o2" would be one id that matches no organization.
+func (s *ConfigSuite) TestARefusalsByAppOrganizationWithACommaIsRefused() {
+	for _, organizations := range []string{`"org-1,org-2"`, `["org-1,org-2"]`, `["o1 o2"]`, `["o1;o2"]`, `["o1\to2"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("limits:\n  refusals_by_app_organizations: "+organizations+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "limits.refusals_by_app_organizations holds one organization id per item", organizations)
+	}
+}
+
+// Catches an empty item in enforce_apps passing as an id, or getting the message for a bad character.
+func (s *ConfigSuite) TestAnEmptyAppInEnforceIsRefused() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, \"\"]\n"), 0o600))
+
+	_, _, err := Load(path)
+
+	s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: remove the empty item")
+}
+
+// Catches the comma rule refusing a YAML list of two ids.
+func (s *ConfigSuite) TestTheAppsInEnforceAreAYAMLList() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, app-2]\n"), 0o600))
+
+	config, _, err := Load(path)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
 }
 
 func (s *ConfigSuite) TestLimitsModeMustBeKnown() {
@@ -1136,6 +1343,20 @@ func (s *ConfigSuite) TestTheFloorControlDefaultIsChorusASROrTheFlowController()
 	s.Contains(chorusASRModeRetired, "ROUTER_FLOOR_CONTROL_DEFAULT")
 }
 
+func (s *ConfigSuite) TestTheLogLevelIsOneOrOnePerLogger() {
+	for _, level := range []string{"warn", `{"*": "warn", "turn": "info"}`} {
+		s.T().Setenv("ROUTER_LOG_LEVEL", level)
+		settings, _, err := Load("")
+		s.Require().NoError(err, level)
+		s.Equal(level, settings.LogLevel)
+	}
+	for _, bad := range []string{"loud", `{"turn": "loud"}`, "turn=info"} {
+		s.T().Setenv("ROUTER_LOG_LEVEL", bad)
+		_, _, err := Load("")
+		s.ErrorContains(err, "log_level (ROUTER_LOG_LEVEL)", bad)
+	}
+}
+
 func (s *ConfigSuite) TestTheAudioFloorsAudioIsOpusOrPCM() {
 	s.T().Setenv("ROUTER_CHORUS_ASR_AUDIO", "mp3")
 	_, _, err := Load("")
@@ -1144,16 +1365,6 @@ func (s *ConfigSuite) TestTheAudioFloorsAudioIsOpusOrPCM() {
 	settings, _, err := Load("")
 	s.Require().NoError(err)
 	s.Equal("pcm", settings.Agent.AudioFloorAudio)
-}
-
-func (s *ConfigSuite) TestTheAudioFloorsInterimsAreOnOrOff() {
-	s.T().Setenv("ROUTER_CHORUS_ASR_INTERIMS", "yes")
-	_, _, err := Load("")
-	s.ErrorContains(err, "ROUTER_CHORUS_ASR_INTERIMS")
-	s.T().Setenv("ROUTER_CHORUS_ASR_INTERIMS", "off")
-	settings, _, err := Load("")
-	s.Require().NoError(err)
-	s.Equal("off", settings.Agent.AudioFloorInterims)
 }
 
 // The router waits 250ms for a ruling while the caller talks over the agent unless the
@@ -1214,13 +1425,13 @@ func (s *ConfigSuite) TestAppModeIsRefusedWithoutPostgres() {
 	s.ErrorContains(err, "postgres.dsn")
 }
 
-// behindTheGateway sets what app mode needs: Postgres, a proxy that declares kinds, and the
+// behindTheGateway sets what app mode needs: Postgres, proxy mode, and the
 // gateway's mint endpoint.
 func (s *ConfigSuite) behindTheGateway() {
 	s.T().Setenv("ROUTER_STREAM_TENANCY", TenancyApp)
 	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://localhost/router")
 	s.T().Setenv("ROUTER_AUTH_MODE", "proxy")
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "true")
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "v1:test-signing-key-at-least-32-bytes")
 	s.T().Setenv("ROUTER_STREAM_MINT_URL", "http://gateway-internal:8082")
 	s.T().Setenv("ROUTER_STREAM_MINT_TOKEN", "the-routers-bearer")
 }
@@ -1249,6 +1460,7 @@ func (s *ConfigSuite) TestAppModeRefusesAnythingButAProxy() {
 	for _, mode := range []string{"noauth", "api_key"} {
 		s.Run(mode, func() {
 			s.behindTheGateway()
+			s.T().Setenv("DEVELOPMENT", "true")
 			s.T().Setenv("ROUTER_AUTH_MODE", mode)
 
 			_, _, err := Load("")
@@ -1256,15 +1468,6 @@ func (s *ConfigSuite) TestAppModeRefusesAnythingButAProxy() {
 			s.ErrorContains(err, "auth.mode=proxy")
 		})
 	}
-}
-
-func (s *ConfigSuite) TestAppModeRefusesAProxyThatDeclaresNoKind() {
-	s.behindTheGateway()
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "false")
-
-	_, _, err := Load("")
-
-	s.ErrorContains(err, "auth.proxy_declares_kind")
 }
 
 func (s *ConfigSuite) TestAppModeRefusesToStartWithoutTheMintEndpoint() {

@@ -99,19 +99,27 @@ func (s *ProxySuite) bodyReads() []bodyRead {
 
 // stop sends c's request in a tunnel of credential's and stops before its body ends.
 func (s *ProxySuite) stop(credential string, c bodyRead) *tls.Conn {
+	conn, _ := s.stopped(credential, c)
+	return conn
+}
+
+// stopped is stop, and also when the request began to be written. The proxy's wait for the next byte starts
+// after it reads the last one, which can be before the write returns, so a cut-off is timed from here.
+func (s *ProxySuite) stopped(credential string, c bodyRead) (*tls.Conn, time.Time) {
 	conn := s.tunnelFor(credential, c.host, &tls.Config{})
 	head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n", c.target, c.host, s.placeholder)
 	if c.contentType != "" {
 		head += "Content-Type: " + c.contentType + "\r\n"
 	}
 	var err error
+	began := time.Now()
 	if c.declared < 0 {
 		_, err = fmt.Fprintf(conn, "%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n%s", head, len(c.sent), c.sent, c.after)
 	} else {
 		_, err = fmt.Fprintf(conn, "%sContent-Length: %d\r\n\r\n%s", head, c.declared, c.sent)
 	}
 	s.Require().NoError(err, c.name)
-	return conn
+	return conn, began
 }
 
 // cutOff reads the proxy's answer in conn to c's stopped body: a 408 that closes the tunnel, then the tunnel's end.
@@ -140,6 +148,53 @@ func (s *ProxySuite) cutOffWith(conn *tls.Conn, c bodyRead, message string) {
 	s.Empty(rest, c.name)
 }
 
+// postedToHost is what the host the proxy forwards to answers to a POST of body, and then half-closes the connection,
+// so the body ends early as it does when the proxy cuts it off. A declared of -1 sends body as one chunk of a chunked
+// body and never its last chunk; any other declared is the body's Content-Length.
+func (s *ProxySuite) postedToHost(declared int, body string) string {
+	conn, err := tls.Dial("tcp", s.granted.server.Listener.Addr().String(),
+		&tls.Config{RootCAs: s.upstream, ServerName: "api.github.test"})
+	s.Require().NoError(err)
+	defer conn.Close()
+	s.Require().NoError(conn.SetDeadline(time.Now().Add(5 * time.Second)))
+	head := "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: api.github.test\r\n"
+	if declared < 0 {
+		_, err = fmt.Fprintf(conn, "%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", head, len(body), body)
+	} else {
+		_, err = fmt.Fprintf(conn, "%sContent-Length: %d\r\n\r\n%s", head, declared, body)
+	}
+	s.Require().NoError(err)
+	s.Require().NoError(conn.CloseWrite())
+	// Only the bytes the host sent count: how the read ends (a clean end or an error) depends on how the host closes
+	// the connection, and the test does not look at it.
+	answer, _ := io.ReadAll(conn)
+	return string(answer)
+}
+
+// TestTheHostGivesNoAnswerToABodyThatEndsEarly: the host the proxy forwards to answers nothing when its request body
+// ends before its end, a sized body short of its length or a chunked one with no last chunk, as it does when the proxy
+// cuts the body off and closes the connection. An answer written then can reach Go's transport before the close does,
+// and the sandbox reads that 200 and not the proxy's 408.
+func (s *ProxySuite) TestTheHostGivesNoAnswerToABodyThatEndsEarly() {
+	for _, c := range []struct {
+		name     string
+		declared int
+	}{{"a sized body", 100}, {"a chunked body", -1}} {
+		s.granted.forget()
+		s.Empty(s.postedToHost(c.declared, "short"), c.name)
+
+		requests := s.granted.requests()
+		s.Require().Len(requests, 1, "%s: the host still records the request it got", c.name)
+		s.Equal("short", requests[0].Body, c.name)
+	}
+}
+
+// TestTheHostAnswersABodyThatEndsAtItsLength: a body that arrives whole gets the host's answer, so the host that stays
+// silent for a body cut short is not one that never answers.
+func (s *ProxySuite) TestTheHostAnswersABodyThatEndsAtItsLength() {
+	s.Contains(s.postedToHost(5, "short"), "200 OK")
+}
+
 // TestABodyThatStopsArrivingIsCutOff: a body no byte of which comes for the body timeout, on every path that reads one
 // (the three checks, resendable, and the forward as the body streams, sized or chunked; and a chunked body whose trailer
 // stops arriving after its last chunk), gets a 408 that closes the
@@ -156,8 +211,7 @@ func (s *ProxySuite) TestABodyThatStopsArrivingIsCutOff() {
 		forwarded := s.requestCount(c.host, http.MethodPost, "token", "4xx")
 		reached := s.dialed()
 
-		conn := s.stop(s.credential, c)
-		stopped := time.Now()
+		conn, stopped := s.stopped(s.credential, c)
 		s.Equal(http.StatusTooManyRequests, s.connects(s.credential, c.host), "%s: the stalled body holds its tunnel", c.name)
 		s.cutOff(conn, c)
 
@@ -206,11 +260,14 @@ func (s *ProxySuite) TestAStalledBodyLeavesAnotherSandboxsRequestsAlone() {
 	s.put(s.credential, egress.Record{Session: s.session, Grants: []egress.Grant{grant}})
 	other := egress.NewCredential()
 	s.put(other, egress.Record{Session: "session-" + uuid.NewString(), Grants: []egress.Grant{grant}})
-	s.waitingForBodies(func(options *egress.Options) { options.KeptBodies, options.BodyTimeout = keptBody, 2*time.Second })
 	reads := s.bodyReads()
 	graphQL, kept := reads[0], reads[3]
+	budget := int64(graphQL.declared) + keptBody
+	s.waitingForBodies(func(options *egress.Options) { options.KeptBodies, options.BodyTimeout = budget, 2*time.Second })
 
 	stalled := []*tls.Conn{s.stop(s.credential, graphQL), s.stop(s.credential, kept)}
+	s.Require().Eventually(func() bool { return s.keptBodies() == budget }, 5*time.Second, time.Millisecond,
+		"the stalled bodies hold the whole budget before the other sandbox sends its requests")
 	since := time.Now()
 
 	query := `{"query":"query { viewer { login } }"}`
@@ -525,8 +582,7 @@ func (s *ProxySuite) TestARefusedRequestWhoseBodyStopsArrivingClosesItsTunnel() 
 		refused := bodyRead{name: fmt.Sprint("a refused POST of ", declared), host: "api.github.test", target: "/repos/o/r/issues",
 			contentType: "application/json", sent: `{"title":`, declared: declared}
 
-		conn := s.stop(s.credential, refused)
-		stopped := time.Now()
+		conn, stopped := s.stopped(s.credential, refused)
 		reader := bufio.NewReader(conn)
 		response, err := http.ReadResponse(reader, nil)
 		s.Require().NoError(err, refused.name)

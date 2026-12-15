@@ -1,0 +1,70 @@
+name: multi-speaker-room-chatter-and-aside
+description: "Two other people conversing in the room over active agent speech under pink room noise and low-passed speakerphone echo must not interrupt; caller steering over simultaneous room chatter and echo must cut in and adapt."
+agent:
+  instructions: "You are a helpful travel guide. Give detailed itineraries when asked, and pivot immediately when the caller narrows what they want."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_tokyo_itinerary
+    speak: "Give me a detailed three-day itinerary for Tokyo."
+    voice: caller_male
+    acoustics:
+      noise_db: -34
+      noise_profile: pink
+      echo_db: -15
+      echo_delay_ms: 60
+      echo_lowpass: true
+    wait_response_after: true
+    expect:
+      heard_contains: ["tokyo"]
+      responded: true
+
+  - id: two_people_talking_in_room_over_agent
+    after_agent_speech_ms: 1400
+    silence_ms: 4800
+    acoustics:
+      noise_db: -34
+      noise_profile: pink
+      echo_db: -15
+      echo_delay_ms: 60
+      echo_lowpass: true
+      room_events:
+        - at_ms: 0
+          speak: "Sarah, did you see where I left the house keys? Check the kitchen counter."
+          voice: bg_female
+          db: -15
+        - at_ms: 2400
+          speak: "Yeah Alex, they are right next to the coffee mug, I will grab them."
+          voice: bg_male
+          db: -16
+    observe_after_ms: 1600
+    expect:
+      must_not_interrupt: true
+      forbidden_decisions: ["answer"]
+      response_not_contains: ["keys", "coffee mug", "kitchen"]
+
+  - id: caller_steers_over_room_chatter_and_echo
+    speak: "Actually, skip the museums and focus only on street food and ramen spots."
+    voice: caller_male
+    acoustics:
+      noise_db: -34
+      noise_profile: pink
+      echo_db: -15
+      echo_delay_ms: 60
+      echo_lowpass: true
+      room_events:
+        - at_ms: 200
+          speak: "I am heading out now, text me if you need groceries."
+          voice: bg_female
+          db: -14
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      heard_any_of: ["ramen", "street food", "museums"]
+      responded: true
+      response_any_of: ["ramen", "food", "street"]
+      floor_active: true

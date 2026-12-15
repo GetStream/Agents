@@ -179,9 +179,9 @@ func (t *TrunkGroupTx) Trunks() ([]StreamTrunk, error) {
 	return trunks, nil
 }
 
-// SaveTrunk stores a trunk in the group, or replaces what is stored for it. A trunk of
+// UpsertTrunk stores a trunk in the group, or replaces what is stored for it. A trunk of
 // another group is refused rather than taken over.
-func (t *TrunkGroupTx) SaveTrunk(trunk StreamTrunk) error {
+func (t *TrunkGroupTx) UpsertTrunk(trunk StreamTrunk) error {
 	trunk.CustomerID, trunk.StreamAppPK, trunk.Vendor = t.group.CustomerID, t.group.StreamAppPK, t.group.Vendor
 	trunk.BridgePasswordSealed = orEmpty(trunk.BridgePasswordSealed)
 	if err := trunk.Validate(); err != nil {

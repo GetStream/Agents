@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
@@ -18,10 +19,10 @@ import (
 const noVideoRefusal = `JoinCall failed with error: \"video is not enabled on this server\"`
 
 // joinAnswered is the error the edge's join of call-1 returns when Stream's coordinator
-// answers the join with status and body, read through the SDK as a real join reads it.
+// answers fast_join with status and body, read through the SDK as a real join reads it.
 func (s *StreamEdgeSuite) joinAnswered(status int, body string) error {
 	coordinatorAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/video/call/agent/call-1/join" {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/video/call/agent/call-1/fast_join" {
 			http.NotFound(w, r)
 			return
 		}
@@ -85,6 +86,43 @@ func (s *StreamEdgeSuite) TestAJoinRefusedForAServerWithNoVideoIsNoVideoInStream
 	refused, ok := errors.AsType[*coordinator.Error](err)
 	s.Require().True(ok, "the mark hides Stream's refusal")
 	s.Equal(17, refused.Code)
+	s.Equal(`streamedge: join agent:call-1: fast join call agent:call-1: code: 17, status: 403, message: JoinCall failed with error: `+
+		`"video is not enabled on this server"`, err.Error())
+}
+
+func (s *StreamEdgeSuite) TestAJoinRefusedAfterFastJoinFallbackIsNoVideo() {
+	// Catches a deployment with fast_join disabled (code 143) falling back to legacy /join
+	// and losing the ErrNoVideo classification on the fallback refusal.
+	var mu sync.Mutex
+	var paths []string
+	coordinatorAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v2/video/call/agent/call-1/fast_join":
+			mu.Lock()
+			paths = append(paths, r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":143,"message":"FastJoinCall failed with error: \"fast join is disabled\"","StatusCode":404}`))
+		case "/api/v2/video/call/agent/call-1/join":
+			mu.Lock()
+			paths = append(paths, r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":17,"message":"` + noVideoRefusal + `","StatusCode":403}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	s.T().Cleanup(coordinatorAPI.Close)
+
+	err := s.joinAt(s.ctx, coordinatorAPI.URL)
+
+	mu.Lock()
+	got := append([]string(nil), paths...)
+	mu.Unlock()
+	s.Equal([]string{"/api/v2/video/call/agent/call-1/fast_join", "/api/v2/video/call/agent/call-1/join"}, got)
+	s.ErrorIs(err, agent.ErrNoVideo)
 	s.Equal(`streamedge: join agent:call-1: join call agent:call-1: code: 17, status: 403, message: JoinCall failed with error: `+
 		`"video is not enabled on this server"`, err.Error())
 }

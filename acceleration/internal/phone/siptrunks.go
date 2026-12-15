@@ -16,6 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -34,19 +35,48 @@ const sipTrunkRecord = "sip_trunk"
 func init() { appkeys.StartCounting(sipTrunkRecord) }
 
 // ErrSIPTrunksDisabled says this deployment has no key to seal a trunk's password with.
-var ErrSIPTrunksDisabled = errors.New("phone: sip trunks are off on this deployment: it has no key " +
-	"encryption key to seal their passwords with")
+var ErrSIPTrunksDisabled = errors.New("this deployment cannot store SIP trunks")
 
-// ErrInvalidSIPTrunk starts every reason a trunk or a number on one is refused for, the way
-// dlc.ErrInvalid does for 10DLC, so a caller can show what follows it to a person.
-var ErrInvalidSIPTrunk = errors.New("sip_trunk: invalid")
+// ErrInvalidSIPTrunk is every reason a trunk or a number on one is refused for, so a caller can
+// show the reasons to a person.
+var ErrInvalidSIPTrunk = errors.New("the SIP trunk is incorrect")
 
-// invalid is one ErrInvalidSIPTrunk naming every reason, nil when there is none.
-func invalid(reasons []string) error {
+// reason is one problem with a trunk or with a number on a trunk. It also has the field that the
+// problem is about.
+type reason struct {
+	field, text string
+}
+
+// invalidReasons is an ErrInvalidSIPTrunk that also stores the field of each reason.
+type invalidReasons struct {
+	error
+	fields map[string]string
+}
+
+func (e invalidReasons) Unwrap() error { return e.error }
+
+// invalid is one ErrInvalidSIPTrunk naming every reason, nil when there is none. Its message
+// is the reasons only.
+func invalid(reasons []reason) error {
 	if len(reasons) == 0 {
 		return nil
 	}
-	return stack.Wrap(fmt.Errorf("%w: %s", ErrInvalidSIPTrunk, strings.Join(reasons, "; ")))
+	texts := make([]string, 0, len(reasons))
+	fields := make(map[string]string, len(reasons))
+	for _, r := range reasons {
+		texts = append(texts, r.text)
+		fields[r.field] = r.text
+	}
+	return stack.Wrap(invalidReasons{marked{errors.New(strings.Join(texts, "; ")), ErrInvalidSIPTrunk}, fields})
+}
+
+// InvalidFields returns the field of each reason of an ErrInvalidSIPTrunk in err, with the text
+// of the reason.
+func InvalidFields(err error) map[string]string {
+	if refused, ok := errors.AsType[invalidReasons](err); ok {
+		return refused.fields
+	}
+	return nil
 }
 
 const (
@@ -119,36 +149,36 @@ func nonPublicIP(host string) bool {
 // validate reports every problem at once, so a form is fixed in one pass. creating says the
 // password has to be there; an update without one keeps the stored password.
 func (settings SIPTrunkSettings) validate(creating bool) error {
-	var reasons []string
+	var reasons []reason
 	if settings.Name == "" {
-		reasons = append(reasons, "name is required")
+		reasons = append(reasons, reason{"name", "name must not be empty"})
 	}
 	switch {
 	case settings.Host == "":
-		reasons = append(reasons, "host is required")
+		reasons = append(reasons, reason{"host", "host must not be empty"})
 	case strings.ContainsAny(settings.Host, ":@/; "):
-		reasons = append(reasons, fmt.Sprintf("host %q must be a bare hostname, without sip: or a port", settings.Host))
+		reasons = append(reasons, reason{"host", `host must not contain ":", "@", "/", ";" or a space`})
 	case nonPublicIP(settings.Host):
-		reasons = append(reasons, fmt.Sprintf("host %q is not a public address", settings.Host))
+		reasons = append(reasons, reason{"host", "host must be a public address"})
 	}
 	if settings.Port < 1 || settings.Port > 65535 {
-		reasons = append(reasons, fmt.Sprintf("port %d must be 1..65535", settings.Port))
+		reasons = append(reasons, reason{"port", "port must be 1 or higher and 65535 or lower"})
 	}
 	if settings.Transport != "udp" && settings.Transport != "tcp" && settings.Transport != "tls" {
-		reasons = append(reasons, fmt.Sprintf("transport %q must be udp, tcp or tls", settings.Transport))
+		reasons = append(reasons, reason{"transport", `transport must be "udp", "tcp" or "tls"`})
 	}
 	if settings.Username == "" {
-		reasons = append(reasons, "username is required")
+		reasons = append(reasons, reason{"username", "username must not be empty"})
 	}
 	switch {
 	case settings.Password == nil && creating:
-		reasons = append(reasons, "password is required")
+		reasons = append(reasons, reason{"password", "password must not be empty"})
 	case settings.Password != nil && *settings.Password == "":
-		reasons = append(reasons, "password cannot be empty")
+		reasons = append(reasons, reason{"password", "password must not be empty"})
 	}
-	for _, codec := range settings.Codecs {
+	for i, codec := range settings.Codecs {
 		if sipbridge.CheckCodecs([]string{codec}) != nil {
-			reasons = append(reasons, fmt.Sprintf("codec %q is not supported, use PCMU, PCMA or G722", codec))
+			reasons = append(reasons, reason{fmt.Sprintf("codecs.%d", i), fmt.Sprintf(`the codec %q is not available: use "PCMU", "PCMA" or "G722"`, quote.Value(codec))})
 		}
 	}
 	return invalid(reasons)
@@ -262,15 +292,15 @@ func (s *Service) AddTrunkNumber(ctx context.Context, request TrunkNumber) (stor
 		return store.PhoneNumber{}, err
 	}
 	country := strings.ToUpper(request.Country)
-	var reasons []string
+	var reasons []reason
 	if !store.IsE164(request.E164) {
-		reasons = append(reasons, fmt.Sprintf("e164 %q is not an E.164 number, e.g. +15551234567", request.E164))
+		reasons = append(reasons, reason{"e164", "e164 must be a phone number in E.164 format, for example +15551234567"})
 	}
 	if !countryPattern.MatchString(country) {
-		reasons = append(reasons, fmt.Sprintf("country %q must be a two-letter code, e.g. US", request.Country))
+		reasons = append(reasons, reason{"country", `country must be a code of two letters, for example "US"`})
 	}
 	if err := request.Owner.Tags.Validate(); err != nil {
-		reasons = append(reasons, strings.TrimPrefix(err.Error(), "routing: "))
+		reasons = append(reasons, reason{"tags", err.Error()})
 	}
 	if err := invalid(reasons); err != nil {
 		return store.PhoneNumber{}, err
@@ -366,7 +396,7 @@ func (s *Service) openSIPTrunk(ctx context.Context, customerID, id string) (*SIP
 		return nil, err
 	}
 	if !trunk.HasPassword() {
-		return nil, stack.Wrap(Invalid(fmt.Errorf("phone: sip trunk %s has no password; set one before calling through it", id)))
+		return nil, stack.Wrap(Invalid(fmt.Errorf("the SIP trunk with ID %q has no password: set a password first", id)))
 	}
 	aad := sipTrunkAAD(customerID, id)
 	plain, err := s.dataKeys.OpenRecord(ctx, sipTrunkPasswordRecord(trunk), trunk.DataKeyVersion(), trunk.PasswordSealed,

@@ -4,30 +4,28 @@ import (
 	"context"
 	"net/http"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/danielgtaylor/huma/v2"
 )
 
 type stopSessionRequest struct {
-	ID string `path:"id" doc:"The session, as returned when it was created."`
+	ID string `path:"id" doc:"The ID of the session."`
 }
 
-func (s *Server) registerSessionStop(api huma.API) {
-	register(api, huma.Operation{
-		OperationID:   "stopSession",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/sessions/{id}/stop",
-		Summary:       "Stop a running session",
+func (s *Server) registerSessionStop(route *apirouting.Router) {
+	route.Post("/agents/sessions/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
+		OperationID:   permission.StopSession,
+		Summary:       "Stop a session",
 		DefaultStatus: http.StatusNoContent,
-		Description: "The agent leaves the call and the session stops running. Everything it " +
-			"recorded is kept: it can still be read back, renamed and forked, and what it " +
-			"remembered carries into the next conversation. Deleting a session is what takes " +
-			"those away.\n\n" +
-			"A conversation in writing has nothing to hang up, so it is usually left running " +
-			"rather than stopped. Stopping is for a call, where the agent is holding a line open.",
-		Responses:  map[string]*huma.Response{"204": {Description: "The agent has left"}},
-		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
+		Description: "Stops the session. If the agent is on a call, it leaves the call. The records of the session do not change. " +
+			"You can still get, rename and fork the session. The router does not delete the memories of the session. " +
+			"The next conversation can use them. " +
+			"To remove them, delete the session. A client device can call it.",
+		Responses:  map[string]*huma.Response{"204": {Description: "The session stopped"}},
+		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.stopSession)
+	}, s.stopSession))
 }
 
 // stopSession ends one of the caller's running sessions, keeping everything it recorded.
@@ -43,7 +41,7 @@ func (s *Server) stopSession(ctx context.Context, request *stopSessionRequest) (
 		return nil, err
 	}
 	if !stopped {
-		return nil, errUnknownSession
+		return nil, sessionNotFound(request.ID)
 	}
 	return nil, nil
 }

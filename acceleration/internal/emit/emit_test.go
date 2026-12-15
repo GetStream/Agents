@@ -67,3 +67,32 @@ func (s *EmitterSuite) TestSendWithinDeliversIntoFreeBufferWhenWaitIsNonPositive
 		emitter.Close()
 	}
 }
+
+func (s *EmitterSuite) TestBlockedReportsStalledSendAndProgressOnDrain() {
+	emitter := New[int](1)
+	defer emitter.Close()
+
+	emitter.Send(1)
+	blocked, sent := emitter.Blocked()
+	s.False(blocked)
+	s.Equal(uint64(1), sent)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		emitter.Send(2)
+	}()
+
+	s.Eventually(func() bool {
+		b, n := emitter.Blocked()
+		return b && n == 1
+	}, time.Second, time.Millisecond)
+
+	s.Equal(1, <-emitter.Events())
+	<-done
+
+	blocked, sent = emitter.Blocked()
+	s.False(blocked)
+	s.Equal(uint64(2), sent)
+	s.Equal(2, <-emitter.Events())
+}

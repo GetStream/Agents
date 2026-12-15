@@ -11,6 +11,8 @@ import (
 	"os"
 	"strconv"
 
+	"golang.org/x/oauth2/google"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openaicompat"
@@ -36,6 +38,12 @@ type Options struct {
 	// CustomerKey says APIKey is a customer's own, of their own organization, so the
 	// deployment's ANTHROPIC_WORKSPACE_ID is not sent with it.
 	CustomerKey bool
+	// ProjectID overrides VERTEX_PROJECT_ID / GOOGLE_CLOUD_PROJECT when BaseURL points
+	// at a Google Cloud Vertex AI regional host (e.g. https://europe-west4-aiplatform.googleapis.com).
+	ProjectID string
+	// VertexCredentials overrides Application Default Credentials on Vertex AI hosts,
+	// for tests.
+	VertexCredentials *google.Credentials
 	// Compat serves the model over the OpenAI-compatible endpoint, which does not cache.
 	// ANTHROPIC_OPENAI_COMPAT=true sets it for every provider built.
 	Compat bool
@@ -43,14 +51,17 @@ type Options struct {
 }
 
 func New(options Options) (llm.LLM, error) {
+	if options.Model == "" {
+		options.Model = "claude-opus-5"
+	}
+	if _, isVertex := vertexLocation(options.BaseURL); isVertex {
+		return newMessages(options)
+	}
 	if options.APIKey == "" {
 		options.APIKey = keypool.Getenv(apiKeyEnvVar)
 	}
 	if options.WorkspaceID == "" && !options.CustomerKey {
 		options.WorkspaceID = os.Getenv("ANTHROPIC_WORKSPACE_ID")
-	}
-	if options.Model == "" {
-		options.Model = "claude-opus-5"
 	}
 	if compat, err := strconv.ParseBool(os.Getenv(compatEnvVar)); err == nil && compat {
 		options.Compat = true

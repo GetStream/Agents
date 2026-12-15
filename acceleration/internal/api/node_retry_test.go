@@ -98,23 +98,9 @@ func TestNodeRetrySuite(t *testing.T) {
 }
 
 func (s *NodeRetrySuite) SetupSuite() {
-	// A shard of its own, so the relay channels counted here are the second node's alone.
+	// A shard of its own, so the channels counted here are the second node's alone.
 	s.otherShard = "retry"
 	s.RouterSuite.SetupSuite()
-}
-
-func (s *NodeRetrySuite) TestAFailedAttemptAtANodeLeavesNoRelaySubscription() {
-	address := s.shardRedisAddr
-	s.shardRedisAddr = holdingProxy(s.T(), 3)
-	s.T().Cleanup(func() { s.shardRedisAddr = address })
-	prefix := s.relayPrefix + s.otherShard
-
-	s.otherNode()
-
-	for _, channel := range []string{prefix + ":session-events", prefix + ":session-commands"} {
-		s.Require().EqualValues(1, s.subscribers(channel), "the node that came up holds %s", channel)
-		s.neverMoreSubscribers(channel, 1)
-	}
 }
 
 func (s *NodeRetrySuite) TestAFailedAttemptAtWorkersLeavesNoRequestSubscription() {

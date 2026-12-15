@@ -3,6 +3,7 @@ package fish
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -309,6 +311,60 @@ func (s *FishSuite) TestAFailedRequestIsReportedAndStillSettles() {
 	complete := events[len(events)-1].(tts.SynthesisComplete)
 	s.True(complete.Interrupted, "a failed synthesis produced no speech")
 	s.Zero(complete.AudioDurationMs)
+}
+
+// Defect: a connection that Fish drops is reported as a failure of the router.
+func (s *FishSuite) TestAConnectionFishDropsIsAProviderFailure() {
+	fake := &fakeFish{server: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = connection.Close()
+		}
+	}))}
+	defer fake.server.Close()
+	provider := s.start(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "hello", Final: true}))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		_, done := event.(tts.SynthesisComplete)
+		return done
+	})
+	var failures []tts.Error
+	for _, event := range events {
+		if failure, ok := event.(tts.Error); ok {
+			failures = append(failures, failure)
+		}
+	}
+	s.Require().Len(failures, 1)
+	_, vendor := errors.AsType[*providerfailure.Error](failures[0].Err)
+	s.True(vendor, "the error is %v", failures[0].Err)
+}
+
+// Defect: a barge-in before Fish answers is reported as a failure.
+func (s *FishSuite) TestAnInterruptBeforeTheAnswerIsABargeInNotAFailure() {
+	arrived := make(chan struct{})
+	fake := &fakeFish{server: httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server sees the client go only after the body is read.
+		_, _ = io.ReadAll(r.Body)
+		close(arrived)
+		<-r.Context().Done()
+	}))}
+	defer fake.server.Close()
+	provider := s.start(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "hello", Final: true}))
+	<-arrived
+	s.Require().NoError(provider.Interrupt())
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		_, done := event.(tts.SynthesisComplete)
+		return done
+	})
+	for _, event := range events {
+		_, failed := event.(tts.Error)
+		s.False(failed, "the event is %#v", event)
+	}
+	s.True(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
 }
 
 func (s *FishSuite) TestInterruptStopsTheAudioMidResponse() {

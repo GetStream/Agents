@@ -127,8 +127,8 @@ func (s *StoreSuite) TestAnUnpostedNoticeIsClaimedOnceItsClaimIsStaleWhateverIts
 
 func (s *StoreSuite) TestABalanceWarningIsQueuedOnceToItsOrganizationsStreamDestinations() {
 	organization, app, stranger := "org-"+uuid.NewString(), "app-"+uuid.NewString(), "app-"+uuid.NewString()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: organization}))
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: stranger, OrganizationID: "org-other"}))
+	s.member(app, organization)
+	s.member(stranger, "org-other")
 	s.eventDestination(app, StreamSource, "dest-"+uuid.NewString(), ForwardAll)
 	s.eventDestination(app, "github", "dest-"+uuid.NewString(), ForwardAll)
 	s.eventDestination(stranger, StreamSource, "dest-"+uuid.NewString(), ForwardAll)
@@ -162,7 +162,7 @@ func (s *StoreSuite) TestNoticeQueryBudgets() {
 	s.Require().NoError(err)
 	warning, err := BalanceNotice{OrganizationID: organization, Kind: NoticeBalanceExhausted, GrantedMicros: 1, ThresholdMicros: 1}.Notice()
 	s.Require().NoError(err)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "app-budget", OrganizationID: organization}))
+	s.member("app-budget", organization)
 	for range 3 {
 		s.eventDestination("app-budget", StreamSource, "dest-"+uuid.NewString(), ForwardAll)
 	}

@@ -120,7 +120,7 @@ func (s *CallsSuite) TestAJoinTokenIsNotMintedForAReservedUserID() {
 		"/v1/agents/calls/"+call.ID+"/token", map[string]any{"user_id": "!anon"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "user_id may not start with !")
+	s.Contains(failure, `user_id must not start with "!"`)
 }
 
 // Neither the reader nor the agent a chat token is for may be a user id Stream keeps for itself.
@@ -132,7 +132,7 @@ func (s *CallsSuite) TestAChatTokenIsNotMintedForAReservedUserID() {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/chat-token", sent)
 
 		s.Equal(http.StatusBadRequest, status, field)
-		s.Contains(failure, field+" may not start with !", field)
+		s.Contains(failure, field+` must not start with "!"`, field)
 		_, made := s.chat.User("!anon")
 		s.False(made, "no reserved user is made")
 	}
@@ -246,7 +246,7 @@ func (s *CallsSuite) TestAGuestImportedAsMintedIsNoGuestTheRouterMinted() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/guests",
 		map[string]any{"id": imported})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "not a guest of this app")
+	s.Contains(failure, `the guest with ID "`+imported+`" does not exist in this app`)
 }
 
 func (s *CallsSuite) TestAChatTokenReadsTheCustomersOwnAndUnstampedChannels() {
@@ -453,6 +453,31 @@ func (s *CallsSuite) TestACallsTokensAreReadWhileItRunsByModelAndByWhatThePrompt
 	s.Equal("stub-llm", spent.Models[0].Model, "the busiest first")
 	s.Equal(int64(2), spent.Models[0].Requests)
 	s.Equal(InputParts{Video: 50}, spent.Models[1].InputParts)
+}
+
+// Defect: a session's costs named the decision model behind its checks (typesafe/jev-latest)
+// as though the customer had chosen it.
+func (s *CallsSuite) TestTheModelBehindTheChecksIsNamedForWhatItDidAndKeepsItsModel() {
+	call := s.inSession("", store.Call{})
+	for _, request := range []store.Request{
+		{Modality: "llm", Provider: "gemini", Model: "gemini-3.8-flash", InputTokens: 900, OutputTokens: 150},
+		{Modality: "decision_model", Provider: "typesafe", Model: "jev-latest", InputTokens: 443, OutputTokens: 21},
+	} {
+		request.CustomerID, request.AgentID = s.customerID(), call.AgentID
+		request.StartedAt, request.Success = s.base.Add(time.Second), true
+		s.Require().NoError(insertRequest(context.Background(), s.store, &request))
+	}
+
+	var spent CallTokens
+	s.Require().Equal(http.StatusOK,
+		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+call.SessionID+"/tokens", nil, &spent))
+	s.Require().Len(spent.Models, 2)
+	s.Equal("gemini-3.8-flash", spent.Models[0].Model)
+	s.Empty(spent.Models[0].Label, "the agent's own model is shown as it is")
+	s.Equal("Guardrail and turn-taking checks", spent.Models[1].Label)
+	s.Equal("typesafe", spent.Models[1].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", spent.Models[1].Model)
+	s.Equal(int64(443), spent.Models[1].InputTokens)
 }
 
 func (s *CallsSuite) TestACallsCostIsSplitByWhereItCameFrom() {
@@ -1101,12 +1126,12 @@ func agentLines(read []TranscriptMessage) map[string]bool {
 }
 
 // markedAsTheAgents writes a line as speaker into a channel inChannelAs made, carrying the source
-// the agent's own lines carry (chatlog.SourceField).
+// the agent's own lines carry (conversation.SourceField).
 func (s *CallsSuite) markedAsTheAgents(channel, speaker string, at time.Time, text string) {
 	s.chat.At(at)
 	_, err := s.chat.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, channel,
 		&getstream.SendMessageRequest{Message: getstream.MessageRequest{Text: &text, UserID: &speaker,
-			Custom: map[string]any{chatlog.SourceField: chatlog.SourceAgent}}})
+			Custom: map[string]any{conversation.SourceField: chatlog.SourceAgent}}})
 	s.Require().NoError(err)
 }
 

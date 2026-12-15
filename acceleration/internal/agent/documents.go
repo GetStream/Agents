@@ -45,9 +45,20 @@ func WithDocument(ctx context.Context, document Document) context.Context {
 // or forked has them, ahead of every reply. One already pinned is left as it is.
 func (a *Agent) PinDocuments(documents ...Document) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	changed := false
 	for _, document := range documents {
-		a.pinLocked(document)
+		if a.pinLocked(document) {
+			changed = true
+		}
+	}
+	var stale []*speculation
+	if changed {
+		a.contextVersion++
+		stale = a.takePrefetchesLocked()
+	}
+	a.mu.Unlock()
+	for _, spec := range stale {
+		spec.drop()
 	}
 }
 
@@ -55,10 +66,15 @@ func (a *Agent) PinDocuments(documents ...Document) {
 // rewound to before some of them was sent has them.
 func (a *Agent) ReplaceDocuments(documents ...Document) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.documents, a.pinned = nil, nil
 	for _, document := range documents {
 		a.pinLocked(document)
+	}
+	a.contextVersion++
+	stale := a.takePrefetchesLocked()
+	a.mu.Unlock()
+	for _, spec := range stale {
+		spec.drop()
 	}
 }
 
@@ -150,7 +166,15 @@ func (a *Agent) attachDocument(ctx context.Context, text string) (string, func()
 		return "", nil, stack.Wrap(ErrNoRoomForDocument)
 	}
 	added := a.pinLocked(document)
+	var stale []*speculation
+	if added {
+		a.contextVersion++
+		stale = a.takePrefetchesLocked()
+	}
 	a.mu.Unlock()
+	for _, spec := range stale {
+		spec.drop()
+	}
 	if strings.TrimSpace(text) == "" {
 		text = documentAlone
 	}
@@ -159,8 +183,13 @@ func (a *Agent) attachDocument(ctx context.Context, text string) (string, func()
 	}
 	return text, func() {
 		a.mu.Lock()
-		defer a.mu.Unlock()
 		a.unpinLocked(document.ID)
+		a.contextVersion++
+		dropped := a.takePrefetchesLocked()
+		a.mu.Unlock()
+		for _, spec := range dropped {
+			spec.drop()
+		}
 	}, nil
 }
 

@@ -13,11 +13,19 @@ import (
 	"time"
 )
 
-// Listener gives each connection it accepts a send timeout. A write fails once it has waited timeout and the client
-// took none of its bytes, and the server then closes the connection. The clock restarts each time the client takes
-// some bytes, so a client that keeps reading gets the whole answer unless it frees buffer space less often than once
-// per timeout: a client that stops reading for that long is cut, and so is one slow enough that its buffer opens only
-// in large steps (about 6-10 KB/s at 60 s on Linux with a 6 MB receive buffer, see sendTimeout in cmd/router). A
+// Listener gives each connection it accepts a send timeout. Each attempt to write gets timeout from its start. If an
+// attempt reaches its deadline after the kernel took some of its bytes into the connection's send buffer, the next
+// attempt gets a fresh timeout; if it took none, the write fails and the server closes the connection. So within one
+// write, a client is cut between one and nearly two timeouts after the kernel last took bytes; a handler that pauses
+// between writes delays the cut by its pause. How long an attempt waits is set mainly by the server's send queue, which
+// drains as the client's ACKs arrive: Linux wakes a writer blocked on a full send buffer only once about a third of the
+// queue has drained. An attempt that starts with space free takes bytes at once, so a client is cut only when an
+// attempt starts on a full queue and gets nothing in. A client that stops reading is cut, and one that keeps reading
+// but frees less than about a third of the server's send buffer per timeout can be cut. That threshold is an estimate
+// that depends on how large the send buffer has grown. On loopback it grows to about 4 MB, and a client reading 3.2
+// MB/s left writes waiting 450-500 ms, which puts the risk near 25 KB/s at 60 s. On a real network the send buffer
+// usually stays at tens to hundreds of KB, which by the same rule puts it around 0.1-5 KB/s (not measured), except for
+// a client that read fast first and slowed down later, which keeps the larger buffer. See sendTimeout in cmd/router. A
 // connection with nothing to write, such as an SSE stream between events or an idle WebSocket, is never cut. The timer
 // keeps running after a handler hijacks the connection.
 func Listener(listener net.Listener, timeout time.Duration) net.Listener {
@@ -37,9 +45,9 @@ func (l timedListener) Accept() (net.Conn, error) {
 	return &sendTimeout{Conn: conn, timeout: l.timeout}, nil
 }
 
-// sendTimeout wraps a connection so that a write fails once it has waited timeout with no byte taken. A client that
-// frees buffer space only in large steps (a TLS client, some TCP stacks) can be cut early even while it reads, since a
-// write sees progress only when space opens.
+// sendTimeout wraps a connection so that a write fails once an attempt has waited timeout with no byte taken. An
+// attempt blocked on a full send queue sees progress only when the kernel wakes it, once about a third of the queue has
+// drained, so a client can be cut even while it reads (see Listener).
 type sendTimeout struct {
 	net.Conn
 	timeout time.Duration

@@ -412,6 +412,42 @@ func (s *FlowSuite) TestSlowOverlapStreamAlsoYieldsTheFloor() {
 	s.NoError(s.decisions()[0].Error())
 }
 
+func (s *FlowSuite) TestQueuedOverlapDoesNotExpireBeforeItStarts() {
+	// An overlap queued behind a slow active decision must get its full overlapDeadline once
+	// run() starts rather than expiring while waiting in the queue and falsely yielding Stop.
+	hold := make(chan struct{})
+	s.model.mu.Lock()
+	s.model.holdCreate = hold
+	s.model.answers["over-queued"] = `{"disposition":"wait","floor":"continue"}`
+	s.model.mu.Unlock()
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "first", Participant: "Alex", Text: "earlier"}))
+	s.Require().Eventually(func() bool {
+		s.flow.mu.Lock()
+		defer s.flow.mu.Unlock()
+		return s.flow.active != nil && s.flow.active.turn.ID == "first"
+	}, settleFor, 5*time.Millisecond)
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{
+		ID: "over-queued", Participant: "Alex", Text: "mm-hmm", Unfinished: true, Speaking: true,
+	}))
+
+	// Hold the first request longer than overlapDeadline before cancelling it so over-queued
+	// starts after > overlapDeadline of queue time.
+	time.Sleep(overlapDeadline + 100*time.Millisecond)
+	s.model.mu.Lock()
+	s.model.holdCreate = nil
+	s.model.mu.Unlock()
+	s.Require().NoError(s.flow.Cancel("first"))
+	close(hold)
+
+	s.Require().Eventually(func() bool { return len(s.decisions()) == 1 }, settleFor, 5*time.Millisecond)
+	decided := s.decisions()[0]
+	s.Equal("over-queued", decided.CandidateID)
+	s.Equal(Continue, decided.Floor, "queued overlap must be evaluated by the model rather than timing out in queue")
+	s.Equal(Primary, decided.Ruler)
+}
+
 func (s *FlowSuite) TestADecisionThatOutlivesTheDeadlineStillRulesOnTheTurn() {
 	// Staging, 2026-10-19 22:01Z: the decision stream opened, no token came within 3 s, the
 	// deadline closed it, and the caller's question was never ruled on, so never answered.
@@ -926,4 +962,66 @@ func (s *FlowSuite) TestConcurrentDecideCancelSetModelAndClose() {
 	for _, m := range models {
 		s.Equal(1, m.closeCount(), "every swapped session must be closed once")
 	}
+}
+
+func (s *FlowSuite) TestMultiSpeakerQueuedCandidatesDoNotEvictEachOther() {
+	hold := make(chan struct{})
+	s.model.mu.Lock()
+	s.model.holdCreate = hold
+	s.model.answers["bob-2"] = `{"disposition":"respond","floor":"continue"}`
+	s.model.answers["carol-2"] = `{"disposition":"respond","floor":"continue"}`
+	s.model.mu.Unlock()
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "alice-1", ParticipantID: "alice", Participant: "Alice", Text: "hello"}))
+	s.waitAsked(1)
+
+	// Bob, Carol, and Dave queue behind Alice; Bob replaces f.queued in place, Carol replaces
+	// her own entry in f.waiting in place (cancelling carol-1), and cancelling dave-1 removes
+	// Dave from f.waiting cleanly.
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "bob-1", ParticipantID: "bob", Participant: "Bob", Text: "wait"}))
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "carol-1", ParticipantID: "carol", Participant: "Carol", Text: "me too"}))
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "dave-1", ParticipantID: "dave", Participant: "Dave", Text: "never mind"}))
+
+	s.flow.mu.Lock()
+	carol1Ctx := s.flow.waiting[0].ctx
+	dave1Ctx := s.flow.waiting[1].ctx
+	s.flow.mu.Unlock()
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "bob-2", ParticipantID: "bob", Participant: "Bob", Text: "wait a second"}))
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "carol-2", ParticipantID: "carol", Participant: "Carol", Text: "me too please"}))
+	s.ErrorIs(carol1Ctx.Err(), context.Canceled, "replacing a waiting speaker's candidate must cancel the old context")
+
+	s.Require().NoError(s.flow.Cancel("dave-1"))
+	s.ErrorIs(dave1Ctx.Err(), context.Canceled, "cancelling a waiting candidate must cancel its context")
+
+	s.model.mu.Lock()
+	s.model.holdCreate = nil
+	s.model.mu.Unlock()
+	s.Require().NoError(s.flow.Cancel("alice-1"))
+	close(hold)
+
+	s.Require().Eventually(func() bool { return len(s.decisions()) == 2 }, settleFor,
+		5*time.Millisecond, "both distinct speakers' queued candidates must receive rulings")
+	decisions := s.decisions()
+	s.Equal("bob-2", decisions[0].CandidateID, "Bob's latest revision should run first without being evicted by Carol")
+	s.Equal("carol-2", decisions[1].CandidateID, "Carol's latest revision in waiting must also be ruled on")
+}
+
+func (s *FlowSuite) TestCloseCancelsWaitingMultiSpeakerCandidates() {
+	hold := make(chan struct{})
+	s.model.holdCreate = hold
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "alice-1", ParticipantID: "alice", Text: "one"}))
+	s.waitAsked(1)
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "bob-1", ParticipantID: "bob", Text: "two"}))
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "carol-1", ParticipantID: "carol", Text: "three"}))
+
+	s.flow.mu.Lock()
+	bobCtx := s.flow.queued.ctx
+	carolCtx := s.flow.waiting[0].ctx
+	s.flow.mu.Unlock()
+
+	s.Require().NoError(s.flow.Close())
+	s.ErrorIs(bobCtx.Err(), context.Canceled)
+	s.ErrorIs(carolCtx.Err(), context.Canceled)
 }

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,7 +100,7 @@ type logins struct {
 	ended func(callID, status string) bool
 	waits func(callID string) bool
 	// open is Manager.openBinding, which opens a binding once its connection is usable.
-	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, d *dispatcher) (string, error)
+	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, latest latestDefinitions, d *dispatcher) (string, error)
 	// implied is Manager.impliedSelection: the caller's one connected connection, which a login
 	// with none chosen opens on once the person has connected one outside the conversation.
 	implied func(ctx context.Context, spec Spec, binding store.ConnectorBinding) (string, error)
@@ -109,6 +110,7 @@ type logins struct {
 	finished     func(ctx context.Context, customerID, connectionID, authorizationID string)
 	watching     context.Context
 	stopWatching context.CancelFunc
+	poll         time.Duration
 	logger       *slog.Logger
 }
 
@@ -185,7 +187,7 @@ func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.Conne
 		watching, stop := context.WithCancel(context.WithoutCancel(ctx))
 		d.logins = &logins{byAlias: map[string]*login{}, consents: m.options.Connectors.Consents,
 			open: m.openBinding, implied: m.impliedSelection, finished: m.ConnectorConsentFinished,
-			watching: watching, stopWatching: stop, logger: m.logger}
+			watching: watching, stopWatching: stop, poll: m.options.Connectors.LoginPoll, logger: m.logger}
 	}
 	d.logins.byAlias[binding.Name] = &login{binding: binding, connectionID: selection,
 		rejected: reason == unavailableCredentialRejected}
@@ -245,6 +247,7 @@ func (d *dispatcher) runLogin(ctx context.Context, l *login, call llm.ToolCall) 
 		return nil, err
 	}
 	if opened == nil {
+		reportRefused(ctx, l.binding.ConnectorID, store.InvocationCustomerAuth, answerStatus(instead))
 		return llm.TextParts(instead), nil
 	}
 	if verb == loginListTools {
@@ -260,6 +263,7 @@ func (d *dispatcher) runLogin(ctx context.Context, l *login, call llm.ToolCall) 
 	name := l.binding.Name + mcp.Separator + asked.Tool
 	found, ok := opened.routes[name]
 	if why, left := opened.leftOut[name]; !ok && left {
+		reportRefused(ctx, l.binding.ConnectorID, store.InvocationDenied, why)
 		return llm.TextParts(toolLeftOut(why)), nil
 	}
 	if !ok {
@@ -342,7 +346,7 @@ func (d *dispatcher) waitForLogin(ctx context.Context, l *login, callID string, 
 	}()
 	expiry := time.NewTimer(time.Until(expires))
 	defer expiry.Stop()
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(d.logins.poll, loginPoll))
 	defer poll.Stop()
 	for {
 		select {
@@ -404,7 +408,8 @@ func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID strin
 	// Opened as attachConnectors opens a binding, on the context a call runs on, so a refresh
 	// while the tools are listed names this session, whether the turn or the consent's
 	// callback asked for it.
-	reason, err := d.logins.open(d.correlated(ctx), d.spec, l.binding, connectionID, opened)
+	// A login opens a session binding, and the session's open already checked its owner.
+	reason, err := d.logins.open(d.correlated(ctx), d.spec, l.binding, connectionID, nil, opened)
 	// A granted tool whose schema changed is left out, and the binding opens with the rest, as
 	// it does when the session opens: no login brings that tool back, so asking again would
 	// only loop until the consent expires.
@@ -506,7 +511,7 @@ func (d *dispatcher) offerConsent(ctx context.Context, l *login) {
 func (d *dispatcher) watchConsent(ctx context.Context, l *login, consent Consent) {
 	expiry := time.NewTimer(time.Until(consent.ExpiresAt))
 	defer expiry.Stop()
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(d.logins.poll, loginPoll))
 	defer poll.Stop()
 	for {
 		select {
@@ -649,6 +654,16 @@ func loginStopped(name string) string {
 		Message: fmt.Sprintf("The reply was stopped before the user connected %s, so nothing was done with it.", name),
 	})
 	return string(raw)
+}
+
+// answerStatus is the status of one of the answers above. The line logs it in place of the whole
+// answer, whose message is words for the model. The answers are marshaled here, so they parse.
+func answerStatus(answer string) string {
+	var parsed struct {
+		Status string `json:"status"`
+	}
+	_ = json.Unmarshal([]byte(answer), &parsed)
+	return parsed.Status
 }
 
 // authorizationRequired is the status a waiting binding's tools answer with until the person

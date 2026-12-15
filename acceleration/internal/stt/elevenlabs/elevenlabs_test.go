@@ -273,3 +273,17 @@ func (s *ElevenlabsSuite) TestAudioBeforeStartIsRefused() {
 func (s *ElevenlabsSuite) TestSilenceIsTwoBytesPerSample() {
 	s.Len(silence(20), 2*stt.SampleRate*20/1000)
 }
+
+func (s *ElevenlabsSuite) TestBackToBackIdenticalCommittedTurnsWithoutPartialAreBothReported() {
+	provider := s.newSTT()
+
+	provider.handleMessage(serverMessage{MessageType: eventCommittedTranscript, Text: "Yes."})
+	provider.handleMessage(serverMessage{MessageType: eventCommittedTranscript, Text: "Yes."})
+
+	heard := s.transcripts(provider)
+	s.Require().Len(heard, 2, "two consecutive committed_transcript frames are two turns, not an annotation")
+	s.Equal(int64(1), heard[0].Utterance)
+	s.Equal(int64(2), heard[1].Utterance)
+	s.True(heard[0].Final())
+	s.True(heard[1].Final())
+}

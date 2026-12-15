@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
@@ -42,14 +43,26 @@ type File struct {
 	Entries []pricing.Entry `json:"entries"`
 }
 
+var (
+	vendorOnce sync.Once
+	vendorFile File
+)
+
 // Vendor is the vendor list embedded in the binary. Its tests parse it, so a build whose
-// file does not parse never ships.
+// file does not parse never ships. Every caller shares the maps inside the entries, so none
+// writes into them: copy an entry with pricing.Clone first.
 func Vendor() File {
-	file, err := Parse(VendorFile, vendorJSON)
-	if err != nil {
-		panic(err)
+	vendorOnce.Do(func() {
+		file, err := Parse(VendorFile, vendorJSON)
+		if err != nil {
+			panic(err)
+		}
+		vendorFile = file
+	})
+	return File{
+		MarkupBps: vendorFile.MarkupBps,
+		Entries:   slices.Clone(vendorFile.Entries),
 	}
-	return file
 }
 
 // LoadDeployment reads and checks a deployment's own price file, ROUTER_PRICES_FILE: an entry that names
@@ -120,7 +133,7 @@ func (file File) finish(name string) (File, error) {
 func (f File) check() error {
 	for _, entry := range f.Entries {
 		if entry.Region == "" {
-			return fmt.Errorf("%s names no region: every entry names its region, such as %s", Name(entry), pricing.RegionUS)
+			return fmt.Errorf("the entry %q has no region: set region, for example %q", Name(entry), pricing.RegionUS)
 		}
 		// A database keeps neither: local says how a deployment runs a model, which is its
 		// routing config's to say, and a version is the change that wrote the entry.

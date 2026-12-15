@@ -28,7 +28,9 @@ func (s *PartsSuite) SetupTest() {
 		Commands:     map[string]commandRecord{"command": {Initiator: "emp_alice", ClientID: "ios-7F3A"}},
 		VisibleTools: []string{"athena_*", "web_search"},
 	}}
-	s.c.tools = map[string]ToolDisplay{"athena_device_location": {Title: "Checking your location", Client: true}}
+	s.c.tools = map[string]ToolDisplay{"athena_device_location": {Client: true}}
+	titles := map[string]string{"athena_device_location": "Checking your location"}
+	s.c.titles = func(name string) string { return titles[name] }
 	s.m = &Message{CommandID: "command", Role: "assistant"}
 }
 
@@ -128,7 +130,7 @@ func (s *PartsSuite) TestAClientToolIsAStepWhateverVisibleToolsSays() {
 }
 
 func (s *PartsSuite) TestACallAPersonMustAllowWaitsForTheirAnswer() {
-	s.c.tools["athena_device_location"] = ToolDisplay{Title: "Checking your location", Client: true, Approval: &ToolApproval{
+	s.c.tools["athena_device_location"] = ToolDisplay{Client: true, Approval: &ToolApproval{
 		Title: "Share your location?", Message: "Only your city is shared.", ReasonArgument: "purpose",
 		AllowTitle: "Share location", DeclineTitle: "Don't share",
 	}}
@@ -176,7 +178,7 @@ func (s *PartsSuite) TestACallAPersonMustAllowWaitsForTheirAnswer() {
 
 func (s *PartsSuite) TestAServerToolAPersonMustAllowIsShownAndRunsOnceAllowed() {
 	s.c.data.VisibleTools = nil
-	s.c.tools["send_email"] = ToolDisplay{Title: "Sending the email", Approval: &ToolApproval{
+	s.c.tools["send_email"] = ToolDisplay{Approval: &ToolApproval{
 		Title: "Send this email?", ReasonArgument: "subject",
 	}}
 	now := time.Now()
@@ -267,7 +269,7 @@ func (s *PartsSuite) TestAStreamingStepShowsItsLatestThoughts() {
 // message the reply answers, not the command's initiator.
 func (s *PartsSuite) TestAServerToolsQuestionAsksTheWriterOfTheMessage() {
 	s.c.data.Commands["command"] = commandRecord{Initiator: "emp_alice", Writer: "anya"}
-	s.c.tools["send_email"] = ToolDisplay{Title: "Sending the email", Approval: &ToolApproval{Title: "Send this email?"}}
+	s.c.tools["send_email"] = ToolDisplay{Approval: &ToolApproval{Title: "Send this email?"}}
 
 	s.c.called(s.m, toolCall{id: "call-1", name: "send_email", startedAt: time.Now()})
 
@@ -280,7 +282,7 @@ func (s *PartsSuite) TestAServerToolsQuestionAsksTheWriterOfTheMessage() {
 // the Router's session holds for nobody, has nobody to ask: the step runs without a question.
 func (s *PartsSuite) TestAServerToolsQuestionInAReplyNobodyAskedForAsksNobody() {
 	s.c.data.Commands["command"] = commandRecord{}
-	s.c.tools["send_email"] = ToolDisplay{Title: "Sending the email", Approval: &ToolApproval{Title: "Send this email?"}}
+	s.c.tools["send_email"] = ToolDisplay{Approval: &ToolApproval{Title: "Send this email?"}}
 
 	s.c.called(s.m, toolCall{id: "call-1", name: "send_email", startedAt: time.Now()})
 

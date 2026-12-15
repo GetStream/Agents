@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mock"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -64,7 +67,7 @@ type Spec struct {
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
-	// controller.ThreadConversation). No request sets it.
+	// Manager.resolveThreadChannel). No request sets it.
 	Thread bool
 	// MembersShared holds ConversationID on a conversation that is open to every member of its
 	// channel (persistent.Shared). Manager.Create finds this out while it reads the
@@ -139,6 +142,31 @@ type Spec struct {
 	// anonymous caller may go by any name, so the name alone cannot be what one person's
 	// conversation is kept from another by. The API fills it in from the credential.
 	CallerKind auth.Kind
+	// Origin is who opens this session. Create refuses a spec without one, so a new path that opens
+	// a session cannot be taken for the backend by forgetting to say.
+	Origin Origin
+	// BackendOpened is true when the session was first opened by a kind that is not an end user's.
+	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
+	// the carry-on in full.
+	BackendOpened bool
+	// personKind is the caller kind of the person the router's own session answers (ForPerson).
+	// Only the permission check reads it, so the session stays the router's and no device owns it.
+	personKind auth.Kind
+	// inheritedPermissions are the permissions Create does not check again. A carry-on inherits those the
+	// ended session used, and CheckedBefore adds those the route checked.
+	inheritedPermissions []permission.Name
+	// inheritedTools are the tools of the carried-on session. CarriedOn keeps them only when the new
+	// caller is of the same kind, and inherited() compares them with the current tools.
+	inheritedTools []harness.Tool
+	// backendChose is true for a fork of a session the backend opened. Forked sets it, and Create
+	// clears it after the check.
+	backendChose bool
+	// droppedFeatures are the permissions whose features the check took out. Manager.skills reads it,
+	// since a skill's camera and scripts are not fields of the spec.
+	droppedFeatures []permission.Name
+	// opener is the device the session was opened from (routing.ClientFrom on Create), which
+	// the turn log puts a turn nobody typed down to.
+	opener routing.Client
 	// Attribution is who every row the session writes is billed to and asked for by: the key
 	// it was opened with, its user and its usage categories, kept for its whole life, and its
 	// own id. Create takes it from the context it is given when the spec names no key, which
@@ -193,6 +221,9 @@ type Spec struct {
 	// the grant changes it causes are audited with no request or session id. The row is the
 	// use of a credential, which its owner is owed; nothing in it names the conversation.
 	Incognito bool
+	// runIncognito is true when Manager.Run made the session incognito. The router chose it, so the
+	// permission check does not count it as a feature the device asked for.
+	runIncognito bool
 	// Title and Description are the caller's own names for the conversation, for a list a
 	// person reads. Never shown to the model: what a conversation is called is a label on
 	// it rather than part of it.
@@ -332,6 +363,9 @@ type Spec struct {
 	Scheduling store.AgentScheduling
 	// Calls is the agent config's choice of which call tools the agent is offered.
 	Calls store.AgentCalls
+	// Limits bounds how many concurrent sessions the agent config may run, how long a voice
+	// session may last, and how long a voice session may stay idle.
+	Limits store.AgentLimits
 	// Timezone is the end user's IANA zone for this session, from the session
 	// request. Empty resolves at tool time (the user's stored zone, then the
 	// config's default). The manager fills it in from the store when it can, so
@@ -387,6 +421,15 @@ type Spec struct {
 
 	VideoSource    string
 	VideoMaxFrames int
+	// configVideo is the video source the agent config gave. The permission check reads it to
+	// tell a video the config turned on from one the device's request asked for.
+	configVideo string
+	// configCaptures is true when a skill the config names captures video. The check looks it up only
+	// when the caller may lose session.video. For everyone else it stays false.
+	configCaptures bool
+	// checkedSkills are the skills the check read. The session loads these, so a skill edited after
+	// the check cannot turn the camera on for a device that lost it.
+	checkedSkills *harness.Skills
 
 	// Memory scopes what the session recalls and remembers. Without it the agent starts
 	// the call knowing nothing but its instructions.
@@ -462,7 +505,7 @@ func FromConfig(config store.AgentConfig) Spec {
 		LLMFallbacks:   config.Models.LLMFallbacks,
 		Agents:         config.Agents,
 		SubagentTarget: config.Models.Subagent,
-		VideoSource:    config.Video.Source, VideoMaxFrames: config.Video.MaxFrames,
+		VideoSource:    config.Video.Source, VideoMaxFrames: config.Video.MaxFrames, configVideo: config.Video.Source,
 		SearchTarget:       config.Models.Search,
 		ImageTarget:        config.Models.Image,
 		Instructions:       config.Instructions,
@@ -488,6 +531,7 @@ func FromConfig(config store.AgentConfig) Spec {
 		FloorControl:       config.FloorControl,
 		Scheduling:         config.Scheduling,
 		Calls:              config.Calls,
+		Limits:             config.Limits,
 		Tags:               routing.Tags(config.Tags),
 		Team:               configTeam(config.Tags),
 		ConfigTeam:         strings.TrimSpace(config.Tags[TeamTag]),
@@ -519,7 +563,7 @@ func (s *Spec) Normalize() error {
 		s.Harness = harness.Default
 	}
 	if s.Harness != harness.Default {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: there is no harness called %q", s.Harness)))
+		return routing.Refused(stack.Wrap(fmt.Errorf("the harness %q does not exist", quote.Value(s.Harness))))
 	}
 
 	if s.ID == "" {
@@ -531,7 +575,8 @@ func (s *Spec) Normalize() error {
 	} else if held, ok := persistent.SessionID(s.ID); ok {
 		s.ID = held
 	} else {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: the id %q is not one a session can have: up to 64 letters, digits, - and _", s.ID)))
+		return routing.Refused(stack.Wrap(fmt.Errorf(`the id %q must have only the letters A-Z and a-z, digits, "-" and "_", and 64 characters or fewer`,
+			quote.Value(s.ID))))
 	}
 
 	// Checked before incognito clears the conversation id, so naming both is refused
@@ -573,13 +618,13 @@ func (s *Spec) Normalize() error {
 	}
 	switch {
 	case !s.Reopened.IsZero() && !(s.Text && s.PersistConversation && s.ConversationID != ""):
-		return routing.Refused(stack.Wrap(errors.New("session: only a persistent text conversation is reopened")))
+		return routing.Refused(stack.Wrap(errors.New("only a persistent text conversation can open again")))
 	case s.Text && s.CallID != "":
-		return routing.Refused(stack.Wrap(errors.New("session: a text session holds no call, so it cannot join one")))
+		return routing.Refused(stack.Wrap(errors.New("a text session cannot join a call")))
 	case s.Text && s.Native():
-		return routing.Refused(stack.Wrap(errors.New("session: a text session has no voice, so it cannot run a speech-to-speech model")))
+		return routing.Refused(stack.Wrap(errors.New("a text session cannot use a speech-to-speech model")))
 	case s.Native() && s.Voicemail != nil && s.Voicemail.Message != "":
-		return routing.Refused(stack.Wrap(errors.New("session: a speech-to-speech agent cannot say a fixed voicemail message; use hang_up")))
+		return routing.Refused(stack.Wrap(errors.New(`a speech-to-speech agent cannot leave a voicemail message: set action to "hang_up"`)))
 	}
 	if s.CustomerID == "" {
 		return stack.Wrap(errors.New("session: a customer id is required"))
@@ -632,15 +677,14 @@ func (s *Spec) Normalize() error {
 
 	s.Keyterms = stt.CleanKeyterms(s.Keyterms)
 	if len(s.Keyterms) > stt.MaxKeyterms {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: at most %d keyterms may be named, and this asks for %d",
-			stt.MaxKeyterms, len(s.Keyterms))))
+		return routing.Refused(stack.Wrap(fmt.Errorf("keyterms must have %d items or fewer", stt.MaxKeyterms)))
 	}
 
 	if s.VideoMaxFrames == 0 {
 		s.VideoMaxFrames = 1
 	}
 	if s.VideoMaxFrames < 1 || s.VideoMaxFrames > 8 {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: video.max_frames must be between 1 and 8")))
+		return routing.Refused(stack.Wrap(errors.New("video.max_frames must be 1 to 8")))
 	}
 
 	if err := s.Tags.Validate(); err != nil {
@@ -668,28 +712,25 @@ func checkHistory(lines []persistent.HistoryLine, conversationID string) error {
 		return nil
 	}
 	if conversationID != "" {
-		return stack.Wrap(errors.New("session: history and conversation_id both say what was said " +
-			"before; a resumed conversation reads its own, so name one"))
+		return stack.Wrap(errors.New("you cannot set both history and conversation_id"))
 	}
 	if len(lines) > persistent.MaxHistoryMessages {
-		return stack.Wrap(fmt.Errorf("session: history holds %d messages, more than the %d a session opens with",
-			len(lines), persistent.MaxHistoryMessages))
+		return stack.Wrap(fmt.Errorf("history must have %d items or fewer", persistent.MaxHistoryMessages))
 	}
 	size := 0
 	for i, line := range lines {
 		switch {
 		case line.Role != "user" && line.Role != "assistant":
-			return stack.Wrap(fmt.Errorf("session: history[%d].role is %q; it must be user or assistant", i, line.Role))
+			return stack.Wrap(fmt.Errorf(`history[%d].role must be "user" or "assistant"`, i))
 		case line.Text == "":
-			return stack.Wrap(fmt.Errorf("session: history[%d].text is empty", i))
+			return stack.Wrap(fmt.Errorf("history[%d].text must not be empty", i))
 		case utf8.RuneCountInString(line.Name) > persistent.MaxAuthorName:
-			return stack.Wrap(fmt.Errorf("session: history[%d].name is longer than %d characters", i, persistent.MaxAuthorName))
+			return stack.Wrap(fmt.Errorf("history[%d].name must have %d characters or fewer", i, persistent.MaxAuthorName))
 		}
 		size += utf8.RuneCountInString(line.Text)
 	}
 	if size > persistent.MaxHistoryRunes {
-		return stack.Wrap(fmt.Errorf("session: history holds %d characters of text, more than the %d a session opens with",
-			size, persistent.MaxHistoryRunes))
+		return stack.Wrap(fmt.Errorf("history must have %d characters of text or fewer in total", persistent.MaxHistoryRunes))
 	}
 	return nil
 }
@@ -991,4 +1032,283 @@ func (s Spec) duplex() agent.DuplexOptions {
 		Backchannel:   s.Backchannel,
 		MinConfidence: s.MinConfidence,
 	}
+}
+
+// guardedFeature is one feature of a session that a permission guards. A new guarded feature is
+// one more row of guardedFeatures.
+type guardedFeature struct {
+	name permission.Name
+	// asked reports whether the device asked for the feature. The check refuses the request when
+	// the device lacks the permission. Nil means a device cannot ask for it.
+	asked func(Spec) bool
+	// configured reports whether the agent config turned the feature on. The device did not choose
+	// it, so the check drops it and does not refuse the request. Nil means the config cannot turn it on.
+	configured func(Spec) bool
+	// drop takes the feature out. A feature the config or a fork can turn on needs one.
+	drop func(*Spec)
+	// restore puts back what drop took out, with the values in config. Every feature that has a drop
+	// and that the config can turn on needs a restore.
+	restore func(*Spec, Spec)
+	// served reports whether this deployment can give the feature. Nil means every deployment can.
+	// A feature the deployment cannot give is not counted, since the session never had it.
+	served func(*Manager, Spec) bool
+	// forkCopies is true for a feature a fork copies from its parent. In a fork of a backend's
+	// session, the backend chose it, so it counts as configured.
+	forkCopies bool
+	// callerActs is true for a feature that only works if the caller can answer something, such as
+	// approvals. A carry-on does not copy it from the backend, because the new caller must pass that
+	// check itself.
+	callerActs bool
+	// runCopies is true for a feature that only a scheduled run for a device's task counts as
+	// configured: the run carries it on from the session it continues, and it needs a drop.
+	runCopies bool
+}
+
+// guardedFeatures lists every guarded feature, in the order a refusal names them.
+var guardedFeatures = []guardedFeature{
+	{name: permission.SessionVoice, asked: func(s Spec) bool { return !s.Text }},
+	{
+		name:  permission.SessionVideo,
+		asked: func(s Spec) bool { return s.VideoSource != "" && s.VideoSource != s.configVideo },
+		// A skill that captures video turns the camera on as a video source does.
+		configured: func(s Spec) bool {
+			return s.VideoSource != "" && s.VideoSource == s.configVideo || s.configCaptures
+		},
+		// Manager.skills reads droppedFeatures to stop the skills from capturing.
+		drop:       func(s *Spec) { s.VideoSource, s.configCaptures = "", false },
+		restore:    func(s *Spec, config Spec) { s.VideoSource, s.configVideo = config.VideoSource, config.configVideo },
+		forkCopies: true,
+	},
+	// Manager.Run sets runIncognito itself, so only a device's request counts.
+	{name: permission.SessionIncognito, asked: func(s Spec) bool { return s.Incognito && !s.runIncognito }},
+	{name: permission.SessionNavigate, asked: func(s Spec) bool { return s.Navigating }},
+	{
+		name:       permission.SessionMemory,
+		asked:      func(s Spec) bool { return s.Memory.UserID != "" },
+		drop:       func(s *Spec) { s.Memory = MemorySpec{} },
+		forkCopies: true,
+	},
+	{
+		name:      permission.SessionTools,
+		asked:     func(s Spec) bool { return len(s.Tools) > 0 },
+		drop:      func(s *Spec) { s.Tools = nil },
+		runCopies: true,
+	},
+	{
+		name:       permission.SessionConnectors,
+		asked:      func(s Spec) bool { return len(s.ConnectorSelections) > 0 },
+		configured: func(s Spec) bool { return len(s.ConnectorBindings) > 0 },
+		drop:       func(s *Spec) { s.ConnectorBindings, s.ConnectorSelections = nil, nil },
+		restore:    restoreBindings,
+		forkCopies: true,
+	},
+	{
+		// A caller who may not approve would wait out every call that needs approval, so it gets
+		// none of the bindings that ask for it.
+		name:       permission.ToolApprove,
+		configured: func(s Spec) bool { return slices.ContainsFunc(s.ConnectorBindings, needsApproval) },
+		drop:       (*Spec).dropApprovalBindings,
+		restore:    restoreBindings,
+		callerActs: true,
+	},
+	{
+		// An empty SearchTarget means the default search, so it counts as on.
+		name:       permission.SearchRun,
+		configured: func(s Spec) bool { return s.SearchTarget != noSearch },
+		drop:       func(s *Spec) { s.SearchTarget = noSearch },
+		restore:    func(s *Spec, config Spec) { s.SearchTarget = config.SearchTarget },
+		served:     (*Manager).searching,
+	},
+	{
+		name:       permission.TaskManage,
+		configured: func(s Spec) bool { return s.Scheduling.Enabled },
+		drop:       func(s *Spec) { s.Scheduling.Enabled = false },
+		restore:    func(s *Spec, config Spec) { s.Scheduling.Enabled = config.Scheduling.Enabled },
+	},
+	{
+		name:       permission.SandboxRun,
+		configured: func(s Spec) bool { return s.Sandbox != "" },
+		drop:       func(s *Spec) { s.Sandbox = "" },
+		restore:    func(s *Spec, config Spec) { s.Sandbox = config.Sandbox },
+	},
+	{
+		// Only a text session offers generate_image, since a voice caller would not hear of a picture.
+		name:       permission.ImageGenerate,
+		configured: func(s Spec) bool { return s.Text && s.ImageTarget != "" },
+		drop:       func(s *Spec) { s.ImageTarget = "" },
+		restore:    func(s *Spec, config Spec) { s.ImageTarget = config.ImageTarget },
+		served:     func(m *Manager, _ Spec) bool { return m.options.Drawings != nil },
+	},
+	{
+		// Only a text session offers its child agents (Manager.childAgents).
+		name:       permission.AgentDelegate,
+		configured: func(s Spec) bool { return s.Text && len(s.Agents) > 0 },
+		drop:       func(s *Spec) { s.Agents = nil },
+		restore:    func(s *Spec, config Spec) { s.Agents = config.Agents },
+	},
+}
+
+// restoreBindings puts back the config's connector bindings, with the ones that need approval.
+func restoreBindings(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings }
+
+// needsApproval reports whether some call of the binding waits for a person to allow it.
+func needsApproval(binding store.ConnectorBinding) bool {
+	return len(binding.RequireApproval) > 0
+}
+
+// dropApprovalBindings takes out the bindings that need approval and the connections chosen for
+// them. A chosen connection whose binding is gone would fail the session. The slices are new,
+// because a fork shares its slices with its parent.
+func (s *Spec) dropApprovalBindings() {
+	var gone []string
+	s.ConnectorBindings = slices.DeleteFunc(slices.Clone(s.ConnectorBindings), func(binding store.ConnectorBinding) bool {
+		if needsApproval(binding) {
+			gone = append(gone, binding.Name)
+			return true
+		}
+		return false
+	})
+	s.ConnectorSelections = slices.DeleteFunc(slices.Clone(s.ConnectorSelections), func(selection ConnectorSelection) bool {
+		return slices.Contains(gone, selection.Name)
+	})
+}
+
+// on reports whether side turns the feature on. A nil side never does.
+func on(side func(Spec) bool, s Spec) bool {
+	return side != nil && side(s)
+}
+
+// features lists the guarded features the device asked for and those the agent config turned on.
+// In a fork of a backend's session, what the fork copied counts as configured. A scheduled run
+// for a device's task and the router's session for a person do the same, and they count the
+// client tools as configured too.
+func (s Spec) features() (asked, configured permission.Features) {
+	return s.featuresIn(guardedFeatures)
+}
+
+func (s Spec) featuresIn(table []guardedFeature) (asked, configured permission.Features) {
+	for _, feature := range table {
+		isAsked, isConfigured := on(feature.asked, s), on(feature.configured, s)
+		run := s.runForDevice() || s.routerForPerson()
+		if (s.backendChose || run) && feature.forkCopies || run && feature.runCopies {
+			isAsked, isConfigured = false, isAsked || isConfigured
+		}
+		if isAsked {
+			asked = append(asked, feature.name)
+		}
+		if isConfigured {
+			configured = append(configured, feature.name)
+		}
+	}
+	return asked, configured
+}
+
+// dropIn turns off each feature of table by the name of its permission. It returns an error for a
+// name with no drop, because that feature would stay on.
+func (s *Spec) dropIn(table []guardedFeature, names []permission.Name) error {
+	for _, name := range names {
+		i := slices.IndexFunc(table, func(feature guardedFeature) bool { return feature.name == name })
+		if i < 0 || table[i].drop == nil {
+			return fmt.Errorf("session: cannot drop the feature of permission %q", name)
+		}
+		table[i].drop(s)
+		s.droppedFeatures = append(s.droppedFeatures, name)
+	}
+	return nil
+}
+
+// dropped reports whether the check took out the feature of name.
+func (s Spec) dropped(name permission.Name) bool {
+	return slices.Contains(s.droppedFeatures, name)
+}
+
+// HasDroppedFeatures reports whether the permission check took a feature out of the spec.
+func (s Spec) HasDroppedFeatures() bool {
+	return len(s.droppedFeatures) > 0
+}
+
+// RestoreDropped gives back the features that the permission check took out of a device's session,
+// with the values in config. A backend that continues the session is not checked, so it gets them back.
+func (s *Spec) RestoreDropped(config Spec) {
+	for _, name := range s.droppedFeatures {
+		i := slices.IndexFunc(guardedFeatures, func(feature guardedFeature) bool { return feature.name == name })
+		if i >= 0 && guardedFeatures[i].restore != nil {
+			guardedFeatures[i].restore(s, config)
+		}
+	}
+	s.droppedFeatures = nil
+}
+
+// Forked marks a fork's spec. When the backend opened the parent, the fork's video, memory and
+// connections count as the backend's choice, so checkPermissions drops them and does not refuse them.
+func (s *Spec) Forked(backendOpened bool) {
+	s.backendChose = backendOpened
+}
+
+// ForPerson gives the router's own session the caller kind of the person it answers, for the
+// permission check only. The session's owner, CallerKind, stays empty.
+func (s *Spec) ForPerson(kind auth.Kind) {
+	s.personKind = kind
+}
+
+// checkedKind is the caller kind the permission check reads: the caller's, or else the kind of the
+// person the router's session answers.
+func (s Spec) checkedKind() auth.Kind {
+	if s.CallerKind != "" {
+		return s.CallerKind
+	}
+	return s.personKind
+}
+
+// Origin is who opens a session. It decides how the permissions of its caller kind are checked.
+type Origin string
+
+const (
+	// OriginDevice is an end user's device. What it asks for and may not have is refused.
+	OriginDevice Origin = "device"
+	// OriginBackend is the app's backend. Nothing is checked.
+	OriginBackend Origin = "backend"
+	// OriginRouter is the router itself, for example for a message in a Chat channel. When the session
+	// has a person's caller kind, the router drops what that person may not use. Otherwise it checks nothing.
+	OriginRouter Origin = "router"
+	// OriginScheduledRun is a scheduled task's run. A device's task loses what that device may not use.
+	OriginScheduledRun Origin = "scheduled_run"
+)
+
+// CarriedOn sets the new caller of an ended session. A session a device opened is checked in full.
+// When the backend opened it, the permissions it already used are not checked again, except those
+// that need the caller to answer. A scheduled run uses the permissions of its task's device.
+func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
+	// Delete this if to check every carry-on in full.
+	if s.BackendOpened {
+		asked, configured := s.features()
+		s.inheritedPermissions = slices.DeleteFunc(slices.Concat(asked, configured), callerActs)
+		if s.CallerKind == kind {
+			s.inheritedTools = s.Tools
+		}
+	}
+	s.Caller, s.CallerKind, s.Origin = caller, kind, OriginOf(caller.ServerSide, kind)
+}
+
+// callerActs reports whether the feature called name is marked callerActs.
+func callerActs(name permission.Name) bool {
+	return slices.ContainsFunc(guardedFeatures, func(feature guardedFeature) bool {
+		return feature.name == name && feature.callerActs
+	})
+}
+
+// CheckedBefore marks permissions that the route checked before it made the spec. Create does not
+// check them again, so shadow mode counts a missing one once.
+func (s *Spec) CheckedBefore(names []permission.Name) {
+	s.inheritedPermissions = slices.Concat(s.inheritedPermissions, names)
+}
+
+// inherited returns inheritedPermissions without session.tools when the carry-on changed the tools, so the new tools are checked.
+func (s Spec) inherited() []permission.Name {
+	if reflect.DeepEqual(s.Tools, s.inheritedTools) {
+		return s.inheritedPermissions
+	}
+	return slices.DeleteFunc(slices.Clone(s.inheritedPermissions), func(name permission.Name) bool {
+		return name == permission.SessionTools
+	})
 }

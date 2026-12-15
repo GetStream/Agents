@@ -4,6 +4,7 @@ package policy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -30,7 +31,7 @@ type sandboxed struct {
 
 func (s *PolicySuite) sandboxed(change ...func(*Settings)) *sandboxed {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_sandbox"), ManageKey: "manage-" + uuid.NewString(),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_sandbox_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	file, err := ledger.ReadTierFile(devTiers)
@@ -58,7 +59,7 @@ func (s *PolicySuite) readingSandboxes(service *usagetest.Service, tiers map[str
 
 // on puts the suite's organization on tier and waits for its standing to be read.
 func (s *PolicySuite) on(enforcer *Enforcer, tier string) {
-	enforcer.Join(s.T().Context(), s.app, s.org, tier)
+	s.joinTier(enforcer, s.app, s.org, tier)
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
@@ -104,7 +105,7 @@ func (s *PolicySuite) TestATierWithNetworkNoneGetsNoNetwork() {
 		err := s.sandboxAllowed(b.Enforcer, ask)
 		s.Require().ErrorIs(err, ErrSandboxLimit, name)
 		s.False(Transient(err), name)
-		s.Contains(err.Error(), `the "`+tier.Name+`" tier allows sandboxes no network`, name)
+		s.Contains(err.Error(), `the sandbox limits of the tier "`+tier.Name+`" allow no network access`, name)
 	}
 	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{}), "an isolated sandbox")
 }
@@ -123,7 +124,7 @@ func (s *PolicySuite) TestASandboxAboveTheTierIsRefused() {
 		err := s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: ask})
 		s.Require().ErrorIs(err, ErrSandboxLimit, field)
 		s.Contains(err.Error(), "sandbox_options."+field, "the limit is named")
-		s.Contains(err.Error(), `the "`+tier.Name+`" tier allows at most`)
+		s.Contains(err.Error(), `the sandbox limits of the tier "`+tier.Name+`" allow a maximum of`)
 	}
 	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{
 		CPU: *limits.MaxCPU, MemoryGB: *limits.MaxMemoryGB, DiskGB: *limits.MaxDiskGB,
@@ -155,10 +156,10 @@ func (s *PolicySuite) TestAnOrganizationsOwnSandboxLimitsAreLaidOverItsTiers() {
 	s.NoError(s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{CPU: cpu}}))
 	err := s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{CPU: cpu + 1}})
 	s.Require().ErrorIs(err, ErrSandboxLimit)
-	s.Contains(err.Error(), "the organization's own sandbox limits")
+	s.Contains(err.Error(), "the sandbox limits of the organization allow")
 	err = s.sandboxAllowed(b.Enforcer, SandboxAsk{Config: sandbox.Config{DiskGB: *limits.MaxDiskGB + 1}})
 	s.Require().ErrorIs(err, ErrSandboxLimit)
-	s.Contains(err.Error(), `the "`+tier.Name+`" tier`, "a field the override leaves is the tier's")
+	s.Contains(err.Error(), `the sandbox limits of the tier "`+tier.Name+`"`, "a field the override leaves is the tier's")
 }
 
 func (s *PolicySuite) TestATierWithNoSandboxLimitsBoundsNothing() {
@@ -187,7 +188,7 @@ func (s *PolicySuite) TestOffChecksNoSandboxAndCountsNone() {
 	_, client := s.redis()
 	b := s.sandboxed(sharingSlots(client), func(settings *Settings) { settings.Mode = config.LimitsOff })
 	tier := s.limited(b.tiers, usage.NetworkNone)
-	b.Join(s.T().Context(), s.app, s.org, tier.Name)
+	s.joinTier(b.Enforcer, s.app, s.org, tier.Name)
 
 	slots, err := b.Sandbox(s.ctx, ownerOf(s.app), SandboxAsk{Config: sandbox.Config{Network: true, CPU: 64}})
 
@@ -204,7 +205,7 @@ func (s *PolicySuite) unread(change ...func(*Settings)) *Enforcer {
 	enforcer := s.newEnforcer(configs, nil, append([]func(*Settings){func(settings *Settings) {
 		settings.Usage, settings.FirstRead = unreachable, 20*time.Millisecond
 	}}, change...)...)
-	enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 	return enforcer
 }
 
@@ -265,7 +266,7 @@ func (s *PolicySuite) TestOneSandboxMoreThanTheTierRunsAtOnceIsRefusedOnEveryRou
 	}
 	_, err := there.Take(s.ctx, false)
 	s.Require().ErrorIs(err, ErrSandboxLimit, "another router counts this one's")
-	s.Contains(err.Error(), "at a time")
+	s.Contains(err.Error(), "at the same time")
 
 	releases[0]()
 	releases[0]()

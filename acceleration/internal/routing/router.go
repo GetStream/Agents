@@ -32,11 +32,14 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	// quotes is internal/quote, which cuts values. The name quote is the function of this package that prices a request.
+	quotes "github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
@@ -71,7 +74,7 @@ type Inspector interface {
 // ErrVoiceNotPrepared says a customer's own voice exists but this provider was never
 // given it. The router treats that as a reason to try the next candidate rather than as a
 // failure, because another provider may well have it.
-var ErrVoiceNotPrepared = errors.New("routing: this provider has not been given that voice")
+var ErrVoiceNotPrepared = errors.New("the provider does not have the voice")
 
 // VoiceResolver turns what a caller asked for into the id one provider knows the voice by.
 //
@@ -159,7 +162,7 @@ var ErrCustomerKeyUnavailable = errors.New("routing: the customer's own key for 
 
 // ErrModelNotAllowed says the customer's policies allow none of the models a request could
 // be routed to.
-var ErrModelNotAllowed = errors.New("routing: your policy does not allow this model")
+var ErrModelNotAllowed = errors.New("the policies of the organization or the app do not allow the model")
 
 // Gate is what an organization's and an app's policies say about a customer's request
 // before anything is routed. Admit refuses a customer who may do no work at all, and
@@ -333,6 +336,10 @@ type Router[P Provider] struct {
 	// keys are the instances' own keys, read from the variables their api_key_env names when
 	// the router was made.
 	keys map[instance]string
+	// missingKeys are the instances whose api_key_env was unset at start, mapped to that
+	// variable's name so ready marks them unavailable rather than letting their factory fall
+	// back to the vendor's default (US) key variable.
+	missingKeys map[instance]string
 	// customerKeys are the keys customers keep for their own accounts. Nil is none.
 	customerKeys CustomerKeys
 	safetyKey    []byte
@@ -399,6 +406,36 @@ func CallerFrom(ctx context.Context) (Caller, bool) {
 	return caller, ok
 }
 
+// Client is the device or process a request came from, as the turn log records it (session
+// turnLog). It is a record and never a limit's key: Caller.IP is that, and is left empty
+// where counting by address would put every user in one bucket, while Address never is.
+type Client struct {
+	// Address is where the request came from, as far as the trusted proxies can tell, or the
+	// connection's own address when none of them vouched for one.
+	Address string
+	// Forwarded says Address was read out of X-Forwarded-For past a trusted proxy, rather
+	// than being the address the connection came from, which behind a proxy is the proxy's.
+	Forwarded bool
+	// UserAgent and Name are the request's User-Agent and X-Stream-Client, as it sent them,
+	// capped. Nothing vouches for either.
+	UserAgent string
+	Name      string
+}
+
+type clientKey struct{}
+
+// WithClient says which device or process sent what ctx carries.
+func WithClient(ctx context.Context, client Client) context.Context {
+	return context.WithValue(ctx, clientKey{}, client)
+}
+
+// ClientFrom returns what WithClient said sent what ctx carries, and false when nothing did:
+// work a webhook, a job or a call started.
+func ClientFrom(ctx context.Context) (Client, bool) {
+	client, ok := ctx.Value(clientKey{}).(Client)
+	return client, ok
+}
+
 type scheduledTurnKey struct{}
 
 // WithScheduledTurn marks what ctx carries as a turn a scheduled task fired:
@@ -437,6 +474,9 @@ type Request struct {
 	// Spent adds up what the session's rows cost for the request or socket that opened it. A
 	// router takes it from the context it is opened with (SpentFrom).
 	Spent *Spent
+	// Purpose is stored on the rows the request itself records, such as a provider that failed
+	// to start, as Meter.Purpose is on the rows of its work. Empty names nothing.
+	Purpose string
 	// Target is a "provider/model" name or a capability shortcut.
 	Target string
 	// Providers is a priority list of where to try, in the order given, and it wins over
@@ -516,8 +556,8 @@ func (r Request) Owner() Owner {
 // options.ErrRegionConflict, a refusal: no instance runs in both.
 func (r Request) workRegion() (string, error) {
 	if r.Region != "" && r.DataPolicy.Region != "" && r.Region != r.DataPolicy.Region {
-		return "", Refused(stack.Wrap(fmt.Errorf("routing: the work is done in %s and its data policy asks for %s: %w",
-			r.Region, r.DataPolicy.Region, options.ErrRegionConflict)))
+		return "", Refused(stack.Wrap(fmt.Errorf("%w: the region of the work is %q and the region of the data policy is %q",
+			options.ErrRegionConflict, r.Region, r.DataPolicy.Region)))
 	}
 	return cmp.Or(r.Region, r.DataPolicy.Region), nil
 }
@@ -543,7 +583,7 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 	if options.Registry == nil {
 		return nil, errors.New("routing: registry is required")
 	}
-	keys, err := instanceKeys(options.Modality, options.Config, options.Registry)
+	keys, missingKeys, err := instanceKeys(options.Modality, options.Config, options.Registry)
 	if err != nil {
 		return nil, err
 	}
@@ -561,17 +601,18 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 	}
 
 	router := &Router[P]{
-		validate: options.Validate,
-		modality: options.Modality,
-		config:   options.Config,
-		registry: options.Registry,
-		recorder: newRecorder(options.Modality, options.Store, options.Live, options.Gate, options.Writer, pricer, logger),
-		live:     options.Live,
-		voices:   options.Voices,
-		models:   options.Models,
-		gate:     options.Gate,
-		keys:     keys,
-		logger:   logger,
+		validate:    options.Validate,
+		modality:    options.Modality,
+		config:      options.Config,
+		registry:    options.Registry,
+		recorder:    newRecorder(options.Modality, options.Store, options.Live, options.Gate, options.Writer, pricer, logger),
+		live:        options.Live,
+		voices:      options.Voices,
+		models:      options.Models,
+		gate:        options.Gate,
+		keys:        keys,
+		missingKeys: missingKeys,
+		logger:      logger,
 
 		customerKeys: options.Keys,
 		safetyKey:    options.SafetyKey,
@@ -594,32 +635,44 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 // nor a factory that picks the region's host would send its work to the vendor's default
 // host, which is taken to be in the default region: refusing to start is what keeps a request
 // in the region it asked for. A provider with no factory takes no override at all.
-func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry *Registry[P]) (map[instance]string, error) {
-	keys := map[instance]string{}
+//
+// An instance whose api_key_env is unset is recorded in missing rather than failing startup,
+// so deployments without that region's key still boot and treat the instance as unavailable
+// (matching how unconfigured vendors behave) while never falling back to the vendor's default
+// key variable.
+func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry *Registry[P]) (keys, missing map[instance]string, err error) {
+	keys = map[instance]string{}
+	missing = map[instance]string{}
 	for _, provider := range config.Providers {
+		// A router that has no factory for a provider never builds or calls it (for
+		// example, the batch STT router shares config.STT with realtime-only vendors).
+		if !registry.Has(provider.Provider) {
+			continue
+		}
 		named := instanceOf(provider)
 		if provider.Endpoint != "" && !registry.Honors(provider.Provider, OverrideBaseURL) {
-			return nil, fmt.Errorf("routing: %s: %s sets an endpoint, which the %s factory does not take", modality, named, provider.Provider)
+			return nil, nil, fmt.Errorf("routing: %s: %s sets an endpoint, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		if regionOf(provider) != pricing.DefaultRegion && provider.Endpoint == "" && !registry.Honors(provider.Provider, OverrideRegion) {
-			return nil, fmt.Errorf("routing: %s: %s sets no endpoint, and %s's default host is taken to be in %s: set the instance's regional endpoint",
+			return nil, nil, fmt.Errorf("routing: %s: %s sets no endpoint, and %s's default host is taken to be in %s: set the instance's regional endpoint",
 				modality, named, provider.Provider, pricing.DefaultRegion)
 		}
 		if provider.APIKeyEnv == "" {
 			continue
 		}
 		if !registry.Honors(provider.Provider, OverrideAPIKey) {
-			return nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
+			return nil, nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		// Read as every key variable is, so the keys are known as the router's own: their
 		// refusals are counted as owner "ours" and their rate limits are kept (keypool.Env).
 		key := keypool.Getenv(provider.APIKeyEnv)
 		if key == "" {
-			return nil, fmt.Errorf("routing: %s: %s names its key in %s, which is not set", modality, named, provider.APIKeyEnv)
+			missing[named] = provider.APIKeyEnv
+			continue
 		}
 		keys[named] = key
 	}
-	return keys, nil
+	return keys, missing, nil
 }
 
 // Modality is what this router serves.
@@ -642,6 +695,21 @@ func (r *Router[P]) Quote(config ProviderConfig, used pricing.Quantities) pricin
 // anything, so a provider whose factory would fail (a missing key) still reports true. A
 // candidate with no factory is one Select passes over, as is one Ready refuses.
 func (r *Router[P]) Builds(provider string) bool { return r.registry.Has(provider) }
+
+// HasReady reports whether at least one configured provider has a factory registered and
+// can be built on this deployment (either ready on the deployment's own config or able to
+// run on a customer's own key).
+func (r *Router[P]) HasReady() bool {
+	for _, provider := range r.config.Providers {
+		if !r.registry.Has(provider.Provider) {
+			continue
+		}
+		if r.TakesCustomerKey(provider.Provider) || r.ready(provider) == nil {
+			return true
+		}
+	}
+	return false
+}
 
 // TakesCustomerKey reports whether work on the provider can be routed on a key the customer keeps
 // for their own account at it: its factory builds with an instance's own key. A provider with no
@@ -671,7 +739,7 @@ func (r *Router[P]) Providers(ctx context.Context) []Candidate {
 // Which region serves a request is Walk's to say, so every region's instances are here.
 func (r *Router[P]) Resolve(ctx context.Context, target string, languageHints []string) ([]Candidate, error) {
 	if target == "" {
-		return nil, stack.Wrap(errors.New("routing: target is required"))
+		return nil, stack.Wrap(errors.New("the target must not be empty"))
 	}
 
 	if instances := r.config.Instances(target); len(instances) > 0 {
@@ -681,9 +749,9 @@ func (r *Router[P]) Resolve(ctx context.Context, target string, languageHints []
 	alias, ok := r.config.Aliases[target]
 	if !ok {
 		if instead, retired := r.config.Retired[target]; retired {
-			return nil, Refused(stack.Wrap(fmt.Errorf("routing: %s is retired; ask for %s instead", target, instead)))
+			return nil, Refused(stack.Wrap(fmt.Errorf("the target %q is retired: use %q", target, instead)))
 		}
-		return nil, Refused(stack.Wrap(fmt.Errorf("routing: unknown target %q", target)))
+		return nil, Refused(stack.Wrap(fmt.Errorf("the target %q does not exist", quotes.Value(target))))
 	}
 
 	var matching []ProviderConfig
@@ -699,7 +767,7 @@ func (r *Router[P]) Resolve(ctx context.Context, target string, languageHints []
 	}
 
 	if len(matching) == 0 {
-		return nil, stack.Wrap(Refused(fmt.Errorf("routing: no provider satisfies %q for languages %s", target, strings.Join(languageHints, ","))))
+		return nil, stack.Wrap(Refused(fmt.Errorf("the target %q has no model for the languages %q", target, quotes.Value(strings.Join(languageHints, ",")))))
 	}
 
 	candidates := r.candidates(ctx, matching)
@@ -881,14 +949,14 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 			stage = failoverUse
 		}
 		moves.moved = &failover{config: candidate.Config, stage: stage, reason: failoverReason(candidate.Config, err, ctx.Err() != nil)}
-		met = append(met, fmt.Errorf("%s: %w", candidate.Config.Name(), err))
+		met = append(met, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
 		if errors.Is(err, ErrRequest) {
 			// One vendor's models refuse the same voice in the same words, and saying it
 			// once per model would bury it.
 			if !slices.ContainsFunc(refusals, func(seen error) bool {
-				return strings.HasSuffix(seen.Error(), ": "+err.Error())
+				return strings.HasSuffix(seen.Error(), ", "+err.Error())
 			}) {
-				refusals = append(refusals, fmt.Errorf("%s: %w", candidate.Config.Name(), err))
+				refusals = append(refusals, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
 			}
 			if errors.Is(err, ErrOverwrite) {
 				overwritten = candidate.Config.Provider
@@ -913,7 +981,7 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 	// What the caller asked for is what they can fix, so a refusal is the answer even when
 	// another candidate also failed on its own account.
 	if len(refusals) > 0 {
-		return ProviderConfig{}, stack.Wrap(errors.Join(refusals...))
+		return ProviderConfig{}, stack.Wrap(Join(refusals...))
 	}
 	err = fmt.Errorf("routing: every candidate for %q failed: %w", request.Target, errors.Join(failures...))
 	if vendorFailed {
@@ -991,11 +1059,11 @@ func (r *Router[P]) owned(ctx context.Context, request Request, candidates []Can
 	}
 	kept := slices.DeleteFunc(candidates, func(candidate Candidate) bool { return candidate.Config.BYOK != *request.BYOK })
 	if len(kept) == 0 {
-		whose := "the deployment's own key"
+		whose := "the provider key of this deployment"
 		if *request.BYOK {
-			whose = "a key of the customer's own"
+			whose = "your provider key"
 		}
-		return nil, stack.Wrap(fmt.Errorf("routing: no candidate for %q is built with %s", request.Target, whose))
+		return nil, stack.Wrap(fmt.Errorf("the target %q has no model that uses %s", quotes.Value(request.Target), whose))
 	}
 	return kept, nil
 }
@@ -1042,7 +1110,7 @@ func (r *Router[P]) resolveFor(ctx context.Context, customerID, target string, l
 		return r.Resolve(ctx, target, languageHints)
 	}
 	if r.models == nil {
-		return nil, stack.Wrap(fmt.Errorf("routing: %q was asked for, and this deployment has no models of a customer's own", target))
+		return nil, stack.Wrap(fmt.Errorf("this deployment cannot use the custom model %q", quotes.Value(target)))
 	}
 	config, endpoint, err := r.models.CustomModel(ctx, customerID, name)
 	if err != nil {
@@ -1094,8 +1162,8 @@ func (r *Router[P]) resolveChain(ctx context.Context, request Request) ([]Candid
 	}
 
 	if len(chain) == 0 {
-		message := fmt.Sprintf("routing: nothing in the priority list %s can serve this request",
-			strings.Join(request.Providers, ", "))
+		message := fmt.Sprintf("no model in the priority list %q can serve the request",
+			quotes.Value(strings.Join(request.Providers, ", ")))
 		// Every entry resolved and was filtered out, so there is no refusal to wrap.
 		if len(refusals) == 0 {
 			return nil, stack.Wrap(errors.New(message))
@@ -1118,7 +1186,7 @@ func CheckPriorityList(providers []string) error {
 	if len(providers) <= MaxPriorityList {
 		return nil
 	}
-	return stack.Wrap(Refused(fmt.Errorf("providers has %d entries: send at most %d", len(providers), MaxPriorityList)))
+	return stack.Wrap(Refused(fmt.Errorf("providers must have %d items or fewer", MaxPriorityList)))
 }
 
 // resolveEntry is Resolve, plus the bare vendor name only a priority list may hold.
@@ -1190,6 +1258,21 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	spec.Endpoint = candidate.endpoint
 	spec.SafetyIdentifier = r.safetyIdentifier(request, candidate.Config)
 
+	if !candidate.Config.BYOK {
+		if envVar, missing := r.missingKeys[instanceOf(candidate.Config)]; missing {
+			err := fmt.Errorf("%s names its key in %s, which is not set", instanceOf(candidate.Config), envVar)
+			r.recorder.Record(candidate.Config, Stat{
+				Owner:        request.Owner(),
+				Purpose:      request.Purpose,
+				StartedAt:    time.Now().UTC(),
+				Success:      false,
+				ErrorCode:    errcode.BuildFailed,
+				ErrorMessage: err.Error(),
+			})
+			return zero, err
+		}
+	}
+
 	provider, err := r.registry.Build(candidate.Config.Provider, spec)
 	// A setting the model cannot take says nothing about the model, and its health is
 	// every customer's.
@@ -1199,9 +1282,10 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	if err != nil {
 		r.recorder.Record(candidate.Config, Stat{
 			Owner:        request.Owner(),
+			Purpose:      request.Purpose,
 			StartedAt:    time.Now().UTC(),
 			Success:      false,
-			ErrorCode:    "build_failed",
+			ErrorCode:    errcode.BuildFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err
@@ -1225,10 +1309,11 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 		provider.Close()
 		r.recorder.Record(candidate.Config, Stat{
 			Owner:        request.Owner(),
+			Purpose:      request.Purpose,
 			StartedAt:    startedAt.UTC(),
 			LatencyMs:    MsSince(startedAt),
 			Success:      false,
-			ErrorCode:    "start_failed",
+			ErrorCode:    errcode.StartFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err
@@ -1281,13 +1366,12 @@ func (r *Router[P]) voiced(request Request, candidates []Candidate) ([]Candidate
 		}
 		unbuilt = append(unbuilt, candidate.Config.Name())
 	}
-	why := "no candidate for this request is"
+	why := fmt.Sprintf("no model for the request is from %[1]s: select a model of %[1]s", strings.Join(named, " or "))
 	if len(unbuilt) > 0 {
-		why = strings.Join(unbuilt, ", ") + " has no factory registered here, and no other candidate is"
+		why = "this deployment cannot use " + strings.Join(unbuilt, ", ")
 	}
-	return nil, Refused(stack.Wrap(fmt.Errorf(
-		"routing: a voice was asked for only in overwrites.%s, and %s %s; another vendor would speak in its own default voice, so none is tried",
-		strings.Join(named, ", overwrites."), why, strings.Join(named, " or "))))
+	return nil, Refused(stack.Wrap(fmt.Errorf("the voice is set only in overwrites.%s, and %s",
+		strings.Join(named, ", overwrites."), why)))
 }
 
 // vouched leaves out the candidates the voice may not be handed to, see VoiceVetter. A
@@ -1342,7 +1426,7 @@ func (r *Router[P]) voice(ctx context.Context, request Request, provider string)
 		// A deployment with no resolver has no voices of its own, so a name asked for as
 		// one is a mistake, and passing it on would send the prefix to the provider.
 		if strings.HasPrefix(request.Voice, options.OwnVoicePrefix) {
-			return "", stack.Wrap(fmt.Errorf("routing: %q was asked for, and this deployment has no voices of its own", request.Voice))
+			return "", stack.Wrap(fmt.Errorf("this deployment cannot use the custom voice %q", quotes.Value(request.Voice)))
 		}
 		return request.Voice, nil
 	}
@@ -1372,6 +1456,11 @@ func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 
 // ready is Registry.Ready for one of the deployment's instances, built as its requests are.
 func (r *Router[P]) ready(config ProviderConfig) error {
+	if !config.BYOK {
+		if envVar, missing := r.missingKeys[instanceOf(config)]; missing {
+			return fmt.Errorf("%s names its key in %s, which is not set", instanceOf(config), envVar)
+		}
+	}
 	return r.registry.ReadyAs(config.Provider, r.instanceSpec(Candidate{Config: config}))
 }
 
@@ -1472,16 +1561,16 @@ func serving(candidates []Candidate, terms []options.Term, target string) ([]Can
 		if !slices.ContainsFunc(candidates, func(candidate Candidate) bool {
 			return candidate.Config.Supports([]options.Term{term})
 		}) {
-			unserved = append(unserved, string(term))
+			unserved = append(unserved, fmt.Sprintf("%q", term))
 		}
 	}
 	if len(unserved) == 0 {
-		unserved = []string{"that combination of terms"}
+		unserved = []string{"this combination of options"}
 	}
-	if len(candidates) == 1 && candidates[0].Config.Name() == target {
-		return nil, Refused(stack.Wrap(fmt.Errorf("routing: %s does not take %s", target, strings.Join(unserved, ", "))))
+	if target != "" && !slices.ContainsFunc(candidates, func(c Candidate) bool { return c.Config.Name() != target }) {
+		return nil, Refused(stack.Wrap(fmt.Errorf("the model %q does not accept %s", target, strings.Join(unserved, ", "))))
 	}
-	return nil, Refused(stack.Wrap(fmt.Errorf("routing: no provider can express %s", strings.Join(unserved, ", "))))
+	return nil, Refused(stack.Wrap(fmt.Errorf("no model for the request accepts %s", strings.Join(unserved, ", "))))
 }
 
 // allowed narrows candidates to the models the customer's policies allow. A request none of
@@ -1495,13 +1584,15 @@ func allowed(candidates []Candidate, models []string) ([]Candidate, error) {
 	kept := make([]Candidate, 0, len(candidates))
 	asked := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
-		asked = append(asked, candidate.Config.Name())
+		if name := fmt.Sprintf("%q", candidate.Config.Name()); !slices.Contains(asked, name) {
+			asked = append(asked, name)
+		}
 		if slices.Contains(models, candidate.Config.Name()) {
 			kept = append(kept, candidate)
 		}
 	}
 	if len(kept) == 0 {
-		return nil, stack.Wrap(fmt.Errorf("%w: it allows none of %s", ErrModelNotAllowed, strings.Join(asked, ", ")))
+		return nil, stack.Wrap(fmt.Errorf("%w %s", ErrModelNotAllowed, strings.Join(asked, " or ")))
 	}
 	return kept, nil
 }
@@ -1554,7 +1645,7 @@ func permitted(candidates []Candidate, policy options.DataPolicy) ([]Candidate, 
 		if !slices.ContainsFunc(candidates, func(candidate Candidate) bool {
 			return candidate.Config.DataPolicy.TrainsOnData == options.ClaimNo
 		}) {
-			unmet = append(unmet, "not training on what it is sent")
+			unmet = append(unmet, "allow_training false")
 		}
 	}
 	if policy.Retention != "" {
@@ -1562,13 +1653,13 @@ func permitted(candidates []Candidate, policy options.DataPolicy) ([]Candidate, 
 		if !slices.ContainsFunc(candidates, func(candidate Candidate) bool {
 			return candidate.Config.Permits(ceiling)
 		}) {
-			unmet = append(unmet, retentionUnmet(policy.Retention))
+			unmet = append(unmet, fmt.Sprintf("retention %q", policy.Retention))
 		}
 	}
 	if len(unmet) == 0 {
-		unmet = []string{"that combination of data policy requirements"}
+		return nil, Refused(stack.Wrap(errors.New("no model for the request meets the data policy")))
 	}
-	return nil, Refused(stack.Wrap(fmt.Errorf("routing: no provider meets your data policy: none offers %s",
+	return nil, Refused(stack.Wrap(fmt.Errorf("no model for the request meets the data policy: %s",
 		strings.Join(unmet, " and "))))
 }
 
@@ -1586,7 +1677,7 @@ func regional(candidates []Candidate, region string) ([]Candidate, error) {
 		}
 	}
 	if len(kept) == 0 {
-		return nil, Refused(stack.Wrap(fmt.Errorf("routing: no candidate in region %s can serve this request", region)))
+		return nil, Refused(stack.Wrap(fmt.Errorf("no model for the request runs in the region %q", quotes.Value(region))))
 	}
 	return kept, nil
 }
@@ -1621,18 +1712,9 @@ func seeing(candidates []Candidate, modalities []string) ([]Candidate, error) {
 		}
 	}
 	if len(unmet) == 0 {
-		unmet = []string{"that combination of input modalities"}
+		unmet = []string{"this combination of"}
 	}
-	return nil, Refused(stack.Wrap(fmt.Errorf("routing: no provider accepts %s input", strings.Join(unmet, ", "))))
-}
-
-// retentionUnmet names a retention requirement nothing offered, in the words it was asked
-// in: asking for none is asking to be kept by nobody, not for a window of length zero.
-func retentionUnmet(required options.Retention) string {
-	if required == options.RetentionNone {
-		return "keeping nothing at all"
-	}
-	return fmt.Sprintf("a retention of %s or less", required)
+	return nil, Refused(stack.Wrap(fmt.Errorf("no model for the request accepts %s input", strings.Join(unmet, ", "))))
 }
 
 // demote moves unavailable candidates to the back of a priority list without disturbing

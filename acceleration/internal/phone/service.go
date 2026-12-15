@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -50,6 +51,9 @@ type Service struct {
 	recorder  *routing.Recorder
 	gate      *dlc.Gate
 	publicURL string
+	// callbackURL is where vendors reach this region's routers: PublicURL unless the region has
+	// its own.
+	callbackURL string
 	// outcomes keeps how each placed call ended. Nil without a store.
 	outcomes *outcome.Keeper
 	// unanswered ends the session of a placed call nobody will answer. Nil leaves it to the
@@ -100,10 +104,16 @@ type ServiceOptions struct {
 	// Gate refuses a call to somebody who opted out, or past what the sandbox allows, and,
 	// when it is charging, a call or a number the organization may not pay for.
 	Gate *dlc.Gate
-	// PublicURL is where this service is reachable from the internet, which the three
-	// vendors that fetch a call plan on answer need in order to fetch it. Without it those
-	// vendors say so rather than placing a call nothing will answer.
+	// PublicURL is where this service is reachable from the internet. The app's Stream call
+	// hook is put on it, and vendors call back on it when CallbackURL is empty.
 	PublicURL string
+	// CallbackURL is the public address of this region's routers only, with no trailing slash.
+	// A placed call's status, machine and answer URLs and a Twilio number's voice URL start with
+	// it, so the vendor calls back the region that placed the call. The three vendors that fetch
+	// a call plan on answer fetch it there, and without it or PublicURL they say so rather than
+	// place a call nothing will answer. Empty means PublicURL. The app's Stream call hook stays on
+	// PublicURL, since an app has one call hook for every region.
+	CallbackURL string
 	// Now is the clock call legs are timed by. Nil is the wall clock.
 	Now func() time.Time
 	// AgentJoinTimeout is how long the person who answered a placed call waits for someone
@@ -122,6 +132,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 		options.Logger = slog.Default()
 	}
 
+	publicURL := strings.TrimSuffix(options.PublicURL, "/")
 	service := &Service{
 		registry:  options.Registry,
 		store:     options.Store,
@@ -132,10 +143,11 @@ func NewService(options ServiceOptions) (*Service, error) {
 		sipTrunks: options.SIPTrunks,
 		recorder:  options.Recorder,
 		gate:      options.Gate,
-		publicURL: strings.TrimSuffix(options.PublicURL, "/"),
+		publicURL: publicURL,
 		clock:     options.Now,
 		logger:    options.Logger,
 
+		callbackURL:      cmp.Or(options.CallbackURL, publicURL),
 		agentJoinTimeout: options.AgentJoinTimeout,
 		agentWait:        time.After,
 		closing:          make(chan struct{}),
@@ -368,13 +380,14 @@ func (s *Service) SearchAll(ctx context.Context, search Search) (Offers, error) 
 	for index, name := range usable {
 		provider, err := s.registry.Open(name)
 		if err != nil {
-			answers[index] = answer{skip: &Skip{Vendor: name, Reason: err.Error()}}
+			s.logger.Error("could not open a phone vendor for a search", "vendor", name, "error", err)
+			answers[index] = answer{skip: &Skip{Vendor: name, Reason: "the router cannot use the vendor now"}}
 			continue
 		}
 		if missing := search.Unsupported(provider); len(missing) > 0 {
 			answers[index] = answer{skip: &Skip{
 				Vendor: name,
-				Reason: "cannot search by " + join(missing),
+				Reason: "the vendor cannot search by " + join(missing),
 			}}
 			continue
 		}
@@ -488,7 +501,7 @@ func (s *Service) Buy(ctx context.Context, purchase Purchase) (store.PhoneNumber
 		return store.PhoneNumber{}, err
 	}
 	// A KYC value other than "verified" is refused, so a later state or another spelling does
-	// not buy. An empty one is a router with no gateway in front (auth.KYCHeader).
+	// not buy. An empty one is a router with no gateway in front (non-proxy mode).
 	if kyc := purchase.Owner.OrganizationKYC; kyc != "" && kyc != auth.KYCVerified {
 		return store.PhoneNumber{}, stack.Wrap(ErrVerificationRequired)
 	}
@@ -934,7 +947,7 @@ func (s *Service) offTrunk(ctx context.Context, tx *store.TrunkGroupTx, stream *
 			s.logger.Error("could not take a number off a trunk", "why", why, "trunk", trunk.ID, "error", err)
 		}
 	}
-	if err := tx.SaveTrunk(trunk); err != nil {
+	if err := tx.UpsertTrunk(trunk); err != nil {
 		return err
 	}
 	return tx.ClearLine(number.E164)
@@ -990,7 +1003,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		return Attached{}, stack.Wrap(err)
 	}
 	if held.Vendor == SIPTrunkVendor {
-		return Attached{}, stack.Wrap(Invalid(errors.New("phone: inbound calls to a number on the customer's own sip trunk are not supported")))
+		return Attached{}, stack.Wrap(Invalid(errors.New("a phone number on your own SIP trunk cannot be attached")))
 	}
 	stream, pin, err := s.streamFor(ctx, attachment.CustomerID)
 	if errors.Is(err, ErrNoStream) {
@@ -1014,7 +1027,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	// webhook that refuses its calls would look fine and never answer. A number attached
 	// already is not pointed anywhere again, so it is not refused.
 	if hooked, ok := provider.(CallHooked); ok && !attachedHere {
-		if err := hooked.CallHookReady(s.publicURL); err != nil {
+		if err := hooked.CallHookReady(s.callbackURL); err != nil {
 			return Attached{}, err
 		}
 	}
@@ -1044,9 +1057,9 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		}
 		// A number attached before its vendor asked the router's webhook is pointed there now,
 		// when the router can answer it. A running line is not refused over a move that failed.
-		if hooked, ok := provider.(CallHooked); ok && hooked.CallHookReady(s.publicURL) == nil {
+		if hooked, ok := provider.(CallHooked); ok && hooked.CallHookReady(s.callbackURL) == nil {
 			moveCtx, cancel := context.WithTimeout(ctx, reattachMoveTimeout)
-			_, err := s.moveToCallHook(moveCtx, provider, hooked, held, true)
+			err := s.repointAttached(moveCtx, provider, hooked, held)
 			cancel()
 			if err != nil {
 				s.logger.Error("could not point an attached number at the router's call webhook",
@@ -1169,7 +1182,7 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 		ConfigID: held.ConfigID,
 	}
 
-	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.publicURL})
+	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.callbackURL})
 	if err != nil {
 		return stack.Wrap(err)
 	}
@@ -1181,7 +1194,7 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 	}
 	group := store.TrunkGroup{CustomerID: attachment.CustomerID, StreamAppPK: pin, Vendor: held.Vendor}
 	return s.inTrunkGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		if err := tx.SaveTrunk(*own); err != nil {
+		if err := tx.UpsertTrunk(*own); err != nil {
 			return err
 		}
 		return tx.Attach(attachment.E164, record)
@@ -1268,7 +1281,7 @@ type CallRequest struct {
 
 // errCustomKept is a call into a session whose call is already there with other custom data:
 // the call keeps the custom it was created with, so the agent in it would not read this one.
-var errCustomKept = Invalid(errors.New("phone: the session's call already carries other custom data; leave custom out or use a new session"))
+var errCustomKept = Invalid(errors.New("the call of the session already has other custom data: remove custom or use a new session"))
 
 // Placed is a call that is on its way, and where to meet it.
 type Placed struct {
@@ -1373,15 +1386,18 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		return Placed{}, stack.Wrap(errors.New("phone: placing a call needs a database to know who holds the number"))
 	}
 	if request.To == "" {
-		return Placed{}, stack.Wrap(Invalid(errors.New("phone: a call needs someone to call")))
+		return Placed{}, stack.Wrap(Invalid(errors.New("to must not be empty")))
 	}
 	if request.From == "" {
-		return Placed{}, stack.Wrap(Invalid(errors.New("phone: a call needs one of your numbers to call from")))
+		return Placed{}, stack.Wrap(Invalid(errors.New("from must not be empty")))
 	}
 
 	held, err := s.store.PhoneNumbers.GetByE164(ctx, request.Owner.CustomerID, request.From)
 	if err != nil {
 		return Placed{}, stack.Wrap(err)
+	}
+	if err := called(held.Vendor, request.To); err != nil {
+		return Placed{}, err
 	}
 	provider, trunk, err := s.dialVendor(ctx, held, pin)
 	if err != nil {
@@ -1399,7 +1415,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	// A term the vendor cannot express is refused rather than dropped: a call placed
 	// without the ring timeout that was asked for is not the call that was asked for.
 	if missing := outbound.Unsupported(provider); len(missing) > 0 {
-		return Placed{}, stack.Wrap(Invalid(fmt.Errorf("phone: %s cannot place a call with %s",
+		return Placed{}, stack.Wrap(Invalid(fmt.Errorf("the vendor %q cannot place a call with %s",
 			held.Vendor, joinFeatures(missing))))
 	}
 
@@ -1419,7 +1435,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	} else if held, ok := conversation.SessionID(sessionID); ok {
 		sessionID = held
 	} else {
-		return Placed{}, stack.Wrap(Invalid(fmt.Errorf("phone: the session id %q is not one a session can have", sessionID)))
+		return Placed{}, stack.Wrap(Invalid(fmt.Errorf("the session ID %q has an incorrect format", quote.Value(sessionID))))
 	}
 	callID, callType := sessionID, defaultCallType
 
@@ -1428,7 +1444,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	// Only a vendor the router can be reached by can post how the call ended. A call through
 	// a customer's own trunk is told by the router's own bridge.
 	_, reader := provider.(StatusReader)
-	reports := reader && s.publicURL != ""
+	reports := reader && s.callbackURL != ""
 	// The answered leg is routed into the call, so a session id somebody chose has to be a call of
 	// the customer's.
 	var on *store.NamedCall
@@ -1567,10 +1583,10 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	}
 
 	if reports {
-		outbound.StatusURL = s.publicURL + "/v1/phone/status/" + token
+		outbound.StatusURL = s.callbackURL + "/v1/phone/status/" + token
 	}
-	if _, detects := provider.(MachineDetector); detects && request.DetectMachine && s.publicURL != "" {
-		outbound.MachineURL = s.publicURL + "/v1/phone/machine/" + token
+	if _, detects := provider.(MachineDetector); detects && request.DetectMachine && s.callbackURL != "" {
+		outbound.MachineURL = s.callbackURL + "/v1/phone/machine/" + token
 	}
 
 	if trunk != nil {
@@ -1614,16 +1630,30 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		return provider.Dial(ctx, outbound)
 	})
 	if err != nil {
+		// dialMeter reserves nothing, so routing.Call fails only in the dial. A request that went
+		// away mid-dial after being sent to the vendor may still ring: keep the call resource,
+		// trunk, and placed leg (opened for billing with the request owner) so a call that
+		// answers is still metered and cleaned up rather than running unbilled.
+		if *sent && ctx.Err() != nil {
+			committed = true
+			s.logger.Warn("dial interrupted after request was sent; keeping placed leg and resources",
+				"call", callID, "vendor", held.Vendor, "error", store.SafeLogText(err.Error()))
+			s.OpenLeg(ctx, request.Owner, store.CallLeg{
+				StreamAppPK: pin, CallType: callType, CallID: callID, Vendor: held.Vendor,
+				Direction: store.Outbound, LocalNumber: request.From, RemoteNumber: request.To, Token: token,
+			}, false)
+			if !shared {
+				if insertErr := s.store.CallResources.Insert(context.WithoutCancel(ctx), resource); insertErr != nil {
+					s.logger.Error("could not record an interrupted call's trunk for cleanup; it may leak",
+						"trunk", trunkID, "call", callID, "error", insertErr)
+				}
+			}
+			return Placed{}, stack.Wrap(err)
+		}
 		if shared {
 			s.forgetCallResource(ctx, resource)
 		}
-		// dialMeter reserves nothing, so routing.Call fails only in the dial. A request that went
-		// away mid-dial is not counted: the phone may be ringing.
-		if ctx.Err() == nil {
-			s.forgetDial(ctx, token, held.Vendor, callID, err)
-		} else {
-			s.forgetOutcome(ctx, token, callID)
-		}
+		s.forgetDial(ctx, token, held.Vendor, callID, err)
 		return Placed{}, stack.Wrap(err)
 	}
 
@@ -1811,7 +1841,7 @@ func (s *Service) park(
 	vendor, customerID, callID string,
 	outbound Outbound,
 ) (string, error) {
-	if s.publicURL == "" {
+	if s.callbackURL == "" {
 		return "", stack.Wrap(NotConfigured(fmt.Errorf(
 			"phone: %s fetches its call plan when the person answers, so it needs a "+
 				"public url to fetch it from, and none is configured", vendor)))
@@ -1843,7 +1873,7 @@ func (s *Service) park(
 	if err := s.store.CallBridges.Insert(ctx, bridge); err != nil {
 		return "", err
 	}
-	return s.publicURL + "/v1/phone/answer/" + token, nil
+	return s.callbackURL + "/v1/phone/answer/" + token, nil
 }
 
 // Answer renders what a vendor should do now that the person it called has picked up.
@@ -2406,11 +2436,19 @@ func (s *Service) provider(vendor string) (Provider, error) {
 	return s.sipTrunks, nil
 }
 
-// joinFeatures renders call features for an error message.
+// featureFields are the fields of a call request that set each call feature.
+var featureFields = map[CallFeature]string{
+	FeatureRingTimeout:   "ring_timeout_seconds",
+	FeatureInitialDigits: "initial_digits",
+	FeatureCustomHeaders: "headers",
+}
+
+// joinFeatures writes call features for an error message. It uses the names of the fields
+// that set them.
 func joinFeatures(features []CallFeature) string {
 	rendered := make([]string, 0, len(features))
 	for _, feature := range features {
-		rendered = append(rendered, string(feature))
+		rendered = append(rendered, featureFields[feature])
 	}
 	return strings.Join(rendered, " or ")
 }
@@ -2472,18 +2510,21 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 		return Dialed{}, stack.Wrap(errors.New("phone: transferring a call needs a database to know who holds the number"))
 	}
 	if request.CallID == "" {
-		return Dialed{}, stack.Wrap(Invalid(errors.New("phone: a transfer needs the call to transfer into")))
+		return Dialed{}, stack.Wrap(Invalid(errors.New("session_id must not be empty")))
 	}
 	if request.To == "" {
-		return Dialed{}, stack.Wrap(Invalid(errors.New("phone: a transfer needs someone to transfer to")))
+		return Dialed{}, stack.Wrap(Invalid(errors.New("to must not be empty")))
 	}
 	if request.From == "" {
-		return Dialed{}, stack.Wrap(Invalid(errors.New("phone: a transfer needs one of your numbers to dial from")))
+		return Dialed{}, stack.Wrap(Invalid(errors.New("from must not be empty")))
 	}
 
 	held, err := s.store.PhoneNumbers.GetByE164(ctx, request.Owner.CustomerID, request.From)
 	if err != nil {
 		return Dialed{}, stack.Wrap(err)
+	}
+	if err := called(held.Vendor, request.To); err != nil {
+		return Dialed{}, err
 	}
 	provider, trunk, err := s.dialVendor(ctx, held, request.StreamApp)
 	if err != nil {
@@ -2618,7 +2659,7 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 // customerID did not place is ErrCallNotFound, as one nobody placed is.
 func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCallID, digits string) error {
 	if vendorCallID == "" {
-		return stack.Wrap(Invalid(errors.New("phone: pressing digits needs the call to press them on")))
+		return stack.Wrap(Invalid(errors.New("vendor_call_id must not be empty")))
 	}
 	if err := ValidateDigits(digits); err != nil {
 		return err

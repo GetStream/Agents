@@ -25,7 +25,7 @@ func (s *StoreSuite) trunkIDs(group TrunkGroup) []string {
 // savedTrunk stores a trunk in a group, defaulting the fields a test does not care about.
 func (s *StoreSuite) savedTrunk(group TrunkGroup, id string) {
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{
+		return tx.UpsertTrunk(StreamTrunk{
 			ID: id, BridgeURI: "sip:" + id + "@sip.example.test",
 			BridgeUsername: id, BridgePasswordSealed: []byte("sealed"), BridgePasswordKEKVersion: 1,
 		})
@@ -53,7 +53,7 @@ func (s *StoreSuite) TestATrunkAnotherGroupHoldsIsNotOverwritten() {
 		{CustomerID: "acme", StreamAppPK: 7, Vendor: "telnyx"},
 	} {
 		err := s.store.StreamTrunks.InGroup(s.ctx, other, func(_ context.Context, tx *TrunkGroupTx) error {
-			return tx.SaveTrunk(StreamTrunk{ID: "trunk-taken",
+			return tx.UpsertTrunk(StreamTrunk{ID: "trunk-taken",
 				BridgeURI: "sip:x@y", BridgeUsername: "x", BridgePasswordSealed: []byte("theirs"), BridgePasswordKEKVersion: 1})
 		})
 		s.Error(err, other)
@@ -87,7 +87,7 @@ func (s *StoreSuite) TestTwoTransactionsOnOneGroupRunOneAfterTheOther() {
 		s.NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
 			close(firstHolds)
 			<-firstMayFinish
-			return tx.SaveTrunk(StreamTrunk{ID: "trunk-first",
+			return tx.UpsertTrunk(StreamTrunk{ID: "trunk-first",
 				BridgeURI: "sip:x@y", BridgeUsername: "x", BridgePasswordSealed: []byte("sealed"), BridgePasswordKEKVersion: 1})
 		}))
 	}()
@@ -373,7 +373,7 @@ func (s *StoreSuite) TestAStreamTrunkIsReadByIdForItsOwnCustomerOnly() {
 func (s *StoreSuite) TestAnOwnTrunkMadeWithoutAKeyIsSavedWithNoPassword() {
 	group := TrunkGroup{CustomerID: "acme", Vendor: "twilio"}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{ID: "trunk-unsealed", BridgeURI: "sip:+15125551234@sip.example.test", Own: true})
+		return tx.UpsertTrunk(StreamTrunk{ID: "trunk-unsealed", BridgeURI: "sip:+15125551234@sip.example.test", Own: true})
 	}))
 
 	trunk, err := s.store.StreamTrunks.Get(s.ctx, "acme", "trunk-unsealed")
@@ -415,8 +415,8 @@ func (s *StoreSuite) TestStreamTrunkQueryBudgets() {
 		}
 		return err
 	})
-	in("SaveTrunk", 1, func(tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{ID: "trunk-3", BridgeURI: "sip:trunk-3@sip.example.test"})
+	in("UpsertTrunk", 1, func(tx *TrunkGroupTx) error {
+		return tx.UpsertTrunk(StreamTrunk{ID: "trunk-3", BridgeURI: "sip:trunk-3@sip.example.test"})
 	})
 	in("Number", 1, func(tx *TrunkGroupTx) error {
 		_, err := tx.Number("+15125550199")
@@ -442,7 +442,7 @@ func (s *StoreSuite) TestATrunkGroupOutlastsTheIdleLimitOfAServingTransaction() 
 		}
 		// A call to Stream slower than the limit, between two of the group's statements.
 		time.Sleep(3 * shortLimit)
-		return tx.SaveTrunk(StreamTrunk{ID: "trunk-1", BridgeURI: "sip:trunk-1@sip.example.test"})
+		return tx.UpsertTrunk(StreamTrunk{ID: "trunk-1", BridgeURI: "sip:trunk-1@sip.example.test"})
 	})
 
 	s.Require().NoError(err)
@@ -467,7 +467,7 @@ func (s *StoreSuite) TestAnotherRoutersTrunkGroupWaitsForTheOneHoldingIt() {
 	<-holding
 
 	err = other.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{ID: "trunk-1", BridgeURI: "sip:trunk-1@sip.example.test"})
+		return tx.UpsertTrunk(StreamTrunk{ID: "trunk-1", BridgeURI: "sip:trunk-1@sip.example.test"})
 	})
 
 	s.Require().NoError(err, "the second router waited for the group")
@@ -528,7 +528,7 @@ func (s *StoreSuite) TestATrunkGroupRunsWithTheGroupsLimits() {
 // at kekVersion, or under the app's data key at dataKeyVersion when that is not nil.
 func (s *StoreSuite) savedSealed(group TrunkGroup, kekVersion int, dataKeyVersion *int) {
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{
+		return tx.UpsertTrunk(StreamTrunk{
 			ID: "trunk-sealed", BridgeURI: "sip:x@y", BridgeUsername: "x", BridgePasswordSealed: []byte("sealed"), BridgePasswordKEKVersion: kekVersion,
 			BridgePasswordDataKeyVersion: dataKeyVersion,
 		})
@@ -603,7 +603,7 @@ func (s *StoreSuite) TestAResealLosesToATrunkPasswordSavedAfterTheOldOneWasRead(
 	group := TrunkGroup{CustomerID: "acme", Vendor: "twilio"}
 	s.savedSealed(group, 4, nil)
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{ID: "trunk-sealed", BridgeURI: "sip:x@y", BridgeUsername: "x",
+		return tx.UpsertTrunk(StreamTrunk{ID: "trunk-sealed", BridgeURI: "sip:x@y", BridgeUsername: "x",
 			BridgePasswordSealed: []byte("saved later"), BridgePasswordKEKVersion: 5})
 	}))
 
@@ -681,7 +681,7 @@ func (s *StoreSuite) TestAResealLeavesTheCustomersOtherTrunkAlone() {
 	group := TrunkGroup{CustomerID: "acme", Vendor: "twilio"}
 	s.savedSealed(group, 4, nil)
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *TrunkGroupTx) error {
-		return tx.SaveTrunk(StreamTrunk{ID: "trunk-other", BridgeURI: "sip:x@y", BridgeUsername: "x",
+		return tx.UpsertTrunk(StreamTrunk{ID: "trunk-other", BridgeURI: "sip:x@y", BridgeUsername: "x",
 			BridgePasswordSealed: []byte("sealed"), BridgePasswordKEKVersion: 4})
 	}))
 

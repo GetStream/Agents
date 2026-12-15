@@ -98,7 +98,7 @@ func (m *Manager) Run(ctx context.Context, spec Spec, input string, images []llm
 	spec.STSTarget = ""
 	spec.Greeting = ""
 	// Nothing about a run is kept, so one run's input never reaches the next one's.
-	spec.Incognito = true
+	spec.Incognito, spec.runIncognito = true, true
 	if deadline, ok := ctx.Deadline(); ok {
 		spec.RunDeadline = deadline
 	}

@@ -27,7 +27,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/breeze"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // reservingSession is a session over a stub voice whose every character costs $1, for an
@@ -758,7 +757,7 @@ func unenforced(t *testing.T, money *policytest.Money) routing.Owner {
 	app, organization := "app-"+uuid.NewString(), "org-"+uuid.NewString()
 	money.Usage.Suspend(t, organization, "a test")
 	owner := routing.Owner{CustomerID: app, Attribution: routing.Attribution{OrganizationID: organization}}
-	money.Enforcer.Join(t.Context(), app, organization, usage.DefaultTier)
+	money.Enforcer.Join(t.Context(), app, organization)
 	return owner
 }
 

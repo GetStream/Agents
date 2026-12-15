@@ -356,7 +356,7 @@ func (e *explainedChanges) AfterQuery(_ context.Context, event *bun.QueryEvent) 
 // Of a customer with many recorded changes, each delete reads those of its own tasks and runs
 // by their index, and its rows by their keys.
 func (s *StoreSuite) TestPruneRedactsByTheChangesOfItsOwnRows() {
-	_, err := s.store.global.ExecContext(s.ctx, `
+	s.execBulkSetup(s.dsn, `
 INSERT INTO scheduled_tasks (id, customer_id, user_id, title, instructions, start_local, timezone, state, updated_at)
 SELECT 'task-' || n, 'acme', 'sam', 't', 'i', now()::timestamp, 'UTC', CASE WHEN n <= 100 THEN 'completed' ELSE 'active' END, now() - interval '91 days'
 FROM generate_series(1, 20000) AS n;
@@ -369,7 +369,6 @@ SELECT 'acme', CASE n % 3 WHEN 0 THEN 'scheduled_tasks' WHEN 1 THEN 'scheduled_t
 		ELSE jsonb_build_object('id', 'task-' || n / 3, 'instructions', repeat('word ', 100)) END
 FROM generate_series(3, 60000) AS n;
 ANALYZE scheduled_tasks, scheduled_task_runs, data_changes`)
-	s.Require().NoError(err)
 	watch := &explainedChanges{}
 	s.store.global.AddQueryHook(watch)
 	watch.active.Store(true)

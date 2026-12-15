@@ -34,9 +34,10 @@ func TestFetchTimeoutsSuite(t *testing.T) {
 // transport is the one the router fetches a file with when no test set how, to dial as a test says.
 func (s *FetchTimeoutsSuite) transport() *http.Transport {
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Auth:     auth.Func(func(context.Context, *http.Request) (auth.Principal, error) { return auth.Principal{}, nil }),
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Auth:        auth.Func(func(context.Context, *http.Request) (auth.Principal, error) { return auth.Principal{}, nil }),
+		AuthMode:    auth.Custom,
 	})
 	s.Require().NoError(err)
 	return server.imageHTTP.Transport.(*http.Transport).Clone()

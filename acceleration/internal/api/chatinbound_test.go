@@ -109,7 +109,9 @@ func (s *ChatInboundRefusalSuite) TestAClientTokenIsRefused() {
 // The app's key is all a server-side caller of the app has; it signs nothing Stream sends.
 func (s *ChatInboundRefusalSuite) TestABareAPIKeyIsRefused() {
 	request := s.post(s.message(deliveryApp))
-	request.Header.Set(auth.APIKeyHeader, "the-apps-key")
+	q := request.URL.Query()
+	q.Set(auth.APIKeyParam, "the-apps-key")
+	request.URL.RawQuery = q.Encode()
 
 	s.Equal(http.StatusUnauthorized, s.send(request))
 }
@@ -206,7 +208,7 @@ func (s *ChatInboundRefusalSuite) TestANewMessageWithoutAnIDIsABadRequest() {
 
 // A delivery the router cannot queue is one Stream Chat must make again, not one it took.
 func (s *ChatInboundRefusalSuite) TestAMessageWithNoDatabaseToQueueItInAsksForARetry() {
-	body := strings.Replace(s.message(deliveryApp), `, "source": "agent"`, "", 1)
+	body := strings.Replace(s.message(deliveryApp), `, "stream_agents_source": "agent"`, "", 1)
 
 	s.Equal(http.StatusServiceUnavailable, s.send(s.signed(body, s.current)))
 }
@@ -245,6 +247,7 @@ func (s *ChatInboundRefusalSuite) TestADeploymentThatDoesNotKnowItsAppYetAsksFor
 // A router with no Stream app of its own serves no app's messages.
 func (s *ChatInboundRefusalSuite) TestARouterWithNoStreamAppServesNone() {
 	server, err := NewServer(Options{
+		Permissions:     testPermissions,
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		AuthMode:        auth.Custom,
 		Auth:            s.authenticator(),
@@ -283,7 +286,7 @@ func (s *ChatInboundRefusalSuite) TestTheLinesOfASignedDeliveryNameItsApp() {
 }
 
 func (s *ChatInboundRefusalSuite) TestTheLineOfADeliveryThatCouldNotBeQueuedNamesItsApp() {
-	body := strings.Replace(s.message(deliveryApp), `, "source": "agent"`, "", 1)
+	body := strings.Replace(s.message(deliveryApp), `, "stream_agents_source": "agent"`, "", 1)
 
 	status, line := s.logLine(s.signed(body, s.current))
 
@@ -397,18 +400,28 @@ func (s *ChatInboundRefusalSuite) loggedWith(parts ...string) string {
 	return lineWith(s.logged, parts...)
 }
 
-func lineWith(logged *lockedLog, parts ...string) string {
-	var found string
+// linesWith are the logged lines that hold every one of parts.
+func linesWith(logged *lockedLog, parts ...string) []string {
+	var found []string
 	for line := range strings.Lines(logged.String()) {
 		holds := true
 		for _, part := range parts {
 			holds = holds && strings.Contains(line, part)
 		}
 		if holds {
-			found = line
+			found = append(found, line)
 		}
 	}
 	return found
+}
+
+// lineWith is the last of linesWith, empty when there is none.
+func lineWith(logged *lockedLog, parts ...string) string {
+	found := linesWith(logged, parts...)
+	if len(found) == 0 {
+		return ""
+	}
+	return found[len(found)-1]
 }
 
 // serve is a router in deployment mode whose own app is app, zero for one it has yet to
@@ -421,6 +434,7 @@ func (s *ChatInboundRefusalSuite) serve(app int64, keys ...ed25519.PrivateKey) *
 	}
 	deployment := streamapp.NewDeployment(streamapp.DeploymentOptions{APIKey: "the-apps-key", Secret: "hook-secret", App: app})
 	server, err := NewServer(Options{
+		Permissions:     testPermissions,
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		AuthMode:        auth.Custom,
 		Auth:            s.authenticator(),
@@ -442,7 +456,7 @@ func (s *ChatInboundRefusalSuite) authenticator() auth.Authenticator {
 		if r.Header.Get("Authorization") != "" {
 			return auth.Principal{AppID: "1257545", OrganizationID: "org-1", Kind: auth.KindAuthenticated, UserID: "sam"}, nil
 		}
-		if r.Header.Get(auth.APIKeyHeader) != "" {
+		if r.URL.Query().Get(auth.APIKeyParam) != "" {
 			return auth.Principal{AppID: "1257545", OrganizationID: "org-1", Kind: auth.KindServer, ServerSide: true}, nil
 		}
 		return auth.Principal{}, auth.ErrUnauthenticated
@@ -458,7 +472,7 @@ func (s *ChatInboundRefusalSuite) message(app int64) string {
   "app_id": ` + strconv.FormatInt(app, 10) + `,
   "channel_type": "agent",
   "channel_id": "chat-1",
-  "message": {"id": "message-1", "text": "it left this morning", "user": {"id": "agent", "name": "Agent"}, "source": "agent"}
+  "message": {"id": "message-1", "text": "it left this morning", "user": {"id": "agent", "name": "Agent"}, "stream_agents_source": "agent"}
 }`
 }
 

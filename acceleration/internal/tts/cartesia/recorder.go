@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -184,19 +186,29 @@ func (r *Recorder) Record(ctx context.Context, recording tts.Recording) (tts.Rec
 	request.Header.Set("Cartesia-Version", apiVersion)
 	request.Header.Set("Content-Type", "application/json")
 
+	// A failure after the request is sent is Cartesia's, unless the router cancelled the
+	// request or its time ran out.
 	response, err := r.client.Do(request)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("cartesia: record: %w", err))
+		err = fmt.Errorf("cartesia: record: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	defer response.Body.Close()
 
 	audio, err := io.ReadAll(response.Body)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("cartesia: read audio: %w", err))
+		err = fmt.Errorf("cartesia: read audio: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("cartesia: record: %s: %s",
-			response.Status, strings.TrimSpace(string(audio))))
+		return tts.Recorded{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("cartesia: record: %s: %s",
+			response.Status, strings.TrimSpace(string(audio)))))
 	}
 
 	return tts.Recorded{
@@ -237,7 +249,7 @@ func recordingFormat(name string) (fileFormat, error) {
 	if name == "" {
 		name = DefaultRecordingFormat
 	}
-	refused := stack.Wrap(fmt.Errorf("%w: %s", ErrFormat, name))
+	refused := stack.Wrap(marked{err: fmt.Errorf("the format %q is not available for this model", quote.Value(name)), mark: ErrFormat})
 	parts := strings.Split(name, "_")
 	format, known := recordingEncodings[parts[0]]
 	if !known || len(parts) < 2 {

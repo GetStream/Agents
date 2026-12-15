@@ -122,6 +122,24 @@ type ConnectorBinding struct {
 	// were given and gave back: options.RetentionNone, a duration, or empty for as long as the
 	// session. The app's and the organization's policies can shorten it.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Templates are the approved WhatsApp message templates the agent may send through a
+	// binding of the whatsapp connector. The agent sends utility templates only: a listed template
+	// of another category, such as marketing, is stored here and refused when the agent tries to
+	// send it. The field is JSON inside agent_configs.connectors, so an older router drops it and
+	// the binding allows no template.
+	Templates []WhatsAppTemplate `json:"templates,omitempty"`
+}
+
+// WhatsAppConnector is the id of the built-in WhatsApp connector
+// (internal/connectors/providers/whatsapp.yaml). Only its bindings can have templates, since
+// Meta's message templates exist on WhatsApp alone.
+const WhatsAppConnector = "whatsapp"
+
+// WhatsAppTemplate is one approved WhatsApp message template, named as Meta names it: the
+// template's name and the language code of one of its translations.
+type WhatsAppTemplate struct {
+	Name     string `json:"name"`
+	Language string `json:"language"`
 }
 
 // The ways a tool is offered. Full sends its whole description and input schema from the
@@ -143,6 +161,18 @@ type ToolGroup struct {
 	Tools []string `json:"tools"`
 	// OutputRetention is ConnectorBinding.OutputRetention for the group's functions.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Definitions describe some of the functions in Tools, one each.
+	Definitions []ToolGroupDefinition `json:"definitions,omitempty"`
+}
+
+// ToolGroupDefinition holds the description, arguments and title of one function of a tool
+// group, plus the approval a person gives before a call runs.
+type ToolGroupDefinition struct {
+	Name         string              `json:"name"`
+	Description  string              `json:"description"`
+	Parameters   *map[string]any     `json:"parameters,omitempty"`
+	DisplayTitle string              `json:"display_title,omitempty"`
+	Approval     *CallerToolApproval `json:"approval,omitempty"`
 }
 
 // RequiresApproval reports whether the binding's require_approval names tool, by its name at
@@ -194,8 +224,11 @@ type LeftOutConnector struct {
 	// Name is the alias agent.yaml gave it.
 	Name        string `json:"name"`
 	ConnectorID string `json:"connector_id"`
-	// Connection is the id or label agent.yaml named, which no app connection has.
+	// Connection is the id or label agent.yaml named, which no app connection has; empty for a
+	// connector the app does not have whose binding names none.
 	Connection string `json:"connection"`
+	// Reason is why the client left it out, as it sent it; empty when it sent none.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ConnectionBinding selects the connection a binding's tools are called through: "fixed",
@@ -282,6 +315,66 @@ func (a AgentScheduling) MaxActive() int {
 		return a.MaxTasksPerUser
 	}
 	return DefaultMaxActiveTasks
+}
+
+const (
+	// DefaultMaxConcurrent is the cap on concurrent sessions per agent config when unset.
+	DefaultMaxConcurrent = 100
+	// DefaultMaxDurationSeconds is the cap on how long a voice session runs when unset (30m).
+	DefaultMaxDurationSeconds = 30 * 60
+	// DefaultMaxIdleTimeoutSeconds is how long a voice session may be idle before ending when unset (60s).
+	DefaultMaxIdleTimeoutSeconds = 60
+)
+
+// AgentLimits bounds how many sessions an agent config may run at once, how long a voice
+// session may run, and how long a voice session may stay idle, stored in agent_configs.limits.
+// Nil means the router's default (100 concurrent, 30m duration, 60s idle); 0 means unlimited
+// for max_concurrent and max_duration_seconds. max_idle_timeout_seconds cannot be 0.
+type AgentLimits struct {
+	MaxConcurrent         *int `json:"max_concurrent,omitempty"`
+	MaxDurationSeconds    *int `json:"max_duration_seconds,omitempty"`
+	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty"`
+}
+
+// Empty reports whether no limit was set.
+func (l AgentLimits) Empty() bool {
+	return l.MaxConcurrent == nil && l.MaxDurationSeconds == nil && l.MaxIdleTimeoutSeconds == nil
+}
+
+// Equal reports whether l and other carry the same limits.
+func (l AgentLimits) Equal(other AgentLimits) bool {
+	return equalIntPtr(l.MaxConcurrent, other.MaxConcurrent) &&
+		equalIntPtr(l.MaxDurationSeconds, other.MaxDurationSeconds) &&
+		equalIntPtr(l.MaxIdleTimeoutSeconds, other.MaxIdleTimeoutSeconds)
+}
+
+func equalIntPtr(a, b *int) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+// EffectiveMaxConcurrent is the concurrent session cap to enforce, with 0 meaning unlimited.
+func (l AgentLimits) EffectiveMaxConcurrent() int {
+	if l.MaxConcurrent == nil {
+		return DefaultMaxConcurrent
+	}
+	return *l.MaxConcurrent
+}
+
+// EffectiveMaxDuration is how long a voice session may run, with 0 meaning unlimited.
+func (l AgentLimits) EffectiveMaxDuration() time.Duration {
+	if l.MaxDurationSeconds == nil {
+		return DefaultMaxDurationSeconds * time.Second
+	}
+	return time.Duration(*l.MaxDurationSeconds) * time.Second
+}
+
+// EffectiveMaxIdleTimeout is how long a voice session may be idle before the router ends it.
+// Always positive (default 60s).
+func (l AgentLimits) EffectiveMaxIdleTimeout() time.Duration {
+	if l.MaxIdleTimeoutSeconds == nil || *l.MaxIdleTimeoutSeconds <= 0 {
+		return DefaultMaxIdleTimeoutSeconds * time.Second
+	}
+	return time.Duration(*l.MaxIdleTimeoutSeconds) * time.Second
 }
 
 // AgentCalls is an agent config's call tools, stored in agent_configs.calls. A nil tool
@@ -411,14 +504,16 @@ func (f FloorControl) IsZero() bool {
 
 // ResumeHistory is how much of a conversation a model is handed back when a session opens
 // on it: reopened, resumed by id, joined by voice or forked. A field left unset is no
-// opinion, and the zero value is the router's default: replies as text, the newest 100 turns
-// within 60000 characters. It is set at four levels, the most specific winning field by
+// opinion, and the zero value is the router's default: the newest 100 turns within 60000
+// characters, as text. A thread channel's sessions that offer tools also get each reply's
+// tool calls (session.Manager.restoring). It is set at four levels, the most specific winning field by
 // field (Over): a session, its agent config, its app's policy, its organization's.
 type ResumeHistory struct {
 	// IncludeTools hands each reply back with the tool calls it made and what they
 	// returned, as they were recorded. Over MaxCharacters the oldest results are trimmed
 	// first, and the conversation's first message is kept. Nil is no opinion, so a level
-	// can turn off what a broader one turned on.
+	// can turn off what a broader one turned on. Nil at every level is on for a thread session
+	// that offers tools and off for any other.
 	IncludeTools *bool `json:"include_tools,omitempty"`
 	// MaxMessages is how many turns are handed back, zero for 100. Tool calls and their
 	// results are not turns.

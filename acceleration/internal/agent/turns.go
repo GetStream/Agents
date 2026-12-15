@@ -119,6 +119,8 @@ type origin struct {
 	pipeline string
 	// scheduled says a scheduled task fired the caller turn, not somebody in the call.
 	scheduled bool
+	// participant is the ID of the participant whose turn this is, recorded by begin.
+	participant string
 }
 
 // openTurn is a turn that has not finished yet.
@@ -330,6 +332,30 @@ func (t *turnTracker) originOf(turnID string) origin {
 	return t.origins[turnID]
 }
 
+// participantOf returns the participant ID that owns turnID, following a tool or follow-up
+// turn back to its parent caller turn.
+func (t *turnTracker) participantOf(turnID string) string {
+	if t == nil || turnID == "" {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if started, ok := t.origins[turnID]; ok {
+		if started.kind != kindCaller && started.parent != "" {
+			if parent := t.origins[started.parent].participant; parent != "" {
+				return parent
+			}
+		}
+		if started.participant != "" {
+			return started.participant
+		}
+	}
+	if current := t.open[turnID]; current != nil {
+		return current.participant.ID
+	}
+	return ""
+}
+
 // wentOut records when a turn's first audio was sent to the call, the earliest the call can
 // have heard any of it. It outlives the turn's measurement, as its origin does, since the
 // audio may play on after the turn has closed.
@@ -386,6 +412,14 @@ func (t *turnTracker) begin(turnID string, participant stt.Participant, readyAt,
 	}
 	current.marks = turnMarks{tracker: t, id: turnID, turn: current}
 	t.open[turnID] = current
+	if participant.ID != "" {
+		if started, known := t.origins[turnID]; known {
+			started.participant = participant.ID
+			t.origins[turnID] = started
+		} else {
+			t.remember(turnID, origin{participant: participant.ID})
+		}
+	}
 }
 
 // screened keeps the guardrail's check of a turn, to be reported with it.
@@ -735,7 +769,8 @@ type turnRecorder struct {
 	owner  routing.Owner
 	logger *slog.Logger
 
-	queue chan store.Turn
+	// Pointer channel avoids pre-allocating 256 full store.Turn structs (~82 KB) per call.
+	queue chan *store.Turn
 	done  chan struct{}
 
 	// write stores one row; it is the store and Redis unless a test says otherwise.
@@ -766,7 +801,7 @@ func buildTurnRecorder(pgStore *store.Store, owner routing.Owner, logger *slog.L
 		store:        pgStore,
 		owner:        owner,
 		logger:       logger,
-		queue:        make(chan store.Turn, turnQueueSize),
+		queue:        make(chan *store.Turn, turnQueueSize),
 		done:         make(chan struct{}),
 		drainTimeout: turnDrainTimeout,
 		writeTimeout: turnWriteTimeout,
@@ -819,7 +854,7 @@ func (r *turnRecorder) Record(turn Turn) {
 		return
 	}
 	select {
-	case r.queue <- row:
+	case r.queue <- &row:
 	default:
 		r.dropped.Add(1)
 	}
@@ -850,7 +885,7 @@ func (r *turnRecorder) run() {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, r.writeTimeout)
-		err := r.write(ctx, row)
+		err := r.write(ctx, *row)
 		// A write cut by its own timeout or by the drain deadline is a row lost, and is
 		// counted either way; one the store refused is only logged by the writer.
 		lost := err != nil && ctx.Err() != nil

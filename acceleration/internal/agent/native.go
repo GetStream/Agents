@@ -76,7 +76,7 @@ func (a *Agent) Prompt(ctx context.Context, text string) error {
 }
 
 // errNativeTakesNoImages is a typed turn with images for a speech-to-speech agent.
-var errNativeTakesNoImages = invalid(errors.New("agent: a speech-to-speech agent takes no images on a typed turn"))
+var errNativeTakesNoImages = invalid(errors.New("a speech-to-speech agent does not accept images in a text turn"))
 
 // errNotJoined is a typed turn for an agent that has not joined, or has left.
 var errNotJoined = errors.New("agent: not joined")
@@ -112,6 +112,7 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 	a.lastParticipant = caller
 	a.lastWriter = writer{}
 	a.scheduled = scheduled
+	a.nativeSender = sender
 	a.mu.Unlock()
 	a.turns.typedTurn()
 	if err := session.SendText(text, caller); err != nil {
@@ -183,6 +184,9 @@ func (a *Agent) unbind(participant stt.Participant) {
 	defer a.mu.Unlock()
 	if a.bound.ID == participant.ID {
 		a.bound = stt.Participant{}
+		a.nativeListening = false
+		a.waitingSince = time.Time{}
+		a.heardText = ""
 	}
 	delete(a.arrivals, participant.ID)
 }
@@ -281,7 +285,9 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// of the queue. A call already asked keeps the mark it arrived with.
 			a.mu.Lock()
 			a.nativeListening = true
+			a.nativeAwaiting = false
 			a.scheduled = false
+			a.nativeSender = routing.Caller{}
 			if a.goodbye != nil {
 				a.goodbye.cancel()
 			}
@@ -308,10 +314,14 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Unlock()
 		}
 		if complete, ok := event.(sts.ResponseComplete); ok && complete.Interrupted {
+			now := time.Now()
 			a.mu.Lock()
-			cut := a.cutShortLocked(complete.ResponseID, time.Now())
+			cut := a.cutShortLocked(complete.ResponseID, now)
+			if u := a.heard[complete.ResponseID]; u != nil && u.cutAt.IsZero() {
+				u.cutAt = now
+			}
 			_, abandoned := a.abandoned[complete.ResponseID]
-			a.abandoned[complete.ResponseID] = struct{}{}
+			a.markAbandonedLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
 			participant := a.lastParticipant
 			a.mu.Unlock()
@@ -523,7 +533,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 	droppedParticipant := a.lastParticipant
 	_, droppedAlready := a.abandoned[droppedTurn]
 	if droppedTurn != "" {
-		a.abandoned[droppedTurn] = struct{}{}
+		a.markAbandonedLocked(droppedTurn)
 	}
 	failedCandidate := ""
 	if a.sts != nil && a.sts.Provider() != "" && a.sts.Model() != "" {
@@ -803,6 +813,7 @@ func (a *Agent) replyStarted(started sts.ResponseStarted) {
 	a.mu.Lock()
 	a.nativeAwaiting = false
 	a.speakingTurn = started.ResponseID
+	a.clearTailHeardLocked()
 	a.generating = true
 	a.utterances++
 	participant := a.lastParticipant
@@ -845,9 +856,16 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	}
 	queued := time.Now()
 	var err error
+	var abandoned func() bool
+	if heard != nil {
+		abandoned = heard.abandoned.Load
+	}
+	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard))
 	marked, marks := a.options.Edge.(MarkedPlayout)
-	if marks {
-		err = marked.PublishAudioMarked(chunk.Audio, a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard)))
+	if gated, hasGate := a.options.Edge.(GatedPlayout); hasGate {
+		err = gated.PublishAudioGated(chunk.Audio, playoutMarks, abandoned)
+	} else if marks {
+		err = marked.PublishAudioMarked(chunk.Audio, playoutMarks)
 	} else {
 		err = a.options.Edge.PublishAudio(chunk.Audio)
 	}
@@ -888,7 +906,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	_, alreadyAbandoned := a.abandoned[complete.ResponseID]
 	complete.Interrupted = complete.Interrupted || alreadyAbandoned
 	if complete.Interrupted {
-		a.abandoned[complete.ResponseID] = struct{}{}
+		a.markAbandonedLocked(complete.ResponseID)
 	}
 	if a.speakingTurn == complete.ResponseID {
 		a.speakingTurn = ""
@@ -900,12 +918,38 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	// A goodbye cut short is either the caller talking, which SpeechStarted cancels, or a
 	// lost session, which recoverNative finishes: providers report both as interrupted.
 	if bye := a.goodbye; bye != nil && bye.reply == complete.ResponseID && !complete.Interrupted {
+		// Same-turn providers (such as Gemini Live) continue the turn without a second
+		// ResponseStarted, so clear nativeAwaiting here so Finish does not block after bye.done.
+		a.nativeAwaiting = false
 		bye.finishLocked()
 	}
 	replyLine := a.nativeReplyLine[complete.ResponseID]
 	delete(a.nativeReplyLine, complete.ResponseID)
-	if said != "" {
-		a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: said})
+	historySaid := said
+	if complete.Interrupted && said != "" {
+		cutAt := time.Now()
+		if heard != nil && !heard.cutAt.IsZero() {
+			cutAt = heard.cutAt
+		}
+		heardMs, pulled := heard.heardBy(cutAt)
+		var publishedMs float64
+		if heard != nil {
+			publishedMs = float64(heard.publishedUs.Load()) / 1000
+		}
+		switch {
+		case complete.AudioDurationMs <= 0 || !pulled || heardMs <= 0:
+			historySaid = ""
+		case heardMs >= publishedMs && publishedMs+1 >= complete.AudioDurationMs:
+			// All published audio already played out (within integer-microsecond rounding),
+			// so keep the full transcript including its trailing punctuation.
+		case heardMs < complete.AudioDurationMs:
+			runes := []rune(said)
+			end := int(float64(len(runes)) * (heardMs / complete.AudioDurationMs))
+			historySaid = wholeWords(runes, max(0, min(end, len(runes))))
+		}
+	}
+	if historySaid != "" {
+		a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: historySaid})
 		a.keptReply = complete.ResponseID
 		a.nativeKeptLineID = replyLine
 	}
@@ -1051,14 +1095,14 @@ func (a *Agent) followNative() error {
 		a.mu.Unlock()
 		return nil
 	}
-	a.generating = true
+	a.nativeAwaiting = true
 	prompt := a.instructions() + "\n\nThis reply must deliver the following background task update to the caller. " +
 		"The update supersedes the earlier running acknowledgement. Do not delegate again or say you are still waiting.\n" + a.harness.TakeNotes()
 	model := a.sts
 	a.mu.Unlock()
 	if err := model.Prompt(prompt); err != nil {
 		a.mu.Lock()
-		a.generating = false
+		a.nativeAwaiting = false
 		a.mu.Unlock()
 		return err
 	}

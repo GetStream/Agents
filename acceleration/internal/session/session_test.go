@@ -35,6 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -327,6 +328,8 @@ type stubMemory struct {
 	turns []string
 	// forgot is every session the store was asked to forget.
 	forgot []string
+	// forgetBy is the deadline the last of them was asked within.
+	forgetBy time.Time
 }
 
 func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recalled, error) {
@@ -359,15 +362,20 @@ func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []strin
 	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) ForgetRun(_ context.Context, _, runID string) (memory.Billed, error) {
+func (m *stubMemory) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{Billed: memory.Billed{Requests: 1}}, nil
+}
+
+func (m *stubMemory) ForgetRun(ctx context.Context, _, runID string) (memory.Forgot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.forgot = append(m.forgot, runID)
-	return memory.Billed{Requests: 1}, nil
+	m.forgetBy, _ = ctx.Deadline()
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
 func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
@@ -496,6 +504,8 @@ type SessionSuite struct {
 	speculates bool
 	// conversations persists text commands, for a test that submits one.
 	conversations *persistent.Service
+	// store is the database the manager reads, when a test wants one (e.g. a closed store for fail-closed tests).
+	store *store.Store
 	// grace is how long a persistent text session outlives its last watcher. Zero is the
 	// manager's default, which no test waits out.
 	grace time.Duration
@@ -520,7 +530,77 @@ type SessionSuite struct {
 }
 
 func TestSessionSuite(t *testing.T) {
-	suite.Run(t, new(SessionSuite))
+	hangup, answered, placed := hangupTimeout, inboundStartTimeout, outboundStartTimeout
+	hangupTimeout = 4 * testTimeout
+	inboundStartTimeout = 6 * testTimeout
+	outboundStartTimeout = 8 * testTimeout
+	t.Cleanup(func() {
+		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
+	})
+	parallel.RunParallelSuite(t, 8, func(int) *SessionSuite { return new(SessionSuite) })
+}
+
+func (s *SessionSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABalanceTheRouterCouldNotReadIsTheRoutersFault":                             true,
+		"TestACallNobodySpokeOnWithNoReportByTheBoundHearsTheMessage":                    true,
+		"TestACreateRefusedForACallersMistakeIsCountedAsARefusedCreate":                  true,
+		"TestACreateThatFailedForTheRoutersReasonsIsStillACreateFailed":                  true,
+		"TestAConnectionUpBeforeTheJoinReturnsIsTimedAtNoWait":                           true,
+		"TestACreateRefusedForAnAppWithNoAgentCallTypeIsOneFailedStartUpAndOneEnd":       true,
+		"TestACreateTurnedAwayIsNoFailedCreate":                                          true,
+		"TestACreateTurnedAwayIsNoStartUpFailure":                                        true,
+		"TestACreateTurnedAwayIsNotCountedSilent":                                        true,
+		"TestAFailedJoinIsAFailureOfTheJoinAndNoLatency":                                 true,
+		"TestAHeldHangUpLeavesTheMessageOnceTheCheckRunsOut":                             true,
+		"TestAPhoneSessionNobodyJoinedEndsAsAFailedStart":                                true,
+		"TestAPhoneSessionTheCallerLeftEndsAsAHangup":                                    true,
+		"TestAPhoneSessionWhoseCallerSentOnlySilenceIsCountedAsSilentInboundAudio":       true,
+		"TestAPhoneSessionsStartUpIsCountedAsPhone":                                      true,
+		"TestAPlacedCallNobodyAnsweredEndsAsUnansweredAndNoFailure":                      true,
+		"TestARefusedSpecIsNoSessionEnd":                                                 true,
+		"TestARestartedAgentThatAnsweredEndsItsSessionAsClosedNotAsTheDropBefore":        true,
+		"TestASandboxIsOnlyOpenedWhenTheDeploymentHasAKeyForIt":                          true,
+		"TestASessionCarriesItsSandboxToTheSubagent":                                     true,
+		"TestASessionClosedByItsCallerIsActiveUntilThenAndEndsOnceAsClosed":              true,
+		"TestASessionInTwoCasesIsJudgedOnce":                                             true,
+		"TestASessionItsAgentHungUpEndsAsTheAgentsHangup":                                true,
+		"TestASessionItsCustomerCannotPayForEndsAsACreateWithNoCredit":                   true,
+		"TestASessionNobodyJoinedIsNotJudged":                                            true,
+		"TestASessionOnAnEdgeItsCallerHandsInHasNoStartUp":                               true,
+		"TestASessionThatLeftAVoicemailEndsAsVoicemail":                                  true,
+		"TestASessionThatLostOneTurnAfterAnsweringEndsAsClosed":                          true,
+		"TestASessionWhoseCallRefusedTheAgentEndsOnceAsAFailedCreate":                    true,
+		"TestASessionWhoseCallRefusedTheAgentForNoVideoEndsAsACreateWithNoVideo":         true,
+		"TestASessionWhoseFlowControllerAnsweredAfterEveryReplyFailedEndsAsAFailedModel": true,
+		"TestASessionWhoseModelRefusedEveryTurnEndsAsAFailedModel":                       true,
+		"TestASessionWhoseModelWouldNotOpenFailsInTheCreate":                             true,
+		"TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEndsAsAFailedModel":       true,
+		"TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTimeoutAsAFailedModel":     true,
+		"TestASettingTheSpeechModelRefusedEndsAsARefusedCreate":                          true,
+		"TestASpeechModelNoVendorWouldStartEndsAsAVendorFailedCreate":                    true,
+		"TestATextSessionHasNoStartUp":                                                   true,
+		"TestAVoiceSessionsStartUpIsTimedOnceAtEachStage":                                true,
+		"TestAWebSessionACallerJoinedWithoutAudioIsCountedOnceAsNoInboundAudio":          true,
+		"TestAWebSessionWithTheCallerHeardIsNotCountedSilent":                            true,
+		"TestEveryEndReasonDeclaredIsInTheList":                                          true,
+		"TestEveryEndSeriesIsADocumentedReason":                                          true,
+		"TestEveryStartUpSeriesIsADocumentedStageKindAndCause":                           true,
+		"TestEveryVoiceRunOfASessionIsJudgedTogether":                                    true,
+		"TestMovingASessionOntoACallAndOffItEndsNothing":                                 true,
+		"TestRestartingVoiceAfterTheAgentLeftKeepsTheSession":                            true,
+		"TestShutdownEndsEverySessionAsShutdown":                                         true,
+		"TestStoppingVoiceKeepsATimeoutSetOnTheSession":                                  true,
+		"TestTheCreateStageRunsFromCreateBeingCalled":                                    true,
+		"TestTheEndOfASessionByWhoseFaultItsModelFailed":                                 true,
+		"TestTheEndOfASessionTheOtherModelsCannotChange":                                 true,
+		"TestTheEndOfASessionWhoseModelAnsweredNothing":                                  true,
+		"TestTheEndOfASessionWhoseTurnsAlsoAskedOtherModels":                             true,
+		"TestTheGreetingGivesWhoeverJoinedTimeToHearIt":                                  true,
+		"TestTheSessionAnAgentLeftBehindEndsAsClosedAndItsSuccessorIsCounted":            true,
+		"TestWatchAndDetachBehaviourWhileRetiring":                                       true,
+		"TestWhoseFaultAFailureIs":                                                       true,
+	}
 }
 
 func (s *SessionSuite) SetupTest() {
@@ -533,6 +613,7 @@ func (s *SessionSuite) SetupTest() {
 	s.flowGated = nil
 	s.speculates = false
 	s.conversations = nil
+	s.store = nil
 	s.apps = nil
 	s.edgeApps = nil
 	s.directory = nil
@@ -543,7 +624,6 @@ func (s *SessionSuite) SetupTest() {
 	s.speech = nil
 	s.speechGate = nil
 	s.opens = nil
-	s.shortensPhoneTimeouts()
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model
@@ -633,6 +713,7 @@ func (s *SessionSuite) manages() {
 	}
 
 	manager, err := NewManager(ManagerOptions{
+		Permissions:        shadowPermissions,
 		LLM:                reasoner,
 		STT:                transcriber,
 		TTS:                speaker,
@@ -640,6 +721,7 @@ func (s *SessionSuite) manages() {
 		Memory:             remembering,
 		Transcript:         storing,
 		Conversations:      s.conversations,
+		Store:              s.store,
 		Stream:             s.apps,
 		DetachedGrace:      s.grace,
 		Directory:          s.directory,
@@ -718,7 +800,7 @@ func (s *SessionSuite) eventually(condition func() bool, message string) {
 func (s *SessionSuite) TestASessionIsListedAndFoundByTheCustomerRunningIt() {
 	s.manages()
 
-	created := s.joins(Spec{CallID: "call-7"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-7"})
 
 	s.Equal(Live, created.State())
 	s.Equal("call-7", created.Spec().CallID)
@@ -748,7 +830,8 @@ func device(customerID, userID string, kind auth.Kind) Owner {
 
 // opened is a session an end user's device asked for, as that device.
 func (s *SessionSuite) opened(callID string, owner Owner) *Session {
-	return s.joins(Spec{
+	return s.joins(Spec{Origin: OriginOf(routing.Caller{UserID: owner.UserID, IP: "203.0.113.1"}.ServerSide, owner.Kind),
+
 		CallID:     callID,
 		CustomerID: owner.CustomerID,
 		Caller:     routing.Caller{UserID: owner.UserID, IP: "203.0.113.1"},
@@ -955,7 +1038,7 @@ func (s *SessionSuite) TestASessionIsFoundByTheAgentItWritesTo() {
 	// A message names a channel and nothing else, so the agent id has to be enough to find
 	// the session on the other end of it.
 	s.manages()
-	created := s.joins(Spec{CallID: "call-7"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-7"})
 
 	found, running := s.manager.ByAgent("call-7")
 
@@ -966,7 +1049,7 @@ func (s *SessionSuite) TestASessionIsFoundByTheAgentItWritesTo() {
 func (s *SessionSuite) TestNoSessionIsFoundForAnAgentNobodyIsRunning() {
 	// This is the case that starts one instead, so it must be told apart from finding one.
 	s.manages()
-	s.joins(Spec{CallID: "call-7"})
+	s.joins(Spec{Origin: OriginBackend, CallID: "call-7"})
 
 	_, running := s.manager.ByAgent("a-call-that-ended")
 
@@ -977,7 +1060,7 @@ func (s *SessionSuite) TestSomethingWrittenIsAnsweredWithoutBeingSpoken() {
 	// Whoever is on the call did not ask, so reading them the answer would interrupt them
 	// with a reply to somebody else's question.
 	s.manages()
-	created := s.joins(Spec{CallID: "call-1"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
 	answer, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -990,7 +1073,7 @@ func (s *SessionSuite) TestAWrittenAnswerIsStoredInTheConversation() {
 	// The person who asked is reading the channel, not holding the HTTP response.
 	s.records = &stubTranscript{}
 	s.manages()
-	created := s.joins(Spec{CallID: "call-1"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -998,14 +1081,22 @@ func (s *SessionSuite) TestAWrittenAnswerIsStoredInTheConversation() {
 	s.Equal([]string{"Hello."}, s.records.replies())
 }
 
+// closedStore is a store whose database is closed, so every query fails.
+func (s *SessionSuite) closedStore() *store.Store {
+	closed, err := store.Open("postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	return closed
+}
+
 // TestACallBarredFromAThreadChannelWritesNoTranscriptThere: a device that named a thread
-// channel's agent id (persistent.BarThread) keeps no transcript in that channel.
+// channel's agent id whose channel_threads row cannot be checked keeps no transcript in that channel.
 func (s *SessionSuite) TestACallBarredFromAThreadChannelWritesNoTranscriptThere() {
 	s.records = &stubTranscript{}
+	s.store = s.closedStore()
 	s.manages()
 	channel := persistent.ThreadChannelPrefix + "0b6a2f3e-7d4c-4e1a-9f58-2c3d4e5f6a7b"
-	s.ctx = persistent.BarThread(s.ctx, "agent:"+channel)
-	created := s.joins(Spec{CallID: "call-1", AgentID: channel})
+	created := s.joins(Spec{Origin: OriginOf(false, auth.KindAuthenticated), CallID: "call-1", AgentID: channel, CallerKind: auth.KindAuthenticated})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -1013,13 +1104,18 @@ func (s *SessionSuite) TestACallBarredFromAThreadChannelWritesNoTranscriptThere(
 	s.Empty(s.records.replies())
 }
 
-// TestACallBarredFromAnotherChannelWritesItsTranscript: the bar is for the one channel it
-// names.
-func (s *SessionSuite) TestACallBarredFromAnotherChannelWritesItsTranscript() {
+// TestABackendsCallOnAnUncheckedThreadChannelWritesItsTranscript: a server-side caller is
+// not barred from writing its transcript when channel_threads cannot be checked.
+func (s *SessionSuite) TestABackendsCallOnAnUncheckedThreadChannelWritesItsTranscript() {
 	s.records = &stubTranscript{}
+	s.store = s.closedStore()
 	s.manages()
-	s.ctx = persistent.BarThread(s.ctx, "agent:"+persistent.ThreadChannelPrefix+"0b6a2f3e-7d4c-4e1a-9f58-2c3d4e5f6a7b")
-	created := s.joins(Spec{CallID: "call-1", AgentID: persistent.ThreadChannelPrefix + "5e8d1c2b-3a4f-4b6c-8d7e-9f0a1b2c3d4e"})
+	created := s.joins(Spec{Origin: OriginOf(false, auth.KindServer),
+
+		CallID:     "call-1",
+		AgentID:    persistent.ThreadChannelPrefix + "5e8d1c2b-3a4f-4b6c-8d7e-9f0a1b2c3d4e",
+		CallerKind: auth.KindServer,
+	})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -1030,7 +1126,7 @@ func (s *SessionSuite) TestACallBarredFromAnotherChannelWritesItsTranscript() {
 func (s *SessionSuite) TestAnIncognitoCallWritesNothingIntoChat() {
 	s.records = &stubTranscript{}
 	s.manages()
-	created := s.joins(Spec{CallID: "call-1", Incognito: true})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-1", Incognito: true})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -1042,7 +1138,7 @@ func (s *SessionSuite) TestWhatWasAskedInWritingIsRememberedForTheRestOfTheCall(
 	// Otherwise the caller cannot refer to it out loud, and the agent answers as though it
 	// had never been asked.
 	s.manages()
-	created := s.joins(Spec{CallID: "call-1"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 	s.Require().NoError(err)
@@ -1059,7 +1155,7 @@ func (s *SessionSuite) TestWhatWasAskedInWritingIsRememberedForTheRestOfTheCall(
 
 func (s *SessionSuite) TestThereIsNothingToAnswerInAnEmptyMessage() {
 	s.manages()
-	created := s.joins(Spec{CallID: "call-1"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
 	_, err := created.Ask(s.ctx, "   ")
 
@@ -1070,9 +1166,9 @@ func (s *SessionSuite) TestRejoiningACallEndsTheSessionTheAgentLeftBehind() {
 	// A session outlives the connection that asked for it, so a restarted agent is still
 	// in its call. Both would hear each other and answer each other for the rest of it.
 	s.manages()
-	left := s.joins(Spec{CallID: "call-1"})
+	left := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
-	rejoined := s.joins(Spec{CallID: "call-1"})
+	rejoined := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
 
 	s.Equal(Ended, left.State())
 	s.Equal(Live, rejoined.State())
@@ -1089,9 +1185,9 @@ func (s *SessionSuite) TestASecondAgentCanJoinTheSameCall() {
 	// Only an agent replacing itself supersedes. Two different agents in one call is a
 	// conversation somebody meant to have.
 	s.manages()
-	first := s.joins(Spec{CallID: "call-1", UserID: "support"})
+	first := s.joins(Spec{Origin: OriginBackend, CallID: "call-1", UserID: "support"})
 
-	second := s.joins(Spec{CallID: "call-1", UserID: "supervisor"})
+	second := s.joins(Spec{Origin: OriginBackend, CallID: "call-1", UserID: "supervisor"})
 
 	s.Equal(Live, first.State())
 	s.Equal(Live, second.State())
@@ -1104,7 +1200,8 @@ func (s *SessionSuite) TestTheRecordedCallSaysWhatItWasRunWith() {
 	created := &Session{
 		id:      "session-9",
 		created: time.Now(),
-		spec: Spec{
+		spec: Spec{Origin: OriginBackend,
+
 			CustomerID:     "acme",
 			CallID:         "call-9",
 			AgentID:        "call-9",
@@ -1136,7 +1233,7 @@ func (s *SessionSuite) TestACallThatDelegatesNothingRecordsNoSkills() {
 	// something it could not.
 	s.manages()
 
-	created := s.joins(Spec{CallID: "call-10"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-10"})
 
 	recorded := row(created)
 
@@ -1149,7 +1246,7 @@ func (s *SessionSuite) TestACallNamingNoThinkingModelIsGivenOneItCanRoute() {
 	s.thinks = true
 	s.manages()
 
-	created := s.joins(Spec{CallID: "call-12"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-12"})
 
 	recorded := row(created)
 
@@ -1160,7 +1257,7 @@ func (s *SessionSuite) TestACallNamingNoThinkingModelIsGivenOneItCanRoute() {
 func (s *SessionSuite) TestACallThatNamesNoSkillsRecordsTheBuiltInSet() {
 	s.manages()
 
-	created := s.joins(Spec{CallID: "call-11", SubagentTarget: "en-low-latency"})
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-11", SubagentTarget: "en-low-latency"})
 
 	s.Contains(row(created).Skills, "think")
 }
@@ -1183,7 +1280,7 @@ func (s *SessionSuite) writes(spec Spec) *Session {
 func (s *SessionSuite) TestATextSessionOpensNoEdgeBecauseThereIsNoCall() {
 	s.manages()
 
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	s.Equal(Live, created.State())
 	s.Empty(created.Spec().CallID)
@@ -1193,19 +1290,19 @@ func (s *SessionSuite) TestATextSessionOpensNoEdgeBecauseThereIsNoCall() {
 
 func (s *SessionSuite) TestAnLLMOnlyManagerAnswersTextAndRefusesVoice() {
 	s.manages()
-	manager, err := NewManager(ManagerOptions{LLM: s.manager.options.LLM, Edge: s.manager.options.Edge})
+	manager, err := NewManager(ManagerOptions{Permissions: testPermissions, LLM: s.manager.options.LLM, Edge: s.manager.options.Edge})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	s.manager = manager
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 	events, detach := created.Watch()
 	defer detach()
 	_, err = created.Respond(s.ctx, "hello", nil, options.LLM{})
 	s.Require().NoError(err)
 	s.Equal("Hello.", awaitReply(events))
-	_, err = manager.Create(s.ctx, Spec{CallID: "voice", CustomerID: "acme"})
+	_, err = manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "voice", CustomerID: "acme"})
 	s.ErrorContains(err, "stt router is required for voice")
-	_, err = manager.Create(s.ctx, Spec{CallID: "native", CustomerID: "acme", STSTarget: "unconfigured/native"})
+	_, err = manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "native", CustomerID: "acme", STSTarget: "unconfigured/native"})
 	s.ErrorContains(err, "no speech-to-speech model")
 	s.Empty(s.edges, "unsupported voice must not open a call")
 }
@@ -1218,10 +1315,10 @@ func (s *SessionSuite) TestAManagerWithNoStoreHasNoRowsToWaitFor() {
 
 func (s *SessionSuite) TestVoiceWithoutATTSRouterIsRefusedBeforeOpeningACall() {
 	s.manages()
-	manager, err := NewManager(ManagerOptions{LLM: s.manager.options.LLM, STT: s.manager.options.STT, Edge: s.manager.options.Edge})
+	manager, err := NewManager(ManagerOptions{Permissions: testPermissions, LLM: s.manager.options.LLM, STT: s.manager.options.STT, Edge: s.manager.options.Edge})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
-	_, err = manager.Create(s.ctx, Spec{CallID: "voice", CustomerID: "acme"})
+	_, err = manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "voice", CustomerID: "acme"})
 	s.ErrorContains(err, "tts router is required for voice")
 	s.Empty(s.edges)
 }
@@ -1229,9 +1326,9 @@ func (s *SessionSuite) TestVoiceWithoutATTSRouterIsRefusedBeforeOpeningACall() {
 func (s *SessionSuite) TestATextSessionCannotAlsoJoinACall() {
 	s.manages()
 
-	_, err := s.manager.Create(s.ctx, Spec{Text: true, CallID: "call-1", CustomerID: "acme"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CallID: "call-1", CustomerID: "acme"})
 
-	s.ErrorContains(err, "holds no call")
+	s.ErrorContains(err, "a text session cannot join a call")
 }
 
 // recordedTurns is a conversation's recorded turns held in memory, the way the store holds
@@ -1280,7 +1377,7 @@ func (r *recordedTurns) RewindResponses(_ context.Context, _, _, kept string, _ 
 func (s *SessionSuite) TestARewoundSessionCarriesOnFromTheKeptResponse() {
 	s.manages()
 	s.manager.records = &heldRecorder{}
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 	recorded := &recordedTurns{exchanges: []store.Exchange{
 		{ResponseID: "first", Said: "Is Stream better than Sendbird?", Answer: "Yes."},
 		{ResponseID: "second", Said: "And cheaper?", Answer: "Also yes."},
@@ -1298,7 +1395,7 @@ func (s *SessionSuite) TestARewoundSessionCarriesOnFromTheKeptResponse() {
 func (s *SessionSuite) TestARewindTakesBackTheFilesSentAfterTheKeptResponse() {
 	s.manages()
 	s.manager.records = &heldRecorder{}
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 	created.current().PinDocuments(agent.Document{ID: "lease", Name: "lease.pdf", Text: "two months"},
 		agent.Document{ID: "menu", Name: "menu.pdf", Text: "margherita"})
 	recorded := &recordedTurns{
@@ -1316,7 +1413,7 @@ func (s *SessionSuite) TestARewindTakesBackTheFilesSentAfterTheKeptResponse() {
 func (s *SessionSuite) TestARewindPastARefusedTurnCarriesOnWithItWithheld() {
 	s.manages()
 	s.manager.records = &heldRecorder{}
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 	recorded := &recordedTurns{exchanges: []store.Exchange{
 		{ResponseID: "first", Said: "Where is order 3825?", Answer: "It ships on Friday."},
 		{ResponseID: "second", Said: injected, Refused: true},
@@ -1354,7 +1451,7 @@ func (s *SessionSuite) TestAQuestionLeftUnansweredBeforeARefusedTurnIsWithheldWi
 
 func (s *SessionSuite) TestARenamedSessionKeepsWhatItWasNotAskedToChange() {
 	s.manages()
-	created := s.writes(Spec{Title: "First ask", Description: "About pricing", Custom: map[string]any{"tab": "docs"}})
+	created := s.writes(Spec{Origin: OriginBackend, Title: "First ask", Description: "About pricing", Custom: map[string]any{"tab": "docs"}})
 	renamed := "Pricing, again"
 
 	created.Describe(s.ctx, Labels{Title: &renamed})
@@ -1368,7 +1465,7 @@ func (s *SessionSuite) TestARenamedSessionKeepsWhatItWasNotAskedToChange() {
 func (s *SessionSuite) TestRewindingToAResponseTheSessionNeverHadIsUnknown() {
 	s.manages()
 	s.manager.records = &heldRecorder{}
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	err := created.Rewind(s.ctx, &recordedTurns{}, "somebody-elses")
 
@@ -1382,14 +1479,14 @@ func (s *SessionSuite) TestAForkReadFromRecordsStartsFromThatHistory() {
 		{Role: llm.Assistant, Content: "Yes."},
 	}
 
-	created := s.writes(Spec{ForkedFrom: "parent", Recall: &Recall{Messages: recalled}})
+	created := s.writes(Spec{Origin: OriginBackend, ForkedFrom: "parent", Recall: &Recall{Messages: recalled}})
 
 	s.Equal(recalled, created.current().History())
 }
 
 func (s *SessionSuite) TestATextSessionAsksTheModelWithTheHistoryTheCallerKept() {
 	s.manages()
-	created := s.writes(Spec{Incognito: true, History: []persistent.HistoryLine{
+	created := s.writes(Spec{Origin: OriginBackend, Incognito: true, History: []persistent.HistoryLine{
 		{Role: "user", Text: "Where is order 3825?"},
 		{Role: "assistant", Text: "It ships on Friday."},
 		{Role: "user", Text: "Thanks."},
@@ -1411,7 +1508,7 @@ func (s *SessionSuite) TestATextSessionAsksTheModelWithTheHistoryTheCallerKept()
 func (s *SessionSuite) TestACallAnswersFromTheHistoryTheCallerKeptAndRecordsOnlyItself() {
 	s.records = &stubTranscript{}
 	s.manages()
-	created := s.joins(Spec{CallID: "call-1", History: []persistent.HistoryLine{
+	created := s.joins(Spec{Origin: OriginBackend, CallID: "call-1", History: []persistent.HistoryLine{
 		{Role: "user", Text: "Where is order 3825?"},
 		{Role: "assistant", Text: "It ships on Friday."},
 	}})
@@ -1429,7 +1526,7 @@ func (s *SessionSuite) TestACallAnswersFromTheHistoryTheCallerKeptAndRecordsOnly
 
 func (s *SessionSuite) TestASessionThatRecordedNothingCannotBeRewound() {
 	s.manages()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	err := created.Rewind(s.ctx, &recordedTurns{}, "first")
 
@@ -1438,7 +1535,7 @@ func (s *SessionSuite) TestASessionThatRecordedNothingCannotBeRewound() {
 
 func (s *SessionSuite) TestATextSessionAnswersInWriting() {
 	s.manages()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	events, detach := created.Watch()
 	defer detach()
@@ -1452,7 +1549,7 @@ func (s *SessionSuite) TestAnotherCustomersSessionDoesNotExist() {
 	// Two customers sharing a router must not be able to reach each other's calls, and a
 	// session that reported itself as forbidden would confirm the id was real.
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	_, ok := s.manager.Get(created.ID(), backend("other"))
 
@@ -1467,7 +1564,7 @@ func (s *SessionSuite) TestAnotherCustomersSessionDoesNotExist() {
 
 func (s *SessionSuite) TestClosingASessionLeavesTheCallAndForgetsIt() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	closed, err := s.manager.Close(created.ID(), backend("acme"))
 
@@ -1482,7 +1579,7 @@ func (s *SessionSuite) TestClosingASessionLeavesTheCallAndForgetsIt() {
 func (s *SessionSuite) TestAGreetingIsSpokenWithoutGoingThroughTheModel() {
 	s.manages()
 
-	s.rings(Spec{Greeting: "Hi, I'm listening."}, visitor)
+	s.rings(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."}, visitor)
 
 	s.eventually(func() bool { return len(s.voice.spoken()) > 0 }, "nothing was said")
 	s.Equal("Hi, I'm listening.", s.voice.spoken()[0].Text)
@@ -1491,7 +1588,7 @@ func (s *SessionSuite) TestAGreetingIsSpokenWithoutGoingThroughTheModel() {
 
 func (s *SessionSuite) TestTheGreetingWaitsForSomebodyToJoinTheCall() {
 	s.manages()
-	s.joins(Spec{Greeting: "Hi, I'm listening."})
+	s.joins(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."})
 
 	never(s.T(), func() bool { return len(s.voice.spoken()) > 0 }, 4*testTimeout, 5*time.Millisecond,
 		"the greeting was said to an empty call")
@@ -1506,7 +1603,7 @@ func (s *SessionSuite) TestTheGreetingGivesWhoeverJoinedTimeToHearIt() {
 	greetingDelay = 4 * testTimeout
 	s.T().Cleanup(func() { greetingDelay = wait })
 	s.manages()
-	s.joins(Spec{Greeting: "Hi, I'm listening."})
+	s.joins(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."})
 
 	s.call().arrives(visitor)
 
@@ -1518,7 +1615,7 @@ func (s *SessionSuite) TestTheGreetingGivesWhoeverJoinedTimeToHearIt() {
 func (s *SessionSuite) TestSomebodyAlreadyInTheCallIsGreetedOnJoining() {
 	s.manages()
 
-	s.rings(Spec{Greeting: "Hi, I'm listening."}, caller)
+	s.rings(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."}, caller)
 
 	s.eventually(func() bool { return len(s.voice.spoken()) > 0 }, "the caller was not greeted")
 	s.Equal("Hi, I'm listening.", s.voice.spoken()[0].Text)
@@ -1526,7 +1623,7 @@ func (s *SessionSuite) TestSomebodyAlreadyInTheCallIsGreetedOnJoining() {
 
 func (s *SessionSuite) TestTheGreetingIsSaidOnceWhoeverJoinsAfter() {
 	s.manages()
-	created := s.joins(Spec{Greeting: "Hi, I'm listening."})
+	created := s.joins(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."})
 	events := s.watches(created)
 
 	s.call().arrives(visitor)
@@ -1542,7 +1639,7 @@ func (s *SessionSuite) TestTheAgentsOwnVideoUserIsNotGreeted() {
 	s.manages()
 	video := stt.Participant{ID: "video-1", UserID: defaultUserID + "-video"}
 
-	s.rings(Spec{Greeting: "Hi, I'm listening."}, video)
+	s.rings(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."}, video)
 
 	never(s.T(), func() bool { return len(s.voice.spoken()) > 0 }, 4*testTimeout, 5*time.Millisecond,
 		"the agent greeted itself")
@@ -1552,7 +1649,7 @@ func (s *SessionSuite) TestACallThatDoesNotSayWhoComesIsGreetedOnJoining() {
 	s.unattended = true
 	s.manages()
 
-	s.joins(Spec{Greeting: "Hi, I'm listening."})
+	s.joins(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."})
 
 	s.Require().NotEmpty(s.voice.spoken(), "the greeting was not said")
 	s.Equal("Hi, I'm listening.", s.voice.spoken()[0].Text)
@@ -1560,7 +1657,7 @@ func (s *SessionSuite) TestACallThatDoesNotSayWhoComesIsGreetedOnJoining() {
 
 func (s *SessionSuite) TestStartingVoiceGreetsWhoeverJoinsTheCall() {
 	s.manages()
-	created := s.writes(Spec{Greeting: "Hi, I'm listening."})
+	created := s.writes(Spec{Origin: OriginBackend, Greeting: "Hi, I'm listening."})
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 
 	never(s.T(), func() bool { return len(s.voice.spoken()) > 0 }, 4*testTimeout, 5*time.Millisecond,
@@ -1573,7 +1670,7 @@ func (s *SessionSuite) TestStartingVoiceGreetsWhoeverJoinsTheCall() {
 
 func (s *SessionSuite) TestAWatcherSeesTheConversationAndStopsWhenItDetaches() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	events, detach := created.Watch()
 	s.Require().NoError(created.Say(s.ctx, "something"))
@@ -1599,7 +1696,8 @@ func (s *SessionSuite) TestAWatcherSeesTheConversationAndStopsWhenItDetaches() {
 func (s *SessionSuite) TestACallersToolIsAskedForAndItsAnswerReachesTheModel() {
 	s.manages()
 	s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"12"}`}}
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		Tools: []harness.Tool{{
 			Name:        "lookup_order",
 			Description: "find an order by its number",
@@ -1632,7 +1730,8 @@ func (s *SessionSuite) TestAToolNobodyIsConnectedToRunFailsRatherThanWaiting() {
 	// The model asked mid-reply and the caller is listening to the gap. Waiting out the
 	// timeout against a disconnected watcher would be a pause nobody could explain.
 	s.manages()
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}},
 	})
 
@@ -1647,7 +1746,8 @@ func (s *SessionSuite) TestAToolNobodyIsConnectedToRunFailsRatherThanWaiting() {
 
 func (s *SessionSuite) TestAToolNobodyAnswersGivesUpRatherThanHangingTheTurn() {
 	s.manages()
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		ToolTimeoutMs: 50,
 		Tools:         []harness.Tool{{Name: "lookup_order", Description: "find an order"}},
 	})
@@ -1665,7 +1765,8 @@ func (s *SessionSuite) TestAToolNobodyAnswersGivesUpRatherThanHangingTheTurn() {
 
 func (s *SessionSuite) TestAToolsOwnTimeoutReplacesTheSessions() {
 	s.manages()
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		ToolTimeoutMs: 60_000,
 		Tools:         []harness.Tool{{Name: "search_flights", Description: "Search for flights", Timeout: 50 * time.Millisecond}},
 	})
@@ -1713,7 +1814,7 @@ func (s *SessionSuite) TestToolCancellationRetainsTheInterruptedTurn() {
 
 func (s *SessionSuite) TestReconnectedVoiceToolHostReceivesOnlyPendingRequests() {
 	s.manages()
-	created := s.joins(Spec{Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}}})
+	created := s.joins(Spec{Origin: OriginBackend, Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}}})
 	first, detach := created.Watch()
 	finished := make(chan error, 1)
 	go func() {
@@ -1756,7 +1857,7 @@ func (s *SessionSuite) TestReconnectedVoiceToolHostReceivesOnlyPendingRequests()
 // an id repeated back: its runner matches it to the tool_call and stops.
 func (s *SessionSuite) TestAHoldTooLateCancelsAKnownCallUnderItsWholeID() {
 	s.manages()
-	created := s.joins(Spec{Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}}})
+	created := s.joins(Spec{Origin: OriginBackend, Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}}})
 	events, detach := created.Watch()
 	defer detach()
 	ctx, cancel := context.WithCancel(s.ctx)
@@ -1803,7 +1904,7 @@ func (s *SessionSuite) TestAnAnswerToAToolNobodyIsWaitingOnIsDropped() {
 	// The commonest cause is a caller answering a call that already timed out, which is
 	// not worth failing anything over.
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	s.False(created.ResolveTool("call-nobody-asked-for", "here you go", ""))
 }
@@ -1868,7 +1969,8 @@ func (s *SessionSuite) TestACallCutByTheCallEndingIsNotReportedAsTheCallers() {
 
 func (s *SessionSuite) TestEndingACallStopsAToolWaitingOnAnAnswer() {
 	s.manages()
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		ToolTimeoutMs: 60_000,
 		Tools:         []harness.Tool{{Name: "lookup_order", Description: "find an order"}},
 	})
@@ -1900,7 +2002,7 @@ func (s *SessionSuite) TestEndingACallWaitsForTheReplyToBeHeard() {
 	// reply far faster than it is spoken. Ending the moment the provider stops sending
 	// would cut the last of the reply off mid-word.
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	edge := s.edges[len(s.edges)-1]
 	edge.holdSpeech(true)
 
@@ -1928,7 +2030,7 @@ func (s *SessionSuite) TestTheCallersMemoryFilterScopesWhatIsRecalled() {
 	s.remembers = &stubMemory{}
 	s.manages()
 
-	created := s.joins(Spec{ConfigID: "support", Memory: MemorySpec{
+	created := s.joins(Spec{Origin: OriginBackend, ConfigID: "support", Memory: MemorySpec{
 		UserID: "222",
 		AppID:  "router",
 		Filter: map[string]string{"company_id": "12312"},
@@ -1946,7 +2048,7 @@ func (s *SessionSuite) TestTheCallersMemoryFilterScopesWhatIsRecalled() {
 func (s *SessionSuite) TestAnIncognitoSessionWritesNothingToMemory() {
 	s.remembers = &stubMemory{}
 	s.manages()
-	created := s.joins(Spec{Incognito: true, Memory: MemorySpec{UserID: "222"}})
+	created := s.joins(Spec{Origin: OriginBackend, Incognito: true, Memory: MemorySpec{UserID: "222"}})
 	events, detach := created.Watch()
 	defer detach()
 
@@ -1962,17 +2064,33 @@ func (s *SessionSuite) TestDeletingWithNoStoreStillForgetsTheSession() {
 	// Without a store there is no row to say the session had no memory.
 	s.remembers = &stubMemory{}
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	s.Require().NoError(s.manager.Delete(s.T().Context(), created.ID(), backend("acme")))
 
 	s.Equal([]string{created.ID()}, s.remembers.forgotten())
 }
 
+// A deletion forwarded to the node running the session has 30 s, so the store forgets it within
+// deleteWithin of the deletion starting, whatever closing the session took.
+func (s *SessionSuite) TestDeletingGivesTheStoreADeadlineWithinAForwardedRequest() {
+	s.remembers = &stubMemory{}
+	s.manages()
+	created := s.joins(Spec{Origin: OriginBackend})
+
+	started := time.Now()
+	s.Require().NoError(s.manager.Delete(s.T().Context(), created.ID(), backend("acme")))
+
+	s.remembers.mu.Lock()
+	defer s.remembers.mu.Unlock()
+	s.False(s.remembers.forgetBy.IsZero(), "forgetting has a deadline")
+	s.WithinDuration(started.Add(deleteWithin), s.remembers.forgetBy, time.Second)
+}
+
 func (s *SessionSuite) TestARecordedSessionWritesToMemory() {
 	s.remembers = &stubMemory{}
 	s.manages()
-	created := s.joins(Spec{Memory: MemorySpec{UserID: "222"}})
+	created := s.joins(Spec{Origin: OriginBackend, Memory: MemorySpec{UserID: "222"}})
 	events, detach := created.Watch()
 	defer detach()
 
@@ -1988,7 +2106,7 @@ func (s *SessionSuite) TestASandboxNobodyHasIsRefusedRatherThanIgnored() {
 	// on a call whose caller asked for a sandbox precisely because that goes wrong.
 	s.manages()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", Sandbox: "docker"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", Sandbox: "docker"})
 
 	s.ErrorContains(err, "docker")
 }
@@ -1997,7 +2115,7 @@ func (s *SessionSuite) TestASandboxIsOnlyOpenedWhenTheDeploymentHasAKeyForIt() {
 	s.T().Setenv("DAYTONA_API_KEY", "")
 	s.manages()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", Sandbox: "daytona"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", Sandbox: "daytona"})
 
 	s.ErrorContains(err, "DAYTONA_API_KEY")
 }
@@ -2006,7 +2124,7 @@ func (s *SessionSuite) TestASessionCarriesItsSandboxToTheSubagent() {
 	s.T().Setenv("DAYTONA_API_KEY", "key-1")
 	s.manages()
 
-	created := s.joins(Spec{Sandbox: "daytona", SubagentTarget: "en-low-latency"})
+	created := s.joins(Spec{Origin: OriginBackend, Sandbox: "daytona", SubagentTarget: "en-low-latency"})
 
 	s.Equal("daytona", created.Spec().Sandbox)
 }
@@ -2014,7 +2132,8 @@ func (s *SessionSuite) TestASessionCarriesItsSandboxToTheSubagent() {
 func (s *SessionSuite) TestNamingABuiltInSkillResolvesItWithoutDefiningIt() {
 	s.manages()
 
-	skills, err := s.manager.skills(s.ctx, Spec{
+	skills, err := s.manager.skills(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:     "acme",
 		SubagentTarget: "en-low-latency",
 		SkillNames:     []string{"think"},
@@ -2031,7 +2150,8 @@ func (s *SessionSuite) TestASkillNothingDefinesIsRefused() {
 	// there, and the caller waiting through small talk for an answer nobody is writing.
 	s.manages()
 
-	_, err := s.manager.skills(s.ctx, Spec{
+	_, err := s.manager.skills(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:     "acme",
 		SubagentTarget: "en-low-latency",
 		SkillNames:     []string{"refund"},
@@ -2043,7 +2163,8 @@ func (s *SessionSuite) TestASkillNothingDefinesIsRefused() {
 func (s *SessionSuite) TestNamingNoSkillsTakesTheBuiltInSet() {
 	s.manages()
 
-	skills, err := s.manager.skills(s.ctx, Spec{
+	skills, err := s.manager.skills(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:     "acme",
 		SubagentTarget: "en-low-latency",
 	})
@@ -2057,7 +2178,8 @@ func (s *SessionSuite) TestNamingNoSkillsTakesTheBuiltInSet() {
 func (s *SessionSuite) TestNamingVisionOffersIt() {
 	s.manages()
 
-	skills, err := s.manager.skills(s.ctx, Spec{
+	skills, err := s.manager.skills(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:     "acme",
 		SubagentTarget: "vlm",
 		SkillNames:     []string{"vision"},
@@ -2072,7 +2194,8 @@ func (s *SessionSuite) TestNamingVisionOffersIt() {
 func (s *SessionSuite) TestSkillsMeanNothingWithoutASubagentToRunThem() {
 	s.manages()
 
-	skills, err := s.manager.skills(s.ctx, Spec{
+	skills, err := s.manager.skills(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID: "acme",
 		SkillNames: []string{"nothing-defines-this"},
 	})
@@ -2083,7 +2206,7 @@ func (s *SessionSuite) TestSkillsMeanNothingWithoutASubagentToRunThem() {
 
 func (s *SessionSuite) TestWhatWasSaidIsKeptSoTheCallCanBeReviewed() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	s.says(created, "where is my order")
 
@@ -2105,7 +2228,7 @@ var screenRefusal = fmt.Errorf("%w: prompt_extraction", policy.ErrPromptInjectio
 // refusedCall is what a text session remembers of a call whose second turn the prompt
 // injection screen refused.
 func refusedCall() []spoken {
-	session := &Session{spec: Spec{Text: true}}
+	session := &Session{spec: Spec{Origin: OriginBackend, Text: true}}
 	for _, event := range []Event{
 		agent.Responding{TurnID: "turn-1", Prompt: "Where is order 3825?"},
 		agent.Responded{TurnID: "turn-1", Text: "It ships on Friday."},
@@ -2148,7 +2271,7 @@ func (s *SessionSuite) TestALineHeardOnACallTheScreenRefusedIsRememberedAsWithhe
 }
 
 func (s *SessionSuite) TestALineBeforeAFailureThatIsNoRefusalIsRememberedAsSaid() {
-	session := &Session{spec: Spec{Text: true}}
+	session := &Session{spec: Spec{Origin: OriginBackend, Text: true}}
 	session.remember(agent.Responding{TurnID: "turn-1", Prompt: "Where is order 3825?"})
 	session.remember(agent.Error{Context: "llm", Err: errors.New("upstream is down")})
 
@@ -2157,8 +2280,8 @@ func (s *SessionSuite) TestALineBeforeAFailureThatIsNoRefusalIsRememberedAsSaid(
 
 func (s *SessionSuite) TestShutdownEndsEveryCallRatherThanDroppingIt() {
 	s.manages()
-	first := s.joins(Spec{CallID: "call-1"})
-	second := s.joins(Spec{CallID: "call-2", CustomerID: "other"})
+	first := s.joins(Spec{Origin: OriginBackend, CallID: "call-1"})
+	second := s.joins(Spec{Origin: OriginBackend, CallID: "call-2", CustomerID: "other"})
 
 	s.Require().NoError(s.manager.Shutdown())
 
@@ -2173,7 +2296,7 @@ func (s *SessionSuite) TestASessionIsCountedUntilItHasFinishedClosing() {
 	// A draining router exits once nothing is counted, and its shutdown closes the recorders
 	// a closing session is still writing its ending to.
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	edge := s.edges[len(s.edges)-1]
 	edge.holdSpeech(true)
 
@@ -2194,7 +2317,8 @@ func (s *SessionSuite) TestImageToolWithoutVisionReportsFailure() {
 	// Nothing can look: no vision worker, and a conversation model that reads only text.
 	s.manages()
 	s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "get_video_frame", Arguments: "{}"}}
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		Tools: []harness.Tool{{Name: "get_video_frame", Description: "photograph the camera"}},
 	})
 
@@ -2228,7 +2352,8 @@ func (s *SessionSuite) TestAToolsPictureIsShownToAModelThatSeesWithItsReplyAlone
 	s.manages()
 	s.model.sees = true
 	s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "photograph_room", Arguments: "{}"}}
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		Tools: []harness.Tool{{Name: "photograph_room", Description: "photograph the room"}},
 	})
 	events, detach := created.Watch()
@@ -2269,7 +2394,7 @@ func (s *SessionSuite) TestAToolsPictureIsShownToAModelThatSeesWithItsReplyAlone
 
 func (s *SessionSuite) TestImagesAreRefusedWhenNeitherASkillNorTheModelCanSeeThem() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	_, err := created.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}, options.LLM{})
 	s.ErrorIs(err, agent.ErrCannotSeeImages)
 }
@@ -2277,7 +2402,7 @@ func (s *SessionSuite) TestImagesAreRefusedWhenNeitherASkillNorTheModelCanSeeThe
 func (s *SessionSuite) TestAConversationModelThatSeesIsShownImagesWhenThereIsNoVisionSkill() {
 	s.manages()
 	s.model.sees = true
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	_, err := created.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}, options.LLM{})
 	s.Require().NoError(err)
@@ -2295,7 +2420,7 @@ func (s *SessionSuite) TestAConversationModelThatSeesIsShownImagesWhenThereIsNoV
 func (s *SessionSuite) TestAPictureIsShownOnlyToTheReplyItCameWith() {
 	s.manages()
 	s.model.sees = true
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	events, detach := created.Watch()
 	defer detach()
 
@@ -2369,13 +2494,13 @@ func awaitToolCall(events <-chan Event) *ToolCall {
 func (s *SessionSuite) TestUnidentifiedSessionsDoNotRecallSharedCustomerMemory() {
 	s.remembers = &stubMemory{}
 	s.manages()
-	s.joins(Spec{})
+	s.joins(Spec{Origin: OriginBackend})
 	s.Equal(memory.Scope{}, s.remembers.scopedTo())
 }
 
 func (s *SessionSuite) TestRequestedMemoryRequiresAConfiguredProvider() {
 	s.manages()
-	_, err := s.manager.Create(s.ctx, Spec{Text: true, CustomerID: "acme", Memory: MemorySpec{UserID: "organization-cats"}})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CustomerID: "acme", Memory: MemorySpec{UserID: "organization-cats"}})
 	s.Require().ErrorContains(err, "memory is unavailable")
 }
 
@@ -2385,11 +2510,11 @@ func (s *SessionSuite) TestMemoryIsRefusedToAnAgentOutsideTheDefaultRegion() {
 	s.remembers = &stubMemory{}
 	s.manages()
 
-	_, err := s.manager.Create(s.ctx, Spec{Text: true, CustomerID: "acme", Region: pricing.RegionEU, Memory: MemorySpec{UserID: "222"}})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CustomerID: "acme", Region: pricing.RegionEU, Memory: MemorySpec{UserID: "222"}})
 	s.Require().ErrorIs(err, ErrMemoryRegion)
 	s.Empty(s.remembers.scopedTo().UserID, "nothing was recalled")
 
-	created := s.joins(Spec{Region: pricing.RegionUS, Memory: MemorySpec{UserID: "222"}})
+	created := s.joins(Spec{Origin: OriginBackend, Region: pricing.RegionUS, Memory: MemorySpec{UserID: "222"}})
 	s.Equal("222", created.Spec().Memory.UserID)
 }
 
@@ -2398,7 +2523,7 @@ func (s *SessionSuite) TestAChatThatStartsVoiceIsGivenAThinkingModelItCanRoute()
 	// as a call opened as one does.
 	s.thinks = true
 	s.manages()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 
@@ -2408,14 +2533,14 @@ func (s *SessionSuite) TestAChatThatStartsVoiceIsGivenAThinkingModelItCanRoute()
 func (s *SessionSuite) TestTextSessionHasNoSubagent() {
 	s.thinks = true
 	s.manages()
-	created := s.writes(Spec{SubagentTarget: defaultSubagentTarget})
+	created := s.writes(Spec{Origin: OriginBackend, SubagentTarget: defaultSubagentTarget})
 	s.Empty(created.Spec().SubagentTarget)
 	s.Empty(row(created).Subagent)
 }
 
 func (s *SessionSuite) TestTextSessionLoadsTheSkillsItsConfigNames() {
 	s.manages()
-	created := s.writes(Spec{SkillNames: []string{"think"}})
+	created := s.writes(Spec{Origin: OriginBackend, SkillNames: []string{"think"}})
 
 	s.Contains(created.Tools(), harness.LoadSkillTool)
 }
@@ -2423,7 +2548,7 @@ func (s *SessionSuite) TestTextSessionLoadsTheSkillsItsConfigNames() {
 func (s *SessionSuite) TestTextSessionWithoutSkillsOfItsOwnLoadsNone() {
 	// The built-in skills are prompts for a subagent, so a text session is not offered them.
 	s.manages()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	s.NotContains(created.Tools(), harness.LoadSkillTool)
 }

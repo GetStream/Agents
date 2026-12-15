@@ -115,10 +115,9 @@ type Approval struct {
 }
 
 // ToolDisplay is what the people in a conversation may know about one of the caller's
-// tools: what its calls are doing, whether a person's device runs it, and what a person
-// is asked before each call runs.
+// tools: whether a person's device runs it, and what a person is asked before each call
+// runs.
 type ToolDisplay struct {
-	Title    string
 	Client   bool
 	Approval *ToolApproval
 }
@@ -148,6 +147,15 @@ func (c *Conversation) DescribeTools(tools map[string]ToolDisplay) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.tools = tools
+}
+
+// TitleTools sets what a call of any tool the session offers is shown doing, by the tool's
+// name. It is asked as each step is written, so a step's title is the one the session's
+// live events show for the call, from its tools as they are then.
+func (c *Conversation) TitleTools(titles func(name string) string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.titles = titles
 }
 
 // thought records a piece of thinking, opening a reasoning step when none is streaming.
@@ -199,9 +207,13 @@ func (c *Conversation) called(m *Message, e toolCall) {
 	if !display.Client && display.Approval == nil && !ToolVisible(c.data.VisibleTools, e.name) {
 		return
 	}
+	title := ""
+	if c.titles != nil {
+		title = c.titles(e.name)
+	}
 	started := e.startedAt.UTC()
 	part := Part{Type: partToolCall, V: partVersion, ID: e.id, Status: "running", Name: e.name,
-		DisplayTitle: ToolTitle(e.name, display.Title), Executor: "server", StartedAt: &started}
+		DisplayTitle: ToolTitle(e.name, title), Executor: "server", StartedAt: &started}
 	if display.Client {
 		part.Executor = "client"
 		record := c.data.Commands[m.CommandID]

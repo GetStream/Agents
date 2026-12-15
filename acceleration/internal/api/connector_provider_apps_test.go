@@ -84,7 +84,7 @@ func (s *ConnectorProviderAppsSuite) SetupSuite() {
 	s.publicURL = providerAppPublicURL
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *ConnectorProviderAppsSuite) SetupTest() {
@@ -98,6 +98,13 @@ func (s *ConnectorProviderAppsSuite) TestOnlyTheAppsBackendMayCreateTheProviderA
 	})
 }
 
+func (s *ConnectorProviderAppsSuite) TestAnUnknownConnectorIsNotFound() {
+	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("custom_nobody"), s.withToken("Acme"))
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(`the connector with ID "custom_nobody" does not exist`, failure)
+}
+
 func (s *ConnectorProviderAppsSuite) TestAPublicURLThatIsNotHTTPSIsRefusedInFixedWords() {
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
@@ -106,7 +113,7 @@ func (s *ConnectorProviderAppsSuite) TestAPublicURLThatIsNotHTTPSIsRefusedInFixe
 	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("this deployment is not set up to create provider apps", failure,
+	s.Equal("this deployment cannot create provider apps", failure,
 		"nothing of the public URL, which only the operator sets")
 }
 
@@ -201,7 +208,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseFirstSaveFailsI
 	s.create("Acme")
 	s.expireConfigToken()
 	rotations := s.slack.ConfigTokenRotations()
-	logged := len(s.linesWith(configTokenLost))
+	logged := len(linesWith(s.logged, configTokenLost))
 	s.failFirstQueries(configTokenSave, 1)
 
 	status, answer := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
@@ -212,7 +219,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseFirstSaveFailsI
 	status, answer = s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
 	s.Require().Equal(http.StatusOK, status, "the pair the retry saved is the one kept: "+string(answer))
 	s.Equal(rotations+1, s.slack.ConfigTokenRotations(), "kept and still good, so not rotated again")
-	s.Len(s.linesWith(configTokenLost), logged, "a save that landed on its second try is no failure")
+	s.Len(linesWith(s.logged, configTokenLost), logged, "a save that landed on its second try is no failure")
 }
 
 func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseEverySaveFailsIsLoggedOnceWithoutItsWordsAndAnsweredAsAnyFailure() {
@@ -221,7 +228,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseEverySaveFailsI
 		ConnectorProviderAppRequest{Name: "Acme", ConfigRefreshToken: given}, nil))
 	s.expireConfigToken()
 	s.failQueries(configTokenSave)
-	logged := len(s.linesWith(configTokenLost))
+	logged := len(linesWith(s.logged, configTokenLost))
 
 	started := time.Now()
 	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
@@ -234,7 +241,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseEverySaveFailsI
 	s.Less(took, 2*time.Second, "the saves wait for nothing beside the two pauses")
 	s.Equal(http.StatusInternalServerError, status)
 	s.Equal("something went wrong", failure)
-	lost := s.linesWith(configTokenLost)
+	lost := linesWith(s.logged, configTokenLost)
 	s.Require().Len(lost, logged+1, "one error for the pair, not one for each save")
 	line := lost[len(lost)-1]
 	s.Contains(line, "level=ERROR")
@@ -256,14 +263,14 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenThatPostgresRefusesI
 	for range 500 {
 		customer.WriteString(rand.Text())
 	}
-	logged := len(s.linesWith(configTokenLost))
+	logged := len(linesWith(s.logged, configTokenLost))
 	sent := s.slack.NewConfigToken()
 
 	_, err := s.router.configToken(context.Background(), customer.String(), "slack_bot", sent)
 
 	s.Require().Error(err)
 	s.True(store.Unwritable(err), "the failure is one a retry cannot fix: %v", err)
-	lost := s.linesWith(configTokenLost)
+	lost := linesWith(s.logged, configTokenLost)
 	s.Require().Len(lost, logged+1)
 	s.Contains(lost[len(lost)-1], "attempts=1")
 	s.NotContains(lost[len(lost)-1], "[redacted]", "the refresh token the call sent is not logged")
@@ -276,7 +283,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseSaveLosesItsCon
 	s.create("Acme")
 	s.expireConfigToken()
 	rotations := s.slack.ConfigTokenRotations()
-	logged := len(s.linesWith(configTokenLost))
+	logged := len(linesWith(s.logged, configTokenLost))
 	ctx := context.Background()
 	db := s.store.GlobalDB()
 	// Hold the customer's row, so the save waits on it while its backend is ended.
@@ -304,7 +311,7 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseSaveLosesItsCon
 	s.Equal(rotations+1, s.slack.ConfigTokenRotations())
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, nil))
 	s.Equal(rotations+1, s.slack.ConfigTokenRotations(), "the pair saved after the dropped connection is the one kept")
-	s.Len(s.linesWith(configTokenLost), logged, "a save that landed on its second try is no failure")
+	s.Len(linesWith(s.logged, configTokenLost), logged, "a save that landed on its second try is no failure")
 }
 
 func (s *ConnectorProviderAppsSuite) TestAConfigTokenStillGoodIsNotRotated() {
@@ -334,9 +341,16 @@ func (s *ConnectorProviderAppsSuite) TestTheConfigTokenIsSealedAtRestAndNeverInA
 	s.False(bytes.Contains(sealed, []byte("xoxe")), "the tokens are sealed")
 }
 
+// Stream's bot from the environment gets its events only on the route of the app staff gave
+// it, so an app without a Slack app of its own is told how to give the connector one.
 func (s *ConnectorProviderAppsSuite) TestTheConsentUsesTheAppsOwnClient() {
-	operators := s.authorizeURL(s.connection())
-	s.Equal(s.environment["SLACK_BOT_MCP_CLIENT_ID"], operators.Query().Get("client_id"), "without an app of its own, the operator's")
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections/"+s.connection()+"/authorizations", nil)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "no_oauth_client", Message: `the connector with ID "slack_bot" ` +
+		"has no OAuth client: set your own OAuth client with PUT /v1/agents/connectors/slack_bot/oauth-client " +
+		`(client_id, client_secret, provider_app_id, signing_secret), and add the redirect URI "` + providerAppPublicURL +
+		`/v1/agents/connectors/oauth/callback" to the client; or let the router create the app with ` +
+		"PUT /v1/agents/connectors/slack_bot/provider-app (name, config_refresh_token)"}, failure)
 
 	created := s.create("Acme")
 	own := s.authorizeURL(s.connection())
@@ -357,7 +371,7 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppDeletesItAtSlackAndRemove
 	s.ErrorIs(err, store.ErrNoConnectorConfigToken)
 	status, failure := s.serverClient.failure(http.MethodDelete, providerAppPath("slack_bot"), nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(noManagedApp, failure)
+	s.Equal(`the connector with ID "slack_bot" has no provider app that the router created`, failure)
 }
 
 func (s *ConnectorProviderAppsSuite) TestAnAppAlreadyDeletedInSlackIsRemovedHereToo() {
@@ -370,13 +384,13 @@ func (s *ConnectorProviderAppsSuite) TestAnAppAlreadyDeletedInSlackIsRemovedHere
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
-func (s *ConnectorProviderAppsSuite) TestTheSlackToolConnectorListingOnlyTheOperatorRefusesAnAppTheRouterWouldCreate() {
+func (s *ConnectorProviderAppsSuite) TestTheSlackToolConnectorRefusesAnAppTheRouterWouldCreate() {
 	before := len(s.slack.SlackApps())
 
 	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("slack"), s.withToken("Acme"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("slack takes no app the router creates: its client.registration is [operator], which does not list managed", failure)
+	s.Equal(`the client.registration of the connector with ID "slack" does not contain "managed"`, failure)
 	s.Equal(before, len(s.slack.SlackApps()), "nothing created at Slack")
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
@@ -389,7 +403,7 @@ func (s *ConnectorProviderAppsSuite) TestAConnectorWhoseEventsTheAppsOwnRouteCan
 	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath(id), s.withToken("Acme"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(id+" verifies its events with the operator secret, not the app's own (provider_app), so an app the router creates could not deliver them", failure)
+	s.Equal(`the channel.verifier.secret of the connector with ID "`+id+`" is "operator": it must be "provider_app"`, failure)
 	s.Equal(before, len(s.slack.SlackApps()), "nothing created at Slack")
 }
 
@@ -416,14 +430,14 @@ func (s *ConnectorProviderAppsSuite) TestAConnectorThatDoesNotAuthorizeAtSlackGe
 	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("github"), s.withToken("Acme"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("github does not authorize at Slack, so the router creates no app for it", failure)
+	s.Equal(`the connector with ID "github" does not authorize at Slack`, failure)
 }
 
 func (s *ConnectorProviderAppsSuite) TestTheFirstPutNeedsAConfigToken() {
 	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "send config_refresh_token")
+	s.Contains(failure, "set config_refresh_token")
 }
 
 func (s *ConnectorProviderAppsSuite) TestARefreshTokenSlackRefusesCreatesNothing() {
@@ -463,6 +477,9 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 	s.True(found)
 	s.Equal(s.environment["SLACK_BOT_MCP_CLIENT_SECRET"], client.Secret)
 
+	consent := s.authorizeURL(s.connection())
+	s.Equal(s.environment["SLACK_BOT_MCP_CLIENT_ID"], consent.Query().Get("client_id"), "the app staff gave Stream's bot")
+
 	other := s.data.createApp()
 	s.Equal(http.StatusConflict, s.staff.do(http.MethodPut, operatorAppPath(other.app.ID), nil, nil), "one customer per app")
 }
@@ -493,17 +510,6 @@ func logAttributes(line string) []string {
 }
 
 var logAttribute = regexp.MustCompile(`(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)`)
-
-// linesWith is the lines the router logged that hold text.
-func (s *ConnectorProviderAppsSuite) linesWith(text string) []string {
-	var lines []string
-	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, text) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
 
 // withToken is a request naming the app name with the refresh token of a configuration token
 // the fake Slack's admin just generated.
@@ -567,7 +573,7 @@ func (s *ConnectorProviderAppsSuite) put(sent ConnectorProviderAppRequest) (int,
 	if err != nil {
 		return 0, err
 	}
-	request, err := http.NewRequest(http.MethodPut, s.server.URL+providerAppPath("slack_bot"), bytes.NewReader(encoded))
+	request, err := http.NewRequest(http.MethodPut, s.serverClient.requestURL(s.server.URL, providerAppPath("slack_bot")), bytes.NewReader(encoded))
 	if err != nil {
 		return 0, err
 	}
@@ -668,5 +674,5 @@ func providerAppPath(connector string) string {
 }
 
 func operatorAppPath(customer string) string {
-	return "/v1/ops/customers/" + customer + "/connectors/slack_bot/provider-app"
+	return "/v1/manage/apps/" + customer + "/connectors/slack_bot/provider-app"
 }

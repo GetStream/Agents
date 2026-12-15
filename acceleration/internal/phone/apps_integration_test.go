@@ -3504,7 +3504,7 @@ func (s *AppsSuite) onItsOwnTrunk() (*Stream, store.NumberAttachment, Bridge) {
 	}
 	group := store.TrunkGroup{CustomerID: s.customer, StreamAppPK: pin, Vendor: s.vendor.vendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		err := tx.SaveTrunk(store.StreamTrunk{
+		err := tx.UpsertTrunk(store.StreamTrunk{
 			ID: trunkID, BridgeURI: bridge.URI, BridgeUsername: bridge.Username,
 			BridgePasswordSealed: sealed, BridgePasswordKEKVersion: s.service.sealer.CurrentVersion(), Own: true,
 		})

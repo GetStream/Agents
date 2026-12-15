@@ -34,6 +34,25 @@ type Identity struct {
 	ServerSide     bool
 }
 
+// IsEndUser reports whether the request came from a verified end-user device (not server-side
+// and not anonymous).
+func (id Identity) IsEndUser() bool {
+	return !id.ServerSide && id.Kind.IsEndUser()
+}
+
+// VerifiedUser returns the verified user id and users-table kind ("guest" or "authenticated")
+// when the caller is verified and names a user; otherwise ok is false.
+func (id Identity) VerifiedUser() (userID, userKind string, ok bool) {
+	if id.Caller.UserID == "" {
+		return "", "", false
+	}
+	userKind, ok = id.Kind.UserRecordKind()
+	if !ok {
+		return "", "", false
+	}
+	return id.Caller.UserID, userKind, true
+}
+
 // WithCustomer sets the customer CustomerFrom reads.
 func WithCustomer(ctx context.Context, customerID string) context.Context {
 	return context.WithValue(ctx, customerKey{}, customerID)

@@ -482,7 +482,8 @@ type TelephonySandboxBillingSuite struct {
 }
 
 func TestTelephonySandboxBillingSuite(t *testing.T) {
-	runSuite(t, new(TelephonySandboxBillingSuite))
+	// A database of its own: one of its tests puts a trigger on opt_outs.
+	runSuite(t, &TelephonySandboxBillingSuite{telephonyBilling{RouterSuite: RouterSuite{database: "telephony_sandbox_billing"}}})
 }
 
 func (s *TelephonySandboxBillingSuite) SetupSuite() {

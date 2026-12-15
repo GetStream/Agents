@@ -124,3 +124,25 @@ func (s *RoutingSuite) TestARegistryThatDoesNotProbeBuildsNothingToAnswer() {
 	s.NoError(registry.Ready("quick", "multi"))
 	s.Zero(built, "a test's stubs may count their builds or share one provider")
 }
+
+func (s *RoutingSuite) TestHasReadyReportsWhetherAnyProviderCanBeBuilt() {
+	router, _, _ := s.newProbingRouter()
+	s.True(router.HasReady(), "at least one configured provider is ready")
+
+	registry := NewRegistry[*stubProvider]()
+	registry.Register("quick", func(Spec) (*stubProvider, error) {
+		return nil, errUnconfigured
+	})
+	registry.Probe()
+	unready, err := New(Options[*stubProvider]{
+		Modality: STT,
+		Config: ModalityConfig{
+			Providers: []ProviderConfig{{Provider: "quick", Model: "multi", Languages: []string{"en"}}},
+		},
+		Registry: registry,
+		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(unready.Close)
+	s.False(unready.HasReady(), "every configured provider failed its readiness probe")
+}

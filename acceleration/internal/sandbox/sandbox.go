@@ -70,6 +70,19 @@ type Result struct {
 	// the session opened on a connection whose revision gives it no access. No run of this
 	// session gets their token, even after the user reconnects it; the next session does.
 	Reconnect []Grant
+	// Refused is set when the code's output suggests its sandbox's proxy answered a CONNECT
+	// with 403. It is for the developer's agent log, never for the model: it names hosts.
+	Refused *Refusal
+}
+
+// Refusal is what is known of a connection the sandbox's proxy refused. Neither proxy's 403
+// names the host or the port, so neither does this.
+type Refusal struct {
+	// Reachable are the hosts the proxy lets code reach.
+	Reachable []string
+	// Router is the router's egress proxy refusing, which also refuses a port other than 443 and
+	// an IP address; otherwise it is Daytona's own, which refuses a host outside its allow list.
+	Router bool
 }
 
 // File is something the code wrote that is wanted outside the sandbox.

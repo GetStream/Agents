@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -24,8 +26,15 @@ import (
 )
 
 type syncInput struct {
-	Body struct {
-		Name string `json:"name" minLength:"1"`
+	Limit int `query:"limit" minimum:"1" default:"1"`
+	Body  struct {
+		Name  string `json:"name" minLength:"1"`
+		Items []struct {
+			Name string `json:"name" minLength:"1"`
+		} `json:"items,omitempty"`
+		Code  string `json:"code,omitempty" minLength:"3" maxLength:"8" pattern:"^[a-z]+$"`
+		Kind  string `json:"kind,omitempty" enum:"a,b"`
+		Count int    `json:"count,omitempty" minimum:"1" maximum:"9"`
 	}
 }
 
@@ -37,8 +46,10 @@ func served(t *testing.T, failure func() error) (http.Handler, *bytes.Buffer) {
 	server := &Server{logger: slog.New(slog.NewTextHandler(logged, nil))}
 	router := chi.NewRouter()
 	api := humachi.New(router, huma.DefaultConfig("test", "0"))
-	register(api, huma.Operation{OperationID: "syncAgent", Method: http.MethodPost, Path: "/v1/agents/sync"},
-		func(context.Context, *syncInput) (*struct{}, error) { return nil, failure() })
+	route := apirouting.New(apirouting.WithAPI(humabind.New(api, validators...)))
+	route.Post("/v1/agents/sync", apirouting.LegacyHumaController(huma.Operation{OperationID: "syncAgent"},
+		func(context.Context, *syncInput) (*struct{}, error) { return nil, failure() }))
+	route.Mount()
 	return withRequestID(server.withRequestLog(router, router)), logged
 }
 
@@ -94,7 +105,7 @@ func TestAServerErrorIsLoggedWhereItEnteredAndAnsweredWithTheRequestIDAlone(t *t
 
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	require.JSONEq(t, `{"error":{"message":"something went wrong","type":"internal","code":"internal_error",
-		"doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error"}}`, response.Body.String())
+		"doc_url":""}}`, response.Body.String())
 	require.NotContains(t, response.Body.String(), "10.0.0.7", "the caller is not told what the database said")
 
 	line := logged.String()
@@ -120,7 +131,7 @@ func TestADatabaseFailureIsAnsweredAsInternalWithNothingOfTheDatabase(t *testing
 
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	require.JSONEq(t, `{"error":{"message":"something went wrong","type":"internal","code":"internal_error",
-		"doc_url":"https://getstream.io/agents/docs/api/errors/#internal_error"}}`, response.Body.String())
+		"doc_url":""}}`, response.Body.String())
 	for _, detail := range []string{"127.0.0.1", ":1", "agents_prod", "router_app", "hunter2", "dial", "store:"} {
 		require.NotContains(t, response.Body.String(), detail)
 	}
@@ -140,14 +151,17 @@ func TestACredentialTheKeyStoreCouldNotCheckIsAnsweredAsInternalNotAsAWrongKey(t
 	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
-	lookup := broken.APIKeys.Lookup(nil)
+	sealer, err := auth.NewSealer("broken-store-test")
+	require.NoError(t, err)
+	lookup := broken.APIKeys.Lookup(sealer)
 	key, _, err := auth.NewCredential(auth.Live)
 	require.NoError(t, err)
 	refused := false
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(ctx context.Context, _ *http.Request) (auth.Principal, error) {
 			if refused {
 				return auth.Principal{}, auth.ErrUnauthenticated
@@ -181,13 +195,16 @@ func TestACallerThatHangsUpWhileItsKeyIsCheckedIsNoFailure(t *testing.T) {
 	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
-	lookup := broken.APIKeys.Lookup(nil)
+	sealer, err := auth.NewSealer("broken-store-test")
+	require.NoError(t, err)
+	lookup := broken.APIKeys.Lookup(sealer)
 	key, _, err := auth.NewCredential(auth.Live)
 	require.NoError(t, err)
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(ctx context.Context, _ *http.Request) (auth.Principal, error) {
 			_, err := lookup(ctx, key)
 			return auth.Principal{}, err
@@ -216,9 +233,10 @@ func TestWhetherACallerIsAGuestCouldNotBeRead(t *testing.T) {
 	t.Cleanup(func() { _ = broken.Close() })
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Store:    broken,
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Store:       broken,
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{AppID: "app", UserID: "guest-1", Kind: auth.KindAuthenticated}, nil
 		}),
@@ -246,8 +264,9 @@ func TestWhetherACallerIsAGuestCouldNotBeRead(t *testing.T) {
 
 func TestACancelledCheckOfACallerStillThereIsAFailure(t *testing.T) {
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, fmt.Errorf("a read another caller began: %w", context.Canceled)
 		}),
@@ -264,13 +283,16 @@ func TestAKeyStoreDownIsAFailureEvenIfTheCallerHasGone(t *testing.T) {
 	broken, err := store.Open("postgres://router_app:hunter2@127.0.0.1:1/agents_prod?sslmode=disable")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = broken.Close() })
-	lookup := broken.APIKeys.Lookup(nil)
+	sealer, err := auth.NewSealer("broken-store-test")
+	require.NoError(t, err)
+	lookup := broken.APIKeys.Lookup(sealer)
 	key, _, err := auth.NewCredential(auth.Live)
 	require.NoError(t, err)
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		// The lookup fails on its own, as an unreachable store does, not for the caller leaving.
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			_, err := lookup(context.Background(), key)
@@ -291,8 +313,9 @@ func TestAKeyStoreDownIsAFailureEvenIfTheCallerHasGone(t *testing.T) {
 func TestALookupCancelledWhileTheCallerWaitsIsStillAFailure(t *testing.T) {
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, stack.Wrap(fmt.Errorf("store: get api key: %w", context.Canceled))
 		}),

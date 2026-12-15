@@ -13,6 +13,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -38,6 +40,11 @@ type approvals struct {
 	changed func(agent.Event)
 	// wait is how long a call waits, approvalWait when zero.
 	wait time.Duration
+	// poll is how often a held call checks whether its reply still waits, loginPoll when zero.
+	poll time.Duration
+	// permissions decides whether the person behind a call may answer approvals (mayApprove). Nil
+	// allows everyone.
+	permissions *permission.Checker
 
 	mu   sync.Mutex
 	held map[string]heldCall
@@ -84,6 +91,71 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 	return d.approvals.hold(ctx, d.spec, title, unavailable, call)
 }
 
+// mayApprove reports whether the person behind call may answer approvals. If not, the call is answered at once, since
+// nobody could answer it before approvalWait ran out. In shadow it counts the refusal and returns true.
+// checkedAtOpen is true when session open already counted this binding as needing approval for the session's caller.
+// Counting it again would overstate what enforce takes out. A turn that another sender typed is checked for that sender.
+func (a *approvals) mayApprove(ctx context.Context, spec Spec, checkedAtOpen bool) bool {
+	if a.permissions == nil {
+		return true
+	}
+	set, check := approver(ctx, spec, checkedAtOpen)
+	if !check {
+		return true
+	}
+	// An incognito session's id is never written down, so the log line leaves it out too.
+	sessionID := spec.ID
+	if spec.Incognito {
+		sessionID = ""
+	}
+	result := a.permissions.Session(ctx, set, nil, permission.Features{permission.ToolApprove}, nil, spec.CustomerID, sessionID)
+	return len(result.Drop()) == 0
+}
+
+// approver returns the permissions of the person who must answer the call's approval, and false
+// when nothing needs checking. Whoever sent a typed turn decides, because a guest can send turns
+// into a session its backend opened. A turn that was heard, or sent by the session's own device,
+// is decided by the session's caller, as when the session opened.
+func approver(ctx context.Context, spec Spec, checkedAtOpen bool) (permission.Set, bool) {
+	if sender, ok := agent.SenderFrom(ctx); ok && !sentByOwnDevice(spec, sender) {
+		kind := auth.KindAnonymous
+		if sender.Verified {
+			kind = auth.KindAuthenticated
+		}
+		return permission.For(kind, sender), true
+	}
+	if checkedAtOpen {
+		return permission.Set{}, false
+	}
+	caller := spec.Caller
+	switch {
+	case spec.runForDevice() || spec.routerForPerson():
+		// A scheduled run acts for its task's device, and the router's session for its person. That
+		// person answers the approval, and only if their kind may.
+		caller.ServerSide = false
+	case !endUserKind(spec):
+		return permission.Set{}, false
+	}
+	return permission.For(spec.checkedKind(), caller), true
+}
+
+// sentByOwnDevice reports whether the device that opened the session sent the turn. The backend
+// sends for the same user id but is not that device, except in a scheduled run, which acts for it.
+func sentByOwnDevice(spec Spec, sender routing.Caller) bool {
+	if sender.ServerSide && !spec.runForDevice() {
+		return false
+	}
+	return DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID
+}
+
+// cannotApprove is what the model reads, and how the call is recorded, when the person behind the
+// call may not answer approvals.
+func cannotApprove(call llm.ToolCall) ([]llm.ContentPart, failure) {
+	return approvalText("unavailable", fmt.Sprintf("%s runs only once the user allows it, and this user may not allow "+
+			"it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat.", call.Name)),
+		failure{kind: store.InvocationDenied, message: "declined: the caller may not approve"}
+}
+
 // hold waits until spec's user, or the writer of the message the reply answers in a channel of
 // a type an agent config answers in, allows call on its step, showing title as the question.
 // When nobody can be asked here it returns unavailable at once.
@@ -108,7 +180,7 @@ func (a *approvals) hold(ctx context.Context, spec Spec, title, unavailable stri
 	}
 	if !asked {
 		return false, approvalText("unavailable", unavailable),
-			failure{kind: store.InvocationDenied, message: "declined: nobody can approve it here"}, nil
+			failure{kind: store.InvocationDenied, message: "no person can approve the call in this session"}, nil
 	}
 	defer func() {
 		a.mu.Lock()
@@ -119,11 +191,11 @@ func (a *approvals) hold(ctx context.Context, spec Spec, title, unavailable stri
 	defer expiry.Stop()
 	// The reply can end and leave its calls running, as an interruption that lets tools finish
 	// does (agent.stopTools); such a call stops waiting rather than run for nobody.
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(a.poll, loginPoll))
 	defer poll.Stop()
 	stopped := func() (bool, []llm.ContentPart, failure, error) {
 		return false, approvalText("stopped", fmt.Sprintf("The reply was stopped before the user allowed %s, so it was "+
-			"not run.", call.Name)), failure{kind: store.InvocationDenied, message: "declined: the reply ended before the person answered"}, nil
+			"not run.", call.Name)), failure{kind: store.InvocationDenied, message: "the reply ended before the person answered"}, nil
 	}
 	for {
 		select {
@@ -141,14 +213,14 @@ func (a *approvals) hold(ctx context.Context, spec Spec, title, unavailable stri
 			}
 			return false, approvalText("declined", fmt.Sprintf("The user declined %s, so it was not "+
 					"run. Do not call it again unless they ask.", call.Name)),
-				failure{kind: store.InvocationDenied, message: "declined by the person"}, nil
+				failure{kind: store.InvocationDenied, message: "the person declined the call"}, nil
 		case <-expiry.C:
 			decided := agent.ToolApprovalDecided{ID: call.ID, TurnID: call.TurnID, Summary: "Not allowed in time"}
 			a.decide(decided)
 			a.tell(decided)
 			return false, approvalText("declined", fmt.Sprintf("Nobody allowed %s in time, so it "+
 					"was declined and not run. Tell the user, and that they can ask again.", call.Name)),
-				failure{kind: store.InvocationDenied, message: "declined by timeout"}, nil
+				failure{kind: store.InvocationDenied, message: "the person did not answer in time"}, nil
 		case <-poll.C:
 			if !a.waits(call.ID) {
 				return stopped()

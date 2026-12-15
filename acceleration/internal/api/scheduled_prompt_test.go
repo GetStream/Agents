@@ -88,7 +88,7 @@ func TestARedueOneShotStatesTheTimeItWasDue(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			test.run.Prompt = "Take the pills."
 			at := cmp.Or(test.now, now)
-			prompt := scheduledPrompt(store.ClaimedScheduledTask{Task: occurrenceOf(test.task, test.runs), Run: test.run}, at)
+			prompt := scheduledPrompt(store.ClaimedScheduledTask{Task: nextOccurrence(test.task, test.runs), Run: test.run}, at)
 			require.Contains(t, prompt, test.head)
 		})
 	}

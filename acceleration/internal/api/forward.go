@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -33,7 +35,7 @@ const shardHeader = "X-Shard"
 
 // unreachableNode is what a caller is told when the session exists but the node running
 // it does not answer, which is a different thing from a session that is not there.
-const unreachableNode = "the node running this session could not be reached"
+const unreachableNode = "the server that must answer this request is not available"
 
 // onOwningNode carries a request about a session to the node running it, and an answer to a
 // call held for a person's approval in a conversation (answerToolApproval) to the node running
@@ -43,13 +45,14 @@ const unreachableNode = "the node running this session could not be reached"
 // that process, so without this a request lands on a node that cannot answer it and is
 // told the session does not exist.
 //
-// Inside withCustomer, so a session is found by the caller's customer and its id: two
-// customers may each have a session of one id. The node that answers authenticates the caller
-// again, as it does every request it serves, and is the only one to log it or count it against
-// a quota, but for a body this node could not read, which is refused and logged here.
+// This runs inside wrapAppHTTP, after it has authenticated the caller. So this node finds a
+// session by the caller's customer and its id. Two customers may each have a session of one id.
+// The node that answers authenticates the caller again, as it does for every request it serves.
+// That node alone logs the request and counts it against a quota. One case differs. When this
+// node cannot read the body, this node refuses the request and logs it.
 func (s *Server) onOwningNode(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.inPolicyShard(w, r) {
+		if s.refusedAtForeignEdge(w, r) || s.inPolicyShard(w, r) {
 			return
 		}
 		address, elsewhere, failure := s.owningNode(r)
@@ -133,9 +136,10 @@ func (s *Server) forwardedBody(w http.ResponseWriter, r *http.Request) ([]byte, 
 	return body, nil
 }
 
-// owningNode is where to send a request this node cannot answer, and false when this node
-// is the one to answer it. It fails when the session lives in a shard no node of which answers:
-// its rows are there and nowhere else.
+// owningNode returns the node to send a request to when this node cannot answer it, and false when
+// this node is the one to answer. It fails when the session lives in another shard, or a node of
+// another shard runs it: the router cannot reach a node there, so the directory never names one
+// (node.ErrInAnotherShard).
 func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	if s.directory == nil || s.forwarder == nil {
 		return "", false, nil
@@ -153,17 +157,6 @@ func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	// existed, and what reads the row is as able to answer here as anywhere in the shard.
 	if address == "" || address == s.directory.Address() {
 		return "", false, nil
-	}
-	// A socket cannot be carried over a call that answers once, and within a shard does not
-	// need to be: the relay reaches a session's events wherever the socket lands. The relay
-	// is the shard's own, so a socket for a session another shard runs is proxied there.
-	if r.Header.Get("Upgrade") != "" {
-		other, err := s.directory.InAnotherShard(r.Context(), address)
-		if err != nil {
-			s.logger.Warn("could not find out which shard a node is in", "node", address, "error", err)
-			return "", false, nil
-		}
-		return address, other, nil
 	}
 	return address, true, nil
 }
@@ -187,6 +180,9 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 		address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 			return s.directory.NodeByConversation(ctx, customer, cid)
 		})
+		if errors.Is(err, node.ErrInAnotherShard) {
+			return "", false, errConversationShardDown
+		}
 		if err != nil {
 			s.logger.Warn(logApprovalNodeUnknown,
 				"app_id", customer, "conversation", cid, "error", err)
@@ -211,6 +207,9 @@ func (s *Server) nodeFor(r *http.Request) (string, bool, error) {
 	address, err := inDirectoryTime(r.Context(), func(ctx context.Context) (string, error) {
 		return s.directory.Node(ctx, customer, id)
 	})
+	if errors.Is(err, node.ErrInAnotherShard) {
+		return "", false, errSessionInAnotherShard
+	}
 	if err != nil {
 		s.logger.Warn(logSessionNodeUnknown,
 			"app_id", customer, "session", id, "error", err)
@@ -232,11 +231,11 @@ const (
 
 // errDirectorySlow refuses a request when the directory does not say in time which node answers it.
 // Answering it here instead would tell the caller that a session another node runs does not exist.
-var errDirectorySlow = unavailable("the node that answers this request could not be found in time: try again shortly")
+var errDirectorySlow = unavailable("the router did not find the server for this request in time: try again later")
 
 // errDirectoryUnread refuses a request when the directory could not be read at all, so the request is not answered
 // here as one about a session that does not exist.
-var errDirectoryUnread = unavailable("the node that answers this request could not be found: try again shortly")
+var errDirectoryUnread = unavailable("the router cannot find the server for this request now: try again later")
 
 // directoryRefusal is what a request is refused with when the directory read that would find its node failed.
 func directoryRefusal(err error) error {
@@ -275,11 +274,21 @@ func (s *Server) nodeInShard(ctx context.Context, shard string) (string, error) 
 // errHomeShardDown is a session whose shard has no node answering. Its rows are there alone,
 // so no other shard can read it, carry it on or answer in it.
 var errHomeShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
-	Message: "the region this session lives in could not be reached"}
+	Message: "the region of the session is not available now"}
+
+// errConversationShardDown refuses an approval in a conversation that a node of another shard runs.
+// A router cannot reach a node there.
+var errConversationShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
+	Message: "the conversation runs in a different region"}
+
+// errSessionInAnotherShard refuses a request about a session that a node of another shard runs.
+// A router cannot reach a node there.
+var errSessionInAnotherShard = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
+	Message: "the session runs in a different region"}
 
 // errCallShardDown is a call whose shard has no node answering: its rows are there alone.
 var errCallShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
-	Message: "the region this call lives in could not be reached"}
+	Message: "the region of the call is not available now"}
 
 // homeNode is a node of the shard a session nothing runs lives in, when that is another shard:
 // it is read and carried on there, where its rows are.
@@ -310,12 +319,15 @@ func (s *Server) answeringShard() string {
 	return s.store.ShardName()
 }
 
-// errUnknownRegion is a read of one shard's rows asking for a region no shard is named.
-var errUnknownRegion = invalidRequest("region names no region of this deployment")
+// unknownRegion is the error for a read of the rows of one shard when the request sets a region
+// that no shard has.
+func unknownRegion(region string) APIError {
+	return invalidRequest(fmt.Sprintf("the region %q does not exist in this deployment", quote.Value(region)))
+}
 
 // errRegionDown is a read of one shard's rows asking for a region no node of which answers.
 var errRegionDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
-	Message: "the region asked for could not be reached"}
+	Message: "the region is not available now"}
 
 // regionNode is a node of the shard a read of one shard's rows is for, when that is another
 // shard: the home of the session the logs are filtered to, or else the region asked for.
@@ -329,7 +341,7 @@ func (s *Server) regionNode(r *http.Request, customer string) (string, bool, err
 		return "", false, nil
 	}
 	if !slices.Contains(s.shardNames, region) {
-		return "", false, errUnknownRegion
+		return "", false, unknownRegion(region)
 	}
 	address, err := s.nodeInShard(r.Context(), region)
 	if err != nil {
@@ -361,6 +373,19 @@ func (s *Server) callNode(ctx context.Context, customer, id string) (string, boo
 	return address, true, nil
 }
 
+// socketProxyTransport dials a peer directly without an HTTP proxy so internal pod-to-pod
+// WebSocket upgrades and streams never route through HTTP_PROXY. ResponseHeaderTimeout bounds
+// the handshake wait without timing out upgraded connections or long-lived streams.
+var socketProxyTransport = &http.Transport{
+	Proxy: nil,
+	DialContext: (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	ResponseHeaderTimeout: forwardTimeout,
+	IdleConnTimeout:       90 * time.Second,
+}
+
 // proxySocket carries a socket to the node running its session, upgrade and all, for as long
 // as it stays open. The node at the other end answers it as one that landed there.
 func (s *Server) proxySocket(w http.ResponseWriter, r *http.Request, address string) {
@@ -376,10 +401,27 @@ func (s *Server) proxySocket(w http.ResponseWriter, r *http.Request, address str
 func carrySocket(w http.ResponseWriter, r *http.Request, address string) error {
 	var failed error
 	proxy := &httputil.ReverseProxy{
+		Transport: socketProxyTransport,
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.SetURL(&url.URL{Scheme: "http", Host: address})
 			out.Out.Host = r.Host
 			out.Out.Header.Set(node.ForwardedHeader, "1")
+			if out.Out.Header.Get(RequestIDHeader) == "" {
+				if id := RequestIDFrom(r.Context()); id != "" {
+					out.Out.Header.Set(RequestIDHeader, id)
+				}
+			}
+		},
+		// The owning node already ran its own CORS, request-id and timing middlewares; drop
+		// overlapping headers that outer middleware on this node already wrote to w so
+		// ReverseProxy does not duplicate them, while ErrorHandler still keeps them if the
+		// peer is unreachable.
+		ModifyResponse: func(resp *http.Response) error {
+			leaveUntimed(r.Context())
+			for k := range resp.Header {
+				w.Header().Del(k)
+			}
+			return nil
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) { failed = err },
 	}
@@ -460,6 +502,13 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 			"channel", event.ChannelID, "stream_app", origin.app, "error", err)
 		return true, true
 	}
+	// A router cannot reach that node, and answered here the message would get a second agent
+	// writing into the conversation. A later try may find the session ended.
+	if errors.Is(err, node.ErrInAnotherShard) {
+		s.logger.Warn("not answering a message in a channel a session in another region answers in",
+			"channel", event.ChannelID, "stream_app", origin.app)
+		return true, false
+	}
 	if err != nil {
 		s.logger.Warn("could not find out which node is answering in a channel",
 			"channel", event.ChannelID, "error", err)
@@ -493,7 +542,8 @@ func (s *Server) forwardedMessage(ctx context.Context, origin hookOrigin, event 
 // customer, among the sessions in the hook's app (origin.owns), by customer as liveSessionOn
 // picks one here: the hook's customer's, and in the deployment's app the customer's the channel
 // names or else the store does. While neither does, it is the only customer's writing as the
-// agent, and store.ErrAmbiguousHook when there are more.
+// agent, and store.ErrAmbiguousHook when there are more. It is node.ErrInAnotherShard when a node
+// of another shard runs that session.
 func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, address string, err error) {
 	if !origin.deployment {
 		address, err = s.directory.NodeByAgent(ctx, origin.customer, origin.app, event.ChannelID)
@@ -503,22 +553,29 @@ func (s *Server) answeringNode(ctx context.Context, origin hookOrigin, event mes
 	if err != nil || len(nodes) == 0 {
 		return "", "", err
 	}
+	// NodesByAgent lists a customer whose node is in another shard with no address.
+	nodeOf := func(customer string) (string, string, error) {
+		if address, listed := nodes[customer]; !listed || address != "" {
+			return customer, address, nil
+		}
+		return customer, "", stack.Wrap(node.ErrInAnotherShard)
+	}
 	if owner, stamped := event.ChannelCustom[conversation.CustomerField]; stamped {
 		customer, _ := owner.(string)
-		return customer, nodes[customer], nil
+		return nodeOf(customer)
 	}
-	owner, known, err := s.storedOwnerOf(ctx, origin, event)
+	owner, known, err := s.resolveStoredOwner(ctx, origin, event)
 	if err != nil {
 		return "", "", err
 	}
 	if known {
-		return owner, nodes[owner], nil
+		return nodeOf(owner)
 	}
 	if len(nodes) > 1 {
 		return "", "", store.ErrAmbiguousHook
 	}
-	for customer, address := range nodes {
-		return customer, address, nil
+	for customer := range nodes {
+		return nodeOf(customer)
 	}
 	return "", "", nil
 }
@@ -544,7 +601,7 @@ func (s *Server) forwardedToWorkers(ctx context.Context, handOver func(context.C
 
 	// A read that times out falls through to the workers here, as a read that fails does.
 	addresses, err := inDirectoryTime(ctx, func(ctx context.Context) ([]string, error) {
-		return s.directory.Waiting(ctx, customerID)
+		return s.directory.WaitingInThisShard(ctx, customerID)
 	})
 	if err != nil {
 		s.logger.Warn("could not find out which nodes have a customer's workers",

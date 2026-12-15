@@ -24,7 +24,7 @@ var ErrCallLeft = errors.New("the call has been left")
 // ErrNoVideo is an edge's Join that the call refused because the customer's Stream account has
 // Video off, or the Stream server their app is on runs none. Every call in that app is refused
 // the same way, which is the app's setup and no failure of the router's.
-var ErrNoVideo = errors.New("agent: the call's Stream app has no video")
+var ErrNoVideo = errors.New("the Stream app of the call does not have Stream Video")
 
 // Edge is where the conversation happens. It is deliberately four methods wide, so the
 // agent's flow can be exercised in-process against a loopback rather than only against a
@@ -64,6 +64,14 @@ type PlayoutMarks interface {
 // own has a moment the speech is taken at.
 type MarkedPlayout interface {
 	PublishAudioMarked(pcm audio.PcmData, marks PlayoutMarks) error
+}
+
+// GatedPlayout is a MarkedPlayout that checks an abandoned predicate under its own queue
+// lock before enqueuing frames, so a chunk already in flight when DropSpeech ran cannot be
+// queued after an interruption. The predicate must be lock-free (e.g. an atomic load) so it
+// never inverts lock order with callers that inspect playout state under Agent.mu.
+type GatedPlayout interface {
+	PublishAudioGated(pcm audio.PcmData, marks PlayoutMarks, abandoned func() bool) error
 }
 
 // Attendance is somebody arriving in or leaving the call.

@@ -155,12 +155,16 @@ func (b *countingBackend) Remember(ctx context.Context, scope memory.Scope, _ []
 	return memory.Billed{}, nil
 }
 
-func (b *countingBackend) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{}, nil
+func (b *countingBackend) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{}, nil
 }
 
-func (b *countingBackend) ForgetRun(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{}, nil
+func (b *countingBackend) ForgetRun(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{}, nil
+}
+
+func (b *countingBackend) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{}, nil
 }
 
 func (b *countingBackend) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {

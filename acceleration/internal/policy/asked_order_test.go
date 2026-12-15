@@ -4,7 +4,6 @@ package policy
 
 import (
 	"context"
-	"os"
 	"strings"
 	"time"
 
@@ -25,7 +24,7 @@ type policyReads struct {
 func (*policyReads) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
 
 func (r *policyReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if !strings.Contains(event.Query, "LEFT JOIN app_organizations AS ao") || !strings.Contains(event.Query, "'"+r.app+"'") {
+	if !strings.Contains(event.Query, "LEFT JOIN apps AS ap") || !strings.Contains(event.Query, "'"+r.app+"'") {
 		return
 	}
 	gate := make(chan struct{})
@@ -43,7 +42,7 @@ func (r *policyReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
 // ordered is an enforcer over a store of the test's own whose every read of the app's policies
 // is held (policyReads), and which reads them again only when the test asks.
 func (s *PolicySuite) ordered() (*Enforcer, *policyReads) {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
 	reads := &policyReads{app: s.app, held: make(chan chan struct{}), done: make(chan struct{})}
@@ -78,15 +77,14 @@ func (s *PolicySuite) asked(reads *policyReads, read func()) (land func()) {
 	}
 }
 
-// join is Join naming the organization, returning once the membership it records and the read
-// of the app's decision after it are done.
+// join moves the app to organizationID and triggers a fresh read of its decision.
 func (s *PolicySuite) join(enforcer *Enforcer, organizationID string) func() {
 	return func() {
-		enforcer.Join(s.ctx, s.app, organizationID, "")
-		for running := true; running; time.Sleep(time.Millisecond) {
-			enforcer.joinsMu.Lock()
-			_, running = enforcer.joins[s.app]
-			enforcer.joinsMu.Unlock()
+		s.move(organizationID)
+		enforcer.DropOrganization(organizationID, s.app)
+		enforcer.Join(s.ctx, s.app, organizationID)
+		for warming := true; warming; time.Sleep(time.Millisecond) {
+			_, warming = enforcer.warming.Load(s.app)
 		}
 	}
 }
@@ -95,7 +93,7 @@ func (s *PolicySuite) join(enforcer *Enforcer, organizationID string) func() {
 // is done.
 func (s *PolicySuite) warmed(enforcer *Enforcer) func() {
 	return func() {
-		enforcer.Join(s.ctx, s.app, "", "")
+		enforcer.Join(s.ctx, s.app, "")
 		for warming := true; warming; time.Sleep(time.Millisecond) {
 			_, warming = enforcer.warming.Load(s.app)
 		}
@@ -111,7 +109,7 @@ func (s *PolicySuite) refreshed(enforcer *Enforcer) func() {
 }
 
 func (s *PolicySuite) move(organizationID string) {
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: organizationID}))
+	s.registerApp(s.store, s.app, organizationID)
 }
 
 // The move's own read is asked after the refresh already under way, so it is the one kept,
@@ -175,7 +173,7 @@ func (s *PolicySuite) TestARefreshKeepsWhenTheDecisionWasLastUsed() {
 }
 
 func (s *PolicySuite) TestARefreshThatFailsWithNoDecisionYetKeepsNothing() {
-	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(db.Close())
 	enforcer := s.newEnforcer(db, nil)

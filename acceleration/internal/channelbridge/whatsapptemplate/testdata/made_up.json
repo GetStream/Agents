@@ -1,0 +1,118 @@
+{
+  "data": [
+    {
+      "name": "order_update",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "UTILITY",
+      "parameter_format": "NAMED",
+      "components": [
+        {"type": "HEADER", "format": "TEXT", "text": "Hello {{first_name}}"},
+        {"type": "BODY", "text": "Your order {{order_number}} ships on {{ship_date}}."},
+        {"type": "BUTTONS", "buttons": [
+          {"type": "PHONE_NUMBER", "text": "Call us", "phone_number": "+15550000000"},
+          {"type": "QUICK_REPLY", "text": "Stop updates"}
+        ]}
+      ]
+    },
+    {
+      "name": "seasonal_promotion",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "MARKETING",
+      "parameter_format": "POSITIONAL",
+      "components": [
+        {"type": "HEADER", "format": "TEXT", "text": "Our {{1}} is on!"},
+        {"type": "BODY", "text": "Shop now through {{1}} and use code {{2}} to get {{3}} off of all merchandise."},
+        {"type": "FOOTER", "text": "Use the buttons below to manage your marketing subscriptions"},
+        {"type": "BUTTONS", "buttons": [
+          {"type": "QUICK_REPLY", "text": "Unsubscribe from Promos"},
+          {"type": "QUICK_REPLY", "text": "Unsubscribe from All"}
+        ]}
+      ]
+    },
+    {
+      "name": "seasonal_promotion",
+      "language": "de",
+      "status": "APPROVED",
+      "category": "MARKETING",
+      "parameter_format": "POSITIONAL",
+      "components": [
+        {"type": "BODY", "text": "Bis {{1}} mit dem Code {{2}} {{3}} sparen."}
+      ]
+    },
+    {
+      "name": "order_paused",
+      "language": "en_US",
+      "status": "PAUSED",
+      "category": "UTILITY",
+      "components": [{"type": "BODY", "text": "Your order {{1}} is on its way."}]
+    },
+    {
+      "name": "video_welcome",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "MARKETING",
+      "components": [
+        {"type": "HEADER", "format": "VIDEO"},
+        {"type": "BODY", "text": "Welcome to the store, {{1}}!"}
+      ]
+    },
+    {
+      "name": "store_location",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "UTILITY",
+      "components": [
+        {"type": "HEADER", "format": "LOCATION"},
+        {"type": "BODY", "text": "Your order is ready for pickup here."}
+      ]
+    },
+    {
+      "name": "track_order",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "UTILITY",
+      "components": [
+        {"type": "BODY", "text": "Your order {{1}} has shipped."},
+        {"type": "BUTTONS", "buttons": [
+          {"type": "URL", "text": "Track it", "url": "https://example.com/track?order={{1}}"}
+        ]}
+      ]
+    },
+    {
+      "name": "book_table",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "UTILITY",
+      "components": [
+        {"type": "BODY", "text": "Book a table for tonight."},
+        {"type": "BUTTONS", "buttons": [
+          {"type": "FLOW", "text": "Book now", "flow_action": "navigate", "navigate_screen": "BOOKING"}
+        ]}
+      ]
+    },
+    {
+      "name": "coupon",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "MARKETING",
+      "components": [
+        {"type": "BODY", "text": "Here is your coupon."},
+        {"type": "BUTTONS", "buttons": [
+          {"type": "COPY_CODE", "example": "250FF"}
+        ]}
+      ]
+    },
+    {
+      "name": "flash_sale",
+      "language": "en_US",
+      "status": "APPROVED",
+      "category": "MARKETING",
+      "components": [
+        {"type": "LIMITED_TIME_OFFER", "limited_time_offer": {"text": "Expiring offer!", "has_expiration": true}},
+        {"type": "BODY", "text": "Everything is half off."}
+      ]
+    }
+  ]
+}

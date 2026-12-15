@@ -113,8 +113,9 @@ func (s *ServerSuite) unreachableDatabase(logger *slog.Logger) string {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(unreachable.Close()) })
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Store:   unreachable, Logger: logger,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Store:       unreachable, Logger: logger,
 	})
 	s.Require().NoError(err)
 	listener := httptest.NewServer(server.Handler())
@@ -160,7 +161,7 @@ func (s *ServerSuite) TestAnAnswerThatIsNotOneDocumentIsOnlyStamped() {
 // timed makes one request and reports how long the caller waited for it, alongside the
 // answer.
 func (s *ServerSuite) timed(method, path string) (time.Duration, *http.Response, []byte) {
-	request, err := http.NewRequest(method, s.server.URL+path, nil)
+	request, err := http.NewRequest(method, s.serverClient.requestURL(s.server.URL, path), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 
@@ -203,7 +204,7 @@ func (s *ServerSuite) TestRollupThenStatsReportsTheCustomersUsage() {
 	s.recordTurn(s.base.Add(7*time.Minute), 1000, 360, false)
 
 	var rollup RollupResult
-	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/ops/stats/rollup",
+	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/manage/stats/rollup",
 		map[string]any{"granularity": "hourly", "from": s.from(), "to": s.to(time.Hour)}, &rollup))
 	s.Equal(GranularityHourly, rollup.Granularity)
 	s.Positive(rollup.BucketsWritten)
@@ -261,6 +262,27 @@ func (s *ServerSuite) TestStatsAreReportedPerModality() {
 	s.EqualValues(6400, synthesis[0].CostMicrosTotal, "cost is aggregated alongside usage")
 }
 
+// Defect: the statistics by model named the decision model behind the router's checks
+// (typesafe/jev-latest) as though the customer had chosen it.
+func (s *ServerSuite) TestTheDecisionModelsStatsAreNamedForWhatItDidAndKeepTheirModel() {
+	s.recordTurn(s.base.Add(5*time.Minute), 3000, 100, true)
+	s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
+		Modality: "decision_model", CustomerID: s.customerID(), Provider: "typesafe", Model: "jev-latest",
+		StartedAt: s.base.Add(6 * time.Minute), InputTokens: 443, OutputTokens: 21, Success: true,
+	}))
+	s.rollup(time.Hour)
+
+	checks := s.stats("decision_model", "", time.Hour)
+	s.Require().Len(checks, 1)
+	s.Equal("Guardrail and turn-taking checks", checks[0].Label)
+	s.Equal("typesafe", checks[0].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", checks[0].Model)
+
+	transcription := s.stats("stt", "", time.Hour)
+	s.Require().Len(transcription, 1)
+	s.Empty(transcription[0].Label, "a model the customer chose is shown as it is")
+}
+
 func (s *ServerSuite) TestStatsAreScopedToTheCallingCustomer() {
 	s.recordTurn(s.base.Add(5*time.Minute), 3000, 100, true)
 
@@ -293,7 +315,7 @@ func (s *ServerSuite) TestAnAppsBackendCannotRollUpAnotherAppsUsage() {
 	s.useApp(s.data.createApp())
 	window := map[string]any{"granularity": "hourly",
 		"from": s.base.Add(30 * time.Minute).Format(time.RFC3339), "to": s.to(time.Hour)}
-	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodPost, "/v1/ops/stats/rollup", window, nil),
+	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodPost, "/v1/manage/stats/rollup", window, nil),
 		"an app's backend is not staff")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPost, "/v1/stats/rollup", window, nil),
 		"the rollup is no longer an app's operation")
@@ -312,7 +334,7 @@ func (s *ServerSuite) TestDailyGranularityCollapsesTheHours() {
 	s.recordTurn(s.base.Add(6*time.Hour), 2000, 100, true)
 
 	var rollup RollupResult
-	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/ops/stats/rollup",
+	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/manage/stats/rollup",
 		map[string]any{"granularity": "daily", "from": s.from(), "to": s.to(24 * time.Hour)}, &rollup))
 	s.Equal(GranularityDaily, rollup.Granularity)
 
@@ -662,7 +684,7 @@ func (s *ServerSuite) TestSpendRefusesTheOldGroupByWhoAPIKey() {
 	status, message := s.serverClient.failure(http.MethodGet, path, nil)
 
 	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, "who:api_key is now named who:origin")
+	s.Contains(message, `the group_by value "who:api_key" is not accepted: use "who:origin"`)
 }
 
 func (s *ServerSuite) TestSpendByCategoryCountsARowInEach() {
@@ -700,7 +722,7 @@ func (s *ServerSuite) TestSpendForTheOrganizationIsServerSideOnly() {
 	status, failure := s.client.failure(http.MethodGet, path, nil)
 
 	s.Equal(http.StatusForbidden, status, failure)
-	s.Contains(failure, "server-side only")
+	s.Contains(failure, "only a server-side caller can call this operation")
 }
 
 var statisticsPaths = []string{"/v1/turns/stats?", "/v1/stt/stats?", "/v1/llm/stats/tags?key=project&", "/v1/stats/spend?"}
@@ -717,7 +739,7 @@ func (s *ServerSuite) TestStatisticsRefuseAnHourlyWindowWiderThan31Days() {
 		status, message := s.serverClient.failure(http.MethodGet, path+"granularity=hourly&"+windowQuery(from, s.base), nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Contains(message, "hourly statistics cover at most 31 days, and from and to span 32 days", path)
+		s.Contains(message, `the window is 32 days long: with granularity "hourly", it must be 31 days or shorter`, path)
 	}
 }
 
@@ -728,7 +750,7 @@ func (s *ServerSuite) TestStatisticsRefuseADailyWindowWiderThan400Days() {
 		status, message := s.serverClient.failure(http.MethodGet, path+"granularity=daily&"+windowQuery(from, s.base), nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Contains(message, "daily statistics cover at most 400 days, and from and to span 401 days", path)
+		s.Contains(message, `the window is 401 days long: with granularity "daily", it must be 400 days or shorter`, path)
 	}
 }
 
@@ -739,7 +761,7 @@ func (s *ServerSuite) TestStatisticsWithoutGranularityGetTheHourlyLimit() {
 		status, message := s.serverClient.failure(http.MethodGet, path+windowQuery(from, s.base), nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Contains(message, "hourly statistics cover at most 31 days, and from and to span 32 days", path)
+		s.Contains(message, `the window is 32 days long: with granularity "hourly", it must be 31 days or shorter`, path)
 	}
 }
 
@@ -801,7 +823,7 @@ func (s *ServerSuite) TestStatisticsRefuseAWindowEndingInTheFutureAboveTheirLimi
 			path+"granularity=daily&"+windowQuery(now.Add(-401*day), now.Add(30*day)), nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Contains(message, "daily statistics cover at most 400 days", path)
+		s.Contains(message, `with granularity "daily", it must be 400 days or shorter`, path)
 	}
 }
 
@@ -812,7 +834,7 @@ func (s *ServerSuite) TestStatisticsRefuseAWindowFromTheZeroTime() {
 		status, message := s.serverClient.failure(http.MethodGet, path+windowQuery(time.Time{}, s.base), nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Regexp(`and from and to span [1-9][0-9]* days`, message, path)
+		s.Regexp(`the window is [1-9][0-9]* days long`, message, path)
 	}
 }
 
@@ -825,13 +847,13 @@ func (s *ServerSuite) to(after time.Duration) string {
 
 // rollup writes the buckets for the window, which is what the stats endpoints read.
 func (s *ServerSuite) rollup(window time.Duration) {
-	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/ops/stats/rollup",
+	s.Require().Equal(http.StatusOK, s.ops().do(http.MethodPost, "/v1/manage/stats/rollup",
 		map[string]any{"from": s.from(), "to": s.to(window)}, nil))
 }
 
-// ops is Stream staff's tooling, which runs the rollup with the ops key and no app.
+// ops is Stream staff's tooling, which runs the rollup with a Manage JWT and no app.
 func (s *ServerSuite) ops() *testClient {
-	return &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	return s.staffClient()
 }
 
 // stats reads one modality's buckets over the window.

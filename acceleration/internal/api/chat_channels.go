@@ -6,12 +6,14 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -22,7 +24,7 @@ import (
 // A channel of a type an agent config names (store.AgentConfig.Channels.Chat), such as a team's
 // group channel, is answered by the Router itself, as a thread channel is:
 //
-//	message.new, no source, in callouts:team-1          receiveMessageEvent, receiveChatInbound
+//	message.new, no router's mark, in callouts:team-1   receiveMessageEvent, receiveChatInbound
 //	  addressedIn: the hook's app's own customer has a    a shared app, a type no config names,
 //	    config naming callouts (chatChannelConfig),         a failed read: nothing
 //	    mentioning the agent when it answers only its       no mention there: nothing; the
@@ -126,10 +128,10 @@ func inHandle(r rune) bool {
 // chatChannelConfig is the agent config that answers in the channel of a message of a type
 // other than agent: the one of the hook's app's own customer naming the type. The channel's
 // custom data is not read: whoever makes a channel decides what is on it. An app every customer
-// shares, the deployment's in deployment mode, has no customer of its own (configOwnerOf), so
+// shares, the deployment's in deployment mode, has no customer of its own (resolveConfigOwner), so
 // none of them answers there.
 func (s *Server) chatChannelConfig(ctx context.Context, origin hookOrigin, event messageEvent) (store.AgentConfig, bool, error) {
-	owner, scoped := s.configOwnerOf(origin)
+	owner, scoped := s.resolveConfigOwner(origin)
 	if s.store == nil || !scoped {
 		return store.AgentConfig{}, false, nil
 	}
@@ -181,7 +183,7 @@ func (s *Server) answerChatChannel(ctx context.Context, origin hookOrigin, event
 // (store.ChannelTurns.Take), and a message that arrives while another router answers waits
 // for it, so the session opened for it reads that router's reply from the channel.
 func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, config store.AgentConfig, cid string, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 	holder := uuid.NewString()
 	if err := takeTurn(ctx, func(ctx context.Context) (bool, error) {
@@ -204,6 +206,47 @@ func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, c
 		})
 }
 
+// chatWriterKind returns the caller kind of the person who wrote the message: guest for a guest the
+// router minted, else the kind of their Chat role. An empty role is read from Chat. If a read
+// fails, the writer is a guest and the router still answers.
+func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *getstream.Stream, event messageEvent) auth.Kind {
+	writer := event.Message.User
+	minted, err := s.guestUser(ctx, customerID, writer.ID, auth.KindAuthenticated)
+	if err != nil {
+		if s.chatWriterLogs.Due("minted\x00"+customerID, time.Minute) {
+			s.logger.Warn("could not read whether the router minted a Chat user, so the router answers them as a guest",
+				"user", writer.ID, "app_id", customerID, "error", err)
+		}
+		return auth.KindGuest
+	}
+	if minted {
+		return auth.KindGuest
+	}
+	role := writer.Role
+	if role == "" {
+		if role, err = conversation.UserRole(ctx, client, writer.ID); err != nil && s.chatWriterLogs.Due("role\x00"+customerID, time.Minute) {
+			s.logger.Warn("could not read the role of a Chat user, so the router answers them as a guest",
+				"user", writer.ID, "app_id", customerID, "error", err)
+		}
+	}
+	return chatRoleKind(role)
+}
+
+// chatRoleKind is the caller kind of a Chat user with the role given. A role the router cannot
+// read is a guest's, so a person nobody can name never gets more than a guest may use.
+func chatRoleKind(role string) auth.Kind {
+	switch role {
+	case guestRole, "":
+		return auth.KindGuest
+	case "anonymous":
+		return auth.KindAnonymous
+	default:
+		// On purpose: any other role is one only the app's backend can give, so its user signed in.
+		// A built-in role Chat adds later for people who did not sign in needs a case here.
+		return auth.KindAuthenticated
+	}
+}
+
 // chatChannelSession opens the Router's own session on the channel cid, under the config that
 // answers in its type. It writes as the Stream user whose id is the config's, named after it,
 // made when the app has none: one user per agent, whichever channel of the type it is in.
@@ -220,6 +263,7 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 	spec.ConversationID, spec.Dispatched = cid, true
 	spec.AgentID = config.ID
 	spec.Attribution = chatHookAttribution(event)
+	spec.ForPerson(s.chatWriterKind(ctx, config.CustomerID, bound.Client, event))
 	opening := conversation.RouterOpensDispatched(ctx, cid)
 	if config.AnswersOnlyMentionsIn(event.ChannelType) {
 		// What was written since the last reply without mentioning the agent was never answered:
@@ -228,6 +272,7 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 			return mentions(config, text, mentioned)
 		})
 	}
+	spec.Origin = session.OriginRouter
 	opened, err := s.sessions.Create(opening, spec)
 	if err != nil {
 		return nil, err

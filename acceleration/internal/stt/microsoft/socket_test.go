@@ -336,3 +336,162 @@ func (s *MicrosoftSocketSuite) TestClosingGivesUpOnAServerThatNeverAnswers() {
 	s.Less(time.Since(closing), 3*time.Second, "a silent server should not hold up a hangup")
 	s.Equal("in a quiet", s.finalText(provider), "what was heard is still settled on hangup")
 }
+
+func (s *MicrosoftSocketSuite) TestHandshakeAbortsImmediatelyOnContextCancel() {
+	upgrader := websocket.Upgrader{}
+	block := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		<-block
+	}))
+	defer func() {
+		close(block)
+		server.Close()
+	}()
+
+	provider, err := New(Options{
+		Endpoint:         server.URL,
+		APIKey:           "test-key",
+		HandshakeTimeout: 30 * time.Second,
+	})
+	s.Require().NoError(err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = provider.Start(ctx)
+	s.Require().Error(err)
+	s.Less(time.Since(start), 2*time.Second, "cancelled handshake must not wait out HandshakeTimeout")
+	s.Nil(provider.Client())
+}
+
+func (s *MicrosoftSocketSuite) TestCloseWakesImmediatelyWhenSocketDropsMidFlush() {
+	provider, conn := s.connect(Options{FlushTimeout: 10 * time.Second, TurnGrace: time.Hour})
+
+	provider.handleMessage(delta("in progress"))
+	s.speak(provider, []int16{1, 2, 3})
+
+	// Drop the socket once Close sends its commit instead of answering it.
+	go func() {
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var frame clientMessage
+			if json.Unmarshal(raw, &frame) == nil && frame.Type == clientTypeCommit {
+				_ = conn.Close()
+				return
+			}
+		}
+	}()
+
+	closing := time.Now()
+	s.Require().NoError(provider.Close())
+	s.Less(time.Since(closing), 2*time.Second, "Close must wake when readLoop exits instead of waiting out FlushTimeout")
+}
+
+func (s *MicrosoftSocketSuite) TestCloseDoesNotDeadlockOnFullEventsBufferWithUnsettledWords() {
+	provider, _ := s.connect(Options{FlushTimeout: 200 * time.Millisecond, TurnGrace: time.Hour})
+	// Drain Connected so the loop below fills all 64 slots cleanly.
+	<-provider.Events()
+
+	for range 64 {
+		provider.emitter.Send(stt.Transcript{Text: "fill", Mode: stt.ModeReplacement})
+	}
+	provider.mu.Lock()
+	provider.finalized = "unsettled tail"
+	provider.mu.Unlock()
+
+	closed := make(chan error, 1)
+	go func() {
+		closed <- provider.Close()
+	}()
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close deadlocked in publishWhatIsLeft on a full Events buffer")
+	}
+}
+
+func (s *MicrosoftSocketSuite) TestFatalServerErrorStopsReadLoopWithoutSpuriousReadError() {
+	provider, conn := s.connect(Options{FlushTimeout: 10 * time.Second})
+
+	s.say(conn, `{"type":"error","error":{"message":"session expired"}}`)
+	_ = conn.Close()
+
+	var errs []stt.Error
+	deadline := time.After(2 * time.Second)
+	for len(errs) == 0 {
+		select {
+		case ev := <-provider.Events():
+			if e, ok := ev.(stt.Error); ok {
+				errs = append(errs, e)
+			}
+		case <-deadline:
+			s.FailNow("timed out waiting for fatal server error")
+		}
+	}
+	provider.mu.Lock()
+	readDone := provider.readDone
+	provider.mu.Unlock()
+	select {
+	case <-readDone:
+	case <-time.After(2 * time.Second):
+		s.FailNow("readLoop did not exit after fatal server error")
+	}
+
+	s.Require().NoError(provider.Close())
+	for ev := range provider.Events() {
+		if e, ok := ev.(stt.Error); ok {
+			errs = append(errs, e)
+		}
+	}
+	s.Require().Len(errs, 1, "fatal server error must stop readLoop without a trailing read error")
+	s.Equal("server", errs[0].Context)
+	s.True(errs[0].Fatal)
+}
+
+func (s *MicrosoftSocketSuite) TestCloseWaitsForInFlightTurnGraceCommitAfterEarlierTurn() {
+	provider, conn := s.connect(Options{FlushTimeout: 5 * time.Second, TurnGrace: 30 * time.Millisecond})
+
+	// Turn 1 settles via TurnGrace, leaving a boundary token in s.settled.
+	s.speak(provider, []int16{1, 2, 3})
+	s.Equal(clientTypeAppend, s.nextFrame(conn).Type)
+	s.say(conn, `{"type":"conversation.item.input_audio_transcription.delta","delta":"First"}`)
+	s.Equal(clientTypeCommit, s.nextFrame(conn).Type)
+	s.say(conn, `{"type":"conversation.item.input_audio_transcription.completed","transcript":"First."}`)
+	s.Require().Equal("First.", s.nextFinal(provider))
+
+	// Turn 2 commits via TurnGrace, then Close arrives before the server answers.
+	s.speak(provider, []int16{4, 5, 6})
+	s.Equal(clientTypeAppend, s.nextFrame(conn).Type)
+	s.say(conn, `{"type":"conversation.item.input_audio_transcription.delta","delta":"Second"}`)
+	s.Equal(clientTypeCommit, s.nextFrame(conn).Type)
+
+	closed := make(chan error, 1)
+	go func() {
+		closed <- provider.Close()
+	}()
+
+	// Wait briefly to confirm Close does not consume Turn 1's stale token, then answer Turn 2.
+	select {
+	case <-closed:
+		s.FailNow("Close returned early using Turn 1's stale settled token")
+	case <-time.After(60 * time.Millisecond):
+	}
+	s.say(conn, `{"type":"conversation.item.input_audio_transcription.completed","transcript":"Second finalized."}`)
+
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close did not return after Turn 2 completed")
+	}
+	s.Equal("Second finalized.", s.finalText(provider))
+}

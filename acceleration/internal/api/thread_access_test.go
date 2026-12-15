@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -24,8 +25,8 @@ import (
 // Who may name a thread channel. Only the customer's backend, or the Router's own message
 // hook (threadhooks.go), holds a session on one. An end user's device naming one, by its
 // agent id or by any other way into a session, is answered exactly as for an id no thread
-// channel has, so nothing it is told says the thread exists. A device names no agent id at
-// all (errDeviceAgentID), so by its agent id it is refused alike. The tests below compare the
+// channel has, so nothing it is told says the thread exists. Only a backend may send agent_id,
+// so a device naming one by its agent id is refused alike. The tests below compare the
 // two answers; SlackChannelSuite's own tests are the backend and the hook still working.
 
 // TestADeviceNamingAThreadChannelsAgentIDIsRefusedAsForAnUnknownOne: a device's text session
@@ -160,7 +161,7 @@ func (s *SlackChannelSuite) TestADevicesSocketNamingAThreadChannelWritesNoTransc
 	named := s.socketRefusal(channel)
 	guessed := s.socketRefusal(unknown)
 
-	s.Equal(errDeviceAgentID.Message, named["error"])
+	s.Equal(deviceRefusal("agent_id").Message, named["error"])
 	s.Equal(guessed, named)
 	s.False(s.transcribed.opened(chatlog.ChannelType+":"+channel), "the thread channel holds no transcript of the device's socket")
 }
@@ -216,7 +217,7 @@ func (s *SlackChannelSuite) TestNoRequestReadsAThreadChannelsMessages() {
 	s.Equal(http.StatusForbidden, s.readConversation(s.client, channel, "/messages").status)
 	read := s.readConversation(s.serverClient, channel, "/messages")
 	s.Equal(http.StatusBadRequest, read.status)
-	s.Equal("invalid conversation channel", read.error.Message)
+	s.Equal("the conversation channel is not valid", read.error.Message)
 }
 
 // TestReadingACommandInAThreadChannelIsAnsweredAsForAnUnknownChannel.
@@ -266,9 +267,9 @@ func (s *SlackChannelSuite) TestABackendDoesNotForkAThreadChannelsRunningSession
 		ForkSessionRequest{Messages: pointerTo(false)})
 
 	s.Equal(http.StatusBadRequest, carried)
-	s.Equal("a thread channel's conversation is not forked", carriedFailure)
+	s.Equal("the conversation of a thread channel cannot be forked", carriedFailure)
 	s.Equal(http.StatusBadRequest, fresh)
-	s.Equal("a thread channel's conversation is not forked", freshFailure)
+	s.Equal("the conversation of a thread channel cannot be forked", freshFailure)
 }
 
 // TestABackendDoesNotForkAThreadChannelsSessionThatEnded: from its stored row either. The
@@ -281,7 +282,7 @@ func (s *SlackChannelSuite) TestABackendDoesNotForkAThreadChannelsSessionThatEnd
 		ForkSessionRequest{Messages: pointerTo(false)})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("a thread channel's conversation is not forked", failure)
+	s.Equal("the conversation of a thread channel cannot be forked", failure)
 }
 
 // TestABackendDoesNotReopenAThreadChannelsSessionThatEnded: a chat that ended is carried on
@@ -295,7 +296,7 @@ func (s *SlackChannelSuite) TestABackendDoesNotReopenAThreadChannelsSessionThatE
 		CreateResponseRequest{Text: "and the deploy?"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("invalid conversation channel", failure)
+	s.Equal("the conversation channel is not valid", failure)
 }
 
 // TestASessionIsNotNamedAfterAThreadChannel: a session's channel is named after it, so an id a
@@ -324,6 +325,8 @@ func (s *SlackChannelSuite) TestADeviceNamingItsSessionAfterAThreadChannelIsAnsw
 	named := s.answerTo(s.client, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &s.config.Name, Id: &channel})
 	guessed := s.answerTo(s.client, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &s.config.Name, Id: &unknown})
 	folded := s.answerTo(s.client, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &s.config.Name, Id: &shouted})
+	guessed.error.Message = strings.ReplaceAll(guessed.error.Message, unknown, channel)
+	folded.error.Message = strings.ReplaceAll(folded.error.Message, shouted, channel)
 
 	s.Equal(http.StatusConflict, named.status)
 	s.Equal(named, guessed)
@@ -339,6 +342,7 @@ func (s *SlackChannelSuite) TestADevicesSocketNamingItsSessionAfterAThreadChanne
 
 	named := s.socketAnswer(map[string]any{"id": channel})
 	guessed := s.socketAnswer(map[string]any{"id": unknown})
+	guessed["error"] = strings.ReplaceAll(fmt.Sprint(guessed["error"]), unknown, channel)
 
 	s.Equal("error", named["type"], "the socket answered %v", named)
 	s.Equal(named, guessed)
@@ -445,7 +449,9 @@ func (s *SlackChannelSuite) unreadableLink(channel string) {
 // session has: not found, with the same error.
 func (s *SlackChannelSuite) answeredAsUnknown(method, path, held string, body any) {
 	thread := s.answerTo(s.client, method, strings.Replace(path, "%s", held, 1), body)
-	guessed := s.answerTo(s.client, method, strings.Replace(path, "%s", s.utils.uuid(), 1), body)
+	unknown := s.utils.uuid()
+	guessed := s.answerTo(s.client, method, strings.Replace(path, "%s", unknown, 1), body)
+	guessed.error.Message = strings.ReplaceAll(guessed.error.Message, unknown, held)
 
 	s.Equal(guessed, thread)
 	s.Equal(http.StatusNotFound, thread.status)
@@ -481,7 +487,7 @@ func (s *SlackChannelSuite) answerTo(client *testClient, method, path string, bo
 // with no channel_threads row is not this path (spec_test.go TestASessionNamedLikeAThreadChannelIsNoThread).
 func (s *SlackChannelSuite) TestAThreadTheMessageHookOpensIsSharedAndOffersNoCallerConnection() {
 	s.config.Connectors = append(s.config.Connectors, store.ConnectorBinding{
-		Name: "mine", ConnectorID: "slack_bot",
+		Name: "mine", ConnectorID: "slack",
 		Connection: store.ConnectionBinding{Type: "session"},
 	})
 	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
@@ -529,8 +535,8 @@ draining:
 func (s *SlackChannelSuite) TestAHookStartedReplyIsMarkedHookChat() {
 	// No key opened the thread channel's session: the message hook did, for its sender.
 	organization := s.RouterSuite.app.organization.ID
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: s.customerID(), OrganizationID: organization}))
-	s.Require().NoError(s.store.OrganizationTiers.Upsert(context.Background(), &store.OrganizationTier{OrganizationID: organization, Tier: "tier-a", SeenAt: time.Now()}))
+	s.Require().NoError(s.store.Organizations.Upsert(context.Background(), &store.Organization{ID: organization, Name: s.RouterSuite.app.organization.Name, Tier: "tier-a"}))
+	s.Require().NoError(s.store.Apps.Upsert(context.Background(), &store.App{ID: s.customerID(), OrganizationID: organization, Name: s.RouterSuite.app.app.Name}))
 	s.holdHandOffs()
 	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
 	data, foundChannel := s.chat.Channel(channel)
@@ -573,7 +579,7 @@ func (s *SlackChannelSuite) refused(asked CreateSessionRequest) string {
 	s.Require().Equal(http.StatusForbidden, status, string(body))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered))
-	s.Require().Equal(errDeviceAgentID.Message, answered.Error.Message)
+	s.Require().Equal(deviceRefusal("agent_id").Message, answered.Error.Message)
 	return answered.Error.Message
 }
 

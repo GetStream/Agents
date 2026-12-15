@@ -383,7 +383,8 @@ func (s *ForwarderSuite) TestStreamEventsReachAStreamDestination() {
 	})
 	forwarder := s.forwarder(target.Client())
 	organization, app := "organization-"+uuid.NewString(), "customer-"+uuid.NewString()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: app, OrganizationID: organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, organization))
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: organization, Name: app}))
 	destination := store.EventDestination{
 		ID: uuid.NewString(), CustomerID: app, ConnectorID: store.StreamSource, URL: target.URL, Forward: store.ForwardAll,
 	}

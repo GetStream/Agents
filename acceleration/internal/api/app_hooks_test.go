@@ -12,9 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
@@ -41,6 +40,31 @@ type AppHooksSuite struct {
 
 func TestAppHooksSuite(t *testing.T) {
 	runSuite(t, new(AppHooksSuite))
+}
+
+// ShadowAppHooksSuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of AppHooksSuite in
+// which enforce refuses a guest its own incognito session.
+type ShadowAppHooksSuite struct{ AppHooksSuite }
+
+func TestShadowAppHooksSuite(t *testing.T) {
+	shadow := new(ShadowAppHooksSuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowAppHooksSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAnotherUsersMessageReachesNoGuestsIncognitoSessionOfAConfigsAgent",
+		"TestAnotherUsersMessageIsNeverAnsweredInAGuestsIncognitoSession")
+	s.AppHooksSuite.BeforeTest(suiteName, testName)
+}
+
+// incognitoFor is who opens guest's incognito session. In enforce a guest has no session.incognito, so its backend opens
+// it. In shadow the guest opens its own.
+func (s *AppHooksSuite) incognitoFor(guest *testClient) *testClient {
+	if s.enforced() {
+		return s.serverClient.actingFor(guest)
+	}
+	return guest
 }
 
 func (s *AppHooksSuite) SetupSuite() {
@@ -81,7 +105,9 @@ func (s *AppHooksSuite) appPath(hook string) string {
 func (s *AppHooksSuite) hook(path, body, secret, apiKey string) int {
 	request := s.request(path, body, sign(body, secret))
 	if apiKey != "" {
-		request.Header.Set(auth.APIKeyHeader, apiKey)
+		q := request.URL.Query()
+		q.Set(auth.APIKeyParam, apiKey)
+		request.URL.RawQuery = q.Encode()
 	}
 	response, err := s.server.Client().Do(request)
 	s.Require().NoError(err)
@@ -159,8 +185,7 @@ func (s *AppHooksSuite) TestAGuestsMessageReachesOnlyItsOwnSessionOfASharedAgent
 	agentID := "agent-" + s.utils.uuid()
 	alice, bob := s.data.createGuest(), s.data.createGuest()
 	open := func(guest *testClient) Session {
-		backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
-		backend.header.Set(auth.UserHeader, guest.userID)
+		backend := s.serverClient.actingFor(guest)
 		return backend.createSession(CreateSessionRequest{AgentId: &agentID, Agent: &config.Name})
 	}
 	alices, bobs := open(alice), open(bob)
@@ -192,7 +217,7 @@ func (s *AppHooksSuite) TestAnotherUsersMessageReachesNoGuestsIncognitoSessionOf
 	defer release()
 	alice, bob := s.data.createGuest(), s.data.createGuest()
 
-	alices := alice.createSession(CreateSessionRequest{Agent: &config.Name, Incognito: pointerTo(true)})
+	alices := s.incognitoFor(alice).createSession(CreateSessionRequest{Agent: &config.Name, Incognito: pointerTo(true)})
 
 	s.Regexp(routerMadeAgentID, alices.AgentId, "an incognito session runs under the config's agent id")
 	s.Equal(http.StatusOK, s.fromApp(s.appPath("/v1/chat/hooks/stream"), s.writtenBy(bob.userID, "agent:"+agentID, "is my order on its way?")))
@@ -208,7 +233,7 @@ func (s *AppHooksSuite) TestAnotherUsersMessageIsNeverAnsweredInAGuestsIncognito
 		Identity: store.AgentIdentity{AgentID: agentID}}
 	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 	alice, bob := s.data.createGuest(), s.data.createGuest()
-	alices := alice.createSession(CreateSessionRequest{Agent: &config.Name, Incognito: pointerTo(true)})
+	alices := s.incognitoFor(alice).createSession(CreateSessionRequest{Agent: &config.Name, Incognito: pointerTo(true)})
 	ask := func(text string) {
 		s.Require().Equal(http.StatusAccepted, alice.do(http.MethodPost, "/v1/agents/sessions/"+alices.Id+"/responses",
 			CreateResponseRequest{Text: text, RequestId: pointerTo(s.utils.uuid())}, nil))

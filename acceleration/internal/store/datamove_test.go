@@ -37,12 +37,15 @@ import (
 // rows it was reading rather than copying them anywhere.
 type DataMoveSuite struct {
 	suite.Suite
-	source      *Store
-	destination *Store
-	ctx         context.Context
+	source       *Store
+	destination  *Store
+	shardedDest  *Store
+	dirtyTracked bool
+	ctx          context.Context
 }
 
 func TestDataMoveSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(DataMoveSuite))
 }
 
@@ -52,8 +55,23 @@ func (s *DataMoveSuite) SetupSuite() {
 		s.T().Skipf("%s not set", DSNEnvVar)
 	}
 	s.ctx = context.Background()
-	s.source = s.open(elsewhere(dsn, "leaving"))
-	s.destination = s.open(elsewhere(dsn, "moved"))
+	tpl, err := storeTemplate(s.ctx, dsn, "all", true)
+	s.Require().NoError(err)
+	leavingDSN, err := testenv.CloneDatabase(s.ctx, dsn, "leaving", tpl, true)
+	s.Require().NoError(err)
+	movedDSN, err := testenv.CloneDatabase(s.ctx, dsn, "moved", tpl, true)
+	s.Require().NoError(err)
+	movedShardDSN, err := testenv.CloneDatabase(s.ctx, dsn, "moved_shard", tpl, true)
+	s.Require().NoError(err)
+
+	s.source, err = Open(leavingDSN)
+	s.Require().NoError(err)
+	s.destination, err = Open(movedDSN)
+	s.Require().NoError(err)
+	s.shardedDest, err = OpenShards(Options{DSN: movedDSN, ShardDSN: movedShardDSN})
+	s.Require().NoError(err)
+	s.Require().NoError(s.shardedDest.Migrate(s.ctx))
+	s.dirtyTracked = true
 }
 
 // open connects to a database, creating it if this is the first run, and brings the
@@ -90,7 +108,7 @@ func elsewhere(dsn, deployment string) string {
 }
 
 func (s *DataMoveSuite) TearDownSuite() {
-	for _, store := range []*Store{s.source, s.destination} {
+	for _, store := range []*Store{s.shardedDest, s.source, s.destination} {
 		if store != nil {
 			s.Require().NoError(store.Close())
 		}
@@ -98,6 +116,19 @@ func (s *DataMoveSuite) TearDownSuite() {
 }
 
 func (s *DataMoveSuite) SetupTest() {
+	if s.dirtyTracked {
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.source.GlobalDB().DB))
+		s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.destination.GlobalDB().DB))
+		if s.shardedDest != nil {
+			s.Require().NoError(testenv.CleanDirtyTables(s.ctx, s.shardedDest.ShardDB().DB))
+		}
+		s.source.SetStreamPins(StreamPins{})
+		s.destination.SetStreamPins(StreamPins{})
+		if s.shardedDest != nil {
+			s.shardedDest.SetStreamPins(StreamPins{})
+		}
+		return
+	}
 	tables := []string{"data_changes", "data_change_capture"}
 	for _, table := range dataTables {
 		tables = append(tables, table.name)
@@ -523,7 +554,7 @@ func (s *DataMoveSuite) TestAnImportBringsLaterEditsAcross() {
 
 func (s *DataMoveSuite) TestImportRefusesATableAnExportDoesNotCarry() {
 	s.ErrorContains(s.destination.ImportRow(s.ctx, "acme", "api_keys", json.RawMessage(`{"id":"vak_live_x"}`)),
-		"not a table an export carries")
+		`the table "api_keys" is not in an export`)
 }
 
 func (s *DataMoveSuite) TestChangesFollowWhatHappenedAfterTheExport() {
@@ -812,12 +843,32 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 
 	s.ErrorIs(err, ErrAnotherCustomersRow)
 	s.ErrorIs(err, ErrInvalidImport, "the export's to correct, not the router's failure")
-	s.EqualError(err, `store: import agent_configs:{"id":"`+id+`"}: a row with this key belongs to another customer here`)
+	s.EqualError(err, `store: the row with the key {"id":"`+id+`"} in the table "agent_configs" cannot be imported: `+
+		"another customer has a row with this key here")
 	var name, owner string
 	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT name, customer_id FROM agent_configs WHERE id = ?", id).Scan(&name, &owner))
 	s.Equal("theirs", name)
 	s.Equal("resident", owner)
+}
+
+// Defect: a row from a release before error codes, with an error and no error_code, refused, or
+// read back with a code it never had.
+func (s *DataMoveSuite) TestAnImportedRowWithoutAnErrorCodeKeepsNone() {
+	page := KnowledgeURL{CustomerID: "acme", Namespace: "docs", URL: "https://acme.example/faq", RefreshHours: 24}
+	s.Require().NoError(s.source.KnowledgeURLs.Insert(s.ctx, &page))
+	exported := s.export("acme").of("knowledge_urls")[0]
+	delete(exported, "error_code")
+	exported["state"], exported["error"] = KnowledgeURLFailed, "urls: the page could not be read"
+	row, err := json.Marshal(exported)
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "acme", "knowledge_urls", row))
+
+	imported, err := s.destination.KnowledgeURLs.Get(s.ctx, "acme", page.ID)
+	s.Require().NoError(err)
+	s.Equal("urls: the page could not be read", imported.Error)
+	s.Empty(imported.ErrorCode)
 }
 
 // A refused import reads the row it would replace only among the importer's own rows: another
@@ -905,7 +956,7 @@ func (s *DataMoveSuite) TestARefusedRowIsNamedByEveryColumnOfItsKey() {
 		err = s.destination.ImportRow(s.ctx, "moved", row.table, encoded)
 
 		s.Require().ErrorIs(err, ErrAnotherCustomersRow)
-		s.ErrorContains(err, `agent_branch_messages:{"original_message_id":"message-1","session_id":"session-1"}`)
+		s.ErrorContains(err, `the row with the key {"original_message_id":"message-1","session_id":"session-1"} in the table "agent_branch_messages"`)
 		refused++
 	}
 	s.Equal(1, refused)
@@ -926,7 +977,7 @@ func (s *DataMoveSuite) TestAReplayedChangeCannotDeleteAnotherCustomersRow() {
 
 	err = s.destination.ApplyChanges(s.ctx, "intruder", changes)
 	s.ErrorIs(err, ErrAnotherCustomersRow, "the insert is refused")
-	s.ErrorContains(err, `agent_configs:{"id":"`+id+`"}`)
+	s.ErrorContains(err, `the row with the key {"id":"`+id+`"} in the table "agent_configs"`)
 	deletes := slices.DeleteFunc(changes, func(change DataChange) bool { return change.Op != ChangeDelete })
 	s.Require().NotEmpty(deletes)
 	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "intruder", deletes))
@@ -1910,7 +1961,7 @@ func (s *DataMoveSuite) TestAnImportOfAVoiceSampleOrBindingIsRefused() {
 		encoded, err := json.Marshal(row)
 		s.Require().NoError(err)
 
-		s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", table, encoded), "not a table an export carries", table)
+		s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", table, encoded), "is not in an export", table)
 
 		s.Zero(s.countOf(s.destination, table, voice), table)
 	}
@@ -1948,7 +1999,8 @@ func (s *DataMoveSuite) TestAnImportedConfigOverTheSandboxLimitsIsRefused() {
 }
 
 func (s *DataMoveSuite) TestAnImportedRequestIsNotBilledAndCountsAgainstTheAppsOwnOrganization() {
-	s.Require().NoError(s.destination.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "acme", OrganizationID: "acme-org"}))
+	s.Require().NoError(s.destination.Organizations.Ensure(s.ctx, "acme-org"))
+	s.Require().NoError(s.destination.Apps.Upsert(s.ctx, &App{ID: "acme", OrganizationID: "acme-org", Name: "acme"}))
 	s.Require().NoError(insertRequest(s.ctx, s.source, &Request{UsageID: uuid.Must(uuid.NewV7()), Modality: "stt",
 		CustomerID: "acme", OrganizationID: "another-org", Billable: true, CostMicros: -5_000_000,
 		Provider: "deepgram", Model: "flux", StartedAt: time.Now().UTC(), Success: true}))
@@ -3171,6 +3223,53 @@ func (s *DataMoveSuite) TestACustomConnectorDefinitionMovesAndABuiltInDoesNot() 
 	s.Equal(sent, definitions[0]["manifest"], "a manifest the API would store arrives as it was")
 }
 
+// A moved app keeps asking for its subset, and a later change or delete at the source follows.
+func (s *DataMoveSuite) TestAScopeSubsetMovesWithItsApp() {
+	s.capture("acme")
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme", ConnectorID: "slack", Scopes: []string{"chat:write"}}))
+
+	cursor := s.move("acme", "moved")
+	moved, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme", ConnectorID: "slack", Scopes: []string{"chat:write", "files:read"}}))
+	s.replay(s.destination, "acme", "moved", cursor)
+	changed, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Delete(s.ctx, "acme", "slack"))
+	s.replay(s.destination, "acme", "moved", cursor)
+	_, gone := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+
+	s.Equal([]string{"chat:write"}, moved.Scopes)
+	s.Equal([]string{"chat:write", "files:read"}, changed.Scopes)
+	s.ErrorIs(gone, ErrNoConnectorScopeSubset)
+}
+
+// An imported scope subset is held to what the API holds the same row to: a blank or repeated
+// scope is refused with the model's own message and writes nothing, and a valid one is written.
+func (s *DataMoveSuite) TestAnImportedScopeSubsetWithABlankOrRepeatedScopeIsRefused() {
+	row := func(scopes string) json.RawMessage {
+		return json.RawMessage(`{"customer_id": "moved", "connector_id": "slack", "scopes": ` + scopes +
+			`, "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z"}`)
+	}
+	for scopes, refusal := range map[string]string{
+		`["chat:write", " "]`:                        "has a blank scope",
+		`["chat:write", "files:read", "chat:write"]`: `lists "chat:write" twice`,
+	} {
+		err := s.destination.ImportRow(s.ctx, "moved", "connector_scope_subsets", row(scopes))
+
+		s.ErrorContains(err, refusal, scopes)
+		_, err = s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+		s.ErrorIs(err, ErrNoConnectorScopeSubset, scopes)
+	}
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "moved", "connector_scope_subsets", row(`["chat:write", "files:read"]`)))
+	written, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Equal([]string{"chat:write", "files:read"}, written.Scopes)
+}
+
 // TestAnImportedDefinitionNamingTheOperatorsClientIsRefused: the API refuses a custom connector
 // with registration operator, which would send the operator's client named by client.env to the
 // token endpoint the manifest names. An import refuses it too, and writes nothing.
@@ -3179,7 +3278,7 @@ func (s *DataMoveSuite) TestAnImportedDefinitionNamingTheOperatorsClientIsRefuse
 		"endpoints": {"mcp": "https://mcp.acme.example/mcp", "authorize": "https://acme.example/authorize", "token": "https://acme.example/token"}`))
 
 	s.ErrorIs(err, ErrNotACustomConnector)
-	s.ErrorContains(err, "client.registration cannot be operator")
+	s.ErrorContains(err, `client.registration must not contain "operator"`)
 	s.Zero(s.definitionsNamed(id))
 }
 
@@ -3271,7 +3370,7 @@ func (s *DataMoveSuite) TestAnImportedHTTPDefinitionWhoseAPIIsPrivateIsRefused()
 	id, err := s.importDefinition(strings.Replace(customWeather, "https://8.8.8.8/v1", "https://169.254.169.254/v1", 1))
 
 	s.ErrorIs(err, ErrNotACustomConnector)
-	s.ErrorContains(err, "base_url must be a public https URL without userinfo, query or fragment")
+	s.ErrorContains(err, `the host "169.254.169.254" of base_url does not resolve to a public address: check the host name`)
 	s.Zero(s.definitionsNamed(id))
 }
 
@@ -3291,7 +3390,7 @@ func (s *DataMoveSuite) TestAChangesDefinitionsAreCheckedBeforeItsTransactionOpe
 	})
 
 	s.ErrorIs(err, ErrNotACustomConnector)
-	s.ErrorContains(err, "base_url must be a public https URL without userinfo, query or fragment")
+	s.ErrorContains(err, `the host "169.254.169.254" of base_url does not resolve to a public address: check the host name`)
 	s.NotErrorIs(err, ErrInvalidImport)
 	s.Zero(s.definitionsNamed(id))
 }
@@ -3321,7 +3420,7 @@ func (s *DataMoveSuite) TestAnImportedHTTPDefinitionWhoseReadOnlyToolWritesIsRef
 	id, err := s.importDefinition(strings.Replace(customWeather, `"method": "GET"`, `"method": "DELETE"`, 1))
 
 	s.ErrorIs(err, ErrNotACustomConnector)
-	s.ErrorContains(err, "a read-only tool must be GET or HEAD")
+	s.ErrorContains(err, `read_only must be false if method is "DELETE"`)
 	s.Zero(s.definitionsNamed(id))
 }
 
@@ -3597,7 +3696,7 @@ func (s *DataMoveSuite) TestCopyingAgainDuringARefreshKeepsCredentialsSealedUnde
 	connection.CredentialsSealed = []byte("sealed under the data key of moved")
 	connection.CredentialsKEKVersion = 0
 	connection.CredentialsDataKeyVersion = new(1)
-	s.Require().NoError(s.destination.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+	s.Require().NoError(s.destination.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, connection.Revision-1))
 
 	s.move("acme", "moved")
 
@@ -3619,7 +3718,7 @@ func (s *DataMoveSuite) authorizeAgain(store *Store, customerID, id string) Conn
 	connection.CredentialsSealed = []byte("sealed on " + customerID)
 	connection.CredentialsKEKVersion = 1
 	connection.ExpiresAt = &expires
-	s.Require().NoError(store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+	s.Require().NoError(store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, connection.Revision-1))
 	return connection
 }
 
@@ -4965,7 +5064,7 @@ func (s *DataMoveSuite) TestAMovedNumberLeavesItsTrunkBehind() {
 	s.ownNumber("+15550000110")
 	s.Require().NoError(s.source.StreamTrunks.InGroup(s.ctx, TrunkGroup{CustomerID: "acme", Vendor: sipTrunkVendor},
 		func(_ context.Context, tx *TrunkGroupTx) error {
-			if err := tx.SaveTrunk(StreamTrunk{
+			if err := tx.UpsertTrunk(StreamTrunk{
 				ID: trunkID, BridgeURI: "sip:trunk.example.com", BridgeUsername: "agent",
 				BridgePasswordSealed: []byte("sealed bridge"), BridgePasswordKEKVersion: 1, Own: true,
 			}); err != nil {
@@ -6491,7 +6590,7 @@ func (s *DataMoveSuite) TestAnImportSkipsTheRowsOfARetiredTable() {
 	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT to_regclass('agent_plugin_connections') IS NOT NULL").Scan(&present))
 	s.False(present)
-	s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", "no_such_table", connection), "is not a table an export carries",
+	s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", "no_such_table", connection), `the table "no_such_table" is not in an export`,
 		"only the retired tables are skipped")
 }
 
@@ -6623,9 +6722,8 @@ func (s *StoreSuite) TestAnExportStatementOutlastsTheServingStatementLimit() {
 }
 
 func (s *DataMoveSuite) TestABacklogOfChangesIsPrunedWhole() {
-	kept := writeBatch
-	writeBatch = 1
-	s.T().Cleanup(func() { writeBatch = kept })
+	kept := s.source.writeBatch.Swap(1)
+	s.T().Cleanup(func() { s.source.writeBatch.Store(kept) })
 	s.TestPruningDropsWhatNobodyCanResumeFrom()
 }
 
@@ -6643,9 +6741,6 @@ func (c cutAfterFirstPrune) AfterQuery(_ context.Context, event *bun.QueryEvent)
 }
 
 func (s *DataMoveSuite) TestAPruneCutShortAfterOneBatchHasDroppedTheLowestChangeAndSaidSo() {
-	kept := writeBatch
-	writeBatch = 1
-	s.T().Cleanup(func() { writeBatch = kept })
 	s.capture("acme")
 	for _, name := range []string{"one", "two", "three"} {
 		s.seedAgentConfig(s.source, "acme", name)
@@ -6665,6 +6760,7 @@ func (s *DataMoveSuite) TestAPruneCutShortAfterOneBatchHasDroppedTheLowestChange
 	pruning, err := Open(parsed.String())
 	s.Require().NoError(err)
 	defer pruning.Close()
+	pruning.writeBatch.Store(1)
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	pruning.GlobalDB().AddQueryHook(cutAfterFirstPrune{cancel: cancel})

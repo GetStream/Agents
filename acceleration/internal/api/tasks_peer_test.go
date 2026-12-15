@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -29,9 +31,12 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 		return nil
 	})
 
+	manageKeys, err := auth.ParseKeySet("m1:secret-manage-key-32-bytes-long!!")
+	require.NoError(t, err)
 	srv, err := NewServer(Options{
+		Permissions:  testPermissions,
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		ManageKey:    "secret-manage-key",
+		ManageKeys:   manageKeys,
 		Tasks:        tasks.NewManager(tr),
 		TaskReceiver: shardroute.NewReceiver(tr),
 	})
@@ -59,9 +64,17 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// Staff X-Manage-Key (even valid) -> 404 (peer-only route)
+	// Valid Manage JWT -> 404 (peer-only route)
+	manageTok, err := auth.SignManageToken("m1", "secret-manage-key-32-bytes-long!!", auth.ManageClaims{
+		Scope:     auth.ScopeManage,
+		ActorID:   "staff-1",
+		ActorName: "Staff",
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
 	req = httptest.NewRequest(http.MethodPost, shardroute.TaskEnqueuePath, bytes.NewReader(body))
-	req.Header.Set(manageKeyHeader, "secret-manage-key")
+	req.Header.Set("Authorization", "Bearer "+manageTok)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
@@ -91,7 +104,8 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 
 func TestARouterWithoutATaskReceiverAnswersAPeersTaskUnavailable(t *testing.T) {
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 	})
 	require.NoError(t, err)
 
@@ -124,6 +138,7 @@ func (f failingEnqueuer) EnqueueRaw(context.Context, tasks.TaskType, []byte, tas
 
 func TestAPeerTaskTheRouterRefusesIsAnsweredInvalidRequestWithItsReason(t *testing.T) {
 	srv, err := NewServer(Options{
+		Permissions:  testPermissions,
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		TaskReceiver: shardroute.NewReceiver(taskstest.New(t, taskstest.Manual())),
 	})
@@ -135,11 +150,12 @@ func TestAPeerTaskTheRouterRefusesIsAnsweredInvalidRequestWithItsReason(t *testi
 	var env apierr.ErrorResponse
 	require.NoError(t, json.Unmarshal(resp.Body, &env))
 	require.Equal(t, "invalid_request", env.Error.Code)
-	require.Contains(t, env.Error.Message, `unknown queue "nope"`)
+	require.Contains(t, env.Error.Message, `the queue "nope" does not exist`)
 }
 
 func TestAPeerTaskTheBrokerCannotTakeIsAnsweredUnavailableWithNothingOfTheCause(t *testing.T) {
 	srv, err := NewServer(Options{
+		Permissions:  testPermissions,
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		TaskReceiver: shardroute.NewReceiver(failingEnqueuer{err: errors.New("dial tcp 10.0.0.5:6379: connection refused")}),
 		Logger:       slog.New(slog.DiscardHandler),
@@ -158,8 +174,9 @@ func TestAPeerTaskTheBrokerCannotTakeIsAnsweredUnavailableWithNothingOfTheCause(
 func TestQueueFailureAnswersAStrictMessageNoShardTookWithResidencyDown(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Tasks:   tasks.NewManager(tr),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:       tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 
@@ -176,8 +193,9 @@ func TestQueueFailureCountsAMessageAlreadyQueuedAsDone(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	tasks.RegisterFunc(tr.Registry(), func(context.Context, chatinboundtasks.DispatchMessage) error { return nil })
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Tasks:   tasks.NewManager(tr),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:       tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 	publish := func() error {
@@ -194,8 +212,9 @@ func TestQueueFailureCountsAMessageAlreadyQueuedAsDone(t *testing.T) {
 func TestChatInboundInMemoryFenceAndHeardCache(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Tasks:   tasks.NewManager(tr),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:       tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 

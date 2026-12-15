@@ -18,7 +18,7 @@ func TestAConsentConnectsOnlyTheAccountOfTheEmailTheAppSaid(t *testing.T) {
 
 	require.Equal(t, "the account that consented is not the one the app's user signs in with",
 		ownerEmailRefusal("alice@example.com", signedIn(map[string]string{"email": "bob@example.com"})))
-	require.Equal(t, "the app has not said which email its user signs in with (X-Stream-User-Email)",
+	require.Equal(t, "the app has not said which email its user signs in with (email)",
 		ownerEmailRefusal(" ", signedIn(map[string]string{"email": ""})), "no email said matches nobody, not an empty one")
 	for _, verified := range []string{"false", "False", "0", ""} {
 		require.Equal(t, "the provider has not verified the email of the account that consented",

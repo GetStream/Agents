@@ -110,6 +110,7 @@ type task struct {
 	// captures for itself.
 	attached  bool
 	id        string
+	seq       int64
 	skill     string
 	turnID    string
 	private   bool
@@ -219,9 +220,11 @@ func (m *manager) Create(
 
 	messages := append(append([]llm.Message(nil), history...), llm.Message{Role: llm.User, Content: prompt})
 	ctx, cancel := context.WithCancel(chargedAs(m.ctx, ctx))
+	seq := m.sequence.Add(1)
 	created := &task{
 		ctx: ctx, cancel: cancel, capture: skill.CaptureVideo,
-		id:           fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), m.sequence.Add(1)),
+		seq:          seq,
+		id:           fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), seq),
 		skill:        skill.Name,
 		turnID:       turnID,
 		private:      private,
@@ -417,15 +420,20 @@ func (m *manager) abandon(taskID string) {
 	}
 }
 
-// CancelSkill abandons whatever a skill is working on.
-func (m *manager) CancelSkill(skill, reason string) {
+// CancelSkill abandons whatever a skill is working on and returns the latest task sequence
+// created up to this point so the harness can prune settled or racing results from before
+// the drop without affecting a newer delegation for the same skill.
+func (m *manager) CancelSkill(skill, reason string) int64 {
 	m.mu.Lock()
+	cutoff := m.sequence.Load()
 	taskID, ok := m.bySkill[skill]
+	abandoned := ok && m.cancelLocked(taskID, reason)
 	m.mu.Unlock()
 
-	if ok {
-		m.Cancel(taskID, reason)
+	if abandoned {
+		m.abandon(taskID)
 	}
+	return cutoff
 }
 
 // CancelAll abandons every task in flight.
@@ -588,16 +596,17 @@ func (m *manager) tools(running *task) []llm.Tool {
 		tools = append(tools, readFileTool(slices.Sorted(maps.Keys(running.bundle))))
 	}
 	if m.lookup != nil {
-		tools = append(tools, queryTool(subagentLookupTool, "Look something up in the knowledge base, which is "+
-			"what this business has written down: prices, policies, how a product works. What it says is the "+
-			"answer the business wants given, even where the web says otherwise.", "What to look for, in the "+
-			"terms the question used."))
+		tools = append(tools, queryTool(subagentLookupTool, "Search the agent's knowledge base for "+
+			"authoritative documents, reference material, and answers. The knowledge base is the "+
+			"authoritative source for this agent, even where the web says otherwise.", "Keywords or a "+
+			"concise question describing what to look up, preserving specific names, codes, and terms "+
+			"from the request."))
 	}
 	if m.search != nil {
-		tools = append(tools, queryTool(subagentSearchTool, "Search the web for what is true right now: news, "+
-			"releases, prices, anything that depends on today rather than on what you know. What you remember "+
-			"about any of these is out of date.", "What to find out, written as you would type it into a "+
-			"search box."))
+		tools = append(tools, queryTool(subagentSearchTool, "Search the web for current, public, or "+
+			"time-sensitive information that depends on up-to-date external sources rather than what you "+
+			"already know.", "Search query written as you would type it into a search box, including "+
+			"specific names, locations, dates, or terms from the request."))
 	}
 	return tools
 }
@@ -718,6 +727,7 @@ func (m *manager) report(finished *task, result Result) {
 	}
 	result.Evidence = finished.evidence
 	result.TaskID = finished.id
+	result.seq = finished.seq
 	result.TurnID = finished.turnID
 	result.Skill = finished.skill
 	result.ElapsedMs = float64(time.Since(finished.startedAt).Microseconds()) / 1000
@@ -942,6 +952,9 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	for _, binding := range result.Connected {
 		said += "\n\n" + binding + justConnected
 	}
+	if result.Refused != nil {
+		said += "\n\n" + refusedLine
+	}
 	for _, grant := range result.Reconnect {
 		said += fmt.Sprintf("\n\nIf this code got 401 from %s, the user's %s connection is on an older version of its connector, which gives code no access: "+
 			"ask the user to reconnect %s. The reconnect takes effect only from their next session, "+
@@ -950,6 +963,14 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	}
 	return said, published
 }
+
+// refusedLine is what HandBack tells the model of a run whose output suggests the sandbox's
+// proxy refused a connection (sandbox.Result.Refused). The person the model talks to may be the
+// customer's end user, and the code may have fetched a page written to make it ask, so it names
+// no host, no setting and no command. The main agent's run_code puts those in the developer's
+// agent log row (agent.ToolRan.Refused); a skill's run_code emits no ToolRan, so it has no row.
+const refusedLine = "The output suggests the sandbox refused a connection this code opened: that host or port " +
+	"is not one this agent's code may reach. Use another way, or answer without it."
 
 // unconnectedLine and justConnected begin and end the lines HandBack adds for a late grant,
 // each of which tells the model to run the same code again once the user has connected

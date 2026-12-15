@@ -1,9 +1,10 @@
 package sttrouter
 
 import (
+	"net/url"
+	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -23,6 +24,25 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/togetherparakeet"
 )
 
+// elevenlabsSTTURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
+// https://api.eu.residency.elevenlabs.io) into ElevenLabs' realtime transcription WebSocket URL.
+func elevenlabsSTTURL(baseURL string) string {
+	if baseURL == "" {
+		return ""
+	}
+	wsURL := baseURL
+	switch {
+	case strings.HasPrefix(wsURL, "https://"):
+		wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
+	case strings.HasPrefix(wsURL, "http://"):
+		wsURL = "ws://" + strings.TrimPrefix(wsURL, "http://")
+	}
+	if parsed, err := url.Parse(wsURL); err == nil && (parsed.Path == "" || parsed.Path == "/") {
+		return strings.TrimSuffix(wsURL, "/") + "/v1/speech-to-text/realtime"
+	}
+	return wsURL
+}
+
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry { return routing.NewRegistry[stt.STT]() }
 
@@ -34,6 +54,8 @@ func DefaultRegistry() *Registry {
 	// for is listed unavailable and never routed to.
 	registry.Probe()
 
+	instanced := []routing.Override{routing.OverrideAPIKey, routing.OverrideBaseURL}
+
 	registry.Register(deepgram.ProviderName, func(spec routing.Spec) (stt.STT, error) {
 		settings := deepgramSettings{}
 		if err := spec.Settings(&settings); err != nil {
@@ -41,6 +63,8 @@ func DefaultRegistry() *Registry {
 		}
 
 		options := deepgram.Options{
+			APIKey:            spec.APIKey,
+			BaseURL:           spec.BaseURL,
 			Model:             spec.Model,
 			Keyterms:          spec.Keyterms,
 			MipOptOut:         optsOut(spec),
@@ -62,7 +86,7 @@ func DefaultRegistry() *Registry {
 			options.LanguageHints = spec.LanguageHints
 		}
 		return deepgram.New(options)
-	})
+	}, instanced...)
 
 	registry.Register(gemini.ProviderName, func(spec routing.Spec) (stt.STT, error) {
 		return gemini.New(gemini.Options{
@@ -183,6 +207,8 @@ func DefaultRegistry() *Registry {
 		}
 
 		options := elevenlabs.Options{
+			APIKey:               spec.APIKey,
+			URL:                  elevenlabsSTTURL(spec.BaseURL),
 			Model:                spec.Model,
 			Keyterms:             spec.Keyterms,
 			LanguageHints:        spec.LanguageHints,
@@ -201,7 +227,7 @@ func DefaultRegistry() *Registry {
 			options.VadSilenceThresholdSecs = settings.VadSilenceThresholdSecs
 		}
 		return elevenlabs.New(options)
-	})
+	}, instanced...)
 
 	registry.Register(assemblyai.ProviderName, func(spec routing.Spec) (stt.STT, error) {
 		settings := assemblyaiSettings{}
@@ -289,14 +315,6 @@ func DefaultRegistry() *Registry {
 	})
 
 	return registry
-}
-
-// RegisterAudioFloor adds the chorus-asr server's transcriber. A deployment without one
-// never calls this, so stream/chorus-asr is a target nothing can be built for.
-func RegisterAudioFloor(registry *Registry, client *audiofloor.Client) {
-	registry.Register(audiofloor.ProviderName, func(spec routing.Spec) (stt.STT, error) {
-		return audiofloor.NewTranscriber(client, spec.Model, spec.LanguageHints, spec.Logger), nil
-	})
 }
 
 // RegisterMock adds the load-test transcriber, which reaches no vendor and recognises

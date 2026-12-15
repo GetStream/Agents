@@ -34,6 +34,7 @@ type StepUpSuite struct {
 }
 
 func TestStepUpSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(StepUpSuite))
 }
 
@@ -208,7 +209,7 @@ func (s *StepUpSuite) TestAStepUpWhoseEndpointIsRefusedLogsWhy() {
 
 	s.Require().Error(err)
 	s.NotContains(err.Error(), "the test's reason")
-	s.Contains(logged.String(), "that resolves: the test's reason")
+	s.Contains(logged.String(), "that has a DNS record: the test's reason")
 }
 
 func (s *StepUpSuite) TestAStepUpRefusedWithAReasonLogsTheReasonNotTheMessage() {

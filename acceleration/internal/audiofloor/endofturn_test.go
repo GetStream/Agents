@@ -117,7 +117,7 @@ func TestAWaitChoosesTheFewestCutInsWithinIt(t *testing.T) {
 		require.Equal(t, c.checksInARow, got.ChecksInARow, "%d ms", c.wait)
 	}
 	_, err := p.Resolve(EndOfTurn{MaxWaitMs: 799})
-	require.EqualError(t, err, "floor_control.max_wait_ms is 799, under every wait the model was measured at: the quickest has a caller wait 800 ms at p90")
+	require.EqualError(t, err, `floor_control.max_wait_ms "799" is too low: set 800 or higher`)
 }
 
 // Between points with as few cut-ins, the shorter wait wins, then fewer dictation pauses cut.
@@ -368,7 +368,7 @@ func (m *muteIsolator) Isolate(frame []int16) []int16 {
 // WithIsolator routes isolated frames to the speech gate while keeping raw audio intact in heard.
 func TestIsolatorGatesSpeechWithoutAlteringRawAudio(t *testing.T) {
 	iso := &muteIsolator{}
-	tr := NewTranscriber(New("http://127.0.0.1:0", PCM, nil), DefaultModel, nil, slog.Default()).WithIsolator(iso)
+	tr := NewFloor(New("http://127.0.0.1:0", PCM, nil), nil, nil, slog.Default()).WithIsolator(iso)
 	raw := make([]int16, frameSamples)
 	for i := range raw {
 		raw[i] = 4000
@@ -376,5 +376,5 @@ func TestIsolatorGatesSpeechWithoutAlteringRawAudio(t *testing.T) {
 	gate := tr.gateFrame(raw)
 	require.Equal(t, 1, iso.calls)
 	require.Zero(t, level(gate), "isolated gate frame is silenced")
-	require.Greater(t, level(raw), voiceLevel, "raw frame is untouched for transcription")
+	require.Greater(t, level(raw), voiceLevel, "raw frame is untouched for decision inference")
 }

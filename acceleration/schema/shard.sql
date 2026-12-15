@@ -75,6 +75,7 @@ TABLE agent_responses
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text NOT NULL DEFAULT ''::text
+    error_code text
     finished_at timestamp with time zone
     id text NOT NULL
     parent_response_id text
@@ -379,6 +380,7 @@ TABLE recordings
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text
+    error_code text
     id text NOT NULL
     modality text NOT NULL
     model text

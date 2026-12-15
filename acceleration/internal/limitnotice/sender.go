@@ -19,17 +19,29 @@ type Store interface {
 	MarkPosted(ctx context.Context, notice store.Notice) error
 }
 
+// Organizations is where a notice's organization is read from: *store.Organizations.
+type Organizations interface {
+	Get(ctx context.Context, id string) (store.Organization, error)
+}
+
+// Apps is where a notice's app is read from: *store.Apps.
+type Apps interface {
+	Get(ctx context.Context, id string) (store.App, error)
+}
+
 // Sender posts the notices of every kind the channel is told of, money limits and cost
 // anomalies, and is the one loop that posts those whose post failed or whose router stopped
 // before it posted.
 type Sender struct {
-	store       Store
-	poster      Poster
-	environment string
-	links       Links
-	tasks       tasks.Manager
-	logger      *slog.Logger
-	every       time.Duration
+	store         Store
+	organizations Organizations
+	apps          Apps
+	poster        Poster
+	environment   string
+	links         Links
+	tasks         tasks.Manager
+	logger        *slog.Logger
+	every         time.Duration
 
 	stop context.CancelFunc
 	done chan struct{}
@@ -39,6 +51,10 @@ type Sender struct {
 type SenderOptions struct {
 	Store  Store
 	Poster Poster
+	// Organizations and Apps name a notice's organization and app. When nil, it names them
+	// by id only.
+	Organizations Organizations
+	Apps          Apps
 	// Environment is named in every message (EnvironmentTag).
 	Environment string
 	// Links are the pages a message links to.
@@ -57,7 +73,8 @@ func NewSender(options SenderOptions) *Sender {
 		logger = slog.Default()
 	}
 	return &Sender{
-		store: options.Store, poster: options.Poster, environment: options.Environment, links: options.Links,
+		store: options.Store, organizations: options.Organizations, apps: options.Apps,
+		poster: options.Poster, environment: options.Environment, links: options.Links,
 		tasks: options.Tasks, logger: logger, every: sweepEvery,
 	}
 }
@@ -118,7 +135,7 @@ func (s *Sender) SendNotice(ctx context.Context, notice store.Notice) error {
 			return nil
 		}
 	}
-	text, err := s.message(notice)
+	text, err := s.message(ctx, notice)
 	if err != nil {
 		return tasks.SkipRetry(err)
 	}
@@ -168,7 +185,7 @@ func (s *Sender) sweep(ctx context.Context) {
 }
 
 func (s *Sender) send(ctx context.Context, notice store.Notice) {
-	text, err := s.message(notice)
+	text, err := s.message(ctx, notice)
 	if err != nil {
 		s.logger.Error("could not read a notice to post", "organization", notice.OrganizationID, "kind", notice.Kind, "error", err)
 		return
@@ -187,14 +204,51 @@ func (s *Sender) send(ctx context.Context, notice store.Notice) {
 }
 
 // message is the notice as it is posted, by its kind.
-func (s *Sender) message(notice store.Notice) (string, error) {
+func (s *Sender) message(ctx context.Context, notice store.Notice) (string, error) {
 	switch notice.Kind {
 	case store.LimitNoCredit, store.LimitSpendHardLimit, store.LimitSpendLimit:
 		limit, err := notice.LimitNotice()
-		return Message(s.environment, s.links, limit), err
+		if err != nil {
+			return "", err
+		}
+		return Message(s.environment, s.links, limit, s.organization(ctx, limit.OrganizationID), s.app(ctx, limit.AppID)), nil
 	case store.NoticeCostAnomaly:
 		anomaly, err := notice.CostAnomaly()
-		return AnomalyMessage(s.environment, s.links, anomaly), err
+		if err != nil {
+			return "", err
+		}
+		return AnomalyMessage(s.environment, s.links, anomaly, s.organization(ctx, anomaly.OrganizationID)), nil
 	}
 	return "", fmt.Errorf("limitnotice: no message for a %s notice", notice.Kind)
+}
+
+// organization is the organization a message names, or one with only its id when it cannot
+// be read: a notice is posted all the same.
+func (s *Sender) organization(ctx context.Context, id string) store.Organization {
+	if s.organizations == nil || id == "" {
+		return store.Organization{ID: id}
+	}
+	org, err := s.organizations.Get(ctx, id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNoOrganization) {
+			s.logger.Warn("could not read a notice's organization; naming it by id", "organization", id, "error", err)
+		}
+		return store.Organization{ID: id}
+	}
+	return org
+}
+
+// app is the app a message names, as organization is.
+func (s *Sender) app(ctx context.Context, id string) store.App {
+	if s.apps == nil || id == "" {
+		return store.App{ID: id}
+	}
+	app, err := s.apps.Get(ctx, id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNoApp) {
+			s.logger.Warn("could not read a notice's app; naming it by id", "app", id, "error", err)
+		}
+		return store.App{ID: id}
+	}
+	return app
 }

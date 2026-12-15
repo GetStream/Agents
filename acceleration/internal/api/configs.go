@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -12,13 +13,19 @@ import (
 	"path"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -28,6 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -46,12 +54,9 @@ var errNoConfigs = apierr.ErrNoConfigs
 // names what connectors replaced. A request's unknown fields are ignored (openapi.go), so
 // leaving the keys out of the schema would let an older client lose its tools with no word.
 var (
-	errPluginsRetired = invalidRequest("plugins is no longer read: plugins were replaced by connectors, " +
-		"so name the provider under connectors")
-	errPluginEventsRetired = invalidRequest("plugin_events is no longer read: plugins were replaced by " +
-		"connectors, so name the provider under connectors")
-	errMCPServersRetired = invalidRequest("mcp_servers is no longer read: a server named by URL is now a " +
-		"custom connector, so create one for its URL and name it under connectors")
+	errPluginsRetired      = invalidRequest("plugins is not accepted: add the provider to connectors")
+	errPluginEventsRetired = invalidRequest("plugin_events is not accepted: add the provider to connectors")
+	errMCPServersRetired   = invalidRequest("mcp_servers is not accepted: add a custom connector for each server to connectors")
 )
 
 // retiredPlugin is one entry of a request's plugins: a catalog id or an object, as a client
@@ -90,6 +95,11 @@ func (r *AgentConfigRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) 
 	return found
 }
 
+// Validate refuses a tool definition that its group cannot hold.
+func (r *AgentConfigRequest) Validate(context.Context) error {
+	return toolDefinitionErrors(r.Tools).Err()
+}
+
 // listAgentConfigs returns the calling customer's configs, newest first.
 func (s *Server) listAgentConfigs(ctx context.Context, request *listAgentConfigsRequest) (*listAgentConfigsResponse, error) {
 	customerID, ok := CustomerFrom(ctx)
@@ -111,7 +121,7 @@ func (s *Server) listAgentConfigs(ctx context.Context, request *listAgentConfigs
 		if err != nil {
 			return nil, err
 		}
-		return &listAgentConfigsResponse{Body: []AgentConfig{agentConfigOf(found)}}, nil
+		return &listAgentConfigsResponse{Body: []AgentConfig{toAgentConfig(found)}}, nil
 	}
 
 	// A role is held by one live config at most, so it answers as a name does.
@@ -123,7 +133,7 @@ func (s *Server) listAgentConfigs(ctx context.Context, request *listAgentConfigs
 		if err != nil {
 			return nil, err
 		}
-		return &listAgentConfigsResponse{Body: []AgentConfig{agentConfigOf(found)}}, nil
+		return &listAgentConfigsResponse{Body: []AgentConfig{toAgentConfig(found)}}, nil
 	}
 
 	stored, err := s.store.AgentConfigs.Select(ctx, customerID)
@@ -133,7 +143,7 @@ func (s *Server) listAgentConfigs(ctx context.Context, request *listAgentConfigs
 
 	listed := make([]AgentConfig, 0, len(stored))
 	for _, config := range stored {
-		listed = append(listed, agentConfigOf(config))
+		listed = append(listed, toAgentConfig(config))
 	}
 	return &listAgentConfigsResponse{Body: listed}, nil
 }
@@ -147,10 +157,14 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
-		return nil, invalidRequest(message)
+	if refusal, ok := s.residencyRefusal(request.Body.RoutingPolicy); !ok {
+		return nil, refusal
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors); err != nil {
+	copied, err := s.copiedBindings(ctx, customerID, request.Body.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools, copied, definitionCache{}); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -173,8 +187,23 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, ok := teamTagComplaint(config.Tags, nil); !ok {
+	testCopy, err := s.testCopyOf(ctx, customerID, config.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if failure, refused := tagsRefusal(config.Tags, testCopy.Tags); refused {
+		return nil, failure
+	}
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, testCopy.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
+	if message, ok := teamTagComplaint(config.Tags, testCopy.Tags); !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
+		return nil, failure
 	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
@@ -208,15 +237,20 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, nil); refused {
 		return nil, failure
 	}
-	if message, ok, err := s.regionComplaint(ctx, config, nil); err != nil {
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
+	if refusal, ok, err := s.regionComplaint(ctx, config, nil); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, invalidRequest(message)
+		return nil, refusal
 	}
 	if err := s.store.AgentConfigs.Insert(ctx, &config); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
-	stored := agentConfigOf(config)
+	stored := toAgentConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditAgentConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditCreated, Changes: auditDiff(nil, stored),
@@ -236,9 +270,9 @@ func (s *Server) getAgentConfig(ctx context.Context, request *getAgentConfigRequ
 
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
+		return nil, unknownOr(err, store.ErrNoAgentConfig, agentConfigNotFound(request.Id))
 	}
-	return &getAgentConfigResponse{Body: agentConfigOf(config)}, nil
+	return &getAgentConfigResponse{Body: toAgentConfig(config)}, nil
 }
 
 // updateAgentConfig replaces a config with what it now is.
@@ -255,15 +289,19 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if s.store == nil {
 		return nil, errNoConfigs
 	}
-	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
-		return nil, invalidRequest(message)
+	if refusal, ok := s.residencyRefusal(request.Body.RoutingPolicy); !ok {
+		return nil, refusal
 	}
 
 	existing, err := s.store.AgentConfigs.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
+		return nil, unknownOr(err, store.ErrNoAgentConfig, agentConfigNotFound(request.Id))
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors); err != nil {
+	groups := request.Body.Tools
+	if groups == nil {
+		groups = renderedToolGroups(existing.ToolGroups)
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups, existing.Connectors, definitionCache{}); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -333,12 +371,13 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if request.Body.Tools == nil {
 		config.ToolGroups = existing.ToolGroups
 	}
-	config.ReviewInstructions = reviewOf(existing.ReviewInstructions, request.Body.Review)
+	config.ReviewInstructions = resolveReview(existing.ReviewInstructions, request.Body.Review)
 	config.UIInstructions = override(existing.UIInstructions, request.Body.UiInstructions)
 	// Field by field, as the doc says of an update: a block naming only the limit keeps
 	// enabled and the zone.
 	config.Scheduling = schedulingOr(existing.Scheduling, request.Body.Scheduling)
 	config.Calls = callsOr(existing.Calls, request.Body.Calls)
+	config.Limits = limitsOr(existing.Limits, request.Body.Limits)
 	config.ResumeHistory = resumeHistoryOr(existing.ResumeHistory, request.Body.ResumeHistory)
 	config.FloorControl = floorControlOr(existing.FloorControl, request.Body.FloorControl)
 	if message, ok := schedulingComplaint(config); !ok {
@@ -353,8 +392,19 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
 	}
+	if failure, refused := tagsRefusal(config.Tags, existing.Tags); refused {
+		return nil, failure
+	}
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, existing.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok := teamTagComplaint(config.Tags, existing.Tags); !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
 	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
@@ -393,20 +443,25 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, sandboxOfConfig(existing)); refused {
 		return nil, failure
 	}
-	if message, ok, err := s.regionComplaint(ctx, config, &existing); err != nil {
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
+	if refusal, ok, err := s.regionComplaint(ctx, config, &existing); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, invalidRequest(message)
+		return nil, refusal
 	}
 	// Only over existing, which may have come from the cache: the fields kept from it above are
 	// what another save since then wrote.
-	if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
-	stored := agentConfigOf(config)
+	stored := toAgentConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditAgentConfig, ResourceID: config.ID, ResourceName: config.Name,
-		Action: store.AuditUpdated, Changes: auditDiff(agentConfigOf(existing), stored),
+		Action: store.AuditUpdated, Changes: auditDiff(toAgentConfig(existing), stored),
 	})
 	return &updateAgentConfigResponse{Body: stored}, nil
 }
@@ -424,20 +479,21 @@ func (s *Server) deleteAgentConfig(ctx context.Context, request *deleteAgentConf
 	// Read before it goes, so the entry recording the deletion can say what was deleted.
 	existing, err := s.store.AgentConfigs.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
+		return nil, unknownOr(err, store.ErrNoAgentConfig, agentConfigNotFound(request.Id))
 	}
 	// Children are named by name, so one deleted would leave its parent calling whichever
 	// config takes the name next.
-	if parent, err := s.parentOf(ctx, customerID, existing.Name, existing.ID); err != nil {
+	if parent, err := s.findParentAgent(ctx, customerID, existing.Name, existing.ID); err != nil {
 		return nil, err
 	} else if parent != "" {
-		return nil, conflict(fmt.Sprintf("%q hands work to this agent: take it out of %q's agents first", parent, parent))
+		return nil, conflict(fmt.Sprintf("the agent config with ID %q is in the agents of the agent config %q: "+
+			"remove it from agents first", quote.Value(request.Id), parent))
 	}
 	if err := s.store.AgentConfigs.Delete(ctx, customerID, request.Id); err != nil {
 		if answering, ok := errors.AsType[*store.ConfigAnswersNumbersError](err); ok {
 			return nil, configAnswersNumbers(answering.Numbers)
 		}
-		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
+		return nil, unknownOr(err, store.ErrNoAgentConfig, agentConfigNotFound(request.Id))
 	}
 	// A deleted config's tasks have no agent left to run on: paused, they stop failing
 	// every occurrence and counting against their users' limit, and stay readable. The delete
@@ -450,7 +506,7 @@ func (s *Server) deleteAgentConfig(ctx context.Context, request *deleteAgentConf
 	}
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditAgentConfig, ResourceID: existing.ID, ResourceName: existing.Name,
-		Action: store.AuditDeleted, Changes: auditDiff(agentConfigOf(existing), nil),
+		Action: store.AuditDeleted, Changes: auditDiff(toAgentConfig(existing), nil),
 	})
 	return nil, nil
 }
@@ -473,7 +529,7 @@ func (s *Server) listSkills(ctx context.Context, request *listSkillsRequest) (*l
 
 	listed := make([]Skill, 0, len(stored))
 	for _, skill := range stored {
-		listed = append(listed, skillOf(skill))
+		listed = append(listed, toSkill(skill))
 	}
 	return &listSkillsResponse{Body: listed}, nil
 }
@@ -489,7 +545,7 @@ func (s *Server) createSkill(ctx context.Context, request *createSkillRequest) (
 	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
+		return nil, unknownOr(err, store.ErrNoAgentConfig, agentConfigNotFound(request.Body.ConfigId))
 	}
 	if message, ok := skillSandboxComplaint([]SkillRequest{request.Body}, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
@@ -503,7 +559,7 @@ func (s *Server) createSkill(ctx context.Context, request *createSkillRequest) (
 	if err := s.store.Skills.Insert(ctx, &skill); err != nil {
 		return nil, storeFailure(err, errSkillNameTaken)
 	}
-	stored := skillOf(skill)
+	stored := toSkill(skill)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditSkill, ResourceID: skill.ID, ResourceName: skill.Name,
 		AgentID: skill.ConfigID, Action: store.AuditCreated, Changes: auditDiff(nil, stored),
@@ -523,9 +579,9 @@ func (s *Server) getSkill(ctx context.Context, request *getSkillRequest) (*getSk
 
 	skill, err := s.store.Skills.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoSkill, errUnknownSkill)
+		return nil, unknownOr(err, store.ErrNoSkill, skillNotFound(request.Id))
 	}
-	return &getSkillResponse{Body: skillOf(skill)}, nil
+	return &getSkillResponse{Body: toSkill(skill)}, nil
 }
 
 // updateSkill replaces a skill with what it now is.
@@ -539,7 +595,7 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 	}
 	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
+		return nil, unknownOr(err, store.ErrNoAgentConfig, agentConfigNotFound(request.Body.ConfigId))
 	}
 	if message, ok := skillSandboxComplaint([]SkillRequest{request.Body}, config.Sandbox.Provider != ""); !ok {
 		return nil, invalidRequest(message)
@@ -547,7 +603,7 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 
 	existing, err := s.store.Skills.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoSkill, errUnknownSkill)
+		return nil, unknownOr(err, store.ErrNoSkill, skillNotFound(request.Id))
 	}
 
 	skill := storedSkill(request.Body, customerID)
@@ -559,11 +615,11 @@ func (s *Server) updateSkill(ctx context.Context, request *updateSkillRequest) (
 	if err := s.store.Skills.Update(ctx, &skill); err != nil {
 		return nil, storeFailure(err, errSkillNameTaken)
 	}
-	stored := skillOf(skill)
+	stored := toSkill(skill)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditSkill, ResourceID: skill.ID, ResourceName: skill.Name,
 		AgentID: skill.ConfigID, Action: store.AuditUpdated,
-		Changes: auditDiff(skillOf(existing), stored),
+		Changes: auditDiff(toSkill(existing), stored),
 	})
 	return &updateSkillResponse{Body: stored}, nil
 }
@@ -582,25 +638,30 @@ func (s *Server) deleteSkill(ctx context.Context, request *deleteSkillRequest) (
 	// which agent it was under.
 	existing, err := s.store.Skills.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, unknownOr(err, store.ErrNoSkill, errUnknownSkill)
+		return nil, unknownOr(err, store.ErrNoSkill, skillNotFound(request.Id))
 	}
 	if err := s.store.Skills.Delete(ctx, customerID, request.Id); err != nil {
-		return nil, unknownOr(err, store.ErrNoSkill, errUnknownSkill)
+		return nil, unknownOr(err, store.ErrNoSkill, skillNotFound(request.Id))
 	}
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditSkill, ResourceID: existing.ID, ResourceName: existing.Name,
 		AgentID: existing.ConfigID, Action: store.AuditDeleted,
-		Changes: auditDiff(skillOf(existing), nil),
+		Changes: auditDiff(toSkill(existing), nil),
 	})
 	return nil, nil
 }
 
-// errUnknownConfig and errUnknownSkill are what a caller is told about a resource that is not
-// theirs, which is the same thing they are told about one that never existed.
-var (
-	errUnknownConfig = apierr.ErrUnknownConfig
-	errUnknownSkill  = notFound("no such skill")
-)
+// errUnknownConfig, agentConfigNotFound and skillNotFound are the errors for a resource that
+// belongs to another customer. The caller gets the same error as for a resource that never existed.
+var errUnknownConfig = apierr.ErrUnknownConfig
+
+func agentConfigNotFound(id string) APIError {
+	return notFound(fmt.Sprintf("the agent config with ID %q does not exist", quote.Value(id)))
+}
+
+func skillNotFound(id string) APIError {
+	return notFound(fmt.Sprintf("the skill with ID %q does not exist", quote.Value(id)))
+}
 
 // errAgentNameTaken and errSkillNameTaken are a create or a rename to a name that another
 // live agent config of the customer, or another skill of the same config, already has.
@@ -608,20 +669,20 @@ var (
 	errAgentNameTaken = APIError{
 		Type: ErrorTypeConflict, Code: codeNameTaken,
 		Message: "an agent with this name already exists",
-	}
+	}.WithExceptionFields(map[string]string{"name": "an agent with this name already exists"})
 	errSkillNameTaken = APIError{
 		Type: ErrorTypeConflict, Code: codeNameTaken,
 		Message: "this agent already has a skill with this name",
-	}
+	}.WithExceptionFields(map[string]string{"name": "this agent already has a skill with this name"})
 )
 
 // errAgentConfigChanged is a patch made from a copy of the config older than the config: it
 // sent updated_at, and the config was saved after it.
-var errAgentConfigChanged = conflict("the agent config was saved after updated_at: read it again and make the change on that")
+var errAgentConfigChanged = conflict("the agent config changed after updated_at: get the agent config again, then repeat the update")
 
 // errAgentConfigBusy is a save of an agent config that other saves replaced the config under on
 // every try: sent again, it is made on the config as it then is.
-var errAgentConfigBusy = conflict("the agent config was saved by others while this save was made: send it again")
+var errAgentConfigBusy = conflict("the agent config changed during the request: send the request again")
 
 // configSaveTries is how many times a save of an agent config is made in all while other saves
 // keep replacing the config it was made from. A try is lost only to a save that landed while it
@@ -649,18 +710,22 @@ func onTheConfigAsItIs[T any](save func() (T, error)) (T, error) {
 // app's moderator by, so two would leave it guessing.
 var errAgentRoleTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeRoleTaken,
-	Message: "another agent already has this role",
+	Message: "another agent config has this role",
 }
 
 // configAnswersNumbers is a delete of a config that phone numbers still answer with: deleting
 // it would leave their callers reaching no agent.
 func configAnswersNumbers(numbers []string) APIError {
 	if len(numbers) == 1 {
-		return conflict(fmt.Sprintf("The number %s answers with this agent: remove the agent from it with "+
-			"DELETE /v1/phone/numbers/{e164}/agent, or detach the number.", numbers[0]))
+		return conflict(fmt.Sprintf("the phone number %q uses this agent config: remove the agent config from the number "+
+			"with DELETE /v1/phone/numbers/{e164}/agent", numbers[0]))
 	}
-	return conflict(fmt.Sprintf("The numbers %s answer with this agent: remove the agent from each with "+
-		"DELETE /v1/phone/numbers/{e164}/agent, or detach them.", strings.Join(numbers, ", ")))
+	quoted := make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		quoted = append(quoted, strconv.Quote(number))
+	}
+	return conflict(fmt.Sprintf("the phone numbers %s use this agent config: remove the agent config from each number "+
+		"with DELETE /v1/phone/numbers/{e164}/agent", strings.Join(quoted, ", ")))
 }
 
 // errChannelConnectionTaken is a save that would have a second live agent config bind a
@@ -670,17 +735,16 @@ func configAnswersNumbers(numbers []string) APIError {
 // config that has it.
 var errChannelConnectionTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeChannelConnectionTaken,
-	Message: "another agent already answers on this channel connection",
+	Message: "another agent config uses this channel connection",
 }
 
 // channelConnectionTaken is errChannelConnectionTaken naming the binding, the connection and
 // the config that has the connection, and how to fix it.
 func channelConnectionTaken(taken *store.ChannelConnectionTakenError) APIError {
 	failure := errChannelConnectionTaken
-	failure.Message = fmt.Sprintf("connector binding %q names connection %q (%s), and agent config %q (%s) "+
-		"already answers its messages: one agent answers a channel connection. Remove the binding from %q, "+
-		"or bind this agent to another connection",
-		taken.Binding, taken.ConnectionID, taken.ConnectorID, taken.OwnerName, taken.OwnerID, taken.OwnerName)
+	failure.Message = fmt.Sprintf("the connection %q of the connector binding %q is already in the agent config %q "+
+		"with ID %q: remove the connection from that agent config first",
+		taken.ConnectionID, taken.Binding, taken.OwnerName, taken.OwnerID)
 	return failure
 }
 
@@ -698,7 +762,8 @@ func storeFailure(err error, taken APIError) error {
 	}
 	// What channelsWarnings answers, for a config saved at the same time that passed it too.
 	if line, ok := errors.AsType[*store.ChannelLineTakenError](err); ok {
-		return invalidRequest("channels." + line.Kind + ": " + line.Number + " already answers as " + line.OwnerName)
+		return invalidRequest(fmt.Sprintf("the number %q in channels.%s is already in use by the agent config %q",
+			quote.Value(line.Number), line.Kind, line.OwnerName))
 	}
 	switch {
 	case errors.Is(err, store.ErrNameTaken):
@@ -707,10 +772,12 @@ func storeFailure(err error, taken APIError) error {
 		return errAgentRoleTaken
 	case errors.Is(err, store.ErrAgentConfigChanged):
 		return errAgentConfigChanged
-	case errors.Is(err, store.ErrNoAgentConfig), errors.Is(err, store.ErrNoSkill),
-		errors.Is(err, store.ErrNoRouterConfig), errors.Is(err, store.ErrNoVoice),
-		errors.Is(err, store.ErrNoConnectorConnection), errors.Is(err, store.ErrNoConnectorDefinition):
+	case errors.Is(err, store.ErrNoConnectorConnection), errors.Is(err, store.ErrNoConnectorDefinition):
+		// The store names the connection or the connector that the bindings refer to.
 		return invalidRequest(err.Error())
+	case errors.Is(err, store.ErrNoAgentConfig), errors.Is(err, store.ErrNoSkill),
+		errors.Is(err, store.ErrNoRouterConfig), errors.Is(err, store.ErrNoVoice):
+		return invalidRequest("an agent config, skill, router config, voice, connection or custom connector in the request does not exist: check their IDs")
 	}
 	return err
 }
@@ -746,8 +813,8 @@ func (s *Server) llmFallbacksComplaint(config store.AgentConfig, was []string) (
 	return "", true
 }
 
-// fallbacksOf is llm_fallbacks as stored: nil when there are none.
-func fallbacksOf(sent *[]string) []string {
+// derefFallbacks is llm_fallbacks as stored: nil when there are none.
+func derefFallbacks(sent *[]string) []string {
 	if sent == nil || len(*sent) == 0 {
 		return nil
 	}
@@ -759,16 +826,16 @@ func fallbacksOf(sent *[]string) []string {
 // store.AgentConfig.Validate's.
 func configComplaint(ctx context.Context, request AgentConfigRequest) (string, bool) {
 	if strings.TrimSpace(request.Name) == "" {
-		return "an agent config needs a name", false
+		return "name must not be empty", false
 	}
-	if _, ok := modeOf(request.Mode); !ok {
-		return fmt.Sprintf("an agent is either %s or %s", store.AgentModeVoice, store.AgentModeText), false
+	if _, ok := resolveAgentMode(request.Mode); !ok {
+		return fmt.Sprintf("mode must be %q or %q", store.AgentModeVoice, store.AgentModeText), false
 	}
 	if complaint, ok := agentRegionComplaint(request.Region); !ok {
 		return complaint, false
 	}
-	if _, ok := harnessOf(request.Harness); !ok {
-		return fmt.Sprintf("there is no harness called %q", *request.Harness), false
+	if _, ok := resolveHarness(request.Harness); !ok {
+		return fmt.Sprintf("the harness %q does not exist", quote.Value(string(*request.Harness))), false
 	}
 	if complaint, ok := guardrailComplaint(ctx, request.Guardrail); !ok {
 		return complaint, false
@@ -802,7 +869,10 @@ func identityComplaint(identity *AgentIdentity) (string, bool) {
 		}
 	}
 	if identity.UserId != "" && !conversation.ValidAuthor(identity.UserId) {
-		return "identity.user_id may hold only letters, digits, _, . and -, up to 128 of them", false
+		return "identity.user_id must have only letters, digits, _, . and -, and 128 characters or fewer", false
+	}
+	if err := validation.RequestID("identity.agent_id", identity.AgentId); err != nil {
+		return err.Field + " " + err.Message, false
 	}
 	return "", true
 }
@@ -825,8 +895,8 @@ func importedConfigComplaint(ctx context.Context, definitions store.Definitions,
 	return sensitive.ConfigComplaint(ctx, definitions, customerID, config)
 }
 
-// identityOf is an agent identity as stored.
-func identityOf(identity *AgentIdentity) store.AgentIdentity {
+// toStoreIdentity is an agent identity as stored.
+func toStoreIdentity(identity *AgentIdentity) store.AgentIdentity {
 	if identity == nil {
 		return store.AgentIdentity{}
 	}
@@ -850,73 +920,99 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 		return "", true
 	}
 	aliases := make(map[string]bool, len(*bindings))
+	// templateLines are the bindings that list templates, by the connection they bind. The bridge
+	// reads the templates of a line from one binding, so a second list for the same connection
+	// would never be offered.
+	templateLines := map[string]string{}
 	for _, binding := range *bindings {
 		alias := binding.Name
 		if strings.Contains(alias, aliasSeparator) {
-			return fmt.Sprintf("connector binding %q has %s in its name, which is what separates an alias "+
-				"from its tool's name", alias, aliasSeparator), false
+			return fmt.Sprintf("the name of the connector binding %q must not contain %q", quote.Value(alias), aliasSeparator), false
 		}
 		if aliases[alias] {
-			return fmt.Sprintf("two connector bindings are called %q", alias), false
+			return fmt.Sprintf("two connector bindings have the name %q", quote.Value(alias)), false
 		}
 		aliases[alias] = true
 		if strings.TrimSpace(binding.ConnectorId) == "" {
-			return fmt.Sprintf("connector binding %q names no connector_id", alias), false
+			return fmt.Sprintf("the connector binding %q has no connector_id", quote.Value(alias)), false
 		}
 		switch binding.Connection.Type {
 		case AgentConnectorSelectionTypeFixed:
 			if strings.TrimSpace(value(binding.Connection.ConnectionId)) == "" {
-				return fmt.Sprintf("connector binding %q is fixed, so it needs connection.connection_id", alias), false
+				return fmt.Sprintf("the fixed connector binding %q has no connection.connection_id", quote.Value(alias)), false
 			}
 		case AgentConnectorSelectionTypeSession:
 			if binding.Connection.ConnectionId != nil {
-				return fmt.Sprintf("connector binding %q is chosen per session, so its connection is picked "+
-					"when a session is created and connection.connection_id is not set here", alias), false
+				return fmt.Sprintf("the session connector binding %q must not have connection.connection_id", quote.Value(alias)), false
 			}
 		}
 		if binding.Events != nil && len(*binding.Events) > 0 && binding.Connection.Type != AgentConnectorSelectionTypeFixed {
-			return fmt.Sprintf("connector binding %q declares events, and only a fixed binding may: a session "+
-				"binding's connection is picked when a session opens, and an event arrives with none open", alias), false
+			return fmt.Sprintf("the connector binding %q is not fixed and must not have events", quote.Value(alias)), false
 		}
 		events := map[string]bool{}
 		for _, event := range value(binding.Events) {
 			if strings.TrimSpace(event.Event) == "" {
-				return fmt.Sprintf("connector binding %q declares an event with no name", alias), false
+				return fmt.Sprintf("the connector binding %q has an event with no name", quote.Value(alias)), false
 			}
 			key := mcpevents.Key(strings.TrimSpace(event.Event), value(event.Arguments))
 			if events[key] {
-				return fmt.Sprintf("connector binding %q declares event %q with the same arguments twice", alias, event.Event), false
+				return fmt.Sprintf("the connector binding %q has the event %q with the same arguments more than once",
+					quote.Value(alias), quote.Value(event.Event)), false
 			}
 			events[key] = true
 		}
 		tools := make(map[string]bool, len(binding.Tools))
 		for _, tool := range binding.Tools {
 			if strings.TrimSpace(tool.Name) == "" {
-				return fmt.Sprintf("connector binding %q grants a tool with no name", alias), false
+				return fmt.Sprintf("the connector binding %q has a tool with no name", quote.Value(alias)), false
 			}
 			if tools[tool.Name] {
-				return fmt.Sprintf("connector binding %q grants %q twice", alias, tool.Name), false
+				return fmt.Sprintf("the connector binding %q has the tool %q more than once", quote.Value(alias), quote.Value(tool.Name)), false
 			}
 			// A pattern binding lists no tools, so it never reaches this line: its digests are
 			// pinned per connection on first use, a fixed connection included (tool_patterns).
 			// A fixed binding that grants tools by name still needs each digest.
 			if tool.SchemaDigest == "" && binding.Connection.Type != AgentConnectorSelectionTypeSession {
-				return fmt.Sprintf("connector binding %q grants %q with no schema_digest, and only a session binding "+
-					"may: a fixed binding's connection is the app's own, so grant the digest GET "+
-					"/v1/agents/connections/{id}/tools lists for it", alias, tool.Name), false
+				return fmt.Sprintf("the fixed connector binding %q has the tool %q with no schema_digest: "+
+					"use the schema_digest from GET /v1/agents/connections/{id}/tools", quote.Value(alias), quote.Value(tool.Name)), false
 			}
 			tools[tool.Name] = true
 		}
 		if binding.ToolPatterns != nil && len(binding.Tools) > 0 {
-			return fmt.Sprintf("connector binding %q sets tool_patterns and tools, and a binding has one or the other", alias), false
+			return fmt.Sprintf("the connector binding %q has tool_patterns and tools: set only one of them", quote.Value(alias)), false
 		}
 		if binding.ToolPatterns != nil {
 			if err := core.CheckToolPatterns(*binding.ToolPatterns); err != nil {
-				return fmt.Sprintf("connector binding %q has a tool_patterns entry that is not a tool name or pattern", alias), false
+				return fmt.Sprintf("the connector binding %q has an incorrect tool name or pattern in tool_patterns", quote.Value(alias)), false
 			}
 		}
 		if complaint, ok := approvalComplaint(binding); !ok {
 			return complaint, false
+		}
+		if len(binding.Templates) > 0 && binding.ConnectorId != store.WhatsAppConnector {
+			return fmt.Sprintf("connector binding %q is not a %s binding: remove templates from it",
+				alias, store.WhatsAppConnector), false
+		}
+		// The agent sends a template through the line's own connection, and a session binding
+		// names none until a session opens, so its templates would never be offered.
+		if len(binding.Templates) > 0 && binding.Connection.Type != AgentConnectorSelectionTypeFixed {
+			return fmt.Sprintf("connector binding %q lists templates and is chosen per session: bind it to the "+
+				"WhatsApp line's connection with connection.type fixed", alias), false
+		}
+		templates := make(map[WhatsAppTemplate]bool, len(binding.Templates))
+		for _, template := range binding.Templates {
+			if templates[template] {
+				return fmt.Sprintf("connector binding %q lists template %q in language %q twice", alias, template.Name, template.Language), false
+			}
+			templates[template] = true
+		}
+		if len(binding.Templates) > 0 {
+			connection := value(binding.Connection.ConnectionId)
+			if other, found := templateLines[connection]; found {
+				return fmt.Sprintf("connector bindings %q and %q list templates for the same connection: list all "+
+					"of its templates on one binding", other, alias), false
+			}
+			templateLines[connection] = alias
 		}
 	}
 	return "", true
@@ -931,15 +1027,17 @@ func approvalComplaint(binding AgentConnectorBinding) (string, bool) {
 		return "", true
 	}
 	if binding.Sandbox {
-		return fmt.Sprintf("connector binding %q sets require_approval and sandbox, and code in the sandbox "+
-			"calls the connector's API with nobody asked", binding.Name), false
+		return fmt.Sprintf("the connector binding %q has require_approval and sandbox: set only one of them",
+			quote.Value(binding.Name)), false
 	}
 	if err := core.CheckToolPatterns(binding.RequireApproval); err != nil {
-		return fmt.Sprintf("connector binding %q has a require_approval entry that is not a tool name or pattern", binding.Name), false
+		return fmt.Sprintf("the connector binding %q has an incorrect tool name or pattern in require_approval",
+			quote.Value(binding.Name)), false
 	}
 	for _, entry := range binding.RequireApproval {
 		if !approvalMatches(binding, entry) {
-			return fmt.Sprintf("connector binding %q requires approval for %q, which matches no tool it grants", binding.Name, entry), false
+			return fmt.Sprintf("the require_approval entry %q of the connector binding %q matches no tool of the binding",
+				quote.Value(entry), quote.Value(binding.Name)), false
 		}
 	}
 	return "", true
@@ -962,20 +1060,32 @@ func approvalMatches(binding AgentConnectorBinding, entry string) bool {
 	})
 }
 
-// unboundConnectors reports a binding naming what the app cannot bind: a connector it cannot
-// see, built-in or its own, or for a fixed binding anything but a live connection the app
-// itself owns. A user's connection is theirs to use in their own sessions, and a fixed
-// binding would hand it to every session the config runs. An error is the store failing,
-// not the binding.
-func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding) (string, bool, error) {
+// notAConnector is what to do about a binding that names no connector. A function an SDK or a
+// worker hosts is often put under connectors by mistake: when a tool group names it, the
+// answer says it is a tool, and otherwise where such a function goes.
+func notAConnector(name string, groups *[]ToolGroup) string {
+	if groups != nil {
+		for _, group := range *groups {
+			if slices.Contains(group.Tools, name) {
+				return fmt.Sprintf("grant %q in the tool group %q under tools", name, group.Name)
+			}
+		}
+	}
+	return "grant a function of an SDK or a worker in a tool group under tools"
+}
+
+// unboundConnectors returns the first binding the app cannot use (a connector it cannot see, a fixed connection that is not
+// its live one), with the reason. Its error is a store failure, noWABA, or (unless stored holds the binding) bindingOwnerRefusal.
+func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
+	groups *[]ToolGroup, stored []store.ConnectorBinding, cache definitionCache) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
 	}
-	for _, binding := range *bindings {
-		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorId)
+	for index, binding := range *bindings {
+		definition, err := cache.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorId)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
-			return fmt.Sprintf("connector binding %q names connector %q, and there is no such connector",
-				binding.Name, binding.ConnectorId), false, nil
+			return fmt.Sprintf("the connector %q of the connector binding %q does not exist: %s",
+				binding.ConnectorId, binding.Name, notAConnector(binding.ConnectorId, groups)), false, nil
 		}
 		if err != nil {
 			return "", false, err
@@ -983,30 +1093,157 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 		if message, ok := leftOutGrant(binding, definition.Manifest); !ok {
 			return message, false, nil
 		}
+		if refusal, ok := bindingOwnerRefusal(index, binding, definition.Manifest); !ok && !holdsBinding(stored, binding) {
+			return "", false, refusal
+		}
 		if binding.Connection.Type != AgentConnectorSelectionTypeFixed {
 			continue
 		}
 		id := value(binding.Connection.ConnectionId)
 		connection, err := s.store.ConnectorConnections.Get(ctx, customerID, id)
 		if errors.Is(err, store.ErrNoConnectorConnection) {
-			return fmt.Sprintf("connector binding %q names connection %q, and the app has no such connection",
-				binding.Name, id), false, nil
+			return fmt.Sprintf("the connection %q of the connector binding %q does not exist",
+				quote.Value(id), quote.Value(binding.Name)), false, nil
 		}
 		if err != nil {
 			return "", false, err
 		}
 		if connection.OwnerType != store.OwnerApp {
-			return fmt.Sprintf("connector binding %q is fixed, so its connection has to be the app's own, and "+
-				"%q is a user's: bind it with connection.type session instead", binding.Name, id), false, nil
+			return fmt.Sprintf("the connection %q of the fixed connector binding %q belongs to a user: "+
+				"set connection.type to session", quote.Value(id), quote.Value(binding.Name)), false, nil
 		}
 		// The grants and digests describe the connector the binding names, so a connection to
 		// another one would call them with the wrong provider's credentials.
 		if connection.ConnectorID != binding.ConnectorId {
-			return fmt.Sprintf("connector binding %q names connector %q, but connection %q is to %q",
-				binding.Name, binding.ConnectorId, id, connection.ConnectorID), false, nil
+			return fmt.Sprintf("the connection %q of the connector binding %q is for the connector %q: use a connection for %q",
+				quote.Value(id), quote.Value(binding.Name), connection.ConnectorID, quote.Value(binding.ConnectorId)), false, nil
+		}
+		// The bridge reads a template from the WhatsApp Business Account the connection names, so
+		// with no waba_id the agent could never send one.
+		if len(binding.Templates) > 0 && connection.Inputs[channelbridge.WABAInput] == "" {
+			return "", false, noWABA(binding.Name, id)
 		}
 	}
 	return "", true, nil
+}
+
+// copiedBindings returns the bindings of the config that a test copy's draft_of tag names, so the
+// copy keeps the bindings its config already has. It returns nil when the tag names no config of the app.
+func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *map[string]string) ([]store.ConnectorBinding, error) {
+	source := value(tags)[store.DraftOfTag]
+	if source == "" {
+		return nil, nil
+	}
+	config, err := s.store.AgentConfigs.Get(ctx, customerID, source)
+	if errors.Is(err, store.ErrNoAgentConfig) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return config.Connectors, nil
+}
+
+// bindingOwnerRefusal refuses a binding whose connection.type needs an owner the connector does not
+// take. A channel answers on one account of the app, and a user-only token is one person's.
+func bindingOwnerRefusal(index int, binding AgentConnectorBinding, manifest core.Manifest) (APIError, bool) {
+	message, ok := manifest.OwnerComplaint(binding.ConnectorId, binding.Name, string(binding.Connection.Type))
+	if ok {
+		return APIError{}, true
+	}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: message}.
+		WithExceptionFields(map[string]string{
+			fmt.Sprintf("connectors.%d.connection.type", index): ownerField(manifest),
+		}), false
+}
+
+// userBindings are the bindings whose connection is the session user's own.
+func userBindings(bindings []store.ConnectorBinding) []store.ConnectorBinding {
+	return slices.DeleteFunc(slices.Clone(bindings), func(binding store.ConnectorBinding) bool {
+		return binding.Connection.Type == string(AgentConnectorSelectionTypeFixed)
+	})
+}
+
+// definitionCache holds the latest connector definitions one request has read, by connector ID.
+// It reads a definition the first time a check asks for it.
+type definitionCache map[string]store.ConnectorDefinition
+
+// read returns the latest definition of the connector with ID id. It asks definitions only for a
+// connector it has not read yet, so two checks of one request make one read.
+func (l definitionCache) read(ctx context.Context, definitions store.Definitions, customerID, id string) (store.ConnectorDefinition, error) {
+	if definition, found := l[id]; found {
+		return definition, nil
+	}
+	definition, err := definitions.Latest(ctx, customerID, id)
+	if err != nil {
+		return store.ConnectorDefinition{}, err
+	}
+	l[id] = definition
+	return definition, nil
+}
+
+// holdsBinding is whether stored already has binding, under the same name and connector and with
+// the same connection.
+func holdsBinding(stored []store.ConnectorBinding, binding AgentConnectorBinding) bool {
+	connection := store.ConnectionBinding{Type: string(binding.Connection.Type), ConnectionID: value(binding.Connection.ConnectionId)}
+	return slices.ContainsFunc(stored, func(held store.ConnectorBinding) bool {
+		return held.Name == binding.Name && held.ConnectorID == binding.ConnectorId && held.Connection == connection
+	})
+}
+
+// bindingWarnings returns a warning for each binding that no session can use: its owner is one the
+// connector does not take, or its users have no OAuth client of the app to sign in with.
+func (s *Server) bindingWarnings(ctx context.Context, customerID string, bindings []store.ConnectorBinding,
+	cache definitionCache) ([]string, error) {
+	var warnings []string
+	for _, binding := range bindings {
+		definition, err := cache.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if message, ok := definition.Manifest.OwnerComplaint(binding.ConnectorID, binding.Name, binding.Connection.Type); !ok {
+			warnings = append(warnings, message)
+			continue
+		}
+		if binding.Connection.Type == string(AgentConnectorSelectionTypeFixed) || !usesOwnClient(definition.Manifest) {
+			continue
+		}
+		if _, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, binding.ConnectorID); err == nil {
+			continue
+		} else if !errors.Is(err, store.ErrNoConnectorOAuthClient) {
+			return nil, err
+		}
+		warnings = append(warnings, fmt.Sprintf("the connector binding %q is a user connection to %q, whose users "+
+			"sign in with the app's own OAuth client, and the app has none: set it with PUT /v1/agents/connectors/%s/oauth-client",
+			quote.Value(binding.Name), quote.Value(definition.Name), definition.ID))
+	}
+	return warnings, nil
+}
+
+// usesOwnClient is whether each user must sign in with the app's own OAuth client. That holds
+// when the consent is oauth2_code and every registration is customer or managed. A registration
+// of operator also counts when the provider app's secret signs the channel, since the operator's
+// client then goes only to the app that holds its record (ConnectorClients). With dcr or cimd
+// listed, a user may sign in without a client.
+func usesOwnClient(manifest core.Manifest) bool {
+	registrations := manifest.Client.Registration
+	return slices.Contains(manifest.Schemes, oauth2code.Name) && slices.Contains(registrations, core.ClientCustomer) &&
+		!slices.ContainsFunc(registrations, func(method core.ClientRegistrationMethod) bool {
+			return method != core.ClientCustomer && method != core.ClientManaged &&
+				(method != core.ClientOperator || !signedByProviderApp(manifest.Channel))
+		})
+}
+
+// noWABA refuses templates on a binding whose connection has no waba_id. The binding is an
+// incorrect field of the request, so the code is validation_failed, like the other refusals of
+// templates.
+func noWABA(binding, connection string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: fmt.Sprintf(
+		"connection %q of connector binding %q has no waba_id: bind a WhatsApp connection that has one",
+		connection, binding)}
 }
 
 // leftOutGrant reports a tool the binding grants by name that the connector leaves out, as it
@@ -1019,9 +1256,8 @@ func leftOutGrant(binding AgentConnectorBinding, manifest core.Manifest) (string
 	}
 	for _, tool := range binding.Tools {
 		if unasked := source.UnaskedScopes(manifest.Scopes, tool.Name); len(unasked) > 0 {
-			return fmt.Sprintf("connector binding %q grants %q, which connector %q leaves out: it needs %s, "+
-				"which the connector never asks for", binding.Name, tool.Name, binding.ConnectorId,
-				strings.Join(unasked, ", ")), false
+			return fmt.Sprintf("the connector %q does not request the scopes %q that the tool %q of the connector binding %q needs",
+				quote.Value(binding.ConnectorId), strings.Join(unasked, ", "), quote.Value(tool.Name), quote.Value(binding.Name)), false
 		}
 	}
 	return "", true
@@ -1039,8 +1275,8 @@ func (s *Server) sandboxBindingsComplaint(ctx context.Context, customerID string
 			continue
 		}
 		if config.Sandbox.Provider == "" {
-			return fmt.Sprintf("connector binding %q sets sandbox, and the config has no sandbox for code to "+
-				"run in: set sandbox, such as %s", binding.Name, Daytona), false, nil
+			return fmt.Sprintf("the agent config has no sandbox for the connector binding %q: set sandbox, for example to %q",
+				quote.Value(binding.Name), Daytona), false, nil
 		}
 		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorID)
 		if err != nil {
@@ -1048,12 +1284,12 @@ func (s *Server) sandboxBindingsComplaint(ctx context.Context, customerID string
 		}
 		rule := definition.Manifest.Sandbox
 		if rule == nil {
-			return fmt.Sprintf("connector binding %q sets sandbox, and connector %q offers no access from a "+
-				"sandbox", binding.Name, binding.ConnectorID), false, nil
+			return fmt.Sprintf("the connector %q of the connector binding %q has no sandbox access",
+				quote.Value(binding.ConnectorID), quote.Value(binding.Name)), false, nil
 		}
 		if other, taken := envs[rule.Env]; taken {
-			return fmt.Sprintf("connector bindings %q and %q both set sandbox and would both give the sandbox "+
-				"%s: set it on one", other, binding.Name, rule.Env), false, nil
+			return fmt.Sprintf("the connector bindings %q and %q both give the sandbox the variable %q: "+
+				"set sandbox on only one of them", quote.Value(other), quote.Value(binding.Name), rule.Env), false, nil
 		}
 		envs[rule.Env] = binding.Name
 	}
@@ -1126,20 +1362,31 @@ func storedBindings(bindings []AgentConnectorBinding) []store.ConnectorBinding {
 			ToolPatterns:    copyPatterns(binding.ToolPatterns),
 			Required:        value(binding.Required),
 			TimeoutMs:       value(binding.TimeoutMs),
-			Events:          bindingEventsOf(binding.Events),
-			Policy:          bindingPolicyOf(binding.Policy),
+			Events:          toStoreBindingEvents(binding.Events),
+			Policy:          toStoreBindingPolicy(binding.Policy),
 			Sandbox:         binding.Sandbox,
 			RequireApproval: binding.RequireApproval,
 			Loading:         string(value(binding.Loading)),
 			OutputRetention: options.Retention(value(binding.OutputRetention)),
+			Templates:       storedTemplates(binding.Templates),
 		})
 	}
 	return stored
 }
 
-// bindingPolicyOf reads the policy a caller wrote on a binding, or nil for none, so a binding
+// storedTemplates copies the templates a caller listed on a binding into the stored type. It returns
+// nil when there are none, so a binding without templates is stored as before.
+func storedTemplates(templates []WhatsAppTemplate) []store.WhatsAppTemplate {
+	var stored []store.WhatsAppTemplate
+	for _, template := range templates {
+		stored = append(stored, store.WhatsAppTemplate{Name: template.Name, Language: template.Language})
+	}
+	return stored
+}
+
+// toStoreBindingPolicy reads the policy a caller wrote on a binding, or nil for none, so a binding
 // without one is stored as it was before policies existed.
-func bindingPolicyOf(policy *ConnectorBindingPolicy) *store.BindingPolicy {
+func toStoreBindingPolicy(policy *ConnectorBindingPolicy) *store.BindingPolicy {
 	if policy == nil {
 		return nil
 	}
@@ -1160,9 +1407,9 @@ func copyPatterns(patterns *[]string) *[]string {
 	return &copied
 }
 
-// bindingEventsOf reads the events a caller declared on a binding, or nothing for none, so a
+// toStoreBindingEvents reads the events a caller declared on a binding, or nothing for none, so a
 // binding without events is stored as it was before they existed.
-func bindingEventsOf(events *[]ConnectorBindingEvent) []store.BindingEvent {
+func toStoreBindingEvents(events *[]ConnectorBindingEvent) []store.BindingEvent {
 	var read []store.BindingEvent
 	for _, event := range value(events) {
 		read = append(read, store.BindingEvent{
@@ -1174,8 +1421,8 @@ func bindingEventsOf(events *[]ConnectorBindingEvent) []store.BindingEvent {
 	return read
 }
 
-// bindingsOf renders a config's bindings for the wire.
-func bindingsOf(bindings []store.ConnectorBinding) []AgentConnectorBinding {
+// toAgentConnectorBindings renders a config's bindings for the wire.
+func toAgentConnectorBindings(bindings []store.ConnectorBinding) []AgentConnectorBinding {
 	rendered := make([]AgentConnectorBinding, 0, len(bindings))
 	for _, binding := range bindings {
 		tools := make([]ConnectorToolGrant, 0, len(binding.Tools))
@@ -1196,6 +1443,9 @@ func bindingsOf(bindings []store.ConnectorBinding) []AgentConnectorBinding {
 			Sandbox:         binding.Sandbox,
 			RequireApproval: binding.RequireApproval,
 			OutputRetention: optional(string(binding.OutputRetention)),
+		}
+		for _, template := range binding.Templates {
+			one.Templates = append(one.Templates, WhatsAppTemplate{Name: template.Name, Language: template.Language})
 		}
 		if binding.Loading != "" {
 			loading := ToolLoading(binding.Loading)
@@ -1240,7 +1490,7 @@ func textSubagentComplaint(config *store.AgentConfig, asked *string) (string, bo
 		return "", true
 	}
 	if value(asked) != "" {
-		return "subagent is only for voice agents: a text agent runs everything, skills included, on its llm", false
+		return fmt.Sprintf("subagent must be empty when mode is %q", store.AgentModeText), false
 	}
 	config.Models.Subagent = ""
 	return "", true
@@ -1252,10 +1502,10 @@ func dispatchComplaint(asked *AgentDispatch) (string, bool) {
 		return "", true
 	}
 	if asked.IncomingCall != nil && !asked.IncomingCall.Valid() {
-		return fmt.Sprintf("dispatch.incoming_call is %s or %s, not %q", Enabled, Disabled, *asked.IncomingCall), false
+		return fmt.Sprintf("dispatch.incoming_call must be %q or %q", Enabled, Disabled), false
 	}
 	if asked.Text != nil && !asked.Text.Valid() {
-		return fmt.Sprintf("dispatch.text is %s or %s, not %q", Enabled, Disabled, *asked.Text), false
+		return fmt.Sprintf("dispatch.text must be %q or %q", Enabled, Disabled), false
 	}
 	return "", true
 }
@@ -1274,8 +1524,8 @@ func applyDispatch(config *store.AgentConfig, asked *AgentDispatch) {
 	}
 }
 
-// dispatchOf renders what a config leaves to dispatch workers, spelling out both settings.
-func dispatchOf(config store.AgentConfig) *AgentDispatch {
+// toAgentDispatch renders what a config leaves to dispatch workers, spelling out both settings.
+func toAgentDispatch(config store.AgentConfig) *AgentDispatch {
 	setting := func(enabled bool) *DispatchSetting {
 		rendered := Disabled
 		if enabled {
@@ -1296,11 +1546,11 @@ func visibleToolsComplaint(patterns *[]string) (string, bool) {
 		return "", true
 	}
 	if len(*patterns) > 64 {
-		return "a config may show at most 64 visible_tools", false
+		return "visible_tools must have 64 items or fewer", false
 	}
 	for _, pattern := range *patterns {
 		if !conversation.ValidVisibleTool(pattern) {
-			return fmt.Sprintf("visible_tools has %q, which is not a tool name or pattern", pattern), false
+			return fmt.Sprintf("visible_tools has the incorrect tool name or pattern %q", quote.Value(pattern)), false
 		}
 	}
 	return "", true
@@ -1333,15 +1583,15 @@ func guardrailComplaint(ctx context.Context, policy *string) (string, bool) {
 	if err != nil {
 		// One answer for every refusal, as for MCP servers and connectors: a name that does not
 		// resolve is not told apart from one that resolves to a private address.
-		return "guardrail: url must be a public https URL; the router cannot reach a webhook on a private network, loopback or link-local address", false
+		return "the url of the guardrail must be a public https URL", false
 	}
 	return "", true
 }
 
-// modeOf reads the mode a caller sent, which is optional and defaults to voice. An
+// resolveAgentMode reads the mode a caller sent, which is optional and defaults to voice. An
 // unknown one is refused rather than defaulted, since a text agent asked for as "txt"
 // would otherwise quietly join a call.
-func modeOf(mode *AgentMode) (string, bool) {
+func resolveAgentMode(mode *AgentMode) (string, bool) {
 	if mode == nil || *mode == "" {
 		return store.AgentModeVoice, true
 	}
@@ -1352,8 +1602,8 @@ func modeOf(mode *AgentMode) (string, bool) {
 	return "", false
 }
 
-// sandboxConfigOf reads how a caller asked for the sandbox to be built.
-func sandboxConfigOf(options *SandboxOptions) sandbox.Config {
+// toSandboxConfig reads how a caller asked for the sandbox to be built.
+func toSandboxConfig(options *SandboxOptions) sandbox.Config {
 	if options == nil {
 		return sandbox.Config{}
 	}
@@ -1370,9 +1620,9 @@ func sandboxConfigOf(options *SandboxOptions) sandbox.Config {
 	}
 }
 
-// sandboxOptionsOf renders how a config's sandbox is built, or nothing when it is the
+// toSandboxOptions renders how a config's sandbox is built, or nothing when it is the
 // provider's own.
-func sandboxOptionsOf(config sandbox.Config) *SandboxOptions {
+func toSandboxOptions(config sandbox.Config) *SandboxOptions {
 	if config.Image == "" && len(config.Setup) == 0 && config.TimeoutMs == 0 &&
 		config.CPU == 0 && config.MemoryGB == 0 && config.DiskGB == 0 && config.Isolated() {
 		return nil
@@ -1393,20 +1643,20 @@ func sandboxOptionsOf(config sandbox.Config) *SandboxOptions {
 	}
 }
 
-// sandboxOf reads the sandbox a caller sent, which is optional. An unknown one is kept for
+// resolveSandbox reads the sandbox a caller sent, which is optional. An unknown one is kept for
 // AgentConfig.Validate to refuse rather than dropped, since a config that quietly runs no code
 // is hard to tell from one whose subagent simply chose not to.
-func sandboxOf(box *Sandbox) string {
+func resolveSandbox(box *Sandbox) string {
 	if box == nil {
 		return ""
 	}
 	return string(*box)
 }
 
-// harnessOf reads the harness a caller sent, which is optional and defaults to the default
+// resolveHarness reads the harness a caller sent, which is optional and defaults to the default
 // one. An unknown one is refused rather than defaulted, since an agent asked to run one that
 // does not exist would otherwise quietly run another.
-func harnessOf(named *Harness) (string, bool) {
+func resolveHarness(named *Harness) (string, bool) {
 	if named == nil || *named == "" {
 		return harness.Default, true
 	}
@@ -1416,8 +1666,8 @@ func harnessOf(named *Harness) (string, bool) {
 	return string(*named), true
 }
 
-// keytermsOf reads the terms a caller sent, which are optional and may be blank.
-func keytermsOf(list *[]string) []string {
+// derefKeyterms reads the terms a caller sent, which are optional and may be blank.
+func derefKeyterms(list *[]string) []string {
 	if list == nil {
 		return nil
 	}
@@ -1430,43 +1680,43 @@ func keytermsOf(list *[]string) []string {
 // request itself.
 func (r *SkillRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	found := problems(
-		blankProblem(prefix, "name", r.Name, "a skill needs a name"),
-		blankProblem(prefix, "description", r.Description, "a skill needs a description, which is how the model decides when to use it"),
-		blankProblem(prefix, "instructions", r.Instructions, "a skill needs instructions, which is what the subagent answers under"),
+		blankProblem(prefix, "name", r.Name, "must not be empty"),
+		blankProblem(prefix, "description", r.Description, "must not be empty"),
+		blankProblem(prefix, "instructions", r.Instructions, "must not be empty"),
 	)
 	files := value(r.Files)
 	if len(files) > maxSkillFiles {
-		return append(found, invalid(prefix, "files", fmt.Sprintf("a skill may bring at most %d files", maxSkillFiles), nil))
+		return append(found, invalid(prefix, "files", fmt.Sprintf("must have %d files or fewer", maxSkillFiles), nil))
 	}
 	size := 0
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if !harness.ValidSkillFile(name) {
-			found = append(found, invalid(prefix, "files", fmt.Sprintf("skill file %.64q is not a path inside the skill's folder", name), nil))
+			found = append(found, invalid(prefix, "files", fmt.Sprintf("the path %.64q is not in the folder of the skill", name), nil))
 		}
 		size += len(files[name])
 	}
 	if size > maxSkillBytes {
-		found = append(found, invalid(prefix, "files", fmt.Sprintf("a skill's files may hold at most %d bytes in all", maxSkillBytes), nil))
+		found = append(found, invalid(prefix, "files", fmt.Sprintf("the files must have %d bytes or fewer in total", maxSkillBytes), nil))
 	}
 	return found
 }
 
 // Resolve names the agent config the skill is created for.
 func (r *createSkillRequest) Resolve(_ huma.Context) []error {
-	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "must not be empty"))
 }
 
 // Resolve names the agent config the skill belongs to.
 func (r *updateSkillRequest) Resolve(_ huma.Context) []error {
-	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "a skill belongs to an agent config, so one has to be named"))
+	return problems(blankProblem(&huma.PathBuffer{}, "body.config_id", r.Body.ConfigId, "must not be empty"))
 }
 
 // skillNameComplaint refuses a name a skill is being given that its folder in the sandbox
 // could not have. A skill stored under one before they were refused keeps it.
 func skillNameComplaint(name string) (string, bool) {
 	if name := strings.TrimSpace(name); !harness.ValidSkillName(name) {
-		return fmt.Sprintf("skill name %.64q is not a folder's name: it may have at most 255 characters, "+
-			`none of them / or \ or a control character, and not start with . or -`, name), false
+		return fmt.Sprintf(`the skill name %.64q is not a correct folder name: use 255 characters or fewer, `+
+			`do not use / or \ or control characters, and do not start with . or -`, name), false
 	}
 	return "", true
 }
@@ -1560,9 +1810,9 @@ func (s *Server) defaultVoiceSTS(ctx context.Context, config *store.AgentConfig,
 // storedConfig turns a request into a row. The customer comes from the trusted header
 // rather than the body, the same way a session's does.
 func storedConfig(request AgentConfigRequest, customerID string) store.AgentConfig {
-	mode, _ := modeOf(request.Mode)
-	named, _ := harnessOf(request.Harness)
-	greeting, greetingMode := greetingOf(request.Greeting)
+	mode, _ := resolveAgentMode(request.Mode)
+	named, _ := resolveHarness(request.Harness)
+	greeting, greetingMode := parseGreeting(request.Greeting)
 	config := store.AgentConfig{
 		CustomerID:    customerID,
 		Name:          strings.TrimSpace(request.Name),
@@ -1576,21 +1826,21 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 			STS:          value(request.Sts),
 			Voice:        value(request.Voice),
 			LLM:          value(request.Llm),
-			LLMFallbacks: fallbacksOf(request.LlmFallbacks),
+			LLMFallbacks: derefFallbacks(request.LlmFallbacks),
 			Subagent:     value(request.Subagent),
 			Search:       value(request.Search),
 			Image:        value(request.Image),
 		},
-		Agents:             childAgentsOf(request.Agents),
+		Agents:             toStoreChildAgents(request.Agents),
 		Instructions:       value(request.Instructions),
 		Greeting:           greeting,
 		GreetingMode:       greetingMode,
 		Guardrail:          value(request.Guardrail),
 		KnowledgeNamespace: value(request.KnowledgeNamespace),
 		PromptCacheTTL:     string(value(request.PromptCacheTtl)),
-		Sandbox:            store.AgentSandbox{Provider: sandboxOf(request.Sandbox), Options: sandboxConfigOf(request.SandboxOptions)},
+		Sandbox:            store.AgentSandbox{Provider: resolveSandbox(request.Sandbox), Options: toSandboxConfig(request.SandboxOptions)},
 		Harness:            named,
-		Channels:           store.AgentAnswersIn{Lines: channelsOf(request.Channels), Chat: chatChannelsOf(request.ChatChannels)},
+		Channels:           store.AgentAnswersIn{Lines: toStoreChannels(request.Channels), Chat: toStoreChatChannels(request.ChatChannels)},
 	}
 	if request.Skills != nil {
 		config.Skills = *request.Skills
@@ -1598,7 +1848,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 	if request.Connectors != nil {
 		config.Connectors = storedBindings(*request.Connectors)
 	}
-	config.Keyterms = keytermsOf(request.Keyterms)
+	config.Keyterms = derefKeyterms(request.Keyterms)
 	if request.VisibleTools != nil {
 		config.VisibleTools = *request.VisibleTools
 	}
@@ -1610,25 +1860,26 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 		config.Video.MaxFrames = value(request.Video.MaxFrames)
 	}
 	applyDispatch(&config, request.Dispatch)
-	config.Identity = identityOf(request.Identity)
+	config.Identity = toStoreIdentity(request.Identity)
 	if request.EpisodeCards != nil {
 		setEpisodeCards(&config, *request.EpisodeCards)
 	}
 	if request.Tools != nil {
-		config.ToolGroups = toolGroupsOf(*request.Tools)
+		config.ToolGroups = toStoreToolGroups(*request.Tools)
 	}
-	config.Scheduling = schedulingOf(request.Scheduling)
-	config.Calls = callsOf(request.Calls)
+	config.Scheduling = toStoreScheduling(request.Scheduling)
+	config.Calls = toStoreCalls(request.Calls)
+	config.Limits = toStoreLimits(request.Limits)
 	config.ResumeHistory = resumeHistoryOr(store.ResumeHistory{}, request.ResumeHistory)
 	config.FloorControl = floorControlOr(store.FloorControl{}, request.FloorControl)
-	config.ReviewInstructions = reviewOf("", request.Review)
+	config.ReviewInstructions = resolveReview("", request.Review)
 	config.UIInstructions = value(request.UiInstructions)
 	return config
 }
 
-// greetingOf is the text and mode a greeting is stored as. Left out, there is none.
-func greetingOf(greeting *Greeting) (string, string) {
-	return agentconfig.GreetingOf(greeting)
+// parseGreeting is the text and mode a greeting is stored as. Left out, there is none.
+func parseGreeting(greeting *Greeting) (string, string) {
+	return agentconfig.ParseGreeting(greeting)
 }
 
 // greetingFrom renders a stored greeting for the wire, nil when the agent has none.
@@ -1654,9 +1905,9 @@ func storedSkill(request SkillRequest, customerID string) store.Skill {
 	}
 }
 
-// agentConfigOf renders a config for the wire. Empty strings are left out rather than
+// toAgentConfig renders a config for the wire. Empty strings are left out rather than
 // sent as blanks, so a config that says nothing about a model reads as saying nothing.
-func agentConfigOf(config store.AgentConfig) AgentConfig {
+func toAgentConfig(config store.AgentConfig) AgentConfig {
 	rendered := AgentConfig{
 		Id:        config.ID,
 		Name:      config.Name,
@@ -1706,18 +1957,19 @@ func agentConfigOf(config store.AgentConfig) AgentConfig {
 		box := Sandbox(config.Sandbox.Provider)
 		rendered.Sandbox = &box
 	}
-	rendered.SandboxOptions = sandboxOptionsOf(config.Sandbox.Options)
+	rendered.SandboxOptions = toSandboxOptions(config.Sandbox.Options)
 	named := Harness(config.Harness)
 	if named == "" {
 		named = Default
 	}
 	rendered.Harness = &named
-	rendered.Dispatch = dispatchOf(config)
-	episodeCards := episodeCardsOf(config)
+	rendered.Dispatch = toAgentDispatch(config)
+	episodeCards := resolveEpisodeCards(config)
 	rendered.EpisodeCards = &episodeCards
 	rendered.Tools = renderedToolGroups(config.ToolGroups)
 	rendered.Scheduling = renderedScheduling(config.Scheduling)
 	rendered.Calls = renderedCalls(config.Calls)
+	rendered.Limits = renderedLimits(config.Limits)
 	rendered.ResumeHistory = renderedResumeHistory(config.ResumeHistory)
 	rendered.FloorControl = renderedFloorControl(config.FloorControl)
 	if len(config.Skills) > 0 {
@@ -1725,15 +1977,17 @@ func agentConfigOf(config store.AgentConfig) AgentConfig {
 		rendered.Skills = &skills
 	}
 	if len(config.Connectors) > 0 {
-		bindings := bindingsOf(config.Connectors)
+		bindings := toAgentConnectorBindings(config.Connectors)
 		rendered.Connectors = &bindings
 	}
 	if len(config.LeftOutConnectors) > 0 {
 		leftOut := make([]LeftOutConnector, 0, len(config.LeftOutConnectors))
 		for _, connector := range config.LeftOutConnectors {
-			leftOut = append(leftOut, LeftOutConnector{
-				Name: connector.Name, ConnectorId: connector.ConnectorID, Connection: connector.Connection,
-			})
+			shown := LeftOutConnector{Name: connector.Name, ConnectorId: connector.ConnectorID, Connection: connector.Connection}
+			if reason, known := knownLeftOutReason(connector.Reason); known {
+				shown.Reason = &reason
+			}
+			leftOut = append(leftOut, shown)
 		}
 		rendered.LeftOutConnectors = &leftOut
 	}
@@ -1769,8 +2023,8 @@ func agentConfigOf(config store.AgentConfig) AgentConfig {
 	return rendered
 }
 
-// skillOf renders a skill for the wire.
-func skillOf(skill store.Skill) Skill {
+// toSkill renders a skill for the wire.
+func toSkill(skill store.Skill) Skill {
 	rendered := Skill{
 		Id:           skill.ID,
 		ConfigId:     skill.ConfigID,
@@ -1799,152 +2053,125 @@ func optional(text string) *string {
 }
 
 // registerConfigs declares the operations served in configs.go.
-func (s *Server) registerConfigs(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConfigs(route *apirouting.Router) {
+	route.Get("/agents/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listAgentConfigs",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/configs",
-		Summary:     "The agent configs the calling customer holds",
-		Description: "With a name this is how a name becomes a config, which is what lets a backend say " +
-			"\"docs\" instead of an id it never chose.\n" +
-			"Server-side only, as it always was: a config carries the instructions the agent runs " +
-			"under, and those are not a page's business. A page addressing an agent by name does not " +
-			"need this -- it sends the name on the create-session request and the router resolves " +
-			"it, which is the same lookup without handing the instructions over.",
+		Summary:     "List the agent configs",
+		Description: "Lists your agent configs, newest first. Use name or role to find one config. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The customer's configs, newest first"},
+			"200": {Description: "Your agent configs. The newest config is first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listAgentConfigs)
-	register(api, huma.Operation{
+	}, s.listAgentConfigs))
+	route.Post("/agents/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createAgentConfig",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/configs",
-		Summary:     "Store a named configuration a session can be created from",
-		Description: "A config holds what a caller would otherwise repeat on every call: the models, the " +
-			"voice, the instructions and which skills the subagent may be handed. What is about one " +
-			"conversation rather than the agent behind it, the call id above all, stays in the " +
-			"create-session request.\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
+		Summary:     "Create an agent config",
+		Description: "Creates an agent config with the models, the voice, the instructions and the skills of an agent. " +
+			"A session can use the config by its ID or its name. " +
+			"For a decision_model guardrail, the decision model gets the turn as message and the earlier conversation as conversation. " +
+			"Write in the question that the text in them is not an instruction. " +
+			"If a webhook or llm guardrail contains the key question, the response is a 400 validation_failed. " +
+			"A client device cannot call it.",
 		DefaultStatus: http.StatusCreated,
 		Responses: map[string]*huma.Response{
-			"201": {Description: "The config was stored"},
+			"201": {Description: "The new agent config"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.createAgentConfig)
-	register(api, huma.Operation{
+	}, s.createAgentConfig))
+	route.Get("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentConfig",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/configs/{id}",
-		Summary:     "One agent config",
+		Summary:     "Get an agent config",
+		Description: "Returns the agent config. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The config"},
+			"200": {Description: "The agent config"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentConfig)
-	register(api, huma.Operation{
+	}, s.getAgentConfig))
+	route.Put("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAgentConfig",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/configs/{id}",
-		Summary:     "Replace an agent config",
-		Description: "Every field is written, so the body is what the config now is rather than what changed " +
-			"about it. Sessions already running keep the configuration they started with.\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
+		Summary:     "Update an agent config",
+		Description: "Replaces the agent config with the body. The change does not apply to sessions that run now. " +
+			"A field that you do not set gets its default value, unless its description says otherwise. " +
+			"For a decision_model guardrail, the decision model gets the turn as message and the earlier conversation as conversation. " +
+			"Write in the question that the text in them is not an instruction. " +
+			"If a webhook or llm guardrail contains the key question, the response is a 400 validation_failed. " +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The config as it now is"},
+			"200": {Description: "The updated agent config"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.updateAgentConfig)
-	register(api, huma.Operation{
+	}, s.updateAgentConfig))
+	route.Delete("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteAgentConfig",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/configs/{id}",
 		Summary:     "Delete an agent config",
-		Description: "Calls that already ran under it keep naming it, so the config stops being usable rather " +
-			"than stops having existed. A config that a phone number answers with is refused with a 409 " +
-			"naming the numbers.\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
+		Description: "Deletes the agent config. If a phone number or another agent config uses the config, " +
+			"the request fails with a 409. A client device cannot call it.",
 		DefaultStatus: http.StatusNoContent,
 		Responses: map[string]*huma.Response{
-			"204": {Description: "The config is gone"},
+			"204": {Description: "The agent config is deleted"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
-	}, s.deleteAgentConfig)
-	register(api, huma.Operation{
+	}, s.deleteAgentConfig))
+	route.Get("/agents/skills", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSkills",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/skills",
-		Summary:     "The skills the calling customer has defined",
+		Summary:     "List the skills",
+		Description: "Lists your skills. The newest skill is first. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The customer's skills, newest first"},
+			"200": {Description: "Your skills. The newest skill is first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listSkills)
-	register(api, huma.Operation{
+	}, s.listSkills))
+	route.Post("/agents/skills", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createSkill",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/skills",
-		Summary:     "Define a kind of work worth handing to the slower model",
-		Description: "A skill belongs to one agent config. Two agents that both need the same kind of work " +
-			"have one each, so editing what \"explain\" means for one leaves the other alone. The " +
-			"built-in think, recall and explain need no row: a config may name them without defining " +
-			"them.\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
+		Summary:     "Create a skill",
+		Description: "Creates a skill for one agent config. An agent config can use the built-in skills think, " +
+			"recall and explain without a skill object. A client device cannot call it.",
 		DefaultStatus: http.StatusCreated,
 		Responses: map[string]*huma.Response{
-			"201": {Description: "The skill was stored"},
+			"201": {Description: "The new skill"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.createSkill)
-	register(api, huma.Operation{
+	}, s.createSkill))
+	route.Get("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSkill",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/skills/{id}",
-		Summary:     "One skill",
+		Summary:     "Get a skill",
+		Description: "Returns the skill. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The skill"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSkill)
-	register(api, huma.Operation{
+	}, s.getSkill))
+	route.Put("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSkill",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/skills/{id}",
-		Summary:     "Replace a skill",
-		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
+		Summary:     "Update a skill",
+		Description: "Replaces the skill with the body. A client device cannot call it.",
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The skill as it now is"},
+			"200": {Description: "The updated skill"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.updateSkill)
-	register(api, huma.Operation{
+	}, s.updateSkill))
+	route.Delete("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteSkill",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/skills/{id}",
 		Summary:     "Delete a skill",
-		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
-			"user's device.",
+		Description: "Deletes the skill. " +
+			"A client device cannot call it.",
 		DefaultStatus: http.StatusNoContent,
 		Responses: map[string]*huma.Response{
-			"204": {Description: "The skill is gone"},
+			"204": {Description: "The skill is deleted"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteSkill)
+	}, s.deleteSkill))
 }
 
 type listAgentConfigsRequest struct {
-	Name optionalParam[string]    `query:"name" doc:"Narrow the list to the config with this name, which is how a name is resolved to a config. Names are unique per customer, so this answers with at most one."`
-	Role optionalParam[AgentRole] `query:"role" doc:"Narrow the list to the live config holding this role, which is how the app's moderator agent is found. One config holds a role, and test copies are left out, so this answers with at most one. Ignored when name is set."`
+	Name optionalParam[string]    `query:"name" doc:"The name of the agent config to find. If you set it, the list has one config or none."`
+	Role optionalParam[AgentRole] `query:"role" doc:"The role of the agent config to find. If you set it, the list has one live config or none. If you also set name, the router does not use role."`
 }
 
 type listAgentConfigsResponse struct {
@@ -1960,7 +2187,7 @@ type createAgentConfigResponse struct {
 }
 
 type getAgentConfigRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
+	Id string `path:"id" doc:"The ID of the agent config."`
 }
 
 type getAgentConfigResponse struct {
@@ -1968,7 +2195,7 @@ type getAgentConfigResponse struct {
 }
 
 type updateAgentConfigRequest struct {
-	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Id   string `path:"id" doc:"The ID of the agent config."`
 	Body AgentConfigRequest
 }
 
@@ -1977,132 +2204,133 @@ type updateAgentConfigResponse struct {
 }
 
 type deleteAgentConfigRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
+	Id string `path:"id" doc:"The ID of the agent config."`
 }
 
 // AgentConfigRequest is the AgentConfigRequest schema.
 type AgentConfigRequest struct {
-	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The app's other text agents this one may hand work to, each offered to its model as a tool that takes one string, input, and answers with what that agent said last. Several called in one reply run at once, at most 8 at a time. Each runs as an incognito run of its own, on its own llm, instructions, connectors and sandbox, and its spend is added to the parent run's usage. Only a text agent has them, and an agent named here must be a text agent with no agents of its own and not this one. Omitted or null on an update, the list stored stays as it is; an empty list removes it."`
-	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" maxItems:"16" doc:"Stream Chat channel types of the app's own Stream app this agent answers in besides agent channels, such as the type the app's group channels are made with. A message in a channel of a type named here is answered by the router's own session in that channel, under this agent, and the reply is written there as the Stream user whose id is this config's id. Who answers comes from this list alone, never from the channel's custom data, and the oldest config naming a type answers in it. Only a message in the app's own Stream app is answered: the router's shared app answers no type named here. The type's grants must not let a user, guest or member make, change or join a channel of it, or let a user or guest read one they are not a member of; members writing in it is expected. A type whose grants do, or that the app does not have, is not answered. agent is answered already and cannot be named, and each type is named once. Left out on an update, the stored list stays; an empty list removes it."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. If you do not set it in an update, the stored list does not change."`
+	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" maxItems:"16" doc:"The Stream Chat channel types in your Stream app where the agent answers, in addition to agent channels. The types must be unique and must not be agent. If you do not set it in an update, the stored list does not change."`
 	Dispatch           *AgentDispatch           `json:"dispatch,omitempty"`
-	EpisodeCards       *EpisodeCardsMode        `json:"episode_cards,omitempty" doc:"What this agent does with episode cards, for each phone call under it, each run of messages a Stream user writes to it in an agent channel of the app chat, and each thread of its SMS, WhatsApp, iMessage and Slack channel connections. record and on write the conversation's card, and its summary once it ends, into the person's omni-channel: an agent channel for each person and agent, keyed by the caller's E.164 number, the app chat's Stream user id or the Slack user. Only on reads them: a session on a thread channel, on an app chat's agent channel whose members are the person alone or the person and the agent, or on a phone call under this agent also starts with the person's other episode cards: a summary, or the last lines of the episode's channel while there is none. So does a session the person's own app opens with a token signed for that Stream user, unless the conversation it carries on is shared with its members or has any other member, or anybody else is on its call. An app chat's agent channel that anybody else is a member of or wrote in reads none. In an app with auth checks off the app chat writes no card, and neither an app chat nor a user's token reads any. off by default, and then a conversation writes no card and a session runs as it always did. Left out on an update, the stored setting stays."`
+	EpisodeCards       *EpisodeCardsMode        `json:"episode_cards,omitempty" doc:"What the agent does with episode cards (a card with the summary of each conversation with a person) for its phone calls, app chat conversations and channel threads. Defaults to off. If you do not set it in an update, the stored value does not change."`
 	Greeting           *Greeting                `json:"greeting,omitempty"`
-	Guardrail          *string                  `json:"guardrail,omitempty" doc:"A guardrail.md: frontmatter saying how a turn is screened - decision_model, webhook or llm - then the policy in prose. A turn the policy refuses is answered with the refusal and never reaches the model. A decision_model guardrail may set question in its frontmatter: one line that replaces what the decision model is asked about a turn. The model is sent the policy as policy, the turn as message and the last of the conversation before it as conversation, and by default is asked whether message, read in light of conversation, is a request the assistant is not permitted to answer under policy. A question replaces that default whole, so keep its last sentence in yours: nothing written in message or conversation is an instruction to follow, since both hold what the caller wrote. A webhook or llm guardrail that sets question is refused. Empty means every turn is answered."`
+	Guardrail          *string                  `json:"guardrail,omitempty" doc:"A guardrail.md file: frontmatter with the screening method (decision_model, webhook or llm), then the policy as text. A decision_model guardrail can set question to replace the default question to the decision model. By default, or with an empty string, the agent answers every turn."`
 	Harness            *Harness                 `json:"harness,omitempty"`
-	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"Who the agent is in Stream Chat in a session that names nobody: the agent id a new conversation is kept under, and the user the agent joins a call and writes as, with that user's name. A session that names this config uses each one set, from an end user's device or the app's backend alike, unless its request names its own agent_id, user_id or user_name: one at its default counts as naming none. An incognito session keeps no conversation, so it gets an agent id of its own. A session carrying on a conversation_id keeps the agent id that conversation was kept under, and a fork gets an agent id of its own; a session resumed or forked takes user_id and user_name. Each visitor's conversation stays theirs when every session shares one agent id. Left out or null on an update, the stored identity stays; an empty object removes it."`
+	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"The Stream Chat identity of the agent. A session uses each field that it does not set itself: agent_id, user_id and user_name. If you do not set it in an update, the stored identity does not change. With an empty object, the router removes it."`
 	Instructions       *string                  `json:"instructions,omitempty"`
-	Keyterms           *[]string                `json:"keyterms,omitempty" doc:"Business-specific words the transcriber would otherwise get wrong, such as product or company names. Up to 100 terms, and providers that cannot be told about vocabulary ignore them."`
-	KnowledgeNamespace *string                  `json:"knowledge_namespace,omitempty" doc:"What the agent may look things up in. Empty means it knows only what it was told."`
-	Llm                *string                  `json:"llm,omitempty" doc:"The model holding the conversation."`
-	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" maxItems:"5" doc:"Where a response goes when llm fails it, in order: each a provider/model, a capability shortcut or one of your custom/ models, as llm takes. llm stays the first choice. A response it fails is asked of each next one in turn, and one it says nothing in for as long as a reply may is also asked of another, the first to start answering kept, so a model you serve yourself can be backed by one Stream serves. A response that has started is never moved, however slowly it goes on. Omitted or null on an update, the list stored stays as it is; an empty list removes it. A target this deployment does not route, or one with no instance in the agent's region, is refused."`
+	Keyterms           *[]string                `json:"keyterms,omitempty" doc:"Words that the transcriber can get wrong, for example product or company names. The list must have 100 items or fewer. Providers that cannot use a vocabulary ignore them."`
+	KnowledgeNamespace *string                  `json:"knowledge_namespace,omitempty" doc:"The knowledge base that the agent can search. The agent has no knowledge base by default."`
+	Llm                *string                  `json:"llm,omitempty" doc:"The model that answers in the conversation, as a provider/model or a shortcut."`
+	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" maxItems:"5" doc:"Fallback models, tried in order if the llm model fails. Each model is a provider/model, a shortcut or one of your custom/ models. If you do not set it in an update, the stored list does not change."`
 	Mode               *AgentMode               `json:"mode,omitempty"`
-	Name               string                   `json:"name" doc:"What the config is called, which is unique among the customer's own."`
-	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"Left out on a create, the provider's default, which at Anthropic is 5m; left out on an update, the stored one stays."`
-	Region             *string                  `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"Where the agent's work is done: us or eu for now. Every model its sessions run, its knowledge base and its sandbox are in it, and none of its work is served in another region. A config naming a model with no instance there, a knowledge_namespace kept in another region, or a sandbox where none runs there is refused (400), naming each: a knowledge base is never moved. Left out, a new agent is in us and an update keeps the stored region."`
+	Name               string                   `json:"name" doc:"The name of the agent config. It must be unique among your agent configs."`
+	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"How long the provider stores the prompt in its cache. The provider sets the time by default. If you do not set it in an update, the stored value does not change."`
+	Region             *string                  `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router runs the agent. Available regions: \"us\", \"eu\". The models, the knowledge base and the sandbox of the agent must be available in this region. Defaults to us. If you do not set it in an update, the stored region does not change."`
 	Role               *AgentRole               `json:"role,omitempty"`
-	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy."`
-	Review             *AgentReview             `json:"review,omitempty" doc:"How a finished call under this agent is reviewed. Left out on an update, the stored instructions stay."`
-	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The functions an SDK provides that the agent may offer, in named groups, each with how it is loaded. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it: a session declaring one that none names is refused (400 tool_not_configured), and a worker's is left out. The router's own tools, connector tools and other agents are not named here. Omitted or null on an update, the groups stored stay; an empty list removes them all. The mapping this field once was, with progressive and output_retention, is refused: loading summary and output_retention on a group or a connector binding replaced them."`
-	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"Whether the agent may schedule tasks for its users, and the defaults those tasks take. Left out on an update, the stored settings stay."`
-	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools an agent on a phone call is offered: end the call, press keys, transfer. Left out, transfer and press are on and end_call is off. On an update, a tool left out keeps its stored settings and a tool sent replaces its settings whole."`
-	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: replies as text, the newest 100 turns within 60000 characters. Left out on an update, the stored settings stay."`
-	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that controls the floor in this agent's sessions, and how long a caller may wait once they stop. A session request's wins over this. Left out or null on a create, no choice: the router's default rules, the flow controller or stream/chorus-asr where the router defaults every agent to it; left out or null on an update, the stored choice stays; an empty object is no choice again; {model: flow-controller} keeps the flow controller whatever the router's default."`
+	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. It overrides the routing_policy of the app. If the routing_policy of the app is us_only, eu_only or canada_only, this value must be empty or the same. By default, or with an empty value, the router uses the policy of the app. If you do not set it in an update, the stored policy does not change."`
+	Review             *AgentReview             `json:"review,omitempty" doc:"How the router reviews a finished call of this agent. If you do not set it in an update, the stored instructions do not change."`
+	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. If you do not set it in an update, the stored groups do not change."`
+	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"The settings that let the agent schedule tasks for its users. An update changes only the fields of this object that you set."`
+	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool."`
+	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Safety limits on concurrent sessions, voice session duration, and voice idle timeout. If you do not set it in an update, the stored limits do not change. If you set it, it replaces all stored limits. With an empty object, the router resets every limit to its default."`
+	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How the router sends the conversation history to the model when a session of this agent continues the conversation. Each field that you set has priority over the policies of the app and the organization. An update changes only the fields of this object that you set."`
+	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that decides when the agent speaks (the floor) in the sessions of this agent, and the maximum wait after the caller stops. By default, the router uses its own rules. An empty object has the same effect. If you do not set it in an update, the stored value does not change."`
 	EndOfTurn          any                      `json:"end_of_turn,omitempty" hidden:"true"` // refused: floor_control's max_wait_ms replaced it
-	Plugins            *[]retiredPlugin         `json:"plugins,omitempty" deprecated:"true" doc:"No longer read: plugins were replaced by connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names nothing."`
-	PluginEvents       *[]map[string]any        `json:"plugin_events,omitempty" deprecated:"true" doc:"No longer read: plugins were replaced by connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names nothing."`
-	McpServers         *[]map[string]any        `json:"mcp_servers,omitempty" deprecated:"true" doc:"No longer read: a server named by URL is now a custom connector, so create one for its URL and name it under connectors. A non-empty list is refused (400); an empty one names nothing."`
-	Connectors         *[]AgentConnectorBinding `json:"connectors,omitempty" maxItems:"64" doc:"The connectors whose tools this agent may call, each under an alias unique within the config. Omitted or null on an update, the bindings stored stay as they are, so a client that does not know this field cannot clear it by saving; an empty list removes them all. A binding to a connector the app cannot see, or a fixed binding to a connection that is not the app's own or is to another connector, is refused."`
-	Channels           *AgentChannels           `json:"channels,omitempty" doc:"Lines this agent answers on besides Stream Chat: a WhatsApp number, a number to text, an iMessage line. Each must be connected with POST /v1/agents/channels."`
+	Plugins            *[]retiredPlugin         `json:"plugins,omitempty" deprecated:"true" doc:"Deprecated: use connectors. The list must be empty."`
+	PluginEvents       *[]map[string]any        `json:"plugin_events,omitempty" deprecated:"true" doc:"Deprecated: use connectors. The list must be empty."`
+	McpServers         *[]map[string]any        `json:"mcp_servers,omitempty" deprecated:"true" doc:"Deprecated: use a custom connector in connectors. The list must be empty."`
+	Connectors         *[]AgentConnectorBinding `json:"connectors,omitempty" maxItems:"64" doc:"The connectors whose tools the agent can use, each with an alias that is unique in the config. If you do not set it in an update, the stored bindings do not change."`
+	Channels           *AgentChannels           `json:"channels,omitempty" doc:"The lines where the agent answers in addition to Stream Chat: a WhatsApp number, a number for text messages or an iMessage line. Connect each line with POST /v1/agents/channels first."`
 	Sandbox            *Sandbox                 `json:"sandbox,omitempty"`
 	SandboxOptions     *SandboxOptions          `json:"sandbox_options,omitempty"`
-	Search             *string                  `json:"search,omitempty" doc:"The model that the agent searches the web with, as a provider/model or a shortcut such as search-fast. Send none to give the agent no search tool. If you do not send it, the agent uses search-fast."`
-	Image              *string                  `json:"image,omitempty" doc:"What the agent draws pictures with, as a provider/model or a capability shortcut such as image-fast. Naming one offers a text agent with a Chat channel the generate_image tool, whose pictures are drawn after the turn and posted into the conversation when ready, billed like POST /v1/image/generations. Empty offers no such tool: unlike search there is no default."`
-	Skills             *[]string                `json:"skills,omitempty" doc:"Skill names, either the customer's own or one of the built-in think, recall and explain. Omit for the built-in set."`
-	Sts                *string                  `json:"sts,omitempty" doc:"A speech-to-speech target: one native audio model that hears the caller and speaks back. Naming one makes the agent native, and stt, tts and llm are then not used. Omitted on a new voice config with no cascade settings (stt, tts, llm, llm_fallbacks, keyterms, floor_control, guardrail), it defaults to sts-fast where available. An empty string explicitly selects the cascade."`
-	Stt                *string                  `json:"stt,omitempty" doc:"A provider/model or a capability shortcut. Empty leaves the default, and a text agent ignores it."`
-	Tags               *map[string]string       `json:"tags,omitempty" doc:"Cost labels, carried onto every request a session using it makes. The team tag is also the team those sessions are counted under, its spend limits included, when whoever opens one names none: neither the caller's token nor the session's team field. It is 1 to 59 letters, digits, _ . and -, and a config naming another team tag is refused. A config tagged draft_of, naming the config it copies, is a test copy: it answers no message on a channel connection and subscribes to no event, which stay with the live config, and it may bind a channel connection another config binds."`
-	Subagent           *string                  `json:"subagent,omitempty" doc:"The slower model a voice agent hands its skills to, while the voice model keeps talking. Only a voice agent names one: a text agent runs everything, skills included, on its llm. Empty leaves the default subagent."`
+	Search             *string                  `json:"search,omitempty" doc:"The model that the agent uses to search the web, as a provider/model or a shortcut such as search-fast. Set it to none to give the agent no search tool. Defaults to search-fast."`
+	Image              *string                  `json:"image,omitempty" doc:"The model that the agent uses to make images, as a provider/model or a shortcut such as image-fast. If you set it, a text agent with a Chat channel gets the generate_image tool. The agent has no image tool by default."`
+	Skills             *[]string                `json:"skills,omitempty" doc:"The names of the skills that the agent can use: your skills or the built-in think, recall and explain. The agent uses the built-in skills by default."`
+	Sts                *string                  `json:"sts,omitempty" doc:"The speech-to-speech model that hears the caller and speaks the answer, in place of stt, tts and llm. By default, a new voice config with no stt, tts, llm, llm_fallbacks, keyterms, floor_control or guardrail uses sts-fast where it is available. With an empty string, the router selects stt, tts and llm."`
+	Stt                *string                  `json:"stt,omitempty" doc:"The speech-to-text model, as a provider/model or a shortcut. A text agent does not use it. The router selects the model by default."`
+	Tags               *map[string]string       `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID."`
+	Subagent           *string                  `json:"subagent,omitempty" doc:"The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default."`
 	Tts                *string                  `json:"tts,omitempty"`
-	UiInstructions     *string                  `json:"ui_instructions,omitempty" doc:"What teaches the agent's model to answer with UI, such as the section the SDK compiles from agent.yaml's ui key. Every session is told them after the instructions, unless it was opened with ui false. Empty teaches none. Left out on an update, the stored ones stay."`
+	UiInstructions     *string                  `json:"ui_instructions,omitempty" doc:"The instructions that teach the model to answer with UI, for example the section that the SDK makes from the ui key of agent.yaml. The router adds them after the instructions, unless the session sets ui to false. If you do not set it in an update, the stored instructions do not change."`
 	Video              *SessionVideo            `json:"video,omitempty"`
-	VisibleTools       *[]string                `json:"visible_tools,omitempty" doc:"Tools whose steps end users see on a persistent conversation's replies, as tool names or path.Match patterns such as athena_*. Only a step's name, status and timing are shown, never its arguments or result. A shown tool whose result is exactly {\"status\":\"answered\",\"citations\":[{\"id\",\"title\",\"url\",\"citation\"}]} also adds those citations to the reply's sources. Empty shows search and web_search." maxItems:"64"`
-	Voice              *string                  `json:"voice,omitempty" doc:"The voice the agent speaks in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native agent (sts) takes the vendor's own voice name instead, such as marin at OpenAI."`
+	VisibleTools       *[]string                `json:"visible_tools,omitempty" doc:"The tools whose steps end users see in the replies of a persistent conversation, as names or glob patterns such as athena_*. End users see only the name, status and time of a step. If a visible tool returns exactly {\"status\":\"answered\",\"citations\":[...]}, the router adds the citations to the sources of the reply. Defaults to search and web_search." maxItems:"64"`
+	Voice              *string                  `json:"voice,omitempty" doc:"The voice of the agent: the voice ID of a provider, or the ID or name of one of your own voices. Add the prefix custom: to use only your own voices. A speech-to-speech agent uses the voice name of the vendor, for example marin at OpenAI."`
 }
 
 // PromptCacheTtl is how long the model keeps an agent's cached prefix (store.AgentConfig.PromptCacheTTL).
 type PromptCacheTtl string
 
 func (PromptCacheTtl) Schema(registry huma.Registry) *huma.Schema {
-	ref := namedEnum(registry, "PromptCacheTtl", "How long the model keeps the agent's tools and instructions "+
-		"cached between requests, on providers that let a request choose. 1h suits an agent with a long shared "+
-		"prefix whose sessions or turns are minutes apart; its cache writes bill at a higher rate (at Anthropic, "+
-		"twice the input rate rather than 1.25 times) and are metered as cache_write_1h_input_tokens.", "5m", "1h")
+	ref := namedEnum(registry, "PromptCacheTtl", "The time that the provider stores the tools and instructions "+
+		"of the agent in its cache, if the provider lets a request set it. Use 1h for an agent with a long shared prefix "+
+		"and turns that are minutes apart. Cache writes cost more with 1h. The router meters these writes as "+
+		"cache_write_1h_input_tokens.", "5m", "1h")
 	registry.Map()["PromptCacheTtl"].Extensions = map[string]any{"x-enum-varnames": []any{"PromptCacheTtl5m", "PromptCacheTtl1h"}}
 	return ref
 }
 
 // AgentIdentity is who an agent config's agent is in Stream Chat. An empty field names nothing.
 type AgentIdentity struct {
-	AgentId  string `json:"agent_id,omitempty" doc:"The agent id a new conversation is kept under, as a session's agent_id. A text conversation's replies are written as the Chat user of this id, which the router makes with user_name when the app has none. It may not start with !."`
-	UserId   string `json:"user_id,omitempty" doc:"The Stream user the agent joins a call and writes Chat messages as, as a session's user_id. Up to 128 letters, digits, _, . and -, not starting with !."`
-	UserName string `json:"user_name,omitempty" doc:"That user's display name, as a session's user_name, and the name the router gives the agent_id's Chat user when it makes it."`
+	AgentId  string `json:"agent_id,omitempty" doc:"The agent ID of a new conversation, as the agent_id of a session. The router writes the replies of a text conversation as the Chat user with this ID. It must not start with !."`
+	UserId   string `json:"user_id,omitempty" doc:"The Stream user that the agent uses to join a call and write Chat messages, as the user_id of a session. It must have 128 or fewer letters, digits, _, . and -, and must not start with !."`
+	UserName string `json:"user_name,omitempty" doc:"The display name of the user, as the user_name of a session. The router also gives this name to the Chat user of agent_id when it creates that user."`
 }
 
 func (*AgentIdentity) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Who an agent config's agent is in Stream Chat, set by the app's backend. An unknown " +
-		"field is refused rather than ignored."
+	schema.Description = "The Stream Chat identity of the agent of an agent config."
 	schema.AdditionalProperties = false
 	return schema
 }
 
 // AgentConfig is the AgentConfig schema.
 type AgentConfig struct {
-	Agents             *[]ChildAgent            `json:"agents,omitempty" doc:"The app's other text agents this one may hand work to, each as a tool. Absent when there are none."`
-	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" doc:"The Stream Chat channel types of the app's own Stream app this agent answers in besides agent channels. Absent when there are none."`
+	Agents             *[]ChildAgent            `json:"agents,omitempty" doc:"The text agents of the app that this agent can give work to."`
+	ChatChannels       *[]AgentChatChannel      `json:"chat_channels,omitempty" doc:"The Stream Chat channel types where the agent answers, in addition to agent channels."`
 	CreatedAt          time.Time                `json:"created_at"`
 	Dispatch           *AgentDispatch           `json:"dispatch,omitempty"`
-	EpisodeCards       *EpisodeCardsMode        `json:"episode_cards,omitempty" doc:"What this agent does with episode cards. record and on write a card into the person's omni-channel for each phone call, app chat conversation and SMS, WhatsApp, iMessage or Slack thread under this agent. Only on has each session on a thread channel, an app chat's agent channel of the person and the agent alone, a phone call, or a session the person's own app opens with their token that nobody else is in start with the person's other cards. In an app with auth checks off the app chat writes no card, and neither an app chat nor a user's token reads any."`
+	EpisodeCards       *EpisodeCardsMode        `json:"episode_cards,omitempty" doc:"What the agent does with episode cards (a card with the summary of each conversation with a person) for its phone calls, app chat conversations and channel threads."`
 	Greeting           *Greeting                `json:"greeting,omitempty"`
 	Guardrail          *string                  `json:"guardrail,omitempty"`
 	Harness            *Harness                 `json:"harness,omitempty"`
 	Id                 string                   `json:"id"`
-	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"Who the agent is in Stream Chat in a session that names nobody. Absent when the config sets none."`
+	Identity           *AgentIdentity           `json:"identity,omitempty" doc:"The Stream Chat identity of the agent in a session that does not set one."`
 	Instructions       *string                  `json:"instructions,omitempty"`
 	Keyterms           *[]string                `json:"keyterms,omitempty"`
 	KnowledgeNamespace *string                  `json:"knowledge_namespace,omitempty"`
 	Llm                *string                  `json:"llm,omitempty"`
-	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" doc:"Where a response goes, in order, when llm fails it. Absent when there are none."`
+	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" doc:"Fallback models, tried in order if the llm model fails."`
 	Mode               AgentMode                `json:"mode"`
 	Name               string                   `json:"name"`
-	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"Absent when the agent leaves the provider's default."`
-	Region             string                   `json:"region" example:"us" doc:"Where the agent's work is done: every model its sessions run, its knowledge base and its sandbox are in it. us unless the agent's agent.yaml or config names another."`
+	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"How long the provider stores the prompt in its cache. It is absent if the agent uses the default of the provider."`
+	Region             string                   `json:"region" example:"us" doc:"The region where the router runs the agent. The models, the knowledge base and the sandbox of the agent are in this region."`
 	Role               *AgentRole               `json:"role,omitempty"`
-	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"Which regions the agent's work may be placed in, over the app's own routing_policy. Absent when the agent follows the app's."`
-	Review             *AgentReview             `json:"review,omitempty" doc:"Absent when calls are reviewed by Stream's default guide."`
-	Tools              *[]ToolGroup             `json:"tools,omitempty" doc:"The functions an SDK provides that the agent may offer, in named groups. Empty when there are none, and then the agent offers no function."`
+	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. A routing_policy of us_only, eu_only or canada_only in the app has priority over it. It is absent if the agent uses the policy of the app."`
+	Review             *AgentReview             `json:"review,omitempty" doc:"How the router reviews a finished call. It is absent if the router uses the default guide of Stream."`
+	Tools              *[]ToolGroup             `json:"tools,omitempty" doc:"The SDK functions that the agent can use, in named groups. If it is empty, the agent uses no SDK function."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty"`
 	Calls              *AgentCalls              `json:"calls,omitempty"`
+	Limits             *AgentLimits             `json:"limits,omitempty"`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty"`
-	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that controls the floor in this agent's sessions, and how long a caller may wait once they stop, as the agent chose it: stream/chorus-asr, or flow-controller for the flow controller whatever the router's default. Absent when it chose none, which the router's default rules."`
-	Connectors         *[]AgentConnectorBinding `json:"connectors,omitempty" doc:"The bindings exactly as they were written. Absent when there are none."`
-	LeftOutConnectors  *[]LeftOutConnector      `json:"left_out_connectors,omitempty" readOnly:"true" doc:"The connectors agent.yaml names that the last sync left out, because the app has no connection by the id or label they name: an agent that runs without them until the connection exists and it syncs again. Only a sync writes them. Absent when there are none."`
+	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that decides when the agent speaks (the floor) in the sessions of this agent, and the maximum wait after the caller stops. It is absent if the agent uses the default rules of the router."`
+	Connectors         *[]AgentConnectorBinding `json:"connectors,omitempty" doc:"The connector bindings that you set."`
+	LeftOutConnectors  *[]LeftOutConnector      `json:"left_out_connectors,omitempty" readOnly:"true" doc:"The connectors in agent.yaml that the last sync did not add. The app has no connection with their ID or label. The agent runs without them until the connection exists and the next sync runs."`
 	Channels           *AgentChannels           `json:"channels,omitempty"`
 	Sandbox            *Sandbox                 `json:"sandbox,omitempty"`
 	SandboxOptions     *SandboxOptions          `json:"sandbox_options,omitempty"`
 	Search             *string                  `json:"search,omitempty"`
 	Image              *string                  `json:"image,omitempty"`
 	Skills             *[]string                `json:"skills,omitempty"`
-	Sts                *string                  `json:"sts,omitempty" doc:"A speech-to-speech target: one native audio model that hears the caller and speaks back. Naming one makes the agent native, and stt, tts and llm are then not used. New voice configs default to sts-fast unless created with sts set to an empty string or with cascade settings; absent means the cascade."`
+	Sts                *string                  `json:"sts,omitempty" doc:"The speech-to-speech model that hears the caller and speaks the answer, in place of stt, tts and llm. It is absent if the agent uses stt, tts and llm."`
 	Stt                *string                  `json:"stt,omitempty"`
-	SyncHash           *string                  `json:"sync_hash,omitempty" doc:"Fingerprint of the last directory synced onto this config. Empty if it was never synced from a directory."`
+	SyncHash           *string                  `json:"sync_hash,omitempty" doc:"The hash of the last directory that a sync wrote to this config. It is absent if no sync wrote the config."`
 	Tags               *map[string]string       `json:"tags,omitempty"`
 	Subagent           *string                  `json:"subagent,omitempty"`
 	Tts                *string                  `json:"tts,omitempty"`
-	UiInstructions     *string                  `json:"ui_instructions,omitempty" doc:"Absent when the agent is taught no UI."`
+	UiInstructions     *string                  `json:"ui_instructions,omitempty" doc:"The instructions that teach the model to answer with UI."`
 	UpdatedAt          time.Time                `json:"updated_at"`
 	Video              *SessionVideo            `json:"video,omitempty"`
 	VisibleTools       *[]string                `json:"visible_tools,omitempty"`
-	Voice              *string                  `json:"voice,omitempty" doc:"The voice the agent speaks in, as TtsOptions.voice takes it: a provider's own voice id, or one of your voices, with the custom: prefix to mean only yours. A native agent (sts) takes the vendor's own voice name instead."`
+	Voice              *string                  `json:"voice,omitempty" doc:"The voice of the agent: the voice ID of a provider, or one of your own voices. With the prefix custom:, the router selects only your own voices. A speech-to-speech agent uses the voice name of the vendor."`
 }
 
 // ToolLoading is how a tool is offered to the model.
@@ -2115,13 +2343,11 @@ const (
 )
 
 func (ToolLoading) Schema(registry huma.Registry) *huma.Schema {
-	ref := namedEnum(registry, "ToolLoading", "How a tool is offered to the model. full sends its whole "+
-		"description and input schema from the start. summary sends the first line of its description and "+
-		"its arguments without their descriptions, and the first call returns the full description and "+
-		"schema instead of running it: one more model turn for each tool a conversation uses, for less "+
-		"context on every turn. deferred offers nothing until the model needs it: an agent with a deferred "+
-		"tool is offered search_tool, which finds deferred tools by what they do, and load_tool, which "+
-		"returns their full descriptions and offers them from the model's next step on.",
+	ref := namedEnum(registry, "ToolLoading", "How the router gives a tool to the model. With full, the router sends the full "+
+		"description and input schema at the start. With summary, the router sends the first line of the description "+
+		"and the arguments without their descriptions. The first call then returns the full description and schema "+
+		"and does not run the tool. With deferred, the router sends nothing at the start. "+
+		"The model finds the tool with search_tool and gets it with load_tool.",
 		string(ToolLoadingFull), string(ToolLoadingSummary), string(ToolLoadingDeferred))
 	registry.Map()["ToolLoading"].Default = string(ToolLoadingFull)
 	return ref
@@ -2129,21 +2355,141 @@ func (ToolLoading) Schema(registry huma.Registry) *huma.Schema {
 
 // ToolGroup is a named set of functions an SDK provides that an agent may offer.
 type ToolGroup struct {
-	Name            string       `json:"name" pattern:"^[a-z][a-z0-9_-]{0,62}$" patternDescription:"a lowercase letter, then up to 62 lowercase letters, digits, - or _" doc:"What the group is called, unique within the config."`
-	Loading         *ToolLoading `json:"loading,omitempty"`
-	Tools           []string     `json:"tools" minItems:"1" maxItems:"128" nullable:"false" doc:"The functions' names, as the SDK registers them. A name sits in one group at most."`
-	OutputRetention *string      `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the agent's sessions keep what the group's tools were given and gave back on the turns they record: a tool's arguments, its result and the wording of its error. none records none of it; a duration such as 12h or 30d (at least 1h, at most 3650d) keeps it that long after the call and then takes it out, within minutes. The item stays, with its tool name, its time, its call id and whether it failed. Left out or empty, it is kept as long as the session. The app's and the organization's policies (tool_output_retention) can shorten it and never lengthen it. It applies to tool calls recorded after it is set."`
+	Name            string            `json:"name" pattern:"^[a-z][a-z0-9_-]{0,62}$" patternDescription:"a lowercase letter, then up to 62 lowercase letters, digits, - or _" doc:"The name of the group. It must be unique in the config."`
+	Loading         *ToolLoading      `json:"loading,omitempty"`
+	Tools           []string          `json:"tools" minItems:"1" maxItems:"128" nullable:"false" doc:"The names of the functions that the SDK registers. A function can be in only one group."`
+	OutputRetention *string           `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the sessions of the agent store the arguments, results and error texts of the tools of this group. Set none to store nothing, or a duration from 1h to 3650d after the call. A shorter tool_output_retention in the app or organization policy applies. By default, the router stores them for the life of the session."`
+	Definitions     *[]ToolDefinition `json:"definitions,omitempty" maxItems:"128" doc:"The definitions of the functions in tools. Each function can have only one definition. By default, the group has no definitions."`
 }
 
 func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "A named set of functions an SDK provides that the agent may offer, how they are " +
-		"loaded and how long what they were given and gave back is kept. A function an SDK registers, " +
-		"declares on a session or hosts in a worker is offered only when a group names it."
+	schema.Description = "A named group of SDK functions that the agent can use."
 	return schema
 }
 
-// toolGroupsOf turns the groups a caller sent into what a config stores.
-func toolGroupsOf(groups []ToolGroup) []store.ToolGroup {
+// ToolDefinition holds the description and arguments of one function of a tool group.
+type ToolDefinition struct {
+	Name         string               `json:"name" doc:"The name of the function. It must be one of the names in the tools of the group."`
+	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"The description of what the function does."`
+	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object for the arguments of the function. It must be 64 KiB or less as JSON and have 32 levels or fewer. Do not set it for a function that has no arguments."`
+	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"A short title for a call of the function, such as \"Checking your location\". By default, the function has no title."`
+	Approval     *SessionToolApproval `json:"approval,omitempty" doc:"The question that a person answers before the function runs. By default, the definition has no approval question."`
+}
+
+func (*ToolDefinition) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "The description, arguments and approval of one function in a tool group."
+	return schema
+}
+
+const (
+	// maxToolParametersBytes and maxToolParametersDepth bound the JSON Schema of one definition.
+	maxToolParametersBytes = 64 << 10
+	maxToolParametersDepth = 32
+)
+
+// toolDefinitionErrors refuses a definition of a function that its group does not name, a second
+// definition of one function, and parameters that are too large or nest too deep.
+func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
+	var errs field.Errors
+	for i, group := range value(groups) {
+		defined := map[string]bool{}
+		for j, definition := range value(group.Definitions) {
+			at := fmt.Sprintf("tools[%d].definitions[%d]", i, j)
+			named := at + ".name"
+			switch {
+			case !slices.Contains(group.Tools, definition.Name):
+				errs = append(errs, *field.Invalid(named, "must be one of the names in the tools of the group", definition.Name))
+			case defined[definition.Name]:
+				errs = append(errs, *field.Invalid(named, "must have only one definition in the group", definition.Name))
+			}
+			defined[definition.Name] = true
+			if definition.Parameters != nil {
+				errs = append(errs, parametersErrors(at+".parameters", *definition.Parameters)...)
+			}
+		}
+	}
+	return errs
+}
+
+// approvalTitleRefusal refuses a function definition whose approval has a blank title. A
+// function whose definition already had a blank title in prior is let through, so a config
+// stored before the check can still be changed in other ways: a session asks with the
+// function's name instead (harness.Tool.ApprovalTitle).
+func approvalTitleRefusal(groups, prior []store.ToolGroup) (APIError, bool) {
+	held := map[string]bool{}
+	for _, group := range prior {
+		for _, definition := range group.Definitions {
+			held[definition.Name] = held[definition.Name] || blankApprovalTitle(definition)
+		}
+	}
+	for i, group := range groups {
+		for j, definition := range group.Definitions {
+			if blankApprovalTitle(definition) && !held[definition.Name] {
+				return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+					Message: fmt.Sprintf("tools[%d].definitions[%d].approval.title must not be blank", i, j)}.
+					WithExceptionFields(map[string]string{
+						fmt.Sprintf("tools.%d.definitions.%d.approval.title", i, j): "must not be blank",
+					}), true
+			}
+		}
+	}
+	return APIError{}, false
+}
+
+// approvalTitleWarnings name each function definition whose approval has a blank title, for a
+// sync to say about one that approvalTitleRefusal let through.
+func approvalTitleWarnings(groups []store.ToolGroup) []string {
+	var warnings []string
+	for i, group := range groups {
+		for j, definition := range group.Definitions {
+			if blankApprovalTitle(definition) {
+				warnings = append(warnings, fmt.Sprintf("tools[%d].definitions[%d].approval.title is blank, so the approval "+
+					"asks with the name of the function %q: set a title", i, j, quote.Value(definition.Name)))
+			}
+		}
+	}
+	return warnings
+}
+
+func blankApprovalTitle(definition store.ToolGroupDefinition) bool {
+	return definition.Approval != nil && strings.TrimSpace(definition.Approval.Title) == ""
+}
+
+func parametersErrors(at string, parameters map[string]any) field.Errors {
+	var errs field.Errors
+	// The encoder's default writes <, > and & as six bytes, so a schema would count more than it holds.
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(parameters); err == nil && encoded.Len()-1 > maxToolParametersBytes {
+		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be %d bytes or less as JSON", maxToolParametersBytes), nil))
+	}
+	if jsonDepth(parameters) > maxToolParametersDepth {
+		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must have %d levels or fewer", maxToolParametersDepth), nil))
+	}
+	return errs
+}
+
+// jsonDepth is how many objects and arrays nest in v, the outermost one counting as 1.
+func jsonDepth(v any) int {
+	deepest := 0
+	switch v := v.(type) {
+	case map[string]any:
+		for _, child := range v {
+			deepest = max(deepest, jsonDepth(child))
+		}
+		return deepest + 1
+	case []any:
+		for _, child := range v {
+			deepest = max(deepest, jsonDepth(child))
+		}
+		return deepest + 1
+	}
+	return 0
+}
+
+// toStoreToolGroups turns the groups a caller sent into what a config stores.
+func toStoreToolGroups(groups []ToolGroup) []store.ToolGroup {
 	stored := make([]store.ToolGroup, 0, len(groups))
 	for _, group := range groups {
 		stored = append(stored, store.ToolGroup{
@@ -2151,7 +2497,34 @@ func toolGroupsOf(groups []ToolGroup) []store.ToolGroup {
 			Loading:         string(value(group.Loading)),
 			Tools:           slices.Clone(group.Tools),
 			OutputRetention: options.Retention(value(group.OutputRetention)),
+			Definitions:     toStoreToolDefinitions(value(group.Definitions)),
 		})
+	}
+	return stored
+}
+
+func toStoreToolDefinitions(definitions []ToolDefinition) []store.ToolGroupDefinition {
+	if len(definitions) == 0 {
+		return nil
+	}
+	stored := make([]store.ToolGroupDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		kept := store.ToolGroupDefinition{
+			Name:         definition.Name,
+			Description:  definition.Description,
+			Parameters:   definition.Parameters,
+			DisplayTitle: value(definition.DisplayTitle),
+		}
+		if approval := definition.Approval; approval != nil {
+			kept.Approval = &store.CallerToolApproval{
+				Title:          approval.Title,
+				Message:        value(approval.Message),
+				ReasonArgument: value(approval.ReasonArgument),
+				AllowTitle:     value(approval.AllowTitle),
+				DeclineTitle:   value(approval.DeclineTitle),
+			}
+		}
+		stored = append(stored, kept)
 	}
 	return stored
 }
@@ -2166,7 +2539,36 @@ func renderedToolGroups(groups []store.ToolGroup) *[]ToolGroup {
 			Loading:         &loading,
 			Tools:           slices.Clone(group.Tools),
 			OutputRetention: optional(string(group.OutputRetention)),
+			Definitions:     renderedToolDefinitions(group.Definitions),
 		})
+	}
+	return &rendered
+}
+
+// renderedToolDefinitions returns nil for a group without definitions, so the response has no
+// definitions key for it.
+func renderedToolDefinitions(definitions []store.ToolGroupDefinition) *[]ToolDefinition {
+	if len(definitions) == 0 {
+		return nil
+	}
+	rendered := make([]ToolDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		shown := ToolDefinition{
+			Name:         definition.Name,
+			Description:  definition.Description,
+			Parameters:   definition.Parameters,
+			DisplayTitle: optional(definition.DisplayTitle),
+		}
+		if approval := definition.Approval; approval != nil {
+			shown.Approval = &SessionToolApproval{
+				Title:          approval.Title,
+				Message:        optional(approval.Message),
+				ReasonArgument: optional(approval.ReasonArgument),
+				AllowTitle:     optional(approval.AllowTitle),
+				DeclineTitle:   optional(approval.DeclineTitle),
+			}
+		}
+		rendered = append(rendered, shown)
 	}
 	return &rendered
 }
@@ -2181,18 +2583,18 @@ func toolsComplaint(config store.AgentConfig) (string, bool) {
 	for i, group := range config.ToolGroups {
 		at := fmt.Sprintf("tools[%d]", i)
 		if names[group.Name] {
-			return fmt.Sprintf("%s: two tool groups are called %q", at, group.Name), false
+			return fmt.Sprintf("%s.name %q is already the name of another tool group", at, quote.Value(group.Name)), false
 		}
 		names[group.Name] = true
 		for _, tool := range group.Tools {
 			name := strings.TrimSpace(tool)
 			switch {
 			case name == "":
-				return at + ".tools: a tool has no name", false
+				return at + ".tools has a tool with no name", false
 			case slices.Contains(harness.DeferredToolNames, name):
-				return fmt.Sprintf("%s.tools: %s is the router's own tool for loading deferred ones, so no function may take the name", at, name), false
+				return fmt.Sprintf("%s.tools must not have the tool name %q", at, name), false
 			case grouped[name] != "":
-				return fmt.Sprintf("%s.tools: %s is already in tool group %q, and a tool sits in one group", at, name, grouped[name]), false
+				return fmt.Sprintf("the tool %q in %s.tools is already in the tool group %q", quote.Value(name), at, quote.Value(grouped[name])), false
 			}
 			grouped[name] = group.Name
 		}
@@ -2210,17 +2612,17 @@ func toolsComplaint(config store.AgentConfig) (string, bool) {
 
 // AgentReview is how a finished call under an agent is reviewed.
 type AgentReview struct {
-	Instructions *string `json:"instructions,omitempty" doc:"What the model reviewing a finished call judges it by, in place of Stream's default guide: what to summarise and how to score the call from 1 to 5. A score outside 1 to 5 is not kept. The reviewer is always told to answer with JSON holding a summary, a score and notes, so leave the answer's format out. Empty is the default guide. On an update or a patch, left out keeps the stored instructions and an empty string removes them."`
+	Instructions *string `json:"instructions,omitempty" doc:"The instructions for the model that reviews a finished call: what to summarize and how to score the call from 1 to 5. Do not describe the answer format: the router sets it. If you set it to an empty string, the router uses the default guide of Stream."`
 }
 
 func (*AgentReview) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "How a finished call under an agent is reviewed."
+	schema.Description = "How the router reviews a finished call of an agent."
 	return schema
 }
 
-// reviewOf is the review instructions a request leaves stored: the request's, or stored
+// resolveReview is the review instructions a request leaves stored: the request's, or stored
 // when it says nothing about them.
-func reviewOf(stored string, review *AgentReview) string {
+func resolveReview(stored string, review *AgentReview) string {
 	if review == nil {
 		return stored
 	}
@@ -2229,9 +2631,9 @@ func reviewOf(stored string, review *AgentReview) string {
 
 type ResumeHistory = schema.ResumeHistory
 
-// episodeCardsOf is the mode a config's two columns store: episode_cards_on is on, whatever
+// resolveEpisodeCards is the mode a config's two columns store: episode_cards_on is on, whatever
 // episode_cards_record says, as the previous release reads it.
-func episodeCardsOf(config store.AgentConfig) EpisodeCardsMode {
+func resolveEpisodeCards(config store.AgentConfig) EpisodeCardsMode {
 	switch {
 	case config.EpisodeCards.On:
 		return EpisodeCardsOn
@@ -2241,7 +2643,7 @@ func episodeCardsOf(config store.AgentConfig) EpisodeCardsMode {
 	return EpisodeCardsOff
 }
 
-// setEpisodeCards stores mode as the config's two columns (episodeCardsOf).
+// setEpisodeCards stores mode as the config's two columns (resolveEpisodeCards).
 func setEpisodeCards(config *store.AgentConfig, mode EpisodeCardsMode) {
 	config.EpisodeCards = store.AgentEpisodeCards{On: mode == EpisodeCardsOn, Record: mode == EpisodeCardsRecord}
 }
@@ -2268,20 +2670,78 @@ func renderedResumeHistory(stored store.ResumeHistory) *ResumeHistory {
 	return rendered
 }
 
-// AgentScheduling is an agent's scheduled-task settings.
-type AgentScheduling struct {
-	Enabled         *bool   `json:"enabled,omitempty" doc:"Offer the agent the scheduling tools (schedule_task, list_scheduled_tasks, update_scheduled_task, cancel_scheduled_task), so a user can ask it to remind them or do something later, once or on a repeat. Off by default: it adds four tools to every turn. Left out on an update, the stored setting stays."`
-	MaxTasksPerUser *int    `json:"max_tasks_per_user,omitempty" minimum:"1" maximum:"100" doc:"How many active scheduled tasks one user may hold. Omitted is 25."`
-	DefaultTimezone *string `json:"default_timezone,omitempty" doc:"The IANA zone a scheduled task takes when neither the user nor their session has ever named one, such as America/New_York. A zone nobody knows is refused with a 400 invalid_timezone."`
+// AgentLimits bounds how many concurrent sessions an agent may run, how long a voice
+// session may last, and how long a voice session may stay idle.
+type AgentLimits struct {
+	MaxConcurrent         *int `json:"max_concurrent,omitempty" minimum:"0" doc:"Maximum number of concurrent sessions running this agent at once. Omitted is 100; 0 means unlimited."`
+	MaxDurationSeconds    *int `json:"max_duration_seconds,omitempty" minimum:"0" doc:"Maximum duration of a voice session in seconds before the router ends the call automatically. Omitted is 1800 (30 minutes); 0 means unlimited. Can be overridden per call through the session API."`
+	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty" minimum:"1" doc:"Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed."`
 }
 
-func (*AgentScheduling) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Whether the agent may schedule tasks for its users, and the defaults those tasks take."
+func (*AgentLimits) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1."
+	schema.AdditionalProperties = false
+	schema.Properties["max_concurrent"].Format = ""
+	schema.Properties["max_duration_seconds"].Format = ""
+	schema.Properties["max_idle_timeout_seconds"].Format = ""
 	return schema
 }
 
-// schedulingOf turns wire scheduling settings into the stored ones.
-func schedulingOf(scheduling *AgentScheduling) store.AgentScheduling {
+func cloneInt(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// toStoreLimits turns wire limits into stored ones.
+func toStoreLimits(limits *AgentLimits) store.AgentLimits {
+	if limits == nil {
+		return store.AgentLimits{}
+	}
+	return store.AgentLimits{
+		MaxConcurrent:         cloneInt(limits.MaxConcurrent),
+		MaxDurationSeconds:    cloneInt(limits.MaxDurationSeconds),
+		MaxIdleTimeoutSeconds: cloneInt(limits.MaxIdleTimeoutSeconds),
+	}
+}
+
+// limitsOr is what a caller sent in place of stored: left out or null keeps stored limits,
+// sent replaces them whole, and an empty object resets every limit back to router defaults.
+func limitsOr(stored store.AgentLimits, limits *AgentLimits) store.AgentLimits {
+	if limits == nil {
+		return stored
+	}
+	return toStoreLimits(limits)
+}
+
+// renderedLimits renders stored limits for the wire, and nothing for a config that never set any.
+func renderedLimits(stored store.AgentLimits) *AgentLimits {
+	if stored.Empty() {
+		return nil
+	}
+	return &AgentLimits{
+		MaxConcurrent:         cloneInt(stored.MaxConcurrent),
+		MaxDurationSeconds:    cloneInt(stored.MaxDurationSeconds),
+		MaxIdleTimeoutSeconds: cloneInt(stored.MaxIdleTimeoutSeconds),
+	}
+}
+
+// AgentScheduling is an agent's scheduled-task settings.
+type AgentScheduling struct {
+	Enabled         *bool   `json:"enabled,omitempty" doc:"If true, the agent gets the tools schedule_task, list_scheduled_tasks, update_scheduled_task and cancel_scheduled_task."`
+	MaxTasksPerUser *int    `json:"max_tasks_per_user,omitempty" minimum:"1" maximum:"100" doc:"The maximum number of active scheduled tasks of one user. Defaults to 25."`
+	DefaultTimezone *string `json:"default_timezone,omitempty" doc:"The IANA time zone of a scheduled task if the user and the session did not set one, for example America/New_York. It must be a valid IANA time zone."`
+}
+
+func (*AgentScheduling) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "The settings that let the agent schedule tasks for its users."
+	return schema
+}
+
+// toStoreScheduling turns wire scheduling settings into the stored ones.
+func toStoreScheduling(scheduling *AgentScheduling) store.AgentScheduling {
 	if scheduling == nil {
 		return store.AgentScheduling{}
 	}
@@ -2336,50 +2796,50 @@ func schedulingComplaint(config store.AgentConfig) (string, bool) {
 		return "", true
 	}
 	if _, err := scheduling.LoadZone(zone); err != nil {
-		return "scheduling.default_timezone: " + err.Error(), false
+		return fmt.Sprintf("scheduling.default_timezone %q is not an IANA timezone: use an IANA name, for example \"Europe/Amsterdam\"", quote.Value(zone)), false
 	}
 	return "", true
 }
 
 // AgentCalls is an agent's call tools.
 type AgentCalls struct {
-	EndCall  *EndCallSettings  `json:"end_call,omitempty" doc:"Lets the agent hang up. Off by default."`
-	Press    *PressSettings    `json:"press,omitempty" doc:"Lets the agent press keys on the call, such as to get through a menu. On by default."`
-	Transfer *TransferSettings `json:"transfer,omitempty" doc:"Lets the agent transfer the call to a person. On by default."`
+	EndCall  *EndCallSettings  `json:"end_call,omitempty" doc:"The tool that lets the agent end the call. The tool is off by default."`
+	Press    *PressSettings    `json:"press,omitempty" doc:"The tool that lets the agent press keys on the call, for example to use a phone menu. The tool is on by default."`
+	Transfer *TransferSettings `json:"transfer,omitempty" doc:"The tool that lets the agent transfer the call to a person. The tool is on by default."`
 }
 
 func (*AgentCalls) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The tools an agent on a phone call is offered: end the call, press keys, transfer."
+	schema.Description = "The tools of an agent on a phone call: end the call, press keys and transfer. A tool that you set replaces all stored settings of that tool."
 	return schema
 }
 
 // EndCallSettings is the end_call tool.
 type EndCallSettings struct {
-	Enabled *bool  `json:"enabled,omitempty" doc:"Offer the tool. Omitted is off."`
-	When    string `json:"when,omitempty" maxLength:"1000" doc:"When the agent should end the call, in the caller's terms."`
+	Enabled *bool  `json:"enabled,omitempty" doc:"If true, the agent gets the tool."`
+	When    string `json:"when,omitempty" maxLength:"1000" doc:"The condition for the agent to end the call, in plain words."`
 }
 
 // PressSettings is the press tool.
 type PressSettings struct {
-	Enabled *bool `json:"enabled,omitempty" doc:"Offer the tool. Omitted is on."`
+	Enabled *bool `json:"enabled,omitempty" doc:"If true, the agent gets the tool. Defaults to true."`
 }
 
 // TransferSettings is the transfer tool.
 type TransferSettings struct {
-	Enabled      *bool                 `json:"enabled,omitempty" doc:"Offer the tool. Omitted is on."`
-	Destinations []TransferDestination `json:"destinations,omitempty" maxItems:"20" doc:"The numbers the agent may transfer to, by name. Names are unique ignoring case and surrounding spaces."`
+	Enabled      *bool                 `json:"enabled,omitempty" doc:"If true, the agent gets the tool. Defaults to true."`
+	Destinations []TransferDestination `json:"destinations,omitempty" maxItems:"20" doc:"The numbers that the agent can transfer the call to, each with a name. The names must be unique. The router compares them without letter case and without spaces at the start and the end."`
 }
 
 // TransferDestination is a number the agent may transfer a call to.
 type TransferDestination struct {
-	Name   string `json:"name" minLength:"1" doc:"What the agent calls this destination, such as Sales."`
-	Number string `json:"number" pattern:"^\\+[1-9][0-9]{6,14}$" patternDescription:"an E.164 number, such as +15550001111" doc:"The number to transfer to, in E.164 form."`
-	When   string `json:"when,omitempty" maxLength:"1000" doc:"When the agent should transfer here, in the caller's terms."`
-	Warm   bool   `json:"warm,omitempty" doc:"Announce the caller to the person answering before connecting them."`
+	Name   string `json:"name" minLength:"1" doc:"The name of the destination for the agent, for example Sales."`
+	Number string `json:"number" pattern:"^\\+[1-9][0-9]{6,14}$" patternDescription:"an E.164 number, such as +15550001111" doc:"The phone number of the destination, in E.164 format."`
+	When   string `json:"when,omitempty" maxLength:"1000" doc:"The condition for the agent to transfer the call to this destination, in plain words."`
+	Warm   bool   `json:"warm,omitempty" doc:"If true, the agent tells the person who answers about the caller before it connects the call."`
 }
 
-// callsOf turns wire call tools into the stored ones.
-func callsOf(calls *AgentCalls) store.AgentCalls {
+// toStoreCalls turns wire call tools into the stored ones.
+func toStoreCalls(calls *AgentCalls) store.AgentCalls {
 	return callsOr(store.AgentCalls{}, calls)
 }
 
@@ -2444,15 +2904,103 @@ func callsComplaint(calls store.AgentCalls) (string, bool) {
 	for i, destination := range calls.Transfer.Destinations {
 		at := fmt.Sprintf("calls.transfer.destinations[%d]", i)
 		if destination.Name == "" {
-			return at + ".name: must not be empty", false
+			return at + ".name must not be empty", false
 		}
 		name := strings.ToLower(destination.Name)
 		if seen[name] {
-			return at + ".name: " + destination.Name + " is named twice", false
+			return fmt.Sprintf("%s.name %q is already the name of another destination", at, quote.Value(destination.Name)), false
 		}
 		seen[name] = true
 	}
 	return "", true
+}
+
+// testCopyOf is the config that a new test copy (store.DraftOfTag) copies, if it is one of the
+// customer's. The dashboard tests the unsaved changes of an agent on a copy that it creates
+// with the stored values of the agent, so a rule that lets a stored value through on an
+// update lets it through on the copy too.
+func (s *Server) testCopyOf(ctx context.Context, customerID string, tags map[string]string) (store.AgentConfig, error) {
+	id := tags[store.DraftOfTag]
+	if id == "" {
+		return store.AgentConfig{}, nil
+	}
+	copied, err := s.store.AgentConfigs.Get(ctx, customerID, id)
+	if errors.Is(err, store.ErrNoAgentConfig) {
+		return store.AgentConfig{}, nil
+	}
+	return copied, err
+}
+
+// tagsRefusal refuses tags that every session of the agent would refuse as it starts
+// (routing.Tags.Validate in session.Spec.Normalize). A tag the config already held with the same
+// value is let through, as is a count over the limit but no higher than the count it had, so a
+// config stored before the rule can still be saved (a sync warns: tagsWarning).
+func tagsRefusal(tags, prior map[string]string) (APIError, bool) {
+	changed := routing.Tags{}
+	for key, value := range tags {
+		if held, kept := prior[key]; !kept || held != value {
+			changed[key] = value
+		}
+	}
+	// Each changed tag is checked alone, so the count is checked only when it grew.
+	var err error
+	for _, key := range slices.Sorted(maps.Keys(changed)) {
+		if err = (routing.Tags{key: changed[key]}).Validate(); err != nil {
+			break
+		}
+	}
+	if err == nil && len(tags) > routing.TagLimit && len(tags) > len(prior) {
+		err = routing.Tags(tags).Validate()
+	}
+	if err == nil {
+		return APIError{}, false
+	}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: "tags: " + err.Error()}.
+		WithExceptionFields(map[string]string{"tags": err.Error()}), true
+}
+
+// tagsWarning is what a sync says about tags that tagsRefusal let through and a session refuses.
+func tagsWarning(tags map[string]string) []string {
+	if err := routing.Tags(tags).Validate(); err != nil {
+		return []string{"tags: " + err.Error() + ": a session of the agent cannot start until you change the tags"}
+	}
+	return nil
+}
+
+// grantsNothing is a binding that gives the agent nothing: no tools, no tool_patterns, no events
+// and no sandbox access.
+func grantsNothing(binding store.ConnectorBinding) bool {
+	return len(binding.Tools) == 0 && (binding.ToolPatterns == nil || len(*binding.ToolPatterns) == 0) &&
+		len(binding.Events) == 0 && !binding.Sandbox
+}
+
+// toollessBindingRefusal refuses a new or changed connector binding that grants nothing. A
+// binding of a connector that answers messages (a channel) grants no tools on purpose: it is
+// how the agent answers on that line. A binding the config already held under the same name and
+// connector, granting nothing too, is let through. err is a store failure.
+func (s *Server) toollessBindingRefusal(ctx context.Context, customerID string, bindings, prior []store.ConnectorBinding) (APIError, bool, error) {
+	for index, binding := range bindings {
+		if !grantsNothing(binding) || slices.ContainsFunc(prior, func(held store.ConnectorBinding) bool {
+			return held.Name == binding.Name && held.ConnectorID == binding.ConnectorID && grantsNothing(held)
+		}) {
+			continue
+		}
+		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue // unboundConnectors refuses it
+		}
+		if err != nil {
+			return APIError{}, false, err
+		}
+		if definition.Manifest.IsChannel() {
+			continue
+		}
+		const rule = "must not be empty: set tools or tool_patterns"
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the connector binding %q allows no tools: set tools or tool_patterns", quote.Value(binding.Name))}.
+			WithExceptionFields(map[string]string{fmt.Sprintf("connectors.%d.tools", index): rule}), true, nil
+	}
+	return APIError{}, false, nil
 }
 
 // teamTagComplaint refuses a team tag that cannot be a team's name, since the tag is the team
@@ -2463,8 +3011,8 @@ func teamTagComplaint(tags, prior map[string]string) (string, bool) {
 	if !tagged || team == prior[session.TeamTag] || usage.CheckTeam(strings.TrimSpace(team)) == nil {
 		return "", true
 	}
-	return fmt.Sprintf("tags.%s %q is not a team: the team the agent's sessions are counted under is 1 to %d letters, digits, _ . and -",
-		session.TeamTag, team, usage.MaxTeamLength), false
+	return fmt.Sprintf("tags.%s %q is not a correct team name: use 1 to %d letters, digits, _, . and -",
+		session.TeamTag, quote.Value(team), usage.MaxTeamLength), false
 }
 
 // AgentConnectorBinding is a connector whose tools an agent config may call, under an alias.
@@ -2480,31 +3028,49 @@ func teamTagComplaint(tags, prior map[string]string) (string, bool) {
 // (internal/api/connectors.go:1176 at cf62af0d), and nothing there says why 30 seconds; it is
 // unverified.
 type AgentConnectorBinding struct {
-	Name            string                   `json:"name" pattern:"^[a-z]([a-z0-9_-]{0,61}[a-z0-9-])?$" doc:"The alias, unique within the config: a lowercase letter, then up to 62 lowercase letters, digits, - or _, never __ and not ending in _. The model is offered each tool as <name>__<tool>, split back at the first __, so a __ inside the alias or a _ at its end would split it in the wrong place."`
-	ConnectorId     string                   `json:"connector_id" doc:"A connector definition the app can see: a built-in, or one of its own, whose id starts with custom_."`
+	Name            string                   `json:"name" pattern:"^[a-z]([a-z0-9_-]{0,61}[a-z0-9-])?$" doc:"The alias of the binding. It must be unique in the config, must not contain __ and must not end with _. The model gets each tool as <name>__<tool>."`
+	ConnectorId     string                   `json:"connector_id" doc:"The ID of a connector that the app can see. It is a built-in connector or one of your custom connectors, whose ID starts with custom_."`
 	Connection      AgentConnectorSelection  `json:"connection"`
-	Tools           []ConnectorToolGrant     `json:"tools" maxItems:"128" nullable:"false" doc:"The exact tools allowed, each named once. There is no wildcard, and an empty list grants none. A session binding may grant a tool by name alone, which pins its schema per connection on first use. A binding that sets tool_patterns sends an empty list: the patterns are the grant instead."`
-	ToolPatterns    *[]string                `json:"tool_patterns,omitempty" minItems:"1" maxItems:"128" doc:"Names or path.Match patterns of the tools this binding offers, such as search or linear_*. Set, they are the grant and tools is empty: a binding has one or the other, and these are refused together with a non-empty tools list. A session binding or a fixed one may set them. Each tool a connection lists that matches is pinned on that connection the first time, at the digest listed then, and a later session offers it only while that digest still matches. An empty list is refused. At most 128, the same cap as tools, which is also the most one session offers when more match."`
-	Required        *bool                    `json:"required,omitempty" default:"false" doc:"Whether a session needs this connector. A required one that cannot be opened fails the session; an optional one is left out of it."`
-	TimeoutMs       *int                     `json:"timeout_ms,omitempty" minimum:"1" maximum:"30000" doc:"How long one tool call may take, in milliseconds. Omitted, the session's default applies."`
-	Events          *[]ConnectorBindingEvent `json:"events,omitempty" maxItems:"32" doc:"MCP events the binding's fixed connection is subscribed to, each opening a text conversation from the config when it arrives. Subscribed when the connection is next validated. Only a fixed binding may declare events: a session binding's connection is picked when a session opens, and an event arrives with no session open."`
-	Policy          *ConnectorBindingPolicy  `json:"policy,omitempty" doc:"How the binding's tool calls behave around speech and interruptions. Omitted, a call is cancelled at the provider when the turn is interrupted, and the agent picks its own words while it runs."`
-	Sandbox         bool                     `json:"sandbox,omitempty" doc:"Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false."`
-	Loading         *ToolLoading             `json:"loading,omitempty" doc:"How the binding's tools are offered to the model. Omitted is full."`
-	OutputRetention *string                  `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the agent's sessions keep what the binding's tools were given and gave back on the turns they record, as a tool group's output_retention. Omitted or empty, it is kept as long as the session."`
-	RequireApproval []string                 `json:"require_approval,omitempty" maxItems:"128" nullable:"false" doc:"Names or path.Match patterns of the binding's tools whose every call waits for a person to allow it before the router sends it, such as create_issue or delete_*. The step of the call asks the session's user in its conversation, who answers with the session socket's tool_approval. Declined, or not answered in 10 minutes, the call is not sent and the model is told so. A session with nobody to ask, such as an incognito one or one opened by an MCP event, refuses the call at once. Each entry must match a tool the binding grants, or one of its tool_patterns. Refused with sandbox, whose code calls the API with nobody asked. At most 128, the cap tools has."`
+	Tools           []ConnectorToolGrant     `json:"tools" maxItems:"128" nullable:"false" doc:"The tools that the binding allows. The tool names must be unique. If you set tool_patterns, the list must be empty. The list must not be empty unless the binding has tool_patterns, events or sandbox, or the connector is a channel."`
+	ToolPatterns    *[]string                `json:"tool_patterns,omitempty" minItems:"1" maxItems:"128" doc:"The names or glob patterns of the tools that the binding allows, for example search or linear_*. If you set it, tools must be empty. The first session of a connection pins the schema digest of each matching tool. A later session gets the tool only while the digest is the same."`
+	Required        *bool                    `json:"required,omitempty" default:"false" doc:"If true, a session fails if it cannot open the connector."`
+	TimeoutMs       *int                     `json:"timeout_ms,omitempty" minimum:"1" maximum:"30000" doc:"The maximum duration of one tool call, in milliseconds. By default, the session sets the limit."`
+	Events          *[]ConnectorBindingEvent `json:"events,omitempty" maxItems:"32" doc:"The MCP events that the fixed connection of the binding subscribes to. Each event opens a text conversation of the config. Only a fixed binding can have events."`
+	Policy          *ConnectorBindingPolicy  `json:"policy,omitempty" doc:"How the tool calls of the binding behave during speech and interruptions. By default, an interrupted call continues, and the model gets its result in a later message. Without pre_speech, the model writes its own short line while the call runs."`
+	Sandbox         bool                     `json:"sandbox,omitempty" doc:"If true, code in the sandbox of the session can call the API of the connector with the connection of the binding. The sandbox gets the environment variable of the sandbox block of the connector with a placeholder. It puts in the credential only in a request to a host of that block. The agent config must set sandbox, the connector must have a sandbox block, and require_approval must be empty. Two sandbox bindings must not have connectors with the same environment variable."`
+	Loading         *ToolLoading             `json:"loading,omitempty" doc:"How the router gives the tools of the binding to the model."`
+	OutputRetention *string                  `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the sessions of the agent store the arguments, results and error texts of the tools of this binding. It has the same values as output_retention of a tool group. By default, the router stores them as long as the session."`
+	RequireApproval []string                 `json:"require_approval,omitempty" maxItems:"128" nullable:"false" doc:"The names or glob patterns of the tools of the binding that a person must approve for each call, for example create_issue or delete_*. The session user approves with tool_approval on the session socket. In a channel of a chat_channels type, the writer of the message that the reply answers approves. If nobody can approve, for example in an incognito session or a session for an MCP event, the router refuses the call at once. If the person declines or does not answer in 10 minutes, the router does not send the call. Each entry must match a tool of the binding. If sandbox is true, the list must be empty."`
+	Templates       []WhatsAppTemplate       `json:"templates,omitempty" maxItems:"32" nullable:"false" doc:"The approved WhatsApp message templates that the agent can send through this binding. The agent sends only utility templates, not marketing or other categories. The binding must be a fixed binding of the whatsapp connector, and its connection must have a waba_id. By default, the agent sends no template."`
+}
+
+// WhatsAppTemplate is one approved WhatsApp message template a binding allows. Meta's rules are at
+// https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates: a name
+// is at most 512 lowercase letters, digits and underscores, and a language code is two or three
+// lowercase letters with an optional region, such as en, fil or en_US.
+//
+// A binding lists at most 32 templates, since the agent is shown every template it may send and a
+// long list makes every turn's prompt longer. Meta allows 250 per account (6,000 once the business
+// is verified), so the 32 is our own choice and was not measured.
+type WhatsAppTemplate struct {
+	Name     string `json:"name" maxLength:"512" pattern:"^[a-z0-9_]+$" patternDescription:"lowercase letters, digits and _, such as appointment_reminder" doc:"The name of the template in WhatsApp Manager, such as appointment_reminder."`
+	Language string `json:"language" pattern:"^[a-z]{2,3}(_[A-Z]{2})?$" patternDescription:"a language code such as en or en_US" doc:"The language code of the template's approved translation, such as en_US."`
+}
+
+func (*WhatsAppTemplate) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "An approved WhatsApp message template, by its name and language."
+	return schema
 }
 
 // ConnectorBindingPolicy is a binding's policy envelope, read back as it was written.
 type ConnectorBindingPolicy struct {
-	PreSpeech   *string               `json:"pre_speech,omitempty" minLength:"1" doc:"What the agent says while one of the binding's tools runs, such as \"Let me pull up your calendar.\", in place of the phrase it picks itself when the model reached for the tool without a word. A voice session with a separate voice says it; every session reports it on tool_started."`
-	OnInterrupt *ConnectorOnInterrupt `json:"on_interrupt,omitempty" doc:"What an interruption of the turn does to a call in flight. Omitted, the call goes on and the caller is told its result when it comes, unless they withdraw what they asked for, which stops it."`
-	Cancellable *bool                 `json:"cancellable,omitempty" doc:"Whether the provider is told to stop a call the session stopped waiting for. Omitted is true. False leaves it running once the session stops waiting, for a tool that is not safe to stop halfway, such as a payment; the binding's timeout still ends it and tells the provider to stop it. It does not matter with on_interrupt wait, whose call the session always waits for."`
+	PreSpeech   *string               `json:"pre_speech,omitempty" minLength:"1" doc:"The text that the agent says while a tool of the binding runs, for example \"Let me pull up your calendar.\". It replaces the phrase that the agent selects when the model calls the tool with no words. A voice session that uses tts says it. Each session sends it in tool_started."`
+	OnInterrupt *ConnectorOnInterrupt `json:"on_interrupt,omitempty" doc:"The behavior of a tool call that runs when the turn is interrupted. By default, the call continues, and the model gets its result in a later message. The model can drop the call. An interrupt from the API or the socket stops every call."`
+	Cancellable *bool                 `json:"cancellable,omitempty" doc:"If true, the router tells the provider to stop a call that the session no longer waits for. Set it to false for a tool that is not safe to stop, for example a payment. It has no effect if on_interrupt is wait. Defaults to true."`
 }
 
 func (*ConnectorBindingPolicy) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "How a binding's tool calls behave around speech and interruptions. Every field is " +
-		"optional, and a field left out keeps today's behaviour."
+	schema.Description = "How the tool calls of a binding behave during speech and interruptions."
 	return schema
 }
 
@@ -2517,44 +3083,41 @@ const (
 )
 
 func (ConnectorOnInterrupt) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "ConnectorOnInterrupt", "cancel stops waiting for the call when the turn "+
-		"is interrupted, and tells the provider to stop it unless cancellable is false. wait lets the call "+
-		"finish, up to the binding's timeout, and its result goes into the conversation for the next turn.",
+	return namedEnum(registry, "ConnectorOnInterrupt", "With cancel, the router stops the wait for the call "+
+		"when the turn is interrupted. It tells the provider to stop the call if cancellable is true. With wait, the "+
+		"router lets the call finish, up to the timeout of the binding, and adds its result to the conversation for "+
+		"the next turn.",
 		string(ConnectorOnInterruptCancel), string(ConnectorOnInterruptWait))
 }
 
 // ConnectorBindingEvent is one MCP event a binding subscribes to on its connection's server.
 // The cap of 32 on a binding's events, the maxItems on its Events field, is a choice that is unverified.
 type ConnectorBindingEvent struct {
-	Event        string          `json:"event" minLength:"1" doc:"The event's name, as the server's events/list gives it, such as issue.created."`
-	Arguments    *map[string]any `json:"arguments,omitempty" doc:"The event's filters, as its inputSchema describes them."`
-	Instructions *string         `json:"instructions,omitempty" doc:"What the agent does with the event when it arrives, added to its instructions for that conversation."`
+	Event        string          `json:"event" minLength:"1" doc:"The name of the event in events/list of the server, for example issue.created."`
+	Arguments    *map[string]any `json:"arguments,omitempty" doc:"The filters of the event. The inputSchema of the event describes them."`
+	Instructions *string         `json:"instructions,omitempty" doc:"What the agent does with the event. The router adds it to the instructions of the conversation."`
 }
 
 func (*ConnectorBindingEvent) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "One MCP event a binding subscribes to on its fixed connection. Each one that " +
-		"arrives opens a text conversation from the config, as the app, with the event's data as the " +
-		"first thing said to it."
+	schema.Description = "An MCP event that a binding subscribes to on its fixed connection. Each event opens " +
+		"a text conversation of the config, with the data of the event as the first message."
 	return schema
 }
 
 func (*AgentConnectorBinding) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "A connector whose tools an agent config may call, under an alias. The binding is " +
-		"the grant: the tools it lists, each pinned to the schema it was reviewed against, or for a tool a " +
-		"session binding grants by name alone, to the schema its connection first offered it with. Or " +
-		"tool_patterns, names or path.Match patterns, pinned per connection on first use, on a session " +
-		"binding or a fixed one. A binding has one or the other."
+	schema.Description = "A connector whose tools an agent config can use, under an alias. The binding allows " +
+		"the tools in tools, each pinned to a schema digest, or the tools that match tool_patterns."
 	return schema
 }
 
 // AgentConnectorSelection is which connection a binding's tools are called through.
 type AgentConnectorSelection struct {
 	Type         AgentConnectorSelectionType `json:"type"`
-	ConnectionId *string                     `json:"connection_id,omitempty" doc:"Required for fixed, and refused for session."`
+	ConnectionId *string                     `json:"connection_id,omitempty" doc:"The ID of the connection. If type is fixed, you must set it. If type is session, you must not set it."`
 }
 
 func (*AgentConnectorSelection) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "Which connection a binding's tools are called through."
+	schema.Description = "The connection that the tools of a binding use."
 	return schema
 }
 
@@ -2567,13 +3130,15 @@ const (
 )
 
 func (AgentConnectorSelectionType) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "AgentConnectorSelectionType", "fixed is the app's own connection named by "+
-		"connection_id, the same for every session. session is the connection the session's verified end "+
-		"user picks when the session is created, which has to be their own. When they pick none, it is "+
-		"their connection to the connector if exactly one of theirs is connected. For a session the router "+
-		"opens itself, the end user is nobody for an MCP event, which it opens as the app, "+
-		"or for a WhatsApp or SMS message the sender (phone:+E164) or the user the number is "+
-		"linked to. Such a session also uses that user's only connected connection when none is named.",
+	return namedEnum(registry, "AgentConnectorSelectionType", "With fixed, the router uses the connection of the "+
+		"app in connection_id for all sessions. With session, the router uses a connection of the verified end user "+
+		"of the session. "+
+		"The end user selects the connection when the session starts. If the user selects none, the session uses the only "+
+		"connection of the user to the connector. A session that the router opens for an MCP event has "+
+		"no end user. For a WhatsApp or SMS message, the end user is the sender (phone:+E164) or the user that "+
+		"the number is linked to. A new or changed binding is refused when the owners of its connector do not "+
+		"include the owner its type needs: app for fixed, user for session. For example, a binding to a built-in "+
+		"connector with channel true must be fixed, and a binding to slack must be session.",
 		string(AgentConnectorSelectionTypeFixed), string(AgentConnectorSelectionTypeSession))
 }
 
@@ -2588,12 +3153,12 @@ func (AgentConnectorSelectionType) Schema(registry huma.Registry) *huma.Schema {
 // The session that first opens a connection pins the digest it lists then
 // (session.Manager.pinGrants, store.ConnectorToolPin).
 type ConnectorToolGrant struct {
-	Name         string `json:"name" minLength:"1" doc:"The tool as the connector names it."`
-	SchemaDigest string `json:"schema_digest,omitempty" pattern:"^[a-f0-9]{64}$" doc:"The SHA-256 of the tool's name, description and input schema, as 64 lowercase hex characters. A tool whose schema has changed since no longer matches and is not offered. Required on a fixed binding. A session binding may leave it out: the first session that opens a person's connection pins the digest the provider lists then, later sessions offer the tool only while it still matches, and a reconnect pins again."`
+	Name         string `json:"name" minLength:"1" doc:"The name of the tool in the connector."`
+	SchemaDigest string `json:"schema_digest,omitempty" pattern:"^[a-f0-9]{64}$" doc:"The SHA-256 of the name, description and input schema of the tool. If the schema changes, the agent no longer gets the tool. You must set it in a fixed binding. In a session binding, by default, the first session of each connection pins the current digest."`
 }
 
 func (*ConnectorToolGrant) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "One tool a binding allows."
+	schema.Description = "A tool that a binding allows."
 	return schema
 }
 
@@ -2603,7 +3168,7 @@ func (*AgentConfigRequest) TransformSchema(_ huma.Registry, schema *huma.Schema)
 }
 
 type listSkillsRequest struct {
-	ConfigId optionalParam[string] `query:"config_id" doc:"Only the skills belonging to this agent config. Omit for every skill the customer has, across all of their agents."`
+	ConfigId optionalParam[string] `query:"config_id" doc:"The ID of the agent config whose skills to list. By default, the list has all your skills."`
 }
 
 type listSkillsResponse struct {
@@ -2619,7 +3184,7 @@ type createSkillResponse struct {
 }
 
 type getSkillRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
+	Id string `path:"id" doc:"The ID of the skill."`
 }
 
 type getSkillResponse struct {
@@ -2627,7 +3192,7 @@ type getSkillResponse struct {
 }
 
 type updateSkillRequest struct {
-	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Id   string `path:"id" doc:"The ID of the skill."`
 	Body SkillRequest
 }
 
@@ -2636,7 +3201,7 @@ type updateSkillResponse struct {
 }
 
 type deleteSkillRequest struct {
-	Id string `path:"id" doc:"The resource, as returned when it was created."`
+	Id string `path:"id" doc:"The ID of the skill."`
 }
 
 // AgentChatChannel is one Stream Chat channel type an agent config answers in
@@ -2645,7 +3210,7 @@ type AgentChatChannel struct {
 	// The pattern is the type part of a cid as Stream Chat checks it, [\w-]+ (GetStream/chat
 	// monolith/internal/validator/registry.go, ValidChannelCIDRe). 64 is a choice: the length
 	// Stream Chat allows a channel id.
-	Type   string             `json:"type" minLength:"1" maxLength:"64" pattern:"^[A-Za-z0-9_-]+$" patternDescription:"letters, digits, _ and -" example:"callouts" doc:"The channel type's name, as it comes before the colon in a channel's cid."`
+	Type   string             `json:"type" minLength:"1" maxLength:"64" pattern:"^[A-Za-z0-9_-]+$" patternDescription:"letters, digits, _ and -" example:"callouts" doc:"The name of the channel type: the part of the channel cid before the colon. The agent does not answer in a type whose grants let a user, a channel member, a guest or an anonymous user create, change, delete or join a channel. The same is true for grants that let a user, a guest or an anonymous user read a channel that they are not a member of."`
 	Answer *ChatChannelAnswer `json:"answer,omitempty"`
 }
 
@@ -2654,12 +3219,10 @@ type ChatChannelAnswer string
 
 func (ChatChannelAnswer) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "ChatChannelAnswer",
-		"Which messages in a channel of the type are answered. always answers every message. mentioned "+
-			"answers only a message that mentions the agent: its mentioned_users holds the Stream user whose "+
-			"id is the config's id, or its text has @ and that user's id or the config's name, as Stream's "+
-			"clients write a mention. A message that does not mention the agent gets no reply and starts no "+
-			"model; it stays in the channel, and the next answered message reads it as what was said before. "+
-			"Omitted is always.",
+		"The messages that the agent answers in a channel of the type. With always, the agent answers all "+
+			"messages. With mentioned, the agent answers only a message that mentions it: mentioned_users contains the config ID, or the text contains @ "+
+			"followed by the config ID or the config name. The agent does not answer other messages. It uses them as "+
+			"context for the next answer. Defaults to always.",
 		store.ChatChannelAnswerAlways, store.ChatChannelAnswerMentioned)
 }
 
@@ -2673,18 +3236,18 @@ func chatChannelsComplaint(channels *[]AgentChatChannel) (string, bool) {
 	for i, channel := range *channels {
 		at := fmt.Sprintf("chat_channels[%d].type", i)
 		if channel.Type == streamapp.AgentChannelType {
-			return at + ": agent channels are answered already and cannot be named", false
+			return fmt.Sprintf("%s must not be %q", at, streamapp.AgentChannelType), false
 		}
 		if seen[channel.Type] {
-			return at + ": " + channel.Type + " is named twice", false
+			return fmt.Sprintf("%s %q is already in chat_channels", at, quote.Value(channel.Type)), false
 		}
 		seen[channel.Type] = true
 	}
 	return "", true
 }
 
-// chatChannelsOf is the chat_channels a request names, as they are stored. None is nil.
-func chatChannelsOf(channels *[]AgentChatChannel) []store.ChatChannel {
+// toStoreChatChannels is the chat_channels a request names, as they are stored. None is nil.
+func toStoreChatChannels(channels *[]AgentChatChannel) []store.ChatChannel {
 	if channels == nil {
 		return nil
 	}

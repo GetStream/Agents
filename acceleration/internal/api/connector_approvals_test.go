@@ -6,11 +6,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -22,16 +23,16 @@ import (
 
 func (s *ConfigsSuite) TestApprovalOnAGrantedToolIsStoredAndReadBack() {
 	binding := sessionSlack("inbox")
-	binding["require_approval"] = []string{"search"}
+	binding["require_approval"] = []string{slackReadTool}
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
-	s.Equal([]string{"search"}, value(s.read(created.Id).Connectors)[0].RequireApproval)
+	s.Equal([]string{slackReadTool}, value(s.read(created.Id).Connectors)[0].RequireApproval)
 
 	patched := sessionSlack("inbox")
-	patched["require_approval"] = []string{"sea*"}
+	patched["require_approval"] = []string{"slack_search_*"}
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"connectors": []map[string]any{patched}}, nil))
-	s.Equal([]string{"sea*"}, value(s.read(created.Id).Connectors)[0].RequireApproval)
+	s.Equal([]string{"slack_search_*"}, value(s.read(created.Id).Connectors)[0].RequireApproval)
 }
 
 // TestApprovalForAToolTheBindingDoesNotGrantIsRefused: a typo would leave the tool it meant
@@ -44,7 +45,7 @@ func (s *ConfigsSuite) TestApprovalForAToolTheBindingDoesNotGrantIsRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "inbox" requires approval for "serach", which matches no tool it grants`)
+	s.Contains(failure, `the require_approval entry "serach" of the connector binding "inbox" matches no tool of the binding`)
 }
 
 func (s *ConfigsSuite) TestAnApprovalPatternThatCannotBeReadIsRefused() {
@@ -55,21 +56,21 @@ func (s *ConfigsSuite) TestAnApprovalPatternThatCannotBeReadIsRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "has a require_approval entry that is not a tool name or pattern")
+	s.Contains(failure, `the connector binding "inbox" has an incorrect tool name or pattern in require_approval`)
 }
 
 // TestApprovalWithSandboxIsRefused: sandbox code calls the connector's API without the
 // dispatcher, so nobody would be asked.
 func (s *ConfigsSuite) TestApprovalWithSandboxIsRefused() {
 	binding := sessionSlack("inbox")
-	binding["require_approval"] = []string{"search"}
+	binding["require_approval"] = []string{slackReadTool}
 	binding["sandbox"] = true
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "sets require_approval and sandbox")
+	s.Contains(failure, `the connector binding "inbox" has require_approval and sandbox: set only one of them`)
 }
 
 // TestApprovalOnAPatternBindingMatchesItsPatterns: linear_create_issue is a tool linear_*
@@ -87,7 +88,7 @@ func (s *ConfigsSuite) TestApprovalOnAPatternBindingMatchesItsPatterns() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "patterned", "connectors": []map[string]any{binding}})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `requires approval for "search"`)
+	s.Contains(failure, `the require_approval entry "search" of the connector binding`)
 }
 
 func (s *ConfigsSuite) TestMoreThan128ApprovalEntriesAreRefused() {
@@ -178,6 +179,29 @@ func (s *SessionConnectorsSuite) TestTheUsersBackendMayAllowTheCall() {
 	s.Equal(connectorEchoText, s.await(held.events, "tool_ran")["result"])
 }
 
+// A guest has no tool.approve, so its answer leaves the call waiting, and the backend that opened
+// the session still settles it. If the check ran after the answer was applied, the call would run.
+func (s *SessionConnectorsSuite) TestAGuestsAnswerLeavesTheCallWaitingForTheBackend() {
+	guest := s.data.createGuest()
+	backend := s.serverClient.actingFor(guest)
+	held := s.heldCallOpenedBy(backend, guest, nil)
+	step := s.awaitingApprovalOn(held.events)
+
+	s.Require().NoError(held.events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": step["id"],
+		"request_id": held.request, "allowed": true}))
+	refused := s.await(held.events, "error")
+	answering := backend.opens("/v1/agents/sessions/" + held.id + "/events")
+	s.Require().NoError(answering.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": step["id"],
+		"request_id": held.request, "allowed": false, "summary": "Not now"}))
+	ran, settled := s.settledOn(held.events, step["id"].(string))
+
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Contains(ran["result"], "The user declined crm__echo, so it was not run.")
+	approval, _ := settled["approval"].(map[string]any)
+	s.Equal("declined", approval["decision"])
+	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
+}
+
 // Another user cannot reach the session's socket to answer, and the call goes on waiting for
 // its own user.
 func (s *SessionConnectorsSuite) TestAnotherUserCannotAnswerTheCall() {
@@ -217,7 +241,7 @@ func (s *SessionConnectorsSuite) TestAGuestGoingByTheUsersIdCannotAnswerThroughT
 	step := s.awaitingApprovalOn(held.events)
 	path := "/v1/agents/conversations/agent:" + held.id + "/tool_approvals"
 	answer := map[string]any{"tool_call_id": step["id"], "request_id": held.request, "allowed": true}
-	impostor := s.signedIn(jwt.MapClaims{"user_id": s.client.userID, "role": "guest"}, auth.AuthTypeJWT, guest, s.client.userID)
+	impostor := s.signedIn(auth.KindGuest, s.client.userID, guest)
 
 	s.Equal(http.StatusForbidden, impostor.do(http.MethodPost, path, answer, nil))
 	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP))
@@ -400,11 +424,18 @@ func (s *SessionConnectorsSuite) heldCall(user *testClient, beside ...map[string
 
 // heldCallOn is heldCall on a config with tags.
 func (s *SessionConnectorsSuite) heldCallOn(user *testClient, tags map[string]string, beside ...map[string]any) heldConnectorCall {
+	return s.heldCallOpenedBy(user, user, tags, beside...)
+}
+
+// heldCallOpenedBy is heldCallOn in a session that opener opened for user.
+func (s *SessionConnectorsSuite) heldCallOpenedBy(
+	opener, user *testClient, tags map[string]string, beside ...map[string]any,
+) heldConnectorCall {
 	connector := s.connector()
 	mine, echo := s.connection(user, connector)
 	binding := s.binding("crm", connector, "session", "", echo)
 	binding["require_approval"] = []string{"echo"}
-	opened := user.createSession(s.session(s.configTagged(tags, append([]map[string]any{binding}, beside...)...),
+	opened := opener.createSession(s.session(s.configTagged(tags, append([]map[string]any{binding}, beside...)...),
 		map[string]string{"crm": mine}))
 	held := heldConnectorCall{id: opened.Id, events: user.opens("/v1/agents/sessions/" + opened.Id + "/events"),
 		request: s.utils.uuid(), before: s.provider.Hits(fakeprovider.PathMCP)}
@@ -507,9 +538,8 @@ func echoStepIn(frame map[string]any) map[string]any {
 	return nil
 }
 
-// Beside a sensitive connector (nessy), a write tool whose every call waits for a person is no
-// path out with nobody asked, so the config check takes require_approval as it takes
-// read_only_tools.
+// Beside a sensitive connector, a write tool whose every call waits for a person is no path out
+// with nobody asked, so the config check takes require_approval as it takes read_only_tools.
 
 // approving is binding with require_approval set to entries.
 func approving(binding map[string]any, entries ...string) map[string]any {
@@ -524,23 +554,23 @@ func patterned(alias string, patterns ...string) map[string]any {
 	return binding
 }
 
-// nessyBeside answers a new config of the internal app binding nessy and beside.
-func (s *ConfigsSuite) nessyBeside(beside ...map[string]any) (int, string) {
+// sensitiveBeside answers a new config of the internal app that binds the internal connector and the connectors passed as beside.
+func (s *ConfigsSuite) sensitiveBeside(beside ...map[string]any) (int, string) {
 	s.useInternalApp()
 	return s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "athena",
-		"connectors": append([]map[string]any{sessionNessy("customers")}, beside...)})
+		"connectors": append([]map[string]any{sessionInternal("customers")}, beside...)})
 }
 
 // google_drive.yaml lists read_file_content in read_only_tools and not create_file.
-func (s *ConfigsSuite) TestNessyBesideAWriteToolThatRequiresApprovalIsAccepted() {
-	status, failure := s.nessyBeside(approving(
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAWriteToolThatRequiresApprovalIsAccepted() {
+	status, failure := s.sensitiveBeside(approving(
 		sessionGranting("google_drive", "files", "read_file_content", "create_file"), "create_file"))
 
 	s.Equal(http.StatusCreated, status, failure)
 }
 
-func (s *ConfigsSuite) TestNessyBesideAWriteToolWithoutApprovalIsRefusedNamingIt() {
-	status, failure := s.nessyBeside(sessionGranting("google_drive", "files", "read_file_content", "create_file"))
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAWriteToolWithoutApprovalIsRefusedNamingIt() {
+	status, failure := s.sensitiveBeside(sessionGranting("google_drive", "files", "read_file_content", "create_file"))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `and connector binding "files" can send data out with no person's approval: take them out of `+
@@ -550,7 +580,7 @@ func (s *ConfigsSuite) TestNessyBesideAWriteToolWithoutApprovalIsRefusedNamingIt
 
 // Only the binding's own require_approval holds its calls (store.ConnectorBinding.RequiresApproval).
 func (s *ConfigsSuite) TestApprovalOnAnotherBindingDoesNotHoldAWriteTool() {
-	status, failure := s.nessyBeside(
+	status, failure := s.sensitiveBeside(
 		sessionGranting("google_drive", "files", "create_file"),
 		approving(sessionGranting("google_drive", "drafts", "create_file"), "create_file"))
 
@@ -561,14 +591,14 @@ func (s *ConfigsSuite) TestApprovalOnAnotherBindingDoesNotHoldAWriteTool() {
 
 // A hold on a pattern as written holds every tool it matches, as * matches whatever the
 // pattern's own * stands for.
-func (s *ConfigsSuite) TestNessyBesideAPatternBindingWhoseApprovalHoldsEveryPatternIsAccepted() {
-	status, failure := s.nessyBeside(approving(patterned("code", "list_*", "create_*"), "*"))
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAPatternBindingWhoseApprovalHoldsEveryPatternIsAccepted() {
+	status, failure := s.sensitiveBeside(approving(patterned("code", "list_*", "create_*"), "*"))
 
 	s.Equal(http.StatusCreated, status, failure)
 }
 
-func (s *ConfigsSuite) TestNessyBesideAPatternBindingHeldInPartIsRefusedNamingWhatIsNot() {
-	status, failure := s.nessyBeside(approving(patterned("code", "list_*", "create_*"), "create_*"))
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAPatternBindingHeldInPartIsRefusedNamingWhatIsNot() {
+	status, failure := s.sensitiveBeside(approving(patterned("code", "list_*", "create_*"), "create_*"))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `require_approval its tools that do not only read: "code" list_*`)
@@ -579,7 +609,7 @@ func (s *ConfigsSuite) TestNessyBesideAPatternBindingHeldInPartIsRefusedNamingWh
 // create_a and not create_issue, create_\* only a tool called create_*, and * no tool
 // create_[/]* reaches with a /: none of them holds what its pattern grants.
 func (s *ConfigsSuite) TestAnApprovalThatMayMissAToolItsPatternReachesDoesNotHoldIt() {
-	status, failure := s.nessyBeside(
+	status, failure := s.sensitiveBeside(
 		approving(patterned("single", "create_*"), "create_?"),
 		approving(patterned("negated", "create_*"), "create_[^_]"),
 		approving(patterned("escaped", "create_*"), `create_\*`),
@@ -592,11 +622,11 @@ func (s *ConfigsSuite) TestAnApprovalThatMayMissAToolItsPatternReachesDoesNotHol
 
 // Code in the sandbox calls the connector's API, which no require_approval holds; a write tool
 // beside it is named, the sandbox binding is not.
-func (s *ConfigsSuite) TestASandboxBindingBesideNessyNamesNoToolToHold() {
+func (s *ConfigsSuite) TestASandboxBindingBesideASensitiveConnectorNamesNoToolToHold() {
 	s.useInternalApp()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "athena", "sandbox": "daytona", "connectors": []map[string]any{sessionNessy("customers"),
+		"name": "athena", "sandbox": "daytona", "connectors": []map[string]any{sessionInternal("customers"),
 			sessionGitHub("code", true), sessionGranting("google_drive", "files", "create_file")},
 	})
 
@@ -606,21 +636,21 @@ func (s *ConfigsSuite) TestASandboxBindingBesideNessyNamesNoToolToHold() {
 	s.NotContains(failure, `"code" `)
 }
 
-// TestACallBesideNessyIsHeldForApproval: the config the check now accepts holds the write
-// tool's call, as heldCall's does without nessy.
-func (s *SessionConnectorsSuite) TestACallBesideNessyIsHeldForApproval() {
+// TestACallBesideASensitiveConnectorIsHeldForApproval: the config the check now accepts holds the write
+// tool's call, as heldCall's does without the sensitive connector.
+func (s *SessionConnectorsSuite) TestACallBesideASensitiveConnectorIsHeldForApproval() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	held := s.heldCall(s.client, sessionNessy("customers"))
+	held := s.heldCall(s.client, sessionInternal("customers"))
 	step := s.awaitingApprovalOn(held.events)
 
 	s.Equal(s.client.userID, step["target_user_id"])
 	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider before the answer")
 }
 
-// TestAPatternCallBesideNessyIsHeldByAWildcardEntry: the session holds the call through
+// TestAPatternCallBesideASensitiveConnectorIsHeldByAWildcardEntry: the session holds the call through
 // store.ConnectorBinding.RequiresApproval, not the config check's sensitive.holdsPattern, so "*" must hold
 // the ec* pattern's echo in the session too.
-func (s *SessionConnectorsSuite) TestAPatternCallBesideNessyIsHeldByAWildcardEntry() {
+func (s *SessionConnectorsSuite) TestAPatternCallBesideASensitiveConnectorIsHeldByAWildcardEntry() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector := s.connector()
 	mine, echo := s.connection(s.client, connector)
@@ -628,7 +658,7 @@ func (s *SessionConnectorsSuite) TestAPatternCallBesideNessyIsHeldByAWildcardEnt
 	binding["tools"] = []map[string]any{}
 	binding["tool_patterns"] = []string{"ec*"}
 	binding["require_approval"] = []string{"*"}
-	opened := s.client.createSession(s.session(s.config(binding, sessionNessy("customers")), map[string]string{"crm": mine}))
+	opened := s.client.createSession(s.session(s.config(binding, sessionInternal("customers")), map[string]string{"crm": mine}))
 	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	request := s.utils.uuid()
 	before := s.provider.Hits(fakeprovider.PathMCP)
@@ -641,16 +671,17 @@ func (s *SessionConnectorsSuite) TestAPatternCallBesideNessyIsHeldByAWildcardEnt
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider before the answer")
 }
 
-// TestAHoldAsOpenedOutlivesAnUpdateDroppingIt: a session opened on nessy and a held tool read
-// nessy's data; a PUT that drops nessy and the hold is accepted, and the open session still holds
-// the call (the opened binding's leg of checkedCall).
+// TestAHoldAsOpenedOutlivesAnUpdateDroppingIt: a session opened on the internal connector and a
+// held tool read the internal connector's data; a PUT that drops the internal connector and the
+// hold is accepted, and the open session still holds the call (the opened binding's leg of
+// checkedCall).
 func (s *SessionConnectorsSuite) TestAHoldAsOpenedOutlivesAnUpdateDroppingIt() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector := s.connector()
 	mine, echo := s.connection(s.client, connector)
 	binding := s.binding("crm", connector, "session", "", echo)
 	binding["require_approval"] = []string{"echo"}
-	config := s.config(binding, sessionNessy("customers"))
+	config := s.config(binding, sessionInternal("customers"))
 	opened := s.client.createSession(s.session(config, map[string]string{"crm": mine}))
 	delete(binding, "require_approval")
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+config, map[string]any{
@@ -690,8 +721,8 @@ func (s *SessionConnectorsSuite) TestAHoldAddedAfterTheSessionOpenedHoldsItsNext
 }
 
 // A tool named create_file, held by the pattern create_*, is held as the session holds it.
-func (s *ConfigsSuite) TestNessyBesideAWriteToolHeldByAWildcardEntryIsAccepted() {
-	status, failure := s.nessyBeside(approving(
+func (s *ConfigsSuite) TestASensitiveConnectorBesideAWriteToolHeldByAWildcardEntryIsAccepted() {
+	status, failure := s.sensitiveBeside(approving(
 		sessionGranting("google_drive", "files", "read_file_content", "create_file"), "create_*"))
 
 	s.Equal(http.StatusCreated, status, failure)
@@ -704,23 +735,23 @@ func (s *ConfigsSuite) TestARefusalNamingNoConnectorToolSaysWhatItSaidBefore() {
 	s.useInternalApp()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "athena", "connectors": []map[string]any{sessionNessy("customers")},
+		"name": "athena", "connectors": []map[string]any{sessionInternal("customers")},
 		"sandbox": "daytona", "sandbox_options": map[string]any{"network": true},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector binding "customers" binds "nessy", whose tools read private data, and the sandbox's `+
+	s.Equal(`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and the sandbox's `+
 		`network access can send data out with no person's approval: take them out of this config`, failure)
 }
 
-// TestAPatternBindingOfAConnectorThatOnlyReadsNeedsNoApproval is a control: nessy.yaml's source
+// TestAPatternBindingOfAConnectorThatOnlyReadsNeedsNoApproval is a control: the internal connector's source
 // says outbound: false, and f38926d2 answered 201 (ai-1847/author-1.md, «Base probe»).
 func (s *ConfigsSuite) TestAPatternBindingOfAConnectorThatOnlyReadsNeedsNoApproval() {
-	more := sessionNessy("more")
+	more := sessionInternal("more")
 	more["tools"] = []map[string]any{}
 	more["tool_patterns"] = []string{"*"}
 
-	status, failure := s.nessyBeside(more)
+	status, failure := s.sensitiveBeside(more)
 
 	s.Equal(http.StatusCreated, status, failure)
 }

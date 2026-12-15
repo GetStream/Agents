@@ -11,11 +11,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 // PostureSuite is about who may reach what, asked of the whole surface rather than of one
@@ -52,9 +52,13 @@ func (s *PostureSuite) TestTheCommittedSpecIsRenderedFromTheOperations() {
 }
 
 func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice() {
-	// The middleware reads the spec, so this is what proves the default reaches every
-	// operation rather than only the ones a test happened to name. It is the whole point
-	// of the inverted default: an operation nobody thought about is refused here.
+	// The spec lists every operation, the hand-written routes included. So this test reaches
+	// each one that takes an app credential, not only those a test named. It catches a route
+	// that a device can reach although the spec does not mark it x-client-accessible.
+	// It does not catch a route that lacks a mark it should have.
+	// It skips the routes with Security: [], which take no app credential.
+	// A hand-written handler can refuse a device itself, as ExportData does. Such a route
+	// passes even when it is outside the ServerOnly group.
 	devices, refused := s.devices(), 0
 	for _, operation := range s.operations() {
 		if operation.public || operation.open {
@@ -62,37 +66,62 @@ func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevic
 		}
 		refused++
 
-		for name, status := range s.answersOf(operation, devices) {
-			s.Equal(http.StatusForbidden, status, "%s %s by %s", operation.method, operation.path, name)
+		want := http.StatusForbidden
+		if strings.HasPrefix(operation.path, "/v1/manage/") {
+			want = http.StatusUnauthorized
+		}
+		for name, answer := range s.answersOf(operation, devices) {
+			s.Equal(want, answer.status, "%s %s by %s", operation.method, operation.path, name)
 		}
 	}
 	s.NotZero(refused, "the spec leaves nothing server-side only")
 }
 
-func (s *PostureSuite) TestEveryOperationTheSpecOpensIsReachableByEveryDevice() {
-	// The other half. A default that refused everything would pass the test above and
-	// leave nobody able to hold a conversation.
-	devices, opened := s.devices(), 0
+func (s *PostureSuite) TestEveryOperationTheSpecOpensAnswersEachDeviceAsItsPermissionsSay() {
+	// A default that refused everything would pass the test above and leave nobody able to hold a conversation,
+	// so this test checks the other half: a device is refused only what permission.Operations does not give it,
+	// and then with permission_denied. Any other 401 or 403 is a route that answers a device against its mark.
+	// A signed-in user is refused no open operation.
+	kinds := map[string]auth.Kind{"a guest": auth.KindGuest, "an anonymous caller": auth.KindAnonymous}
+	opened, deniedSomewhere := 0, 0
 	for _, operation := range s.operations() {
 		if !operation.open {
 			continue
 		}
 		opened++
 
-		for name, status := range s.answersOf(operation, devices) {
-			s.NotContains([]int{http.StatusUnauthorized, http.StatusForbidden}, status,
+		for name, answer := range s.answersOf(operation, s.devices()) {
+			kind, limited := kinds[name]
+			need, listed := permission.Operations[operation.id]
+			missing := permission.For(kind, routing.Caller{}).Missing(need)
+			if limited && (!listed || missing != nil) {
+				deniedSomewhere++
+				s.Equal(http.StatusForbidden, answer.status, "%s %s by %s", operation.method, operation.path, name)
+				s.Equal(codePermissionDenied, answer.code, "%s %s by %s", operation.method, operation.path, name)
+				for _, lacked := range missing {
+					s.Contains(answer.message, `"`+string(lacked)+`"`, "%s %s by %s", operation.method, operation.path, name)
+				}
+				continue
+			}
+			s.NotContains([]int{http.StatusUnauthorized, http.StatusForbidden}, answer.status,
 				"%s %s by %s", operation.method, operation.path, name)
 		}
 	}
 	s.NotZero(opened, "the spec opens nothing to a client")
+	s.NotZero(deniedSomewhere, "the permission map refuses a guest nothing")
 }
 
 func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAuthenticateFirst() {
-	// Opened operations and the routes served by hand, sockets among them, as well as the
-	// server-side ones: withServerSide leaves this caller to each handler's own 401.
-	tokenOnly, keyOnly := s.serverClient.without(auth.APIKeyHeader), s.serverClient.without("Authorization")
+	// This covers opened operations, hand-written routes with their sockets, and server-side
+	// operations. The server-side check refuses only a caller it knows. So a caller without
+	// both credentials gets a 401 before that check.
+	tokenOnly := *s.serverClient
+	tokenOnly.apiKey = ""
+	keyOnly := s.serverClient.without("Authorization")
+	badTokenWithKey := s.serverClient.with("Authorization", "Bearer invalid-token")
 	callers := map[string]*testClient{
-		"nobody": s.unauthenticatedClient, "a token alone": tokenOnly, "a key alone": keyOnly,
+		"nobody": s.unauthenticatedClient, "a token alone": &tokenOnly,
+		"a key alone": keyOnly, "a bad token with a key": badTokenWithKey,
 	}
 	asked := 0
 	for _, operation := range s.operations() {
@@ -101,7 +130,14 @@ func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAut
 		}
 		asked++
 
-		for name, status := range s.answersOf(operation, callers) {
+		for name, answer := range s.answersOf(operation, callers) {
+			status := answer.status
+			// POST /v1/agents/guests allows anonymous creation when an app api_key is provided
+			// with no Authorization header; a bad token must still be 401.
+			if operation.method == http.MethodPost && operation.path == "/v1/agents/guests" && name == "a key alone" {
+				s.NotEqual(http.StatusUnauthorized, status, "%s %s by %s", operation.method, operation.path, name)
+				continue
+			}
 			s.Equal(http.StatusUnauthorized, status, "%s %s by %s", operation.method, operation.path, name)
 		}
 	}
@@ -122,18 +158,18 @@ func (s *PostureSuite) TestAnUnknownKeyIsRefusedLikeNoCredentialAtAll() {
 	stranger, _, err := auth.NewCredential(auth.Test)
 	s.Require().NoError(err)
 
-	s.assertRefusedAlike(func(header http.Header) { header.Set(auth.APIKeyHeader, stranger) })
+	s.assertRefusedAlike(func(c *testClient) { c.apiKey = stranger })
 }
 
 func (s *PostureSuite) TestAKeyThatIsNotAKeyIsRefusedLikeNoCredentialAtAll() {
-	s.assertRefusedAlike(func(header http.Header) { header.Set(auth.APIKeyHeader, "nonsense") })
+	s.assertRefusedAlike(func(c *testClient) { c.apiKey = "nonsense" })
 }
 
 func (s *PostureSuite) TestATokenSignedWithTheWrongSecretIsRefusedLikeNoCredentialAtAll() {
 	elsewhere := s.data.createApp()
 
-	s.assertRefusedAlike(func(header http.Header) {
-		header.Set("Authorization", "Bearer "+s.signedFor(elsewhere.secret))
+	s.assertRefusedAlike(func(c *testClient) {
+		c.header.Set("Authorization", "Bearer "+s.signedFor(elsewhere.secret))
 	})
 }
 
@@ -146,7 +182,7 @@ func (s *PostureSuite) TestAnAppTurnsAwayALevelOfUserWithAForbidden() {
 	status, failure := s.anonymousClient.failure(http.MethodPost, "/v1/agents/sessions/query", empty)
 
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "level of user",
+	s.Contains(failure, `a caller of the kind "anonymous"`,
 		"a caller that has proved who it is should be told what the problem is")
 }
 
@@ -160,10 +196,10 @@ func (s *PostureSuite) TestAnAppTakesTheLevelsItHasNotTurnedAway() {
 
 // assertRefusedAlike checks a credential wrong in one way is refused the same way as one
 // that is missing altogether, body and all.
-func (s *PostureSuite) assertRefusedAlike(wrongly func(http.Header)) {
+func (s *PostureSuite) assertRefusedAlike(wrongly func(*testClient)) {
 	presenting := *s.client
 	presenting.header = s.client.header.Clone()
-	wrongly(presenting.header)
+	wrongly(&presenting)
 
 	status, refusal := presenting.call(http.MethodGet, "/v1/stt/providers", nil)
 	s.Equal(http.StatusUnauthorized, status)
@@ -187,39 +223,39 @@ func withoutDuration(body []byte) string {
 	return string(rendered)
 }
 
-// devices are every caller the router takes for an end user's device. A server token is one
-// unless the server header comes with it, and that header makes no user's token a server's.
+// devices are every caller the router takes for an end user's device.
 func (s *PostureSuite) devices() map[string]*testClient {
-	serverToken := jwt.MapClaims{"server": true}
 	return map[string]*testClient{
-		"a user":                             s.client,
-		"a guest":                            s.guestClient,
-		"an anonymous caller":                s.anonymousClient,
-		"a server token with the jwt header": s.signedIn(serverToken, auth.AuthTypeJWT, anonymous, ""),
-		"a server token with the anonymous header": s.signedIn(serverToken, auth.AuthTypeAnonymous, anonymous, ""),
-		"a server token with no header":            s.signedIn(serverToken, "", anonymous, "").without(auth.AuthTypeHeader),
-		"a user's token with the server header":    s.signedIn(jwt.MapClaims{"user_id": s.client.userID}, auth.AuthTypeServer, user, s.client.userID),
-		"a user's server token, with both":         s.signedIn(jwt.MapClaims{"user_id": s.client.userID, "server": true}, auth.AuthTypeServer, user, s.client.userID),
+		"a user":              s.client,
+		"a guest":             s.guestClient,
+		"an anonymous caller": s.anonymousClient,
 	}
 }
 
-// answersOf is the status each caller is answered by one operation. They call at once: the
+// postureAnswer is a caller's status, and the error code and message when the body is the error envelope.
+type postureAnswer struct {
+	status        int
+	code, message string
+}
+
+// answersOf is what each caller is answered by one operation. They call at once: the
 // session socket waits seconds for a session still starting before it says there is none.
-func (s *PostureSuite) answersOf(operation operationSummary, callers map[string]*testClient) map[string]int {
+func (s *PostureSuite) answersOf(operation operationSummary, callers map[string]*testClient) map[string]postureAnswer {
 	var mu sync.Mutex
 	var calls sync.WaitGroup
-	statuses := map[string]int{}
+	answers := map[string]postureAnswer{}
 	failed := map[string]error{}
 	for name, caller := range callers {
-		request, err := http.NewRequest(operation.method, caller.base()+fill(operation.path), strings.NewReader("{}"))
+		request, err := http.NewRequest(operation.method, caller.requestURL(caller.base(), fill(operation.path)), strings.NewReader("{}"))
 		s.Require().NoError(err)
 		request.Header = caller.header.Clone()
 		request.Header.Set("Content-Type", "application/json")
 		calls.Go(func() {
+			var body []byte
 			response, err := s.server.Client().Do(request)
 			if err == nil {
 				// Read to the end, so the connection is used again.
-				_, err = readAll(response)
+				body, err = readAll(response)
 				_ = response.Body.Close()
 			}
 			mu.Lock()
@@ -228,12 +264,14 @@ func (s *PostureSuite) answersOf(operation operationSummary, callers map[string]
 				failed[name] = err
 				return
 			}
-			statuses[name] = response.StatusCode
+			var envelope ErrorResponse
+			_ = json.Unmarshal(body, &envelope)
+			answers[name] = postureAnswer{status: response.StatusCode, code: envelope.Error.Code, message: envelope.Error.Message}
 		})
 	}
 	calls.Wait()
 	s.Require().Empty(failed, "%s %s", operation.method, operation.path)
-	return statuses
+	return answers
 }
 
 // without is the same caller leaving one header out.
@@ -244,8 +282,8 @@ func (c *testClient) without(header string) *testClient {
 	return &less
 }
 
-// operations are the ones the spec describes, which is what the middleware reads. The routes
-// served by hand are among them, declared so that nothing is open because nothing saw it.
+// operations are the ones the spec describes. They include the hand-written routes. So the
+// tests below ask those routes too. For those routes, the mark in the spec decides nothing.
 func (s *PostureSuite) operations() []operationSummary {
 	return specifiedOperations((&Server{}).newAPI(chi.NewRouter()).OpenAPI())
 }

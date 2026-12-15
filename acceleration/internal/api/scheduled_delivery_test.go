@@ -15,7 +15,7 @@ import (
 )
 
 func TestAPeerIsGivenLongEnoughToRingAndHoldATasksCall(t *testing.T) {
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}}})
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}}})
 	require.NoError(t, err)
 	// The ring, the task sent while a reply is waited out, and the call held
 	// to its limit: 90 s + 10 min + 10 min.

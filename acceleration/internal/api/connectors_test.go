@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -15,7 +16,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
@@ -44,7 +47,7 @@ func (s *ConnectorsSuite) SetupSuite() {
 		none.Name:                   none.New(),
 	}, ToolSources: map[string]core.ToolSource{httpsource.Kind: httpsource.New()}}
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 // SetupTest gives every test an app of its own, so a list holds the built-ins and only what
@@ -62,7 +65,7 @@ func (s *ConnectorsSuite) TestABuiltInShowsItsSchemesInputsScopesAndClientRegist
 	s.Equal([]string{"oauth2_code"}, slack.Schemes)
 	s.Empty(slack.Inputs, "Slack is connected with nothing but a consent")
 	s.Contains(slack.Scopes, "chat:write")
-	s.Equal([]ConnectorClientRegistrationMethod{"operator"}, slack.Client.Registration)
+	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, slack.Client.Registration)
 	s.Equal(ConnectorClientAuthMethod("client_secret_post"), slack.Client.AuthMethod)
 }
 
@@ -80,13 +83,13 @@ func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsMessagesIsAChannel() {
 	s.False(listed["slack"])
 }
 
-// TestGitHubShowsWhatASandboxGetsForItsAPI: github's sandbox block (revision 9, kept by 10 and
-// 11), in a read and in the list, is what code in a sandbox reads (env) and where its token may go
+// TestGitHubShowsWhatASandboxGetsForItsAPI: github's sandbox block (revision 9, kept by 10 to
+// 12), in a read and in the list, is what code in a sandbox reads (env) and where its token may go
 // (hosts). Revision 11's LFS download host gets no token, so it is not shown.
 func (s *ConnectorsSuite) TestGitHubShowsWhatASandboxGetsForItsAPI() {
 	want := &ConnectorSandbox{Env: "GITHUB_TOKEN", Hosts: []string{"api.github.com", "uploads.github.com", "github.com"}}
 	github := s.get("github")
-	s.Equal(11, github.Revision)
+	s.Equal(12, github.Revision)
 	s.Equal(want, github.Sandbox)
 	for _, item := range s.list("").Items {
 		if item.ID == "github" {
@@ -143,40 +146,203 @@ func (s *ConnectorsSuite) TestAMovedPluginShowsItsSetupSteps() {
 	s.Equal("https://console.cloud.google.com/auth/clients", calendar.Setup.URL)
 	s.Len(calendar.Setup.Steps, 5)
 	s.Equal("Enable the API", calendar.Setup.Steps[0].Title)
-	s.Equal([]ConnectorClientRegistrationMethod{"operator", "customer"}, calendar.Client.Registration)
+	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, calendar.Client.Registration)
 	s.Nil(calcom.Setup)
 }
 
-// nessy is internal (nessy.yaml): an app Stream marks internal lists and reads it with the
-// client and setup its staff need.
-func (s *ConnectorsSuite) TestAnAppMarkedInternalListsAndReadsNessy() {
+// TestWhatsAppShowsItsFieldsLabelsAndSetupSteps (AI-2915): whatsapp.yaml revision 7 names its
+// two inputs and its Meta app's two fields, and gives the six steps a person takes at Meta; its
+// channel is verified with the Meta app's App Secret and Meta checks the URL with the app id as
+// the Verify token. This suite's router has no ROUTER_PUBLIC_URL, so no events URL is shown.
+func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
+	whatsapp := s.get("whatsapp")
+
+	s.Equal(8, whatsapp.Revision)
+	s.Require().Len(whatsapp.Inputs, 2)
+	s.Equal("phone_number_id", whatsapp.Inputs[0].Name)
+	s.Equal("Phone number ID", whatsapp.Inputs[0].Label)
+	s.Contains(whatsapp.Inputs[0].Description, "WhatsApp > API Setup")
+	s.False(whatsapp.Inputs[0].Optional)
+	s.Equal("waba_id", whatsapp.Inputs[1].Name)
+	s.Equal("WhatsApp Business Account ID", whatsapp.Inputs[1].Label)
+	s.Contains(whatsapp.Inputs[1].Description, "message templates")
+	s.Contains(whatsapp.Inputs[1].Description, "Messaging account ID")
+	s.True(whatsapp.Inputs[1].Optional)
+	s.Require().NotNil(whatsapp.ProviderApp)
+	s.True(whatsapp.ProviderApp.VerifyToken)
+	s.Empty(whatsapp.ProviderApp.EventsURLPrefix)
+	s.Equal("Meta App ID", whatsapp.ProviderApp.IDLabel)
+	s.Contains(whatsapp.ProviderApp.IDDescription, "Verify token")
+	s.Equal("Meta App Secret", whatsapp.ProviderApp.SecretLabel)
+	s.Contains(whatsapp.ProviderApp.SecretDescription, "Meta signs every webhook with it")
+	s.Require().NotNil(whatsapp.Setup)
+	s.Equal("https://developers.facebook.com/apps", whatsapp.Setup.URL)
+	var titles []string
+	for _, step := range whatsapp.Setup.Steps {
+		titles = append(titles, step.Title)
+	}
+	s.Equal([]string{"Copy the app's ID and secret", "Point the webhook at the router", "Subscribe to messages",
+		"Copy the phone number ID", "Make a system user token", "Connect the number"}, titles)
+}
+
+// TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp: only a connector that reads events
+// from the app's own provider app shows provider_app, in the list and in a read.
+// Only the shipped built-ins are compared, since other suites seed copies of slack.yaml under other ids.
+func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp() {
+	files, err := fs.Glob(providers.FS, "*.yaml")
+	s.Require().NoError(err)
+	public := s.router.publicURL
+	s.T().Cleanup(func() { s.router.publicURL = public })
+	s.router.publicURL = "https://router.example"
+	s.create(s.customConnector(s.customID()))
+	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors?limit=200", nil)
+	s.Require().Equal(http.StatusOK, status)
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &page))
+	shown := map[string]any{}
+	for _, item := range page.Items {
+		app, ok := item["provider_app"]
+		if ok && slices.Contains(files, item["id"].(string)+".yaml") {
+			shown[item["id"].(string)] = app
+		}
+	}
+	unnamed := func(id string) map[string]any {
+		return map[string]any{"verify_token": false, "events_url_prefix": "https://router.example/v1/connectors/events/" + id + "/"}
+	}
+	s.Equal(map[string]any{
+		"linq": unnamed("linq"), "slack_bot": unnamed("slack_bot"), "telnyx": unnamed("telnyx"),
+		"whatsapp": map[string]any{
+			"verify_token":      true,
+			"events_url_prefix": "https://router.example/v1/connectors/events/whatsapp/",
+			"id_label":          "Meta App ID",
+			"id_description": "In the App Dashboard, open your app's Basic settings and copy the App ID. " +
+				"You also enter it as the Verify token when you set up the webhook.",
+			"secret_label": "Meta App Secret",
+			"secret_description": "In the App Dashboard, open your app's Basic settings and copy the App Secret. " +
+				"Meta signs every webhook with it, so the router can check that a message came from Meta.",
+		},
+		"slack": map[string]any{
+			"verify_token":      false,
+			"events_url_prefix": "https://router.example/v1/connectors/events/slack/",
+			"id_label":          "Slack App ID",
+			"id_description": "In your Slack app's settings, open Basic Information and copy the App ID. " +
+				"Save the ID and the Signing Secret here first, since Slack checks the Request URL at once. " +
+				"Then open Event Subscriptions, turn events on and set the Request URL to the Callback URL shown here, which ends with this ID. " +
+				"Subscribe to the events app_uninstalled and tokens_revoked.",
+			"secret_label": "Slack Signing Secret",
+			"secret_description": "In your Slack app's settings, open Basic Information and copy the Signing Secret. " +
+				"Slack signs every event with it, so the router can check that an event came from Slack.",
+		},
+	}, shown)
+
+	for id, app := range shown {
+		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
+		s.Require().Equal(http.StatusOK, status)
+		var one map[string]any
+		s.Require().NoError(json.Unmarshal(raw, &one))
+		s.Equal(app, one["provider_app"], "the read of %s shows what the list does", id)
+	}
+	status, raw = s.serverClient.call(http.MethodGet, "/v1/agents/connectors/github", nil)
+	s.Require().Equal(http.StatusOK, status)
+	s.NotContains(string(raw), "provider_app")
+}
+
+// A channel on the operator's secret that no customer can register its own app for reads no
+// app's events, so neither its read nor its list item shows provider_app.
+func (s *ConnectorsSuite) TestAChannelOnTheOperatorsSecretAloneShowsNoProviderApp() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(),
+		fstest.MapFS{"events_test_bot.yaml": {Data: []byte(eventsBot)}}))
+
+	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/events_test_bot", nil)
+	s.Require().Equal(http.StatusOK, status, string(raw))
+	s.NotContains(string(raw), "provider_app")
+
+	status, raw = s.serverClient.call(http.MethodGet, "/v1/agents/connectors?limit=200", nil)
+	s.Require().Equal(http.StatusOK, status)
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &page))
+	var listed map[string]any
+	for _, item := range page.Items {
+		if item["id"] == "events_test_bot" {
+			listed = item
+		}
+	}
+	s.Require().NotNil(listed, "the list shows the connector")
+	s.NotContains(listed, "provider_app")
+}
+
+// TestTheEventsURLPrefixIsROUTER_PUBLIC_URLsProviderAppRoute (AI-2915): with ROUTER_PUBLIC_URL
+// set, a provider-app channel's events URL is it, the provider app route and the connector's
+// id, to which the app's id is appended; a trailing slash on ROUTER_PUBLIC_URL is not doubled.
+func (s *ConnectorsSuite) TestTheEventsURLPrefixIsROUTER_PUBLIC_URLsProviderAppRoute() {
+	public := s.router.publicURL
+	s.T().Cleanup(func() { s.router.publicURL = public })
+
+	for _, set := range []string{"https://router.example", "https://router.example/"} {
+		s.router.publicURL = set
+		s.Equal("https://router.example/v1/connectors/events/whatsapp/", s.get("whatsapp").ProviderApp.EventsURLPrefix, set)
+		s.Equal("https://router.example/v1/connectors/events/telnyx/", s.get("telnyx").ProviderApp.EventsURLPrefix, set)
+		s.Equal("https://router.example/v1/connectors/events/slack/", s.get("slack").ProviderApp.EventsURLPrefix, set)
+	}
+}
+
+// An app Stream marks internal lists and reads the internal connector with the client and
+// setup its staff need.
+func (s *ConnectorsSuite) TestAnAppMarkedInternalListsAndReadsTheInternalConnector() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 
-	s.Contains(connectorIDs(s.list("").Items), "nessy")
-	nessy := s.get("nessy")
-	s.Equal([]string{"oauth2_code"}, nessy.Schemes)
-	s.Equal([]string{"mcp", "openid"}, nessy.Scopes)
-	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, nessy.Client.Registration)
-	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), nessy.Client.AuthMethod)
-	s.Require().NotNil(nessy.Setup)
-	s.Equal("https://nessy.getstream.io/admin", nessy.Setup.URL)
-	s.Len(nessy.Setup.Steps, 6)
+	s.Contains(connectorIDs(s.list("").Items), internaltest.ID)
+	internal := s.get(internaltest.ID)
+	s.Equal([]string{"oauth2_code"}, internal.Schemes)
+	s.Equal([]string{"mcp", "openid"}, internal.Scopes)
+	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, internal.Client.Registration)
+	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), internal.Client.AuthMethod)
+	s.Require().NotNil(internal.Setup)
+	s.Equal("https://internal.example.com/admin", internal.Setup.URL)
+	s.Len(internal.Setup.Steps, 2)
 }
 
 // An app not marked internal, whether its settings say nothing or say false, lists every
-// built-in an internal app does but nessy, and reading nessy is a 404.
-func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsNessy() {
+// built-in an internal app does but the internal connector, and reading that one is a 404.
+func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsTheInternalConnector() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	everything := connectorIDs(s.list("").Items)
-	s.Require().Contains(everything, "nessy")
-	public := slices.DeleteFunc(slices.Clone(everything), func(id string) bool { return id == "nessy" })
+	s.Require().Contains(everything, internaltest.ID)
+	public := slices.DeleteFunc(slices.Clone(everything), func(id string) bool { return id == internaltest.ID })
 	s.seedBuiltIn()
 
 	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
 		s.useApp(s.data.createAppAdmitting(settings))
 		s.Equal(public, s.knownTo(everything, s.list("").Items))
-		status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/nessy", nil)
+		status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/"+internaltest.ID, nil)
 		s.Equal(http.StatusNotFound, status)
+	}
+}
+
+// unknownInternalID is an id no connector has. The answer for it is compared with the answer for
+// the internal connector's id.
+const unknownInternalID = "internal_nothing_here"
+
+// An app not marked internal is told there is no such connector when it connects the internal
+// one, as for an id nobody has, and nothing is stored.
+func (s *ConnectorsSuite) TestAnAppNotMarkedInternalCannotConnectTheInternalConnector() {
+	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
+		s.useApp(s.data.createAppAdmitting(settings))
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(internaltest.ID))
+		unknownStatus, unknown := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(unknownInternalID))
+
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(unknownStatus, status)
+		s.Contains(failure, `the connector with ID "`+internaltest.ID+`" does not exist`)
+		s.Equal(strings.ReplaceAll(unknown, unknownInternalID, internaltest.ID), failure, "the answer for an unknown id")
+		var stored ConnectionPage
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?limit=200", nil, &stored))
+		s.Empty(stored.Items)
 	}
 }
 
@@ -191,6 +357,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	for _, withheld := range []string{
 		"endpoints", "vars", "authorize_params", "token_params", "identity", "capture",
 		"refresh", "rate_limit", "hooks", "manifest",
+		// A custom connector shows its protections; a built-in keeps them with the router.
+		"rate_limit_per", "refresh_ttl_seconds", "owner_email", "sensitive", "revoke_on_delete",
 	} {
 		s.NotContains(shown, withheld)
 	}
@@ -205,6 +373,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	for _, value := range []string{"SLACK", "mcp.slack.com", "slack.com/api", "$.team.id"} {
 		s.NotContains(string(raw), value)
 	}
+	// linear.yaml names read_only_tools, which stay with the router too.
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, s.get("linear").ToolSources)
 }
 
 func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
@@ -218,18 +388,29 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 	}
 }
 
-// TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
-// the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
-// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
-// (AI-3871) and tool_sources (AI-4574). Without ROUTER_PUBLIC_URL there is no redirect URI.
+// The keys of each built-in are fixed, so a new key in the answer fails here until it is added on purpose.
+// Without ROUTER_PUBLIC_URL the answer has no redirect URI, so these are the keys of a built-in on such a router.
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
-	for _, id := range []string{"slack", "linear", "telnyx"} {
+	keys := []string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
+		"name", "owners", "revision", "schemes", "scopes", "sources", "tool_sources"}
+	// slack allows a scope subset from revision 9; linear does not.
+	slack := slices.Sorted(slices.Values(append(slices.Clone(keys), "provider_app", "scopes_narrowable")))
+	for id, want := range map[string][]string{"slack": slack, "linear": keys, "telnyx": slices.Sorted(slices.Values(append(slices.Clone(keys), "provider_app")))} {
 		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
 		s.Require().Equal(http.StatusOK, status)
 		var shown map[string]any
 		s.Require().NoError(json.Unmarshal(raw, &shown))
-		s.Equal([]string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
-			"name", "revision", "schemes", "scopes", "sources", "tool_sources"}, slices.Sorted(maps.Keys(shown)), id)
+		s.Equal(want, slices.Sorted(maps.Keys(shown)), id)
+	}
+	for id, want := range map[string][]string{"telnyx": {"name", "pattern"}, "salesforce": {"default", "enum", "name"}, "metabase": {"name", "pattern"}} {
+		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
+		s.Require().Equal(http.StatusOK, status)
+		var shown struct {
+			Inputs []map[string]any `json:"inputs"`
+		}
+		s.Require().NoError(json.Unmarshal(raw, &shown))
+		s.Require().Len(shown.Inputs, 1, id)
+		s.Equal(want, slices.Sorted(maps.Keys(shown.Inputs[0])), id)
 	}
 }
 
@@ -333,21 +514,23 @@ func (s *ConnectorsSuite) TestAnEndpointOnAPrivateNetworkIsRefused() {
 	}
 }
 
+// TestAnEndpointThatDoesNotResolveIsRefusedLikeAPrivateOne: the answers differ only in the host,
+// which the caller sent.
 func (s *ConnectorsSuite) TestAnEndpointThatDoesNotResolveIsRefusedLikeAPrivateOne() {
-	answers := map[string]string{}
-	for _, endpoint := range []string{
-		"https://router-probe.invalid/mcp", // .invalid never resolves, RFC 6761 section 6.4
-		"https://10.0.0.7/mcp",             // private-use, RFC 1918
+	answers := map[string]bool{}
+	for endpoint, host := range map[string]string{
+		"https://router-probe.invalid/mcp": "router-probe.invalid", // .invalid never resolves, RFC 6761 section 6.4
+		"https://10.0.0.7/mcp":             "10.0.0.7",             // private-use, RFC 1918
+		"https://localhost/mcp":            "localhost",            // a name that resolves to loopback
 	} {
 		sent := s.customConnector(s.customID())
 		sent["endpoint"] = endpoint
 
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
 		s.Equal(http.StatusBadRequest, status, endpoint)
-		answers[endpoint] = failure
+		answers[strings.Replace(failure, `"`+host+`"`, `"<host>"`, 1)] = true
 	}
-	s.Equal(answers["https://10.0.0.7/mcp"], answers["https://router-probe.invalid/mcp"],
-		"a caller cannot tell which names the router's resolver knows")
+	s.Len(answers, 1, "a caller cannot tell which names the router's resolver knows: %v", answers)
 }
 
 func (s *ConnectorsSuite) TestAnEndpointThatIsNotPlainHTTPSIsRefused() {
@@ -410,7 +593,7 @@ func (s *ConnectorsSuite) TestClientCredentialsIsRefusedForACustomConnectorAndAn
 	refused["schemes"] = []string{"oauth2_client_credentials"}
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", refused)
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("oauth2_client_credentials is not available for a custom connector: it needs a token endpoint a custom connector cannot set", failure)
+	s.Equal(`schemes must not contain "oauth2_client_credentials" for a custom connector`, failure)
 
 	beside := s.customConnector(s.customID())
 	beside["schemes"] = []string{"api_key", "oauth2_client_credentials"}
@@ -788,9 +971,10 @@ func (s *ConnectorsSuite) TestASearchForAWildcardMatchesOnlyItself() {
 }
 
 func (s *ConnectorsSuite) TestAnUnknownConnectorIsNotFound() {
-	status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/custom_nobody", nil)
+	status, failure := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/custom_nobody", nil)
 
 	s.Equal(http.StatusNotFound, status)
+	s.Equal(`the connector with ID "custom_nobody" does not exist`, failure)
 }
 
 func (s *ConnectorsSuite) TestOnlyTheAppsBackendMayListConnectors() {
@@ -823,7 +1007,7 @@ func (s *ConnectorsSuite) TestAnUnknownOrBuiltInConnectorIsNotFoundToDelete() {
 
 	s.Equal(http.StatusNotFound, unknown)
 	s.Equal(http.StatusNotFound, builtin)
-	s.Equal(missing, answered, "one answer for both")
+	s.Equal(strings.ReplaceAll(missing, "custom_nobody", "slack"), answered, "one answer for both")
 	s.Equal("Slack", s.get("slack").Name, "the built-in is untouched")
 }
 
@@ -866,7 +1050,7 @@ func (s *ConnectorsSuite) TestAConnectorAConnectionUsesIsRefusedNamingTheConnect
 	s.Require().NoError(json.Unmarshal(raw, &answered), "the error envelope: %s", raw)
 	s.Equal(ErrorTypeConflict, answered.Error.Type)
 	s.Equal("conflict", answered.Error.Code)
-	s.Equal(id+" is used by connections "+connection.ID+": delete or unbind them first, or delete with force=true",
+	s.Equal(`the connector with ID "`+id+`" is in use by the connections "`+connection.ID+`": remove them first or set force to true`,
 		answered.Error.Message)
 	s.Equal(id, s.get(id).ID)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+connection.ID, nil, nil))
@@ -883,7 +1067,32 @@ func (s *ConnectorsSuite) TestAConnectorAConfigBindsIsRefusedNamingTheBinding() 
 	status, failure := s.serverClient.failure(http.MethodDelete, "/v1/agents/connectors/"+id, nil)
 
 	s.Equal(http.StatusConflict, status)
-	s.Equal(id+` is used by agent config bindings "`+config.Name+`" as crm: delete or unbind them first, or delete with force=true`, failure)
+	s.Equal(`the connector with ID "`+id+`" is in use by the bindings "crm" of the agent config "`+config.Name+`": remove them first or set force to true`, failure)
+}
+
+func (s *ConnectorsSuite) TestADeleteOfAConnectorInUseReturnsEveryConnectionAndBinding() {
+	id := s.create(s.customConnector(s.customID())).ID
+	var connections []apierr.ConnectorUseConnection
+	for range usesNamed + 1 {
+		var connection Connection
+		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id), &connection))
+		connections = append(connections, apierr.ConnectorUseConnection{ID: connection.ID})
+	}
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+
+	status, failure := s.serverClient.failureDetail(http.MethodDelete, "/v1/agents/connectors/"+id, nil)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("conflict", failure.Code)
+	s.Contains(failure.Message, ` and 1 more and by the bindings "crm" of the agent config "`+config.Name+`"`)
+	s.Require().NotNil(failure.Context)
+	s.Require().NotNil(failure.Context.Uses)
+	s.ElementsMatch(connections, failure.Context.Uses.Connections)
+	s.Equal([]apierr.ConnectorUseBinding{{ConfigName: config.Name, Binding: "crm"}}, failure.Context.Uses.Bindings)
 }
 
 func (s *ConnectorsSuite) TestARefusalNamesTenUsersOfEachKindAndCountsTheRest() {
@@ -892,7 +1101,7 @@ func (s *ConnectorsSuite) TestARefusalNamesTenUsersOfEachKindAndCountsTheRest() 
 	for range usesNamed + 2 {
 		var connection Connection
 		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id), &connection))
-		ids = append(ids, connection.ID)
+		ids = append(ids, fmt.Sprintf("%q", connection.ID))
 	}
 	var bound []string
 	for i := range usesNamed + 2 {
@@ -901,15 +1110,15 @@ func (s *ConnectorsSuite) TestARefusalNamesTenUsersOfEachKindAndCountsTheRest() 
 		var config AgentConfig
 		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
 			map[string]any{"name": fmt.Sprintf("support-%02d-%s", i, s.suffix()), "connectors": []map[string]any{binding}}, &config))
-		bound = append(bound, fmt.Sprintf("%q as crm%02d", config.Name, i))
+		bound = append(bound, fmt.Sprintf("\"crm%02d\" of the agent config %q", i, config.Name))
 	}
 
 	status, failure := s.serverClient.failure(http.MethodDelete, "/v1/agents/connectors/"+id, nil)
 
 	s.Equal(http.StatusConflict, status)
-	s.Equal(id+" is used by connections "+strings.Join(ids[:usesNamed], ", ")+
-		" and 2 more and by agent config bindings "+strings.Join(bound[:usesNamed], ", ")+
-		" and 2 more: delete or unbind them first, or delete with force=true", failure)
+	s.Equal(`the connector with ID "`+id+`" is in use by the connections `+strings.Join(ids[:usesNamed], ", ")+
+		" and 2 more and by the bindings "+strings.Join(bound[:usesNamed], ", ")+
+		" and 2 more: remove them first or set force to true", failure)
 }
 
 func (s *ConnectorsSuite) TestAForcedDeleteDeletesTheConnectionsAndLeavesTheBindings() {
@@ -932,6 +1141,62 @@ func (s *ConnectorsSuite) TestAForcedDeleteDeletesTheConnectionsAndLeavesTheBind
 	s.Equal(id, value(read.Connectors)[0].ConnectorId)
 }
 
+// TestAGetNamesTheConfigsThatBindTheConnector: a forced delete leaves the bindings in place, so a
+// get names them first, for a client to say what the delete leaves bound. The list does not.
+func (s *ConnectorsSuite) TestAGetNamesTheConfigsThatBindTheConnector() {
+	id := s.create(s.customConnector(s.customID())).ID
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+
+	read := s.get(id)
+
+	s.Equal([]ConnectorBindingUse{{ConfigId: config.Id, ConfigName: config.Name, Name: "crm"}}, value(read.BoundBy))
+	listed := s.list(id)
+	s.Require().Len(listed.Items, 1)
+	s.Nil(listed.Items[0].BoundBy)
+}
+
+// TestAGetNamesNoConfigOfAnotherApp: a built-in is the same connector in every app, and another
+// app's config that binds it is not this app's to see.
+func (s *ConnectorsSuite) TestAGetNamesNoConfigOfAnotherApp() {
+	stranger := s.data.backendOfAnotherApp()
+	s.Require().Equal(http.StatusCreated, stranger.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{sessionSlack("inbox")}}, nil))
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/slack", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	var shown map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(body, &shown))
+	s.NotContains(shown, "bound_by")
+	var theirs Connector
+	s.Require().Equal(http.StatusOK, stranger.do(http.MethodGet, "/v1/agents/connectors/slack", nil, &theirs))
+	s.Require().NotNil(theirs.BoundBy, "the control: the other app sees its own binding")
+	s.Len(*theirs.BoundBy, 1)
+}
+
+// TestAGetOfAConnectorNoConfigBindsHasNoBoundBy: the key is left out, and an unbound connector
+// is shown as before.
+func (s *ConnectorsSuite) TestAGetOfAConnectorNoConfigBindsHasNoBoundBy() {
+	id := s.create(s.customConnector(s.customID())).ID
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config.Id, nil, nil))
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
+
+	s.Require().Equal(http.StatusOK, status)
+	var shown map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(body, &shown))
+	s.NotContains(shown, "bound_by")
+}
+
 // TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAsUnknown: the create read the connector
 // before the delete committed and stores the connection after, so the store finds it gone.
 func (s *ConnectorsSuite) TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAsUnknown() {
@@ -942,7 +1207,7 @@ func (s *ConnectorsSuite) TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAs
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`no such connector: "`+id+`"`, failure)
+	s.Equal(`the connector with ID "`+id+`" does not exist`, failure)
 }
 
 func (s *ConnectorsSuite) TestAnOAuthClientForAConnectorDeletedMeanwhileIsNotFound() {
@@ -956,7 +1221,7 @@ func (s *ConnectorsSuite) TestAnOAuthClientForAConnectorDeletedMeanwhileIsNotFou
 	})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal("no such connector", failure)
+	s.Equal(`the connector with ID "`+id+`" does not exist`, failure)
 }
 
 func (s *ConnectorsSuite) TestABindingToAConnectorDeletedMeanwhileIsRefused() {
@@ -1017,10 +1282,8 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 	return count
 }
 
-// TestAnMCPConnectorIsAnsweredAsBefore is the control for AI-3676: a custom MCP connector's
-// create, and the refusals of its endpoint, answer as on 5a798ad5d, probed there with this
-// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The
-// changes are AI-3871's sources and AI-4574's tool_sources, which holds the same.
+// A custom MCP connector's create and endpoint refusals answer as before, except for sources,
+// tool_sources and owners.
 func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	id := s.customID()
 	status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.customConnector(id))
@@ -1028,19 +1291,19 @@ func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	s.Require().Equal(http.StatusOK, status)
 	var shown map[string]any
 	s.Require().NoError(json.Unmarshal(raw, &shown))
-	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "revision", "schemes", "scopes", "sources",
-		"tool_sources"}, slices.Sorted(maps.Keys(shown)))
+	s.Equal([]string{"channel", "client", "created_at", "custom", "duration", "id", "inputs", "name", "owners", "revision", "schemes", "scopes",
+		"sources", "tool_sources"}, slices.Sorted(maps.Keys(shown)))
 	for _, key := range []string{"created_at", "duration"} {
 		delete(shown, key)
 	}
 	s.Equal(map[string]any{"channel": false, "client": map[string]any{"registration": []any{"dcr"}}, "custom": true, "id": id,
-		"inputs": []any{}, "name": "Our CRM", "revision": float64(1), "schemes": []any{"oauth2_code"}, "scopes": []any{},
+		"inputs": []any{}, "name": "Our CRM", "owners": []any{"app", "user"}, "revision": float64(1), "schemes": []any{"oauth2_code"}, "scopes": []any{},
 		"sources": []any{map[string]any{"kind": "mcp"}}, "tool_sources": []any{map[string]any{"kind": "mcp"}}}, shown)
 
 	for endpoint, message := range map[string]string{
-		"https://10.0.0.7/mcp":    "endpoint must be a public https URL without userinfo, query or fragment",
+		"https://10.0.0.7/mcp":    `the host "10.0.0.7" of endpoint does not resolve to a public address: check the host name`,
 		"https://8.8.8.8/mcp?x=1": "endpoint must be a public https URL without userinfo, query or fragment",
-		"http://8.8.8.8/mcp":      `manifest "%s": endpoints.mcp: "http://8.8.8.8/mcp" does not start with https:// or a placeholder`,
+		"http://8.8.8.8/mcp":      "endpoint must start with https:// or a {name} placeholder",
 	} {
 		sent := s.customConnector(s.customID())
 		sent["endpoint"] = endpoint
@@ -1048,7 +1311,7 @@ func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
 
 		s.Equal(http.StatusBadRequest, status, endpoint)
-		s.Equal(strings.ReplaceAll(message, "%s", sent["id"].(string)), failure, endpoint)
+		s.Equal(message, failure, endpoint)
 	}
 }
 
@@ -1117,9 +1380,9 @@ func (s *ConnectorsSuite) TestAConnectionToAnHTTPConnectorListsItsReadOnlyTool()
 	s.Equal(map[string]bool{"get_forecast": true, "add_note": false, "list_notes": false}, readOnly)
 }
 
-// TestAReadOnlyToolThatWritesIsRefusedNamingIt is AC-5 of AI-3669 through the API: a POST or
-// a DELETE tool saying read_only is a 400 naming the tool, and nothing is stored.
-func (s *ConnectorsSuite) TestAReadOnlyToolThatWritesIsRefusedNamingIt() {
+// TestAReadOnlyToolThatWritesIsRefusedNamingItsField is AC-5 of AI-3669 through the API: a POST
+// or a DELETE tool saying read_only is a 400 naming the field of the tool, and nothing is stored.
+func (s *ConnectorsSuite) TestAReadOnlyToolThatWritesIsRefusedNamingItsField() {
 	for _, method := range []string{http.MethodPost, http.MethodDelete} {
 		id := s.customID()
 		sent := s.httpConnector(id)
@@ -1129,22 +1392,59 @@ func (s *ConnectorsSuite) TestAReadOnlyToolThatWritesIsRefusedNamingIt() {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
 
 		s.Equal(http.StatusBadRequest, status, method)
-		s.Contains(failure, fmt.Sprintf(`a read-only tool must be GET or HEAD, and "remove_forecast" is %s`, method))
+		s.Equal(fmt.Sprintf(`http.tools[0].read_only must be false if method is %q`, method), failure, method)
 		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), method)
 	}
 }
 
-// TestAnHTTPConnectorWhoseAPIIsNotPublicHTTPSIsRefused is AC-7 of AI-3669 through the API,
-// with AI-3674 S1.5's addresses and a few more: each is a 400 with one fixed message, so a
+// TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefusedNamingTheHost is AC-7 of AI-3669 through
+// the API, with AI-3674 S1.5's addresses: each is a 400 that names the host and nothing more, so a
 // caller cannot tell a name that does not resolve from a private one, and nothing is stored.
+func (s *ConnectorsSuite) TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefusedNamingTheHost() {
+	for base, host := range map[string]string{
+		"https://127.0.0.1":            "127.0.0.1",            // loopback
+		"https://10.0.0.1":             "10.0.0.1",             // private-use, RFC 1918
+		"https://169.254.169.254":      "169.254.169.254",      // link-local, where cloud metadata servers answer
+		"https://[::1]":                "::1",                  // IPv6 loopback
+		"https://localhost":            "localhost",            // a name that resolves to loopback
+		"https://router-probe.invalid": "router-probe.invalid", // .invalid never resolves, RFC 6761 section 6.4
+	} {
+		id := s.customID()
+		sent := s.httpConnector(id)
+		sent["http"].(map[string]any)["base_url"] = base
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, base)
+		s.Equal(`the host "`+host+`" of base_url does not resolve to a public address: check the host name`, failure, base)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), base)
+	}
+}
+
+// TestAnMCPConnectorWhoseHostHasNoPublicAddressIsRefusedNamingTheHost: a name that does not
+// resolve and one that resolves to loopback get the same answer but for the host, which the
+// caller sent, so a caller cannot probe the names the router's resolver knows.
+func (s *ConnectorsSuite) TestAnMCPConnectorWhoseHostHasNoPublicAddressIsRefusedNamingTheHost() {
+	for endpoint, host := range map[string]string{
+		"https://nonexistent-zz9-bramble-qx.invalid/mcp": "nonexistent-zz9-bramble-qx.invalid",
+		"https://localhost/mcp":                          "localhost",
+	} {
+		sent := s.customConnector(s.customID())
+		sent["endpoint"] = endpoint
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, endpoint)
+		s.Equal(`the host "`+host+`" of endpoint does not resolve to a public address: check the host name`, failure, endpoint)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+sent["id"].(string), nil, nil), endpoint)
+	}
+}
+
+// TestAnHTTPConnectorWhoseAPIIsNotPublicHTTPSIsRefused: a base URL whose shape is refused gets
+// one fixed message, whatever rule refused it, and nothing is stored.
 func (s *ConnectorsSuite) TestAnHTTPConnectorWhoseAPIIsNotPublicHTTPSIsRefused() {
 	for _, base := range []string{
-		"https://127.0.0.1",             // loopback
-		"https://10.0.0.1",              // private-use, RFC 1918
-		"https://169.254.169.254",       // link-local, where cloud metadata servers answer
 		"http://api.open-meteo.com",     // not https
-		"https://[::1]",                 // IPv6 loopback
-		"https://router-probe.invalid",  // .invalid never resolves, RFC 6761 section 6.4
 		"https://8.8.8.8/v1?key=secret", // a query
 		"https://user:secret@8.8.8.8",   // userinfo
 		"https://8.8.8.8/v1#top",        // a fragment
@@ -1174,7 +1474,7 @@ func (s *ConnectorsSuite) TestANewRevisionOfAnHTTPConnectorIsCheckedAgain() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", private)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("base_url must be a public https URL without userinfo, query or fragment", failure)
+	s.Equal(`the host "169.254.169.254" of base_url does not resolve to a public address: check the host name`, failure)
 	stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
 	s.Require().NoError(err)
 	s.Equal(1, stored.Revision)
@@ -1197,7 +1497,7 @@ func (s *ConnectorsSuite) TestAConnectorWithBothOrNeitherOfEndpointAndHTTPIsRefu
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
 
 		s.Equal(http.StatusBadRequest, status, name)
-		s.Equal("a custom connector has an MCP endpoint or an http API, and exactly one of them", failure, name)
+		s.Equal("you must set exactly one of endpoint and http", failure, name)
 		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+sent["id"].(string), nil, nil), name)
 	}
 }
@@ -1211,10 +1511,10 @@ func (s *ConnectorsSuite) TestAnHTTPConnectorTheManifestRefusesIsRefusedWithItsR
 	}{
 		"oauth2_code": {func(sent, _ map[string]any) {
 			sent["schemes"], sent["client"] = []string{"oauth2_code"}, map[string]any{"registration": []string{"dcr"}}
-		}, "oauth2_code is not available for an http custom connector"},
+		}, `schemes must not contain "oauth2_code" for an http custom connector`},
 		"a method override parameter": {func(_, api map[string]any) {
 			api["tools"].([]map[string]any)[0]["parameters"].(map[string]any)["_method"] = map[string]any{"type": "string"}
-		}, "parameters._method: names a method override"},
+		}, `http.tools[0].parameters must not have the method override "_method"`},
 	} {
 		id := s.customID()
 		sent := s.httpConnector(id)
@@ -1345,6 +1645,193 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	s.Equal([]ConnectorSource{{Kind: "http"}}, listed[httpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed[mcpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed["slack"])
+}
+
+// protectedConnector is customConnector as an MCP server over private data that turns on every
+// protection the request takes, with the client and scopes such a server asks for.
+func (s *ConnectorsSuite) protectedConnector(id string) map[string]any {
+	sent := s.customConnector(id)
+	sent["scopes"] = []string{"mcp", "openid"}
+	sent["client"] = map[string]any{"registration": []string{"customer"}, "auth_method": "client_secret_basic"}
+	for key, value := range map[string]any{"sensitive": true, "owner_email": true, "identity": []string{"sub"}, "read_only": true,
+		"revoke_on_delete": true, "refresh_ttl_seconds": 86400, "rate_limit_per": "user"} {
+		sent[key] = value
+	}
+	return sent
+}
+
+func (s *ConnectorsSuite) TestACustomConnectorWithEveryProtectionIsStoredAndReadBack() {
+	id := s.customID()
+
+	created := s.create(s.protectedConnector(id))
+
+	s.True(created.Sensitive)
+	s.True(created.OwnerEmail)
+	s.Equal([]string{"sub"}, created.Identity)
+	s.True(created.RevokeOnDelete)
+	s.Equal(86400, created.RefreshTTLSeconds)
+	s.Equal(ConnectorRateLimitScope("user"), created.RateLimitPer)
+	s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnly: true}}, created.ToolSources)
+	s.Equal(created.ToolSources, created.Sources)
+	s.Equal(created, s.get(id), "the answer to the create is the stored row")
+	listed := slices.IndexFunc(s.list(id).Items, func(item Connector) bool { return item.ID == id })
+	s.Require().GreaterOrEqual(listed, 0)
+	s.Equal(created, s.list(id).Items[listed])
+	stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Equal(core.Duration(24*time.Hour), stored.Manifest.Refresh.RefreshTTL)
+	s.Equal(core.RateLimitPerUser, stored.Manifest.RateLimit.Per)
+	s.Equal([]string{"sub", "email", "email_verified"}, []string{stored.Manifest.Capture[0].Name, stored.Manifest.Capture[1].Name,
+		stored.Manifest.Capture[2].Name})
+	s.Equal(1, s.create(s.protectedConnector(id)).Revision, "sending it again says the same")
+}
+
+func (s *ConnectorsSuite) TestACustomConnectorsReadOnlyToolsAreReadBackOnItsSource() {
+	id := s.customID()
+	sent := s.protectedConnector(id)
+	delete(sent, "read_only")
+	sent["read_only_tools"] = []string{"lookup", "search"}
+
+	created := s.create(sent)
+
+	s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: []string{"lookup", "search"}}}, s.get(id).ToolSources)
+	s.Equal(created, s.get(id))
+}
+
+// TestAProtectionWithoutWhatItNeedsIsRefusedNamingIt: each refusal is a 400 validation_failed
+// naming the field, every refused field at once, and nothing is stored.
+func (s *ConnectorsSuite) TestAProtectionWithoutWhatItNeedsIsRefusedNamingIt() {
+	for name, test := range map[string]struct {
+		change func(sent map[string]any)
+		answer string
+	}{
+		"owner_email and identity without openid": {func(sent map[string]any) { sent["scopes"] = []string{"mcp"} },
+			"validation failed: needs oauth2_code in schemes and openid in scopes, since it reads the email from the id_token (body.owner_email); " +
+				"needs oauth2_code in schemes and openid in scopes, since it reads the claims of the id_token (body.identity)"},
+		"read_only with read_only_tools": {func(sent map[string]any) { sent["read_only_tools"] = []string{"lookup"} },
+			"validation failed: cannot be sent with read_only, since read_only already says every tool only reads: send one of them (body.read_only_tools)"},
+		"read_only on an http connector": {func(sent map[string]any) {
+			http := s.httpConnector("")
+			delete(sent, "endpoint")
+			sent["http"], sent["schemes"], sent["client"], sent["scopes"] = http["http"], http["schemes"], nil, nil
+			for _, key := range []string{"owner_email", "identity", "revoke_on_delete", "refresh_ttl_seconds"} {
+				delete(sent, key)
+			}
+		}, "validation failed: can be sent only with endpoint: for http, set read_only on each tool instead (body.read_only)"},
+		"revoke_on_delete and refresh_ttl_seconds with a bearer token": {func(sent map[string]any) {
+			sent["schemes"], sent["client"], sent["scopes"] = []string{"api_key"}, nil, nil
+			delete(sent, "owner_email")
+			delete(sent, "identity")
+		}, "validation failed: needs oauth2_code in schemes, since only an OAuth grant can be revoked (body.revoke_on_delete); " +
+			"needs oauth2_code in schemes, since only an OAuth grant has a refresh token (body.refresh_ttl_seconds)"},
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		test.change(sent)
+
+		status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, name)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(raw, &answered), name)
+		s.Equal("validation_failed", answered.Error.Code, name)
+		s.Equal(test.answer, answered.Error.Message, name)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), name)
+	}
+}
+
+// TestAProtectionTheSchemaRefusesIsAValidationFailure: the request's schema carries core's limits
+// on the protections, so a value past one is refused before any rule of the manifest.
+func (s *ConnectorsSuite) TestAProtectionTheSchemaRefusesIsAValidationFailure() {
+	many := make([]string, 129)
+	for i := range many {
+		many[i] = fmt.Sprintf("tool_%d", i)
+	}
+	for name, change := range map[string]func(sent map[string]any){
+		"an uppercase claim":       func(sent map[string]any) { sent["identity"] = []string{"Sub"} },
+		"a claim of 65 characters": func(sent map[string]any) { sent["identity"] = []string{"a" + strings.Repeat("b", 64)} },
+		"9 claims":                 func(sent map[string]any) { sent["identity"] = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} },
+		"a claim twice":            func(sent map[string]any) { sent["identity"] = []string{"sub", "sub"} },
+		"an empty tool name":       func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{""} },
+		"a tool name of 129": func(sent map[string]any) {
+			delete(sent, "read_only")
+			sent["read_only_tools"] = []string{strings.Repeat("t", 129)}
+		},
+		"129 tools":                   func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = many },
+		"a tool twice":                func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{"a", "a"} },
+		"a refresh_ttl of 0":          func(sent map[string]any) { sent["refresh_ttl_seconds"] = 0 },
+		"a refresh_ttl over 10 years": func(sent map[string]any) { sent["refresh_ttl_seconds"] = 315360001 },
+		"a rate limit per org":        func(sent map[string]any) { sent["rate_limit_per"] = "org" },
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		change(sent)
+
+		status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, name)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(raw, &answered), name)
+		s.Equal("validation_failed", answered.Error.Code, "%s: %s", name, raw)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), name)
+	}
+}
+
+// TestEachProtectionAtItsLimitAndEachRateLimitScopeIsStored: the request's schema takes every
+// rate_limit_per value and each value at its limit, so the schema is no tighter than core.
+func (s *ConnectorsSuite) TestEachProtectionAtItsLimitAndEachRateLimitScopeIsStored() {
+	tools := make([]string, core.CustomReadOnlyToolsMaxItems)
+	for i := range tools {
+		tools[i] = fmt.Sprintf("tool_%d", i)
+	}
+	claims := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	longClaim, longTool := "a"+strings.Repeat("b", 63), strings.Repeat("t", core.CustomToolNameMaxLength)
+	for name, test := range map[string]struct {
+		change func(sent map[string]any)
+		stored func(created Connector, manifest core.Manifest)
+	}{
+		"rate_limit_per app": {func(sent map[string]any) { sent["rate_limit_per"] = "app" },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(ConnectorRateLimitScope("app"), created.RateLimitPer)
+				s.Equal(core.RateLimitPerApp, manifest.RateLimit.Per)
+			}},
+		"rate_limit_per tenant": {func(sent map[string]any) { sent["rate_limit_per"] = "tenant" },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(ConnectorRateLimitScope("tenant"), created.RateLimitPer)
+				s.Equal(core.RateLimitPerTenant, manifest.RateLimit.Per)
+			}},
+		"a refresh_ttl of ten years": {func(sent map[string]any) { sent["refresh_ttl_seconds"] = 315360000 },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(315360000, created.RefreshTTLSeconds)
+				s.Equal(core.CustomRefreshTTLMax, manifest.Refresh.RefreshTTL)
+			}},
+		"8 claims": {func(sent map[string]any) { sent["identity"] = claims },
+			func(created Connector, _ core.Manifest) { s.Equal(claims, created.Identity) }},
+		"a claim of 64 characters": {func(sent map[string]any) { sent["identity"] = []string{longClaim} },
+			func(created Connector, _ core.Manifest) { s.Equal([]string{longClaim}, created.Identity) }},
+		"128 tools": {func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = tools },
+			func(created Connector, _ core.Manifest) {
+				s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: tools}}, created.ToolSources)
+			}},
+		"a tool name of 128": {func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{longTool} },
+			func(created Connector, _ core.Manifest) {
+				s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: []string{longTool}}}, created.ToolSources)
+			}},
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		test.change(sent)
+
+		var created Connector
+		status := s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &created)
+
+		if !s.Equal(http.StatusOK, status, name) {
+			continue
+		}
+		stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
+		s.Require().NoError(err, name)
+		test.stored(created, stored.Manifest)
+	}
 }
 
 // customConnector is a custom MCP connector the router accepts. Its endpoint is a public IP

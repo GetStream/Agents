@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=../../urls.schema.json
+# Pages the knowledge base is kept filled from, as urls or as mappings naming one.
+# Empty for now.
+#
+# - https://example.com/pricing
+# - url: https://example.com/plans
+#   title: Plans
+#   description: What each plan includes.
+#   refresh_hours: 24

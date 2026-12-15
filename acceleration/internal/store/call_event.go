@@ -137,7 +137,7 @@ func (r *CallEvents) InsertMany(ctx context.Context, events []CallEvent) error {
 			return stack.Wrap(fmt.Errorf("store: encode call event: %w", err))
 		}
 		if event.FloorCheck != nil {
-			key := floorChecksKey(event.CustomerID, event.CallID)
+			key := r.store.redisKey(floorChecksKey(event.CustomerID, event.CallID))
 			if _, seen := checks[key]; !seen {
 				checkKeys = append(checkKeys, key)
 			}
@@ -145,7 +145,7 @@ func (r *CallEvents) InsertMany(ctx context.Context, events []CallEvent) error {
 				client.B().Zadd().Key(key).ScoreMember().ScoreMember(float64(event.At.UnixMilli()), string(encoded)).Build())
 			continue
 		}
-		key := callEventsKey(event.CustomerID, event.CallID)
+		key := r.store.redisKey(callEventsKey(event.CustomerID, event.CallID))
 		if _, seen := byCall[key]; !seen {
 			order = append(order, key)
 		}
@@ -185,7 +185,7 @@ func (r *CallEvents) Select(ctx context.Context, customerID, callID string, from
 	if client == nil {
 		return nil, nil
 	}
-	members, err := client.Do(ctx, client.B().Lrange().Key(callEventsKey(customerID, callID)).
+	members, err := client.Do(ctx, client.B().Lrange().Key(r.store.redisKey(callEventsKey(customerID, callID))).
 		Start(0).Stop(-1).Build()).AsStrSlice()
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: call events: %w", err))
@@ -231,7 +231,7 @@ func (r *CallEvents) SelectFloorChecks(ctx context.Context, customerID, callID s
 		to = &now
 	}
 	until := strconv.FormatInt(to.UnixMilli(), 10)
-	members, err := client.Do(ctx, client.B().Zrange().Key(floorChecksKey(customerID, callID)).
+	members, err := client.Do(ctx, client.B().Zrange().Key(r.store.redisKey(floorChecksKey(customerID, callID))).
 		Min(strconv.FormatInt(from.UnixMilli(), 10)).Max(until).Byscore().Build()).AsStrSlice()
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: floor checks: %w", err))

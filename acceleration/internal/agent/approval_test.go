@@ -166,6 +166,24 @@ func (s *AgentSuite) TestAnApprovedCallThatFailedIsLoggedAsFailed() {
 	})
 }
 
+// An approved run that the router answered itself, without sending it, is logged as refused.
+func (s *AgentSuite) TestAnApprovedCallTheRouterRefusedIsLoggedAsRefused() {
+	s.onFakeClock(func() {
+		lines := s.confirmedLines(`{"tool_call_id":"call-1","allowed":true}`,
+			func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
+				ReportTool(ctx, ToolReport{Connector: "github", ErrorCode: "denied", Error: "rate limited by the router: retry after 3s", Refused: true})
+				return llm.TextParts("connector_rate_limited: retry_after_seconds: 3"), nil
+			})
+
+		s.Require().Len(lines, 3)
+		ran := lines[1]
+		s.Equal("refused", ran["outcome"])
+		s.Equal(false, ran["success"])
+		s.Equal("denied", ran["error_code"])
+		s.Equal("rate limited by the router: retry after 3s", ran["error"])
+	})
+}
+
 // interruptedRun has the caller say yes to booking order 12, under a tool policy, and talk
 // over the run, and returns the line the run was logged with.
 func (s *AgentSuite) interruptedRun(policy ToolPolicy) map[string]any {
@@ -575,6 +593,22 @@ func (s *AgentSuite) TestConfirmToolCallIsOfferedOnlyWhenAToolNeedsApproval() {
 	s.True(offered)
 }
 
+// A blank title read as "no question" would run the call without the caller's yes.
+func (s *AgentSuite) TestACallWhoseApprovalHasABlankTitleAsksWithTheToolsNameAndDoesNotRun() {
+	s.onFakeClock(func() {
+		s.ownsTools("order 12 booked")
+		s.tools.Tools[0].Approval = &harness.ToolApproval{Title: "   "}
+		s.join(true)
+		s.agent.options.ApprovalWait = time.Minute
+		s.agent.options.ToolRunner = s.runner
+		s.askFor()
+
+		s.eventually(func() bool { return s.spokenText("lookup_order") }, "the question was never said")
+		s.never(func() bool { return len(s.runner.asked()) > 0 }, "the call ran before the caller said yes")
+		s.Contains(s.historyWith(llm.ToolResult), confirmTool)
+	})
+}
+
 func (s *AgentSuite) TestAToolThatNeedsApprovalIsNotAskedAboutInWriting() {
 	s.ownsTools("order 12 ships tomorrow")
 	s.tools.Tools[0].Approval = &harness.ToolApproval{Title: "Book order {order}?"}
@@ -883,7 +917,9 @@ func (s *AgentSuite) TestASpeculatedYesWhileTheQuestionIsOnTheEdgeRunsNothing() 
 
 		s.says(stt.Participant{ID: "alice"}, "yes please")
 
-		s.confirmationSays("call-2", "has not heard the question")
+		// Talking over a question still queued at the edge with Floor: Stop cuts the
+		// playout tail, closing the interrupted approval question.
+		s.confirmationSays("call-2", "did not hear the question to its end")
 		s.Empty(s.runner.asked(), "a yes spoken over the question ran the call")
 	})
 }

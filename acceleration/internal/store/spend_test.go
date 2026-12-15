@@ -37,8 +37,8 @@ func (s *StoreSuite) TestSpendSinceCountsOnlyTheCustomerAndTheWindow() {
 }
 
 func (s *StoreSuite) TestASubjectsSpendIsItsBillableRowsAlone() {
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "app-1", OrganizationID: "org-1"}))
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "app-2", OrganizationID: "org-1"}))
+	s.member("app-1", "org-1")
+	s.member("app-2", "org-1")
 	row := func(customer, key, user string, categories []string, cost int64, billable bool) {
 		s.Require().NoError(insertRequest(s.ctx, s.store, &Request{
 			UsageID: uuid.Must(uuid.NewV7()), Modality: "llm", CustomerID: customer, Provider: "openai", Model: "m",
@@ -195,7 +195,7 @@ func (s *ShardedStoreSuite) TestMeterShardsNameEveryShardThisOneFirst() {
 
 func (s *StoreSuite) TestSpendQueryBudgets() {
 	organization := "org-" + uuid.NewString()
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "app-1", OrganizationID: organization}))
+	s.member("app-1", organization)
 
 	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.Spend.Since(s.ctx, "app-1", s.base)

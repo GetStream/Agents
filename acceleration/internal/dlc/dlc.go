@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -66,6 +67,13 @@ var ErrLocked = errors.New("dlc: the use case cannot do that in its status")
 
 // ErrRefused is a text or call the gate would not let through.
 var ErrRefused = errors.New("dlc: refused")
+
+// marked is an error that also counts as kind (ErrInvalid or ErrLocked) and has the message of
+// err, so the caller reads the text without a prefix for the kind.
+type marked struct{ err, kind error }
+
+func (e marked) Error() string   { return e.err.Error() }
+func (e marked) Unwrap() []error { return []error{e.err, e.kind} }
 
 // ErrNotCarriedOut is a request the vendor did not carry out: it answered refusing it, or the
 // request never reached it. A registration so failed registered nothing, and may be asked for
@@ -141,6 +149,7 @@ type Campaign struct {
 // ValidateProfile reports what a profile is missing before a use case may be submitted on it.
 func ValidateProfile(profile store.BusinessProfile) error {
 	var missing []string
+	fields := map[string]string{}
 	for name, value := range map[string]string{
 		"legal_business_name":           profile.LegalBusinessName,
 		"legal_entity_type":             profile.LegalEntityType,
@@ -156,50 +165,104 @@ func ValidateProfile(profile store.BusinessProfile) error {
 	} {
 		if strings.TrimSpace(value) == "" {
 			missing = append(missing, name)
+			fields[name] = enterAValue
 		}
 	}
 	if profile.LegalEntityType != "sole_proprietor" && profile.TaxID == "" {
 		missing = append(missing, "tax_id")
+		fields["tax_id"] = enterAValue
 	}
 	if profile.LegalEntityType == "sole_proprietor" && (profile.ContactFirstName == "" || profile.ContactLastName == "") {
-		missing = append(missing, "authorized_contact_first_name and last_name")
+		missing = append(missing, "authorized_contact_first_name and authorized_contact_last_name")
+		if profile.ContactFirstName == "" {
+			fields["authorized_contact_first_name"] = enterAValue
+		}
+		if profile.ContactLastName == "" {
+			fields["authorized_contact_last_name"] = enterAValue
+		}
 	}
 	if profile.OrganizationType == "public" && profile.StockSymbol == "" {
 		missing = append(missing, "stock_symbol")
+		fields["stock_symbol"] = enterAValue
 	}
-	return missingFields("business profile", missing)
+	return missingFields("the business profile", "business_profile", missing, fields)
 }
 
 // ValidateUseCase reports what a use case is missing before it may be submitted.
 func ValidateUseCase(useCase store.UseCase) error {
 	var missing []string
+	fields := map[string]string{}
 	if useCase.UseCaseType == "" {
 		missing = append(missing, "use_case_type")
+		fields["use_case_type"] = enterAValue
 	}
 	if len(strings.TrimSpace(useCase.Description)) < 40 {
-		missing = append(missing, "description of at least 40 characters")
+		missing = append(missing, "description with 40 or more characters")
+		fields["description"] = "Use 40 characters or more."
 	}
 	if len(strings.TrimSpace(useCase.MessageFlow)) < 40 {
-		missing = append(missing, "message_flow of at least 40 characters")
+		missing = append(missing, "message_flow with 40 or more characters")
+		fields["message_flow"] = "Use 40 characters or more."
 	}
 	if len(useCase.MessageSamples) < 2 || slices.ContainsFunc(useCase.MessageSamples, func(sample string) bool {
 		return len(strings.TrimSpace(sample)) < 20
 	}) {
-		missing = append(missing, "two or more message_samples of at least 20 characters")
+		missing = append(missing, "2 or more message_samples with 20 or more characters each")
+		fields["message_samples"] = "Add 2 or more samples, each with 20 characters or more."
 	}
 	if useCase.HelpMessage == "" {
 		missing = append(missing, "help_message")
+		fields["help_message"] = enterAValue
 	}
 	if useCase.OptOutMessage == "" {
 		missing = append(missing, "opt_out_message")
+		fields["opt_out_message"] = enterAValue
 	}
-	return missingFields("use case", missing)
+	return missingFields(fmt.Sprintf("the use case with ID %q", useCase.ID), "use_case", missing, fields)
 }
 
-func missingFields(what string, missing []string) error {
+// enterAValue is the text for a field that is empty.
+const enterAValue = "Enter a value."
+
+// invalidFields is an ErrInvalid that also stores a sentence for a person for each field that has
+// a problem. A key starts with the object that has the field (business_profile.tax_id), because a
+// submit refuses the profile and the use case in one answer.
+type invalidFields struct {
+	error
+	fields map[string]string
+}
+
+func (e invalidFields) Unwrap() error { return e.error }
+
+func missingFields(what, object string, missing []string, fields map[string]string) error {
 	if len(missing) == 0 {
 		return nil
 	}
 	slices.Sort(missing)
-	return stack.Wrap(fmt.Errorf("%w: the %s needs %s", ErrInvalid, what, strings.Join(missing, ", ")))
+	keyed := make(map[string]string, len(fields))
+	for name, sentence := range fields {
+		keyed[object+"."+name] = sentence
+	}
+	return stack.Wrap(invalidFields{marked{fmt.Errorf("%s is not complete: set %s", what, strings.Join(missing, ", ")), ErrInvalid}, keyed})
+}
+
+// InvalidFields returns a sentence for a person for each field that has a problem. It reads the
+// ErrInvalid refusals in err and in every error that err joins.
+func InvalidFields(err error) map[string]string {
+	fields := map[string]string{}
+	var walk func(error)
+	walk = func(err error) {
+		switch e := err.(type) {
+		case invalidFields:
+			maps.Copy(fields, e.fields)
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(e.Unwrap())
+		}
+	}
+	walk(err)
+	return fields
 }

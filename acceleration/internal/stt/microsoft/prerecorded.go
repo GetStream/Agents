@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -119,24 +120,34 @@ func (p *Prerecorded) Transcribe(ctx context.Context, recording stt.Recording) (
 		return stt.Transcription{}, stack.Wrap(err)
 	}
 
+	// A failure after the request is sent is Azure's, unless the router cancelled the request
+	// or its time ran out.
 	response, err := p.client.Do(request)
 	if err != nil {
-		return stt.Transcription{}, stack.Wrap(fmt.Errorf("microsoft: transcribe: %w", err))
+		err = fmt.Errorf("microsoft: transcribe: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return stt.Transcription{}, stack.Wrap(err)
 	}
 	defer response.Body.Close()
 
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return stt.Transcription{}, stack.Wrap(fmt.Errorf("microsoft: read transcript: %w", err))
+		err = fmt.Errorf("microsoft: read transcript: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return stt.Transcription{}, stack.Wrap(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return stt.Transcription{}, stack.Wrap(fmt.Errorf("microsoft: transcribe: %s: %s",
-			response.Status, strings.TrimSpace(string(body))))
+		return stt.Transcription{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("microsoft: transcribe: %s: %s",
+			response.Status, strings.TrimSpace(string(body)))))
 	}
 
 	var decoded prerecordedResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return stt.Transcription{}, stack.Wrap(fmt.Errorf("microsoft: decode transcript: %w", err))
+		return stt.Transcription{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("microsoft: decode transcript: %w", err)))
 	}
 	return decoded.transcription(), nil
 }

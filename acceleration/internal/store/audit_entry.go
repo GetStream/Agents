@@ -36,6 +36,10 @@ const (
 	// AuditProviderKey is a key the customer keeps for their own account at a vendor, named
 	// <provider>/<region>.
 	AuditProviderKey = "provider_key"
+	// AuditOrganization is an organization record managed through /v1/manage/organizations/{id}.
+	AuditOrganization = "organization"
+	// AuditApp is an app record managed through /v1/manage/apps/{id}.
+	AuditApp = "app"
 )
 
 // auditResourceTypes is every resource a change may be recorded against, which is the
@@ -43,12 +47,18 @@ const (
 var auditResourceTypes = []string{
 	AuditAgentConfig, AuditSkill, AuditKnowledge, AuditKnowledgeURL,
 	AuditRouterConfig, AuditPlugin, AuditPolicy, AuditResourcePriceList, AuditEndUser, AuditSpendLimit,
-	AuditProviderKey,
+	AuditProviderKey, AuditOrganization, AuditApp,
 }
 
 // deploymentResources are the resources that belong to the deployment rather than to one
 // customer, recorded with no customer.
-var deploymentResources = []string{AuditResourcePriceList}
+var deploymentResources = []string{AuditResourcePriceList, AuditOrganization}
+
+// IsDeploymentAuditResource reports whether resourceType belongs to the deployment rather than
+// a single customer and is therefore recorded with an empty customer_id.
+func IsDeploymentAuditResource(resourceType string) bool {
+	return slices.Contains(deploymentResources, resourceType)
+}
 
 // What happened to it (AuditEntry.Action). A sync is kept apart from an update because it
 // is the one change a directory made rather than a person: it is what a later sync measures

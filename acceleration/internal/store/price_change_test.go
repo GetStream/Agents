@@ -267,6 +267,38 @@ func (s *StoreSuite) TestAnItemOnlyACancelledChangePricedIsAddedAgain() {
 	s.Equal([]string{"llm/openai/b (us) llm-openai-b-us"}, names(added), "a cancelled change's SKU holds nothing")
 }
 
+// buildListsDuring builds price lists from entries until write returns, as every router builds
+// one from the vendor list while another loads it. Under -race a write into the entries' maps
+// fails the test.
+func (s *StoreSuite) buildListsDuring(entries []pricing.Entry, write func()) {
+	stop := make(chan struct{})
+	var built sync.WaitGroup
+	built.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, err := pricing.NewList("vendor", entries, slog.New(slog.DiscardHandler))
+			s.NoError(err)
+		}
+	})
+	write()
+	close(stop)
+	built.Wait()
+}
+
+func (s *StoreSuite) TestASyncOfTheVendorListLeavesItsEntriesAsTheyWere() {
+	vendor := prices.Vendor()
+	s.buildListsDuring(vendor.Entries, func() {
+		_, added, wrote, err := s.store.PriceChanges.Sync(s.ctx, PriceLoad{Entries: vendor.Entries, Source: prices.VendorFile, Release: "v1"})
+		s.Require().NoError(err)
+		s.True(wrote)
+		s.Len(added, len(vendor.Entries))
+	})
+}
+
 func (s *StoreSuite) TestTwoSyncsAtOnceWriteOnce() {
 	other, err := s.openRouter()
 	s.Require().NoError(err)

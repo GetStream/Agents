@@ -112,6 +112,7 @@ type BranchesSuite struct {
 }
 
 func TestBranchesSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(BranchesSuite))
 }
 
@@ -123,7 +124,7 @@ func (s *BranchesSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "session_branches"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -166,7 +167,8 @@ func (s *BranchesSuite) SetupTest() {
 	s.T().Cleanup(speaker.Close)
 
 	m, err := NewManager(ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Store: s.store, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Store: s.store, Logger: logger,
 		Conversations: s.service, Memory: metered.NewMemory(s.memory, nil),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return attendedEdge{newQuietEdge()}, nil
@@ -179,7 +181,8 @@ func (s *BranchesSuite) SetupTest() {
 
 // opens a text session kept in Chat for employee-1.
 func (s *BranchesSuite) opens() *Session {
-	created, err := s.manager.Create(s.ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID: s.customer, Text: true, PersistConversation: true,
 		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "employee-1"},
 	})
@@ -344,7 +347,8 @@ func (s *BranchesSuite) TestAnEditAsksTheNewQuestionFromTheConversationBeforeIt(
 // opensRemembering opens a text session kept in Chat for employee-1, whose turns are handed
 // to memory.
 func (s *BranchesSuite) opensRemembering() *Session {
-	created, err := s.manager.Create(s.ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID: s.customer, Text: true, PersistConversation: true,
 		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "employee-1"},
 		Memory: MemorySpec{UserID: "employee-1"},
@@ -504,7 +508,7 @@ func (s *BranchesSuite) TestARegenerateOnACallIsRefused() {
 }
 
 func (s *BranchesSuite) TestARegenerateOfAConversationNotKeptInChatIsRefused() {
-	created, err := s.manager.Create(s.ctx, Spec{CustomerID: s.customer, Text: true, LLMTarget: "en-low-latency"})
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: s.customer, Text: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = created.Close() })
 	responseID, err := created.Respond(s.ctx, "Is it raining?", nil, options.LLM{})
@@ -575,7 +579,8 @@ func (s *BranchesSuite) TestTruncatingAUsersMemoriesDeletesTheCopiesOfTheirBranc
 	s.Require().NoError(err)
 	s.Require().NotEmpty(copies)
 
-	s.Require().NoError(s.manager.TruncateMemories(s.ctx, s.customer, "employee-1"))
+	_, err = s.manager.TruncateMemories(s.ctx, s.customer, "employee-1")
+	s.Require().NoError(err)
 
 	copies, err = s.store.BranchMessages.Select(s.ctx, s.customer, session.ID(), nil)
 	s.Require().NoError(err)
@@ -597,7 +602,8 @@ func (s *BranchesSuite) TestAReopenedSessionCarriesOnFromTheBranchItWasLeftOn() 
 	spec := session.Spec()
 	s.Require().NoError(session.Close())
 
-	reopened, err := s.manager.Create(s.ctx, Spec{
+	reopened, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		ID: spec.ID, CustomerID: s.customer, Text: true, PersistConversation: true,
 		ConversationID: spec.ConversationID, Reopened: session.CreatedAt(), LLMTarget: "en-low-latency",
 		Caller: routing.Caller{UserID: "employee-1"},
@@ -645,7 +651,8 @@ func pinned(session *Session) []string {
 func (s *BranchesSuite) reopens(session *Session) *Session {
 	spec := session.Spec()
 	s.Require().NoError(session.Close())
-	reopened, err := s.manager.Create(s.ctx, Spec{
+	reopened, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		ID: spec.ID, CustomerID: s.customer, Text: true, PersistConversation: true,
 		ConversationID: spec.ConversationID, Reopened: session.CreatedAt(), LLMTarget: "en-low-latency",
 		Caller: routing.Caller{UserID: "employee-1"},

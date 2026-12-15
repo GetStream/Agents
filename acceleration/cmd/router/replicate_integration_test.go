@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 )
 
 // ReplicateResumeSuite runs the cut-over of `router replicate` on a database of its own,
@@ -31,6 +30,7 @@ type ReplicateResumeSuite struct {
 }
 
 func TestReplicateResumeSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ReplicateResumeSuite))
 }
 
@@ -41,16 +41,9 @@ func (s *ReplicateResumeSuite) SetupSuite() {
 	}
 	s.ctx = context.Background()
 	s.settings = config.Defaults()
-	s.settings.Postgres.DSN = testenv.Database(dsn, "resume")
-
-	empty, err := store.Open(s.settings.Postgres.DSN)
+	fresh, err := storetest.FreshDatabase(s.ctx, dsn, "resume")
 	s.Require().NoError(err)
-	defer empty.Close()
-	var database string
-	s.Require().NoError(empty.GlobalDB().QueryRowContext(s.ctx, "SELECT current_database()").Scan(&database))
-	s.Require().True(strings.HasSuffix(database, "_test"), "refusing to drop the schema of %s, which is not a test database", database)
-	_, err = empty.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-	s.Require().NoError(err)
+	s.settings.Postgres.DSN = fresh
 
 	s.store, err = openStore(s.ctx, s.settings)
 	s.Require().NoError(err)

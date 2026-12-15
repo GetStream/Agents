@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -12,10 +13,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -31,22 +32,37 @@ var _ endpoint.Controller[*payload.CreateSessionInput, *payload.CreateSessionOut
 func (CreateSession) Spec() endpoint.Spec {
 	return endpoint.Spec{
 		Name:    "createSession",
-		Summary: "Join a call as a voice agent",
-		Description: "The whole conversation runs here: the agent joins the call, transcribes what it hears, " +
-			"answers it and speaks back, all through the routers. The caller keeps the session id " +
-			"and watches the conversation over the events socket.\n" +
-			"It returns once the agent is in the call, so a session that comes back is one that is " +
-			"already listening. Tools declared here are the caller's own: the model asks for them " +
-			"over the events socket and waits for the caller to answer.",
+		Summary: "Create a session",
+		Description: "Creates a session of an agent. If start_voice is true, the operation returns when the agent is on the call. " +
+			"The router sends each call of a tool that you declare in the request to the events socket. The caller answers each call.\n" +
+			"If the Stream call in call does not exist, the agent creates it when it joins. " +
+			"If that call is in a different Stream app from the session, the response is a 400 invalid_request. " +
+			"If the Stream app of the session is shared with other customers, the session cannot set call: the response is a 403 forbidden.\n" +
+			"For a server-side caller, each connection in connector_bindings must be a connection of the user in the user_id claim of the token. " +
+			"You cannot set a connection for a binding that has a fixed connection. " +
+			"If the caller has no connection or more than one for a required binding, the session fails. " +
+			"For an optional binding, the session leaves the binding out and sends a connector_unavailable event (no_selection).\n" +
+			"The router stores instructions only for the running session. " +
+			"A fork that sets config_id and a fork of a session that does not run now use the instructions of the agent config. " +
+			"So does a text session that continues in another router process.\n" +
+			"If the session starts with a floor_control model, it uses that model again when it opens again. " +
+			"Otherwise, it uses the floor_control of the agent config at that time.\n" +
+			"The session stores return_url, also for a continued session and a fork.\n" +
+			"With the prefix \"custom:\" in voice, the router refuses a name that is not one of your voices. " +
+			"Without the prefix, the router passes such a name to the voice library of the provider.\n" +
+			"For phone.voicemail: if the vendor gives no verdict and nobody speaks to the agent for 40 seconds after the answer, the call counts as a machine. " +
+			"The agent ends a call to a fax. A speech-to-speech session must not set the action leave_message.\n" +
+			"A client device can call it.",
 		Status:            http.StatusCreated,
-		StatusDescription: "The agent is in the call",
+		StatusDescription: "The new session",
 		Access:            endpoint.AccessClientAccessible,
 		Errors: map[int]string{
-			http.StatusBadRequest:   "",
-			http.StatusUnauthorized: "",
-			http.StatusForbidden:    "",
-			http.StatusNotFound:     "",
-			http.StatusConflict:     "A session with that id already exists, another session holds the conversation it names open, or the call placed for this phone session ended without an answer (call_unanswered)",
+			http.StatusBadRequest:      "",
+			http.StatusUnauthorized:    "",
+			http.StatusForbidden:       "",
+			http.StatusNotFound:        "",
+			http.StatusConflict:        "A session with this ID already exists, another session has the conversation open, or the call of the phone session ended with no answer (call_unanswered)",
+			http.StatusTooManyRequests: "The agent config has reached its maximum concurrent sessions limit (concurrency_limited)",
 		},
 	}
 }
@@ -71,23 +87,13 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 		return nil, err
 	}
 
-	spec := SpecOf(in.Body, identity.AppID, config)
-	KeyDeviceAgent(identity.ServerSide, &spec)
-	ctx = ThreadConversation(ctx, c.Deps.Store(), c.Deps.Logger(), identity.AppID, &spec)
-	// Who asked comes from the credential rather than from SpecOf, which merges the request
-	// with the config and so only ever sees what the caller was willing to say about
-	// themselves. Both halves are recorded, because the name is only worth what the kind
-	// says it is: this pair is what the session is owned by and what every later request
-	// for it is matched against.
-	spec.Caller = identity.Caller
-	spec.CallerKind = identity.Kind
-	spec.NameProject(in.Body.ProjectId, spec.CallerKind)
+	spec := NewSessionSpec(in.Body, identity, config)
 	created, err := c.Deps.Sessions().Create(ctx, spec)
 	if err != nil {
-		return nil, c.createFailure(ctx, identity.AppID, err)
+		return nil, c.createFailure(ctx, identity, spec.ID, err)
 	}
-	RememberTimezone(ctx, c.Deps.Store(), c.Deps.Logger(), identity.AppID, spec)
-	return &payload.CreateSessionOutput{Body: SessionOf(identity.ServerSide, created)}, nil
+	RememberTimezone(ctx, c.Deps.Store(), c.Deps.Logger(), identity, spec)
+	return &payload.CreateSessionOutput{Body: RenderSession(identity.ServerSide, created)}, nil
 }
 
 // refuseCall is the failure a new session naming a call is refused with, or nil. The session
@@ -97,12 +103,6 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 	if request.Call == nil {
 		return nil
 	}
-	if request.Phone != nil {
-		return apierr.ErrCallWithPhone
-	}
-	if !schema.Value(request.StartVoice) {
-		return apierr.ErrCallWithoutVoice
-	}
 	acting, err := callapp.PinApp(ctx, c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id)
 	if err != nil {
 		return err
@@ -110,11 +110,11 @@ func (c CreateSession) refuseCall(ctx context.Context, appID string, request pay
 	return callapp.RefuseOutside(ctx, c.Deps.Sessions(), c.Deps.Store(), c.Deps.Stream(), appID, request.Call.Type, request.Call.Id, acting)
 }
 
-// refuseFloorControl returns the error that refuses a new session for the floor_control or end_of_turn it sent, or nil
-// when the request is fine.
+// refuseFloorControl checks what only this deployment and its chorus-asr server can decide
+// about floor_control; pure input rules ran in CreateSessionRequest.Validate.
 func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.CreateSessionRequest) error {
-	failure, refused := agentconfig.SessionFloorRefusal(
-		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl, request.EndOfTurn,
+	failure, refused := agentconfig.SessionFloorRuntimeRefusal(
+		ctx, c.Deps.AudioFloor(), c.Deps.Logger(), request.FloorControl,
 	)
 	if refused {
 		return failure
@@ -122,10 +122,10 @@ func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.C
 	return nil
 }
 
-// createFailure turns an error from creating a session into the answer createSession gives.
-func (c CreateSession) createFailure(ctx context.Context, appID string, err error) error {
+// createFailure turns an error from creating the session with id into the answer createSession gives.
+func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, id string, err error) error {
 	if errors.Is(err, session.ErrSessionExists) {
-		return apierr.Conflict(err.Error())
+		return apierr.SessionExists(quote.Value(id))
 	}
 	if errors.Is(err, session.ErrNoAgentCallType) {
 		return refusal.ErrNoAgentCallType
@@ -136,11 +136,11 @@ func (c CreateSession) createFailure(ctx context.Context, appID string, err erro
 	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
 		return err
 	}
-	LogNotConfigured(ctx, c.Deps.Logger(), appID, err)
+	LogNotConfigured(ctx, c.Deps.Logger(), identity.AppID, err)
 	// Everything that can go wrong here is the caller's spec, a provider that would not
 	// start, or a refusal about money, and each is worth reading rather than a 500 with
 	// the detail in a log the caller cannot see.
-	answer := refusal.RefusedRequest(refusal.RefusalFor(reqctx.ServerSideFrom(ctx), err))
+	answer := refusal.RefusedRequest(refusal.RefusalFor(identity.ServerSide, err))
 	logCallerMistake(ctx, c.Deps.Logger(), err, answer)
 	return answer
 }
@@ -148,27 +148,23 @@ func (c CreateSession) createFailure(ctx context.Context, appID string, err erro
 // callUnanswered refuses a phone session whose placed call already ended, nobody having
 // answered; ended is how.
 func callUnanswered(ended outcome.Outcome) apierr.APIError {
-	return apierr.APIError{Type: apierr.ErrorTypeConflict, Code: apierr.CodeCallUnanswered,
-		Message: "the call ended without an answer: " + string(ended)}
+	return apierr.APIError{Type: apierr.ErrorTypeConflict, Code: errcode.CallUnanswered,
+		Message: fmt.Sprintf("the call ended with no answer: the outcome is %q", ended)}
 }
 
 // RememberTimezone stores the zone a session was opened in as its user's zone, so what a
 // task scheduled later runs at is the hour this user means. The latest explicit zone wins,
 // a session that names none says nothing, and an incognito session speaks for nobody. Nor
-// does an anonymous caller: the user id it goes by is a claim nobody checked (api.recordUser).
-func RememberTimezone(ctx context.Context, st *store.Store, logger *slog.Logger, appID string, spec session.Spec) {
-	if st == nil || spec.Timezone == "" || spec.Incognito || reqctx.KindFrom(ctx) == auth.KindAnonymous {
+// does an unverified/anonymous caller: identity.VerifiedUser enforces that in the auth layer.
+func RememberTimezone(ctx context.Context, st *store.Store, logger *slog.Logger, identity reqctx.Identity, spec session.Spec) {
+	if st == nil || spec.Timezone == "" || spec.Incognito {
 		return
 	}
-	caller := reqctx.CallerFrom(ctx)
-	if caller.UserID == "" {
+	userID, userKind, ok := identity.VerifiedUser()
+	if !ok {
 		return
 	}
-	kind := store.UserKindAuthenticated
-	if reqctx.KindFrom(ctx) == auth.KindGuest {
-		kind = store.UserKindGuest
-	}
-	if err := st.Users.SetTimezone(ctx, appID, caller.UserID, kind, spec.Timezone); err != nil {
-		logger.Error("could not store the user's timezone", "user", caller.UserID, "error", err)
+	if err := st.Users.SetTimezone(ctx, identity.AppID, userID, userKind, spec.Timezone); err != nil {
+		logger.Error("could not store the user's timezone", "user", userID, "error", err)
 	}
 }

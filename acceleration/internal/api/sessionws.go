@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,12 +17,14 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -62,6 +64,7 @@ const healthcheckEvery = 10 * time.Second
 // for the access line.
 func newUpgrader(mode auth.Mode) websocket.Upgrader {
 	return websocket.Upgrader{
+		Subprotocols: []string{auth.WSProtocol},
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
 			return origin == "" || originAllowed(mode, origin)
@@ -91,16 +94,7 @@ func originAllowed(mode auth.Mode, origin string) bool {
 	if err != nil {
 		return false
 	}
-	return loopbackHost(parsed.Hostname())
-}
-
-// loopbackHost reports whether a URL's host is this machine: localhost, 127.0.0.0/8 or ::1.
-func loopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return returnurl.LoopbackHost(parsed.Hostname())
 }
 
 // frame is one message in either direction. The type names the event and the rest of the
@@ -125,20 +119,14 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
 		if err := session.CheckCursor(cursor); err != nil {
-			writeError(w, invalidRequest(err.Error()))
+			writeError(w, errBadSocketCursor)
 			return
 		}
 	}
-	_, ok := s.sessions.Get(id, OwnerFrom(r.Context()))
-	// A session this node is not running may still be running on another one, and a
-	// browser reconnecting has no reason to land back where it was. The relay asks the rest
-	// of the deployment for it; without one, this node is the deployment.
-	if !ok && s.relayed != nil && s.watchRemoteSession(w, r, id, OwnerFrom(r.Context())) {
-		return
-	}
 	// Found as a message to it finds it: one running here is watched only by an end user still
 	// in its config's team, and a text conversation that ended is carried on under the same id,
-	// so watching it again is how a client resumes it.
+	// so watching it again is how a client resumes it. A session running on another node has
+	// already been proxied directly there by onOwningNode.
 	found, sent, err := s.sessionToAnswer(r.Context(), id)
 	var failure APIError
 	if errors.As(err, &failure) {
@@ -151,19 +139,19 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	}
 	sent()
 	if !canReadSession(r.Context(), found.Spec()) {
-		writeError(w, errUnknownSession)
+		writeError(w, sessionNotFound(id))
 		return
 	}
 
 	// Watching starts before the upgrade so nothing said between the two is missed.
-	seat := seatOf(r, OwnerFrom(r.Context()))
-	resuming := resumingOf(r)
+	seat := buildSeat(r, OwnerFrom(r.Context()))
+	resuming := parseResuming(r)
 	var events <-chan session.Event
 	var detach func()
 	if resuming.resumable {
 		var err error
 		if events, detach, err = found.WatchFrom(seat, resuming.cursor, resuming.requestID); err != nil {
-			writeError(w, invalidRequest(err.Error()))
+			writeError(w, errBadSocketCursor)
 			return
 		}
 	} else {
@@ -186,9 +174,9 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	gone := make(chan error, 1)
 	var closing atomic.Bool
 	go func() {
-		gone <- s.readCommands(r.Context(), connection, found, seat, CallerFrom(r.Context()), &closing)
+		gone <- s.readCommands(r.Context(), connection, found, seat, events, CallerFrom(r.Context()), s.clientOf(r), &closing)
 	}()
-	ended := s.writeEvents(connection, events, watching(r), gone, endingOf(resuming, found.Halted))
+	ended := s.writeEvents(connection, events, watching(r), gone, resolveEnding(resuming, found.Halted))
 	// A close command ends the session before the reader stops, so the writer sees the end first.
 	// One that came once the session had ended set no closing, and the end stays the session's.
 	if closing.Load() && ended.cause == sessionEnded {
@@ -209,7 +197,7 @@ type resuming struct {
 	requestID string
 }
 
-func resumingOf(r *http.Request) resuming {
+func parseResuming(r *http.Request) resuming {
 	asked := r.URL.Query()
 	cursor := asked.Get("cursor")
 	return resuming{
@@ -222,10 +210,10 @@ func resumingOf(r *http.Request) resuming {
 // ending is the close code and reason a socket is sent once its session's events stop.
 type ending func() (int, string)
 
-// endingOf says a session ended, except to a resumable watcher whose session this router
+// resolveEnding says a session ended, except to a resumable watcher whose session this router
 // stopped on its way down: that one is told the router is restarting, which is its cue to
 // reconnect, where every other watcher is told what it always was.
-func endingOf(asked resuming, halted func() bool) ending {
+func resolveEnding(asked resuming, halted func() bool) ending {
 	return func() (int, string) {
 		if asked.resumable && halted() {
 			return websocket.CloseServiceRestart, "router restarting"
@@ -234,10 +222,10 @@ func endingOf(asked resuming, halted func() bool) ending {
 	}
 }
 
-// seatOf is the watcher a request attaches as: its caller, and the tools it says it runs
+// buildSeat is the watcher a request attaches as: its caller, and the tools it says it runs
 // in tools, a comma-separated list that may be empty. Without tools it runs what its side
 // of the session declared.
-func seatOf(r *http.Request, owner session.Owner) session.Seat {
+func buildSeat(r *http.Request, owner session.Owner) session.Seat {
 	asked := r.URL.Query()
 	seat := session.Seat{Owner: owner, ReplayPendingVoiceTools: asked.Get("replay_pending_tools") == "true"}
 	if asked.Has("tools") {
@@ -290,11 +278,8 @@ func (s *Server) healthchecks(asked wanted) (<-chan time.Time, func()) {
 
 // writeHealthcheck sends one healthcheck. It carries no cursor: it is this socket's, not the
 // session's, so it is not kept for a socket that resumes and takes no place among the frames a
-// session keeps for one. The node that holds the socket writes it, the session's or not, which
-// is the hop a browser cannot see. A relayed socket whose holder gave its watcher back or went
-// quiet is closed with 1011 (writeRelayedEvents), so healthchecks never stand in for a session
-// that can no longer be reached. It names its interval so a client waits for the router's, not
-// one it was built with.
+// session keeps for one. It names its interval so a client waits for the router's, not one it
+// was built with.
 func (s *Server) writeHealthcheck(connection *websocket.Conn) error {
 	connection.SetWriteDeadline(time.Now().Add(writeWait))
 	return connection.WriteJSON(frame{"type": "healthcheck", "interval_ms": s.healthcheckEvery.Milliseconds()})
@@ -307,19 +292,6 @@ func (w wanted) takes(event session.Event) bool {
 	case agent.Hearing:
 		return w.interim
 	case agent.Decided:
-		return w.decisions
-	default:
-		return true
-	}
-}
-
-// takesFrame asks the same question of an event that has already been rendered, which is
-// how it reaches a watcher on a node other than the one that held the conversation.
-func (w wanted) takesFrame(kind string) bool {
-	switch kind {
-	case "hearing":
-		return w.interim
-	case "decision":
 		return w.decisions
 	default:
 		return true
@@ -358,7 +330,7 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 			if !asked.takes(event) {
 				continue
 			}
-			encoded, ok := frameOf(event)
+			encoded, ok := toSessionFrame(event)
 			if !ok {
 				continue
 			}
@@ -382,9 +354,7 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 	}
 }
 
-// watcherCommand is what the caller may send on a session socket. It is a type of its own
-// rather than an anonymous struct because a relayed socket decodes the same frame on
-// whichever node is holding the session.
+// watcherCommand is what the caller may send on a session socket.
 type watcherCommand struct {
 	Type string `json:"type"`
 	// ToolCallID names the call a tool_result answers.
@@ -429,8 +399,8 @@ type watcherCommand struct {
 // a command, and the read's own error when the connection ended. closing is set before a close
 // command that ends the session is applied (closesSession).
 func (s *Server) readCommands(
-	ctx context.Context, connection *websocket.Conn, found *session.Session, seat session.Seat, sender routing.Caller,
-	closing *atomic.Bool,
+	ctx context.Context, connection *websocket.Conn, found *session.Session, seat session.Seat,
+	watching <-chan session.Event, sender routing.Caller, client routing.Client, closing *atomic.Bool,
 ) error {
 	connection.SetReadDeadline(time.Now().Add(pongWait))
 	connection.SetPongHandler(func(string) error {
@@ -450,11 +420,8 @@ func (s *Server) readCommands(
 		if json.Unmarshal(payload, &command) != nil {
 			return errUnreadableFrame
 		}
-		if command.Type == "close" {
-			closing.Store(s.closesSession(found, seat.Owner))
-		}
 
-		if !s.applyCommand(ctx, found, seat, sender, command) {
+		if !s.applyCommand(ctx, found, seat, watching, sender, client, command, closing) {
 			return nil
 		}
 	}
@@ -469,27 +436,27 @@ func (s *Server) closesSession(found *session.Session, owner session.Owner) bool
 }
 
 // errNoApprovalWaits answers a tool_approval no call waits for.
-var errNoApprovalWaits = errors.New("tool_approval reached no call waiting for it: the call was already " +
-	"answered or stopped, or its tool_call_id, request_id or turn_id names none")
+var errNoApprovalWaits = errors.New("no call waits for this tool_approval: check tool_call_id, request_id and turn_id")
 
 // errApprovalNeedsTurn answers a tool_approval with a request_id and no turn_id for a call of a
 // durable command, whose answer must repeat both.
-var errApprovalNeedsTurn = errors.New("tool_approval reached no call: the call of a durable command " +
-	"needs the turn_id of its tool_call with the request_id")
+var errApprovalNeedsTurn = errors.New("the tool_approval for a durable command has request_id and has no turn_id: " +
+	"set turn_id to the turn_id of the tool_call")
 
 // errDeviceSay answers a say sent by an end user's device.
 var errDeviceSay = APIError{
 	Type: ErrorTypePermission, Code: codeServerSideOnly,
-	Message: "say is server-side only: an end user's device cannot make the agent say words the model did not choose. Send say from your backend instead",
+	Message: "a client device cannot send say: send it from your backend",
 }
 
 // errToolResultNeedsCall answers a tool_result that names no call.
-var errToolResultNeedsCall = invalidRequest("tool_result needs tool_call_id: the id of the tool_call it answers")
+var errToolResultNeedsCall = invalidRequest("the tool_result has no tool_call_id: set it to the ID of the tool_call")
 
 // errNoResultWaits answers a tool_result no call waits for.
-var errNoResultWaits = errors.New("tool_result reached no call waiting for it: the call was already " +
-	"answered, cancelled or timed out, or its tool_call_id names none, or a call of a durable command " +
-	"was answered without the request_id and turn_id of its tool_call")
+var errNoResultWaits = errors.New("no call waits for this tool_result: check tool_call_id, request_id and turn_id")
+
+// errBadSocketCursor refuses a cursor that is not of the form a session gives.
+var errBadSocketCursor = invalidRequest("the cursor is not valid: use the cursor of an event of this session")
 
 // maxEchoedID is the most of an id a frame repeats back, the length a request_id may have on
 // the HTTP API.
@@ -516,7 +483,7 @@ func echoedCallID(found *session.Session, id string) string {
 }
 
 // errUnreadableFrame ends a socket on a frame that is not JSON of the shape it reads.
-var errUnreadableFrame = invalidRequest("a frame on this socket is not JSON it can read")
+var errUnreadableFrame = invalidRequest("the frame is not a valid frame of this socket")
 
 // refuseUnreadable tells the caller its frame could not be read, then closes with 1008,
 // policy violation, since the frame is the caller's to fix (RFC 6455 section 7.4.1,
@@ -524,25 +491,22 @@ var errUnreadableFrame = invalidRequest("a frame on this socket is not JSON it c
 // once its reader has stopped: it writes a frame and then reads.
 func refuseUnreadable(connection *websocket.Conn) {
 	connection.SetWriteDeadline(time.Now().Add(writeWait))
-	if connection.WriteJSON(frame{
-		"type": "error", "error": errUnreadableFrame.Message,
-		"code": errUnreadableFrame.Code, "error_type": errUnreadableFrame.Type,
-	}) != nil {
+	if connection.WriteJSON(errorFrame(errUnreadableFrame, nil)) != nil {
 		return
 	}
 	closeSocket(connection, websocket.ClosePolicyViolation, errUnreadableFrame.Message)
 }
 
-// applyCommand carries out one of the watcher's commands, reporting whether the socket
-// goes on reading afterwards. Only closing the session ends it.
-//
-// It is separate from the read loop because a relayed socket arrives at the same switch
-// from the other direction: the frame came off a socket on another node and was carried
-// here on the bus, and a watcher on either node must be able to do the same things.
-//
-// seat is who the socket's caller is and what it runs; sender is the same caller, whose day
-// a turn it sends is counted on. What a command starts outlives the socket that sent it.
-func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand) bool {
+// applyCommand carries out one command of a watcher and reports whether the socket keeps reading. Only closing the
+// session ends it.
+// seat is the socket's caller and what it runs. watching is its events channel. sender is the caller whose day a sent
+// turn counts on, and client the device it sends from, as the turn log records it. What a command starts outlives
+// the socket that sent it.
+// closing is set before the close is applied, so the socket knows the client's own close ended the session.
+func (s *Server) applyCommand(
+	ctx context.Context, found *session.Session, seat session.Seat, watching <-chan session.Event, sender routing.Caller,
+	client routing.Client, command watcherCommand, closing *atomic.Bool,
+) bool {
 	ctx = context.WithoutCancel(ctx)
 	owner := seat.Owner
 	if command.CommandID == "" {
@@ -550,6 +514,20 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 	}
 	if command.ToolCallID == "" {
 		command.ToolCallID = stringID(command.ID)
+	}
+	check, known := frameChecks[command.Type]
+	if !known {
+		found.Report(invalidRequest(fmt.Sprintf("the command %q does not exist", echoedID(command.Type))), "command")
+		return true
+	}
+	// The socket opened with watchSession's permissions, so a frame that needs only those is not
+	// checked again: in shadow it would be counted once more for every frame.
+	if check.operation != permission.WatchSession {
+		set := permission.For(owner.Kind, sender)
+		if refusal, refused := s.permissionRefusal(ctx, set, check.operation, owner.CustomerID); refused {
+			found.ReportTo(watching, refusal, check.context)
+			return true
+		}
 	}
 	switch command.Type {
 	case "tool_result":
@@ -596,11 +574,11 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 			return true
 		}
 		// From a device, verbatim is ignored, as its say is refused: exact words are a backend's to send.
-		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim && owner.Kind == auth.KindServer, command.Custom)
+		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim && owner.Kind.IsServer(), command.Custom)
 
 	case "tool_approval":
 		if command.Allowed == nil {
-			found.Report(invalidRequest("tool_approval needs allowed"), "tool")
+			found.Report(invalidRequest("the tool_approval has no allowed: set it to true or false"), "tool")
 			return true
 		}
 		// A connector call the router holds for the person's approval is sent only once they
@@ -633,7 +611,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 
 	case "say":
 		// say is server-side only: a device cannot have the agent say words the model did not choose.
-		if owner.Kind != auth.KindServer {
+		if !owner.Kind.IsServer() {
 			found.Report(errDeviceSay, "command")
 			return true
 		}
@@ -644,7 +622,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 	case "respond":
 		if leftToDispatch(found, owner.Kind) {
 			if len(command.Images) > 0 {
-				found.Report(invalidRequest("this agent hands what is written to its server, which takes text only"), "dispatch")
+				found.Report(invalidRequest("this agent accepts only text: remove the images from the request"), "dispatch")
 				return true
 			}
 			if _, err := s.dispatchText(ctx, found, dispatch.Message{
@@ -660,12 +638,12 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 			return true
 		}
 		if command.CommandID != "" && found.Durable() {
-			if _, _, err := found.RespondCommand(routing.WithCaller(ctx, sender), command.CommandID, command.Text, "", images, options.LLM{}); err != nil {
+			if _, _, err := found.RespondCommand(routing.WithClient(routing.WithCaller(ctx, sender), client), command.CommandID, command.Text, "", images, options.LLM{}); err != nil {
 				found.Report(refusedResponse(err), "llm")
 			}
 			return true
 		}
-		if _, err := found.Respond(routing.WithCaller(ctx, sender), command.Text, images, options.LLM{}, images...); err != nil {
+		if _, err := found.Respond(routing.WithClient(routing.WithCaller(ctx, sender), client), command.Text, images, options.LLM{}, images...); err != nil {
 			found.Report(refusedResponse(err), "llm")
 		}
 
@@ -688,15 +666,41 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// when it is holding one, so that was every conversation, and the resource
 		// surface made it visible — a query returns live sessions ahead of the rows,
 		// so conversations that were over came back as running ones.
+		if s.closesSession(found, owner) {
+			closing.Store(true)
+		}
 		if _, err := s.sessions.Close(found.ID(), owner); err != nil {
 			s.logger.Debug("could not close the session", "session", found.ID(), "error", err)
 		}
 		return false
-
-	default:
-		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
 	}
 	return true
+}
+
+// frameCheck is the permission check of one frame type a watcher sends.
+type frameCheck struct {
+	// operation is the operation whose permissions the frame needs: the one that does the same
+	// over HTTP, or watchSession for a frame that needs no more than the socket.
+	operation string
+	// context is the context of the error frame that refuses the frame.
+	context string
+}
+
+// frameChecks has a row for every frame type applyCommand takes. applyCommand answers a type with
+// no row as unknown, so a new frame type cannot skip the check.
+var frameChecks = map[string]frameCheck{
+	// These frames answer a tool call, and a watcher answers only the calls its seat runs, so the socket's permissions are enough.
+	"tool_result": {operation: permission.WatchSession},
+	"tool_hold":   {operation: permission.WatchSession},
+	"tool_update": {operation: permission.WatchSession},
+	// say is refused for every device in its own case, so this table needs no more than the socket's permissions.
+	"say":           {operation: permission.WatchSession},
+	"tool_approval": {operation: permission.AnswerConversationToolApproval, context: "tool"},
+	// A refused respond is reported as a failed reply, so a client stops waiting for one.
+	"respond": {operation: permission.CreateResponse, context: "llm"},
+	// interrupt stops the agent's reply, so it needs what starting one needs.
+	"interrupt": {operation: permission.CreateResponse, context: "command"},
+	"close":     {operation: permission.StopSession, context: "command"},
 }
 
 // stringID is raw as a string, or empty when it is not one.
@@ -718,15 +722,15 @@ func resolveTool(found *session.Session, callID, commandID, turnID string, parts
 	return found.ResolveToolParts(callID, parts, failure)
 }
 
-// frameOf renders one event for the wire, reporting false for anything with no
+// toSessionFrame renders one event for the wire, reporting false for anything with no
 // representation.
 //
 // The mapping is written out rather than reflected because the wire format is a contract
 // with the SDKs: a field renamed in Go should break this function, not a client.
-func frameOf(event session.Event) (frame, bool) {
+func toSessionFrame(event session.Event) (frame, bool) {
 	switch typed := event.(type) {
 	case session.Sequenced:
-		rendered, ok := frameOf(typed.Event)
+		rendered, ok := toSessionFrame(typed.Event)
 		if ok {
 			rendered["cursor"] = typed.Cursor
 		}
@@ -735,7 +739,7 @@ func frameOf(event session.Event) (frame, bool) {
 	case session.Resumed:
 		resumed := frame{"type": "resumed", "cursor": typed.Cursor, "complete": typed.Complete}
 		if typed.Command != nil {
-			resumed["command"] = receiptOf(*typed.Command)
+			resumed["command"] = toCommandReceipt(*typed.Command)
 		}
 		return resumed, true
 
@@ -808,35 +812,35 @@ func frameOf(event session.Event) (frame, bool) {
 	case agent.ParticipantJoined:
 		return frame{
 			"type":        "participant_joined",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, true
 
 	case agent.ParticipantLeft:
 		return frame{
 			"type":        "participant_left",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, true
 
 	case agent.SpeechStarted:
 		return withLine(frame{
 			"type":        "speech_started",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, typed.LineID), true
 
 	case agent.SpeechStopped:
 		return withLine(frame{
 			"type":        "speech_stopped",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, typed.LineID), true
 
 	case agent.Hearing:
 		return withTranscriptMeta(withLine(frame{
 			"type":        "hearing",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
 		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
@@ -844,7 +848,7 @@ func frameOf(event session.Event) (frame, bool) {
 	case agent.Heard:
 		return withTranscriptMeta(withLine(frame{
 			"type":        "heard",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
 		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
@@ -865,7 +869,7 @@ func frameOf(event session.Event) (frame, bool) {
 			"kind":        typed.Kind,
 			"reason":      typed.Reason,
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"said":        typed.Text,
 			"latency_ms":  typed.LatencyMs,
 		}, typed.LineID), true
@@ -874,7 +878,7 @@ func frameOf(event session.Event) (frame, bool) {
 		out := frame{
 			"type":        "responding",
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"prompt":      typed.Prompt,
 		}
 		if typed.InReplyTo != "" {
@@ -943,6 +947,7 @@ func frameOf(event session.Event) (frame, bool) {
 			"reason":      typed.Reason,
 			"probability": typed.Probability,
 			"held_ms":     typed.HeldMs,
+			"kind":        typed.Kind,
 		}, true
 
 	case agent.Speaking:
@@ -969,7 +974,7 @@ func frameOf(event session.Event) (frame, bool) {
 		measured := frame{
 			"type":                     "turn",
 			"turn_id":                  typed.TurnID,
-			"participant":              participantOf(typed.Participant),
+			"participant":              toParticipantFrame(typed.Participant),
 			"started_at":               typed.StartedAt,
 			"stt_latency_ms":           typed.STTLatencyMs,
 			"cadence_ms":               typed.CadenceMs,
@@ -989,11 +994,11 @@ func frameOf(event session.Event) (frame, bool) {
 		}
 		// Only an agent with chorus-asr floor control adds them, as a timeline entry does.
 		if len(typed.FloorChecks) > 0 {
-			measured["floor_checks"] = floorChecksOf(typed.FloorChecks)
+			measured["floor_checks"] = toFloorChecks(typed.FloorChecks)
 		}
 		// Only a turn a guardrail checked adds it, as a timeline entry does.
 		if typed.Guardrail != nil {
-			measured["guardrail"] = guardrailCheckOf(*typed.Guardrail)
+			measured["guardrail"] = toGuardrailCheck(*typed.Guardrail)
 		}
 		return measured, true
 
@@ -1034,7 +1039,7 @@ func frameOf(event session.Event) (frame, bool) {
 			"question":   typed.Question,
 			"elapsed_ms": typed.ElapsedMs,
 			"error":      errorText(typed.Err),
-			"files":      filesOf(typed.Files),
+			"files":      cloneAttachments(typed.Files),
 		}, true
 
 	case agent.TaskCancelled:
@@ -1107,7 +1112,7 @@ func frameOf(event session.Event) (frame, bool) {
 	case agent.Backchannel:
 		return frame{
 			"type":        "backchannel",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"text":        typed.Text,
 		}, true
 
@@ -1115,7 +1120,7 @@ func frameOf(event session.Event) (frame, bool) {
 		cut := frame{
 			"type":        "interrupted",
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 		}
 		// Only when some of the turn had been heard, so a client falls back on its own
 		// count rather than freezing at nothing.
@@ -1129,7 +1134,7 @@ func frameOf(event session.Event) (frame, bool) {
 		return frame{
 			"type":        "overlap_decided",
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"action":      typed.Action,
 		}, true
 
@@ -1142,7 +1147,7 @@ func frameOf(event session.Event) (frame, bool) {
 		}, true
 
 	case agent.Error:
-		return withRefusal(frame{"type": "error", "context": typed.Context, "error": errorText(typed.Err)}, typed.Err), true
+		return errorFrame(socketFailure(typed.Err), frame{"context": typed.Context}), true
 
 	case agent.Left:
 		return frame{"type": "left", "at": typed.At}, true
@@ -1243,24 +1248,24 @@ func toolStateFrame(changed session.ToolCallChanged) frame {
 // ToolCallState is one change to a tool call's state, sent to every watcher of the session.
 type ToolCallState struct {
 	Type         ToolCallFrameType `json:"type"`
-	ToolCallID   string            `json:"tool_call_id" doc:"The call, as tool_call, tool_started and tool_ran name it."`
+	ToolCallID   string            `json:"tool_call_id" doc:"The ID of the call, as in tool_call, tool_started and tool_ran."`
 	Tool         string            `json:"tool"`
 	TurnID       string            `json:"turn_id"`
 	Status       ToolCallStatus    `json:"status"`
-	DisplayTitle string            `json:"display_title,omitempty" doc:"What the call is doing, in words for the people in the conversation, such as \"Checking the weather\": the display_title its tool was declared with, or \"Searching the web\" for the router's own search. Absent when the tool declared none."`
-	Progress     string            `json:"progress,omitempty" doc:"The last thing said about the call while it runs, such as \"Searching for flights\": a tool_update, the connector binding's pre_speech, or the question it waits on."`
+	DisplayTitle string            `json:"display_title,omitempty" doc:"A short text that tells what the call does, for example \"Checking the weather\". It is the display_title of the tool, or \"Searching the web\" for the search of the router."`
+	Progress     string            `json:"progress,omitempty" doc:"The last progress text of the running call, for example \"Searching for flights\". It comes from a tool_update, from the pre_speech of the connector binding, or from the question that a person must answer before the call continues."`
 	StartedAt    time.Time         `json:"started_at"`
-	DurationMS   int64             `json:"duration_ms" doc:"From started_at to this change; on tool_call.finished, how long the call took."`
-	ApprovedAt   *time.Time        `json:"approved_at,omitempty" doc:"When a person allowed the call."`
-	RejectedAt   *time.Time        `json:"rejected_at,omitempty" doc:"When a person declined the call, or its wait for them passed."`
-	Error        string            `json:"error,omitempty" doc:"Why a failed call failed, or what a declined one shows, such as \"Not allowed in time\"."`
-	Custom       map[string]any    `json:"custom,omitempty" doc:"The data whoever runs the call last sent with a tool_update, such as what a card under the message shows. Each update with custom replaces it whole, and it is kept once the call finishes."`
+	DurationMS   int64             `json:"duration_ms" doc:"The time from started_at to this change, in milliseconds. On tool_call.finished, it is the duration of the call."`
+	ApprovedAt   *time.Time        `json:"approved_at,omitempty" doc:"The time when a person approved the call."`
+	RejectedAt   *time.Time        `json:"rejected_at,omitempty" doc:"The time when a person declined the call, or when the wait for approval ended."`
+	Error        string            `json:"error,omitempty" doc:"The reason that the call failed, or the text that a declined call shows, for example \"Not allowed in time\"."`
+	Custom       map[string]any    `json:"custom,omitempty" doc:"The data from the last tool_update of the call, for example the content of a card under the message. Each update with custom replaces the data. The data stays after the call ends."`
 }
 
 func (*ToolCallState) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "One change to a tool call's state. Every watcher is sent tool_call.started once, " +
-		"tool_call.progress for each change while it runs or waits, and tool_call.finished once, carrying " +
-		"the call's whole state each time, so a client keeps the last one it got per tool_call_id."
+	schema.Description = "A frame with the state of a tool call. Every watcher gets tool_call.started one time, " +
+		"tool_call.progress for each change while the call runs or waits, and tool_call.finished one time. " +
+		"Each frame has the full state of the call, so a client needs only the last frame for each tool_call_id."
 	return schema
 }
 
@@ -1269,8 +1274,9 @@ type ToolCallFrameType string
 
 func (ToolCallFrameType) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "ToolCallFrameType",
-		"tool_call.started is the call's first frame, tool_call.progress one while it runs or waits, "+
-			"and tool_call.finished its last.",
+		"The kind of change. With tool_call.started, the frame is the first frame of the call. "+
+			"With tool_call.progress, the call runs or waits. "+
+			"With tool_call.finished, the frame is the last frame of the call.",
 		"tool_call.started", "tool_call.progress", "tool_call.finished")
 }
 
@@ -1279,14 +1285,15 @@ type ToolCallStatus string
 
 func (ToolCallStatus) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "ToolCallStatus",
-		"in_progress while it runs, waiting while it is held for a person's approval, and success, "+
-			"failed or cancelled once it finished. A call declined, or whose approval nobody gave in "+
-			"time, is cancelled with rejected_at.",
+		"The status of the call. With in_progress, the call runs. With waiting, a person must approve the call. "+
+			"With success, the call ended and succeeded. With failed, the call ended and failed. "+
+			"With cancelled, the call ended without a result. A call that a person declines, or does not "+
+			"approve in time, is cancelled and has rejected_at.",
 		string(session.ToolCallInProgress), string(session.ToolCallWaiting), string(session.ToolCallSuccess),
 		string(session.ToolCallFailed), string(session.ToolCallCancelled))
 }
 
-func participantOf(participant stt.Participant) frame {
+func toParticipantFrame(participant stt.Participant) frame {
 	return frame{
 		"id":      participant.ID,
 		"user_id": participant.UserID,
@@ -1301,64 +1308,60 @@ func errorText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return store.SafeLogText(refusalText(err))
+	return store.SafeLogText(socketFailure(err).Message)
 }
 
-// refusalText is what a frame tells the caller of err, as an HTTP answer would: a refusal the
-// caller can correct (refusedRequest), a start frame the router would not take (startRefused)
-// and a tool call's failure the model or the caller can correct (harness.ErrCorrectable) in
-// their own words, a turn the prompt injection screen refused in the screen's fixed words
-// without the harms it found, as the turn stores them, and any other failure only that
-// something went wrong.
-// The failure itself is kept by what reported it: the agent's log line, the socket's access
-// line or a router's request row.
-func refusalText(err error) string {
-	if errors.Is(err, policy.ErrScreenUnchecked) {
-		return screenUncheckedMessage
+// socketFailure returns the failure that a frame sends the caller for err, as an HTTP answer
+// would. A run that the screen did not check (policy.ErrScreenUnchecked) has its own code. A
+// start frame that the router refused (startRefused) and a tool call failure that the model or
+// the caller can correct (harness.ErrCorrectable) have their own words. A refusal that the
+// caller can correct (refusedRequest, or a non-internal APIError in err) has its own code. A
+// turn that the prompt injection screen refused gets the fixed words of the screen, without the
+// harms that it found, as the turn stores them. A failed model or vendor is model_failed. A
+// failed database or network is unavailable. Any other failure is only that something went
+// wrong. session.FailureCode gives the same code for a stored failure. The redactor of the
+// requests table redacts the message at its whole length, because a refusal can contain a credential that the
+// caller sent. A refusal that contains what the caller sent thus stays whole. The agent log line, the socket access line or the request row of a router
+// records the failure itself.
+func socketFailure(err error) APIError {
+	failure := internalError()
+	_, started := errors.AsType[startRefused](err)
+	answer, refused := apierr.Of(refusedRequest(err))
+	carried, carries := errors.AsType[APIError](err)
+	switch {
+	case errors.Is(err, policy.ErrScreenUnchecked):
+		failure = errRunUnchecked
+	case started || errors.Is(err, harness.ErrCorrectable):
+		failure = invalidRequest(err.Error())
+	case refused:
+		failure = answer
+	case carries && carried.Type != ErrorTypeInternal:
+		failure = carried
+	case errors.Is(err, policy.ErrScreenImages):
+		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrScreenImages.Error()}
+	case errors.Is(err, policy.ErrPromptInjection):
+		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrPromptInjection.Error()}
+	case session.VendorFailed(err):
+		failure = APIError{Type: ErrorTypeUnavailable, Code: codeModelFailed, Message: somethingWentWrong}
+	case session.DependencyFailed(err):
+		failure = unavailable(somethingWentWrong)
 	}
-	if _, refused := errors.AsType[startRefused](err); refused || errors.Is(err, harness.ErrCorrectable) {
-		return err.Error()
-	}
-	if answer, refused := apierr.Of(refusedRequest(err)); refused {
-		return answer.Message
-	}
-	if errors.Is(err, policy.ErrScreenImages) {
-		return policy.ErrScreenImages.Error()
-	}
-	if errors.Is(err, policy.ErrPromptInjection) {
-		return policy.ErrPromptInjection.Error()
-	}
-	return somethingWentWrong
+	failure.Message = store.RedactLogText(failure.Message)
+	return failure
 }
 
-// dependencyFailed reports whether err is a failure of what the router depends on rather than
-// a refusal of what the caller asked: a deadline that passed, the network, a vendor, or the
-// database. Its text names hosts, addresses, URLs, bodies and SQL, so a caller is never sent it.
-func dependencyFailed(err error) bool {
-	_, network := errors.AsType[net.Error](err)
-	_, vendor := errors.AsType[*llm.ProviderFailure](err)
-	return network || vendor || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed) ||
-		store.Transient(err)
-}
-
-// withRefusal adds the code naming a refusal to an error frame for one, so a client can tell
-// a turn the prompt injection screen refused from any other failure. Every other error frame
-// is the one it always was.
-func withRefusal(failed frame, err error) frame {
-	if errors.Is(err, policy.ErrScreenUnchecked) {
-		failed["code"] = codePromptInjectionUnchecked
-	} else if errors.Is(err, policy.ErrPromptInjection) {
-		failed["code"] = codePromptInjection
-	}
-	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
-		failed["code"] = codeInvalidImage
-	}
+// errorFrame returns the error frame of failure. The frame has the message, code and type of
+// failure, and the empty doc_url, the fields that an HTTP answer to the same failure has.
+// fields adds the fields of the socket.
+func errorFrame(failure APIError, fields frame) frame {
+	failed := frame{"type": "error", "error": failure.Message, "code": failure.Code, "error_type": failure.Type, "doc_url": ""}
+	maps.Copy(failed, fields)
 	return failed
 }
 
-// filesOf is what a settled task handed back, as a frame lists it: always a list, so a
+// cloneAttachments is what a settled task handed back, as a frame lists it: always a list, so a
 // client reading it need not tell an absent one from an empty one.
-func filesOf(files []sandbox.Attachment) []sandbox.Attachment {
+func cloneAttachments(files []sandbox.Attachment) []sandbox.Attachment {
 	if files == nil {
 		return []sandbox.Attachment{}
 	}

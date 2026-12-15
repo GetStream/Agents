@@ -12,7 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 )
 
 // lookupOrder is the tool the caller runs itself, which the tooling model reaches for on
@@ -113,7 +112,7 @@ func (s *SessionEventsSuite) TestAToolResultThatIsNotContentIsRefusedInItsWords(
 
 	refused := s.await(watching, "error")
 	s.Equal("tool", refused["context"])
-	s.Contains(refused["error"], "parts: ")
+	s.Contains(refused["error"], "the value must be a string or a list of content parts")
 }
 
 func (s *SessionEventsSuite) TestAPhotoOnRespondThatCannotBeReadIsRefusedInItsWords() {
@@ -123,7 +122,7 @@ func (s *SessionEventsSuite) TestAPhotoOnRespondThatCannotBeReadIsRefusedInItsWo
 		"type": "respond", "text": "What is this?", "images": []map[string]any{{"url": "data:image/png,abc"}},
 	}))
 
-	s.Equal("llm: image_url must be a base64 data URI", s.await(watching, "error")["error"])
+	s.Equal("the data URI of the image must be base64 encoded", s.await(watching, "error")["error"])
 }
 
 func (s *SessionEventsSuite) TestBytesOnRespondThatAreNotAnImageAreRefusedAsAnInvalidImage() {
@@ -136,7 +135,7 @@ func (s *SessionEventsSuite) TestBytesOnRespondThatAreNotAnImageAreRefusedAsAnIn
 
 	refused := s.await(watching, "error")
 	s.Equal("invalid_image", refused["code"])
-	s.Equal("llm: invalid image: the image bytes are not a JPEG, PNG, WebP or GIF. Send the image in one of those formats", refused["error"])
+	s.Equal("the image must be a JPEG, PNG, WebP or GIF", refused["error"])
 }
 
 func (s *SessionEventsSuite) TestBytesOnRespondOverHTTPThatAreNotAnImageAreRefusedAsAnInvalidImage() {
@@ -178,7 +177,7 @@ func (s *SessionEventsSuite) TestAPhotoOnRespondToAnAgentThatCannotSeeIsRefusedI
 		"type": "respond", "text": "What is this?", "images": []map[string]any{{"url": photo}},
 	}))
 
-	s.Equal(agent.ErrCannotSeeImages.Error(), s.await(watching, "error")["error"])
+	s.Equal("the agent cannot read images: add a vision skill or use an LLM that accepts images", s.await(watching, "error")["error"])
 }
 
 func (s *SessionEventsSuite) TestATurnLeftWaitingOnAToolIsHandedToTheNextSocketThatAsksForIt() {
@@ -231,7 +230,7 @@ func (s *SessionEventsSuite) TestAUsersDeviceCannotMakeTheAgentSpeakWordsTheMode
 
 	refused := s.await(watching, "error")
 	s.Equal("command", refused["context"])
-	s.Contains(refused["error"], "server-side only")
+	s.Contains(refused["error"], "a client device cannot send say")
 	// Speech reaches the voice asynchronously: a line said after it shows the refused one never came.
 	next := "next, " + s.utils.uuid()
 	s.Require().Equal(http.StatusNoContent, backend.do(http.MethodPost,
@@ -242,24 +241,24 @@ func (s *SessionEventsSuite) TestAUsersDeviceCannotMakeTheAgentSpeakWordsTheMode
 }
 
 func (s *SessionEventsSuite) TestAGuestsDeviceCannotMakeTheAgentSpeak() {
-	s.assertSayIsRefusedTo(s.guestClient)
+	s.assertSayIsRefusedTo(s.guestClient, s.guestClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true)}))
 }
 
+// An anonymous device sends say on a written session of its own: say is refused a device whatever the session.
 func (s *SessionEventsSuite) TestAnAnonymousDeviceCannotMakeTheAgentSpeak() {
-	s.assertSayIsRefusedTo(s.anonymousClient)
+	s.assertSayIsRefusedTo(s.anonymousClient, s.anonymousClient.createSession(CreateSessionRequest{}))
 }
 
-// assertSayIsRefusedTo has device open a call of its own, send say on its socket and be refused it
+// assertSayIsRefusedTo has device send say on the socket of its session opened and be refused it
 // as server-side only.
-func (s *SessionEventsSuite) assertSayIsRefusedTo(device *testClient) {
-	opened := device.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+func (s *SessionEventsSuite) assertSayIsRefusedTo(device *testClient, opened Session) {
 	watching := device.opens("/v1/agents/sessions/" + opened.Id + "/events")
 
 	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": "one moment, " + s.utils.uuid()}))
 
 	refused := s.await(watching, "error")
 	s.Equal("command", refused["context"])
-	s.Contains(refused["error"], "server-side only")
+	s.Contains(refused["error"], "a client device cannot send say")
 }
 
 func (s *SessionEventsSuite) TestTheCallDoesNotOutliveASocketThatEndsIt() {
@@ -331,21 +330,21 @@ func (s *SessionEventsSuite) TestABinaryFrameThatIsNotJSONIsRefusedWithPolicyVio
 func (s *SessionEventsSuite) TestACommandOfAnUnknownTypeIsReportedAndTheSocketStaysOpen() {
 	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
 
-	s.unknownCommandLeavesTheSocketOpen(watching, websocket.TextMessage, `{"type":"nope"}`, `unknown command "nope"`)
+	s.unknownCommandLeavesTheSocketOpen(watching, websocket.TextMessage, `{"type":"nope"}`, `the command "nope" does not exist`)
 }
 
 // A command in a binary frame is read as one in a text frame.
 func (s *SessionEventsSuite) TestACommandInABinaryFrameIsReportedAndTheSocketStaysOpen() {
 	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
 
-	s.unknownCommandLeavesTheSocketOpen(watching, websocket.BinaryMessage, `{"type":"nope"}`, `unknown command "nope"`)
+	s.unknownCommandLeavesTheSocketOpen(watching, websocket.BinaryMessage, `{"type":"nope"}`, `the command "nope" does not exist`)
 }
 
 // An object with no type is a command of no type: reported, not refused.
 func (s *SessionEventsSuite) TestAnObjectWithNoTypeIsReportedAndTheSocketStaysOpen() {
 	watching := s.watch(s.inWriting(CreateSessionRequest{}).Id)
 
-	s.unknownCommandLeavesTheSocketOpen(watching, websocket.TextMessage, `{}`, `unknown command ""`)
+	s.unknownCommandLeavesTheSocketOpen(watching, websocket.TextMessage, `{}`, `the command "" does not exist`)
 }
 
 // An object whose type is not a string cannot be read as a command and is refused.
@@ -365,7 +364,7 @@ func (s *SessionEventsSuite) TestACallerThatClosesTheSocketIsAnsweredWithItsOwnC
 
 	read, ended := s.socketEnd(watching)
 
-	s.Empty(read)
+	s.Empty(afterJoined(read))
 	s.closedWith(ended, websocket.CloseGoingAway)
 }
 

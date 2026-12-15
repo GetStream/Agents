@@ -3,22 +3,27 @@ package simulations
 
 import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/controller"
 )
 
-// Register mounts the simulation operations on api.
-func Register(api *humabind.API, d Deps) {
-	storeAPI := api.With(humabind.Require(d.Store() != nil, controller.ErrNoSimulations))
-	runAPI := storeAPI.With(humabind.Require(d.Runner() != nil, controller.ErrCannotRunSimulations))
+// Register mounts the simulation operations on route (under /v1/agents).
+func Register(route *routing.Router, d Deps) {
+	store := route.With(humabind.Require(d.Store() != nil, controller.ErrNoSimulations))
+	run := store.With(humabind.Require(d.Runner() != nil, controller.ErrCannotRunSimulations))
 
-	humabind.Get(storeAPI, "/v1/agents/simulations", controller.ListSimulations{Deps: d})
-	humabind.Post(storeAPI, "/v1/agents/simulations", controller.CreateSimulation{Deps: d})
-	humabind.Get(storeAPI, "/v1/agents/simulations/{id}", controller.GetSimulation{Deps: d})
-	humabind.Put(storeAPI, "/v1/agents/simulations/{id}", controller.UpdateSimulation{Deps: d})
-	humabind.Delete(storeAPI, "/v1/agents/simulations/{id}", controller.DeleteSimulation{Deps: d})
-	humabind.Get(storeAPI, "/v1/agents/simulation-runs", controller.ListSimulationRuns{Deps: d})
-	humabind.Get(storeAPI, "/v1/agents/simulation-runs/{id}", controller.GetSimulationRun{Deps: d})
+	store.Prefix("/simulations").Group(func(route *routing.Router) {
+		route.Get("/", controller.ListSimulations{Deps: d})
+		route.Post("/", controller.CreateSimulation{Deps: d})
+		route.Get("/{id}", controller.GetSimulation{Deps: d})
+		route.Put("/{id}", controller.UpdateSimulation{Deps: d})
+		route.Delete("/{id}", controller.DeleteSimulation{Deps: d})
+	})
+	store.Prefix("/simulation-runs").Group(func(route *routing.Router) {
+		route.Get("/", controller.ListSimulationRuns{Deps: d})
+		route.Get("/{id}", controller.GetSimulationRun{Deps: d})
+	})
 
-	humabind.Post(runAPI, "/v1/agents/simulations/{id}/run", controller.RunSimulation{Deps: d})
-	humabind.Post(runAPI, "/v1/agents/simulation-runs/{id}/cancel", controller.CancelSimulationRun{Deps: d})
+	run.Post("/simulations/{id}/run", controller.RunSimulation{Deps: d})
+	run.Post("/simulation-runs/{id}/cancel", controller.CancelSimulationRun{Deps: d})
 }

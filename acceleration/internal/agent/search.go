@@ -66,7 +66,7 @@ func (a *Agent) searchAnswer(ctx context.Context, turnID, query string) (string,
 // conversation cannot happen without: the tool is simply not offered, and the agent answers
 // out of what it knows the way it did before any of this existed.
 func (a *Agent) startSearching(ctx context.Context) {
-	if a.options.Search == nil || a.options.SearchTarget == "" {
+	if a.options.Search == nil || a.options.SearchTarget == "" || !a.options.Search.HasReady() {
 		return
 	}
 
