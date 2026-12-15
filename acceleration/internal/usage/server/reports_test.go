@@ -253,7 +253,7 @@ func (s *ServerSuite) TestACursorThatDoesNotDecodeIsRefusedWithoutTheDecodersTex
 	}
 }
 
-// validationFailed is the 400 a report answers for a query parameter it cannot read.
+// validationFailed is the 400 a report answers for a date, range, limit or tier it refuses.
 func validationFailed(detail string) failure {
 	return failure{Status: http.StatusBadRequest, Code: "validation_failed", Detail: detail}
 }
@@ -264,6 +264,8 @@ func (s *ServerSuite) TestAReportRefusesADayThatIsNotADate() {
 		"from=11/02/2026&to=2026-11-03":           "from must be a date as YYYY-MM-DD, such as 2026-12-01",
 		"from=2026-11-02&to=2026-11-03T00:00:00Z": "to must be a date as YYYY-MM-DD, such as 2026-12-31",
 		"from=2026-11-02&to=2026-13-01":           "to must be a date as YYYY-MM-DD, such as 2026-12-31",
+		"from=2026-11-2&to=2026-11-03":            "from must be a date as YYYY-MM-DD, such as 2026-12-01",
+		"from=2026-11-02&to=2026-11-3":            "to must be a date as YYYY-MM-DD, such as 2026-12-31",
 		"from=0000-01-01&to=0000-01-02":           "from must be a date as YYYY-MM-DD, such as 2026-12-01",
 		"from=0000-12-31&to=0001-01-01":           "from must be a date as YYYY-MM-DD, such as 2026-12-01",
 		"from=0001-01-01&to=0000-12-31":           "to must be a date as YYYY-MM-DD, such as 2026-12-31",

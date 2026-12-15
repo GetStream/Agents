@@ -13,7 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 )
 
-// codeValidationFailed is the code of a report's query parameter that it cannot read.
+// codeValidationFailed is the code of a report's date, range, limit or tier that it refuses.
 const codeValidationFailed = errcode.ValidationFailed
 
 // reportNote ends the description of every report.
@@ -30,7 +30,7 @@ func (s *Server) registerReports(api huma.API) {
 		Summary: "List the usage of every organization per UTC day",
 		Description: "Sums the usage events of each UTC day in the range between from and to. Each row is one organization, app, " +
 			"provider, model, byok and organization_tier, sorted by day, then by those fields in the order listed. A day with " +
-			"no usage has no rows." + reportNote,
+			"no usage has no rows. The totals of a past day can still grow, because events can arrive after the day ends." + reportNote,
 		Tags: []string{tag}, Security: security, Errors: failures,
 	}, s.listUsageDays)
 	huma.Register(api, huma.Operation{

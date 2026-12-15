@@ -231,6 +231,7 @@ func (c *Client) Teams(ctx context.Context, organization string) (Teams, error) 
 }
 
 // UsageDays reads one page of every organization's usage per UTC day.
+// The totals of a past day can still grow, because events can arrive after the day ends.
 // It sends tier to keep only that tier's rows, and sends nothing when tier is empty.
 func (c *Client) UsageDays(ctx context.Context, query DayQuery, tier string) (UsageDayPage, error) {
 	values := query.Values()
