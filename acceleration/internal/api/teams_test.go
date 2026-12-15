@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -189,7 +188,7 @@ func (s *AgentTeamsSuite) TestARefusalOfHeldTeamsStandsWhileStreamCannotBeAskedA
 	for range 3 {
 		status, message := anya.failure(http.MethodPost, "/v1/agents/sessions", s.naming(config))
 		s.Equal(http.StatusNotFound, status, message)
-		s.Equal(errUnknownConfig.Message, message)
+		s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", config.Id), message)
 	}
 	s.Equal(asked+1, s.teamReads(), "a failed read counts as the one ask of userteams.Recheck")
 }
@@ -197,14 +196,14 @@ func (s *AgentTeamsSuite) TestARefusalOfHeldTeamsStandsWhileStreamCannotBeAskedA
 func (s *AgentTeamsSuite) TestAConfigOfAnotherTeamIsAnsweredAsAnUnknownOne() {
 	anya := s.inTeams("red")
 
-	status, payload := anya.call(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("blue")))
-	unknownStatus, unknown := anya.call(http.MethodPost, "/v1/agents/sessions", s.naming(AgentConfig{Id: s.utils.uuid()}))
+	blue, missingID := s.configOf("blue"), s.utils.uuid()
+	status, refused := anya.failureDetail(http.MethodPost, "/v1/agents/sessions", s.naming(blue))
+	missingStatus, missing := anya.failureDetail(http.MethodPost, "/v1/agents/sessions", s.naming(AgentConfig{Id: missingID}))
 
-	s.Equal(http.StatusNotFound, status, string(payload))
-	s.Equal(unknownStatus, status)
-	var refused, missing ErrorResponse
-	s.Require().NoError(json.Unmarshal(payload, &refused))
-	s.Require().NoError(json.Unmarshal(unknown, &missing))
+	s.Equal(http.StatusNotFound, status, refused.Message)
+	s.Equal(missingStatus, status)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", missingID), missing.Message)
+	missing.Message = fmt.Sprintf("the agent config with ID %q does not exist", blue.Id)
 	s.Equal(missing, refused, "the same answer as a config that does not exist")
 }
 
@@ -377,12 +376,12 @@ func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomerReadsItsUsersTeamsTher
 	asked := s.teamReads()
 
 	s.Equal(http.StatusCreated, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
-	status, payload := anya.call(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("blue")))
-	_, unknown := anya.call(http.MethodPost, "/v1/agents/sessions", s.naming(AgentConfig{Id: s.utils.uuid()}))
-	s.Equal(http.StatusNotFound, status, string(payload))
-	var refused, missing ErrorResponse
-	s.Require().NoError(json.Unmarshal(payload, &refused))
-	s.Require().NoError(json.Unmarshal(unknown, &missing))
+	blue, missingID := s.configOf("blue"), s.utils.uuid()
+	status, refused := anya.failureDetail(http.MethodPost, "/v1/agents/sessions", s.naming(blue))
+	_, missing := anya.failureDetail(http.MethodPost, "/v1/agents/sessions", s.naming(AgentConfig{Id: missingID}))
+	s.Equal(http.StatusNotFound, status, refused.Message)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", missingID), missing.Message)
+	missing.Message = fmt.Sprintf("the agent config with ID %q does not exist", blue.Id)
 	s.Equal(missing, refused, "the same answer as a config that does not exist")
 	s.Equal(http.StatusCreated, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("")), nil))
 	s.Equal(http.StatusNotFound, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
@@ -413,12 +412,12 @@ func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomerWithNoPinReadsItsUsers
 	asked := s.teamReadsOn(suiteStreamKey)
 
 	s.Equal(http.StatusCreated, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
-	status, payload := anya.call(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("blue")))
-	_, unknown := anya.call(http.MethodPost, "/v1/agents/sessions", s.naming(AgentConfig{Id: s.utils.uuid()}))
-	s.Equal(http.StatusNotFound, status, string(payload))
-	var refused, missing ErrorResponse
-	s.Require().NoError(json.Unmarshal(payload, &refused))
-	s.Require().NoError(json.Unmarshal(unknown, &missing))
+	blue, missingID := s.configOf("blue"), s.utils.uuid()
+	status, refused := anya.failureDetail(http.MethodPost, "/v1/agents/sessions", s.naming(blue))
+	_, missing := anya.failureDetail(http.MethodPost, "/v1/agents/sessions", s.naming(AgentConfig{Id: missingID}))
+	s.Equal(http.StatusNotFound, status, refused.Message)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", missingID), missing.Message)
+	missing.Message = fmt.Sprintf("the agent config with ID %q does not exist", blue.Id)
 	s.Equal(missing, refused, "the same answer as a config that does not exist")
 	s.Equal(http.StatusCreated, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("")), nil))
 	s.Equal(http.StatusNotFound, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
@@ -434,7 +433,7 @@ func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomersForkIsCheckedAgainstI
 	status, message := anya.failure(http.MethodPost, "/v1/agents/sessions/"+parent.Id+"/fork", ForkSessionRequest{ConfigId: &blue.Id})
 
 	s.Equal(http.StatusNotFound, status, message)
-	s.Equal(errUnknownConfig.Message, message)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", blue.Id), message)
 	s.Equal(http.StatusCreated, anya.do(http.MethodPost, s.forking(parent.Id), s.offRecord(), nil))
 }
 
@@ -498,7 +497,7 @@ func (s *AgentTeamsSuite) TestAForkNamingAConfigOfAnotherTeamIsAnsweredAsAnUnkno
 	status, message := anya.failure(http.MethodPost, "/v1/agents/sessions/"+parent.Id+"/fork", ForkSessionRequest{ConfigId: &blue.Id})
 
 	s.Equal(http.StatusNotFound, status, message)
-	s.Equal(errUnknownConfig.Message, message)
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", blue.Id), message)
 }
 
 func (s *AgentTeamsSuite) TestASocketSessionWithAConfigOfAnotherTeamIsRefused() {
@@ -513,7 +512,7 @@ func (s *AgentTeamsSuite) TestASocketSessionWithAConfigOfAnotherTeamIsRefused() 
 	s.Require().NoError(connection.ReadJSON(&refused))
 
 	s.Equal("error", refused["type"], "%v", refused)
-	s.Equal(errUnknownConfig.Message, refused["error"])
+	s.Equal(fmt.Sprintf("the agent config with ID %q does not exist", config.Id), refused["error"])
 }
 
 // A conversation carried on in another process is checked again: its user moved to another
