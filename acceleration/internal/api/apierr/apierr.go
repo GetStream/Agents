@@ -188,10 +188,16 @@ func (e APIError) MarshalJSON() ([]byte, error) {
 		Message:         e.Message,
 		Type:            e.Type,
 		Code:            e.Code,
+		DocURL:          e.DocURL(),
 		ExceptionFields: e.ExceptionFields(),
 		Context:         e.context(),
 	}})
 	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), err
+}
+
+// DocURL is the section of the error codes page that explains the failure's code.
+func (e APIError) DocURL() string {
+	return errcode.DocURL(e.Code)
 }
 
 // context is what the failure's code adds to it, nil when it adds nothing.
@@ -224,7 +230,7 @@ type ErrorDetail struct {
 	Message         string            `json:"message" doc:"The description of the failure, for a person. The text can change. A program must use code."`
 	Type            ErrorType         `json:"type"`
 	Code            string            `json:"code" doc:"The code of the failure, for a program: each code is explained at https://getstream.io/agents/docs/api/errors/, and a client must handle a code that is not there."`
-	DocURL          string            `json:"doc_url" format:"uri" deprecated:"true" doc:"Deprecated: always empty."`
+	DocURL          string            `json:"doc_url" format:"uri" doc:"The section of the error codes page that explains the code."`
 	ExceptionFields map[string]string `json:"exception_fields,omitempty" doc:"The fields of the request that caused the failure, with any code. Each key is the path of a field in the request JSON, with dots between the parts. An array index is a part, for example skills.0.name. The path of a query parameter starts with \"query.\", for example query.limit. Each value is a text to show at that field, usually a sentence for a person."`
 	Context         *ErrorContext     `json:"context,omitempty" doc:"More data about the failure. Only some codes have it. The description of each field gives its code."`
 }
