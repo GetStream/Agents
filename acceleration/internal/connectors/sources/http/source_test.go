@@ -657,7 +657,7 @@ func (s *SourceSuite) TestTheDigestCoversEveryFieldOfTheTool() {
 		"path":        func(t *core.HTTPTool) { t.Path = "/v2/forecast/{city}" },
 		"read_only":   func(t *core.HTTPTool) { t.ReadOnly = true },
 		"accepted":    func(t *core.HTTPTool) { t.Accepted = map[string]string{"$.ok": "true"} },
-		"a flag":      func(t *core.HTTPTool) { t.Flags = core.BodyFlags{"unfurl_links": false} },
+		"a flag":      func(t *core.HTTPTool) { t.Flags = core.BodyFlags{unfurlLinks: false} },
 		"a parameter's type": func(t *core.HTTPTool) {
 			t.Parameters["days"] = core.HTTPParameter{Type: "number", Description: "How many days."}
 		},
@@ -708,7 +708,7 @@ func (s *SourceSuite) TestAToolWithoutAcceptedOrFlagsKeepsItsDigestFromMain() {
 func (s *SourceSuite) TestTheDigestCoversTheValuesOfAcceptedAndFlags() {
 	tool := func(accepted string, flag bool) core.HTTPTool {
 		return core.HTTPTool{Name: "post", Description: "Posts.", Method: http.MethodPost, Path: "/post",
-			Accepted: map[string]string{"$.ok": accepted}, Flags: core.BodyFlags{"unfurl_links": flag}}
+			Accepted: map[string]string{"$.ok": accepted}, Flags: core.BodyFlags{unfurlLinks: flag}}
 	}
 	base, err := ToolSchemaDigest(tool("true", false))
 	s.Require().NoError(err)

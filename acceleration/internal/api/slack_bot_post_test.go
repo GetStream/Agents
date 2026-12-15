@@ -10,8 +10,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+// botPostToolName is the post tool's name in the slack_bot manifest.
+const botPostToolName = "post_message_as_bot"
+
 // botPostTool is the name the model calls the post tool by: the binding is named slack.
-const botPostTool = "slack" + mcp.Separator + "post_message_as_bot"
+const botPostTool = "slack" + mcp.Separator + botPostToolName
 
 // When its binding names the post tool, the agent can post a report to another channel. The
 // session sends it with the bot's token and asks nobody first.
@@ -100,7 +103,7 @@ func (s *SlackChannelSuite) TestThePostToolBesideSlackMustWaitForApproval() {
 		`can send data out with no person's approval: take them out of this config, or add to each binding's `+
 		`require_approval its tools that do not only read: "slack" post_message_as_bot`, failure.Message)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
-		s.posting(approving(s.postBinding(), "post_message_as_bot"), slack), nil))
+		s.posting(approving(s.postBinding(), botPostToolName), slack), nil))
 }
 
 // posting returns the suite's config body, with the posting model and the given bindings.
