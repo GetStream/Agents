@@ -5,6 +5,7 @@ package ledger
 import (
 	"context"
 	"encoding/json"
+	"math"
 
 	"github.com/uptrace/bun"
 )
@@ -22,16 +23,17 @@ func (l *Ledger) CreditDaysRowsRead(ctx context.Context, filter CreditDayFilter)
 
 type planNode struct {
 	Relation string     `json:"Relation Name"`
-	Rows     int64      `json:"Actual Rows"`
-	Removed  int64      `json:"Rows Removed by Filter"`
-	Loops    int64      `json:"Actual Loops"`
+	Rows     float64    `json:"Actual Rows"`
+	Removed  float64    `json:"Rows Removed by Filter"`
+	Loops    float64    `json:"Actual Loops"`
 	Plans    []planNode `json:"Plans"`
 }
 
+// Postgres 19 writes the row counts as fractions such as 6.00; Postgres 16 writes whole numbers.
 func (n planNode) read(table string) int64 {
 	var total int64
 	if n.Relation == table {
-		total = (n.Rows + n.Removed) * n.Loops
+		total = int64(math.Round((n.Rows + n.Removed) * n.Loops))
 	}
 	for _, child := range n.Plans {
 		total += child.read(table)
