@@ -30,6 +30,15 @@ func (s *StreamEdgeSuite) loopbackPeer() *webrtc.PeerConnection {
 	})
 	media := &webrtc.MediaEngine{}
 	s.Require().NoError(media.RegisterDefaultCodecs())
+	s.Require().NoError(media.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    "audio/red",
+			ClockRate:   48000,
+			Channels:    2,
+			SDPFmtpLine: "111/111",
+		},
+		PayloadType: 63,
+	}, webrtc.RTPCodecTypeAudio))
 	registry := &interceptor.Registry{}
 	s.Require().NoError(webrtc.RegisterDefaultInterceptors(media, registry))
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(media),

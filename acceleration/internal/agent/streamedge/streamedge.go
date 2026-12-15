@@ -554,7 +554,7 @@ func (e *Edge) voice() (*sfu_models.TrackInfo, *track.Local, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return info, voice, nil
+	return voice.TrackInfo(), voice, nil
 }
 
 // voiceTrack is the agent's Opus track, with the SFU's reports on it counted.
@@ -570,7 +570,7 @@ func (e *Edge) voiceTrack(info *sfu_models.TrackInfo) (*track.Local, error) {
 		MimeType:  webrtc.MimeTypeOpus,
 		ClockRate: opusSampleRate,
 		Channels:  opusNegotiatedChannels,
-	}, reports)
+	}, reports, track.WithRedTranscodingEnabledForAudio())
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("streamedge: build audio track: %w", err))
 	}
