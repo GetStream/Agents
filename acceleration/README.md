@@ -2670,7 +2670,7 @@ What each organization did with Agents lives in six places:
 | `GET /v1/ops/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
 | `GET /v1/ops/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
 | `GET /v1/manage/usage` | Every organization: one item per UTC day, organization, app, provider, model, `byok` and tier, with what it was charged, the vendor cost and the tokens, by cursor | What the usage service keeps |
-| `GET /v1/manage/credits` | Every organization: one item per UTC day and credit kind, with the amount and the number of entries, by cursor | What the usage service keeps |
+| `GET /v1/manage/credits` | Every organization: one item per UTC day, organization and credit kind, with the amount and the number of entries, by cursor | What the usage service keeps |
 | The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
 
 The two reports read the usage service and need an `activity:read` or `manage` management JWT. The public
