@@ -1,6 +1,6 @@
 # internal/connectors/schemes/oauth2cc
 
-The `oauth2_client_credentials` scheme: the OAuth 2.0 client credentials grant (RFC 6749 §4.4), one implementation for every provider a manifest describes. A connection the app owns gets its tokens from a client id and secret, with no person to consent: Salesforce's connected app with a «Run As» user is the first (`providers/salesforce.yaml`), whose grant goes to the org's My Domain (`my_domain`, `scheme_endpoints`). T24 of AI-816 (AI-847). It is the second scheme added after the four the branch had, and it touches no file in `core/`.
+The `oauth2_client_credentials` scheme: the OAuth 2.0 client credentials grant (RFC 6749 §4.4), one implementation for every provider a manifest describes. A connection the app owns gets its tokens from a client id and secret, with no person to consent: Salesforce's connected app with a «Run As» user is the first (`providers/salesforce.yaml`), whose grant goes to the org's My Domain (`my_domain`, `scheme_endpoints`). T24 of AI-816 (AI-847). It is the second scheme added after the four the branch had.
 
 ## Flow
 
