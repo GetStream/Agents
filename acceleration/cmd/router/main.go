@@ -2061,11 +2061,11 @@ const drainPoll = 250 * time.Millisecond
 
 // metricsLinger is how long a draining router whose metrics address is its own keeps serving
 // them after it has ended its sessions and finished its last writes. Prometheus scrapes a
-// hosted router every 15 s (the chart's ServiceMonitor interval), and the Datadog Agent runs its
+// hosted router every 30 s (the chart's ServiceMonitor interval), and the Datadog Agent runs its
 // checks every 15 s by default
 // (https://docs.datadoghq.com/developers/custom_checks/write_agent_check/#collection-interval),
 // so two scrapes of each read what the router counted last.
-const metricsLinger = 30 * time.Second
+const metricsLinger = 60 * time.Second
 
 // stopServing stops taking work, then lets what is running finish.
 //
