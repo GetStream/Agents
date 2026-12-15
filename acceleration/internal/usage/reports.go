@@ -13,8 +13,8 @@ const (
 	PathCreditDays = "/v1/reports/credit-days"
 )
 
-// The tiers a usage report can be narrowed to: the verification state the router records on
-// each event.
+// The tiers a usage report can be narrowed to: the two the gateway sends, from the organization's Agents
+// verification. An event recorded with no tier has `default`, which only the unfiltered report returns.
 const (
 	TierVerified    = "verified"
 	TierNotVerified = "not-verified"
@@ -55,7 +55,7 @@ type UsageDay struct {
 	Provider         string `json:"provider"`
 	Model            string `json:"model"`
 	BYOK             bool   `json:"byok" doc:"If true, the work ran on the organization's own provider key."`
-	OrganizationTier string `json:"organization_tier" doc:"The tier of the organization on the day, as the router recorded it on each event, such as verified or not-verified."`
+	OrganizationTier string `json:"organization_tier" doc:"The tier recorded on the events, such as verified or not-verified, or default when none was known. A day with events of more than one tier has one item for each tier."`
 	ChargedMicros    int64  `json:"charged_micros" doc:"What the organization was charged for the billable events, in micros of a US dollar."`
 	VendorCostMicros int64  `json:"vendor_cost_micros" doc:"What the vendor charged for all the events, billable or not, in micros of a US dollar."`
 	InputTokens      int64  `json:"input_tokens" doc:"The input tokens, without cached input tokens and tokens written to the cache."`

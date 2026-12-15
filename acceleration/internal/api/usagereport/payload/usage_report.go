@@ -13,7 +13,7 @@ type UsageDay struct {
 	Provider         string `json:"provider" doc:"The provider that did the work. It is empty for work that has no provider."`
 	Model            string `json:"model" doc:"The model that did the work. It is empty for work that has no model."`
 	Byok             bool   `json:"byok" doc:"If true, the work ran on the organization's own provider key."`
-	OrganizationTier string `json:"organization_tier" doc:"The tier of the organization on the day, such as verified or not-verified."`
+	OrganizationTier string `json:"organization_tier" doc:"The tier recorded on the events, such as verified or not-verified, or default when none was known. A day with events of more than one tier has one item for each tier."`
 	ChargedMicros    int64  `json:"charged_micros" doc:"What the organization was charged for the billable work, in micros of a US dollar."`
 	VendorCostMicros int64  `json:"vendor_cost_micros" doc:"What the provider charged for all the work, billable or not, in micros of a US dollar."`
 	InputTokens      int64  `json:"input_tokens" doc:"The input tokens, without cached input tokens and tokens written to the cache."`

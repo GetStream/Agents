@@ -1003,7 +1003,7 @@ components:
         organization_id:
           type: string
         organization_tier:
-          description: The tier of the organization on the day, as the router recorded it on each event, such as verified or not-verified.
+          description: The tier recorded on the events, such as verified or not-verified, or default when none was known. A day with events of more than one tier has one item for each tier.
           type: string
         output_tokens:
           format: int64
