@@ -12,7 +12,7 @@ type CreditDay struct {
 // CreditDayPage is a page of every organization's credit per UTC day.
 type CreditDayPage struct {
 	Items      []CreditDay `json:"items" nullable:"false" doc:"One item for each UTC day, organization and credit kind, sorted by day, then organization, then kind."`
-	HasMore    bool        `json:"has_more" doc:"True if another page follows. Then next_cursor is set."`
+	HasMore    bool        `json:"has_more" doc:"If true, another page follows and next_cursor is set."`
 	NextCursor *string     `json:"next_cursor,omitempty" doc:"The cursor of the next page. Set it as cursor, with the same from and to. It is absent on the last page."`
 }
 

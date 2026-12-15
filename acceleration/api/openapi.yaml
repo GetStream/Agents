@@ -4965,7 +4965,7 @@ components:
     CreditDayPage:
       properties:
         has_more:
-          description: True if another page follows. Then next_cursor is set.
+          description: If true, another page follows and next_cursor is set.
           type: boolean
         items:
           description: One item for each UTC day, organization and credit kind, sorted by day, then organization, then kind.
@@ -12873,7 +12873,7 @@ components:
     UsageDayPage:
       properties:
         has_more:
-          description: True if another page follows. Then next_cursor is set.
+          description: If true, another page follows and next_cursor is set.
           type: boolean
         items:
           description: One item for each day, organization, app, provider, model, byok and organization tier, sorted by day, then organization, then app, then provider, then model, then byok, then organization tier.
