@@ -25,9 +25,11 @@
 #          answered 200 and the token stopped working; login.salesforce.com's answered 302 and
 #          revoked nothing.
 #   [sfdx] forcedotcom/sfdx-core test/unit/util/sfdcUrl.test.ts at
-#          4c856aa859dbc31c3704122b8cb7342998940b64, lines 82-85, opened December 15, 2026: the My
-#          Domain hosts org62.my.salesforce.com and, for a sandbox,
-#          org62--sbox1.sandbox.my.salesforce.com.
+#          4c856aa859dbc31c3704122b8cb7342998940b64, lines 82-105, opened December 15, 2026: the My
+#          Domain hosts org62.my.salesforce.com, for a sandbox org62--sbox1.sandbox.my.salesforce.com,
+#          and org62.<kind>.my.salesforce.com for kind develop, scratch, demo, patch, trailblaze
+#          and free. A DNS label is at most 63 characters (RFC 1035 §2.3.4) and does not end in a
+#          hyphen (RFC 952, assumption 1).
 id: salesforce
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration; 3 adds oauth2_client_credentials and
@@ -54,7 +56,7 @@ inputs:
       Only for client credentials. The host of your org, such as acme.my.salesforce.com, or
       acme--uat.sandbox.my.salesforce.com for a sandbox. Salesforce shows it in Setup under My
       Domain.
-    pattern: '[a-zA-Z0-9][a-zA-Z0-9-]*(\.sandbox)?\.my\.salesforce\.com'
+    pattern: '[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.(sandbox|develop|scratch|demo|patch|trailblaze|free))?\.my\.salesforce\.com'
     optional: true
 vars:
   login_host:

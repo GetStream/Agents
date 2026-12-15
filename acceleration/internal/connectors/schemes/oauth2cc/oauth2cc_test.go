@@ -683,9 +683,27 @@ func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesOnlyAMyDomain() {
 	for _, value := range []string{"", "evil.example.com", "acme.my.salesforce.com.evil.example", "acme.my.salesforce.com/x",
 		"acme.my.salesforce.com:8443", "user@acme.my.salesforce.com", "https://acme.my.salesforce.com", "127.0.0.1",
 		".my.salesforce.com", "-acme.my.salesforce.com", "acme.my.salesforce.com.", "acme.evil.my.salesforce.com",
-		"acme.sandbox.my.salesforce.com.evil.example", "acme.my.salesforce.com\n", "acme.my-salesforce.com"} {
+		"acme.sandbox.my.salesforce.com.evil.example", "acme.my.salesforce.com\n", "acme.my-salesforce.com",
+		"acme-.my.salesforce.com", "acme-.sandbox.my.salesforce.com", strings.Repeat("a", 64) + ".my.salesforce.com",
+		strings.Repeat("a", 64) + ".develop.my.salesforce.com", "acme.other.my.salesforce.com", "acme.sandbox.develop.my.salesforce.com"} {
 		_, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
-		s.EqualError(err, `inputs.my_domain must match the pattern "[a-zA-Z0-9][a-zA-Z0-9-]*(\\.sandbox)?\\.my\\.salesforce\\.com"`, value)
+		s.EqualError(err, `inputs.my_domain must match the pattern "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.(sandbox|develop|scratch|demo|patch|trailblaze|free))?\\.my\\.salesforce\\.com"`, value)
+	}
+}
+
+// Every host form Salesforce gives an org is taken, so a real org can connect: production, a
+// sandbox, and a developer, scratch, demo, patch, trailblaze or free org, with a first label
+// from one character to the 63 a DNS label holds.
+func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesEveryFormOfAMyDomain() {
+	m := salesforceManifest(s.T())
+	for _, value := range []string{"a.my.salesforce.com", "acme.my.salesforce.com", "acme-uat.my.salesforce.com",
+		"acme--uat.sandbox.my.salesforce.com", "acme.develop.my.salesforce.com", "acme.scratch.my.salesforce.com",
+		"acme.demo.my.salesforce.com", "acme.patch.my.salesforce.com", "acme.trailblaze.my.salesforce.com",
+		"acme.free.my.salesforce.com", strings.Repeat("a", 63) + ".my.salesforce.com",
+		"a" + strings.Repeat("-", 61) + "a.sandbox.my.salesforce.com"} {
+		resolved, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+		s.Require().NoError(err, value)
+		s.Equal("https://"+value+"/services/oauth2/token", resolved.Endpoints["token"], value)
 	}
 }
 

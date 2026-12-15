@@ -279,14 +279,14 @@ func (s *ConnectionToolsSuite) TestASalesforceClientCredentialsConnectionTakesOn
 	for _, value := range []string{"evil.example.com", "user@acme.my.salesforce.com"} {
 		status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections", withScheme(oauth2cc.Name, "my_domain", value))
 		s.Equal(http.StatusBadRequest, status, value)
-		s.Equal(ErrorDetail{Message: `inputs.my_domain must match the pattern "[a-zA-Z0-9][a-zA-Z0-9-]*(\\.sandbox)?\\.my\\.salesforce\\.com"`,
+		s.Equal(ErrorDetail{Message: `inputs.my_domain must match the pattern "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.(sandbox|develop|scratch|demo|patch|trailblaze|free))?\\.my\\.salesforce\\.com"`,
 			Type: failure.Type, Code: "invalid_request", DocURL: failure.DocURL}, failure, value)
 	}
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", withScheme(oauth2cc.Name))
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(`inputs.my_domain is required when auth_scheme is "oauth2_client_credentials"`, failure)
 
-	for _, value := range []string{"acme.my.salesforce.com", "acme--uat.sandbox.my.salesforce.com"} {
+	for _, value := range []string{"acme.my.salesforce.com", "acme--uat.sandbox.my.salesforce.com", "acme.develop.my.salesforce.com"} {
 		var created Connection
 		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 			withScheme(oauth2cc.Name, "my_domain", value), &created), value)
