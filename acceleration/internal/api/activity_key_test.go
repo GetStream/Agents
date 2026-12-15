@@ -11,7 +11,7 @@ import (
 )
 
 // ActivityKeySuite verifies scoped Management API tokens: activity:read reaches the two
-// activity routes (with current or previous rotated signing key) and is refused 403 on
+// activity routes and the usage route (with current or previous rotated signing key) and is refused 403 on
 // manage-only routes, while manage reaches all /v1/manage/* routes.
 type ActivityKeySuite struct {
 	RouterSuite
@@ -90,6 +90,17 @@ func (s *ActivityKeySuite) TestActivityReadScopeReachesNoOtherManageRoute() {
 	}
 	// Control: manage scope reaches them.
 	s.Equal(http.StatusOK, s.staffClient().do(http.MethodGet, "/v1/manage/use-cases", nil, nil))
+}
+
+// Defect: the 403 for the activity:read scope naming only the activity operations, so a caller
+// does not learn that the usage report is for the same scope.
+func (s *ActivityKeySuite) TestTheRefusalOfTheActivityReadScopeNamesTheOperationsItReaches() {
+	caller := s.bearer(s.manageToken(suiteManageKeyID, suiteManageKey, auth.ScopeActivityRead, "digest-job", ""))
+
+	status, message := caller.failure(http.MethodGet, "/v1/manage/status", nil)
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(`the scope claim of the management JWT does not allow this operation: use the scope "manage", or "activity:read" for the activity and usage operations`, message)
 }
 
 func (s *ActivityKeySuite) refused(caller *testClient, method, path string, wantStatus int) {
