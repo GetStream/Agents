@@ -83,10 +83,10 @@ type inboundTotals struct {
 	// expected is how many packets the sequence numbers say were sent, received how many came,
 	// lost the shortfall of a stream (RFC 3550 A.3). received is one stream's; add sums lost.
 	expected, received, lost uint64
-	// inOrder are the packets that moved the sequence on, the ones the decoder decodes; frames
-	// are the buffers the decoder handed out. Each in-order packet is one buffer, so the rest
-	// are buffers the decoder made up for packets that never came.
-	inOrder, frames uint64
+	// inOrder are the packets that moved the sequence on, recovered are late primary packets
+	// accepted inside the bounded reorder window, and frames are the buffers the decoder
+	// handed out. Each decoded primary packet is one buffer, so the rest are concealed.
+	inOrder, recovered, frames uint64
 	// jitterSum is the jitter estimate in seconds after each packet, summed over jitterSamples.
 	jitterSum     float64
 	jitterSamples uint64
@@ -96,6 +96,7 @@ func (t *inboundTotals) add(other inboundTotals) {
 	t.expected += other.expected
 	t.lost += other.lost
 	t.inOrder += other.inOrder
+	t.recovered += other.recovered
 	t.frames += other.frames
 	t.jitterSum += other.jitterSum
 	t.jitterSamples += other.jitterSamples
@@ -135,25 +136,30 @@ func (s *inboundStream) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
 }
 
 // readInto reads the next packet into buf/pkt without allocating a per-packet receive slice
-// when the underlying track supports Read([]byte).
-func (s *inboundStream) readInto(buf []byte, pkt *rtp.Packet) (*rtp.Packet, error) {
+// when the underlying track supports Read([]byte). It also reports whether the packet moved
+// the sequence forward (inOrder).
+func (s *inboundStream) readInto(buf []byte, pkt *rtp.Packet) (*rtp.Packet, bool, error) {
 	if raw, ok := s.source.(rtpBufferSource); ok {
 		n, _, err := raw.Read(buf)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		*pkt = rtp.Packet{}
 		if err := pkt.Unmarshal(buf[:n]); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		s.arrived(pkt.SequenceNumber, pkt.Timestamp, s.now())
-		return pkt, nil
+		inOrder := s.arrived(pkt.SequenceNumber, pkt.Timestamp, s.now())
+		return pkt, inOrder, nil
 	}
-	packet, _, err := s.ReadRTP()
-	return packet, err
+	packet, _, err := s.source.ReadRTP()
+	if err != nil {
+		return nil, false, err
+	}
+	inOrder := s.arrived(packet.SequenceNumber, packet.Timestamp, s.now())
+	return packet, inOrder, nil
 }
 
-func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) {
+func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.totals.received++
@@ -167,14 +173,15 @@ func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) {
 		s.restart(seq)
 	case ahead == 0 || ahead >= rtpSeqHalf:
 		// A duplicate or a packet older than the newest: counted already as lost or as come,
-		// and the decoder drops it.
+		// and counted as recovered only if the decoder accepts it inside its lookahead window.
 		s.sampleJitter(timestamp, at)
-		return
+		return false
 	default:
 		s.highest += uint64(ahead)
 	}
 	s.totals.inOrder++
 	s.sampleJitter(timestamp, at)
+	return true
 }
 
 // restart opens a new window at seq, keeping what the old one expected.
@@ -209,6 +216,13 @@ func (s *inboundStream) sampleJitter(timestamp uint32, at time.Time) {
 func (s *inboundStream) decoded() {
 	s.mu.Lock()
 	s.totals.frames++
+	s.mu.Unlock()
+}
+
+// recovered counts an accepted late primary packet decoded inside the bounded reorder window.
+func (s *inboundStream) recovered() {
+	s.mu.Lock()
+	s.totals.recovered++
 	s.mu.Unlock()
 }
 
@@ -353,8 +367,12 @@ func (q *mediaQuality) summary(rtt *float64) mediaSummary {
 	if totals.frames > 0 {
 		// A packet is counted in before its buffer is counted out, so a summary between the two
 		// sees more packets than buffers.
-		concealed := float64(totals.frames) - float64(totals.inOrder)
-		summary.concealed = ratio(max(concealed, 0), float64(totals.frames))
+		decoded := totals.inOrder + totals.recovered
+		var concealed float64
+		if totals.frames > decoded {
+			concealed = float64(totals.frames - decoded)
+		}
+		summary.concealed = ratio(concealed, float64(totals.frames))
 	}
 	expected, lost := q.expected, q.lost
 	if q.opened {

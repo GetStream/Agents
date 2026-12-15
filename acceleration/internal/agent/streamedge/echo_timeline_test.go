@@ -352,3 +352,103 @@ func (s *EchoSuite) TestStreamSIPGatewayDropWithoutTimestampJumpRecovers() {
 	s.T().Logf("SIP leg dropped 400 ms with consecutive WebRTC timestamps (+960): %.1f dB in 0-2 s after, %.1f dB in 2-5.6 s after", quieter1, quieter2)
 	s.Greater(quieter2, 30.0)
 }
+
+// TestBurstKeepsEchoTimeline verifies that a stalled burst of 20 frames (400 ms) delivered
+// back-to-back through opusFrameReader and the expanded audioBuffer keeps the echo timeline
+// intact without spurious Missed gaps.
+func (s *EchoSuite) TestBurstKeepsEchoTimeline() {
+	const burstStart, burstLen = 300, 20 // 400 ms stall released as a burst at 6 s
+	edge := s.sipEdge()
+	s.T().Cleanup(func() { _ = edge.speaker.Close() })
+	edge.report(&sfu_models.Participant{UserId: "sip-1", SessionId: "sip-1-session"}, true)
+
+	encoder, err := opus.NewEncoder(opus.Config{SampleRate: echocancel.SampleRate, FrameDuration: opusFrameDuration,
+		Application: opus.ApplicationVoIP})
+	s.Require().NoError(err)
+
+	track := make(packets, burstLen+4)
+	s.T().Cleanup(func() { close(track) })
+	stream := edge.quality.inbound(track, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	go edge.hearFrames(reader, stream, stt.Participant{ID: "sip-1-session", UserID: "sip-1"}, make(chan struct{}))
+
+	decoder, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(echocancel.SampleRate, 1))
+	s.Require().NoError(err)
+	phone := newPhone()
+	at, pause := 0, 0
+	var seq uint16
+	frame := make([]int16, 5760)
+	var heard, handed []int16
+	var held []*rtp.Packet
+	var heldBack [][]int16
+
+	stepped := s.counted("router_agent_echo_gap_frames_total")
+	for i := range 12 * 50 {
+		if pause > 0 {
+			pause--
+		} else if len(edge.speaker.frames) < 2 {
+			end := min(at+s.reply.SampleRate/50, len(s.reply.Samples))
+			s.Require().NoError(edge.PublishAudio(audio.PcmData{Samples: s.reply.Samples[at:end],
+				SampleRate: s.reply.SampleRate, Channels: 1}))
+			if at = end; at == len(s.reply.Samples) {
+				at, pause = 0, 10
+			}
+		}
+		sample, err := edge.speaker.NextSample(s.ctx)
+		s.Require().NoError(err)
+		played := make([]int16, echoFrameSamples)
+		if sample.Data != nil {
+			n, err := decoder.DecodeInt16(sample.Data, frame)
+			s.Require().NoError(err)
+			copy(played, frame[:n])
+		}
+		back := phone.back(played)
+		coded, err := encoder.Encode(webrtcaudio.FromInt16(back, echocancel.SampleRate, 1))
+		s.Require().NoError(err)
+		packet := &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: seq,
+			Timestamp: uint32(i) * 960}, Payload: coded[0]}
+		seq++
+
+		if i >= burstStart && i < burstStart+burstLen-1 {
+			held = append(held, packet)
+			heldBack = append(heldBack, back)
+			continue
+		}
+		if i == burstStart+burstLen-1 {
+			held = append(held, packet)
+			heldBack = append(heldBack, back)
+			for _, p := range held {
+				track <- p
+			}
+			for _, b := range heldBack {
+				select {
+				case got := <-edge.Audio():
+					s.Require().Len(got.Audio.Samples, len(b))
+					heard = append(heard, b...)
+					handed = append(handed, got.Audio.Samples...)
+				case <-time.After(5 * time.Second):
+					s.FailNow("timed out draining burst frames")
+				}
+			}
+			held, heldBack = nil, nil
+			continue
+		}
+
+		track <- packet
+		select {
+		case got := <-edge.Audio():
+			s.Require().Len(got.Audio.Samples, len(back))
+			heard = append(heard, back...)
+			handed = append(handed, got.Audio.Samples...)
+		case <-time.After(5 * time.Second):
+			s.FailNow("the edge handed the agent nothing of a packet", "packet %d", i)
+		}
+	}
+
+	s.Equal(0.0, s.counted("router_agent_echo_gap_frames_total")-stepped, "burst must not trigger echo gap frames")
+	after := float64(burstStart) / 50
+	quieter := gone(heard, handed, after, 12)
+	s.T().Logf("400 ms burst at 6 s: %.1f dB quieter from 6 s on", quieter)
+	s.Greater(quieter, 60.0)
+}

@@ -3,6 +3,8 @@ package streamedge
 import (
 	"io"
 	"math"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +49,8 @@ func (r *rawRTPSource) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
 	r.index++
 	return &pkt, nil, nil
 }
+
+func (r *rawRTPSource) SetReadDeadline(time.Time) error { return nil }
 
 func (s *ListenerSuite) encodeOpusRTP(seq uint16, timestamp uint32, toneHz float64) []byte {
 	s.T().Helper()
@@ -158,6 +162,292 @@ func (s *ListenerSuite) TestDirectOpusReaderConcealsPacketLossGap() {
 		40 * time.Millisecond,
 		60 * time.Millisecond,
 	}, pts)
+}
+
+// encodeOpusStream encodes count contiguous 20 ms frames using one stateful encoder so an
+// independent decode can be compared sample-for-sample against opusFrameReader.
+func (s *ListenerSuite) encodeOpusStream(startSeq uint16, startTS uint32, count int) [][]byte {
+	s.T().Helper()
+	enc, err := gopus.NewEncoder(gopus.EncoderConfig{
+		SampleRate:  stt.SampleRate,
+		Channels:    1,
+		Application: gopus.ApplicationVoIP,
+	})
+	s.Require().NoError(err)
+
+	packets := make([][]byte, 0, count)
+	pcm := make([]int16, inboundFrameSamples)
+	payload := make([]byte, maxOpusPacketBytes)
+	for i := range count {
+		freq := 300.0 + float64(i)*15.0
+		for j := range pcm {
+			pcm[j] = int16(0.3 * math.MaxInt16 * math.Sin(2*math.Pi*freq*float64(j)/stt.SampleRate))
+		}
+		n, err := enc.EncodeInt16(pcm, payload)
+		s.Require().NoError(err)
+		pkt := rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				PayloadType:    111,
+				SequenceNumber: startSeq + uint16(i),
+				Timestamp:      startTS + uint32(i)*960,
+				SSRC:           42,
+			},
+			Payload: append([]byte(nil), payload[:n]...),
+		}
+		raw, err := pkt.Marshal()
+		s.Require().NoError(err)
+		packets = append(packets, raw)
+	}
+	return packets
+}
+
+func (s *ListenerSuite) decodeIndependent(packets [][]byte) [][]int16 {
+	s.T().Helper()
+	dec, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(stt.SampleRate, 1))
+	s.Require().NoError(err)
+	buf := make([]int16, maxInboundOpusSamples)
+	out := make([][]int16, 0, len(packets))
+	for _, raw := range packets {
+		var pkt rtp.Packet
+		s.Require().NoError(pkt.Unmarshal(raw))
+		n, err := dec.DecodeInt16(pkt.Payload, buf)
+		s.Require().NoError(err)
+		frame := make([]int16, n)
+		copy(frame, buf[:n])
+		out = append(out, frame)
+	}
+	return out
+}
+
+func (s *ListenerSuite) drainOpusReader(src *rawRTPSource) ([][]int16, []time.Duration) {
+	s.T().Helper()
+	quality := newMediaQuality()
+	stream := quality.inbound(src, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	defer reader.Close()
+
+	var frames [][]int16
+	var pts []time.Duration
+	for {
+		frame, err := reader.readFrame()
+		if err == io.EOF {
+			break
+		}
+		s.Require().NoError(err)
+		copied := make([]int16, len(frame.samples))
+		copy(copied, frame.samples)
+		frames = append(frames, copied)
+		pts = append(pts, frame.pts)
+	}
+	return frames, pts
+}
+
+func (s *ListenerSuite) TestRecoveredBurstPreservesEveryFrame() {
+	packets := s.encodeOpusStream(100, 9600, 40)
+	want := s.decodeIndependent(packets)
+
+	got, pts := s.drainOpusReader(&rawRTPSource{packets: packets})
+	s.Require().Len(got, 40)
+	for i := range 40 {
+		s.Equal(time.Duration(i)*opusFrameDuration, pts[i])
+		s.Equal(want[i], got[i], "frame %d must match paced independent decode", i)
+	}
+}
+
+func (s *ListenerSuite) TestReorderedBurstBeforePLC() {
+	ordered := s.encodeOpusStream(100, 9600, 4)
+	want := s.decodeIndependent(ordered)
+	reordered := [][]byte{ordered[0], ordered[2], ordered[1], ordered[3]}
+
+	got, pts := s.drainOpusReader(&rawRTPSource{packets: reordered})
+	s.Require().Len(got, 4)
+	s.Equal([]time.Duration{
+		0,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		60 * time.Millisecond,
+	}, pts)
+	for i := range 4 {
+		s.Equal(want[i], got[i], "reordered frame %d must decode in sequence without PLC", i)
+	}
+}
+
+type deadlineRTPSource struct {
+	mu       sync.Mutex
+	ch       chan []byte
+	deadline time.Time
+	cleared  bool
+}
+
+func (d *deadlineRTPSource) SetReadDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.deadline = t
+	if t.IsZero() {
+		d.cleared = true
+	}
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *deadlineRTPSource) Read(b []byte) (int, interceptor.Attributes, error) {
+	d.mu.Lock()
+	dl := d.deadline
+	d.mu.Unlock()
+
+	if dl.IsZero() {
+		raw, ok := <-d.ch
+		if !ok {
+			return 0, nil, io.EOF
+		}
+		return copy(b, raw), nil, nil
+	}
+	wait := time.Until(dl)
+	if wait <= 0 {
+		return 0, nil, os.ErrDeadlineExceeded
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case raw, ok := <-d.ch:
+		if !ok {
+			return 0, nil, io.EOF
+		}
+		return copy(b, raw), nil, nil
+	case <-timer.C:
+		return 0, nil, os.ErrDeadlineExceeded
+	}
+}
+
+func (d *deadlineRTPSource) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
+	buf := make([]byte, inboundRTPBufferBytes)
+	n, attr, err := d.Read(buf)
+	if err != nil {
+		return nil, attr, err
+	}
+	var pkt rtp.Packet
+	if err := pkt.Unmarshal(buf[:n]); err != nil {
+		return nil, nil, err
+	}
+	return &pkt, attr, nil
+}
+
+func (s *ListenerSuite) TestTrueGapDrainsBeforeEOF() {
+	ordered := s.encodeOpusStream(100, 9600, 4)
+	// seq 101 genuinely lost; 102 and 103 must drain before EOF.
+	src := &rawRTPSource{packets: [][]byte{ordered[0], ordered[2], ordered[3]}}
+	got, pts := s.drainOpusReader(src)
+	s.Require().Len(got, 4)
+	s.Equal([]time.Duration{
+		0,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		60 * time.Millisecond,
+	}, pts)
+
+	// On a live source with deadline support, a missing packet times out after ~40 ms and clears the deadline.
+	live := &deadlineRTPSource{ch: make(chan []byte, 4)}
+	live.ch <- ordered[0]
+	live.ch <- ordered[2]
+	quality := newMediaQuality()
+	stream := quality.inbound(live, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	defer reader.Close()
+
+	f0, err := reader.readFrame()
+	s.Require().NoError(err)
+	s.Equal(time.Duration(0), f0.pts)
+
+	f1, err := reader.readFrame()
+	s.Require().NoError(err)
+	s.Equal(20*time.Millisecond, f1.pts)
+
+	f2, err := reader.readFrame()
+	s.Require().NoError(err)
+	s.Equal(40*time.Millisecond, f2.pts)
+
+	live.mu.Lock()
+	s.True(live.cleared, "lookahead must clear read deadline on exit")
+	live.mu.Unlock()
+	close(live.ch)
+}
+
+func (s *ListenerSuite) TestSequenceAndTimestampWrap() {
+	startSeq := uint16(65534)
+	startTS := uint32(0xFFFFF880) // wraps across 0 on the 3rd packet
+	packets := s.encodeOpusStream(startSeq, startTS, 4)
+	want := s.decodeIndependent(packets)
+
+	got, pts := s.drainOpusReader(&rawRTPSource{packets: packets})
+	s.Require().Len(got, 4)
+	s.Equal([]time.Duration{
+		0,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		60 * time.Millisecond,
+	}, pts)
+	for i := range 4 {
+		s.Equal(want[i], got[i])
+	}
+}
+
+func (s *ListenerSuite) TestRestartDoesNotConcealThousands() {
+	before := s.encodeOpusStream(10, 9600, 3)
+	// Jump ahead by rtpMaxDropout (3000) with a completely unrelated timestamp origin.
+	after := s.encodeOpusStream(12+rtpMaxDropout, 0x80000000, 2)
+	packets := append(before, after...)
+
+	got, pts := s.drainOpusReader(&rawRTPSource{packets: packets})
+	s.Require().Len(got, 5, "restart must reset without synthesizing thousands of PLC frames")
+	s.Equal([]time.Duration{
+		0,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		60 * time.Millisecond,
+		80 * time.Millisecond,
+	}, pts, "PTS must rebase at the end of the last decoded frame")
+}
+
+func (s *ListenerSuite) TestDTXDoesNotInsertPLC() {
+	p1 := s.encodeOpusRTP(1, 0, 440)
+	// Contiguous seq 2 after 1 second of DTX silence (48000 ticks + 960).
+	p2 := s.encodeOpusRTP(2, 48000+960, 440)
+	p3 := s.encodeOpusRTP(3, 48000+1920, 440)
+
+	got, pts := s.drainOpusReader(&rawRTPSource{packets: [][]byte{p1, p2, p3}})
+	s.Require().Len(got, 3, "DTX timestamp jump with contiguous seq must not insert PLC")
+	s.Equal([]time.Duration{
+		0,
+		1020 * time.Millisecond,
+		1040 * time.Millisecond,
+	}, pts)
+}
+
+func (s *ListenerSuite) TestMalformedFrameUsesItsOwnPTS() {
+	p1 := s.encodeOpusRTP(1, 0, 440)
+	badPkt := rtp.Packet{
+		Header: rtp.Header{
+			Version:        2,
+			PayloadType:    111,
+			SequenceNumber: 2,
+			Timestamp:      960,
+			SSRC:           42,
+		},
+		Payload: []byte{0x03, 0xff},
+	}
+	p2, err := badPkt.Marshal()
+	s.Require().NoError(err)
+	p3 := s.encodeOpusRTP(3, 1920, 440)
+
+	got, pts := s.drainOpusReader(&rawRTPSource{packets: [][]byte{p1, p2, p3}})
+	s.Require().Len(got, 3)
+	s.Equal([]time.Duration{
+		0,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+	}, pts, "malformed packet PLC must use its own slot PTS")
 }
 
 func BenchmarkOpusFrameReader(b *testing.B) {

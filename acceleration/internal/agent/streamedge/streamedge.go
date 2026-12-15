@@ -10,6 +10,7 @@ package streamedge
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
@@ -45,8 +47,15 @@ import (
 const defaultCallType = "agent"
 
 // audioBuffer is how many chunks of inbound speech may queue before the decoder is made to
-// wait. A chunk is 20 ms, so this is a fifth of a second of slack.
-const audioBuffer = 10
+// wait. A chunk is 20 ms, so this is 1.28 s for one stream or 640 ms each for two tracks.
+const audioBuffer = 64
+
+const (
+	// agentCancelName and agentCancelSubtype identify the RTCP APP packet sent on the
+	// publisher connection to cancel obsolete agent downlink speech on a track.
+	agentCancelName    = "QAC1"
+	agentCancelSubtype = 0
+)
 
 // attendanceBuffer is how many arrivals and departures may queue. Generous relative to what
 // a call sees, because these are delivered on the signalling goroutine: a full channel there
@@ -129,9 +138,14 @@ type Edge struct {
 	listening map[string]chan struct{}
 	// present are the sessions reported as in the call, with the name they were reported
 	// under, so one announced both by joining and by publishing arrives once.
-	present     map[string]string
-	unregisters []func()
-	left        bool
+	present        map[string]string
+	unregisters    []func()
+	publishedVoice *track.Local
+	publisherPC    *webrtc.PeerConnection
+	cancelSerial   uint32
+	left           bool
+
+	cancelWriteFailures atomic.Uint64
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -217,8 +231,12 @@ func (e *Edge) Join(ctx context.Context) error {
 		_ = client.Close()
 		return err
 	}
+	e.mu.Lock()
 	e.client = client
 	e.call = call
+	e.publishedVoice = voice
+	e.cancelSerial = 0
+	e.mu.Unlock()
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 
 	// Registered before the people already here are reported, so somebody arriving during
@@ -337,8 +355,44 @@ func (e *Edge) PublishAudioGated(pcm audio.PcmData, marks agent.PlayoutMarks, ab
 func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
 
 // DropSpeech throws away published speech that has not been heard yet, satisfying
-// agent.Playout.
-func (e *Edge) DropSpeech() { e.speaker.drop() }
+// agent.Playout, and signals the SFU to cancel obsolete downlink speech for this track.
+func (e *Edge) DropSpeech() {
+	e.speaker.drop()
+	e.cancelPublishedSpeech()
+}
+
+// cancelPublishedSpeech sends a scoped RTCP APP packet on the publisher connection so the
+// SFU can cut obsolete agent speech for the active track without affecting local drop.
+func (e *Edge) cancelPublishedSpeech() {
+	e.mu.Lock()
+	if e.left || e.publishedVoice == nil {
+		e.mu.Unlock()
+		return
+	}
+	publisher := e.publisherPC
+	if publisher == nil && e.call != nil {
+		publisher = e.call.PublisherPC()
+	}
+	ssrc := uint32(e.publishedVoice.SSRC())
+	if publisher == nil || ssrc == 0 {
+		e.mu.Unlock()
+		return
+	}
+	e.cancelSerial++
+	serial := e.cancelSerial
+	e.mu.Unlock()
+
+	app := &rtcp.ApplicationDefined{
+		SubType: agentCancelSubtype,
+		SSRC:    ssrc,
+		Name:    agentCancelName,
+		Data:    binary.BigEndian.AppendUint32(nil, serial),
+	}
+	if err := publisher.WriteRTCP([]rtcp.Packet{app}); err != nil {
+		e.cancelWriteFailures.Add(1)
+		e.logger.Debug("could not send speech cancel signal", "error", err)
+	}
+}
 
 // PauseSpeech mutes outgoing audio without throwing away queued frames, satisfying
 // agent.PausablePlayout.
@@ -491,7 +545,7 @@ const audioReceiveSlots = 2
 
 // voice is the agent's Opus track, published by the join. The track starts pulling
 // frames from the speaker as soon as the transceiver is bound.
-func (e *Edge) voice() (*sfu_models.TrackInfo, webrtc.TrackLocal, error) {
+func (e *Edge) voice() (*sfu_models.TrackInfo, *track.Local, error) {
 	info := &sfu_models.TrackInfo{
 		TrackId:   uuid.NewString(),
 		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
@@ -631,6 +685,11 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 		default:
 		}
 		samples := frame.samples
+		if frame.borrowed {
+			owned := make([]int16, len(samples))
+			copy(owned, samples)
+			samples = owned
+		}
 		if line != nil {
 			// The reader fills in lost packets only up to a point, and none at all where the
 			// phone sent nothing for a while (Opus DTX), whose timestamps move on regardless.
@@ -657,10 +716,6 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 			if samples = line.Clean(samples); len(samples) == 0 {
 				continue
 			}
-		} else if frame.borrowed {
-			owned := make([]int16, len(samples))
-			copy(owned, samples)
-			samples = owned
 		}
 		e.inbound.Send(agent.InboundAudio{
 			Participant: participant,

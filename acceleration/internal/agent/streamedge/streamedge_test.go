@@ -12,10 +12,13 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/pion/rtp"
 	"github.com/stretchr/testify/suite"
+	"github.com/thesyncim/gopus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 type StreamEdgeSuite struct {
@@ -786,5 +789,174 @@ func (s *StreamEdgeSuite) TestLongContinuousPlayoutDoesNotGrowFramesOrArmedCapac
 	defer talker.mu.Unlock()
 	for _, slot := range talker.frames[:cap(talker.frames)] {
 		s.Nil(slot, "drained frame slots must release Opus packet references")
+	}
+}
+
+func (s *StreamEdgeSuite) encodeUniqueOpusRTP(count int, baseHz float64) ([][]byte, [][]int16) {
+	s.T().Helper()
+	enc, err := gopus.NewEncoder(gopus.EncoderConfig{
+		SampleRate:  stt.SampleRate,
+		Channels:    1,
+		Application: gopus.ApplicationVoIP,
+	})
+	s.Require().NoError(err)
+	dec, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(stt.SampleRate, 1))
+	s.Require().NoError(err)
+
+	rawPackets := make([][]byte, 0, count)
+	expected := make([][]int16, 0, count)
+	pcm := make([]int16, inboundFrameSamples)
+	payload := make([]byte, maxOpusPacketBytes)
+	decBuf := make([]int16, maxInboundOpusSamples)
+	for i := range count {
+		freq := baseHz + float64(i)*20.0
+		for j := range pcm {
+			pcm[j] = int16(0.3 * math.MaxInt16 * math.Sin(2*math.Pi*freq*float64(j)/stt.SampleRate))
+		}
+		n, err := enc.EncodeInt16(pcm, payload)
+		s.Require().NoError(err)
+		pktPayload := append([]byte(nil), payload[:n]...)
+		pkt := rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				PayloadType:    111,
+				SequenceNumber: uint16(100 + i),
+				Timestamp:      uint32(i) * 960,
+				SSRC:           99,
+			},
+			Payload: pktPayload,
+		}
+		raw, err := pkt.Marshal()
+		s.Require().NoError(err)
+		rawPackets = append(rawPackets, raw)
+
+		dn, err := dec.DecodeInt16(pktPayload, decBuf)
+		s.Require().NoError(err)
+		frame := make([]int16, dn)
+		copy(frame, decBuf[:dn])
+		expected = append(expected, frame)
+	}
+	return rawPackets, expected
+}
+
+func (s *StreamEdgeSuite) TestBurstSurvivesSlowConsumer() {
+	edge, err := New(Options{CallID: "burst", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	rawPackets, expected := s.encodeUniqueOpusRTP(40, 300)
+	stream := edge.quality.inbound(&rawRTPSource{packets: rawPackets}, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+
+	participant := stt.Participant{ID: "p1-session", UserID: "p1", Name: "Caller"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		edge.hearFrames(reader, stream, participant, make(chan struct{}))
+	}()
+
+	// All 40 frames must fit inside audioBuffer (64) and finish producing before draining.
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.FailNow("40-frame burst blocked before consumer drained")
+	}
+
+	for i := range 40 {
+		select {
+		case got := <-edge.Audio():
+			s.Equal(participant, got.Participant)
+			s.Equal(expected[i], got.Audio.Samples, "frame %d must match in order without aliasing", i)
+		case <-time.After(time.Second):
+			s.FailNow("missing buffered frame", "frame %d", i)
+		}
+	}
+}
+
+func (s *StreamEdgeSuite) TestFullBufferBackpressuresAndLeaveUnblocks() {
+	edge, err := New(Options{CallID: "backpressure", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+
+	rawPackets, _ := s.encodeUniqueOpusRTP(audioBuffer+1, 300)
+	stream := edge.quality.inbound(&rawRTPSource{packets: rawPackets}, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		edge.hearFrames(reader, stream, stt.Participant{ID: "p1", UserID: "u1"}, make(chan struct{}))
+	}()
+
+	s.Require().Eventually(func() bool {
+		blocked, sent := edge.inbound.Blocked()
+		return blocked && sent == audioBuffer
+	}, 2*time.Second, time.Millisecond, "65th event must block after filling audioBuffer")
+
+	s.Require().NoError(edge.Leave())
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.FailNow("Leave did not unblock hearFrames on a full buffer")
+	}
+}
+
+func (s *StreamEdgeSuite) TestTwoParticipantsPreserveOrder() {
+	edge, err := New(Options{CallID: "two-participants", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	const perParticipant = 30
+	rawA, wantA := s.encodeUniqueOpusRTP(perParticipant, 300)
+	rawB, wantB := s.encodeUniqueOpusRTP(perParticipant, 1000)
+
+	streamA := edge.quality.inbound(&rawRTPSource{packets: rawA}, opusSampleRate)
+	readerA, err := newOpusFrameReader(streamA, opusSampleRate)
+	s.Require().NoError(err)
+	streamB := edge.quality.inbound(&rawRTPSource{packets: rawB}, opusSampleRate)
+	readerB, err := newOpusFrameReader(streamB, opusSampleRate)
+	s.Require().NoError(err)
+
+	partA := stt.Participant{ID: "sess-a", UserID: "user-a", Name: "Alice"}
+	partB := stt.Participant{ID: "sess-b", UserID: "user-b", Name: "Bob"}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		edge.hearFrames(readerA, streamA, partA, make(chan struct{}))
+	}()
+	go func() {
+		defer wg.Done()
+		edge.hearFrames(readerB, streamB, partB, make(chan struct{}))
+	}()
+
+	gotA := make([][]int16, 0, perParticipant)
+	gotB := make([][]int16, 0, perParticipant)
+	for len(gotA)+len(gotB) < 2*perParticipant {
+		select {
+		case item := <-edge.Audio():
+			switch item.Participant.ID {
+			case partA.ID:
+				s.Equal(partA, item.Participant)
+				gotA = append(gotA, item.Audio.Samples)
+			case partB.ID:
+				s.Equal(partB, item.Participant)
+				gotB = append(gotB, item.Audio.Samples)
+			default:
+				s.FailNow("unexpected participant", item.Participant.ID)
+			}
+		case <-time.After(2 * time.Second):
+			s.FailNow("timed out waiting for two-participant frames")
+		}
+	}
+	wg.Wait()
+
+	s.Require().Len(gotA, perParticipant)
+	s.Require().Len(gotB, perParticipant)
+	for i := range perParticipant {
+		s.Equal(wantA[i], gotA[i], "participant A frame %d out of order or aliased", i)
+		s.Equal(wantB[i], gotB[i], "participant B frame %d out of order or aliased", i)
 	}
 }

@@ -1,6 +1,8 @@
 package streamedge
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"net"
 	"sync/atomic"
 	"time"
@@ -8,6 +10,7 @@ import (
 	rtc "github.com/GetStream/getstream-go-webrtc"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
@@ -151,4 +154,126 @@ func (s *StreamEdgeSuite) TestACallsMediaQualityIsObservedOnceWhenTheAgentLeaves
 		defer edge.quality.mu.Unlock()
 		return len(edge.quality.live) == 0
 	}, connectionUp, 10*time.Millisecond, "a track that ended is no longer held")
+}
+
+func (s *StreamEdgeSuite) TestDropSpeechPublishesScopedCancel() {
+	// Verify the shared protocol sample vector for QAC1 APP (SSRC 0x12345678, serial 1).
+	sampleApp := &rtcp.ApplicationDefined{
+		SubType: agentCancelSubtype,
+		SSRC:    0x12345678,
+		Name:    agentCancelName,
+		Data:    binary.BigEndian.AppendUint32(nil, 1),
+	}
+	wire, err := sampleApp.Marshal()
+	s.Require().NoError(err)
+	s.Equal("80cc0003123456785141433100000001", hex.EncodeToString(wire))
+
+	edge, err := New(Options{CallID: "call-cancel", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	// Before binding, DropSpeech still drops local speech without panicking or failing.
+	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 100)))
+	edge.DropSpeech()
+	s.False(edge.SpeechPending())
+	s.Zero(edge.cancelWriteFailures.Load())
+
+	agentPC, sfuPC := s.loopbackPeer(), s.loopbackPeer()
+	voice, err := edge.voiceTrack(&sfu_models.TrackInfo{
+		TrackId:   "agent-voice",
+		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
+	})
+	s.Require().NoError(err)
+	_, err = agentPC.AddTrack(voice)
+	s.Require().NoError(err)
+
+	edge.mu.Lock()
+	edge.publishedVoice = voice
+	edge.publisherPC = agentPC
+	edge.mu.Unlock()
+
+	apps := make(chan *rtcp.ApplicationDefined, 8)
+	var audioPackets atomic.Int64
+	sfuPC.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		go func() {
+			for {
+				pkts, _, err := receiver.ReadRTCP()
+				if err != nil {
+					return
+				}
+				for _, pkt := range pkts {
+					if app, ok := pkt.(*rtcp.ApplicationDefined); ok {
+						apps <- app
+					}
+				}
+			}
+		}()
+		for {
+			if _, _, err := remote.ReadRTP(); err != nil {
+				return
+			}
+			audioPackets.Add(1)
+		}
+	})
+
+	caller, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: opusSampleRate, Channels: 2},
+		"caller-voice", "caller")
+	s.Require().NoError(err)
+	s.connect(agentPC, sfuPC, caller)
+
+	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 300)))
+	s.Require().Eventually(func() bool {
+		return audioPackets.Load() > 0 && voice.SSRC() != 0
+	}, connectionUp, 10*time.Millisecond, "agent audio must flow before cancel")
+
+	// PauseSpeech and ResumeSpeech must not emit any APP cancel packet.
+	edge.PauseSpeech()
+	edge.ResumeSpeech()
+	select {
+	case unexpected := <-apps:
+		s.FailNow("PauseSpeech/ResumeSpeech must not emit RTCP APP", "got %+v", unexpected)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// First DropSpeech cuts local queue and sends QAC1 serial 1 scoped to voice.SSRC().
+	wantSSRC := uint32(voice.SSRC())
+	edge.DropSpeech()
+	s.False(edge.SpeechPending())
+
+	select {
+	case app := <-apps:
+		s.EqualValues(agentCancelSubtype, app.SubType)
+		s.Equal(wantSSRC, app.SSRC)
+		s.Equal(agentCancelName, app.Name)
+		s.Require().Len(app.Data, 4)
+		s.Equal(uint32(1), binary.BigEndian.Uint32(app.Data))
+	case <-time.After(connectionUp):
+		s.FailNow("expected RTCP APP cancel packet with serial 1")
+	}
+
+	// Resumed speech after drop flows, and a second DropSpeech increments serial to 2.
+	beforeSecond := audioPackets.Load()
+	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 300)))
+	s.Require().Eventually(func() bool {
+		return audioPackets.Load() > beforeSecond
+	}, connectionUp, 10*time.Millisecond, "subsequent speech must still flow after DropSpeech")
+
+	edge.DropSpeech()
+	select {
+	case app := <-apps:
+		s.EqualValues(agentCancelSubtype, app.SubType)
+		s.Equal(wantSSRC, app.SSRC)
+		s.Equal(agentCancelName, app.Name)
+		s.Require().Len(app.Data, 4)
+		s.Equal(uint32(2), binary.BigEndian.Uint32(app.Data))
+	case <-time.After(connectionUp):
+		s.FailNow("expected RTCP APP cancel packet with serial 2")
+	}
+
+	// Closing the publisher PC must not affect local queue drop.
+	s.Require().NoError(agentPC.Close())
+	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 100)))
+	edge.DropSpeech()
+	s.False(edge.SpeechPending())
 }
