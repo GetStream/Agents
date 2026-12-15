@@ -563,6 +563,8 @@ func (s *OAuth2CCSuite) TestAnUnreadableTokenAnswerAfterTheDeadlineNamesTheDeadl
 
 	s.Equal("transient: oauth2cc: token: context deadline exceeded: the router cannot read the answer of the provider", err.Error())
 	s.ErrorIs(err, context.DeadlineExceeded)
+	_, network := errors.AsType[net.Error](err)
+	s.True(network, "PUT credentials answers it as a request cut before any answer")
 }
 
 func (s *OAuth2CCSuite) TestAFailedReplacementBeforeExpiryHandsOutTheValidToken() {
