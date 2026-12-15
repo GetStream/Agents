@@ -67,7 +67,7 @@ func (l *Ledger) usageDaysQuery(filter UsageDayFilter) *bun.SelectQuery {
 	start, end := dayRange(filter.From, filter.To)
 	// A SUM over no values, such as the charge of free events only, is NULL, and bun reads it as 0.
 	query := l.db.NewSelect().Model((*UsageEvent)(nil)).
-		ColumnExpr(usageDay+" AS day, "+usageDayColumns).
+		ColumnExpr(usageDay+asDay+usageDayColumns).
 		ColumnExpr("(SUM(cost_micros) FILTER (WHERE billable))::bigint AS charged_micros").
 		ColumnExpr("SUM(base_cost_micros)::bigint AS vendor_cost_micros").
 		ColumnExpr("SUM((quantities->>'input_tokens')::bigint)::bigint AS input_tokens").
@@ -131,7 +131,7 @@ func (l *Ledger) CreditDays(ctx context.Context, filter CreditDayFilter) ([]Cred
 func (l *Ledger) creditDaysQuery(filter CreditDayFilter) *bun.SelectQuery {
 	start, end := dayRange(filter.From, filter.To)
 	query := l.db.NewSelect().Model((*CreditEntry)(nil)).
-		ColumnExpr(creditDay+" AS day, "+creditDayColumns).
+		ColumnExpr(creditDay+asDay+creditDayColumns).
 		ColumnExpr("SUM(amount_micros)::bigint AS amount_micros").
 		ColumnExpr("count(*) AS entries").
 		Where("created_at >= ? AND created_at < ?", start, end)
@@ -141,6 +141,9 @@ func (l *Ledger) creditDaysQuery(filter CreditDayFilter) *bun.SelectQuery {
 	}
 	return query.GroupExpr(creditDayKey).OrderExpr(creditDayKey).Limit(filter.Limit + 1)
 }
+
+// asDay names a key's date column after the `bun:"day"` tag of both key structs.
+const asDay = " AS day, "
 
 // afterStart is the start of the UTC day of a cursor's day.
 func afterStart(day time.Time) time.Time {
