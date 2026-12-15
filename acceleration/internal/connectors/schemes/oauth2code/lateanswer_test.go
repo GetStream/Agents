@@ -166,7 +166,7 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheConte
 // With its context live, an answer that fails at a token endpoint says what the provider did, and
 // names no context.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsInTimeNamesNoContext() {
-	for what, text := range map[answer]string{emptyOK: "not a JSON object", unreadableOK: "the router cannot read the answer of the provider"} {
+	for what, text := range map[answer]string{emptyOK: "oauth2code: token: HTTP 200: not a JSON object: EOF", unreadableOK: "oauth2code: token: the router cannot read the answer of the provider"} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.preregistered(srv)
 		client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
@@ -177,7 +177,7 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsInTimeNamesNoContext() {
 		_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
 
 		s.Require().Error(err, what.String())
-		s.Contains(err.Error(), text, what.String())
+		s.Equal(text, err.Error(), what.String())
 		s.NotErrorIs(err, context.DeadlineExceeded, what.String())
 		s.NotErrorIs(err, context.Canceled, what.String())
 	}
