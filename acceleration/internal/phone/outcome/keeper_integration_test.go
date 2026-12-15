@@ -742,6 +742,42 @@ func (s *KeeperSuite) TestAPlacedCallSeedsItsVendor() {
 	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
 }
 
+// TestACallPlacedUnderACapSeedsItsVendor catches a seed made only for a call placed with no cap.
+func (s *KeeperSuite) TestACallPlacedUnderACapSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.PlacedWithin(s.ctx, s.call, "org-"+uuid.NewString(), &store.CallsAtOnce{Limit: 5, Ringing: time.Minute}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// TestACallPlacedOnANamedCallSeedsItsVendor catches a seed made only for a call whose id the router chose.
+func (s *KeeperSuite) TestACallPlacedOnANamedCallSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.PlacedWithin(s.ctx, s.call, "", nil, s.namedCall())
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// TestACallPlacedOnANamedCallUnderACapSeedsItsVendor catches a seed left out when a call is both.
+func (s *KeeperSuite) TestACallPlacedOnANamedCallUnderACapSeedsItsVendor() {
+	vendor, keeper := s.newVendor()
+
+	_, err := keeper.PlacedWithin(s.ctx, s.call, "org-"+uuid.NewString(), &store.CallsAtOnce{Limit: 5, Ringing: time.Minute},
+		s.namedCall())
+
+	s.Require().NoError(err)
+	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
+}
+
+// namedCall is the suite's call, as a call whose id somebody chose in its app.
+func (s *KeeperSuite) namedCall() *store.NamedCall {
+	return &store.NamedCall{Scope: store.AppScope{App: s.call.StreamAppPK, Unpinned: s.call.StreamAppPK == 0}}
+}
+
 // TestACallThatCouldNotBeKeptSeedsNothing catches a seed made for a call whose row was never
 // written, so was never dialled.
 func (s *KeeperSuite) TestACallThatCouldNotBeKeptSeedsNothing() {

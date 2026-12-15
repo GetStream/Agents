@@ -1,0 +1,66 @@
+package outcome_test
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+)
+
+// StartSuite checks the phone series each process makes when it starts, before any call. Each
+// test drops every phone series first, so it reads only what its constructor made.
+type StartSuite struct{ suite.Suite }
+
+func TestStartSuite(t *testing.T) { suite.Run(t, new(StartSuite)) }
+
+func (s *StartSuite) SetupTest() { s.Require().NoError(outcome.DropPhoneSeries()) }
+
+// TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther catches a phone service that seeds
+// a whole vendor at start, sip_trunk or `other` included, or misses one.
+func (s *StartSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther() {
+	defaults, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	s.Require().NotEmpty(defaults.Vendors)
+	want := map[string]map[string]float64{"sip_trunk": outcome.StartSet(), "other": outcome.StartSet()}
+	for _, vendor := range defaults.Vendors {
+		want[vendor.Vendor] = outcome.StartSet()
+	}
+
+	_, err = phone.NewService(phone.ServiceOptions{Registry: phone.NewRegistry(defaults), Store: &store.Store{}})
+
+	s.Require().NoError(err)
+	s.Equal(want, outcome.PhoneSeries(s.T()))
+}
+
+// TestANewSessionManagerMakesNoPhoneSeries catches the session manager's keeper, which only reads
+// calls, making series in every process.
+func (s *StartSuite) TestANewSessionManagerMakesNoPhoneSeries() {
+	logger := slog.New(slog.DiscardHandler)
+	registry := llmrouter.NewRegistry()
+	registry.Register("stub", func(routing.Spec) (llmrouter.Provider, error) { return nil, context.Canceled })
+	reasoner, err := llmrouter.New(llmrouter.Options{Config: routing.ModalityConfig{Providers: []routing.ProviderConfig{
+		{Provider: "stub", Model: "m", Languages: []string{"en"}}}}, Registry: registry, Logger: logger})
+	s.Require().NoError(err)
+	defer reasoner.Close()
+
+	_, err = session.NewManager(session.ManagerOptions{Store: &store.Store{}, Logger: logger,
+		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, logger), LLM: reasoner,
+		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
+			return nil, nil
+		}})
+
+	s.Require().NoError(err)
+	s.Empty(outcome.PhoneSeries(s.T()))
+}
