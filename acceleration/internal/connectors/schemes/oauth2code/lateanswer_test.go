@@ -104,6 +104,7 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheContextEndsIsTheF
 
 		s.Require().ErrorIs(err, oauth2code.ErrRegistration, label)
 		s.requireEndedBy(err, want, label)
+		s.Equal(`the provider did not register an OAuth client: Post "`+srv.URL+registerPath+`": `+want.Error(), err.Error(), label)
 		_, network := errors.AsType[net.Error](err)
 		s.True(network, "%s: the API answers a request that did not get through as a network failure: %v", label, err)
 	})
@@ -180,6 +181,31 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsInTimeNamesNoContext() {
 		_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
 
 		s.Require().Error(err, what.String())
+		s.Equal(text, err.Error(), what.String())
+		s.NotErrorIs(err, context.DeadlineExceeded, what.String())
+		s.NotErrorIs(err, context.Canceled, what.String())
+	}
+}
+
+// A refresh whose answer fails while its context is live is Uncertain, and its error says what
+// the provider did and does not mention a context.
+func (s *OAuth2CodeSuite) TestARefreshAnswerThatFailsInTimeNamesNoContext() {
+	for what, text := range map[answer]string{
+		emptyOK:      "uncertain: oauth2code: refresh: HTTP 200 without a readable token",
+		unreadableOK: "uncertain: oauth2code: refresh: the router cannot read the answer of the provider",
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.preregistered(srv)
+		client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err, what.String())
+		armed.Store(true)
+
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+
+		s.Equal(core.OutcomeUncertain, s.outcome(err).Kind, what.String())
 		s.Equal(text, err.Error(), what.String())
 		s.NotErrorIs(err, context.DeadlineExceeded, what.String())
 		s.NotErrorIs(err, context.Canceled, what.String())

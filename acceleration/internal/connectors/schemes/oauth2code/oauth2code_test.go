@@ -871,6 +871,16 @@ func (s *OAuth2CodeSuite) TestARequestTheDeadlineCutsNamesTheDeadlineOnce() {
 	}
 }
 
+// A request that a cancel cuts already holds the cancel, so the discovery names it once.
+func (s *OAuth2CodeSuite) TestARequestACancelCutsNamesTheCancelOnce() {
+	ctx, cancel := endings[1].make(s.ctx)
+	defer cancel()
+
+	err := s.beginAt(ctx, resourceAtThePath, requestCut, true)
+
+	s.requireEndedBy(err, context.Canceled, "canceled")
+}
+
 // An empty 200 that comes before the deadline is still the server's fault.
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerBeforeTheDeadlineIsADiscoveryError() {
 	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
