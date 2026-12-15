@@ -396,6 +396,7 @@ func (s *Server) RouteDeps() *routes.Deps {
 		RegisterLegacyActivity: func(act *apirouting.Router) {
 			s.registerOrganizationActivity(act)
 			s.registerActivity(act)
+			s.registerUsageByDay(act)
 		},
 
 		RegisterLegacyAdmin: func(admin *apirouting.Router) {

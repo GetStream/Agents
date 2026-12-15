@@ -2501,6 +2501,9 @@ type usageFront struct {
 	down   atomic.Bool
 	// stalled, while set, takes each call and answers none until the channel is closed.
 	stalled atomic.Pointer[chan struct{}]
+	// answer, while set, answers each call in place of the service, as a failing service or one of
+	// another version does.
+	answer atomic.Pointer[http.HandlerFunc]
 }
 
 func newUsageFront(t *testing.T, service *usagetest.Service) *usageFront {
@@ -2518,6 +2521,10 @@ func newUsageFront(t *testing.T, service *usagetest.Service) *usageFront {
 			case <-r.Context().Done():
 			}
 			panic(http.ErrAbortHandler)
+		}
+		if answer := front.answer.Load(); answer != nil {
+			(*answer)(w, r)
+			return
 		}
 		proxy.ServeHTTP(w, r)
 	}))

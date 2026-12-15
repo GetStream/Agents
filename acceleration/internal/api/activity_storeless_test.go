@@ -49,3 +49,13 @@ func TestTheActivityListOfADeploymentWithNoDatabaseSetsTheFeature(t *testing.T) 
 	require.True(t, ok, "%v", err)
 	require.Equal(t, "activity", failure.Feature)
 }
+
+// Defect: a server with no policies at all answering the usage list with a nil pointer panic
+// rather than not_configured.
+func TestTheUsageListOfAServerWithNoPoliciesIsNotConfigured(t *testing.T) {
+	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+
+	_, err := (&Server{}).listUsageByDay(context.Background(), &listUsageByDayRequest{From: day, To: day})
+
+	require.Equal(t, errNoUsageReport, err)
+}

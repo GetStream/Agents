@@ -99,6 +99,22 @@ func (e *Enforcer) Usage(ctx context.Context, organizationID string, query usage
 	return page, err == nil, err
 }
 
+// reportTimeout bounds one page of a report. It is longer than readTimeout because one page
+// sums up to 31 days of the events of every organization.
+const reportTimeout = 30 * time.Second
+
+// UsageDays is one page of every organization's usage per UTC day, as the usage service sums
+// it, or false with no enforcer or no usage service.
+func (e *Enforcer) UsageDays(ctx context.Context, query usage.DayQuery, tier string) (usage.UsageDayPage, bool, error) {
+	if e == nil || e.settings.Usage == nil {
+		return usage.UsageDayPage{}, false, nil
+	}
+	read, cancel := context.WithTimeout(ctx, reportTimeout)
+	defer cancel()
+	page, err := e.settings.Usage.UsageDays(read, query, tier)
+	return page, err == nil, err
+}
+
 // Teams is what the organization's teams spent in their current windows as the usage service
 // counts it, or false with no usage service.
 func (e *Enforcer) Teams(ctx context.Context, organizationID string) (usage.Teams, bool, error) {
