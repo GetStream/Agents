@@ -706,6 +706,34 @@ func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesEveryFormOfAMyDomain() {
 	}
 }
 
+// Every byte at each place of a My Domain: only letters, digits and an inner hyphen fill the
+// first label, and the dots of the fixed parts are dots.
+func (s *OAuth2CCSuite) TestEveryByteOfAMyDomain() {
+	m := salesforceManifest(s.T())
+	alnum := func(c string) bool {
+		return len(c) == 1 && (c[0] >= 'a' && c[0] <= 'z' || c[0] >= 'A' && c[0] <= 'Z' || c[0] >= '0' && c[0] <= '9')
+	}
+	for b := 0; b < 256; b++ {
+		c := string([]byte{byte(b)})
+		for value, want := range map[string]bool{
+			c + "acme.my.salesforce.com":             alnum(c),
+			"ac" + c + "me.my.salesforce.com":        alnum(c) || c == "-",
+			"acme" + c + ".my.salesforce.com":        alnum(c),
+			"acme" + c + "my.salesforce.com":         c == ".",
+			"acme.my" + c + "salesforce.com":         c == ".",
+			"acme.my.salesforce" + c + "com":         c == ".",
+			"acme" + c + "sandbox.my.salesforce.com": alnum(c) || c == "-" || c == ".",
+		} {
+			_, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+			s.Equal(want, err == nil, "%q", value)
+		}
+	}
+	for value, want := range map[string]bool{"ACME.my.salesforce.com": true, "Acme--UAT.sandbox.my.salesforce.com": true} {
+		_, err := m.Resolve(oauth2cc.Name, map[string]string{"my_domain": value}, nil)
+		s.Equal(want, err == nil, value)
+	}
+}
+
 func (s *OAuth2CCSuite) scheme(client *http.Client) *oauth2cc.Scheme {
 	scheme, err := oauth2cc.New(oauth2cc.Config{HTTP: client, Now: s.clock, PublicEndpoint: loopbackOrPublic})
 	s.Require().NoError(err)

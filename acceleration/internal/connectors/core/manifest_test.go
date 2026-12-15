@@ -1240,6 +1240,21 @@ func (s *ManifestSuite) TestASchemeEndpointsEveryRoleIsChecked() {
 	s.ErrorContains(err, `scheme_endpoints.oauth2_client_credentials.token: must start with https://`)
 }
 
+// The input is named only by a role that sorts first, and a template names two optional inputs.
+func (s *ManifestSuite) TestEveryInputASchemesEndpointsNameIsRequired() {
+	m, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code, oauth2_client_credentials]\n" +
+		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n  - name: zone\n    pattern: '[a-z]+'\n    optional: true\n" +
+		"endpoints:\n  token: https://login.example.com/token\n  mcp: https://mcp.example.com/mcp\n" +
+		"scheme_endpoints:\n  oauth2_client_credentials:\n    api: https://{org}/api\n    token: https://login.example.com/token\n" +
+		"    mcp: https://mcp.example.com/mcp\n    web: https://{org}/{zone}\n"))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"zone": "eu"}, nil)
+	s.EqualError(err, `inputs.org is required when auth_scheme is "oauth2_client_credentials"`)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com"}, nil)
+	s.EqualError(err, `inputs.zone is required when auth_scheme is "oauth2_client_credentials"`)
+}
+
 // The source's endpoint must be in the set of every scheme, not only the first one by name.
 func (s *ManifestSuite) TestASourceEndpointMissingFromALaterSchemesEndpointsIsRefused() {
 	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n    mcp: https://mcp.example.com/mcp\n" +
