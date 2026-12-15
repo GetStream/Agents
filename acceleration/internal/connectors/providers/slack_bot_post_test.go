@@ -172,6 +172,35 @@ func (s *SlackBotPostSuite) TestRevision8OnlyAddsThePostToolToRevision7() {
 	s.Equal(seven, without)
 }
 
+// An older router decodes revision 8 and ignores accepted and flags, so it computes the digest
+// below for the post tool (computed on main, 91d234f6e, from this tool's other fields). The new
+// router's digest differs, and so does the one with only one of the two removed, so no older
+// router offers the tool for a grant made here and none runs it without the no-preview flags.
+func (s *SlackBotPostSuite) TestAnOlderRouterComputesAnotherDigestForThePostTool() {
+	const olderRouterDigest = "105856c2e485a318a2b01517854d364de2867cd128840b7e20d2debe7d0c16fd"
+	tool := s.manifest.ToolSources[0].HTTPTools[0]
+	s.Require().NotEmpty(tool.Accepted)
+	s.Require().NotEmpty(tool.Flags)
+	noAccepted, noFlags, neither := tool, tool, tool
+	noAccepted.Accepted, noFlags.Flags, neither.Accepted, neither.Flags = nil, nil, nil, nil
+	now, err := httpsource.ToolSchemaDigest(tool)
+	s.Require().NoError(err)
+
+	for name, older := range map[string]core.HTTPTool{"neither field": neither, "no accepted": noAccepted, "no flags": noFlags} {
+		digest, err := httpsource.ToolSchemaDigest(older)
+
+		s.Require().NoError(err, name)
+		s.NotEqual(now, digest, name)
+		if name == "neither field" {
+			s.Equal(olderRouterDigest, digest)
+		}
+	}
+	binding := s.binding()
+	set, err := httpsource.New().Open(s.T().Context(), binding, []core.ToolGrant{{Name: postTool, SchemaDigest: olderRouterDigest}})
+	s.Require().NoError(err)
+	s.Empty(set.Tools())
+}
+
 // call runs the post tool with these arguments. The tool is granted at its current schema digest.
 func (s *SlackBotPostSuite) call(arguments string) (core.Result, error) {
 	source, binding := httpsource.New(), s.binding()

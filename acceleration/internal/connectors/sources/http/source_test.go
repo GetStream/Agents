@@ -656,6 +656,8 @@ func (s *SourceSuite) TestTheDigestCoversEveryFieldOfTheTool() {
 		"method":      func(t *core.HTTPTool) { t.Method = http.MethodHead },
 		"path":        func(t *core.HTTPTool) { t.Path = "/v2/forecast/{city}" },
 		"read_only":   func(t *core.HTTPTool) { t.ReadOnly = true },
+		"accepted":    func(t *core.HTTPTool) { t.Accepted = map[string]string{"$.ok": "true"} },
+		"a flag":      func(t *core.HTTPTool) { t.Flags = core.BodyFlags{"unfurl_links": false} },
 		"a parameter's type": func(t *core.HTTPTool) {
 			t.Parameters["days"] = core.HTTPParameter{Type: "number", Description: "How many days."}
 		},
@@ -670,6 +672,52 @@ func (s *SourceSuite) TestTheDigestCoversEveryFieldOfTheTool() {
 		after, err := ToolSchemaDigest(tool)
 		s.Require().NoError(err, name)
 		s.NotEqual(before, after, name)
+	}
+}
+
+// A tool with no accepted and no flags has the digest it has on main (91d234f6e), before those
+// fields existed, so a grant made then still opens it. The digests were computed on main.
+func (s *SourceSuite) TestAToolWithoutAcceptedOrFlagsKeepsItsDigestFromMain() {
+	get := core.HTTPTool{Name: "get_forecast", Description: "The forecast.", Method: http.MethodGet,
+		Path: "/v1/forecast/{city}", Parameters: map[string]core.HTTPParameter{"city": {Type: "string", Required: true},
+			"days": {Type: "integer", Description: "How many days."}}}
+	read := get
+	read.ReadOnly = true
+	create := core.HTTPTool{Name: "create_item", Description: "Creates an item.", Method: http.MethodPost,
+		Path: "/items", Parameters: map[string]core.HTTPParameter{"title": {Type: "string", Required: true}}}
+	empty := create
+	empty.Accepted, empty.Flags = map[string]string{}, core.BodyFlags{}
+
+	for _, row := range []struct {
+		digest string
+		tool   core.HTTPTool
+	}{
+		{"438cb816d5bbbd59cee4fabce3acf2743e42b18c130357369a5943755309d4bf", get},
+		{"2e29cfb726e8c0bf7b1f0c9111c8105302ff975fdba5f71dda67361dad5667e8", read},
+		{"73e42e1996b4fb3f0f4c9cd79f7b418911228eef67274ec3218d8b11c221debf", create},
+		{"73e42e1996b4fb3f0f4c9cd79f7b418911228eef67274ec3218d8b11c221debf", empty},
+	} {
+		got, err := ToolSchemaDigest(row.tool)
+
+		s.Require().NoError(err)
+		s.Equal(row.digest, got, row.tool.Name)
+	}
+}
+
+// A flag's value is in the digest, as is each accepted value.
+func (s *SourceSuite) TestTheDigestCoversTheValuesOfAcceptedAndFlags() {
+	tool := func(accepted string, flag bool) core.HTTPTool {
+		return core.HTTPTool{Name: "post", Description: "Posts.", Method: http.MethodPost, Path: "/post",
+			Accepted: map[string]string{"$.ok": accepted}, Flags: core.BodyFlags{"unfurl_links": flag}}
+	}
+	base, err := ToolSchemaDigest(tool("true", false))
+	s.Require().NoError(err)
+
+	for name, changed := range map[string]core.HTTPTool{"an accepted value": tool("false", false), "a flag value": tool("true", true)} {
+		got, err := ToolSchemaDigest(changed)
+
+		s.Require().NoError(err, name)
+		s.NotEqual(base, got, name)
 	}
 }
 
