@@ -12839,7 +12839,7 @@ components:
           description: The ID of the organization.
           type: string
         organization_tier:
-          description: The tier recorded on the events, such as verified or not-verified, or default when none was known. A day on which the tier changed has one item for each tier.
+          description: The tier recorded on the events, such as verified or not-verified, or default when none was known. A day with events of more than one tier has one item for each tier.
           type: string
         output_tokens:
           description: The output tokens.

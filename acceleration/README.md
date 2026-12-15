@@ -2673,9 +2673,9 @@ What each organization did with Agents lives in six places:
 | `GET /v1/manage/credits` | Every organization: one item per UTC day and credit kind, with the amount and the number of entries, by cursor | What the usage service keeps |
 | The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
 
-The two reports read the usage service and need an `activity:read` or `manage` management JWT. Behind the
-public gateway, the same two reports are `GET /v1/ops/usage` and `GET /v1/ops/credits`: it takes the
-activity key and forwards them to the router's `/v1/manage/usage` and `/v1/manage/credits`.
+The two reports read the usage service and need an `activity:read` or `manage` management JWT. The public
+gateway takes the activity key on `GET /v1/ops/usage` and `GET /v1/ops/credits`, and forwards each
+request to the router's `/v1/manage/usage` or `/v1/manage/credits`.
 
 The router keeps activity for 400 days (`ActivityKeepDays` in `internal/store/activity.go`).
 That is 13 months and a margin, so staff can compare a month with the same month a year before.
