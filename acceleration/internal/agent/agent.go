@@ -2232,11 +2232,10 @@ func (a *Agent) consumeSTT(participant stt.Participant, session *sttrouter.Sessi
 
 		case stt.Failover:
 			// What the participant said as the vendor refused is lost; what they say next
-			// is heard by the next model, which numbers their utterances afresh. A floor's
-			// utterances are its own, numbered on.
-			if floor != nil {
-				floor.FailedOver()
-			} else {
+			// is heard by the next model, which numbers their utterances afresh. An active
+			// floor's utterances are its own, numbered on; when stepped aside, the listener
+			// is reading the transcriber's numbers directly and must renumber.
+			if floor == nil || !floor.FailedOver() {
 				a.converse.renumbered(participantID)
 			}
 			a.logger.Warn("the transcriber refused the session, the next model took it over",
@@ -2737,7 +2736,7 @@ func (a *Agent) ask(ready candidate) {
 		a.converse.Unasked(ready.ID)
 		return
 	}
-	a.audioFloor.listen(&turn, ready.Participant.ID, ready.Text, ready.Utterance, tools)
+	a.audioFloor.listen(&turn, ready.Participant.ID, ready.Text, ready.Utterance, ready.Floor, tools)
 	if a.speculate(current, ready, speaking, anotherVoice, noOpinion) {
 		return
 	}
