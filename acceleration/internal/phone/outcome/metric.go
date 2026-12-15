@@ -63,11 +63,9 @@ var shortCalls = promauto.NewCounterVec(prometheus.CounterOpts{
 		"counts them (internal/phone/outcome/AGENTS.md)",
 }, []string{"vendor", "direction"})
 
-// seed sets every series a call of vendor can be counted under to 0, so the first call moves
-// its series from 0 to 1 and increase() and rate() read it. The labels come from where each is
-// counted: an outbound call has any stored outcome, dropped or refused, an inbound one completed,
-// failed (refused by the router) or dropped, a transfer's leg completed or unknown, and only
-// outbound calls have a SIP response and a post-dial delay. Setting a series again changes nothing.
+// seed sets every series that a call of vendor can be counted under to 0. The first call then
+// moves a series from 0 to 1, and increase() and rate() see it. The label lists follow where each
+// series is counted (see AGENTS.md).
 func seed(vendor string) {
 	outcomes := map[string][]string{
 		inbound:  {string(Completed), string(Failed), dropped},

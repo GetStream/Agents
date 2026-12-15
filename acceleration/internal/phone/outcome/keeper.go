@@ -24,13 +24,14 @@ type Keeper struct {
 	// the metric's labels stay a fixed set.
 	vendors []string
 	logger  *slog.Logger
-	// seeds holds a *sync.Once for each vendor label, so the keeper sets a vendor's series to 0
-	// once, when it first hears of a call of that vendor.
+	// seeds holds one *sync.Once per vendor label. It makes the keeper set a vendor's series to 0
+	// once, at the first call of that vendor.
 	seeds sync.Map
 }
 
-// NewKeeper keeps calls in st, times what it is told without a time by now, and counts calls by
-// the vendors named. It makes no series: a vendor's series appear with its first call (Seed).
+// NewKeeper makes a keeper that counts calls for the named vendors. It makes no series: a
+// vendor's series appear at the first call of that vendor (see Seed). now times the events that
+// come without a time.
 func NewKeeper(st *store.Store, now func() time.Time, vendors []string, logger *slog.Logger) *Keeper {
 	return &Keeper{store: st, now: now, vendors: vendors, logger: logger}
 }
@@ -274,8 +275,8 @@ func (k *Keeper) vendorLabel(vendor string) string {
 	return vendor
 }
 
-// seeded is vendorLabel, with the label's series set to 0 the first time. A call counted while
-// another goroutine seeds the same vendor waits for it, so the count never makes a series first.
+// seeded returns the vendor label and sets that label's series to 0 the first time. A count for
+// the same vendor waits for the seed, so a count never makes a series before it.
 func (k *Keeper) seeded(vendor string) string {
 	label := k.vendorLabel(vendor)
 	once, _ := k.seeds.LoadOrStore(label, new(sync.Once))

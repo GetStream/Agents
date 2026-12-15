@@ -705,8 +705,8 @@ func (s *KeeperSuite) TestARefusedInboundCallIsNotShort() {
 	s.Empty(s.carrier())
 }
 
-// newVendor is a vendor no test has heard of, and a keeper that names it. A call of it placed by
-// placer, which does not name it, makes no series of it, as a call another node placed would not.
+// newVendor is a vendor no test uses. Its keeper names it, but placer does not, so a call placed
+// through placer makes no newVendor series, like a call placed on another node.
 func (s *KeeperSuite) newVendor() (string, *Keeper) {
 	vendor := "seeded-" + rand.Text()
 	keeper := NewKeeper(s.store, func() time.Time { return s.now }, []string{vendor}, slog.New(slog.DiscardHandler))
@@ -730,8 +730,8 @@ func zeroSetAnd(direction, outcome string) map[string]float64 {
 	return want
 }
 
-// TestAPlacedCallSeedsItsVendor catches a placed call that leaves its vendor's series to its end,
-// minutes later, where its count would make them at 1.
+// TestAPlacedCallSeedsItsVendor catches a placed call that seeds its vendor only when it ends.
+// Those series would then start at 1.
 func (s *KeeperSuite) TestAPlacedCallSeedsItsVendor() {
 	vendor, keeper := s.newVendor()
 

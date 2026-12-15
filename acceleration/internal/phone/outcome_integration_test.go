@@ -1191,9 +1191,9 @@ func (s *OutcomeSuite) transferLeg(vendor, callID string) store.CallLeg {
 		LocalNumber: s.e164, RemoteNumber: "+15125550124", Country: "US"}
 }
 
-// TestAnArrivingCallSeedsItsVendorWhenItsLegOpens catches an inbound call whose vendor is seeded
-// only when its end counts it, minutes later, so its series start at 1. The leg opens before
-// its caller joins, so nothing else tells the keeper of it.
+// TestAnArrivingCallSeedsItsVendorWhenItsLegOpens catches an inbound call that seeds its vendor
+// only when it ends, so the series start at 1. The leg opens before the caller joins, so nothing
+// else tells the keeper.
 func (s *OutcomeSuite) TestAnArrivingCallSeedsItsVendorWhenItsLegOpens() {
 	vendor := "seeded-" + uuid.NewString()
 
@@ -1213,9 +1213,9 @@ func (s *OutcomeSuite) TestATransfersLegSeedsItsVendorWhenItOpens() {
 	s.Equal(phoneSeries{exposed: 80}, phoneSeriesOf(s.T(), vendor))
 }
 
-// TestAJoinSeedsTheVendorOfALegAnotherNodeOpened catches a node that hears of a call first from
-// its phone's join and seeds nothing until the call ends. The node that opened the leg does not
-// declare the vendor, so it seeds only other.
+// TestAJoinSeedsTheVendorOfALegAnotherNodeOpened catches a node that seeds nothing when the
+// phone's join reaches it first. The node that opened the leg does not name the vendor, so it
+// seeds only `other`.
 func (s *OutcomeSuite) TestAJoinSeedsTheVendorOfALegAnotherNodeOpened() {
 	vendor := "seeded-" + uuid.NewString()
 	callID := "call-" + uuid.NewString()

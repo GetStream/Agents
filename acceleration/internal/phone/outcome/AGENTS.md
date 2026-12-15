@@ -21,10 +21,12 @@ once, when its leg first ends. `phone.Service.tell` (`internal/phone/legs.go`) t
 | `direction` | `outbound`: a call the router placed. `inbound`: a call that arrived on a number. `transfer`: a transfer's leg, the call the router placed to a person, into a call already up (an outbound leg with no row) |
 | `outcome` | the stored outcome, `dropped`, `refused`: a dial the vendor refused, or `failed`: a dial that failed with no refusal from the vendor. An inbound call is `completed`, `failed` (the router refused it) or `dropped`. A transfer's leg is `completed`, or `unknown` when nobody answered it |
 
-Series: at most (vendors + 2) × 13 (8 outbound outcomes, 3 inbound, 2 transfer). A process makes a vendor's series
-only when it first hears of a call of that vendor. `Keeper.Seed` then sets every series of that vendor to 0, in all
-four metrics, once per keeper. A process with no call has no phone series. Each vendor it has calls of has 80: 13
-outcomes, 50 SIP codes, 3 short-call series and 14 for the post-dial histogram.
+A vendor has 13 outcome series: 8 outbound, 3 inbound and 2 transfer. The vendors are the registry's vendors,
+`sip_trunk`, and `other`, which counts every vendor the keeper does not name.
+
+A process makes a vendor's series only when it first hears of a call of that vendor. `Keeper.Seed` then sets every
+series of that vendor to 0, in all four metrics, once per keeper. A process with no call has no phone series. A
+vendor with a call has 80 series: 13 outcomes, 50 SIP codes, 3 short-call series and 14 for the post-dial histogram.
 
 `increase()` and `rate()` read a series' first change only from a 0 sample. So the seed must come before the count,
 with a scrape in between. The keeper is told of a call as early as the router knows of it:
@@ -128,10 +130,10 @@ value has none counted for it; nothing is guessed.
 | `router_phone_post_dial_delay_seconds{vendor, direction}` | RFC 6076 §4.3: the INVITE to its first response other than 100, 401, 402 or 407 (the router's own bridge), or the dial to the vendor's first ringing report (router clock, so it includes the vendor API and its webhook) | at that response or report |
 | `router_phone_short_calls_total{vendor, direction}` | an answered call under 6 s (Twilio's `pstn_short_duration`) | where `router_phone_call_outcomes_total` counts the call |
 
-`direction` is `outbound` for the first two: the router sees no carrier response for an
-inbound call. Series: (vendors + 2) × 50 codes, (vendors + 2) × 14 for the histogram (11 buckets, +Inf, sum,
-count), (vendors + 2) × 3 short. `seed` sets them to 0 with the outcome series, under the directions each is
-counted with.
+`direction` is `outbound` for `router_phone_call_sip_responses_total` and `router_phone_post_dial_delay_seconds`:
+the router sees no carrier response for an inbound call. A vendor has 50 SIP code series. It has 14 post-dial delay
+series: 11 buckets, +Inf, sum and count. It has 3 short-call series, one for each direction (outbound, inbound,
+transfer). `seed` sets all of them to 0 with the outcome series.
 
 | Vendor | SIP code | Post-dial delay | Source |
 | --- | --- | --- | --- |

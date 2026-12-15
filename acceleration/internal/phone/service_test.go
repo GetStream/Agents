@@ -76,9 +76,9 @@ func (s *ServiceSuite) TestANewServiceMakesNoPhoneSeries() {
 	s.Zero(phoneSeriesOf(s.T(), vendor).exposed)
 }
 
-// TestTheServiceCountsCallsUnderItsRegistrysVendorsAndSIPTrunk catches a vendor the registry
-// declares, or sip_trunk, counted as other. Other tests may make sip_trunk's series, so its check
-// holds only in a run where none did.
+// TestTheServiceCountsCallsUnderItsRegistrysVendorsAndSIPTrunk catches a registry vendor or
+// sip_trunk counted as `other`. Another test may already have made sip_trunk's series, so its
+// check can only fail in a run where none did.
 func (s *ServiceSuite) TestTheServiceCountsCallsUnderItsRegistrysVendorsAndSIPTrunk() {
 	vendor := "vendor-" + rand.Text()
 	service, err := NewService(ServiceOptions{Registry: NewRegistry(Config{Vendors: []Vendor{{Vendor: vendor}}}), Store: &store.Store{}})
