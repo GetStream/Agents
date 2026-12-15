@@ -269,6 +269,7 @@ func (s *ConnectionToolsSuite) TestAClientCredentialsConnectionGetsItsTokenAtThe
 // client's secret there. So a value that is not a host under my.salesforce.com is refused when
 // the connection is created, and an oauth2_code connection still needs none.
 func (s *ConnectionToolsSuite) TestASalesforceClientCredentialsConnectionTakesOnlyAMyDomain() {
+	s.seedConnectors()
 	withScheme := func(scheme string, inputs ...string) map[string]any {
 		body := appOwned("salesforce", inputs...)
 		body["auth_scheme"] = scheme
