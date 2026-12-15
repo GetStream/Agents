@@ -1,7 +1,5 @@
 package payload
 
-import "time"
-
 // CreditDay is the credit entries of one kind that an organization got on one UTC day.
 type CreditDay struct {
 	OrganizationId string `json:"organization_id" doc:"The ID of the organization."`
@@ -19,10 +17,9 @@ type CreditDayPage struct {
 }
 
 type ListCreditsByDayInput struct {
-	From   time.Time `query:"from" timeFormat:"2006-01-02" required:"true" doc:"The first UTC day, as YYYY-MM-DD."`
-	To     time.Time `query:"to" timeFormat:"2006-01-02" required:"true" doc:"The last UTC day, as YYYY-MM-DD. It must not be before from. The range between from and to must have 31 days or fewer."`
-	Limit  int       `query:"limit" minimum:"1" maximum:"500" doc:"The maximum number of items on the page. Defaults to 500."`
-	Cursor string    `query:"cursor" doc:"The next_cursor of the previous page. Set the same from and to as for the previous page."`
+	DayRange
+	PageLimit
+	Cursor string `query:"cursor" doc:"The next_cursor of the previous page. Set the same from and to as for the previous page."`
 }
 
 type ListCreditsByDayOutput struct {
