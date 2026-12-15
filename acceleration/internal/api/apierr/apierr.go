@@ -69,7 +69,7 @@ type ErrorTypeEntry struct {
 	Code   string
 }
 
-// ErrorTypeEntries are the types of failure in the order the spec lists them.
+// ErrorTypeEntries returns the types of failure. The order is the order of the list x-error-types in the spec.
 func ErrorTypeEntries() []ErrorTypeEntry {
 	types := make([]ErrorTypeEntry, 0, len(errorTypes))
 	for _, entry := range errorTypes {
@@ -229,8 +229,8 @@ func (*ErrorResponse) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 type ErrorDetail struct {
 	Message         string            `json:"message" doc:"The description of the failure, for a person. The text can change. A program must use code."`
 	Type            ErrorType         `json:"type"`
-	Code            string            `json:"code" doc:"The code of the failure, for a program: each code is explained at https://getstream.io/agents/docs/api/errors/, and a client must handle a code that is not there."`
-	DocURL          string            `json:"doc_url" format:"uri" doc:"The section of the error codes page that explains the code."`
+	Code            string            `json:"code" doc:"The code of the failure, for a program. The page https://getstream.io/agents/docs/api/errors/ lists each code. A client must handle a code that is not on the page."`
+	DocURL          string            `json:"doc_url" format:"uri" doc:"The URL of the section for the code on the error codes page."`
 	ExceptionFields map[string]string `json:"exception_fields,omitempty" doc:"The fields of the request that caused the failure, with any code. Each key is the path of a field in the request JSON, with dots between the parts. An array index is a part, for example skills.0.name. The path of a query parameter starts with \"query.\", for example query.limit. Each value is a text to show at that field, usually a sentence for a person."`
 	Context         *ErrorContext     `json:"context,omitempty" doc:"More data about the failure. Only some codes have it. The description of each field gives its code."`
 }

@@ -180,8 +180,8 @@ func TestAnyOtherStoreFailureIsTheRoutersOwnAndSaysNothingOfIt(t *testing.T) {
 }
 
 // A scheduling refusal is answered with the scheduling package's own code (scheduleFailure),
-// so ErrorDetail's code list has to name each one a client may branch on.
-func TestEveryScheduleCodeIsNamedInTheErrorCodeList(t *testing.T) {
+// so each scheduling code that a client can get has an entry in errcode.Entries.
+func TestEveryScheduleCodeHasAnEntry(t *testing.T) {
 	var listedCodes []string
 	for _, entry := range errcode.Entries {
 		listedCodes = append(listedCodes, entry.Code)

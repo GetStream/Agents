@@ -1,7 +1,6 @@
 package api
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,7 +38,11 @@ func TestTheSpecListsTheErrorCodesWithTheirStatus(t *testing.T) {
 	require.NotEmpty(t, findByKey(codes, "code", "no_limit")["description"])
 	require.NotNil(t, findByKey(codes, "code", "content_filtered"))
 	require.NotContains(t, findByKey(codes, "code", "content_filtered"), "status", "no error response contains it")
-	for _, code := range []string{"credit_not_found", "key_refused", "sku_in_use"} {
+	for _, code := range []string{"key_refused", "refused"} {
+		require.NotNil(t, findByKey(codes, "code", code), "a model call can have %s", code)
+		require.NotContains(t, findByKey(codes, "code", code), "status", "no error response contains %s", code)
+	}
+	for _, code := range []string{"credit_not_found", "panic", "sku_in_use"} {
 		require.Nil(t, findByKey(codes, "code", code), "%s is not an error code that a user of the API gets", code)
 	}
 }
@@ -73,7 +76,7 @@ func TestTheSpecListsEachErrorTypeWithItsStatusAndDefaultCode(t *testing.T) {
 		findByKey(types, "type", "internal"))
 }
 
-func TestTheCodeFieldIsOneSentenceWithTheErrorCodesPageLink(t *testing.T) {
+func TestTheCodeFieldLinksToTheErrorCodesPage(t *testing.T) {
 	rendered, err := Spec()
 	require.NoError(t, err)
 	var document struct {
@@ -89,6 +92,4 @@ func TestTheCodeFieldIsOneSentenceWithTheErrorCodesPageLink(t *testing.T) {
 	description := document.Components.Schemas["ErrorDetail"].Properties["code"].Description
 
 	require.Contains(t, description, "https://getstream.io/agents/docs/api/errors/")
-	require.True(t, strings.HasSuffix(description, "."), description)
-	require.NotContains(t, description, ". ", "one sentence")
 }
