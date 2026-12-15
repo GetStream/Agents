@@ -199,7 +199,7 @@ func (s *OAuth2CodeSuite) TestWithoutCIMDSupportTheSchemeFallsBackToRegistration
 // registration without scope. RFC 7591 section 2 separates them with spaces, whatever the
 // manifest joins the authorize request's with.
 func (s *OAuth2CodeSuite) TestARegistrationAsksForTheScopesTheAuthorizeRequestAsksFor() {
-	srv, sent := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
+	srv, sent := s.registrar(http.StatusCreated, registeredClient)
 	resolved := s.registering(srv)
 	resolved.Scopes.List, resolved.Scopes.Separator = []string{"mcp:read", "mcp:write"}, ","
 	scheme := s.scheme(srv.Client(), oauth2code.Config{})
@@ -211,7 +211,7 @@ func (s *OAuth2CodeSuite) TestARegistrationAsksForTheScopesTheAuthorizeRequestAs
 }
 
 func (s *OAuth2CodeSuite) TestARegistrationForAManifestWithoutScopesSendsNone() {
-	srv, sent := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
+	srv, sent := s.registrar(http.StatusCreated, registeredClient)
 	resolved := s.registering(srv)
 	resolved.Scopes.List = nil
 	scheme := s.scheme(srv.Client(), oauth2code.Config{})
@@ -879,7 +879,7 @@ func (s *OAuth2CodeSuite) TestARequestACancelCutsNamesTheCancelOnce() {
 
 	err := s.beginAt(ctx, resourceAtThePath, requestCut, true)
 
-	s.requireEndedBy(err, context.Canceled, "canceled")
+	s.requireEndedBy(err, endings[1].want, endings[1].name)
 }
 
 // An empty 200 that comes before the deadline is still the server's fault.
@@ -1198,7 +1198,7 @@ func (s *OAuth2CodeSuite) mcpServer(resource map[string]any, registered chan<- m
 				registered <- sent
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusCreated)
-				_, _ = io.WriteString(w, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
+				_, _ = io.WriteString(w, registeredClient)
 			}),
 		}
 	})

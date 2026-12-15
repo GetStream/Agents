@@ -20,6 +20,9 @@ import (
 // registerPath is the registration endpoint of the metadata servers of these tests.
 const registerPath = "/register"
 
+// registeredClient is a registration answer that gives a public client.
+const registeredClient = `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`
+
 // answer is what a request for one path gets from answersAt.
 type answer int
 
@@ -41,6 +44,9 @@ func (a answer) String() string { return [...]string{"empty", "unreadable", "cut
 
 // endsAfter is when a caller's context or a client's Timeout ends a request in these tests.
 const endsAfter = 100 * time.Millisecond
+
+// timeoutLabel names a row of an answer and a client Timeout.
+const timeoutLabel = "%s, Timeout %s"
 
 // clientTimeouts are no Timeout and the router's (connectorHTTPTimeout in cmd/router). An answer
 // that comes at once ends long before the router's.
@@ -106,7 +112,7 @@ func (s *OAuth2CodeSuite) eachEnding(answers []answer, check func(what answer, c
 // by the provider.
 func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheContextEndsIsTheFailureOfACutRequest() {
 	s.eachEnding([]answer{emptyOK, unreadableOK, requestCut}, func(what answer, ctx context.Context, want error, label string) {
-		srv, _ := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
+		srv, _ := s.registrar(http.StatusCreated, registeredClient)
 		client, armed := answersAt(srv.Client(), registerPath, what, true)
 		scheme := s.scheme(client, oauth2code.Config{})
 		armed.Store(true)
@@ -184,7 +190,7 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsInTimeKeepsItsRefusal(
 		unreadableOK: "the provider did not register an OAuth client: the router cannot read the answer of the provider",
 	} {
 		for _, timeout := range clientTimeouts {
-			label := fmt.Sprintf("%s, Timeout %s", what, timeout)
+			label := fmt.Sprintf(timeoutLabel, what, timeout)
 			srv, _ := s.registrar(http.StatusCreated, `{}`)
 			client, armed := answersAt(srv.Client(), registerPath, what, false)
 			client.Timeout = timeout
@@ -206,7 +212,7 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsInTimeKeepsItsRefusal(
 // the provider.
 func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheClientsTimeoutFiresIsTheFailureOfACutRequest() {
 	for _, what := range []answer{emptyOK, unreadableOK, requestCut} {
-		srv, _ := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
+		srv, _ := s.registrar(http.StatusCreated, registeredClient)
 		client, armed := answersAt(srv.Client(), registerPath, what, true)
 		client.Timeout = endsAfter
 		scheme := s.scheme(client, oauth2code.Config{})
@@ -322,7 +328,7 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheConte
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsInTimeNamesNoContext() {
 	for what, text := range map[answer]string{emptyOK: "oauth2code: token: HTTP 200: not a JSON object: EOF", unreadableOK: "oauth2code: token: the router cannot read the answer of the provider"} {
 		for _, timeout := range clientTimeouts {
-			label := fmt.Sprintf("%s, Timeout %s", what, timeout)
+			label := fmt.Sprintf(timeoutLabel, what, timeout)
 			srv := fakeprovider.New(s.T())
 			resolved := s.preregistered(srv)
 			client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
@@ -349,7 +355,7 @@ func (s *OAuth2CodeSuite) TestARefreshAnswerThatFailsInTimeNamesNoContext() {
 		unreadableOK: "uncertain: oauth2code: refresh: the router cannot read the answer of the provider",
 	} {
 		for _, timeout := range clientTimeouts {
-			label := fmt.Sprintf("%s, Timeout %s", what, timeout)
+			label := fmt.Sprintf(timeoutLabel, what, timeout)
 			srv := fakeprovider.New(s.T())
 			resolved := s.preregistered(srv)
 			client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
