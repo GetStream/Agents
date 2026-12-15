@@ -205,7 +205,6 @@ func (e *Edge) Join(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	e.client = client
 
 	// Kept off the edge until the join succeeds: leaving a call that never connected panics
 	// in the SDK, which has no signaling client yet to report its stats through.
@@ -213,8 +212,12 @@ func (e *Edge) Join(ctx context.Context) error {
 	signalingStarted := time.Now()
 	joined, err := e.joinCall(ctx, call, info, voice)
 	if err != nil {
+		// Close the SDK client now so a failed join does not leak its reconnecting
+		// coordinator websocket if the caller does not call Leave.
+		_ = client.Close()
 		return err
 	}
+	e.client = client
 	e.call = call
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 

@@ -69,7 +69,7 @@ func (s *StreamEdgeSuite) TestTheEdgesJoinMarksAServerWithNoVideo() {
 	err = edge.Join(s.ctx)
 
 	s.Require().Error(err)
-	s.T().Cleanup(func() { _ = edge.client.Close() })
+	s.Nil(edge.client, "a failed join left the SDK client open")
 	s.ErrorIs(err, agent.ErrNoVideo)
 	s.Equal(`streamedge: join agent:call-1: fast join call agent:call-1: code: 17, status: 403, message: JoinCall failed with error: `+
 		`"video is not enabled on this server"`, err.Error())
