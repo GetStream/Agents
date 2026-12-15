@@ -1135,8 +1135,8 @@ func (s *ManifestSuite) TestAVarCannotComeFromAnOptionalInput() {
 	s.ErrorContains(err, `vars.host.from: "env" is optional, and a connection made without it has no value for this entry: remove optional or the entry`)
 }
 
-// schemeEndpoints is a manifest whose client credentials take tokens on a host each connection
-// gives, as Salesforce's do on the org's My Domain, while oauth2_code keeps the login host.
+// schemeEndpoints is a manifest where client credentials take tokens on a host each connection
+// gives, as Salesforce's do, and oauth2_code keeps the login host.
 func schemeEndpoints(extra string) []byte {
 	return []byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code, oauth2_client_credentials]\n" +
 		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n" +
@@ -1180,7 +1180,7 @@ func (s *ManifestSuite) TestSchemeEndpointsOfASchemeTheManifestDoesNotHaveAreRef
 	s.ErrorContains(err, `scheme_endpoints.bearer: "bearer" is not in schemes`)
 }
 
-// A scheme's endpoints follow the rules of endpoints, an optional input aside.
+// A scheme's endpoints follow the same rules as endpoints, except that they may name an optional input.
 func (s *ManifestSuite) TestASchemeEndpointIsCheckedAsAnEndpointIs() {
 	for extra, want := range map[string]string{
 		"    Token: https://{org}/token\n":       `scheme_endpoints.oauth2_client_credentials.Token: "Token" is not a lowercase identifier`,

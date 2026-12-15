@@ -634,11 +634,10 @@ func (s *OAuth2CCSuite) TestRevokingAnAccessTokenTheProviderDoesNotRevokeSaysSo(
 	s.ErrorIs(scheme.Revoke(s.ctx, stored, manifest(srv)), oauth2cc.ErrTokenTypeNotRevocable)
 }
 
-// The built-in Salesforce manifest, every endpoint role it writes pointed at the fake and
-// none added: a connection is made from the client alone, and its account id is the
-// identity URL the token response carries, as the manifest's capture and identity rules say.
-// Its tokens come from the org's My Domain with no resource, since Salesforce refuses the grant
-// on the login host and with a resource.
+// The built-in Salesforce manifest, with every endpoint pointed at the fake. A connection is made
+// from the client alone, and its account id is the identity URL in the token response. Tokens
+// come from the org's My Domain with no resource, because Salesforce refuses the grant on the
+// login host and with a resource.
 func (s *OAuth2CCSuite) TestTheSalesforceManifestConnectsWithoutABrowser() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientCredentials, fakeprovider.IdentityURL, fakeprovider.NoExpiresIn)
 	sent := &recorder{next: srv.Client().Transport}

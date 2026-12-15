@@ -235,9 +235,9 @@ func (s *ConnectionToolsSuite) TestAWrongClientSecretIsRefusedWithTheErrorCodeOf
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
 }
 
-// A connector whose client credentials take tokens on a host each connection gives, as
-// Salesforce's do on the org's My Domain: the token request goes to that host, not to the
-// manifest's endpoints.token, which here cannot be reached.
+// This connector's client credentials take tokens on a host each connection gives, as
+// Salesforce's do on the org's My Domain. The token request must go to the host the connection
+// gave, not to the manifest's endpoints.token, which cannot be reached here.
 func (s *ConnectionToolsSuite) TestAClientCredentialsConnectionGetsItsTokenAtTheHostItWasCreatedWith() {
 	port := strings.TrimPrefix(s.provider.URL, "https://127.0.0.1:")
 	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
@@ -265,9 +265,9 @@ func (s *ConnectionToolsSuite) TestAClientCredentialsConnectionGetsItsTokenAtThe
 		Code: "invalid_request", DocURL: failure.DocURL}, failure)
 }
 
-// A Salesforce client credentials connection names the org's My Domain, and the router posts the
-// client's secret there. So a value that is not a host under my.salesforce.com is refused when
-// the connection is created, and an oauth2_code connection still needs none.
+// A Salesforce client credentials connection names the org's My Domain, and the router sends the
+// client secret there. A value that is not a host under my.salesforce.com is refused when the
+// connection is created. An oauth2_code connection needs no My Domain.
 func (s *ConnectionToolsSuite) TestASalesforceClientCredentialsConnectionTakesOnlyAMyDomain() {
 	s.seedConnectors()
 	withScheme := func(scheme string, inputs ...string) map[string]any {

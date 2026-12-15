@@ -75,10 +75,8 @@ type Manifest struct {
 	// when the manifest pins its endpoints and so discovers no RFC 9728 resource.
 	// credential_check (CredentialCheck) is a read a validate sends with the credential.
 	Endpoints map[string]string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
-	// SchemeEndpoints are the endpoints a connection of one scheme uses instead of Endpoints, since
-	// one provider can give tokens on different hosts for different grants. Each set is whole and
-	// may name an optional input, which a connection of that scheme must then give. Left out of
-	// the JSON when empty, so every manifest stored before it marshals as it did.
+	// SchemeEndpoints replaces Endpoints for a connection of that scheme. Each set is complete, and
+	// may name an optional input that such a connection must give.
 	SchemeEndpoints map[string]map[string]string `yaml:"scheme_endpoints,omitempty" json:"scheme_endpoints,omitempty"`
 	// Schemes are the registered scheme names a connection may use.
 	Schemes []string     `yaml:"schemes" json:"schemes"`
@@ -1174,11 +1172,9 @@ func (m Manifest) checkEndpointSet(fail func(field, format string, args ...any),
 	}
 }
 
-// Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
-// applied, and the values captured when it was connected. A scheme with its own endpoints uses
-// them instead of the manifest's. An optional input the connection does not give is left out of
-// its inputs. An endpoint that needs a value not captured yet, such as an API base read from the
-// token response, is left out until it is.
+// Resolve returns the manifest for one connection, with its inputs' defaults applied and its
+// scheme's own endpoints if it has any. It leaves out an optional input the connection did not
+// give, and an endpoint that needs a value not captured yet.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
 		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("the connector with ID %q has no auth scheme %q", m.ID, quote.Value(scheme)))
@@ -1218,7 +1214,7 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 	}
 	endpoints := map[string]string{}
 	for _, role := range slices.Sorted(maps.Keys(templates)) {
-		// Validate checked the braces, and lets only a scheme's own endpoints name an optional input.
+		// Validate has already checked the braces. Only a scheme's own endpoints may name an optional input.
 		names, _ := placeholderNames(templates[role])
 		for _, name := range names {
 			if _, given := resolved[name]; !given && slices.ContainsFunc(m.Inputs, func(in Input) bool { return in.Name == name }) {

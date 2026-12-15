@@ -33,7 +33,7 @@
 id: salesforce
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration; 3 adds oauth2_client_credentials and
-# refresh.access_ttl; 4 adds my_domain and scheme_endpoints, so oauth2_client_credentials gets its
+# refresh.access_ttl; 4 adds my_domain and scheme_endpoints, so client credentials get their
 # tokens from the org's My Domain.
 revision: 4
 # [proto]:96-98
@@ -45,9 +45,9 @@ inputs:
   - name: environment
     enum: [production, sandbox]
     default: production
-  # The org's own host. Client credentials get a token only there ([live]). The pattern takes
-  # [sfdx]'s two forms, so a value can only name a host under my.salesforce.com. Only
-  # scheme_endpoints names it, so an oauth2_code connection needs none.
+  # The org's own host. Salesforce gives a client credentials token only there ([live]). The
+  # pattern accepts only the host forms in [sfdx], so the value cannot name a host outside
+  # my.salesforce.com. Only scheme_endpoints uses it, so an oauth2_code connection needs none.
   - name: my_domain
     # «My Domain» is Salesforce's name for the org's host ([sfdx]). # unverified: the Setup page
     # that shows it; help.salesforce.com could not be read.
