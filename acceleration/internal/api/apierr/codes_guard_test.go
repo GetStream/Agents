@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // module is the import path of the directory above internal.
@@ -116,6 +118,38 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 	}
 	slices.Sort(found)
 	s.Empty(found, "a code has only one type in all locations")
+}
+
+// The error codes page gives the status of each code from its entry. An answer with another
+// status makes the page wrong.
+func (s *APIErrSuite) TestACodeHasTheStatusOfItsEntry() {
+	// The guard reads a type as the name of its constant after ErrorType, such as InvalidRequest.
+	statusOf := map[string]int{}
+	for _, known := range errorTypes {
+		name := ""
+		for part := range strings.SplitSeq(string(known.errorType), "_") {
+			name += strings.ToUpper(part[:1]) + part[1:]
+		}
+		statusOf[name] = known.status
+	}
+	entries := map[string]errcode.Entry{}
+	for _, entry := range errcode.Entries {
+		entries[entry.Code] = entry
+	}
+	var found []string
+	for _, use := range s.codeUses() {
+		entry, listed := entries[use.code]
+		if !use.resolved || use.errorType == "" || !listed {
+			continue
+		}
+		s.Require().Contains(statusOf, use.errorType)
+		if statusOf[use.errorType] != entry.Status {
+			found = append(found, fmt.Sprintf("%s %s: %s is %d, the entry says %d",
+				use.position, use.code, use.errorType, statusOf[use.errorType], entry.Status))
+		}
+	}
+	slices.Sort(found)
+	s.Empty(found, "the status of an answer is the status of the entry of its code in internal/errcode/entries.go")
 }
 
 // A caller reads feature to find the feature that the deployment does not have. Each not_configured must set feature.
