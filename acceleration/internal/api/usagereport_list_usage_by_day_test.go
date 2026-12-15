@@ -237,7 +237,7 @@ func (s *OpsUsageSuite) TestADayIsWrittenAsYYYYMMDD() {
 	}
 }
 
-// errorOf is the error object of payload. The answer holds nothing else but its duration.
+// errorOf returns the error object of payload. The only other key in the answer is duration.
 func errorOf(t *testing.T, payload []byte) string {
 	var answer map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(payload, &answer), string(payload))
@@ -263,7 +263,7 @@ func (s *OpsUsageSuite) TestACursorForOtherValuesIsRefusedWithAFixedText() {
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, "&limit=1&organization_tier=verified"), nil, &first))
 	s.Require().NotNil(first.NextCursor)
 	cursor := "&cursor=" + url.QueryEscape(*first.NextCursor)
-	message := "the cursor is not the next_cursor of a page with the same from, to and organization_tier: set the values of the previous page"
+	message := "cursor does not match this request: set cursor to the next_cursor of the previous page, with the same from, to and organization_tier"
 
 	s.refused(usagePath(day, day, "&limit=1&organization_tier=not-verified"+cursor), message)
 	s.refused(usagePath(day, day.AddDate(0, 0, 1), "&limit=1&organization_tier=verified"+cursor), message)
@@ -277,7 +277,7 @@ func (s *OpsUsageSuite) TestACursorForOtherValuesIsRefusedWithAFixedText() {
 // request answered with an empty 200, a 500, or a body with the service's text or host.
 func (s *OpsUsageSuite) TestAUsageServiceThatDoesNotGiveTheReportIsA503WithAFixedText() {
 	day := daysAgo(30, 0)
-	// A cursor the service refuses is the caller's to fix, but any other failure is not.
+	// The caller can fix a refused cursor by sending a valid one. No other failure is the caller's fault.
 	cursor := "&cursor=" + url.QueryEscape(base64.RawURLEncoding.EncodeToString([]byte(`{}`)))
 	answers := map[string]http.HandlerFunc{
 		"failing": func(w http.ResponseWriter, _ *http.Request) {
@@ -367,7 +367,7 @@ func (s *OpsUsageSuite) TestACallerThatLeavesIsNotLoggedAsAFailure() {
 	request.Header.Set(RequestIDHeader, id)
 	go func() {
 		if response, err := s.server.Client().Do(request); err == nil {
-			response.Body.Close() //nolint:errcheck // the test reads nothing of it
+			response.Body.Close() //nolint:errcheck // the response is not needed
 		}
 	}()
 
@@ -403,7 +403,7 @@ func (s *OpsActivitySuite) TestTheUsageOfADeploymentWithNoUsageServiceIsNotConfi
 	status, payload := s.staff.call(http.MethodGet, usagePath(day, day, ""), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.JSONEq(`{"message":"this deployment cannot read usage","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
+	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot report usage: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
 		errorOf(s.T(), payload))
 }
 

@@ -2507,8 +2507,8 @@ type usageFront struct {
 	down   atomic.Bool
 	// stalled, while set, takes each call and answers none until the channel is closed.
 	stalled atomic.Pointer[chan struct{}]
-	// answer, while set, answers each call in place of the service, as a failing service or one of
-	// another version does.
+	// answer, when set, replies to every call instead of the service. A test uses it to play a
+	// failing service or an older one.
 	answer atomic.Pointer[http.HandlerFunc]
 }
 
