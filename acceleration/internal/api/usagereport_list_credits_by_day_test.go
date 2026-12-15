@@ -206,7 +206,7 @@ func (s *OpsActivitySuite) TestTheCreditOfADeploymentWithNoUsageServiceIsNotConf
 	status, payload := s.staff.call(http.MethodGet, creditPath(day, day, ""), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot report usage: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
+	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot read the usage or the credit reports: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
 		errorOf(s.T(), payload))
 }
 

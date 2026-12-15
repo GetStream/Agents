@@ -8,12 +8,14 @@ import (
 )
 
 // ErrNoUsageReport is the answer on a deployment that has no usage service.
-var ErrNoUsageReport = apierr.NotConfigured("usage", "this deployment has no usage service, so it cannot report usage: send the request to a deployment that has one")
+var ErrNoUsageReport = apierr.NotConfigured("usage", "this deployment has no usage service, so it cannot read the usage or the credit reports: send the request to a deployment that has one")
+
+const cursorMismatch = "cursor does not match this request: set cursor to the next_cursor of the previous page, with the same "
 
 var (
 	errUsageSpan      = apierr.InvalidRequest(fmt.Sprintf("the range between from and to must have %d days or fewer", usage.MaxReportDays))
 	errUsageFirstYear = apierr.InvalidRequest("from must be 0001-01-01 or later")
-	errUsageCursor    = apierr.InvalidRequest("cursor does not match this request: set cursor to the next_cursor of the previous page, with the same from, to and organization_tier")
-	errCreditCursor   = apierr.InvalidRequest("cursor does not match this request: set cursor to the next_cursor of the previous page, with the same from and to")
+	errUsageCursor    = apierr.InvalidRequest(cursorMismatch + "from, to and organization_tier")
+	errCreditCursor   = apierr.InvalidRequest(cursorMismatch + "from and to")
 	errUsageAbandoned = apierr.InvalidRequest("the caller stopped the request before the report was read")
 )

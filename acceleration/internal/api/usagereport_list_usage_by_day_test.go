@@ -339,6 +339,7 @@ func (s *OpsUsageSuite) unavailable(name, path, unread string) {
 	}
 	s.Contains(line, "level=ERROR", name)
 	s.Contains(line, "request_id="+id, name)
+	s.Contains(line, "error=\"usage: ", name)
 }
 
 // getUsage is a staff read of path sent under requestID.
@@ -423,7 +424,7 @@ func (s *OpsActivitySuite) TestTheUsageOfADeploymentWithNoUsageServiceIsNotConfi
 	status, payload := s.staff.call(http.MethodGet, usagePath(day, day, ""), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot report usage: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
+	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot read the usage or the credit reports: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
 		errorOf(s.T(), payload))
 }
 
