@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -126,28 +128,68 @@ func (s *CarrierSuite) TestAnOutcomeDecidedAtTheEndCameFromTheEnd() {
 		"a join after the end")
 }
 
-// SeriesSuite is the series a router holds before its first call: the first call of a pod must
-// move its series from 0 to 1, or increase() and rate() read no change. Each test names a vendor
-// of its own, so it reads only the series it made.
+// SeriesSuite is the series a router holds for a vendor: none before it hears of a call of that
+// vendor, then every series of the vendor at 0, so the first count moves a series from 0 to 1 and
+// increase() and rate() read it. Each test names a vendor of its own, so it reads only the series
+// it made.
 type SeriesSuite struct {
 	suite.Suite
 	vendor string
+	// second is another vendor the keeper names, which no test calls.
+	second string
 	keeper *Keeper
 }
 
 func TestSeriesSuite(t *testing.T) { suite.Run(t, new(SeriesSuite)) }
 
 func (s *SeriesSuite) SetupTest() {
-	s.vendor = "vendor-" + rand.Text()
-	s.keeper = NewKeeper(nil, time.Now, []string{s.vendor}, slog.New(slog.DiscardHandler))
+	s.vendor, s.second = "vendor-"+rand.Text(), "vendor-"+rand.Text()
+	s.keeper = NewKeeper(nil, time.Now, []string{s.vendor, s.second}, slog.New(slog.DiscardHandler))
 }
 
-// series is every phone series of vendor in the registry /metrics serves, by metric, direction
+func (s *SeriesSuite) series(vendor string) map[string]float64 { return seriesOf(s.T(), vendor) }
+
+// seriesOf is every phone series of vendor in the registry /metrics serves, by metric, direction
 // and the label that tells them apart (outcome or code): a counter's value, a histogram's count.
-func (s *SeriesSuite) series(vendor string) map[string]float64 {
-	families, err := prometheus.DefaultGatherer.Gather()
-	s.Require().NoError(err)
+func seriesOf(t *testing.T, vendor string) map[string]float64 {
 	got := map[string]float64{}
+	for _, metric := range phoneMetricsOf(t, vendor) {
+		key := metric.family + " " + metric.labels["direction"] + " " + metric.labels["outcome"] + metric.labels["code"]
+		if histogram := metric.GetHistogram(); histogram != nil {
+			got[key] = float64(histogram.GetSampleCount())
+		} else {
+			got[key] = metric.GetCounter().GetValue()
+		}
+	}
+	return got
+}
+
+// exposedOf is how many series /metrics shows for vendor: one for each counter, and for each
+// histogram one a bucket, one for +Inf, one for _sum and one for _count.
+func exposedOf(t *testing.T, vendor string) int {
+	exposed := 0
+	for _, metric := range phoneMetricsOf(t, vendor) {
+		exposed++
+		if histogram := metric.GetHistogram(); histogram != nil {
+			exposed += len(histogram.GetBucket()) + 2
+		}
+	}
+	return exposed
+}
+
+type phoneMetric struct {
+	*dto.Metric
+	family string
+	labels map[string]string
+}
+
+// phoneMetricsOf is every router_phone_ metric of vendor that the registry /metrics serves holds.
+func phoneMetricsOf(t *testing.T, vendor string) []phoneMetric {
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metrics []phoneMetric
 	for _, family := range families {
 		if !strings.HasPrefix(family.GetName(), "router_phone_") {
 			continue
@@ -157,22 +199,17 @@ func (s *SeriesSuite) series(vendor string) map[string]float64 {
 			for _, pair := range metric.GetLabel() {
 				labels[pair.GetName()] = pair.GetValue()
 			}
-			if labels["vendor"] != vendor {
-				continue
-			}
-			key := family.GetName() + " " + labels["direction"] + " " + labels["outcome"] + labels["code"]
-			if histogram := metric.GetHistogram(); histogram != nil {
-				got[key] = float64(histogram.GetSampleCount())
-			} else {
-				got[key] = metric.GetCounter().GetValue()
+			if labels["vendor"] == vendor {
+				metrics = append(metrics, phoneMetric{Metric: metric, family: family.GetName(), labels: labels})
 			}
 		}
 	}
-	return got
+	return metrics
 }
 
-// wanted is every series a vendor the keeper names has before its first call, at 0.
-func (s *SeriesSuite) wanted() map[string]float64 {
+// zeroSet is every series a vendor has once the keeper heard of its first call, at 0, as the
+// package's AGENTS.md lists them.
+func zeroSet() map[string]float64 {
 	want := map[string]float64{
 		"router_phone_post_dial_delay_seconds outbound ": 0,
 		"router_phone_short_calls_total inbound ":        0,
@@ -197,19 +234,29 @@ func (s *SeriesSuite) wanted() map[string]float64 {
 	return want
 }
 
-func (s *SeriesSuite) TestAVendorTheKeeperNamesHasEverySeriesAtZeroBeforeItsFirstCall() {
-	s.Equal(s.wanted(), s.series(s.vendor))
+// TestAKeeperThatHeardOfNoCallMakesNoSeries catches a keeper that seeds the vendors it names when
+// it is made, as every router and worker process did for all 13 vendor labels.
+func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesNoSeries() {
+	s.Empty(s.series(s.vendor))
+	s.Empty(s.series(s.second))
 }
 
-func (s *SeriesSuite) TestEveryKeeperHasTheOtherVendorsSeriesToo() {
-	got := s.series(otherVendor)
-	for series := range s.wanted() {
-		s.Contains(got, series)
-	}
+// TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors catches a seed that
+// leaves out a series, or that seeds every vendor the keeper names. The 80 series are what
+// AGENTS.md counts for one vendor: 13 outcomes, 50 SIP codes, 3 short-call series and 14 for the
+// post-dial histogram (11 buckets, +Inf, _sum and _count).
+func (s *SeriesSuite) TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors() {
+	s.keeper.Seed(s.vendor)
+
+	s.Equal(zeroSet(), s.series(s.vendor))
+	s.Equal(80, exposedOf(s.T(), s.vendor))
+	s.Empty(s.series(s.second))
 }
 
-func (s *SeriesSuite) TestTheFirstCallMovesExactlyItsSeriesFromZeroToOne() {
-	want := s.wanted()
+// TestACountWithNoEarlierCallOfItsVendorSeedsTheVendorToo catches a count that only makes its own
+// series, as it does on a node that hears of a call first when it counts it.
+func (s *SeriesSuite) TestACountWithNoEarlierCallOfItsVendorSeedsTheVendorToo() {
+	want := zeroSet()
 	want["router_phone_call_outcomes_total outbound busy"] = 1
 	want["router_phone_call_sip_responses_total outbound 486"] = 1
 	want["router_phone_post_dial_delay_seconds outbound "] = 1
@@ -218,12 +265,14 @@ func (s *SeriesSuite) TestTheFirstCallMovesExactlyItsSeriesFromZeroToOne() {
 	s.keeper.countReport(Call{Vendor: s.vendor}, Report{Outcome: Busy, SIPCode: 486, PostDialDelay: 2 * time.Second}, time.Now())
 
 	s.Equal(want, s.series(s.vendor))
+	s.Empty(s.series(s.second))
 }
 
 func (s *SeriesSuite) TestAnInboundCallMovesItsOwnSeries() {
-	want := s.wanted()
+	want := zeroSet()
 	want["router_phone_call_outcomes_total inbound failed"] = 1
 
+	s.keeper.Seed(s.vendor)
 	s.keeper.count(context.Background(), Key{}, s.vendor, inbound, Failed, nil, time.Now())
 
 	s.Equal(want, s.series(s.vendor))
@@ -232,26 +281,31 @@ func (s *SeriesSuite) TestAnInboundCallMovesItsOwnSeries() {
 // TestATransfersLegMovesItsOwnSeries catches a transfer's leg counted under a series seed did not
 // set to 0, or under outbound.
 func (s *SeriesSuite) TestATransfersLegMovesItsOwnSeries() {
-	want := s.wanted()
+	want := zeroSet()
 	want["router_phone_call_outcomes_total transfer completed"] = 1
 	want["router_phone_short_calls_total transfer "] = 1
 	answered := time.Now()
 
+	s.keeper.Seed(s.vendor)
 	s.keeper.countTransfer(Leg{Vendor: s.vendor, AnsweredAt: &answered}, answered.Add(time.Second))
 
 	s.Equal(want, s.series(s.vendor))
 }
 
-func (s *SeriesSuite) TestAnotherKeeperLeavesTheCountsOfTheFirst() {
-	before := s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"]
+// TestASecondSeedLeavesTheCounts catches a seed that sets a series back to 0: another keeper, or
+// the same one, hearing of a vendor again must leave what was counted.
+func (s *SeriesSuite) TestASecondSeedLeavesTheCounts() {
+	raw := "raw-" + rand.Text()
 	s.keeper.count(context.Background(), Key{}, s.vendor, outbound, Failed, nil, time.Now())
-	s.keeper.count(context.Background(), Key{}, "raw-"+rand.Text(), outbound, Failed, nil, time.Now())
+	s.keeper.count(context.Background(), Key{}, raw, outbound, Failed, nil, time.Now())
+	before := s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"]
 
-	NewKeeper(nil, time.Now, []string{s.vendor}, slog.New(slog.DiscardHandler))
-	NewKeeper(nil, time.Now, nil, slog.New(slog.DiscardHandler))
+	s.keeper.Seed(s.vendor)
+	NewKeeper(nil, time.Now, []string{s.vendor}, slog.New(slog.DiscardHandler)).Seed(s.vendor)
+	NewKeeper(nil, time.Now, nil, slog.New(slog.DiscardHandler)).Seed(raw)
 
 	s.Equal(1.0, s.series(s.vendor)["router_phone_call_outcomes_total outbound failed"])
-	s.Equal(before+1, s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"])
+	s.Equal(before, s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"])
 }
 
 func (s *SeriesSuite) TestAVendorTheKeeperDoesNotNameIsCountedAsOtherAndMakesNoSeries() {
@@ -262,4 +316,42 @@ func (s *SeriesSuite) TestAVendorTheKeeperDoesNotNameIsCountedAsOtherAndMakesNoS
 
 	s.Empty(s.series(raw))
 	s.Equal(before+1, s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"])
+}
+
+// TestACallOfAVendorTheKeeperDoesNotNameSeedsOther catches the other vendor left out of the seed.
+// Other tests in the process may have made other's series already, so this one can only check
+// that each is there.
+func (s *SeriesSuite) TestACallOfAVendorTheKeeperDoesNotNameSeedsOther() {
+	s.keeper.Seed("raw-" + rand.Text())
+
+	got := s.series(otherVendor)
+	for series := range zeroSet() {
+		s.Contains(got, series)
+	}
+}
+
+// TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSeries catches a seed that is not safe
+// for calls that arrive at the same time: a race on what the keeper seeded, or a count lost.
+// Run it with -race.
+func (s *SeriesSuite) TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSeries() {
+	const calls = 16
+	want := zeroSet()
+	want["router_phone_call_outcomes_total inbound failed"] = calls
+	start := make(chan struct{})
+	var counting sync.WaitGroup
+	for i := range calls {
+		counting.Go(func() {
+			<-start
+			if i%2 == 0 {
+				s.keeper.Seed(s.vendor)
+			}
+			s.keeper.count(context.Background(), Key{}, s.vendor, inbound, Failed, nil, time.Now())
+		})
+	}
+
+	close(start)
+	counting.Wait()
+
+	s.Equal(want, s.series(s.vendor))
+	s.Empty(s.series(s.second))
 }
