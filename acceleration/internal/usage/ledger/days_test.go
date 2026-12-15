@@ -25,6 +25,19 @@ func (s *LedgerSuite) validIndexes(opened *ledger.Ledger, names []string) []stri
 	return valid
 }
 
+// TestTheDayIndexesStartWithTheTime checks the column of each index: another index on the same table
+// starts with the organization, so a day read that could use only that one scans every organization's rows.
+func (s *LedgerSuite) TestTheDayIndexesStartWithTheTime() {
+	var definitions []string
+	s.Require().NoError(s.ledger.DB().NewSelect().TableExpr("pg_indexes").ColumnExpr("indexdef").
+		Where("indexname IN (?)", bun.In(dayIndexes)).OrderExpr("indexname").Scan(s.ctx, &definitions))
+
+	s.Equal([]string{
+		"CREATE INDEX credit_entries_created_idx ON public.credit_entries USING btree (created_at)",
+		"CREATE INDEX usage_events_occurred_idx ON public.usage_events USING btree (occurred_at)",
+	}, definitions)
+}
+
 // TestTwoReplicasStartingAtOnceBothMigrate checks that a replica waiting for the migrate lock holds no
 // snapshot, because CREATE INDEX CONCURRENTLY waits for every older snapshot to end.
 func (s *LedgerSuite) TestTwoReplicasStartingAtOnceBothMigrate() {
