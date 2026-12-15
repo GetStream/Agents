@@ -129,7 +129,7 @@ func (s *ServeSuite) TestASignalWhileTheServiceWaitsToMigrateStopsItCleanly() {
 	err = serve(ctx, settings{Addr: s.freeAddress(), PostgresDSN: s.dsn, IngestToken: "token"}, slog.New(slog.NewTextHandler(&logged, nil)))
 
 	s.NoError(err)
-	s.Contains(logged.String(), "usage service stopped while it waited to migrate")
+	s.Contains(logged.String(), `level=INFO msg="usage service stopped while it waited to migrate"`)
 }
 
 func (s *ServeSuite) TestAMigrationFailureIsNotHiddenBehindASignal() {

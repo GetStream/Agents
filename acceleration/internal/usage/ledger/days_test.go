@@ -159,7 +159,7 @@ func (s *LedgerSuite) writesGoOn(table, index, update string, write func(ctx con
 	s.Require().Eventually(func() bool {
 		var building int
 		s.Require().NoError(opened.DB().QueryRowContext(s.ctx,
-			"SELECT count(*) FROM pg_stat_activity WHERE query LIKE ? AND wait_event_type IS NOT NULL", "CREATE INDEX CONCURRENTLY "+index+"%").Scan(&building))
+			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query LIKE ? AND wait_event_type = 'Lock'", "CREATE INDEX CONCURRENTLY "+index+"%").Scan(&building))
 		return building > 0
 	}, 10*time.Second, 50*time.Millisecond, "the build of "+index+" never waited for the open transaction")
 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
@@ -182,6 +182,64 @@ func (s *LedgerSuite) TestEventsAreRecordedWhileTheUsageIndexIsBuilt() {
 
 func (s *LedgerSuite) TestCreditsAreAddedWhileTheCreditIndexIsBuilt() {
 	s.writesGoOn("credit_entries", "credit_entries_created_idx", "UPDATE credit_entries SET note = note",
+		func(ctx context.Context, opened *ledger.Ledger) error {
+			_, _, err := opened.AddCredit(ctx, ledger.CreditEntry{OrganizationID: "o1", Kind: usage.CreditGrant, AmountMicros: 5, IdempotencyKey: "k2", Actor: "t"})
+			return err
+		})
+}
+
+// writesGoOnWhenTheIndexIsRebuilt leaves an invalid index, as a failed build does, holds a
+// transaction that wrote to table and starts the migration. It waits until the migration's drop of
+// the index waits for that transaction, and then runs write with a deadline.
+func (s *LedgerSuite) writesGoOnWhenTheIndexIsRebuilt(table, index, column, update string, write func(ctx context.Context, opened *ledger.Ledger) error) {
+	opened, dsn := s.atVersionSeven("rebuild_" + table)
+	at := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	_, err := opened.Ingest(s.ctx, []usage.Event{
+		usagetest.Event("o1", func(e *usage.Event) { e.OccurredAt = at }),
+		usagetest.Event("o1", func(e *usage.Event) { e.OccurredAt = at }),
+	})
+	s.Require().NoError(err)
+	_, _, err = opened.AddCredit(s.ctx, ledger.CreditEntry{OrganizationID: "o1", Kind: usage.CreditGrant, AmountMicros: 5, IdempotencyKey: "k9", Actor: "t"})
+	s.Require().NoError(err)
+	_, err = opened.DB().ExecContext(s.ctx, "UPDATE credit_entries SET created_at = ?", at)
+	s.Require().NoError(err)
+	_, err = opened.DB().ExecContext(s.ctx, "CREATE UNIQUE INDEX CONCURRENTLY "+index+" ON "+table+" ("+column+")")
+	s.Require().Error(err)
+	holder, err := opened.DB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	_, err = holder.ExecContext(s.ctx, update)
+	s.Require().NoError(err)
+	migrating, err := ledger.Open(ledger.Options{DSN: dsn})
+	s.Require().NoError(err)
+	defer migrating.Close() //nolint:errcheck
+	done := make(chan error, 1)
+	go func() { done <- migrating.Migrate(s.ctx) }()
+	s.Require().Eventually(func() bool {
+		var waiting int
+		s.Require().NoError(opened.DB().QueryRowContext(s.ctx,
+			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND query LIKE ? AND wait_event_type = 'Lock'", "%"+index+"%").Scan(&waiting))
+		return waiting > 0
+	}, 10*time.Second, 50*time.Millisecond, "the migration never waited on "+index)
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+
+	writeErr := write(ctx, opened)
+
+	s.Require().NoError(holder.Commit())
+	s.Require().NoError(<-done)
+	s.NoError(writeErr, "a write while the index of %s is dropped and built again", table)
+}
+
+func (s *LedgerSuite) TestEventsAreRecordedWhileTheUsageIndexIsRebuilt() {
+	s.writesGoOnWhenTheIndexIsRebuilt("usage_events", "usage_events_occurred_idx", "occurred_at", "UPDATE usage_events SET source = source",
+		func(ctx context.Context, opened *ledger.Ledger) error {
+			_, err := opened.Ingest(ctx, []usage.Event{usagetest.Event("o2", func(e *usage.Event) { e.OccurredAt = time.Now().UTC() })})
+			return err
+		})
+}
+
+func (s *LedgerSuite) TestCreditsAreAddedWhileTheCreditIndexIsRebuilt() {
+	s.writesGoOnWhenTheIndexIsRebuilt("credit_entries", "credit_entries_created_idx", "created_at", "UPDATE credit_entries SET note = note",
 		func(ctx context.Context, opened *ledger.Ledger) error {
 			_, _, err := opened.AddCredit(ctx, ledger.CreditEntry{OrganizationID: "o1", Kind: usage.CreditGrant, AmountMicros: 5, IdempotencyKey: "k2", Actor: "t"})
 			return err
@@ -516,6 +574,24 @@ func (s *LedgerSuite) TestAFailedEventIsARequestToo() {
 	s.ingest(usageEvent(keep), usageEvent(func(e *usage.Event) { e.Success = false }))
 
 	s.Equal([]ledger.UsageDay{usageDay(2, keep)}, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}, 10))
+}
+
+func (s *LedgerSuite) TestACursorDayInAnotherZoneIsTheSameDay() {
+	want := s.ingestKeyed()
+	east := time.FixedZone("UTC-5", -5*3600)
+	after := want[0].UsageDayKey
+	after.Day = after.Day.In(east)
+
+	page, _, err := s.ledger.UsageDays(s.ctx, ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-03"), Limit: 100, After: &after})
+
+	s.Require().NoError(err)
+	s.Equal(want[1:], page)
+	s.addCredit("o1", usage.CreditGrant, 5, day("2026-11-02"))
+	s.addCredit("o1", usage.CreditTopUp, 5, day("2026-11-02"))
+	credits, _, err := s.ledger.CreditDays(s.ctx, ledger.CreditDayFilter{From: day("2026-11-02"), To: day("2026-11-02"), Limit: 100,
+		After: &ledger.CreditDayKey{Day: day("2026-11-02").In(east), OrganizationID: "o1", Kind: usage.CreditGrant}})
+	s.Require().NoError(err)
+	s.Equal([]ledger.CreditDay{creditDay("2026-11-02", "o1", usage.CreditTopUp, 5, 1)}, credits)
 }
 
 func (s *LedgerSuite) TestFilterAndCursorValuesAreBoundNeverPartOfTheSQL() {
