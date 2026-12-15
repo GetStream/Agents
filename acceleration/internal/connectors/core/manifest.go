@@ -75,6 +75,11 @@ type Manifest struct {
 	// when the manifest pins its endpoints and so discovers no RFC 9728 resource.
 	// credential_check (CredentialCheck) is a read a validate sends with the credential.
 	Endpoints map[string]string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
+	// SchemeEndpoints are the endpoints a connection of one scheme uses instead of Endpoints, since
+	// one provider can give tokens on different hosts for different grants. Each set is whole and
+	// may name an optional input, which a connection of that scheme must then give. Left out of
+	// the JSON when empty, so every manifest stored before it marshals as it did.
+	SchemeEndpoints map[string]map[string]string `yaml:"scheme_endpoints,omitempty" json:"scheme_endpoints,omitempty"`
 	// Schemes are the registered scheme names a connection may use.
 	Schemes []string     `yaml:"schemes" json:"schemes"`
 	Client  ClientPolicy `yaml:"client,omitempty" json:"client,omitzero"`
@@ -988,6 +993,28 @@ func (m Manifest) problems() error {
 			fail(field, "%v", err)
 		}
 	}
+	// Resolve refuses a connection of the scheme without an optional input its endpoints name, so
+	// here every input counts as given.
+	given := maps.Clone(inputs)
+	for name, in := range given {
+		in.Optional = false
+		given[name] = in
+	}
+	for _, scheme := range slices.Sorted(maps.Keys(m.SchemeEndpoints)) {
+		field := "scheme_endpoints." + scheme
+		if !slices.Contains(m.Schemes, scheme) {
+			fail(field, "%q is not in schemes", scheme)
+		}
+		for _, role := range slices.Sorted(maps.Keys(m.SchemeEndpoints[scheme])) {
+			field := field + "." + role
+			if !identifier.MatchString(role) {
+				fail(field, "%q is not a lowercase identifier", role)
+			}
+			if err := m.checkTemplate(m.SchemeEndpoints[scheme][role], given, captures, nil); err != nil {
+				fail(field, "%v", err)
+			}
+		}
+	}
 
 	if len(m.Schemes) == 0 {
 		fail("schemes", "is empty")
@@ -1047,6 +1074,11 @@ func (m Manifest) problems() error {
 		}
 		if _, ok := m.Endpoints[source.Endpoint]; !ok {
 			fail(field+".endpoint", "%q is not a declared endpoint", source.Endpoint)
+		}
+		for _, scheme := range slices.Sorted(maps.Keys(m.SchemeEndpoints)) {
+			if _, ok := m.SchemeEndpoints[scheme][source.Endpoint]; !ok {
+				fail(field+".endpoint", "%q is not declared in scheme_endpoints.%s", source.Endpoint, scheme)
+			}
 		}
 		headers := map[string]bool{}
 		for _, name := range slices.Sorted(maps.Keys(source.Headers)) {
@@ -1145,9 +1177,10 @@ func (m Manifest) problems() error {
 }
 
 // Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
-// applied, and the values captured when it was connected. An optional input the connection
-// does not give is left out of its inputs. An endpoint that needs a value not captured yet,
-// such as an API base read from the token response, is left out until it is.
+// applied, and the values captured when it was connected. A scheme with its own endpoints uses
+// them instead of the manifest's. An optional input the connection does not give is left out of
+// its inputs. An endpoint that needs a value not captured yet, such as an API base read from the
+// token response, is left out until it is.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
 		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("the connector with ID %q has no auth scheme %q", m.ID, quote.Value(scheme)))
@@ -1181,9 +1214,20 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 		}
 	}
 
+	templates := m.Endpoints
+	if own, ok := m.SchemeEndpoints[scheme]; ok {
+		templates = own
+	}
 	endpoints := map[string]string{}
-	for _, role := range slices.Sorted(maps.Keys(m.Endpoints)) {
-		endpoint, complete, err := m.render(m.Endpoints[role], resolved, metadata, nil)
+	for _, role := range slices.Sorted(maps.Keys(templates)) {
+		// Validate checked the braces, and lets only a scheme's own endpoints name an optional input.
+		names, _ := placeholderNames(templates[role])
+		for _, name := range names {
+			if _, given := resolved[name]; !given && slices.ContainsFunc(m.Inputs, func(in Input) bool { return in.Name == name }) {
+				return ResolvedManifest{}, stack.Wrap(fmt.Errorf("inputs.%s is required when auth_scheme is %q", name, scheme))
+			}
+		}
+		endpoint, complete, err := m.render(templates[role], resolved, metadata, nil)
 		if err != nil {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: endpoints.%s: %w", m.ID, role, err))
 		}

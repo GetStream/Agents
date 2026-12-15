@@ -1135,6 +1135,76 @@ func (s *ManifestSuite) TestAVarCannotComeFromAnOptionalInput() {
 	s.ErrorContains(err, `vars.host.from: "env" is optional, and a connection made without it has no value for this entry: remove optional or the entry`)
 }
 
+// schemeEndpoints is a manifest whose client credentials take tokens on a host each connection
+// gives, as Salesforce's do on the org's My Domain, while oauth2_code keeps the login host.
+func schemeEndpoints(extra string) []byte {
+	return []byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code, oauth2_client_credentials]\n" +
+		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n" +
+		"endpoints:\n  token: https://login.example.com/token\n  resource: https://mcp.example.com/mcp\n" +
+		"  mcp: https://mcp.example.com/mcp\n" + extra)
+}
+
+const orgTokens = "scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+	"    mcp: https://mcp.example.com/mcp\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+
+// A scheme's own set replaces endpoints whole: a role it leaves out, such as resource, is not
+// taken from endpoints. The other scheme's connection gets endpoints as written.
+func (s *ManifestSuite) TestASchemesOwnEndpointsAreAllItsConnectionGets() {
+	m, err := ParseManifest(schemeEndpoints(orgTokens))
+	s.Require().NoError(err)
+
+	credentials, err := m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com"}, nil)
+	s.Require().NoError(err)
+	code, err := m.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]string{"token": "https://acme.example.com/token", "mcp": "https://mcp.example.com/mcp"}, credentials.Endpoints)
+	s.Equal(map[string]string{"token": "https://login.example.com/token", "resource": "https://mcp.example.com/mcp",
+		"mcp": "https://mcp.example.com/mcp"}, code.Endpoints)
+	s.Equal(map[string]string{}, code.Inputs)
+}
+
+// The optional input a scheme's own endpoints name is required for a connection of that scheme,
+// so the connection is refused when it is created rather than at its first token.
+func (s *ManifestSuite) TestAConnectionWithoutTheInputItsSchemesEndpointsNameIsRefused() {
+	m, err := ParseManifest(schemeEndpoints(orgTokens))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_client_credentials", nil, nil)
+
+	s.EqualError(err, `inputs.org is required when auth_scheme is "oauth2_client_credentials"`)
+}
+
+func (s *ManifestSuite) TestSchemeEndpointsOfASchemeTheManifestDoesNotHaveAreRefused() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  bearer:\n    mcp: https://mcp.example.com/mcp\n"))
+	s.ErrorContains(err, `scheme_endpoints.bearer: "bearer" is not in schemes`)
+}
+
+// A scheme's endpoints follow the rules of endpoints, an optional input aside.
+func (s *ManifestSuite) TestASchemeEndpointIsCheckedAsAnEndpointIs() {
+	for extra, want := range map[string]string{
+		"    Token: https://{org}/token\n":       `scheme_endpoints.oauth2_client_credentials.Token: "Token" is not a lowercase identifier`,
+		"    token: http://{org}/token\n":        `scheme_endpoints.oauth2_client_credentials.token: must start with https://`,
+		"    token: https://{tenant}/token\n":    `scheme_endpoints.oauth2_client_credentials.token: must not have the placeholder "{tenant}"`,
+		"    token: https://login.{org}/token\n": "",
+	} {
+		_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n" + extra))
+		if want == "" {
+			s.NoError(err, extra)
+			continue
+		}
+		s.ErrorContains(err, want, extra)
+	}
+}
+
+// A connection of the scheme reads its tools at the source's endpoint, so the scheme's set must
+// have that role too.
+func (s *ManifestSuite) TestASourceEndpointMissingFromASchemesEndpointsIsRefused() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.ErrorContains(err, `tool_sources[0].endpoint: "mcp" is not declared in scheme_endpoints.oauth2_client_credentials`)
+}
+
 // An input that is not optional marshals as it did before the field existed, so the seeder
 // finds every stored built-in with inputs unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAnInputThatIsNotOptionalMarshalsWithoutIt() {
