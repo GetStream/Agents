@@ -37,8 +37,7 @@ func (s *OpsUsageSuite) credit(organization string, kind usage.CreditKind, micro
 	s.Require().EqualValues(1, rows)
 }
 
-// Defect: entries summed across days, organizations or kinds; a kind left out; a day outside the
-// range listed; or the amount and the number of entries copied into each other.
+// Defect: entries of two days, organizations or kinds summed into one item.
 func (s *OpsUsageSuite) TestEachCreditItemSumsTheEntriesOfItsDayOrganizationAndKind() {
 	day := daysAgo(500, 20)
 	next, before := day.AddDate(0, 0, 1), day.AddDate(0, 0, -1)
@@ -95,8 +94,7 @@ func (s *OpsUsageSuite) TestACreditItemHasOnlyItsTotals() {
 	s.NotContains(string(payload), "usagetest")
 }
 
-// Defect: limit not sent, so a page holds every item; a cursor not passed on, so a page repeats
-// the first; has_more and next_cursor wrong on the last page; or a limit below 1 or over 500 sent on.
+// Defect: a cursor not passed on, so a page repeats the first.
 func (s *OpsUsageSuite) TestCreditPagesFollowTheCursorAndLoseOrRepeatNoItem() {
 	day := daysAgo(580, 20)
 	prefix := s.utils.uuid()
@@ -137,9 +135,7 @@ func (s *OpsUsageSuite) TestCreditPagesFollowTheCursorAndLoseOrRepeatNoItem() {
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, creditPath(day, day, "&limit=500"), nil, nil), "the largest limit")
 }
 
-// Defect: a range over 31 days sent to the usage service, which refuses it with a 400 that the
-// router answers as a 503; a reversed range read; a year-0 day answered with a 503; or a day
-// with no credit answered with "items":null, which the spec does not allow.
+// Defect: a range over 31 days sent to the usage service, whose 400 the router answers as a 503.
 func (s *OpsUsageSuite) TestTheCreditRangeHasAtMost31DaysFromYear1() {
 	from := daysAgo(620, 0)
 
@@ -160,8 +156,7 @@ func (s *OpsUsageSuite) TestTheCreditRangeHasAtMost31DaysFromYear1() {
 	}
 }
 
-// Defect: a cursor for another range, or one the usage service never handed out, answered with
-// a 503, with the usage service's own text or with the usage report's text.
+// Defect: a cursor for another range answered with a 503.
 func (s *OpsUsageSuite) TestACreditCursorForOtherValuesIsRefusedWithAFixedText() {
 	day := daysAgo(660, 20)
 	prefix := s.utils.uuid()
@@ -181,9 +176,7 @@ func (s *OpsUsageSuite) TestACreditCursorForOtherValuesIsRefusedWithAFixedText()
 	s.Equal(prefix+"-y", second.Items[0].OrganizationId)
 }
 
-// Defect: a usage service that fails, is gone, is too old to have the report or refuses the
-// request answered with an empty 200, a 500, or a body with the service's text or host; or the
-// failure logged as one of the usage report.
+// Defect: a usage service that fails answered with a body that has its text or its host.
 func (s *OpsUsageSuite) TestAUsageServiceThatDoesNotGiveTheCreditIsA503WithAFixedText() {
 	s.unavailableReport(func(query string) string { return creditPath(daysAgo(30, 0), daysAgo(30, 0), query) }, creditUnread)
 }
@@ -194,8 +187,7 @@ func (s *OpsUsageSuite) TestACallerThatLeavesTheCreditIsNotLoggedAsAFailure() {
 	s.leaves(creditPath(day, day, ""), creditUnread)
 }
 
-// Defect: the operation reached with an app's credentials, or refused to the activity reader
-// it is for.
+// Defect: an app's credentials can read the operation, or an activity:read token is refused.
 func (s *OpsUsageSuite) TestOnlyAManagementTokenReadsTheCredit() {
 	path := creditPath(daysAgo(30, 0), daysAgo(30, 0), "")
 	reader := s.manageClient(auth.ScopeActivityRead, "job:"+s.utils.uuid(), "Credit Job")
@@ -218,7 +210,7 @@ func (s *OpsActivitySuite) TestTheCreditOfADeploymentWithNoUsageServiceIsNotConf
 		errorOf(s.T(), payload))
 }
 
-// Defect: a usage service that never answers holding the credit report open for good.
+// Defect: a usage service that never answers keeps the credit report open with no end.
 func (s *OpsUsageStalledSuite) TestAUsageServiceThatNeverAnswersTheCreditIsA503AfterTheTimeout() {
 	day := daysAgo(30, 0)
 	s.stalls(creditPath(day, day, ""), creditUnread)

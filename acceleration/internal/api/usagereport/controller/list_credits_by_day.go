@@ -44,7 +44,8 @@ func (c ListCreditsByDay) Handle(ctx context.Context, in *payload.ListCreditsByD
 	if err != nil {
 		return nil, err
 	}
-	// failure reads ctx, not the page's deadline: only a caller that left is not a failure.
+	// failure gets ctx and not the page context: a request that hit the page timeout is a failure,
+	// and only a caller that left is not.
 	page, cancel := context.WithTimeout(ctx, c.Deps.ReportTimeout())
 	defer cancel()
 	read, err := c.Deps.Policies().CreditDays(page, query)

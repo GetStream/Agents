@@ -16,9 +16,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
 
-// ActivityKeySuite verifies scoped Management API tokens: activity:read reaches the two
-// activity routes and the usage and credit routes (with current or previous rotated signing key) and is refused 403 on
-// manage-only routes, while manage reaches all /v1/manage/* routes.
+// ActivityKeySuite checks scoped Management API tokens. A token with activity:read reaches the
+// activity, usage and credit routes and gets 403 on every other manage route. A token with
+// manage reaches all of them. Both signing keys work during a rotation.
 type ActivityKeySuite struct {
 	RouterSuite
 }
@@ -137,8 +137,8 @@ func listsActivityRead(operation *huma.Operation) bool {
 	return false
 }
 
-// Defect: the 403 for the activity:read scope naming only the activity operations, so a caller
-// does not learn that the usage and credit reports are for the same scope.
+// Defect: the 403 for the activity:read scope names only the activity operations, so the caller
+// does not learn that it also reaches the usage and credit reports.
 func (s *ActivityKeySuite) TestTheRefusalOfTheActivityReadScopeNamesTheOperationsItReaches() {
 	caller := s.bearer(s.manageToken(suiteManageKeyID, suiteManageKey, auth.ScopeActivityRead, "digest-job", ""))
 
