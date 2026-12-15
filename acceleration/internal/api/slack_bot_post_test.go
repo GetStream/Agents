@@ -46,6 +46,20 @@ func (s *SlackChannelSuite) TestAPostSlackRefusesReachesTheModelAsAnError() {
 	s.Equal(`The API answered 200 OK: {"error":"not_in_channel","ok":false}`+"\n", ran["error"])
 	s.Empty(s.slack.Posts())
 	s.Equal(store.ConnectionConnected, s.status(s.bot), "a refusal that is not the token's leaves the connection")
+	s.Equal(store.InvocationExternalServer, s.loggedAs(), "the connection's log blames Slack, not the token")
+}
+
+// Slack's internal_error is not about the token either: the log says Slack failed.
+func (s *SlackChannelSuite) TestAPostSlackFailsIsLoggedAsSlacksFailure() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
+		s.posting(s.postBinding()), nil))
+	s.slack.RefusePosts(1, "internal_error")
+
+	ran := s.postRan()
+
+	s.Contains(ran["error"], "internal_error")
+	s.Equal(store.ConnectionConnected, s.status(s.bot))
+	s.Equal(store.InvocationExternalServer, s.loggedAs())
 }
 
 // The test's Slack refuses a revoked bot token with invalid_auth. The model reads an error, and the
@@ -62,6 +76,7 @@ func (s *SlackChannelSuite) TestAPostSlackRefusesForItsTokenMovesTheConnection()
 		return s.status(s.bot) == store.ConnectionNeedsReauthorization
 	}, settleFor, 10*time.Millisecond)
 	s.Empty(s.slack.Posts())
+	s.Equal(store.InvocationCustomerAuth, s.loggedAs(), "the connection's log says to connect again, as for a 401")
 }
 
 // The test's Slack posts the message, but its answer cannot be read. The model reads a result that
@@ -104,6 +119,13 @@ func (s *SlackChannelSuite) TestThePostToolBesideSlackMustWaitForApproval() {
 		`require_approval its tools that do not only read: "slack" post_message_as_bot`, failure.Message)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
 		s.posting(approving(s.postBinding(), botPostToolName), slack), nil))
+}
+
+// loggedAs is the error_type of the one call in the bot connection's log.
+func (s *SlackChannelSuite) loggedAs() string {
+	logged := s.calls(s.serverClient, s.bot.ConnectionID, 1)[0]
+	s.Require().NotNil(logged.ErrorType)
+	return string(*logged.ErrorType)
 }
 
 // posting returns the suite's config body, with the posting model and the given bindings.

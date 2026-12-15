@@ -346,8 +346,10 @@ func (c *credentialed) resolve(request *http.Request, refused *AccessCredential)
 	return credential, nil
 }
 
-// invalidate tells the Resolver the provider refused credential, and answers with response.
+// invalidate tells the Resolver the provider refused credential, records that on the request's
+// Exchange, and answers with response.
 func (c *credentialed) invalidate(request *http.Request, response *http.Response, credential AccessCredential, why Outcome) (*http.Response, error) {
+	exchangeOf(request.Context()).rejected()
 	if err := c.resolver.Invalidate(request.Context(), c.ref, credential, why); err != nil {
 		_ = response.Body.Close()
 		return nil, stack.Wrap(err)
