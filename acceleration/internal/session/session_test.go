@@ -583,6 +583,7 @@ func (s *SessionSuite) SequentialTests() map[string]bool {
 		"TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEndsAsAFailedModel":           true,
 		"TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTimeoutAsAFailedModel":         true,
 		"TestASessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAlone":                   true,
+		"TestASessionAVisitorLeftBeforeVoiceRestartedEndsAsAFailedAgent":                     true,
 		"TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAsAFailedAgent":              true,
 		"TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAFailedAgent":       true,
 		"TestASessionOnACallWithNoReportOfWhoCameEndsAsAFailedAgentWhenItsSpeechModelCloses": true,

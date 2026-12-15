@@ -192,18 +192,22 @@ func (s *Session) stopAllAlone() {
 	}
 }
 
-// aloneAtLeave returns true when held left with no hang-up, transfer or timeout, and nobody but
-// the agent was ever in its call. The run must be settled. A settled run has a report of each
-// person who was in the call before the agent. It returns false when a model failed. It also
-// returns false for a phone session, because the caller of a phone session can still ring.
-func (s *Session) aloneAtLeave(held *agent.Agent, run *presence) bool {
+// aloneAtLeave returns true when the agent of run left with no hang-up, transfer or timeout, and
+// nobody but the agent was ever in the call of the session. The check reads all the runs of the
+// session, so it must come after heard. The run must be settled. A settled run has a report of
+// each person who was in the call before the agent. It returns false when a model failed. It
+// also returns false for a phone session, because the caller of a phone session can still ring.
+func (s *Session) aloneAtLeave(run *presence) bool {
 	if run == nil {
 		return false
 	}
 	run.mu.Lock()
 	settled := run.settled
 	run.mu.Unlock()
-	return settled && !held.CallAudio().Judged() && s.fault() == "" && !s.phoneSession(s.Spec())
+	s.carriedMu.Lock()
+	judged := s.carried.Judged()
+	s.carriedMu.Unlock()
+	return settled && !judged && s.fault() == "" && !s.phoneSession(s.Spec())
 }
 
 // phoneSession is whether the router keeps the session's timeout: it was created with a

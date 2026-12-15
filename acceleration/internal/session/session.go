@@ -2335,7 +2335,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 	// was stopped or started again (swap) by then, which moves the session off held. On a call
 	// nobody but the agent was ever in, the session ends as alone, because its caller never came.
 	if s.current() == held && !s.closingNow() && s.EndReason() == "" {
-		if s.aloneAtLeave(held, run) {
+		if s.aloneAtLeave(run) {
 			s.setTimeout(hangupTimeout, TimeoutAlone, held)
 		} else {
 			s.agentLeft.Store(true)

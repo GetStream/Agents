@@ -392,6 +392,38 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAs
 	s.endsAs(created, before, EndAgentFailed)
 }
 
+func (s *SessionSuite) TestASessionAVisitorLeftBeforeVoiceRestartedEndsAsAFailedAgent() {
+	// Catches a defect: the router judges a session only by the voice run that is on when its
+	// agent leaves. A visitor who was in the call in an earlier run must count.
+	speech := s.dropsOut()
+	s.manages()
+	before := s.allEnds()
+	created := s.rings(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"}, visitor)
+	events := s.watches(created)
+	s.eventually(func() bool { return speech.opened() }, "the speech-to-speech model was never opened")
+	s.settles(created)
+	s.call().leaves(visitor)
+	s.saw(events, visitor, false)
+	speech.mu.Lock()
+	first := speech.current
+	speech.mu.Unlock()
+
+	s.present = nil
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.Require().Len(s.edges, 2, "voice did not start on a new agent")
+	s.eventually(func() bool {
+		speech.mu.Lock()
+		defer speech.mu.Unlock()
+		return speech.current != first
+	}, "voice did not open a new speech-to-speech model")
+	s.settles(created)
+	speech.finish()
+
+	s.timedOut(created)
+	s.endsAs(created, before, EndAgentFailed)
+}
+
 func (s *SessionSuite) TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAFailedAgent() {
 	// Catches a defect: the router counts a phone session as a session whose caller never came.
 	// The caller of a phone session can still ring.
