@@ -76,6 +76,9 @@ func (e *Enforcer) Account(ctx context.Context, organizationID string) (usage.Ac
 		return usage.Account{}, false, nil
 	}
 	account, err := e.settings.Usage.Account(ctx, organizationID, e.tier(ctx, organizationID))
+	if err == nil {
+		e.money.clearRecheckIfFunded(organizationID, account.BalanceMicros)
+	}
 	return account, err == nil, err
 }
 
@@ -147,14 +150,17 @@ func (e *Enforcer) Standing(ctx context.Context, organizationID string) (usage.S
 	if e.settings.Usage == nil {
 		return usage.Standing{}, false, nil
 	}
+	readFrom := time.Now()
 	standings, err := e.settings.Usage.Standings(ctx, usage.StandingQuery{Organizations: []usage.StandingOrganization{
 		{OrganizationID: organizationID, OrganizationTier: e.tier(ctx, organizationID)},
 	}})
 	if err != nil {
 		return usage.Standing{}, false, err
 	}
+	landedAt := time.Now()
 	for _, standing := range standings {
 		if standing.OrganizationID == organizationID {
+			e.money.keepStanding(organizationID, standing, readFrom, landedAt)
 			return standing, true, nil
 		}
 	}

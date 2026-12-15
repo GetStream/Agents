@@ -1622,3 +1622,96 @@ func (s *PolicySuite) TestAnIdleDecisionIsDropped() {
 		return !kept
 	}, 5*time.Second, 10*time.Millisecond, "dropped once unused for Idle")
 }
+
+func (s *PolicySuite) TestCreditGrantedAfterZeroIsAdmittedAtOnce() {
+	var hits limitHits
+	enforcer := s.billed(func(settings *Settings) {
+		settings.Fresh = time.Hour
+		settings.MaxStale = 2 * time.Hour
+		settings.LimitHits = &hits
+	})
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "the initial pass reads zero")
+
+	s.usage().Credit(s.T(), s.org, 5_000_000)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "live recheck sees the credit before refusing")
+	s.Empty(hits.all(), "no false no_credit hit is published")
+}
+
+func (s *PolicySuite) TestZeroBalanceRecheckIsCoalescedAndRateLimited() {
+	enforcer := s.billed(func(settings *Settings) {
+		settings.Fresh = time.Hour
+		settings.MaxStale = 2 * time.Hour
+	})
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "the initial pass reads zero")
+
+	before := enforcer.front.standings.Load()
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = s.admit(enforcer.Enforcer, s.app).Spend
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		s.ErrorIs(err, ErrNoCredits)
+	}
+	s.EqualValues(1, enforcer.front.standings.Load()-before, "concurrent admissions share one live check")
+
+	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits)
+	s.EqualValues(1, enforcer.front.standings.Load()-before, "within the cooldown, repeated zeros do not re-ask")
+
+	s.usage().Credit(s.T(), s.org, 5_000_000)
+	account, ok, err := enforcer.Account(s.ctx, s.org)
+	s.Require().NoError(err)
+	s.Require().True(ok)
+	s.EqualValues(5_000_000, account.BalanceMicros)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "a funded account read clears the cooldown so admission checks live at once")
+}
+
+func (s *PolicySuite) TestAnOlderStandingReadDoesNotOverwriteANewerOne() {
+	enforcer := s.billed(func(settings *Settings) {
+		settings.Fresh = time.Hour
+		settings.MaxStale = 2 * time.Hour
+	})
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "the initial pass reads zero")
+
+	staleFrom := time.Now().Add(-time.Minute)
+	s.usage().Credit(s.T(), s.org, 5_000_000)
+	standing, ok, err := enforcer.Standing(s.ctx, s.org)
+	s.Require().NoError(err)
+	s.Require().True(ok)
+	s.EqualValues(5_000_000, standing.BalanceMicros)
+
+	enforcer.money.landed(
+		[]string{s.org},
+		map[string]usage.Standing{s.org: {OrganizationID: s.org, Status: usage.AccountActive, BalanceMicros: 0}},
+		map[string]time.Time{s.org: time.Now()},
+		nil,
+		staleFrom,
+	)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "an older pass cannot overwrite a newer standing")
+}
