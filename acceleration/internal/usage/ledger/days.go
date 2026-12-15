@@ -33,6 +33,15 @@ type UsageDay struct {
 	Requests         int64 `bun:"requests"`
 }
 
+// Contract is the usage day as the contract has it.
+func (d UsageDay) Contract() usage.UsageDay {
+	return usage.UsageDay{
+		Day: d.Day.UTC().Format(time.DateOnly), OrganizationID: d.OrganizationID, AppID: d.AppID, Provider: d.Provider,
+		Model: d.Model, BYOK: d.BYOK, OrganizationTier: d.OrganizationTier, ChargedMicros: d.ChargedMicros,
+		VendorCostMicros: d.VendorCostMicros, InputTokens: d.InputTokens, OutputTokens: d.OutputTokens, Requests: d.Requests,
+	}
+}
+
 // UsageDayFilter picks the usage days of every organization. From and To are UTC days, both
 // included; only their date counts.
 type UsageDayFilter struct {
@@ -98,6 +107,14 @@ type CreditDay struct {
 	CreditDayKey
 	AmountMicros int64 `bun:"amount_micros"`
 	Entries      int64 `bun:"entries"`
+}
+
+// Contract is the credit day as the contract has it.
+func (d CreditDay) Contract() usage.CreditDay {
+	return usage.CreditDay{
+		Day: d.Day.UTC().Format(time.DateOnly), OrganizationID: d.OrganizationID, Kind: d.Kind,
+		AmountMicros: d.AmountMicros, Entries: d.Entries,
+	}
 }
 
 // CreditDayFilter picks the credit days of every organization. From and To are UTC days, both

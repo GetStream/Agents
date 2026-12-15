@@ -33,6 +33,8 @@ const (
 	// batchOpen and batchClose wrap a batch's events in its body.
 	batchOpen  = `{"events":[`
 	batchClose = "]}"
+	// tierParam names the tier a read is on, or narrowed to.
+	tierParam = "organization_tier"
 )
 
 // Client calls the usage service. It is safe for concurrent use.
@@ -194,7 +196,7 @@ func (c *Client) ForgetUser(ctx context.Context, actor string, forget ForgetUser
 func (c *Client) Account(ctx context.Context, organization, tier string) (Account, error) {
 	query := url.Values{}
 	if tier != "" {
-		query.Set("organization_tier", tier)
+		query.Set(tierParam, tier)
 	}
 	var answer Account
 	err := c.get(ctx, PathAccounts+"/"+url.PathEscape(organization), query, &answer)
@@ -225,6 +227,25 @@ func (c *Client) Usage(ctx context.Context, organization string, query UsageQuer
 func (c *Client) Teams(ctx context.Context, organization string) (Teams, error) {
 	var answer Teams
 	err := c.get(ctx, PathAccounts+"/"+url.PathEscape(organization)+"/teams", nil, &answer)
+	return answer, err
+}
+
+// UsageDays reads one page of every organization's usage per UTC day that query picks, of the
+// tier only when tier is not empty.
+func (c *Client) UsageDays(ctx context.Context, query DayQuery, tier string) (UsageDayPage, error) {
+	values := query.Values()
+	if tier != "" {
+		values.Set(tierParam, tier)
+	}
+	var answer UsageDayPage
+	err := c.get(ctx, PathUsageDays, values, &answer)
+	return answer, err
+}
+
+// CreditDays reads one page of every organization's credit per UTC day that query picks.
+func (c *Client) CreditDays(ctx context.Context, query DayQuery) (CreditDayPage, error) {
+	var answer CreditDayPage
+	err := c.get(ctx, PathCreditDays, query.Values(), &answer)
 	return answer, err
 }
 
