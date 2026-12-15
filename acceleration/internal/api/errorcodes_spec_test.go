@@ -76,6 +76,16 @@ func TestTheSpecListsEachErrorTypeWithItsStatusAndDefaultCode(t *testing.T) {
 		findByKey(types, "type", "internal"))
 }
 
+// The docs page lists the default code of a type in the group of the status of that type.
+func TestTheDefaultCodeOfATypeHasTheStatusOfTheType(t *testing.T) {
+	codes := readSpecList(t, "x-error-codes")
+	for _, errorType := range readSpecList(t, "x-error-types") {
+		code := findByKey(codes, "code", errorType["code"].(string))
+		require.NotNil(t, code, "%s is not in x-error-codes", errorType["code"])
+		require.Equal(t, errorType["status"], code["status"], errorType["code"])
+	}
+}
+
 func TestTheCodeFieldLinksToTheErrorCodesPage(t *testing.T) {
 	rendered, err := Spec()
 	require.NoError(t, err)
