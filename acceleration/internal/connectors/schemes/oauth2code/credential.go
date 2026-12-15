@@ -291,7 +291,7 @@ func (s *Scheme) redeem(ctx context.Context, endpoint string, form url.Values, c
 			// 586-588 at cf62af0d).
 			return tokenResponse{}, &core.OutcomeError{
 				Outcome: core.Outcome{Kind: core.OutcomeUncertain},
-				Err:     fmt.Errorf("oauth2code: refresh: HTTP %d without a readable token", response.StatusCode),
+				Err:     withCause(ctx, fmt.Errorf("oauth2code: refresh: HTTP %d without a readable token", response.StatusCode)),
 			}
 		}
 		// A refusal Classify has no more to say about, such as a bare 400: the server said

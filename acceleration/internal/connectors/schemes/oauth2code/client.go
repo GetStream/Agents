@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -293,7 +294,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 	}
 	raw, err := read(response.Body)
 	if err != nil {
-		return client{}, fmt.Errorf("%w: %w", ErrRegistration, err)
+		return client{}, unregistered(ctx, request, err)
 	}
 	var registered struct {
 		ClientID     string                `json:"client_id"`
@@ -301,7 +302,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 		Method       core.ClientAuthMethod `json:"token_endpoint_auth_method"`
 	}
 	if err := json.Unmarshal(raw, &registered); err != nil {
-		return client{}, fmt.Errorf("%w: the answer of the provider is not valid JSON", ErrRegistration)
+		return client{}, unregistered(ctx, request, errors.New("the answer of the provider is not valid JSON"))
 	}
 	if registered.ClientID == "" {
 		// RFC 7591 section 3.2.1: client_id is REQUIRED.
@@ -324,6 +325,16 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 	s.cfg.Logger.InfoContext(ctx, "registered an OAuth client", "connector", m.ConnectorID, "connection", ref.ConnectionID,
 		"client_id", registered.ClientID, "registration_host", hostOf(d.Registration), "auth_method", method)
 	return client{RegistrationMethod: core.ClientDCR, ID: registered.ClientID, Secret: registered.ClientSecret, AuthMethod: method}, nil
+}
+
+// unregistered is ErrRegistration for an answer that could not be read. When the caller's context
+// has ended, the answer was cut by it, so the error is what Do returns for a request the context
+// cuts: a network failure that names the context's error.
+func unregistered(ctx context.Context, request *http.Request, err error) error {
+	if ctx.Err() != nil {
+		err = &url.Error{Op: "Post", URL: request.URL.String(), Err: ctx.Err()}
+	}
+	return fmt.Errorf("%w: %w", ErrRegistration, err)
 }
 
 // registrationError is ": <error>: <error_description>" from a refused registration's body, the

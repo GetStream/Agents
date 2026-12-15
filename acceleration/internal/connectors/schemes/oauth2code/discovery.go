@@ -317,13 +317,19 @@ func (e *hostsLogged) Unwrap() error { return e.error }
 
 func (*hostsLogged) LoggedWithHostsOnly() {}
 
-// ended is a discovery that the caller's context ended. An answer that came as the deadline fired
-// (an empty 200) fails on its own, so the context's error is added when err does not hold it.
+// ended is a discovery that the caller's context ended: err with the context's error added.
 func ended(ctx context.Context, err error) error {
-	if !errors.Is(err, ctx.Err()) {
-		err = fmt.Errorf("%w: %w", ctx.Err(), err)
+	return &hostsLogged{withCause(ctx, err)}
+}
+
+// withCause is err with the context's error added, when the context has ended and err does not
+// hold it. An answer that comes as the deadline fires (an empty 200) fails on its own, and the
+// deadline is the cause.
+func withCause(ctx context.Context, err error) error {
+	if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
 	}
-	return &hostsLogged{err}
+	return err
 }
 
 // sentValue is a resource or issuer a server's metadata named, as a discovery error repeats
