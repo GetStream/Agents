@@ -1240,19 +1240,24 @@ func (s *ManifestSuite) TestASchemeEndpointsEveryRoleIsChecked() {
 	s.ErrorContains(err, `scheme_endpoints.oauth2_client_credentials.token: must start with https://`)
 }
 
-// The input is named only by a role that sorts first, and a template names two optional inputs.
+// The check reads every placeholder of every role: zone is the second placeholder of the first
+// role, tier is named only by a role in the middle, and org is the only one the last role names.
 func (s *ManifestSuite) TestEveryInputASchemesEndpointsNameIsRequired() {
 	m, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code, oauth2_client_credentials]\n" +
-		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n  - name: zone\n    pattern: '[a-z]+'\n    optional: true\n" +
+		"inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n  - name: zone\n    pattern: '[a-z]+'\n    optional: true\n  - name: tier\n    pattern: '[a-z]+'\n    optional: true\n" +
 		"endpoints:\n  token: https://login.example.com/token\n  mcp: https://mcp.example.com/mcp\n" +
-		"scheme_endpoints:\n  oauth2_client_credentials:\n    api: https://{org}/api\n    token: https://login.example.com/token\n" +
-		"    mcp: https://mcp.example.com/mcp\n    web: https://{org}/{zone}\n"))
+		"scheme_endpoints:\n  oauth2_client_credentials:\n    api: https://{org}/{zone}\n    token: https://login.example.com/token\n" +
+		"    mcp: https://mcp.example.com/mcp\n    mid: https://login.example.com/{tier}\n    web: https://{org}/web\n"))
 	s.Require().NoError(err)
 
-	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"zone": "eu"}, nil)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"zone": "eu", "tier": "gold"}, nil)
 	s.EqualError(err, `inputs.org is required when auth_scheme is "oauth2_client_credentials"`)
-	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com"}, nil)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com", "tier": "gold"}, nil)
 	s.EqualError(err, `inputs.zone is required when auth_scheme is "oauth2_client_credentials"`)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com", "zone": "eu"}, nil)
+	s.EqualError(err, `inputs.tier is required when auth_scheme is "oauth2_client_credentials"`)
+	_, err = m.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com", "zone": "eu", "tier": "gold"}, nil)
+	s.NoError(err)
 }
 
 // The source's endpoint must be in the set of every scheme, not only the first one by name.
