@@ -126,10 +126,12 @@ func TestAnUnknownSIPLookupPlaceIsRefused(t *testing.T) {
 func TestTheKeysThePersonPressesOnAnInboundCallAreRead(t *testing.T) {
 	providers, _ := fakeProviders()
 
-	cfg, _, err := parseRun(person.Inbound, required("-digits", "1234#"), providers)
+	for _, digits := range []string{"1234#", "*0", "9", "5678"} {
+		cfg, _, err := parseRun(person.Inbound, required("-digits", digits), providers)
 
-	require.NoError(t, err)
-	assert.Equal(t, "1234#", cfg.Digits)
+		require.NoError(t, err, digits)
+		assert.Equal(t, digits, cfg.Digits)
+	}
 }
 
 // Outbound, the person side answers with a script set on its number by hand, so keys given

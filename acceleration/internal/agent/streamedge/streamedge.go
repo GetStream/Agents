@@ -704,6 +704,9 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 	}
 }
 
+// HearsKeys reports whether the edge listens for the keys pressed in the call.
+func (e *Edge) HearsKeys() bool { return e.options.Keypad }
+
 // EchoCancelled reports whether the agent's voice is taken out of the audio of the participant
 // with userID.
 func (e *Edge) EchoCancelled(userID string) bool {

@@ -1,7 +1,9 @@
 package streamedge
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +11,7 @@ import (
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
 	"github.com/GetStream/getstream-go-webrtc/coordinator"
+	"github.com/GetStream/getstream-go-webrtc/coordinator/models"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
 	"github.com/gorilla/websocket"
 
@@ -174,6 +177,37 @@ func (s *StreamEdgeSuite) TestAKeyAfterTheOnlySessionLeftIsNotHeard() {
 	socket.pressed("agent:call-1", "sip-+15550200", "", "2")
 
 	s.Equal("2", s.nextKey(edge).Digit, "the key of somebody who hung up came first")
+}
+
+// A session the edge never reported can still leave, and its user has then hung up.
+func (s *StreamEdgeSuite) TestAKeyAfterTheLeaveOfASessionNeverReportedIsNotHeard() {
+	socket := s.newCoordinatorSocket()
+	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, false)
+
+	socket.pressed("agent:call-1", "sip-+15550100", "", "1")
+	socket.pressed("agent:call-1", "sip-+15550200", "", "2")
+
+	s.Equal("2", s.nextKey(edge).Digit, "the key of somebody who hung up came first")
+}
+
+// The coordinator delivers every event on one goroutine, so a key the agent does not read in
+// time is dropped at once, and only the first drop is logged.
+func (s *StreamEdgeSuite) TestKeysTheAgentDoesNotReadAreDroppedWithoutWaiting() {
+	edge := s.hearingKeys(s.newCoordinatorSocket())
+	var logged bytes.Buffer
+	edge.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	name := "Alice"
+
+	started := time.Now()
+	for range 40 {
+		edge.pressed(&models.CallDTMFEvent{Digit: "1", User: models.UserResponse{ID: "sip-+15550100", Name: &name}})
+	}
+
+	s.Less(time.Since(started), 500*time.Millisecond, "a full queue held the coordinator's events")
+	s.Len(edge.Keys(), keysBuffer)
+	s.Equal(1, strings.Count(logged.String(), "a key was dropped"), "one line for the drops of a call")
+	s.Contains(logged.String(), "participant=sip-+15550100")
 }
 
 func (s *StreamEdgeSuite) TestNoKeyIsHeardWithTheKeypadOff() {
