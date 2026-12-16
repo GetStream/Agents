@@ -13,8 +13,6 @@ package channelbridge
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,7 +69,7 @@ type Written struct {
 	// ID is its Stream message id, which its turn is claimed by.
 	ID   string
 	Text string
-	// Author is the Stream user the person writes as (AuthorUserID).
+	// Author is the Stream user the person writes as (store.ChannelAuthorUserID).
 	Author      string
 	Attachments []getstream.Attachment
 	// bounced is a message Stream Chat answered with type "error", as a moderation block does:
@@ -1064,7 +1062,7 @@ func (b *Bridge) openThread(ctx context.Context, thread store.ChannelThread, con
 	if err != nil {
 		return streamThread{}, err
 	}
-	author := AuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, message.AuthorID)
+	author := store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, message.AuthorID)
 	name, agentName := message.AuthorID, config.Name
 	// The agent of a thread channel writes as a user of the channel's own id: the
 	// conversation held on the channel writes as support_agent_id. The message hook finds
@@ -1327,14 +1325,4 @@ func (b *Bridge) refused(ctx context.Context, ref core.ConnectionRef, scheme cor
 		b.logger.Error("could not mark a connection whose reply was refused", "connection", ref.ConnectionID, "error", err)
 	}
 	return outcome.Kind
-}
-
-// AuthorUserID is the Stream Chat user an external author writes as in a thread channel: one
-// for each customer, connector, provider unit and author id. It is a digest so that any
-// provider's ids fit the characters every Stream id here keeps to ([A-Za-z0-9_-]), and so
-// that one person in two customers' workspaces is two users, never one that two customers
-// write as. Who the person is across channels is the contact map's (T43), not this.
-func AuthorUserID(customerID, connectorID, providerUnitID, authorID string) string {
-	sum := sha256.Sum256([]byte(customerID + "\x00" + connectorID + "\x00" + providerUnitID + "\x00" + authorID))
-	return connectorID + "-" + hex.EncodeToString(sum[:16])
 }

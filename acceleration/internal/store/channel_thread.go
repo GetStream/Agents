@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -244,4 +246,14 @@ func (r *ChannelThreads) SetBridgeSent(ctx context.Context, channelID string, at
 		return stack.Wrap(fmt.Errorf("store: set channel thread bridge sent: %w", err))
 	}
 	return nil
+}
+
+// ChannelAuthorUserID is the Stream Chat user an external author writes as in a thread channel: one
+// for each customer, connector, provider unit and author id. It is a digest so that any
+// provider's ids fit the characters every Stream id here keeps to ([A-Za-z0-9_-]), and so
+// that one person in two customers' workspaces is two users, never one that two customers
+// write as. Who the person is across channels is the contact map's (T43), not this.
+func ChannelAuthorUserID(customerID, connectorID, providerUnitID, authorID string) string {
+	sum := sha256.Sum256([]byte(customerID + "\x00" + connectorID + "\x00" + providerUnitID + "\x00" + authorID))
+	return connectorID + "-" + hex.EncodeToString(sum[:16])
 }
