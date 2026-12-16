@@ -1008,6 +1008,8 @@ type AgentSuite struct {
 	sees bool
 	// skills are what the model may hand over, when a test gives the agent a subagent.
 	skills harness.Skills
+	// keypad, if set, has the agent hear the keys pressed on an edge that has them.
+	keypad *KeypadOptions
 	// box is where the agent runs code, and shelf where what the code hands back is
 	// published, when a test gives it them.
 	box   *codeBox
@@ -1238,6 +1240,7 @@ func (s *AgentSuite) SetupTest() {
 	s.timezone = ""
 	s.toolRoundLimit = 0
 	s.edgeFactory = nil
+	s.keypad = nil
 	s.holdOpen = nil
 	s.remembers = nil
 	s.incognito = false
@@ -1573,6 +1576,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		Destinations:       s.destinations,
 		Ender:              ending,
 		EndCallWhen:        s.endCallWhen,
+		Keypad:             s.keypad,
 		ToolRunner:         running,
 		ToolPolicy:         s.toolPolicy,
 		OnHeard:            s.onHeard,

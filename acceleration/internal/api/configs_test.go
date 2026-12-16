@@ -3382,6 +3382,7 @@ func callsExample() map[string]any {
 	return map[string]any{
 		"end_call": map[string]any{"enabled": true, "when": "the caller says goodbye"},
 		"press":    map[string]any{"enabled": false},
+		"keypad":   map[string]any{"enabled": true, "end_key": "*", "wait_ms": float64(1500)},
 		"transfer": map[string]any{"enabled": true, "destinations": []any{
 			map[string]any{"name": "Support", "number": "+15550001111", "when": "billing questions", "warm": true},
 			map[string]any{"name": "Sales", "number": "+442071234567"},
@@ -3402,6 +3403,7 @@ func (s *ConfigsSuite) TestAConfigWithoutCallsReadsTheDefaults() {
 	calls := s.readCalls(created.Id)
 	s.Equal(false, calls["end_call"].(map[string]any)["enabled"])
 	s.Equal(true, calls["press"].(map[string]any)["enabled"])
+	s.Equal(map[string]any{"enabled": false, "end_key": "#", "wait_ms": float64(2000)}, calls["keypad"])
 	transfer := calls["transfer"].(map[string]any)
 	s.Equal(true, transfer["enabled"])
 	s.Empty(transfer["destinations"])
@@ -3420,6 +3422,7 @@ func (s *ConfigsSuite) TestACallsToolLeftOutOfAnUpdateKeepsItsSettings() {
 	calls := s.readCalls(created.Id)
 	s.Equal(false, calls["end_call"].(map[string]any)["enabled"])
 	s.Len(calls["transfer"].(map[string]any)["destinations"], 2, "transfer was not sent, so it stays")
+	s.Equal(callsExample()["keypad"], calls["keypad"], "keypad was not sent, so it stays")
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{"enabled": true}}}, nil))
@@ -3429,6 +3432,35 @@ func (s *ConfigsSuite) TestACallsToolLeftOutOfAnUpdateKeepsItsSettings() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support"}, nil))
 	s.Equal(false, s.readCalls(created.Id)["end_call"].(map[string]any)["enabled"], "calls left out keeps everything")
+}
+
+func (s *ConfigsSuite) TestAKeypadSetWithOnlyEnabledGetsTheDefaults() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"keypad": map[string]any{"enabled": true}}})
+
+	s.Equal(map[string]any{"enabled": true, "end_key": "#", "wait_ms": float64(2000)}, s.readCalls(created.Id)["keypad"])
+}
+
+func (s *ConfigsSuite) TestAKeypadWithNoEndKeyKeepsIt() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"keypad": map[string]any{"enabled": true, "end_key": ""}}})
+
+	s.Equal("", s.readCalls(created.Id)["keypad"].(map[string]any)["end_key"], "an empty end key means only the wait ends an entry")
+}
+
+func (s *ConfigsSuite) TestAKeypadIsChecked() {
+	for name, keypad := range map[string]map[string]any{
+		"a digit as the end key": {"enabled": true, "end_key": "1"},
+		"two end keys":           {"enabled": true, "end_key": "#*"},
+		"a wait too short":       {"enabled": true, "wait_ms": 499},
+		"a wait too long":        {"enabled": true, "wait_ms": 10001},
+	} {
+		s.Run(name, func() {
+			status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": "support-" + s.utils.uuid(), "calls": map[string]any{"keypad": keypad}})
+			s.Equal(http.StatusBadRequest, status)
+		})
+	}
 }
 
 func (s *ConfigsSuite) TestCallsAreChecked() {

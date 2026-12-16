@@ -23,6 +23,7 @@ import (
 	rtc "github.com/GetStream/getstream-go-webrtc"
 	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
 	"github.com/GetStream/getstream-go-webrtc/coordinator"
+	"github.com/GetStream/getstream-go-webrtc/coordinator/models"
 	"github.com/GetStream/getstream-go-webrtc/pc"
 	"github.com/GetStream/getstream-go-webrtc/track"
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -52,6 +53,11 @@ const audioBuffer = 10
 // a call sees, because these are delivered on the signalling goroutine: a full channel there
 // would hold up every other event the SFU is trying to report.
 const attendanceBuffer = 32
+
+// keysBuffer is how many keys may queue. A key that finds it full is dropped, because it
+// arrives on the coordinator's event goroutine, which must not wait on an agent that does
+// not read keys.
+const keysBuffer = 32
 
 // Options configures an Edge. The credentials are whoever builds the edge's to give: the
 // router gives the identity of the Stream app the session is pinned to, and nothing is read
@@ -116,6 +122,8 @@ type Edge struct {
 	echo *echocancel.Call
 	// quality counts the session's media on the agent's leg, observed once when it leaves.
 	quality *mediaQuality
+	// keys carries the keys a person on the phone presses.
+	keys *emit.Emitter[agent.KeyPress]
 
 	client *rtc.Client
 	call   *rtc.Call
@@ -132,6 +140,9 @@ type Edge struct {
 	present     map[string]string
 	unregisters []func()
 	left        bool
+	// people are the participants reported as in the call, by user id. A key names only the
+	// user who pressed it, and is heard as the participant whose audio the agent hears.
+	people map[string]stt.Participant
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -174,11 +185,13 @@ func New(options Options) (*Edge, error) {
 		logger:    options.Logger.With("call", options.CallType+":"+options.CallID),
 		inbound:   emit.New[agent.InboundAudio](audioBuffer),
 		attending: emit.New[agent.Attendance](attendanceBuffer),
+		keys:      emit.New[agent.KeyPress](keysBuffer),
 		speaker:   newSpeaker(options.Logger, echo),
 		echo:      echo,
 		quality:   newMediaQuality(),
 		listening: map[string]chan struct{}{},
 		present:   map[string]string{},
+		people:    map[string]stt.Participant{},
 		leftDone:  make(chan struct{}),
 	}, nil
 }
@@ -209,9 +222,12 @@ func (e *Edge) Join(ctx context.Context) error {
 	// Kept off the edge until the join succeeds: leaving a call that never connected panics
 	// in the SDK, which has no signaling client yet to report its stats through.
 	call := client.Call(e.options.CallType, e.options.CallID)
+	// Registered before the join, so a key pressed while the agent joins is heard.
+	unhearKeys := e.hearKeys(call)
 	signalingStarted := time.Now()
 	joined, err := e.joinCall(ctx, call, info, voice)
 	if err != nil {
+		unhearKeys()
 		// Close the SDK client now so a failed join does not leak its reconnecting
 		// coordinator websocket if the caller does not call Leave.
 		_ = client.Close()
@@ -219,6 +235,9 @@ func (e *Edge) Join(ctx context.Context) error {
 	}
 	e.client = client
 	e.call = call
+	e.mu.Lock()
+	e.unregisters = append(e.unregisters, unhearKeys)
+	e.mu.Unlock()
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 
 	// Registered before the people already here are reported, so somebody arriving during
@@ -315,6 +334,9 @@ func (e *Edge) Audio() <-chan agent.InboundAudio { return e.inbound.Events() }
 // Attendance reports who comes and goes, satisfying agent.Roster.
 func (e *Edge) Attendance() <-chan agent.Attendance { return e.attending.Events() }
 
+// Keys carries each key a person on the phone presses. It satisfies agent.Keypad.
+func (e *Edge) Keys() <-chan agent.KeyPress { return e.keys.Events() }
+
 // PublishAudio sends a chunk of the agent's speech to the call.
 func (e *Edge) PublishAudio(pcm audio.PcmData) error { return e.speaker.Write(pcm) }
 
@@ -379,6 +401,7 @@ func (e *Edge) leave() error {
 	}
 	e.inbound.Close()
 	e.attending.Close()
+	e.keys.Close()
 
 	// Read before the call is left, while the outgoing connection still holds its ICE totals.
 	var publisher *webrtc.PeerConnection
@@ -757,8 +780,14 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	known := present && (name != "" || participant.GetName() == "")
 	if joined && !known {
 		e.present[participant.GetSessionId()] = participant.GetName()
+		e.people[participant.GetUserId()] = stt.Participant{
+			ID:     participant.GetSessionId(),
+			UserID: participant.GetUserId(),
+			Name:   participant.GetName(),
+		}
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
+		delete(e.people, participant.GetUserId())
 	}
 	// Whoever will be cleaned of the agent's voice is told to the canceller as they arrive,
 	// before their audio does: what the agent says to them meanwhile comes back as echo too.
@@ -782,4 +811,31 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 		},
 		Joined: joined,
 	})
+}
+
+// hearKeys has the keys pressed in call put on Keys. It returns what stops it.
+func (e *Edge) hearKeys(call *rtc.Call) func() {
+	return rtc.HandleCallCoordinatorEvent(call, e.pressed)
+}
+
+// pressed puts a key on Keys, unless the agent pressed it or it is no key of a phone.
+func (e *Edge) pressed(event *models.CallDTMFEvent) {
+	if event.User.ID == e.options.User.ID || !phoneKey(event.Digit) {
+		return
+	}
+	e.mu.Lock()
+	participant, reported := e.people[event.User.ID]
+	e.mu.Unlock()
+	if !reported {
+		participant = stt.Participant{UserID: event.User.ID}
+		if event.User.Name != nil {
+			participant.Name = *event.User.Name
+		}
+	}
+	e.keys.SendWithin(agent.KeyPress{Participant: participant, Digit: event.Digit}, 0)
+}
+
+// phoneKey reports whether digit is one key of a phone: 0-9, *, # or A-D.
+func phoneKey(digit string) bool {
+	return len(digit) == 1 && strings.Contains("0123456789*#ABCD", digit)
 }

@@ -186,6 +186,9 @@ type Options struct {
 	// EndCallWhen is the condition end_call's description gives; empty takes
 	// defaultEndCallWhen.
 	EndCallWhen string
+	// Keypad, when set, has the agent answer the keys a person presses on an edge that
+	// hears them (Keypad). Nil leaves the keys unheard.
+	Keypad *KeypadOptions
 	// ToolRunner carries out the tools that are not the two acting on the phone call,
 	// which is how a caller outside this process owns its own tools.
 	ToolRunner    ToolRunner
@@ -1052,6 +1055,10 @@ func (a *Agent) Join(ctx context.Context) error {
 			}
 			a.running.Add(1)
 			goroutine.Go(a.ctx, func() { a.consumeRoster(roster) })
+		}
+		if keypad, ok := a.options.Edge.(Keypad); ok && a.options.Keypad != nil {
+			a.running.Add(1)
+			goroutine.Go(a.ctx, func() { a.consumeKeys(keypad) })
 		}
 	}
 
