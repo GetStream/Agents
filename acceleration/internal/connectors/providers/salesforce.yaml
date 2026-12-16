@@ -44,6 +44,7 @@
 #   [best] https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/security-best-practices.md,
 #          fetched on December 16, 2026: «start with the most restrictive configuration», and
 #          «The platform/sobject-reads server exposes only read operations».
+#   [activate] https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/activate-mcp-servers.md, fetched on December 16, 2026.
 id: salesforce
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration; 3 adds oauth2_client_credentials and
@@ -59,15 +60,14 @@ name: Salesforce
 # that sends data out for a person's approval.
 sensitive: true
 category: Customers
-description: Read CRM records through Salesforce's hosted MCP server, or update them too on its full server.
+description: Read CRM records through Salesforce's hosted MCP server. Set the server input to sobject-all to create, update and delete them too.
 inputs:
   # Production vs sandbox: row 1; [proto]:109 and internal/mcp/catalog.go:111-120 there.
   - name: environment
     enum: [production, sandbox]
     default: production
-  # Two SObject servers, by their names in [servers]: the one that only reads, which Salesforce
-  # recommends to start with ([best]), and the one that also writes. The label and the Setup
-  # path are what Setup showed in [live].
+  # The default is the server that only reads, which Salesforce recommends to start with
+  # ([best]). sobject-all also writes. The Setup path and the label follow [activate].
   - name: server
     label: MCP server
     description: >-
@@ -84,8 +84,8 @@ vars:
       # internal/mcp/oauth.go:826-827 there.
       production: login.salesforce.com
       sandbox: test.salesforce.com
-  # The path before the server's name ([servers]). The server comes last, so one template
-  # covers each server in each environment.
+  # The URL path up to the server name ([servers]). The server name is added last, so one
+  # template serves each server in each environment.
   mcp_base:
     from: environment
     values:
@@ -122,10 +122,10 @@ client:
   # ([setup]). An app that already has it works only until December 8, 2027: after that
   # Salesforce blocks External Client Apps with the MCP scope, and only registered agents
   # connect ([setup]).
-  # The org's admin must also turn on the server the connection picks: hosted MCP servers are
-  # off by default ([best]), and SObject All was enabled in Setup > API Catalog > MCP Servers
-  # ([live], December 16, 2026, a Developer Edition org). Turning on SObject Reads there is
-  # not checked live. # unverified
+  # The org's admin must also turn on the server the connection picks, in Setup > API Catalog >
+  # MCP Servers: hosted MCP servers are off by default ([activate], [best]). SObject All was
+  # turned on there in a Developer Edition org ([live], December 16, 2026). Turning on SObject
+  # Reads there is not checked live. # unverified
   registration: [customer]
   # No auth_method: [oidc] lists client_secret_basic and client_secret_post, so oauth2_code
   # takes basic for a client with a secret and none for one without, which PKCE allows
@@ -166,10 +166,10 @@ rate_limit:
 tool_sources:
   - kind: mcp
     endpoint: mcp
-    # The six tools of SObject Reads ([reads]). SObject All offers them beside the five that
-    # create, update or delete a record. A config is checked before it knows which server a
-    # connection picks, so these stay the same for both. A tool added later is left out, so it
-    # counts as one that writes. Whether tools/list marks them readOnlyHint is not checked. # unverified
+    # The six tools of SObject Reads ([reads]). SObject All has them too, so one list serves
+    # both servers: a config is checked before it knows which server a connection picks.
+    # A tool Salesforce adds later is not on this list, so the rule treats it as one that
+    # writes. Whether tools/list marks these tools readOnlyHint is not checked. # unverified
     read_only_tools:
       - find
       - getObjectSchema
