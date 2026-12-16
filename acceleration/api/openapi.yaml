@@ -1088,6 +1088,9 @@ components:
     AgentConnectorBinding:
       description: A connector whose tools an agent config can use, under an alias. The binding allows the tools in tools, each pinned to a schema digest, or the tools that match tool_patterns.
       properties:
+        allow_guest:
+          description: If true, guest and anonymous sessions can use this fixed binding without the session.connectors permission. Only a fixed binding can set it, and only when sandbox is false and require_approval is empty. By default, guest and anonymous sessions do not get connector bindings.
+          type: boolean
         connection:
           $ref: '#/components/schemas/AgentConnectorSelection'
         connector_id:

@@ -1446,3 +1446,79 @@ func (s *SpecSuite) TestTheRoutersSessionForAGuestDropsWhatItsSpecAsksFor() {
 	s.Empty(spec.Memory.UserID, "memory")
 	s.Empty(spec.Tools, "tools")
 }
+
+// Dropping session.connectors keeps only fixed bindings that explicitly set allow_guest. Every
+// other binding (including a session binding with allow_guest set) and every selection go, and
+// a fork's parent slices stay untouched.
+func (s *SpecSuite) TestDroppingConnectorsKeepsOnlyFixedAllowGuestBindings() {
+	allowed := store.ConnectorBinding{Name: "notify", Connection: store.ConnectionBinding{Type: selectionFixed, ConnectionID: "c-app"}, AllowGuest: true}
+	fixedDefault := store.ConnectorBinding{Name: "internal", Connection: store.ConnectionBinding{Type: selectionFixed, ConnectionID: "c-int"}}
+	sessionClaimed := store.ConnectorBinding{Name: "user_crm", Connection: store.ConnectionBinding{Type: selectionSession}, AllowGuest: true}
+	bindings := []store.ConnectorBinding{allowed, fixedDefault, sessionClaimed}
+	selections := []ConnectorSelection{{Name: "user_crm", ConnectionID: "c-user"}}
+	spec := Spec{ConnectorBindings: bindings, ConnectorSelections: selections}
+
+	s.Require().NoError(spec.dropIn(guardedFeatures, []permission.Name{permission.SessionConnectors}))
+
+	s.Equal([]store.ConnectorBinding{allowed}, spec.ConnectorBindings)
+	s.Empty(spec.ConnectorSelections)
+	s.Len(bindings, 3, "the parent's bindings changed")
+	s.Len(selections, 1, "the parent's selections changed")
+}
+
+// A guest or anonymous session keeps a fixed allow_guest binding in enforce, drops non-opted-in
+// bindings beside it, and is still refused if it sends connector_bindings selections. A config
+// whose bindings are all fixed allow_guest is not counted as losing session.connectors in shadow.
+func (s *SpecSuite) TestAGuestSessionKeepsFixedAllowGuestBindingsAndDropsOthers() {
+	allowed := store.ConnectorBinding{Name: "notify", Connection: store.ConnectionBinding{Type: selectionFixed, ConnectionID: "c-app"}, AllowGuest: true}
+	other := store.ConnectorBinding{Name: "crm", Connection: store.ConnectionBinding{Type: selectionFixed, ConnectionID: "c-crm"}}
+
+	for _, kind := range []auth.Kind{auth.KindGuest, auth.KindAnonymous} {
+		spec := Spec{
+			Origin: OriginDevice, Text: true, SearchTarget: noSearch,
+			Caller: routing.Caller{UserID: "g", Guest: kind == auth.KindGuest}, CallerKind: kind,
+			ConnectorBindings: []store.ConnectorBinding{allowed, other},
+		}
+		s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+		s.Equal([]store.ConnectorBinding{allowed}, spec.ConnectorBindings, kind)
+
+		withSelection := Spec{
+			Origin: OriginDevice, Text: true, SearchTarget: noSearch,
+			Caller: routing.Caller{UserID: "g", Guest: kind == auth.KindGuest}, CallerKind: kind,
+			ConnectorBindings:   []store.ConnectorBinding{allowed},
+			ConnectorSelections: []ConnectorSelection{{Name: "notify", ConnectionID: "c-app"}},
+		}
+		s.Error(s.enforcing().checkPermissions(s.T().Context(), &withSelection), kind)
+	}
+
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest),
+		string(permission.SessionConnectors))
+	before := testutil.ToFloat64(counted)
+	onlyAllowed := Spec{
+		Origin: OriginDevice, Text: true, SearchTarget: noSearch,
+		Caller: routing.Caller{UserID: "g", Guest: true}, CallerKind: auth.KindGuest,
+		ConnectorBindings: []store.ConnectorBinding{allowed},
+	}
+	s.Require().NoError((&Manager{options: ManagerOptions{Permissions: shadowPermissions}}).checkPermissions(s.T().Context(), &onlyAllowed))
+	s.Equal(before, testutil.ToFloat64(counted), "shadow must not count an allow_guest binding as dropped")
+}
+
+// Defense in depth: even if a stored binding holds both allow_guest and require_approval,
+// a guest lacks tool.approve so the approval check still takes it out.
+func (s *SpecSuite) TestAGuestDropsAFixedAllowGuestBindingThatNeedsApproval() {
+	held := store.ConnectorBinding{
+		Name:            "notify",
+		Connection:      store.ConnectionBinding{Type: selectionFixed, ConnectionID: "c-app"},
+		AllowGuest:      true,
+		RequireApproval: []string{"post"},
+	}
+	spec := Spec{
+		Origin: OriginDevice, Text: true, SearchTarget: noSearch,
+		Caller: routing.Caller{UserID: "g", Guest: true}, CallerKind: auth.KindGuest,
+		ConnectorBindings: []store.ConnectorBinding{held},
+	}
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.ConnectorBindings)
+}

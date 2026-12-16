@@ -1095,10 +1095,12 @@ var guardedFeatures = []guardedFeature{
 		runCopies: true,
 	},
 	{
+		// Fixed bindings with allow_guest stay when session.connectors is dropped; every other
+		// binding and every caller-chosen connection go.
 		name:       permission.SessionConnectors,
 		asked:      func(s Spec) bool { return len(s.ConnectorSelections) > 0 },
-		configured: func(s Spec) bool { return len(s.ConnectorBindings) > 0 },
-		drop:       func(s *Spec) { s.ConnectorBindings, s.ConnectorSelections = nil, nil },
+		configured: func(s Spec) bool { return slices.ContainsFunc(s.ConnectorBindings, requiresConnectorPermission) },
+		drop:       (*Spec).dropPermissionedBindings,
 		restore:    restoreBindings,
 		forkCopies: true,
 	},
@@ -1150,6 +1152,28 @@ var guardedFeatures = []guardedFeature{
 
 // restoreBindings puts back the config's connector bindings, with the ones that need approval.
 func restoreBindings(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings }
+
+// guestAllowed reports whether a guest or anonymous caller may keep the binding without
+// session.connectors: only a fixed binding that the config explicitly opted in.
+func guestAllowed(binding store.ConnectorBinding) bool {
+	return binding.Connection.Type == selectionFixed && binding.AllowGuest
+}
+
+// requiresConnectorPermission reports whether keeping the binding needs session.connectors.
+func requiresConnectorPermission(binding store.ConnectorBinding) bool {
+	return !guestAllowed(binding)
+}
+
+// dropPermissionedBindings drops connector selections and every binding that needs
+// session.connectors, keeping only fixed bindings explicitly opted in for guests. The slices
+// are new, because a fork shares its slices with its parent.
+func (s *Spec) dropPermissionedBindings() {
+	s.ConnectorSelections = nil
+	s.ConnectorBindings = slices.DeleteFunc(slices.Clone(s.ConnectorBindings), requiresConnectorPermission)
+	if len(s.ConnectorBindings) == 0 {
+		s.ConnectorBindings = nil
+	}
+}
 
 // needsApproval reports whether some call of the binding waits for a person to allow it.
 func needsApproval(binding store.ConnectorBinding) bool {

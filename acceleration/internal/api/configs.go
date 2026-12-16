@@ -994,6 +994,9 @@ func connectorBindingsComplaint(bindings *[]AgentConnectorBinding) (string, bool
 		if complaint, ok := approvalComplaint(binding); !ok {
 			return complaint, false
 		}
+		if complaint, ok := allowGuestComplaint(binding); !ok {
+			return complaint, false
+		}
 		if len(binding.Templates) > 0 && binding.ConnectorId != store.WhatsAppConnector {
 			return fmt.Sprintf("connector binding %q is not a %s binding: remove templates from it",
 				alias, store.WhatsAppConnector), false
@@ -1044,6 +1047,29 @@ func approvalComplaint(binding AgentConnectorBinding) (string, bool) {
 			return fmt.Sprintf("the require_approval entry %q of the connector binding %q matches no tool of the binding",
 				quote.Value(entry), quote.Value(binding.Name)), false
 		}
+	}
+	return "", true
+}
+
+// allowGuestComplaint reports an allow_guest binding that a guest session cannot safely use:
+// a session binding (guests have no verified identity), or one with sandbox or require_approval
+// (guests lack sandbox.run and tool.approve). Sensitive and user-owned connectors are already
+// refused as fixed bindings by sensitive.ConfigComplaint and unboundConnectors.
+func allowGuestComplaint(binding AgentConnectorBinding) (string, bool) {
+	if !binding.AllowGuest {
+		return "", true
+	}
+	if binding.Connection.Type != AgentConnectorSelectionTypeFixed {
+		return fmt.Sprintf("the connector binding %q is not fixed and must not have allow_guest",
+			quote.Value(binding.Name)), false
+	}
+	if binding.Sandbox {
+		return fmt.Sprintf("the connector binding %q has allow_guest and sandbox: set only one of them",
+			quote.Value(binding.Name)), false
+	}
+	if len(binding.RequireApproval) > 0 {
+		return fmt.Sprintf("the connector binding %q has allow_guest and require_approval: set only one of them",
+			quote.Value(binding.Name)), false
 	}
 	return "", true
 }
@@ -1371,6 +1397,7 @@ func storedBindings(bindings []AgentConnectorBinding) []store.ConnectorBinding {
 			Policy:          toStoreBindingPolicy(binding.Policy),
 			Sandbox:         binding.Sandbox,
 			RequireApproval: binding.RequireApproval,
+			AllowGuest:      binding.AllowGuest,
 			Loading:         string(value(binding.Loading)),
 			OutputRetention: options.Retention(value(binding.OutputRetention)),
 			Templates:       storedTemplates(binding.Templates),
@@ -1447,6 +1474,7 @@ func toAgentConnectorBindings(bindings []store.ConnectorBinding) []AgentConnecto
 			Required:        &required,
 			Sandbox:         binding.Sandbox,
 			RequireApproval: binding.RequireApproval,
+			AllowGuest:      binding.AllowGuest,
 			OutputRetention: optional(string(binding.OutputRetention)),
 		}
 		for _, template := range binding.Templates {
@@ -3046,6 +3074,7 @@ type AgentConnectorBinding struct {
 	Loading         *ToolLoading             `json:"loading,omitempty" doc:"How the router gives the tools of the binding to the model."`
 	OutputRetention *string                  `json:"output_retention,omitempty" pattern:"^(|none|[1-9][0-9]*[hd])$" patternDescription:"none, a number of hours such as 12h, or a number of days such as 30d" example:"30d" doc:"How long the sessions of the agent store the arguments, results and error texts of the tools of this binding. It has the same values as output_retention of a tool group. By default, the router stores them as long as the session."`
 	RequireApproval []string                 `json:"require_approval,omitempty" maxItems:"128" nullable:"false" doc:"The names or glob patterns of the tools of the binding that a person must approve for each call, for example create_issue or delete_*. The session user approves with tool_approval on the session socket. In a channel of a chat_channels type, the writer of the message that the reply answers approves. If nobody can approve, for example in an incognito session or a session for an MCP event, the router refuses the call at once. If the person declines or does not answer in 10 minutes, the router does not send the call. Each entry must match a tool of the binding. If sandbox is true, the list must be empty."`
+	AllowGuest      bool                     `json:"allow_guest,omitempty" doc:"If true, guest and anonymous sessions can use this fixed binding without the session.connectors permission. Only a fixed binding can set it, and only when sandbox is false and require_approval is empty. By default, guest and anonymous sessions do not get connector bindings."`
 	Templates       []WhatsAppTemplate       `json:"templates,omitempty" maxItems:"32" nullable:"false" doc:"The approved WhatsApp message templates that the agent can send through this binding. The agent sends only utility templates, not marketing or other categories. The binding must be a fixed binding of the whatsapp connector, and its connection must have a waba_id. By default, the agent sends no template."`
 }
 

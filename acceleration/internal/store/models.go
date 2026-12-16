@@ -115,6 +115,10 @@ type ConnectorBinding struct {
 	// allow each one before it is sent. The field is JSON inside agent_configs.connectors, so
 	// an older router drops it and sends those calls with nobody asked.
 	RequireApproval []string `json:"require_approval,omitempty"`
+	// AllowGuest lets guest and anonymous sessions keep this fixed binding without the
+	// session.connectors permission. The field is JSON inside agent_configs.connectors, so an
+	// older router drops it and drops the binding for guests as before.
+	AllowGuest bool `json:"allow_guest,omitempty"`
 	// Loading is how the binding's tools are offered: ToolLoadingFull, ToolLoadingSummary or
 	// ToolLoadingDeferred. Empty is full.
 	Loading string `json:"loading,omitempty"`
