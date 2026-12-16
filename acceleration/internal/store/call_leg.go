@@ -605,9 +605,9 @@ func (r *CallLegs) SelectEnded(ctx context.Context, from, to time.Time, limit in
 	return ended, nil
 }
 
-// Placed is the vendor of the newest leg, a call or a transfer, that customerID placed from
-// this shard and that its vendor knows as vendorCallID, or empty when there is none. An empty
-// vendor matches any vendor, since the SDK helpers name a placed call by its id alone.
+// Placed returns the vendor of the newest leg that customerID placed from this shard with this
+// vendorCallID, or "" when there is none. An empty vendor matches any vendor, because the SDK
+// helpers send only the call id.
 func (r *CallLegs) Placed(ctx context.Context, customerID, vendor, vendorCallID string) (string, error) {
 	query := r.store.shard.NewSelect().Model((*CallLeg)(nil)).Column("cl.vendor").
 		Where("cl.vendor_call_id = ?", vendorCallID).
