@@ -193,14 +193,25 @@ func (s *StreamEdgeSuite) TestTheAgentsOwnKeysAreNotHeard() {
 	s.Equal("2", s.nextKey(edge).Digit, "the agent's own key came first")
 }
 
+func (s *StreamEdgeSuite) TestEachKeyOfAPhoneIsHeard() {
+	socket := s.newCoordinatorSocket()
+	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
+
+	for _, key := range strings.Split("0 1 2 3 4 5 6 7 8 9 * # A B C D", " ") {
+		socket.pressed("agent:call-1", "sip-+15550100", "", key)
+		s.Equal(key, s.nextKey(edge).Digit)
+	}
+}
+
 func (s *StreamEdgeSuite) TestAKeyThatIsNoKeyOfAPhoneIsNotHeard() {
 	socket := s.newCoordinatorSocket()
 	edge := s.hearingKeys(socket)
 	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
 
-	socket.pressed("agent:call-1", "sip-+15550100", "", "12")
-	socket.pressed("agent:call-1", "sip-+15550100", "", "x")
-	socket.pressed("agent:call-1", "sip-+15550100", "", "")
+	for _, key := range []string{"12", "x", "", "a", "d", "E", "**"} {
+		socket.pressed("agent:call-1", "sip-+15550100", "", key)
+	}
 	socket.pressed("agent:call-1", "sip-+15550100", "", "D")
 
 	s.Equal("D", s.nextKey(edge).Digit, "only one of 0-9, *, # and A-D is a key")

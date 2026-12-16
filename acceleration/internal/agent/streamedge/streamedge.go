@@ -145,6 +145,8 @@ type Edge struct {
 	// hungUp are the users seen leaving with no session left in the call, by user id. A key
 	// from one of them comes after they left, and is not heard.
 	hungUp map[string]bool
+	// droppedKey is whether a key was dropped on a full queue. Only the first drop is logged.
+	droppedKey bool
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -845,7 +847,17 @@ func (e *Edge) pressed(event *models.CallDTMFEvent) {
 			participant.Name = *event.User.Name
 		}
 	}
-	e.keys.SendWithin(agent.KeyPress{Participant: participant, Digit: event.Digit}, 0)
+	if e.keys.SendWithin(agent.KeyPress{Participant: participant, Digit: event.Digit}, 0) {
+		return
+	}
+	// A dropped key changes the digits the agent gets, such as a PIN 1234 that becomes 124.
+	e.mu.Lock()
+	first := !e.droppedKey
+	e.droppedKey = true
+	e.mu.Unlock()
+	if first {
+		e.logger.Debug("a key was dropped: the agent did not read its keys in time", "participant", participant.UserID)
+	}
 }
 
 // personLocked is a participant of the user in the call, if one is. The caller holds e.mu.

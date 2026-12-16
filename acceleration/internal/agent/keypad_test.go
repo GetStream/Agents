@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -253,6 +254,27 @@ func (s *KeypadSuite) TestTwoPeopleGetAnEntryEach() {
 	})
 }
 
+// Each person's wait runs from their own last key.
+func (s *KeypadSuite) TestEachPersonsEntryEndsAtTheirOwnWait() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		started := time.Now()
+
+		k.press(s.alice, "1")
+		time.Sleep(1500 * time.Millisecond)
+		k.press(s.bob, "2")
+		time.Sleep(3 * time.Second)
+
+		sent := k.sent()
+		s.Require().Len(sent, 2)
+		s.Equal(s.alice, sent[0].participant)
+		s.Equal(started.Add(2*time.Second), sent[0].at)
+		s.Equal(s.bob, sent[1].participant)
+		s.Equal(started.Add(3500*time.Millisecond), sent[1].at)
+	})
+}
+
 func (s *KeypadSuite) TestOnlyTheFirstKeyOfAnEntryIsReportedAsPressed() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -329,8 +351,8 @@ func (s *AgentSuite) TestTheKeysAPersonPressesAreATurnOfTheirs() {
 			}
 		}
 		s.Require().Len(said, 1, "one turn for the whole entry")
-		s.Contains(said[0], "42")
-		s.NotContains(said[0], "#", "the end key is not one of the digits")
+		s.Equal("[pressed on the phone keypad: 42]", said[0],
+			"the brackets tell the model the keys were pressed, not said; the end key is not a digit")
 		pressed, ok := firstOf[KeysHeard](s.reported())
 		s.Require().True(ok, "nobody was told of the keys")
 		s.Equal(caller, pressed.Participant)
@@ -541,4 +563,82 @@ func (s *AgentSuite) TestKeysWhileTheModelWritesASpokenReplyAreAnsweredAtOnce() 
 
 		s.Len(s.model.requests(), 3, "the keys waited for the reply to the caller's speech")
 	})
+}
+
+// A key that stops a reply passing an answer on is the caller taking the floor, as speech is:
+// the next reply still owes them the answer they did not hear.
+func (s *AgentSuite) TestAnAnswerCutOffByAKeyIsToldAgain() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.delegates()
+		s.join(true)
+		s.model.reply = []string{`Let me check. <ask skill="think">15% of 84.20</ask>`}
+		s.model.then = []string{"That comes to 12.63.", "We open at nine."}
+		s.subagent.reply = nil
+		participant := stt.Participant{ID: "alice", UserID: "alice"}
+		s.speak(participant)
+
+		s.says(participant, "what is 15% of 84.20")
+		s.eventually(func() bool {
+			requests := s.subagent.requests()
+			return len(requests) > 0 && s.subagent.script(requests[0].ID) != nil
+		}, "nothing was handed over")
+		s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "the first reply never finished")
+		s.voice.mu.Lock()
+		s.voice.silent = true
+		s.voice.mu.Unlock()
+		taskID := s.subagent.requests()[0].ID
+		s.subagent.writes(taskID, "It is 12.63.")
+		s.subagent.finishes(taskID)
+
+		s.eventually(func() bool { return countOf[Responded](s.reported()) == 2 }, "the answer was never written")
+		s.heardSomeOf(s.model.requests()[1].ID)
+		s.replyWentOut()
+
+		pressing(keys, participant, "1#")
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 },
+			"the key over the answer never cut it off")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 3 }, "the keys were never answered")
+		s.Contains(shown(s.model.requests()[2]), "talked over your last reply passing this on",
+			"an answer the caller cut off with a key goes with the reply to the keys")
+	})
+}
+
+// joinNativeHearingKeys joins a native agent on an edge with keys, with # as the end key, and
+// returns where the test presses them.
+func (s *AgentSuite) joinNativeHearingKeys() (*nativePeer, chan KeyPress) {
+	keys := make(chan KeyPress, 8)
+	peer := s.joinNativeWith(func(o *Options) {
+		o.Edge = keypadEdge{loopbackEdge: s.edge, keys: keys, close: &sync.Once{}}
+		o.Keypad = &KeypadOptions{EndKey: "#", Wait: 2 * time.Second}
+	})
+	s.nativeFrame(peer, "session.update")
+	return peer, keys
+}
+
+func (s *AgentSuite) TestANativeModelGetsTheKeysAsATurn() {
+	peer, keys := s.joinNativeHearingKeys()
+
+	pressing(keys, stt.Participant{ID: "session-1", UserID: "sip-+15550100"}, "42#")
+
+	item := s.nativeFrame(peer, "conversation.item.create")
+	s.Contains(string(item["item"]), "[pressed on the phone keypad: 42]")
+	s.nativeFrame(peer, "response.create")
+}
+
+// A speech-to-speech model decides on its own turns, so a key does not stop its reply.
+func (s *AgentSuite) TestAKeyDoesNotStopANativeReply() {
+	peer, keys := s.joinNativeHearingKeys()
+	_, err := s.agent.RespondTo(s.ctx, "read me the menu", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.output_audio.delta","response_id":"r1","delta":"AQACAA=="}`)
+	s.Eventually(func() bool { return len(s.edge.heard()) == 1 }, time.Second, time.Millisecond)
+
+	pressing(keys, stt.Participant{ID: "session-1", UserID: "sip-+15550100"}, "1")
+
+	s.Never(func() bool { return countOf[Interrupted](s.reported()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
+		"a key stopped the native reply")
 }

@@ -3441,6 +3441,23 @@ func (s *ConfigsSuite) TestAKeypadSetWithOnlyEnabledGetsTheDefaults() {
 	s.Equal(map[string]any{"enabled": true, "end_key": "#", "wait_ms": float64(2000)}, s.readCalls(created.Id)["keypad"])
 }
 
+func (s *ConfigsSuite) TestAKeypadSentWithoutEnabledIsOff() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
+		"keypad": map[string]any{"end_key": "*"}}})
+
+	s.Equal(map[string]any{"enabled": false, "end_key": "*", "wait_ms": float64(2000)}, s.readCalls(created.Id)["keypad"],
+		"the keypad is off unless a config turns it on")
+}
+
+func (s *ConfigsSuite) TestTheShortestAndLongestWaitsAreAccepted() {
+	for _, wait := range []int{500, 10000} {
+		created := s.createConfig(map[string]any{"name": "support-" + s.utils.uuid(), "calls": map[string]any{
+			"keypad": map[string]any{"enabled": true, "wait_ms": wait}}})
+
+		s.Equal(float64(wait), s.readCalls(created.Id)["keypad"].(map[string]any)["wait_ms"])
+	}
+}
+
 func (s *ConfigsSuite) TestAKeypadWithNoEndKeyKeepsIt() {
 	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{
 		"keypad": map[string]any{"enabled": true, "end_key": ""}}})
