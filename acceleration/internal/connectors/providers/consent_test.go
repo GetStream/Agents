@@ -348,16 +348,17 @@ func (s *ConsentSuite) TestASalesforceConnectionOnRevision5StillReachesSObjectAl
 		"production": `{"ConnectorID":"salesforce","Builtin":false,"Revision":5,"Scheme":"oauth2_code","Endpoints":{"authorize":"https://login.salesforce.com/services/oauth2/authorize","mcp":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","resource":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","revoke":"https://login.salesforce.com/services/oauth2/revoke","token":"https://login.salesforce.com/services/oauth2/token"},"Inputs":{"environment":"production"},"Metadata":null,"Hooks":{},"Client":{"registration":["customer"]},"AuthorizeParams":null,"TokenParams":null,"Scopes":{"list":["mcp_api","refresh_token"]},"Identity":["identity_url"],"Capture":[{"name":"identity_url","from":"token_response","path":"$.id","host_suffixes":[".salesforce.com"],"keep_path":true}],"Refresh":{"margin":"1m0s","access_ttl":"15m0s"},"RateLimit":{"per":"tenant"},"OwnerEmail":false,"ToolSources":[{"kind":"mcp","endpoint":"mcp","read_only_tools":["find","getObjectSchema","getRelatedRecords","getUserInfo","listRecentSobjectRecords","soqlQuery"]}],"Channel":null,"Sandbox":null}`,
 		"sandbox":    `{"ConnectorID":"salesforce","Builtin":false,"Revision":5,"Scheme":"oauth2_code","Endpoints":{"authorize":"https://test.salesforce.com/services/oauth2/authorize","mcp":"https://api.salesforce.com/platform/mcp/v1/sandbox/platform/sobject-all","resource":"https://api.salesforce.com/platform/mcp/v1/sandbox/platform/sobject-all","revoke":"https://test.salesforce.com/services/oauth2/revoke","token":"https://test.salesforce.com/services/oauth2/token"},"Inputs":{"environment":"sandbox"},"Metadata":null,"Hooks":{},"Client":{"registration":["customer"]},"AuthorizeParams":null,"TokenParams":null,"Scopes":{"list":["mcp_api","refresh_token"]},"Identity":["identity_url"],"Capture":[{"name":"identity_url","from":"token_response","path":"$.id","host_suffixes":[".salesforce.com"],"keep_path":true}],"Refresh":{"margin":"1m0s","access_ttl":"15m0s"},"RateLimit":{"per":"tenant"},"OwnerEmail":false,"ToolSources":[{"kind":"mcp","endpoint":"mcp","read_only_tools":["find","getObjectSchema","getRelatedRecords","getUserInfo","listRecentSobjectRecords","soqlQuery"]}],"Channel":null,"Sandbox":null}`,
 	}
-	for environment, want := range revision5 {
-		resolved := s.resolveIn(os.DirFS("testdata"), "salesforce_revision5", map[string]string{"environment": environment})
-		got, err := json.Marshal(resolved)
-		s.Require().NoError(err)
-		s.JSONEq(want, string(got), environment)
-	}
 	raw, err := os.ReadFile("testdata/salesforce_revision5.yaml")
 	s.Require().NoError(err)
 	revision5Manifest, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
+	for environment, want := range revision5 {
+		resolved, err := revision5Manifest.Resolve(oauth2code.Name, map[string]string{"environment": environment}, nil)
+		s.Require().NoError(err)
+		got, err := json.Marshal(resolved)
+		s.Require().NoError(err)
+		s.JSONEq(want, string(got), environment)
+	}
 	s.False(revision5Manifest.ReadsAsConnection(builtInManifest(s.T(), "salesforce")))
 }
 
