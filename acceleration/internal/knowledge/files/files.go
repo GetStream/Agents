@@ -393,10 +393,7 @@ func (s *Service) ProcessRead(ctx context.Context, payload filestasks.ReadFile) 
 	case cannot != nil:
 		reason, code = cannot.reason, cannot.code
 	case errors.As(err, &refused):
-		reason, code = refused.why()+": the router tries again", policy.Code(refused.err)
-		if last {
-			reason = refused.why() + ": upload the file again"
-		}
+		reason, code = refused.why(), policy.Code(refused.err)
 	case last:
 		reason, code = "the router could not read the file: upload it again", session.FailureCode(err)
 	}

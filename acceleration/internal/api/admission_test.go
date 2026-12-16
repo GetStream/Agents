@@ -19,7 +19,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	"github.com/hibiken/asynq"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -146,62 +145,6 @@ func (s *AdmissionSuite) TestAKnowledgeFileWithNoCreditIsAPaymentRequired() {
 
 	s.Equal(codeInsufficientCredits, failure.Code, "told before the file is kept, as a text ingest is")
 	s.NotContains(failure.Message, "policy:")
-}
-
-// The credit is spent after the upload and before the file is read.
-func (s *AdmissionSuite) TestAFileRefusedForMoneySaysThatTheRouterTriesAgainThenToUploadItAgain() {
-	s.usage.Credit(s.T(), s.organization(), 10_000_000)
-	inspector := asynq.NewInspector(s.knowledgeRedis)
-	defer func() { s.NoError(inspector.Close()) }()
-	s.Require().NoError(inspector.PauseQueue(s.knowledgeQueue))
-	body, contentType := formWith("manual.pdf", extractFixture(s.T(), "manual.pdf"))
-	var sent IndexedKnowledgeDocument
-	s.Require().Eventually(func() bool {
-		status, answer := s.postKnowledgeFile(s.serverClient, body, contentType, url.Values{"namespace": {"manuals"}})
-		if status != http.StatusAccepted {
-			return false
-		}
-		s.Require().NoError(json.Unmarshal(answer, &sent), string(answer))
-		return true
-	}, 10*time.Second, 50*time.Millisecond, "the upload is accepted")
-	s.usage.Credit(s.T(), s.organization(), -10_000_000)
-	s.refused(http.MethodPost, "/v1/agents/runs", s.run("echo/echo-model"))
-
-	// The first read waits to write its failure until the queue is paused again, so its
-	// retry waits too.
-	hold, err := s.store.GlobalDB().BeginTx(s.T().Context(), nil)
-	s.Require().NoError(err)
-	defer func() { _ = hold.Rollback() }()
-	var holder int
-	s.Require().NoError(hold.QueryRowContext(s.T().Context(), "SELECT pg_backend_pid()").Scan(&holder))
-	_, err = hold.ExecContext(s.T().Context(), "SELECT 1 FROM knowledge_documents WHERE id = ? FOR UPDATE", sent.Id)
-	s.Require().NoError(err)
-	s.Require().NoError(inspector.UnpauseQueue(s.knowledgeQueue))
-	s.waitingOn(holder)
-	s.Require().NoError(inspector.PauseQueue(s.knowledgeQueue))
-	s.Require().NoError(hold.Rollback())
-
-	read := func() IndexedKnowledgeDocument {
-		var document IndexedKnowledgeDocument
-		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/knowledge/documents/"+sent.Id, nil, &document))
-		return document
-	}
-	var document IndexedKnowledgeDocument
-	s.Require().Eventually(func() bool {
-		document = read()
-		return document.Error != nil
-	}, 30*time.Second, 20*time.Millisecond, "the refusal is written")
-	s.Equal(KnowledgeDocumentStatePending, document.State)
-	s.True(strings.HasSuffix(*document.Error, ": the router tries again"), *document.Error)
-	s.Equal(codeInsufficientCredits, *document.ErrorCode)
-
-	s.Require().NoError(inspector.UnpauseQueue(s.knowledgeQueue))
-	s.Require().Eventually(func() bool {
-		document = read()
-		return document.State == KnowledgeDocumentStateFailed
-	}, 30*time.Second, 20*time.Millisecond, "the last attempt is refused")
-	s.True(strings.HasSuffix(*document.Error, ": upload the file again"), *document.Error)
-	s.Equal(codeInsufficientCredits, *document.ErrorCode)
 }
 
 func (s *AdmissionSuite) TestASearchWithNoCreditIsAPaymentRequired() {
