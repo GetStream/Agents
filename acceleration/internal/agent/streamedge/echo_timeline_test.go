@@ -25,19 +25,30 @@ import (
 // in DTX leaves out. It returns what the phone heard and what the edge handed the agent of it,
 // 20 ms for each packet sent.
 func (s *EchoSuite) timelineCall(stamp func(i int, packet *rtp.Packet) bool) (heard, handed []int16) {
+	return s.runTimelineCall(0, 0, stamp)
+}
+
+func (s *EchoSuite) runTimelineCall(burstStart, burstLen int, stamp func(i int, packet *rtp.Packet) bool) (heard, handed []int16) {
 	edge := s.sipEdge()
 	s.T().Cleanup(func() { _ = edge.speaker.Close() })
 	edge.report(&sfu_models.Participant{UserId: "sip-1", SessionId: "sip-1-session"}, true)
 	encoder, err := opus.NewEncoder(opus.Config{SampleRate: echocancel.SampleRate, FrameDuration: opusFrameDuration,
 		Application: opus.ApplicationVoIP})
 	s.Require().NoError(err)
-	track := make(packets, 4)
+	track := make(packets, max(4, burstLen+4))
 	s.T().Cleanup(func() { close(track) })
-	reader, err := audiortc.NewRTPReader(track, webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus,
-		ClockRate: opusSampleRate, Channels: 2}, audiortc.ReaderConfig{Opus: opus.Config{SampleRate: stt.SampleRate}})
-	s.Require().NoError(err)
-	go edge.hear(reader, edge.quality.inbound(track, opusSampleRate),
-		stt.Participant{ID: "sip-1-session", UserID: "sip-1"}, make(chan struct{}))
+	stream := edge.quality.inbound(track, opusSampleRate)
+	participant := stt.Participant{ID: "sip-1-session", UserID: "sip-1"}
+	if burstLen > 0 {
+		reader, err := newOpusFrameReader(stream, opusSampleRate)
+		s.Require().NoError(err)
+		go edge.hearFrames(reader, stream, participant, make(chan struct{}))
+	} else {
+		reader, err := audiortc.NewRTPReader(track, webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus,
+			ClockRate: opusSampleRate, Channels: 2}, audiortc.ReaderConfig{Opus: opus.Config{SampleRate: stt.SampleRate}})
+		s.Require().NoError(err)
+		go edge.hear(reader, stream, participant, make(chan struct{}))
+	}
 
 	decoder, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(echocancel.SampleRate, 1))
 	s.Require().NoError(err)
@@ -45,6 +56,18 @@ func (s *EchoSuite) timelineCall(stamp func(i int, packet *rtp.Packet) bool) (he
 	at, pause := 0, 0
 	var seq uint16
 	frame := make([]int16, 5760)
+	var held []*rtp.Packet
+	var heldBack [][]int16
+	drainOne := func(i int, back []int16) {
+		select {
+		case got := <-edge.Audio():
+			s.Require().Len(got.Audio.Samples, len(back), "the edge handed the agent part of a packet")
+			heard = append(heard, back...)
+			handed = append(handed, got.Audio.Samples...)
+		case <-time.After(5 * time.Second):
+			s.FailNow("the edge handed the agent nothing of a packet", "packet %d", i)
+		}
+	}
 	for i := range 12 * 50 {
 		if pause > 0 {
 			pause--
@@ -69,19 +92,25 @@ func (s *EchoSuite) timelineCall(stamp func(i int, packet *rtp.Packet) bool) (he
 		s.Require().NoError(err)
 		packet := &rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 111, SequenceNumber: seq,
 			Timestamp: uint32(i) * 960}, Payload: coded[0]}
-		if !stamp(i, packet) {
+		if stamp != nil && !stamp(i, packet) {
 			continue
 		}
 		seq++
-		track <- packet
-		select {
-		case got := <-edge.Audio():
-			s.Require().Len(got.Audio.Samples, len(back), "the edge handed the agent part of a packet")
-			heard = append(heard, back...)
-			handed = append(handed, got.Audio.Samples...)
-		case <-time.After(5 * time.Second):
-			s.FailNow("the edge handed the agent nothing of a packet", "packet %d", i)
+		if burstLen > 0 && i >= burstStart && i < burstStart+burstLen {
+			held, heldBack = append(held, packet), append(heldBack, back)
+			if i == burstStart+burstLen-1 {
+				for _, p := range held {
+					track <- p
+				}
+				for _, b := range heldBack {
+					drainOne(i, b)
+				}
+				held, heldBack = nil, nil
+			}
+			continue
 		}
+		track <- packet
+		drainOne(i, back)
 	}
 	return heard, handed
 }
@@ -351,4 +380,12 @@ func (s *EchoSuite) TestStreamSIPGatewayDropWithoutTimestampJumpRecovers() {
 	quieter2 := gone(heard, handed, after+2, float64(len(heard))/echocancel.SampleRate)
 	s.T().Logf("SIP leg dropped 400 ms with consecutive WebRTC timestamps (+960): %.1f dB in 0-2 s after, %.1f dB in 2-5.6 s after", quieter1, quieter2)
 	s.Greater(quieter2, 30.0)
+}
+
+func (s *EchoSuite) TestBurstKeepsEchoTimeline() {
+	const burstStart, burstLen = 300, 20 // 400 ms stall released as a burst at 6 s
+	stepped := s.counted("router_agent_echo_gap_frames_total")
+	heard, handed := s.runTimelineCall(burstStart, burstLen, nil)
+	s.Equal(0.0, s.counted("router_agent_echo_gap_frames_total")-stepped)
+	s.Greater(gone(heard, handed, float64(burstStart)/50, 12), 60.0)
 }

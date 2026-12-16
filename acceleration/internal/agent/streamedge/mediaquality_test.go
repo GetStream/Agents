@@ -435,6 +435,72 @@ func (s *MediaQualitySuite) TestNoConnectionHasNoRoundTrip() {
 	s.Nil(iceRoundTrip(pc))
 }
 
+// heardOpus reads packets through opusFrameReader (with bounded reorder lookahead) and returns
+// the resulting media quality summary.
+func (s *MediaQualitySuite) heardOpus(packets []*rtp.Packet, arrivals []time.Time) mediaSummary {
+	raw := make([][]byte, 0, len(packets))
+	for _, pkt := range packets {
+		b, err := pkt.Marshal()
+		s.Require().NoError(err)
+		raw = append(raw, b)
+	}
+	quality := newMediaQuality()
+	next := 0
+	quality.now = func() time.Time {
+		next++
+		return arrivals[next-1]
+	}
+	stream := quality.inbound(&rawRTPSource{packets: raw}, opusSampleRate)
+	quality.listening(stream)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	defer reader.Close()
+	for {
+		_, err := reader.readFrame()
+		if err == io.EOF {
+			break
+		}
+		s.Require().NoError(err)
+		stream.decoded()
+	}
+	quality.stopped(stream)
+	return quality.summary(nil)
+}
+
+func (s *MediaQualitySuite) TestRecoveredReorderingIsNotConcealment() {
+	// Reordered packet 101 arrives after 102 inside the lookahead window: raw RFC 3550 jitter
+	// still observes the out-of-order arrival, while decoded coverage counts 0 concealment.
+	packets := s.packets(100, 102, 101, 103)
+	arrivals := onTime(packets)
+	arrivals[2] = arrivals[1].Add(5 * time.Millisecond)
+
+	summary := s.heardOpus(packets, arrivals)
+	s.InDelta(0, s.value(summary.inboundLoss), 1e-9, "every packet arrived")
+	s.InDelta(0, s.value(summary.concealed), 1e-9, "recovered packet must not count as PLC")
+	s.Greater(s.value(summary.inboundJitter), 0.001, "raw jitter still reflects out-of-order arrival")
+}
+
+func (s *MediaQualitySuite) TestDuplicateCannotCountAsRecovered() {
+	// Duplicate packets must never increment recovered or hide a genuine concealed loss.
+	packets := s.packets(100, 102, 102, 103) // 101 genuinely lost, 102 duplicated while waiting
+	summary := s.heardOpus(packets, onTime(packets))
+	s.InDelta(0.25, s.value(summary.concealed), 1e-9, "one of four frames was concealed despite duplicate")
+
+	// Duplicate after normal decode must also not mask a later gap.
+	packets = s.packets(100, 101, 101, 103) // 102 genuinely lost, 101 duplicated
+	summary = s.heardOpus(packets, onTime(packets))
+	s.InDelta(0.25, s.value(summary.concealed), 1e-9, "duplicate before gap must not count as recovered")
+}
+
+func (s *MediaQualitySuite) TestMalformedInOrderPacketCountsAsConcealed() {
+	// An in-order malformed packet produces PLC and must count as concealed, not decoded.
+	packets := s.packets(1, 2, 3, 4)
+	packets[1].Payload = []byte{0x03, 0xff}
+	summary := s.heardOpus(packets, onTime(packets))
+	s.InDelta(0, s.value(summary.inboundLoss), 1e-9, "all four RTP packets arrived")
+	s.InDelta(0.25, s.value(summary.concealed), 1e-9, "malformed in-order frame must count as concealed")
+}
+
 // histogramSeries is one series' sample count and sum.
 type histogramSeries struct {
 	count uint64
@@ -468,4 +534,10 @@ func mediaSeries() map[string]histogramSeries {
 		}
 	}
 	return series
+}
+
+func (s *MediaQualitySuite) TestABackwardRestartKeepsLossInTheNewWindow() {
+	packets := s.packets(18000, 18001, 100, 101, 103)
+	summary := s.heard(packets, onTime(packets))
+	s.InDelta(1.0/6, s.value(summary.inboundLoss), 1e-9)
 }

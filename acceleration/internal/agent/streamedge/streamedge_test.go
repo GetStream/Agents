@@ -12,10 +12,12 @@ import (
 	"time"
 	"unsafe"
 
+	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 type StreamEdgeSuite struct {
@@ -786,5 +788,122 @@ func (s *StreamEdgeSuite) TestLongContinuousPlayoutDoesNotGrowFramesOrArmedCapac
 	defer talker.mu.Unlock()
 	for _, slot := range talker.frames[:cap(talker.frames)] {
 		s.Nil(slot, "drained frame slots must release Opus packet references")
+	}
+}
+
+func (s *StreamEdgeSuite) startHearing(edge *Edge, src audiortc.RTPSource, p stt.Participant, stop <-chan struct{}) <-chan struct{} {
+	s.T().Helper()
+	stream := edge.quality.inbound(src, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		edge.hearFrames(reader, stream, p, stop)
+	}()
+	return done
+}
+
+func (s *StreamEdgeSuite) TestBurstSurvivesSlowConsumer() {
+	edge, err := New(Options{CallID: "burst", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	rawPackets, expected := encodeOpusRTPStream(s.T(), 100, 0, 40, 300)
+	participant := stt.Participant{ID: "p1-session", UserID: "p1", Name: "Caller"}
+	done := s.startHearing(edge, &rawRTPSource{packets: rawPackets}, participant, make(chan struct{}))
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.FailNow("40-frame burst blocked before consumer drained")
+	}
+	for i := range 40 {
+		select {
+		case got := <-edge.Audio():
+			s.Equal(participant, got.Participant)
+			s.Equal(expected[i], got.Audio.Samples)
+		case <-time.After(time.Second):
+			s.FailNow("missing buffered frame", "frame %d", i)
+		}
+	}
+}
+
+func (s *StreamEdgeSuite) TestFullBufferBackpressuresAndLeaveUnblocks() {
+	edge, err := New(Options{CallID: "backpressure", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+
+	rawPackets, _ := encodeOpusRTPStream(s.T(), 100, 0, audioBuffer+1, 300)
+	done := s.startHearing(edge, &rawRTPSource{packets: rawPackets}, stt.Participant{ID: "p1", UserID: "u1"}, make(chan struct{}))
+
+	s.Require().Eventually(func() bool {
+		blocked, sent := edge.inbound.Blocked()
+		return blocked && sent == audioBuffer
+	}, 2*time.Second, time.Millisecond)
+
+	s.Require().NoError(edge.Leave())
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.FailNow("Leave did not unblock hearFrames on a full buffer")
+	}
+}
+
+func (s *StreamEdgeSuite) TestTwoParticipantsPreserveOrder() {
+	edge, err := New(Options{CallID: "two-participants", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	const n = 30
+	rawA, wantA := encodeOpusRTPStream(s.T(), 100, 0, n, 300)
+	rawB, wantB := encodeOpusRTPStream(s.T(), 100, 0, n, 1000)
+	partA := stt.Participant{ID: "sess-a", UserID: "user-a", Name: "Alice"}
+	partB := stt.Participant{ID: "sess-b", UserID: "user-b", Name: "Bob"}
+
+	doneA := s.startHearing(edge, &rawRTPSource{packets: rawA}, partA, make(chan struct{}))
+	doneB := s.startHearing(edge, &rawRTPSource{packets: rawB}, partB, make(chan struct{}))
+
+	var gotA, gotB [][]int16
+	for len(gotA)+len(gotB) < 2*n {
+		select {
+		case item := <-edge.Audio():
+			if item.Participant == partA {
+				gotA = append(gotA, item.Audio.Samples)
+			} else {
+				s.Equal(partB, item.Participant)
+				gotB = append(gotB, item.Audio.Samples)
+			}
+		case <-time.After(2 * time.Second):
+			s.FailNow("timed out waiting for two-participant frames")
+		}
+	}
+	<-doneA
+	<-doneB
+	s.Equal(wantA, gotA)
+	s.Equal(wantB, gotB)
+}
+
+func (s *StreamEdgeSuite) TestStopInterruptsBlockedReaderOnTrackReplacement() {
+	edge, err := New(Options{CallID: "track-replace", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	rawPackets, _ := encodeOpusRTPStream(s.T(), 100, 0, 1, 440)
+	src := newLiveRTPSource()
+	src.ch <- rawPackets[0]
+
+	stop := make(chan struct{})
+	done := s.startHearing(edge, src, stt.Participant{ID: "p1", UserID: "u1"}, stop)
+
+	select {
+	case <-edge.Audio():
+	case <-time.After(2 * time.Second):
+		s.FailNow("did not receive initial frame")
+	}
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.FailNow("hearFrames stayed blocked in readFrame after stop was closed")
 	}
 }

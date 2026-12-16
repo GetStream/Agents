@@ -10,6 +10,7 @@ package streamedge
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -45,8 +46,15 @@ import (
 const defaultCallType = "agent"
 
 // audioBuffer is how many chunks of inbound speech may queue before the decoder is made to
-// wait. A chunk is 20 ms, so this is a fifth of a second of slack.
-const audioBuffer = 10
+// wait. A chunk is 20 ms, so this is 1.28 s for one stream or 640 ms each for two tracks.
+const audioBuffer = 64
+
+const (
+	// agentCancelName and agentCancelSubtype identify the RTCP APP packet sent on the
+	// publisher connection to cancel obsolete agent downlink speech on a track.
+	agentCancelName    = "QAC1"
+	agentCancelSubtype = 0
+)
 
 // attendanceBuffer is how many arrivals and departures may queue. Generous relative to what
 // a call sees, because these are delivered on the signalling goroutine: a full channel there
@@ -100,6 +108,17 @@ type User struct {
 	Name string
 }
 
+// rtcpWriter is the subset of *webrtc.PeerConnection used to send scoped RTCP control packets.
+type rtcpWriter interface {
+	WriteRTCP([]rtcp.Packet) error
+}
+
+type pendingSpeechCancel struct {
+	writer rtcpWriter
+	ssrc   uint32
+	serial uint32
+}
+
 // Edge is an agent's place in a Stream call. It satisfies agent.Edge.
 type Edge struct {
 	options Options
@@ -129,9 +148,17 @@ type Edge struct {
 	listening map[string]chan struct{}
 	// present are the sessions reported as in the call, with the name they were reported
 	// under, so one announced both by joining and by publishing arrives once.
-	present     map[string]string
-	unregisters []func()
-	left        bool
+	present        map[string]string
+	unregisters    []func()
+	publishedVoice *track.Local
+	rtcpOut        rtcpWriter
+	cancelSerial   uint32
+	pendingCancel  *pendingSpeechCancel
+	cancelStarted  bool
+	left           bool
+
+	cancelWake chan struct{}
+	cancelDone chan struct{}
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -170,16 +197,18 @@ func New(options Options) (*Edge, error) {
 	}
 
 	return &Edge{
-		options:   options,
-		logger:    options.Logger.With("call", options.CallType+":"+options.CallID),
-		inbound:   emit.New[agent.InboundAudio](audioBuffer),
-		attending: emit.New[agent.Attendance](attendanceBuffer),
-		speaker:   newSpeaker(options.Logger, echo),
-		echo:      echo,
-		quality:   newMediaQuality(),
-		listening: map[string]chan struct{}{},
-		present:   map[string]string{},
-		leftDone:  make(chan struct{}),
+		options:    options,
+		logger:     options.Logger.With("call", options.CallType+":"+options.CallID),
+		inbound:    emit.New[agent.InboundAudio](audioBuffer),
+		attending:  emit.New[agent.Attendance](attendanceBuffer),
+		speaker:    newSpeaker(options.Logger, echo),
+		echo:       echo,
+		quality:    newMediaQuality(),
+		listening:  map[string]chan struct{}{},
+		present:    map[string]string{},
+		cancelWake: make(chan struct{}, 1),
+		cancelDone: make(chan struct{}),
+		leftDone:   make(chan struct{}),
 	}, nil
 }
 
@@ -217,8 +246,12 @@ func (e *Edge) Join(ctx context.Context) error {
 		_ = client.Close()
 		return err
 	}
+	e.mu.Lock()
 	e.client = client
 	e.call = call
+	e.publishedVoice = voice
+	e.cancelSerial = 0
+	e.mu.Unlock()
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 
 	// Registered before the people already here are reported, so somebody arriving during
@@ -337,8 +370,88 @@ func (e *Edge) PublishAudioGated(pcm audio.PcmData, marks agent.PlayoutMarks, ab
 func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
 
 // DropSpeech throws away published speech that has not been heard yet, satisfying
-// agent.Playout.
-func (e *Edge) DropSpeech() { e.speaker.drop() }
+// agent.Playout, and signals the SFU to cancel obsolete downlink speech for this track.
+func (e *Edge) DropSpeech() {
+	e.speaker.drop()
+	e.cancelPublishedSpeech()
+}
+
+// cancelPublishedSpeech enqueues a scoped RTCP APP packet on a bounded, coalescing sender so
+// DropSpeech never blocks the caller's playout serialization lock on network I/O.
+func (e *Edge) cancelPublishedSpeech() {
+	e.mu.Lock()
+	if e.left || e.publishedVoice == nil {
+		e.mu.Unlock()
+		return
+	}
+	writer := e.rtcpOut
+	if writer == nil && e.call != nil {
+		if pc := e.call.PublisherPC(); pc != nil {
+			writer = pc
+		}
+	}
+	ssrc := uint32(e.publishedVoice.SSRC())
+	if writer == nil || ssrc == 0 {
+		e.mu.Unlock()
+		return
+	}
+	e.cancelSerial++
+	if e.cancelSerial == 0 {
+		e.cancelSerial = 1
+	}
+	e.pendingCancel = &pendingSpeechCancel{
+		writer: writer,
+		ssrc:   ssrc,
+		serial: e.cancelSerial,
+	}
+	if !e.cancelStarted {
+		e.cancelStarted = true
+		goroutine.Go(e.callContext(), e.runCancelSender)
+	}
+	select {
+	case e.cancelWake <- struct{}{}:
+	default:
+	}
+	e.mu.Unlock()
+}
+
+func (e *Edge) runCancelSender() {
+	defer close(e.cancelDone)
+	for {
+		select {
+		case <-e.leftDone:
+			return
+		case <-e.cancelWake:
+		}
+		for {
+			e.mu.Lock()
+			req := e.pendingCancel
+			e.pendingCancel = nil
+			left := e.left
+			e.mu.Unlock()
+			if left || req == nil {
+				break
+			}
+			app := &rtcp.ApplicationDefined{
+				SubType: agentCancelSubtype,
+				SSRC:    req.ssrc,
+				Name:    agentCancelName,
+				Data:    binary.BigEndian.AppendUint32(nil, req.serial),
+			}
+			if err := req.writer.WriteRTCP([]rtcp.Packet{app}); err != nil {
+				speechCancelWriteFailures.Inc()
+				e.logger.Debug("could not send speech cancel signal", "error", err)
+			}
+		}
+	}
+}
+
+func (e *Edge) callContext() context.Context {
+	if e.ctx != nil {
+		return e.ctx
+	}
+	return context.Background()
+}
 
 // PauseSpeech mutes outgoing audio without throwing away queued frames, satisfying
 // agent.PausablePlayout.
@@ -363,9 +476,11 @@ func (e *Edge) Leave() error {
 func (e *Edge) Call() *rtc.Call { return e.call }
 
 func (e *Edge) leave() error {
-	close(e.leftDone)
 	e.mu.Lock()
 	e.left = true
+	e.pendingCancel = nil
+	close(e.leftDone)
+	cancelStarted := e.cancelStarted
 	unregisters := e.unregisters
 	e.unregisters = nil
 	for _, stop := range e.listening {
@@ -398,6 +513,9 @@ func (e *Edge) leave() error {
 	}
 	if e.client != nil {
 		e.client.Close()
+	}
+	if cancelStarted {
+		<-e.cancelDone
 	}
 	return errors.Join(failures...)
 }
@@ -491,7 +609,7 @@ const audioReceiveSlots = 2
 
 // voice is the agent's Opus track, published by the join. The track starts pulling
 // frames from the speaker as soon as the transceiver is bound.
-func (e *Edge) voice() (*sfu_models.TrackInfo, webrtc.TrackLocal, error) {
+func (e *Edge) voice() (*sfu_models.TrackInfo, *track.Local, error) {
 	info := &sfu_models.TrackInfo{
 		TrackId:   uuid.NewString(),
 		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
@@ -500,7 +618,7 @@ func (e *Edge) voice() (*sfu_models.TrackInfo, webrtc.TrackLocal, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return info, voice, nil
+	return voice.TrackInfo(), voice, nil
 }
 
 // voiceTrack is the agent's Opus track, with the SFU's reports on it counted.
@@ -516,7 +634,7 @@ func (e *Edge) voiceTrack(info *sfu_models.TrackInfo) (*track.Local, error) {
 		MimeType:  webrtc.MimeTypeOpus,
 		ClockRate: opusSampleRate,
 		Channels:  opusNegotiatedChannels,
-	}, reports)
+	}, reports, track.WithRedTranscodingEnabledForAudio())
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("streamedge: build audio track: %w", err))
 	}
@@ -595,20 +713,25 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 	defer reader.Close()
 	defer e.quality.stopped(stream)
 	line := e.echoLine(participant)
+	done := make(chan struct{})
 	if line != nil {
-		done := make(chan struct{})
 		defer func() {
-			close(done)
 			metrics := line.Close()
 			e.logger.Info("stopped cancelling echo", "participant", participant.UserID,
 				"erl_db", metrics.ERL, "erle_db", metrics.ERLE, "echo_delay", metrics.Delay)
 		}()
-		// The reader is only let go of once its next frame arrives, which a track replaced
-		// by another may never send: the line stops taking the agent's voice at once.
-		goroutine.Go(e.ctx, func() {
+	}
+	defer close(done)
+	if stop != nil {
+		// Interrupt a blocked reader and detach echo cancellation as soon as the track is
+		// replaced or the call is left, without waiting for another packet.
+		goroutine.Go(e.callContext(), func() {
 			select {
 			case <-stop:
-				line.Detach()
+				stream.interrupt()
+				if line != nil {
+					line.Detach()
+				}
 			case <-done:
 			}
 		})
@@ -631,6 +754,11 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 		default:
 		}
 		samples := frame.samples
+		if frame.borrowed {
+			owned := make([]int16, len(samples))
+			copy(owned, samples)
+			samples = owned
+		}
 		if line != nil {
 			// The reader fills in lost packets only up to a point, and none at all where the
 			// phone sent nothing for a while (Opus DTX), whose timestamps move on regardless.
@@ -657,10 +785,6 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 			if samples = line.Clean(samples); len(samples) == 0 {
 				continue
 			}
-		} else if frame.borrowed {
-			owned := make([]int16, len(samples))
-			copy(owned, samples)
-			samples = owned
 		}
 		e.inbound.Send(agent.InboundAudio{
 			Participant: participant,
