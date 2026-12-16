@@ -152,11 +152,14 @@ func (s *ToolsetSuite) TestGmailOffersOnlyTheToolsItsScopesReach() {
 	}
 }
 
+// salesforceReads are the six tools that Salesforce's SObject Reads page lists.
+var salesforceReads = []string{"getObjectSchema", "soqlQuery", "find", "getUserInfo", "listRecentSobjectRecords", "getRelatedRecords"}
+
 // Against a server that lists the 11 tools of Salesforce's SObject All page, a salesforce
 // connection on sobject-all offers all 11. Its read_only_tools are the six that the SObject Reads
 // page lists, and the five that create, update or delete a record send data out.
 func (s *ToolsetSuite) TestSalesforceReadsOnlyWithTheToolsOfSObjectReads() {
-	reads := []string{"getObjectSchema", "soqlQuery", "find", "getUserInfo", "listRecentSobjectRecords", "getRelatedRecords"}
+	reads := salesforceReads
 	writes := []string{"createSobjectRecord", "updateSobjectRecord", "updateRelatedRecord", "deleteSobjectRecord", "deleteRelatedRecord"}
 	srv := s.listing("salesforce", append(slices.Clone(reads), writes...)...)
 	manifest := builtInManifest(s.T(), "salesforce")
@@ -185,7 +188,7 @@ func (s *ToolsetSuite) TestSalesforceReadsOnlyWithTheToolsOfSObjectReads() {
 // Against a server that lists the six tools of Salesforce's SObject Reads page, a salesforce
 // connection on the default server offers those six, and none of them sends data out.
 func (s *ToolsetSuite) TestSalesforceOnTheDefaultServerOffersOnlyToolsThatRead() {
-	reads := []string{"getObjectSchema", "soqlQuery", "find", "getUserInfo", "listRecentSobjectRecords", "getRelatedRecords"}
+	reads := salesforceReads
 	srv := s.listing("salesforce", reads...)
 	manifest := builtInManifest(s.T(), "salesforce")
 	resolved, err := manifest.Resolve(oauth2code.Name, nil, nil)
