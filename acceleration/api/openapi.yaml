@@ -29174,7 +29174,7 @@ x-error-codes:
     description: The router cannot get the image of the run, or the image is not a JPEG, PNG, WebP or GIF image. Make sure that the URL of the image is correct, or send a different image.
     status: 400
   - code: interval_too_short
-    description: The interval between runs is too short.
+    description: The time of the run is too early. Set a later time.
     status: 400
   - code: invalid_config
     description: The router cannot start a session with the agent config of the run. Correct the agent config.

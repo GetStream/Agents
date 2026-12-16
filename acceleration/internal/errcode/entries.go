@@ -163,7 +163,7 @@ var Entries = []Entry{
 		"Set `timezone` in the schedule."},
 	{InvalidRepeat, 400, "The router does not accept the `repeat` rule of the schedule. " +
 		"Correct the rule."},
-	{IntervalTooShort, 400, "The interval between runs is too short."},
+	{IntervalTooShort, 400, "The time of the run is too early. Set a later time."},
 	{InvalidSchedule, 400, "The schedule is not valid."},
 
 	{DeliveryFailed, 0, "The router did not deliver the run."},
