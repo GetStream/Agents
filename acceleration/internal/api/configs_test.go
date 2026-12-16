@@ -3194,8 +3194,12 @@ func (s *ConfigsSuite) TestAConnectionWhoseConnectorTheAppCanNoLongerSeeListsIts
 		Column("settings").WherePK().Exec(context.Background())
 	s.Require().NoError(err)
 
-	readOnly := s.readOnlyTools(id)
+	var readOnly map[string]bool
+	reads := s.definitionReads.during(internaltest.ID, func() {
+		readOnly = s.readOnlyTools(id)
+	})
 
+	s.Equal(int64(1), reads)
 	s.Equal(map[string]bool{"lookup": false}, readOnly)
 }
 
