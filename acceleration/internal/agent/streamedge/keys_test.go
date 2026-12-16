@@ -85,7 +85,12 @@ func (c *coordinatorSocket) pressed(callCID, userID, userName, digit string) {
 // hearingKeys returns an edge for call-1 that joins as the user agent and gets its keys from
 // socket.
 func (s *StreamEdgeSuite) hearingKeys(socket *coordinatorSocket) *Edge {
-	edge, err := New(Options{CallID: "call-1", User: User{ID: "agent"}, APIKey: "key", UserToken: "token",
+	return s.listening(socket, true)
+}
+
+// listening is hearingKeys with the keypad on or off.
+func (s *StreamEdgeSuite) listening(socket *coordinatorSocket, keypad bool) *Edge {
+	edge, err := New(Options{CallID: "call-1", User: User{ID: "agent"}, APIKey: "key", UserToken: "token", Keypad: keypad,
 		clientOptions: []rtc.Option{rtc.WithCoordinatorOptions(
 			coordinator.ApiURL(socket.server.URL),
 			coordinator.WithWsURL("ws"+strings.TrimPrefix(socket.server.URL, "http")+"/api/v2/connect"))}})
@@ -93,7 +98,7 @@ func (s *StreamEdgeSuite) hearingKeys(socket *coordinatorSocket) *Edge {
 	client, err := edge.connect()
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = client.Close() })
-	s.T().Cleanup(edge.hearKeys(client.Call(defaultCallType, "call-1")))
+	s.T().Cleanup(edge.listenForKeys(client.Call(defaultCallType, "call-1")))
 	return edge
 }
 
@@ -169,6 +174,20 @@ func (s *StreamEdgeSuite) TestAKeyAfterTheOnlySessionLeftIsNotHeard() {
 	socket.pressed("agent:call-1", "sip-+15550200", "", "2")
 
 	s.Equal("2", s.nextKey(edge).Digit, "the key of somebody who hung up came first")
+}
+
+func (s *StreamEdgeSuite) TestNoKeyIsHeardWithTheKeypadOff() {
+	socket := s.newCoordinatorSocket()
+	edge := s.listening(socket, false)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
+
+	socket.pressed("agent:call-1", "sip-+15550100", "", "1")
+
+	select {
+	case key := <-edge.Keys():
+		s.Failf("a key was heard with the keypad off", "%+v", key)
+	case <-time.After(300 * time.Millisecond):
+	}
 }
 
 func (s *StreamEdgeSuite) TestAKeyPressedInAnotherCallIsNotHeard() {

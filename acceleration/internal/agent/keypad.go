@@ -153,7 +153,6 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 	}
 	text := keysText(digits)
 	if a.native() {
-		a.emitter.Send(KeysHeard{Participant: participant, Digits: digits})
 		if err := a.respondNative(a.ctx, text, nil); err != nil && !errors.Is(err, errNotJoined) {
 			a.fail(err, "sts")
 		}
@@ -163,7 +162,6 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 	a.mu.Lock()
 	a.keyTurns[participant.UserID] = turnID
 	a.mu.Unlock()
-	a.emitter.Send(KeysHeard{TurnID: turnID, Participant: participant, Digits: digits})
 	sendHeard(a.emitter, a.options.OnHeard, Heard{Participant: participant, Text: text})
 	err := a.respondTurn(turnID, participant, text, heard{at: time.Now()}, "", nil, options.LLM{}, routing.Caller{}, false, "")
 	if err != nil && !errors.Is(err, errNotJoined) {

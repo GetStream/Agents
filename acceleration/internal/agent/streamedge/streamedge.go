@@ -86,6 +86,8 @@ type Options struct {
 	// EchoCancellation, when set, takes the agent's voice out of what the participants it
 	// names send back, before the agent hears them. Nil cancels nobody's.
 	EchoCancellation *EchoCancellation
+	// Keypad has the edge listen for the keys pressed in the call. Off, no key is heard.
+	Keypad bool
 
 	// clientOptions are the SDK's, for a test to point the client at a coordinator of its own.
 	clientOptions []rtc.Option
@@ -228,7 +230,7 @@ func (e *Edge) Join(ctx context.Context) error {
 	// in the SDK, which has no signaling client yet to report its stats through.
 	call := client.Call(e.options.CallType, e.options.CallID)
 	// Registered before the join, so a key pressed while the agent joins is heard.
-	unhearKeys := e.hearKeys(call)
+	unhearKeys := e.listenForKeys(call)
 	signalingStarted := time.Now()
 	joined, err := e.joinCall(ctx, call, info, voice)
 	if err != nil {
@@ -822,8 +824,12 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	})
 }
 
-// hearKeys puts the keys pressed in call on Keys. It returns a function that stops it.
-func (e *Edge) hearKeys(call *rtc.Call) func() {
+// listenForKeys puts the keys pressed in call on Keys when the keypad is on. It returns a
+// function that stops it.
+func (e *Edge) listenForKeys(call *rtc.Call) func() {
+	if !e.options.Keypad {
+		return func() {}
+	}
 	return rtc.HandleCallCoordinatorEvent(call, e.pressed)
 }
 

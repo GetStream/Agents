@@ -353,10 +353,6 @@ func (s *AgentSuite) TestTheKeysAPersonPressesAreATurnOfTheirs() {
 		s.Require().Len(said, 1, "one turn for the whole entry")
 		s.Equal("[pressed on the phone keypad: 42]", said[0],
 			"the brackets tell the model the keys were pressed, not said; the end key is not a digit")
-		pressed, ok := firstOf[KeysHeard](s.reported())
-		s.Require().True(ok, "nobody was told of the keys")
-		s.Equal(caller, pressed.Participant)
-		s.Equal("42", pressed.Digits)
 		responding, ok := firstOf[Responding](s.reported())
 		s.Require().True(ok)
 		s.Equal(caller, responding.Participant, "the turn is the caller's, not a typed one")
@@ -376,7 +372,7 @@ func (s *AgentSuite) TestKeysAreNotHeardWithTheKeypadOff() {
 		synctest.Wait()
 
 		s.Empty(s.model.requests(), "a config that did not turn on the keypad")
-		s.Zero(countOf[KeysHeard](s.reported()))
+		s.Zero(countOf[Heard](s.reported()), "the keys went into the transcript")
 	})
 }
 
@@ -436,7 +432,7 @@ func (s *AgentSuite) TestTheKeysOfSomebodyWhoLeftAreNotAnswered() {
 		synctest.Wait()
 
 		s.Empty(s.model.requests(), "nobody is there to hear the answer")
-		s.Zero(countOf[KeysHeard](s.reported()))
+		s.Zero(countOf[Heard](s.reported()), "the keys went into the transcript")
 	})
 }
 

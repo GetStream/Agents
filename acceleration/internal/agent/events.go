@@ -536,18 +536,6 @@ type Pressed struct {
 
 func (Pressed) isAgentEvent() {}
 
-// KeysHeard means a person in the call pressed keys on their phone. The agent answers them as
-// a turn of that person.
-type KeysHeard struct {
-	// TurnID names the turn that answers the keys. It is empty for a speech-to-speech model,
-	// which names its own turns.
-	TurnID      string
-	Participant stt.Participant
-	Digits      string
-}
-
-func (KeysHeard) isAgentEvent() {}
-
 // LookedUp means the agent read the knowledge base to answer something. It carries how
 // many passages came back rather than the passages themselves: a watcher wants to know the
 // agent went looking and whether it found anything, not to re-read the handbook.
