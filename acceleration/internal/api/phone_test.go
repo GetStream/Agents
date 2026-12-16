@@ -102,6 +102,7 @@ func (s *PhoneSuite) TestPressingDigitsAtAVendorNobodyHasWrittenYetIsNotConfigur
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"code":"not_configured"`)
 	s.Contains(string(body), "bics")
+	s.Contains(string(body), "place the call with another vendor")
 }
 
 func (s *PhoneSuite) TestPressingDigitsWithNoVendorAtAVendorNobodyHasWrittenYetIsNotConfigured() {
@@ -119,6 +120,7 @@ func (s *PhoneSuite) TestPressingDigitsWithNoVendorAtAVendorNobodyHasWrittenYetI
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"code":"not_configured"`)
 	s.NotContains(string(body), `vendor \"\"`)
+	s.Contains(string(body), "place the call with another vendor")
 }
 
 func (s *PhoneSuite) TestSearchingAtAVendorThatIsNotOneIsRefused() {

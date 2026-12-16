@@ -224,6 +224,20 @@ func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadIsLoggedAtWarn() {
 	s.Contains(logged.String(), `level=WARN msg="could not look up the leg of a placed call`)
 }
 
+func (s *OutcomeSuite) TestALineMadeBeforeItsLegDoesNotPressWhenTheLegArrives() {
+	vendorCallID := "v-" + uuid.NewString()
+	line := s.service.Line(s.ctx, LineOptions{Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: vendorCallID})
+	_, err := s.store.CallLegs.Open(s.ctx, &store.CallLeg{
+		CustomerID: s.customer, CallType: "default", CallID: "call-" + uuid.NewString(),
+		Vendor: "telnyx", VendorCallID: vendorCallID, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: s.e164,
+	})
+	s.Require().NoError(err)
+
+	s.False(line.Placed())
+	s.Error(line.SendDigits(s.ctx, "1"))
+	s.Empty(s.vendor.pressed)
+}
+
 func (s *OutcomeSuite) TestALineNamingAnotherVendorHasNothingToPressOn() {
 	placed := s.place()
 

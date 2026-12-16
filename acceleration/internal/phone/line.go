@@ -35,7 +35,7 @@ type LineOptions struct {
 type Line struct {
 	service *Service
 	options LineOptions
-	// placed is true when Line found the customer's leg that VendorCallID names.
+	// placed is true when Line found the customer's leg that VendorCallID names, or could not read the legs.
 	placed bool
 }
 
