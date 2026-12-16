@@ -190,6 +190,10 @@ type commandRecord struct {
 
 var ErrCommandNotFound = errors.New("the command does not exist")
 
+// errCommandOfAnotherUser is ErrCommandNotFound for an id that a command of another user has.
+// Its text does not tell the caller that another user has the id.
+var errCommandOfAnotherUser = marked{errors.New("the request_id is already in use: set a different request_id"), ErrCommandNotFound}
+
 // ErrAlreadyOpen is a conversation another session holds open.
 var ErrAlreadyOpen = errors.New("the conversation is already open in a different session")
 
@@ -198,8 +202,6 @@ var ErrAlreadyOpen = errors.New("the conversation is already open in a different
 // a conversation that is open would tell a stranger it is there.
 var ErrNotYours = errors.New("conversation is not the caller's")
 
-// ErrCommandConflict is also the answer for an ID that a command of another user uses. The
-// caller cannot tell whose command uses the ID.
 var ErrCommandConflict = errors.New("command ID was already used with different content")
 
 // ErrResponseRunning is a follow-up refused because a reply is still being written.
@@ -1820,7 +1822,7 @@ func (c *Conversation) CheckBegin(id, text string) (heard string, err error) {
 	}
 	if previous, ok := c.data.Commands[id]; ok {
 		if previous.Initiator != c.data.Owner {
-			return "", stack.Wrap(ErrCommandConflict)
+			return "", stack.Wrap(errCommandOfAnotherUser)
 		}
 		if previous.Heard == "" {
 			return "", stack.Wrap(ErrCommandConflict)
@@ -1872,7 +1874,7 @@ func (c *Conversation) beginCommand(turn Turn, id, text, clientID string, action
 	digest := commandDigest(text, action, photos)
 	if previous, ok := c.data.Commands[id]; ok {
 		if previous.Initiator != c.data.Owner {
-			return CommandReceipt{}, stack.Wrap(ErrCommandConflict)
+			return CommandReceipt{}, stack.Wrap(errCommandOfAnotherUser)
 		}
 		if previous.Digest != digest {
 			return CommandReceipt{}, stack.Wrap(ErrCommandConflict)
