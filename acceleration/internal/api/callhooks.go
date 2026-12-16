@@ -28,7 +28,8 @@ import (
 // signatureHeader carries the HMAC Stream signs a delivery with.
 const signatureHeader = "X-Signature"
 
-// errUnreadableCallEvent refuses a call event with no type, or with a body that does not parse.
+// errUnreadableCallEvent is the error for a call event that has no type or has a body that the
+// router cannot parse.
 var errUnreadableCallEvent = invalidRequest("the router cannot read the call event")
 
 // callEvent is the part of a call event this hook acts on.

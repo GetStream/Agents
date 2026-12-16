@@ -146,17 +146,17 @@ func (s *Server) registerEventDestinations(route *apirouting.Router) {
 			"The webhook-id is the same for all sends of one provider event. " +
 			"The router makes it from the event ID of the provider. For Slack, it is event_id, or " +
 			"trigger_id for an interaction. If the event has no ID, the router makes it from the body.\n\n" +
-			"A Slack reply that does not mention the bot can arrive in a thread that the agent is not in yet. " +
+			"A Slack reply that does not mention the bot can arrive before the agent joins the thread. " +
 			"Such a reply is unhandled when it arrives. " +
 			"The mention that starts the thread can arrive in the next 10 minutes, for example as a Slack retry. " +
-			"Then the agent also answers the reply. The router does not take back the forward. " +
+			"Then the agent also answers the reply. The router does not cancel the event that it sent for the reply. " +
 			"The router sends no event to report that the agent answered the reply.\n\n" +
 			"With the connector ID `stream`, the destination gets the events of the router. These events need no " +
 			"provider app. The router sends `account.balance_low` when the balance of the organization is at or " +
 			"below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower. " +
 			"The router sends each event once for each crossing, to all `stream` destinations of all apps of the " +
-			"organization. The forward value of the destination has no effect on these events. " +
-			"The balance includes only finished work. So it can be higher than X-Stream-Balance-Micros. " +
+			"organization. The `forward` field of the destination has no effect on these events. " +
+			"The balance includes only finished work. For this reason, it can be higher than X-Stream-Balance-Micros. " +
 			"After a change to the credit of the organization, the router can send the events again. " +
 			"Such a change is a top-up, a grant, a refund or an adjustment. The body is " +
 			"`{type, timestamp, data: {organization_id, app_id, balance_micros, threshold_micros, tier}}`. " +

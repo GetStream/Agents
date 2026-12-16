@@ -35,8 +35,8 @@ func (s *RefusalTextSuite) TestRefusalTextReturnsTheMessageOfAPlainRefusal() {
 	s.Equal("the organization has no credit left", socketFailure(policy.ErrNoCredits).Message)
 }
 
-// A socket send whose request_id a command with different content uses gets the answer of an
-// HTTP send.
+// A command with different content already uses the request_id of a socket send. The socket
+// send gets the same error as an HTTP send.
 func (s *RefusalTextSuite) TestATakenRequestIDIsAConflictOnTheSocket() {
 	s.Equal(errRequestIDTaken, socketFailure(fmt.Errorf("agent: %w", conversation.ErrCommandConflict)))
 }

@@ -875,8 +875,8 @@ func (*Campaign) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sch
 		"\"system_limit_reached\", \"spend_limit_reached\", \"user_limit_reached\", \"spend_check_unavailable\". " +
 		"With stream_app_disconnected or stream_app_moved, the Stream app was disconnected or moved. " +
 		"With config_missing, the agent config was deleted. " +
-		"With session_refused, the agent config makes sessions that cannot start. " +
-		"With voicemail_needs_exact_words, the step leaves a voicemail message, and the agent config changed to speech-to-speech."
+		"With session_refused, a session of the agent config cannot start. " +
+		"With voicemail_needs_exact_words, the step leaves a voicemail message. The agent config changed to speech-to-speech."
 	schema.Properties["concurrency"].Format = ""
 	return schema
 }

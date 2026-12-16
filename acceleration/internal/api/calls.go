@@ -1604,7 +1604,7 @@ type FloorRuling struct {
 // ModelCallTiming is the ModelCallTiming schema.
 type ModelCallTiming struct {
 	DurationMs   *float64  `json:"duration_ms,omitempty" doc:"The time from the request to the complete response or to the failure."`
-	ErrorCode    *string   `json:"error_code,omitempty" doc:"The reason that the request did not complete. It is absent if success is true. With cancelled, the router stopped the request before its end, for example after a barge-in. With timeout, the request did not complete in its time limit. With key_refused, the vendor refused the key of the app (BYOK), and the router then used its own instance of the model. With refused, the prompt injection screen refused the response."`
+	ErrorCode    *string   `json:"error_code,omitempty" doc:"The reason that the request did not complete. It is absent if success is true. With cancelled, the router stopped the request before its end, for example after a barge-in. With timeout, the request did not complete within its time limit. With key_refused, the vendor refused the key of the app (BYOK). The router then used its own instance of the model. With refused, the prompt injection screen refused the response."`
 	ErrorMessage *string   `json:"error_message,omitempty" doc:"The text of the failure. It is absent if success is true. For a provider that answered with an error, it is the start of the response body. The router removes bearer tokens, API keys, authorization headers and URL credentials, and cuts a long text. It is absent for a failure with no text and for old requests."`
 	InputTokens  *int64    `json:"input_tokens,omitempty"`
 	Model        string    `json:"model"`

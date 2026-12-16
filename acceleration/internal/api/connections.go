@@ -775,7 +775,8 @@ func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string,
 	}
 }
 
-// unknownConnector refuses a connector ID in the body that names no connector of the app.
+// unknownConnector is the error for a connector ID in the body that does not match a connector
+// of the app.
 func unknownConnector(id string) APIError {
 	return invalidRequest(fmt.Sprintf("the connector with ID %q does not exist", quote.Value(id))).Because("no such connector")
 }

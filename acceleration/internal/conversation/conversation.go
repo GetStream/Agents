@@ -190,8 +190,8 @@ type commandRecord struct {
 
 var ErrCommandNotFound = errors.New("the command does not exist")
 
-// errCommandOfAnotherUser is ErrCommandNotFound for an id that a command of another user has.
-// Its text does not tell the caller that another user has the id.
+// errCommandOfAnotherUser is ErrCommandNotFound for a request_id that a command of another
+// user uses. Its text does not reveal to the caller that another user uses the id.
 var errCommandOfAnotherUser = marked{errors.New("the request_id is already in use: set a different request_id"), ErrCommandNotFound}
 
 // ErrAlreadyOpen is a conversation another session holds open.

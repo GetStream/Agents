@@ -2,6 +2,6 @@
 
 These descriptions changed, with no change to a field, a type or a status:
 
-- `CommandReceipt.state` lists the states of a command: `queued`, `thinking`, `writing`, `tools`, `completed`, `failed`, `cancelled` and `interrupted`.
-- `AgentConnectorBinding.require_approval`, `Campaign.paused_reason` and `ModelCallTiming.error_code` are shorter. Some of their sentences moved to the descriptions of the types `AgentConnectorBinding`, `Campaign` and `ModelCallTiming`.
-- The descriptions of `createSession`, `updateUser`, `createGuestUser` and `createConnectorEventDestination` have shorter sentences and the same facts.
+- The description of `CommandReceipt.state` has the states of a command: `queued`, `thinking`, `writing`, `tools`, `completed`, `failed`, `cancelled` and `interrupted`.
+- The descriptions of `AgentConnectorBinding.require_approval`, `Campaign.paused_reason` and `ModelCallTiming.error_code` changed. Some of their facts are now in the descriptions of the types `AgentConnectorBinding`, `Campaign` and `ModelCallTiming`.
+- The descriptions of `createSession`, `updateUser`, `createGuestUser` and `createConnectorEventDestination` changed. The facts are the same.

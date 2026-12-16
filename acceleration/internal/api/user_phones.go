@@ -67,21 +67,21 @@ func (s *Server) registerUserPhones(route *apirouting.Router) {
 			"The app chat has no access to the cards of the calls.\n\n" +
 			"The past of the number before the link is not part of the omni-channel. " +
 			"If the agent has episode_cards set to record or on at the time of the link, these rules apply. " +
-			"The earlier conversations of the number stay in their omni-channel. A conversation in progress also stays. " +
-			"The app chat of the user has no access to their cards. " +
-			"Otherwise, if the person already had an omni-channel for each, both use the older one. " +
+			"The earlier conversations of the number do not move to the shared omni-channel. A conversation in progress does not move either. " +
+			"The app chat of the user has no access to the cards of these conversations. " +
+			"If episode_cards is not record or on at the time of the link, and the app chat and the number each had an omni-channel before the link, both use the older one. " +
 			"The user has no access to the earlier cards of the number, including after the agent turns on episode_cards. " +
 			"If the agent has episode_cards set to record or on, a session on a thread of the number " +
 			"gets no message from before the link. The thread is an SMS, WhatsApp or iMessage thread.\n\n" +
-			"If you set include_phone_history to true, the user reads all of the past of the number. " +
-			"If you set phone_history_since, the user reads the past of the number from that time. " +
-			"The user reads this past in the cards of the number and in the sessions on its threads. No message moves. " +
+			"If you set include_phone_history to true, the user has access to all of the past of the number. " +
+			"If you set phone_history_since, the user has access to the past of the number from that time. " +
+			"The user has access to this past in the cards of the number and in the sessions on its threads. The router moves no message. " +
 			"You cannot set both include_phone_history to true and phone_history_since. If you do, the response is a 400. " +
-			"With include_phone_history false and phone_history_since, phone_history_since applies.\n\n" +
+			"If include_phone_history is false and you set phone_history_since, phone_history_since applies.\n\n" +
 			"In an app, a user has one number. A number has one user. " +
 			"If another user of the app has the number, the response is a 409 phone_taken. " +
 			"The same user ID in another Stream app is another person. " +
-			"If you set the same number again with neither field, nothing changes. " +
+			"If you set the same number again and you set neither include_phone_history nor phone_history_since, nothing changes. " +
 			"A new number replaces the old number. The old number then has no access to the cards of the user. " +
 			"With null, the router unlinks the number. That number then has no access to the cards of the user.\n\n" +
 			"A client device cannot call it.",
