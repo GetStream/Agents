@@ -224,6 +224,17 @@ func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadIsLoggedAtWarn() {
 	s.Contains(logged.String(), `level=WARN msg="could not look up the leg of a placed call`)
 }
 
+func (s *OutcomeSuite) TestALineNamingAnotherVendorHasNothingToPressOn() {
+	placed := s.place()
+
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, Vendor: "twilio", VendorCallID: placed.VendorCallID,
+	})
+
+	s.False(line.Placed())
+	s.Empty(s.vendor.pressed)
+}
+
 // A leg of another vendor with the same id, opened after the line was made, is not pressed on.
 func (s *OutcomeSuite) TestALinePressesOnTheVendorItFound() {
 	placed := s.place()

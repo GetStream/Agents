@@ -112,6 +112,15 @@ func (s *PhoneDigitsSuite) TestDigitsArePressedOnTheCustomersOwnCallNamedWithout
 	s.Len(s.sentFor(vendorCallID), 1)
 }
 
+func (s *PhoneDigitsSuite) TestDigitsNamingAnotherVendorAreNotFoundAndNeverSent() {
+	vendorCallID := s.placedBy(s.customerID())
+
+	status, payload := s.pressAt("twilio", vendorCallID)
+
+	s.Equal(http.StatusNotFound, status, payload)
+	s.Empty(s.sentFor(vendorCallID))
+}
+
 func (s *PhoneDigitsSuite) TestDigitsOnAnotherCustomersCallAreNotFoundAndNeverSent() {
 	vendorCallID := s.placedBy(s.utils.uuid())
 
