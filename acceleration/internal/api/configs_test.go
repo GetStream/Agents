@@ -3001,7 +3001,7 @@ func (s *ConfigsSuite) TestAnHTTPToolReadsOnlyAtTheDigestItsGrantPins() {
 func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionKeepsReadOnlyWhenBothRevisionsDeclareIt() {
 	s.useInternalApp()
 	ctx := s.T().Context()
-	rev1Tool := core.HTTPTool{Name: "get_forecast", Description: "Weather v1.", Method: http.MethodGet, Path: "/v1/forecast", ReadOnly: true}
+	rev1Tool := core.HTTPTool{Name: "get_temperature", Description: "Weather v1.", Method: http.MethodGet, Path: "/v1/temperature", ReadOnly: true}
 	rev2Tool := rev1Tool
 	rev2Tool.Description = "Weather v2."
 	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, nil)
