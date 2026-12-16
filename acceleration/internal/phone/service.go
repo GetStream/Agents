@@ -2656,7 +2656,7 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 // The call is named by the id its vendor gave when it was dialled. An inbound call has no
 // such id here, because it arrived at Stream rather than being made from this service, so
 // only calls placed from here can be pressed at. The vendor accounts are shared, so a call
-// customerID did not place is ErrCallNotFound, as one nobody placed is. An empty vendor is
+// customerID did not place is ErrCallNotFound, as one nobody placed is. An empty vendor means
 // the vendor of the leg.
 func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCallID, digits string) error {
 	if vendorCallID == "" {

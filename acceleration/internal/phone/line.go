@@ -48,9 +48,8 @@ func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 	}
 	vendor, err := s.store.CallLegs.Placed(ctx, options.Owner.CustomerID, options.Vendor, options.VendorCallID)
 	if err != nil {
-		// A short database failure must not cost the call its press tool: SendDigits looks the
-		// leg up again when the agent presses. A cancelled create is the caller leaving, not a
-		// store failure.
+		// A failed lookup keeps the press tool, because SendDigits looks the leg up again when
+		// the agent presses. A cancelled context means the caller left, so it is not logged.
 		if !errors.Is(err, context.Canceled) {
 			s.logger.WarnContext(ctx, "could not look up the leg of a placed call; it is looked up again when the agent presses",
 				"app_id", options.Owner.CustomerID, "vendor_call_id", options.VendorCallID, "error", err)

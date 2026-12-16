@@ -181,7 +181,7 @@ func (s *OutcomeSuite) TestALineOnALegNobodyPlacedHasNothingToPressOn() {
 	s.False(line.Placed())
 }
 
-// A failed read of the legs keeps the press tool: the leg is looked up again when the agent presses.
+// A failed read of the legs keeps the press tool, because the leg is looked up again when the agent presses.
 func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadStillPressesOnTheLeg() {
 	placed := s.place()
 	late, cancel := context.WithDeadline(s.ctx, time.Now().Add(-time.Second))
