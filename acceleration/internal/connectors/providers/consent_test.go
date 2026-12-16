@@ -287,7 +287,7 @@ func (s *ConsentSuite) TestSalesforceSandboxUsesTheSandboxLoginHostAndMCPPath() 
 // before keeps its endpoints, scopes, client, captures and refresh when it consents again. The
 // expected JSON is what this test printed on the commit before revision 5, at revision 4. Only
 // the revision and read_only_tools, which the sensitive check reads from the latest revision,
-// are left out.
+// are left out, and client.registration, which revision 5 narrows to the customer's own client.
 func (s *ConsentSuite) TestASalesforceSignInResolvesAsOnRevision4() {
 	revision4 := map[string]string{
 		"production": `{"ConnectorID":"salesforce","Builtin":false,"Revision":0,"Scheme":"oauth2_code","Endpoints":{"authorize":"https://login.salesforce.com/services/oauth2/authorize","mcp":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","resource":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","revoke":"https://login.salesforce.com/services/oauth2/revoke","token":"https://login.salesforce.com/services/oauth2/token"},"Inputs":{"environment":"production"},"Metadata":null,"Hooks":{},"Client":{"registration":["operator","customer"],"env":"SALESFORCE"},"AuthorizeParams":null,"TokenParams":null,"Scopes":{"list":["mcp_api","refresh_token"]},"Identity":["identity_url"],"Capture":[{"name":"identity_url","from":"token_response","path":"$.id","host_suffixes":[".salesforce.com"],"keep_path":true}],"Refresh":{"margin":"1m0s","access_ttl":"15m0s"},"RateLimit":{"per":"tenant"},"OwnerEmail":false,"ToolSources":[{"kind":"mcp","endpoint":"mcp"}],"Channel":null,"Sandbox":null}`,
@@ -300,6 +300,8 @@ func (s *ConsentSuite) TestASalesforceSignInResolvesAsOnRevision4() {
 		for i := range resolved.ToolSources {
 			resolved.ToolSources[i].ReadOnlyTools = nil
 		}
+		s.Equal([]core.ClientRegistrationMethod{core.ClientCustomer}, resolved.Client.Registration, environment)
+		resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}
 		got, err := json.Marshal(resolved)
 		s.Require().NoError(err)
 		s.JSONEq(want, string(got), environment)
@@ -311,7 +313,7 @@ func (s *ConsentSuite) TestASalesforceSignInResolvesAsOnRevision4() {
 func (s *ConsentSuite) TestSalesforceRefusesATokenResponseWithoutAnIdentityURL() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.atFake(srv, s.resolve("salesforce", nil))
-	scheme := s.scheme(srv, s.preregistered(srv, core.ClientOperator))
+	scheme := s.scheme(srv, s.preregistered(srv, core.ClientCustomer))
 
 	out := s.begin(scheme, resolved)
 	s.Equal(0, srv.Hits(fakeprovider.PathProtectedResource), "the endpoints are pinned, so nothing is discovered")

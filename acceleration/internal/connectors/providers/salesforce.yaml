@@ -37,8 +37,8 @@ id: salesforce
 # client.policy to client.registration; 3 adds oauth2_client_credentials and
 # refresh.access_ttl; 4 adds my_domain and scheme_endpoints, so client credentials get their
 # tokens from the org's My Domain. 5 drops oauth2_client_credentials, my_domain and
-# scheme_endpoints, since the MCP server refuses a client credentials token ([live]), and
-# marks the connector sensitive.
+# scheme_endpoints, since the MCP server refuses a client credentials token ([live]), takes
+# only the customer's client, and marks the connector sensitive.
 revision: 5
 # [proto]:96-98
 name: Salesforce
@@ -84,15 +84,16 @@ endpoints:
 # oauth2_client_credentials, whose token the MCP server refuses ([live]).
 schemes: [oauth2_code]
 client:
-  # An External Client App the operator or the customer registers in Salesforce: the core
-  # fixture and the architecture doc's «A manifest, for scale» (our policy, not a vendor
-  # fact); docs/connector-design.md:150 at cf62af0d. [oidc] has a registration_endpoint, but
+  # An External Client App the customer registers in Salesforce: the core fixture and the
+  # architecture doc's «A manifest, for scale» (our policy, not a vendor fact);
+  # docs/connector-design.md:150 at cf62af0d. No operator client: only an app with mcp_api
+  # opens the MCP server, and that app lives in the customer's org. [oidc] has a registration_endpoint, but
   # whether it registers a client without an initial access token is not checked. # unverified
   # The app must have the mcp_api scope, since only mcp_api opens the MCP server ([live]).
   # Setup cannot add that scope to a new app by hand, so the client is the app that the
   # Headless Toolkit App's agent registration creates, or an app that already has mcp_api
   # ([setup]).
-  registration: [operator, customer]
+  registration: [customer]
   # No auth_method: [oidc] lists client_secret_basic and client_secret_post, so oauth2_code
   # takes basic for a client with a secret and none for one without, which PKCE allows
   # (docs/connector-design.md:150 at cf62af0d). [proto]:104 pinned client_secret_post.
