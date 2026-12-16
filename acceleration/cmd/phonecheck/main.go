@@ -171,7 +171,7 @@ func (c Config) validate() error {
 	case c.LogFormat != "text" && c.LogFormat != "json":
 		return errors.New("-log-format must be text or json")
 	case c.Digits != "" && c.Direction != person.Inbound:
-		return errors.New("-digits works only with the inbound command. Remove -digits, or run phonecheck inbound.")
+		return errors.New("-digits works only with the inbound command: remove -digits or run phonecheck inbound")
 	case strings.Trim(c.Digits, "0123456789*#") != "":
 		return errors.New("-digits takes only 0-9, * and #")
 	case lookupSubnets[c.SIPLookupFrom] == "":

@@ -86,7 +86,8 @@ type Options struct {
 	// EchoCancellation, when set, takes the agent's voice out of what the participants it
 	// names send back, before the agent hears them. Nil cancels nobody's.
 	EchoCancellation *EchoCancellation
-	// Keypad has the edge listen for the keys pressed in the call. Off, no key is heard.
+	// Keypad has the edge listen for the keys pressed in the call. With the keypad off, the edge hears
+	// no key.
 	Keypad bool
 
 	// clientOptions are the SDK's, for a test to point the client at a coordinator of its own.
@@ -833,9 +834,9 @@ func (e *Edge) listenForKeys(call *rtc.Call) func() {
 	return rtc.HandleCallCoordinatorEvent(call, e.pressed)
 }
 
-// pressed puts a key on Keys, unless the agent pressed it, it is no key of a phone, or the user
-// who pressed it has hung up. A key can come before the event that reports the person who
-// pressed it, so a user not reported yet is named by the key event.
+// pressed puts a key on Keys. It drops the key when the agent pressed it, when it is not a phone
+// key, or when the user has hung up. A key can come before the event that reports the person, so
+// a user not reported yet is named by the key event.
 func (e *Edge) pressed(event *models.CallDTMFEvent) {
 	if event.User.ID == e.options.User.ID || !phoneKey(event.Digit) {
 		return
@@ -866,7 +867,8 @@ func (e *Edge) pressed(event *models.CallDTMFEvent) {
 	}
 }
 
-// personLocked is a participant of the user in the call, if one is. The caller holds e.mu.
+// personLocked returns the participant of the user in the call, or false if there is none. The
+// caller holds e.mu.
 func (e *Edge) personLocked(userID string) (stt.Participant, bool) {
 	for _, person := range e.people {
 		if person.UserID == userID {

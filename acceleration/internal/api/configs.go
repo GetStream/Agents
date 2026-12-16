@@ -2810,7 +2810,7 @@ func schedulingComplaint(config store.AgentConfig) (string, bool) {
 type AgentCalls struct {
 	EndCall  *EndCallSettings  `json:"end_call,omitempty" doc:"The tool that lets the agent end the call. The tool is off by default."`
 	Press    *PressSettings    `json:"press,omitempty" doc:"The tool that lets the agent press keys on the call, for example to use a phone menu. The tool is on by default."`
-	Keypad   *KeypadSettings   `json:"keypad,omitempty" doc:"The settings for the keys that a person on the phone presses. When enabled, the agent gets the keys as a message from that person. The keypad is off by default. The model gets the keys as it gets speech, and the session and chat logs keep them, so do not ask for secrets such as a PIN by keypad unless that is acceptable."`
+	Keypad   *KeypadSettings   `json:"keypad,omitempty" doc:"The settings for the keys that a person on the phone presses. When enabled, the agent gets the keys as a message from that person. The keypad is off by default. The agent gets the keys the way it gets speech. The session and chat logs store them, so do not collect a secret such as a PIN by keypad."`
 	Transfer *TransferSettings `json:"transfer,omitempty" doc:"The tool that lets the agent transfer the call to a person. The tool is on by default."`
 }
 
