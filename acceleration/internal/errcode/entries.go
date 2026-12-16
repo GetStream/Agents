@@ -16,7 +16,7 @@ type Entry struct {
 	// error response contains.
 	Status int
 	// Description is markdown text. The first part gives the meaning of the code. The next part gives
-	// the action that the caller can do.
+	// the action that the caller can do, if there is one.
 	Description string
 }
 
@@ -32,30 +32,28 @@ var ExcludedCodes = []string{
 
 // Entries are the codes that a user of the API can get.
 var Entries = []Entry{
-	{InvalidRequest, 400, "The request is not correct. The message gives the reason. " +
+	{InvalidRequest, 400, "The request is not correct. " +
 		"Correct the request, then send it again. " +
 		"A knowledge page can have this `error_code` when the router cannot get the URL of that page."},
 	{Unauthenticated, 401, "The request does not have the credentials that its route needs. " +
-		"For example, a webhook delivery has no correct signature. The message gives the missing item."},
-	{Forbidden, 403, "The router authenticated the caller, but the caller cannot do the requested action. " +
-		"The message gives the reason."},
-	{PaymentRequired, 402, "The organization cannot pay for the work. The message gives the reason. " +
+		"For example, a webhook delivery has no correct signature."},
+	{Forbidden, 403, "The caller cannot perform this action."},
+	{PaymentRequired, 402, "The organization cannot pay for the work. " +
 		"The router usually gives a more specific code, such as `insufficient_credits`, in place of this code."},
 	{NotFound, 404, "The resource in the path does not exist, or the caller cannot see it. " +
-		"The message gives the resource and its ID. Make sure that the ID is correct."},
+		"Make sure that the ID is correct."},
 	{MethodNotAllowed, 405, "The route does not accept this HTTP method. Use a method that the route accepts."},
 	{NotAcceptable, 406, "The route cannot send a response in a format that the `Accept` header of the request lists. " +
 		"Set the `Accept` header to `application/json`."},
-	{Conflict, 409, "The request conflicts with the current state of the resource. The message gives the action to do first."},
-	{Gone, 410, "The data that the request selects is not available now. The message gives the reason."},
+	{Conflict, 409, "The request conflicts with the current state of the resource."},
+	{Gone, 410, "The data that the request selects is not available now."},
 	{PayloadTooLarge, 413, "The request body is larger than the route accepts. Send a smaller body."},
 	{UnsupportedMediaType, 415, "The route does not accept the content type or the encoding of the request body. " +
 		"Send the body in a content type and an encoding that the route accepts."},
 	{RateLimited, 429, "The request is over a limit, for example the daily quota of an end user or a limit of a provider. " +
 		"Send the request again after a wait. " +
 		"If the response has a `Retry-After` header, wait for that number of seconds."},
-	{InternalError, 500, "The router failed. The request is not the cause. The message is only \"something went wrong\". " +
-		"The router log has the cause under the value of the `X-Request-Id` header of the response."},
+	{InternalError, 500, "Internal server error."},
 	{Unavailable, 503, "A service that the request needs is not available now. Send the request again later. " +
 		"A knowledge document or page can have this `error_code`. In this case, the router could not read the document or page. " +
 		"The router reads the document or page again later."},
@@ -73,24 +71,22 @@ var Entries = []Entry{
 		"For example, only a backend can set the `instructions` of a scheduled task. " +
 		"To use the operation, call it from your backend with a server token. For a field, remove the field from the request of the device."},
 	{PermissionDenied, 403, "The token does not have a permission that the request needs. " +
-		"The message lists each permission that is missing. Use a token with those permissions."},
+		"Use a token that has the missing permission."},
 	{NotConfigured, 400, "This deployment does not have the feature that the request uses. " +
-		"`context.feature` contains the name of the feature. The error continues after a retry."},
+		"`context.feature` contains the name of the feature."},
 	{ContactDuplicate, 409, "Another contact of the campaign has the same `to_number`. Use a different number."},
 	{CampaignLocked, 409, "This change is not possible in the current state of the campaign. " +
-		"For example, after a launch, only `name`, `from_number` and `concurrency` can change. " +
-		"The message lists the changes that are possible in the current state."},
+		"For example, after a launch, only `name`, `from_number` and `concurrency` can change."},
 	{CampaignNotReady, 400, "The campaign cannot call people because it does not have an item that calls need. " +
-		"The message gives the missing item. Add the missing item, then launch the campaign again."},
+		"Add the missing item, then launch the campaign again."},
 	{ConsentRequired, 400, "The launch has no confirmation that the people of the campaign agreed to get calls. " +
 		"Set `consent` to `true`."},
 	{KnowledgeBaseInUse, 409, "Agent configs use the knowledge base, so the router does not delete it. " +
-		"The message lists the agent configs. Change their `knowledge_namespace` first."},
-	{ProviderTakesNoKey, 400, "This deployment does not use the key of a customer for the provider. " +
-		"The message lists the providers that accept a key."},
+		"Change the `knowledge_namespace` of those agent configs first."},
+	{ProviderTakesNoKey, 400, "This deployment does not use the key of a customer for the provider."},
 	{CardedSessionToNative, 400, "The session started with episode cards, so it cannot change to a speech-to-speech model. " +
 		"Start a new session to use that model."},
-	{UnsyncedChanges, 409, "The sync would replace changes that someone made after the last sync. The message lists the changes. " +
+	{UnsyncedChanges, 409, "The sync would replace changes that someone made after the last sync. " +
 		"Get the changes with `GET /v1/agents/configs/{id}/changes`, then sync again with `base_change`."},
 	{PhoneNumberNeedsAddress, 400, "The phone number needs a verified address. The router cannot give a verified address for it. " +
 		"Select a different number."},
@@ -98,8 +94,7 @@ var Entries = []Entry{
 	{CallNotConfirmed, 503, "The phone vendor did not confirm the call or the transfer, so the call can ring. " +
 		"Do not place the call again now."},
 	{CallRefused, 403, "The router refused a call or a transfer to the phone number. " +
-		"For example, the person opted out, or the number is a premium-rate number. " +
-		"The message gives the reason. The error continues after a retry to the same phone number."},
+		"For example, the person opted out, or the number is a premium-rate number."},
 	{SandboxMinutesReached, 403, "The sandboxed app used all its call minutes for the day. " +
 		"The minutes are available again on the next day."},
 	{PhoneNumberSettling, 409, "The phone vendor sets up the new phone number now. Release the phone number again after one minute."},
@@ -109,8 +104,7 @@ var Entries = []Entry{
 		"For a skill, another skill of the same agent config has this name. Use a different name."},
 	{ImportRunning, 409, "An import of the app runs on this router now. " +
 		"Wait until the import ends, then start your import."},
-	{ShardUnavailable, 503, "No region where this agent can run is available now, or this deployment has no such region. " +
-		"For a socket, the message gives the region in which to open the socket. For other requests, send the request again later."},
+	{ShardUnavailable, 503, "No region where this agent can run is available now, or this deployment has no such region."},
 	{InvalidTimezone, 400, "A timezone in the request is not in the IANA timezone database. " +
 		"Use an IANA name, for example `Europe/Amsterdam`."},
 	{TooManyTasks, 409, "The maximum number of active scheduled tasks is reached for the user and the agent config. " +
@@ -120,10 +114,10 @@ var Entries = []Entry{
 	{RoleTaken, 409, "Another live agent config of the app has this role. Only one agent config can have a role. " +
 		"Remove the role from this agent config, or from the other agent config."},
 	{ChannelConnectionTaken, 409, "Another live agent config has a fixed binding to the channel connection. " +
-		"Only one agent answers the messages of a channel connection. The message gives that agent config. " +
+		"Only one agent answers the messages of a channel connection. " +
 		"Remove the binding from that agent config, or use a different connection."},
 	{NoOAuthClient, 400, "The connector has no OAuth client, so the consent cannot start. " +
-		"The message lists each way to give the connector a client. Add a client, then start the consent again."},
+		"Add a client, then start the consent again."},
 	{ScopeSubsetOutdated, 409, "The scopes that the app requests from its users do not cover the scopes that the request needs. " +
 		"Set the scopes again with `PUT /v1/agents/connectors/{id}/scopes`."},
 	{InvalidConfig, 400, "The router cannot start a session with the agent config of the run. " +
@@ -133,7 +127,7 @@ var Entries = []Entry{
 		"Start the run again after the number of seconds in the `Retry-After` header."},
 	{ModelFailed, 503, "The model failed or returned no answer. Start the run again."},
 	{PromptInjection, 400, "The prompt injection screen of the policy refuses the input, " +
-		"for example a message or a tool result. The error continues after a retry with the same input."},
+		"for example a message or a tool result."},
 	{PromptInjectionUnchecked, 503, "The prompt injection screen could not check the input within its time limit. " +
 		"The policy does not allow unchecked input. Send the request again later."},
 	{ImageUnavailable, 400, "The router cannot get the image of the run, or the image is not a JPEG, PNG, WebP or GIF image. " +
@@ -142,11 +136,11 @@ var Entries = []Entry{
 		"The media type of the request can give one of those formats, but the data does not match it. " +
 		"Send the image in one of those formats."},
 	{DocumentTooLarge, 413, "A file, or all the files of the conversation together, has too many pages or too much text. " +
-		"The message gives the limit. Send a smaller file."},
+		"Send a smaller file."},
 	{DocumentUnreadable, 400, "The router cannot read a file, for example because the file has a password, is damaged, or has no text. " +
 		"Send a copy without a password, or a copy with a text layer."},
 	{InvalidUsageCategories, 400, "The usage categories of the token are not correct. " +
-		"The message gives the rule that a category breaks. Correct the `usage_categories` and `team` claims of the token."},
+		"Correct the `usage_categories` and `team` claims of the token."},
 	{MemoryUnavailable, 503, "The memory store did not delete the data that the request selects. The router deleted nothing. " +
 		"Send the same request again later."},
 	{PhoneTaken, 409, "The phone number is linked to another user of the app. Unlink it from that user first."},
@@ -157,12 +151,12 @@ var Entries = []Entry{
 	{BranchTooLong, 409, "The branch has more than 100 messages to send again. Start a new chat to continue the conversation."},
 	{SwitchUnfinished, 409, "A regenerate operation, an edit or a branch switch of the conversation did not complete. " +
 		"Send the request again. The router completes the unfinished switch before it does the request."},
-	{CallUnanswered, 409, "Nobody answered the call of the phone session. The message gives how the call ended. " +
+	{CallUnanswered, 409, "Nobody answered the call of the phone session. " +
 		"The router does not open the session."},
 	{MissingCustomer, 401, "The router cannot identify the app that sent the request, because the credentials are missing or not correct. " +
 		"Send the request with the credentials of your app."},
 	{ToolNotConfigured, 400, "The request calls a function that is not in a tool group of the agent config. " +
-		"The message gives the function. Add the function to a tool group under `tools` in the agent config."},
+		"Add the function to a tool group under `tools` in the agent config."},
 
 	{AccountSuspended, 403, "The organization is suspended. The router refuses each request until the organization is restored. " +
 		"A scheduled task run can have this error code. " +
@@ -171,11 +165,9 @@ var Entries = []Entry{
 		"A scheduled task run can have this error code. The router did not deliver such a run because the organization has no credit."},
 	{TopUpRequired, 402, "The organization has only trial credit, and the work needs paid credit. Add credit to the organization."},
 	{SystemLimitReached, 402, "The organization reached its hard spend limit for the day or the month. " +
-		"The message gives the time when the limit resets. " +
 		"A scheduled task run can have this error code. " +
 		"The router did not deliver such a run because the organization reached its hard spend limit."},
-	{SpendLimitReached, 402, "The organization used all of a spend limit. The message gives the limit and the time when the limit resets. " +
-		"The router refuses each retry before that time. " +
+	{SpendLimitReached, 402, "The organization used all of a spend limit. " +
 		"A scheduled task run can have this error code. " +
 		"The router did not deliver such a run because the organization used all of a spend limit."},
 	{UserLimitReached, 429, "The end user of the request used all of a spend limit. The limit blocks only that user. " +
@@ -193,9 +185,9 @@ var Entries = []Entry{
 	{WrongRegion, 403, "The `routing_policy` of the app does not allow the region of the request. " +
 		"Send the request again to the URL in the `Stream-Region-URL` header."},
 	{LimitAboveParent, 400, "The spend limit is above a limit of its parent in the same interval. " +
-		"The message gives the limit of the parent. Set a lower amount."},
+		"Set a lower amount."},
 	{LimitExists, 409, "The subject has a limit at that level and interval. " +
-		"The message gives the ID of that limit. Change that limit."},
+		"Change that limit."},
 	{NoLimit, 409, "The subject has no spend limit. " +
 		"The router resets the usage of a subject, or gives a grant to a subject, only when the subject has a spend limit. " +
 		"Create a limit first."},
@@ -223,16 +215,15 @@ var Entries = []Entry{
 	{TimezoneUnknown, 400, "The request gives no timezone, and the user and the agent config have no timezone. " +
 		"Give a `timezone` in the schedule."},
 	{InvalidRepeat, 400, "The router does not accept the `repeat` rule of the schedule. " +
-		"The message gives the part of the rule that the router does not accept. Correct the rule."},
+		"Correct the rule."},
 	{IntervalTooShort, 400, "The request moves a run to a time that is earlier than 15 minutes from now. " +
 		"The new time is also earlier than the time of the run that it replaces. " +
 		"Move the run to a time that is 15 minutes from now or later."},
 	{InvalidSchedule, 400, "The router cannot read the schedule. For example, the schedule has both `at` and `in`, or neither of them. " +
 		"A date, a time or a duration can also be not correct. The schedule can also have `until` without `repeat`. " +
-		"The message gives the part that is not correct. Correct the schedule."},
+		"Correct the schedule."},
 
-	{DeliveryFailed, 0, "A scheduled task run can have this error code. The router did not deliver the run. " +
-		"The router logs the full error."},
+	{DeliveryFailed, 0, "A scheduled task run can have this error code. The router did not deliver the run."},
 	{TimedOut, 0, "A scheduled task run can have this error code. The delivery did not end within its time limit."},
 	{ScheduleUnreadable, 0, "A scheduled task run can have this error code. The router could not read the stored schedule, " +
 		"so the router paused the task. Give the task a new schedule."},
