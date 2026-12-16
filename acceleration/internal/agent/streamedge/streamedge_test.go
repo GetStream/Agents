@@ -3,7 +3,6 @@ package streamedge
 import (
 	"bytes"
 	"context"
-	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -13,10 +12,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/pion/interceptor"
-	"github.com/pion/rtp"
+	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
 	"github.com/stretchr/testify/suite"
-	"github.com/thesyncim/gopus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
@@ -794,51 +791,17 @@ func (s *StreamEdgeSuite) TestLongContinuousPlayoutDoesNotGrowFramesOrArmedCapac
 	}
 }
 
-func (s *StreamEdgeSuite) encodeUniqueOpusRTP(count int, baseHz float64) ([][]byte, [][]int16) {
+func (s *StreamEdgeSuite) startHearing(edge *Edge, src audiortc.RTPSource, p stt.Participant, stop <-chan struct{}) <-chan struct{} {
 	s.T().Helper()
-	enc, err := gopus.NewEncoder(gopus.EncoderConfig{
-		SampleRate:  stt.SampleRate,
-		Channels:    1,
-		Application: gopus.ApplicationVoIP,
-	})
+	stream := edge.quality.inbound(src, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
 	s.Require().NoError(err)
-	dec, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(stt.SampleRate, 1))
-	s.Require().NoError(err)
-
-	rawPackets := make([][]byte, 0, count)
-	expected := make([][]int16, 0, count)
-	pcm := make([]int16, inboundFrameSamples)
-	payload := make([]byte, maxOpusPacketBytes)
-	decBuf := make([]int16, maxInboundOpusSamples)
-	for i := range count {
-		freq := baseHz + float64(i)*20.0
-		for j := range pcm {
-			pcm[j] = int16(0.3 * math.MaxInt16 * math.Sin(2*math.Pi*freq*float64(j)/stt.SampleRate))
-		}
-		n, err := enc.EncodeInt16(pcm, payload)
-		s.Require().NoError(err)
-		pktPayload := append([]byte(nil), payload[:n]...)
-		pkt := rtp.Packet{
-			Header: rtp.Header{
-				Version:        2,
-				PayloadType:    111,
-				SequenceNumber: uint16(100 + i),
-				Timestamp:      uint32(i) * 960,
-				SSRC:           99,
-			},
-			Payload: pktPayload,
-		}
-		raw, err := pkt.Marshal()
-		s.Require().NoError(err)
-		rawPackets = append(rawPackets, raw)
-
-		dn, err := dec.DecodeInt16(pktPayload, decBuf)
-		s.Require().NoError(err)
-		frame := make([]int16, dn)
-		copy(frame, decBuf[:dn])
-		expected = append(expected, frame)
-	}
-	return rawPackets, expected
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		edge.hearFrames(reader, stream, p, stop)
+	}()
+	return done
 }
 
 func (s *StreamEdgeSuite) TestBurstSurvivesSlowConsumer() {
@@ -846,30 +809,20 @@ func (s *StreamEdgeSuite) TestBurstSurvivesSlowConsumer() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = edge.Leave() })
 
-	rawPackets, expected := s.encodeUniqueOpusRTP(40, 300)
-	stream := edge.quality.inbound(&rawRTPSource{packets: rawPackets}, opusSampleRate)
-	reader, err := newOpusFrameReader(stream, opusSampleRate)
-	s.Require().NoError(err)
-
+	rawPackets, expected := encodeOpusRTPStream(s.T(), 100, 0, 40, 300)
 	participant := stt.Participant{ID: "p1-session", UserID: "p1", Name: "Caller"}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		edge.hearFrames(reader, stream, participant, make(chan struct{}))
-	}()
+	done := s.startHearing(edge, &rawRTPSource{packets: rawPackets}, participant, make(chan struct{}))
 
-	// All 40 frames must fit inside audioBuffer (64) and finish producing before draining.
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		s.FailNow("40-frame burst blocked before consumer drained")
 	}
-
 	for i := range 40 {
 		select {
 		case got := <-edge.Audio():
 			s.Equal(participant, got.Participant)
-			s.Equal(expected[i], got.Audio.Samples, "frame %d must match in order without aliasing", i)
+			s.Equal(expected[i], got.Audio.Samples)
 		case <-time.After(time.Second):
 			s.FailNow("missing buffered frame", "frame %d", i)
 		}
@@ -880,21 +833,13 @@ func (s *StreamEdgeSuite) TestFullBufferBackpressuresAndLeaveUnblocks() {
 	edge, err := New(Options{CallID: "backpressure", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
 	s.Require().NoError(err)
 
-	rawPackets, _ := s.encodeUniqueOpusRTP(audioBuffer+1, 300)
-	stream := edge.quality.inbound(&rawRTPSource{packets: rawPackets}, opusSampleRate)
-	reader, err := newOpusFrameReader(stream, opusSampleRate)
-	s.Require().NoError(err)
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		edge.hearFrames(reader, stream, stt.Participant{ID: "p1", UserID: "u1"}, make(chan struct{}))
-	}()
+	rawPackets, _ := encodeOpusRTPStream(s.T(), 100, 0, audioBuffer+1, 300)
+	done := s.startHearing(edge, &rawRTPSource{packets: rawPackets}, stt.Participant{ID: "p1", UserID: "u1"}, make(chan struct{}))
 
 	s.Require().Eventually(func() bool {
 		blocked, sent := edge.inbound.Blocked()
 		return blocked && sent == audioBuffer
-	}, 2*time.Second, time.Millisecond, "65th event must block after filling audioBuffer")
+	}, 2*time.Second, time.Millisecond)
 
 	s.Require().NoError(edge.Leave())
 	select {
@@ -909,115 +854,33 @@ func (s *StreamEdgeSuite) TestTwoParticipantsPreserveOrder() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = edge.Leave() })
 
-	const perParticipant = 30
-	rawA, wantA := s.encodeUniqueOpusRTP(perParticipant, 300)
-	rawB, wantB := s.encodeUniqueOpusRTP(perParticipant, 1000)
-
-	streamA := edge.quality.inbound(&rawRTPSource{packets: rawA}, opusSampleRate)
-	readerA, err := newOpusFrameReader(streamA, opusSampleRate)
-	s.Require().NoError(err)
-	streamB := edge.quality.inbound(&rawRTPSource{packets: rawB}, opusSampleRate)
-	readerB, err := newOpusFrameReader(streamB, opusSampleRate)
-	s.Require().NoError(err)
-
+	const n = 30
+	rawA, wantA := encodeOpusRTPStream(s.T(), 100, 0, n, 300)
+	rawB, wantB := encodeOpusRTPStream(s.T(), 100, 0, n, 1000)
 	partA := stt.Participant{ID: "sess-a", UserID: "user-a", Name: "Alice"}
 	partB := stt.Participant{ID: "sess-b", UserID: "user-b", Name: "Bob"}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		edge.hearFrames(readerA, streamA, partA, make(chan struct{}))
-	}()
-	go func() {
-		defer wg.Done()
-		edge.hearFrames(readerB, streamB, partB, make(chan struct{}))
-	}()
+	doneA := s.startHearing(edge, &rawRTPSource{packets: rawA}, partA, make(chan struct{}))
+	doneB := s.startHearing(edge, &rawRTPSource{packets: rawB}, partB, make(chan struct{}))
 
-	gotA := make([][]int16, 0, perParticipant)
-	gotB := make([][]int16, 0, perParticipant)
-	for len(gotA)+len(gotB) < 2*perParticipant {
+	var gotA, gotB [][]int16
+	for len(gotA)+len(gotB) < 2*n {
 		select {
 		case item := <-edge.Audio():
-			switch item.Participant.ID {
-			case partA.ID:
-				s.Equal(partA, item.Participant)
+			if item.Participant == partA {
 				gotA = append(gotA, item.Audio.Samples)
-			case partB.ID:
+			} else {
 				s.Equal(partB, item.Participant)
 				gotB = append(gotB, item.Audio.Samples)
-			default:
-				s.FailNow("unexpected participant", item.Participant.ID)
 			}
 		case <-time.After(2 * time.Second):
 			s.FailNow("timed out waiting for two-participant frames")
 		}
 	}
-	wg.Wait()
-
-	s.Require().Len(gotA, perParticipant)
-	s.Require().Len(gotB, perParticipant)
-	for i := range perParticipant {
-		s.Equal(wantA[i], gotA[i], "participant A frame %d out of order or aliased", i)
-		s.Equal(wantB[i], gotB[i], "participant B frame %d out of order or aliased", i)
-	}
-}
-
-type wakeableDeadlineSource struct {
-	mu       sync.Mutex
-	ch       chan []byte
-	deadline time.Time
-	wake     chan struct{}
-}
-
-func newWakeableDeadlineSource() *wakeableDeadlineSource {
-	return &wakeableDeadlineSource{
-		ch:   make(chan []byte, 4),
-		wake: make(chan struct{}, 1),
-	}
-}
-
-func (w *wakeableDeadlineSource) SetReadDeadline(t time.Time) error {
-	w.mu.Lock()
-	w.deadline = t
-	w.mu.Unlock()
-	select {
-	case w.wake <- struct{}{}:
-	default:
-	}
-	return nil
-}
-
-func (w *wakeableDeadlineSource) Read(b []byte) (int, interceptor.Attributes, error) {
-	for {
-		w.mu.Lock()
-		dl := w.deadline
-		w.mu.Unlock()
-		if !dl.IsZero() && !time.Now().Before(dl) {
-			return 0, nil, context.DeadlineExceeded
-		}
-		select {
-		case raw, ok := <-w.ch:
-			if !ok {
-				return 0, nil, io.EOF
-			}
-			return copy(b, raw), nil, nil
-		case <-w.wake:
-		}
-	}
-}
-
-func (w *wakeableDeadlineSource) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
-	buf := make([]byte, inboundRTPBufferBytes)
-	n, attr, err := w.Read(buf)
-	if err != nil {
-		return nil, attr, err
-	}
-	var pkt rtp.Packet
-	if err := pkt.Unmarshal(buf[:n]); err != nil {
-		return nil, nil, err
-	}
-	return &pkt, attr, nil
+	<-doneA
+	<-doneB
+	s.Equal(wantA, gotA)
+	s.Equal(wantB, gotB)
 }
 
 func (s *StreamEdgeSuite) TestStopInterruptsBlockedReaderOnTrackReplacement() {
@@ -1025,29 +888,18 @@ func (s *StreamEdgeSuite) TestStopInterruptsBlockedReaderOnTrackReplacement() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = edge.Leave() })
 
-	rawPackets, _ := s.encodeUniqueOpusRTP(2, 440)
-	src := newWakeableDeadlineSource()
+	rawPackets, _ := encodeOpusRTPStream(s.T(), 100, 0, 1, 440)
+	src := newLiveRTPSource()
 	src.ch <- rawPackets[0]
 
-	stream := edge.quality.inbound(src, opusSampleRate)
-	reader, err := newOpusFrameReader(stream, opusSampleRate)
-	s.Require().NoError(err)
-
 	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		edge.hearFrames(reader, stream, stt.Participant{ID: "p1", UserID: "u1"}, stop)
-	}()
+	done := s.startHearing(edge, src, stt.Participant{ID: "p1", UserID: "u1"}, stop)
 
-	// First frame arrives; reader now blocks waiting for a packet that will never come.
 	select {
 	case <-edge.Audio():
 	case <-time.After(2 * time.Second):
 		s.FailNow("did not receive initial frame")
 	}
-
-	// Closing stop (as track replacement does) must wake the blocked read and exit hearFrames.
 	close(stop)
 	select {
 	case <-done:

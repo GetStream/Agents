@@ -166,36 +166,28 @@ func (s *inboundStream) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
 }
 
 // readInto reads the next packet into buf/pkt without allocating a per-packet receive slice
-// when the underlying track supports Read([]byte). It also reports whether the packet moved
-// the sequence forward (inOrder).
+// when the underlying track supports Read([]byte).
 func (s *inboundStream) readInto(buf []byte, pkt *rtp.Packet) (*rtp.Packet, bool, error) {
 	if s.isInterrupted() {
 		return nil, false, io.EOF
 	}
+	var err error
 	if raw, ok := s.source.(rtpBufferSource); ok {
-		n, _, err := raw.Read(buf)
-		if err != nil {
-			if s.isInterrupted() {
-				return nil, false, io.EOF
-			}
-			return nil, false, err
+		var n int
+		if n, _, err = raw.Read(buf); err == nil {
+			*pkt = rtp.Packet{}
+			err = pkt.Unmarshal(buf[:n])
 		}
-		*pkt = rtp.Packet{}
-		if err := pkt.Unmarshal(buf[:n]); err != nil {
-			return nil, false, err
-		}
-		inOrder := s.arrived(pkt.SequenceNumber, pkt.Timestamp, s.now())
-		return pkt, inOrder, nil
+	} else {
+		pkt, _, err = s.source.ReadRTP()
 	}
-	packet, _, err := s.source.ReadRTP()
 	if err != nil {
 		if s.isInterrupted() {
 			return nil, false, io.EOF
 		}
 		return nil, false, err
 	}
-	inOrder := s.arrived(packet.SequenceNumber, packet.Timestamp, s.now())
-	return packet, inOrder, nil
+	return pkt, s.arrived(pkt.SequenceNumber, pkt.Timestamp, s.now()), nil
 }
 
 // setReadDeadline sets the read deadline on source if supported, refusing updates once interrupted.
@@ -306,27 +298,18 @@ func (s *inboundStream) decoded() {
 	s.mu.Unlock()
 }
 
-// decodedPrimary counts a primary Opus packet decoded in order.
-func (s *inboundStream) decodedPrimary() {
+// recordFrame counts one output frame from opusFrameReader explicitly by kind.
+func (s *inboundStream) recordFrame(kind frameKind) {
 	s.mu.Lock()
 	s.explicitQuality = true
-	s.totals.explicitDecoded++
-	s.mu.Unlock()
-}
-
-// recoveredPrimary counts an accepted late primary packet decoded inside the bounded reorder window.
-func (s *inboundStream) recoveredPrimary() {
-	s.mu.Lock()
-	s.explicitQuality = true
-	s.totals.recovered++
-	s.mu.Unlock()
-}
-
-// concealedFrame counts a synthesized PLC frame (from either a lost packet or a malformed payload).
-func (s *inboundStream) concealedFrame() {
-	s.mu.Lock()
-	s.explicitQuality = true
-	s.totals.concealed++
+	switch kind {
+	case frameRecovered:
+		s.totals.recovered++
+	case frameConcealed:
+		s.totals.concealed++
+	default:
+		s.totals.explicitDecoded++
+	}
 	s.mu.Unlock()
 }
 

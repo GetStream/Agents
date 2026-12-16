@@ -10,6 +10,7 @@ import (
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
+	"github.com/GetStream/getstream-go-webrtc/track"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
@@ -168,44 +169,50 @@ func (s *StreamEdgeSuite) TestACallsMediaQualityIsObservedOnceWhenTheAgentLeaves
 	}, connectionUp, 10*time.Millisecond, "a track that ended is no longer held")
 }
 
-func (s *StreamEdgeSuite) TestDropSpeechPublishesScopedCancel() {
-	// Verify the shared protocol sample vector for QAC1 APP (SSRC 0x12345678, serial 1).
-	sampleApp := &rtcp.ApplicationDefined{
-		SubType: agentCancelSubtype,
-		SSRC:    0x12345678,
-		Name:    agentCancelName,
-		Data:    binary.BigEndian.AppendUint32(nil, 1),
-	}
-	wire, err := sampleApp.Marshal()
-	s.Require().NoError(err)
-	s.Equal("80cc0003123456785141433100000001", hex.EncodeToString(wire))
-
-	edge, err := New(Options{CallID: "call-cancel", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+func (s *StreamEdgeSuite) connectVoiceEdge(callID string, onTrack func(*webrtc.TrackRemote, *webrtc.RTPReceiver)) (*Edge, *webrtc.PeerConnection, *track.Local) {
+	s.T().Helper()
+	edge, err := New(Options{CallID: callID, User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = edge.Leave() })
 
-	// Before binding, DropSpeech still drops local speech without panicking or failing.
-	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 100)))
-	edge.DropSpeech()
-	s.False(edge.SpeechPending())
-
 	agentPC, sfuPC := s.loopbackPeer(), s.loopbackPeer()
-	voice, err := edge.voiceTrack(&sfu_models.TrackInfo{
-		TrackId:   "agent-voice",
-		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
-	})
+	voice, err := edge.voiceTrack(&sfu_models.TrackInfo{TrackId: "agent-voice", TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO})
 	s.Require().NoError(err)
 	_, err = agentPC.AddTrack(voice)
 	s.Require().NoError(err)
+	sfuPC.OnTrack(onTrack)
+
+	caller, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: opusSampleRate, Channels: 2},
+		"caller-voice", "caller")
+	s.Require().NoError(err)
+	s.connect(agentPC, sfuPC, caller)
 
 	edge.mu.Lock()
-	edge.publishedVoice = voice
-	edge.rtcpOut = agentPC
+	edge.publishedVoice, edge.rtcpOut = voice, agentPC
 	edge.mu.Unlock()
+	return edge, agentPC, voice
+}
+
+func (s *StreamEdgeSuite) TestDropSpeechPublishesScopedCancel() {
+	wire, err := (&rtcp.ApplicationDefined{
+		SubType: agentCancelSubtype, SSRC: 0x12345678, Name: agentCancelName,
+		Data: binary.BigEndian.AppendUint32(nil, 1),
+	}).Marshal()
+	s.Require().NoError(err)
+	s.Equal("80cc0003123456785141433100000001", hex.EncodeToString(wire))
+
+	// Unbound edge still drops local speech cleanly.
+	unbound, err := New(Options{CallID: "unbound", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = unbound.Leave() })
+	s.Require().NoError(unbound.PublishAudio(speech(opusSampleRate, 100)))
+	unbound.DropSpeech()
+	s.False(unbound.SpeechPending())
 
 	apps := make(chan *rtcp.ApplicationDefined, 8)
 	var audioPackets atomic.Int64
-	sfuPC.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+	edge, agentPC, voice := s.connectVoiceEdge("call-cancel", func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 		go func() {
 			for {
 				pkts, _, err := receiver.ReadRTCP()
@@ -227,60 +234,40 @@ func (s *StreamEdgeSuite) TestDropSpeechPublishesScopedCancel() {
 		}
 	})
 
-	caller, err := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: opusSampleRate, Channels: 2},
-		"caller-voice", "caller")
-	s.Require().NoError(err)
-	s.connect(agentPC, sfuPC, caller)
-
 	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 300)))
-	s.Require().Eventually(func() bool {
-		return audioPackets.Load() > 0 && voice.SSRC() != 0
-	}, connectionUp, 10*time.Millisecond, "agent audio must flow before cancel")
+	s.Require().Eventually(func() bool { return audioPackets.Load() > 0 && voice.SSRC() != 0 }, connectionUp, 10*time.Millisecond)
 
-	// PauseSpeech and ResumeSpeech must not emit any APP cancel packet.
+	// PauseSpeech/ResumeSpeech must not emit any APP cancel packet.
 	edge.PauseSpeech()
 	edge.ResumeSpeech()
 	select {
 	case unexpected := <-apps:
-		s.FailNow("PauseSpeech/ResumeSpeech must not emit RTCP APP", "got %+v", unexpected)
+		s.FailNow("PauseSpeech/ResumeSpeech emitted RTCP APP", "%+v", unexpected)
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// First DropSpeech cuts local queue and sends QAC1 serial 1 scoped to voice.SSRC().
 	wantSSRC := uint32(voice.SSRC())
+	expectCancel := func(wantSerial uint32) {
+		select {
+		case app := <-apps:
+			s.EqualValues(agentCancelSubtype, app.SubType)
+			s.Equal(wantSSRC, app.SSRC)
+			s.Equal(agentCancelName, app.Name)
+			s.Equal(binary.BigEndian.AppendUint32(nil, wantSerial), app.Data)
+		case <-time.After(connectionUp):
+			s.FailNow("missing RTCP APP cancel", "serial %d", wantSerial)
+		}
+	}
+
 	edge.DropSpeech()
 	s.False(edge.SpeechPending())
+	expectCancel(1)
 
-	select {
-	case app := <-apps:
-		s.EqualValues(agentCancelSubtype, app.SubType)
-		s.Equal(wantSSRC, app.SSRC)
-		s.Equal(agentCancelName, app.Name)
-		s.Require().Len(app.Data, 4)
-		s.Equal(uint32(1), binary.BigEndian.Uint32(app.Data))
-	case <-time.After(connectionUp):
-		s.FailNow("expected RTCP APP cancel packet with serial 1")
-	}
-
-	// Resumed speech after drop flows, and a second DropSpeech increments serial to 2.
 	beforeSecond := audioPackets.Load()
 	s.Require().NoError(edge.PublishAudio(speech(opusSampleRate, 300)))
-	s.Require().Eventually(func() bool {
-		return audioPackets.Load() > beforeSecond
-	}, connectionUp, 10*time.Millisecond, "subsequent speech must still flow after DropSpeech")
-
+	s.Require().Eventually(func() bool { return audioPackets.Load() > beforeSecond }, connectionUp, 10*time.Millisecond)
 	edge.DropSpeech()
-	select {
-	case app := <-apps:
-		s.EqualValues(agentCancelSubtype, app.SubType)
-		s.Equal(wantSSRC, app.SSRC)
-		s.Equal(agentCancelName, app.Name)
-		s.Require().Len(app.Data, 4)
-		s.Equal(uint32(2), binary.BigEndian.Uint32(app.Data))
-	case <-time.After(connectionUp):
-		s.FailNow("expected RTCP APP cancel packet with serial 2")
-	}
+	expectCancel(2)
 
 	// Closing the publisher PC must not affect local queue drop.
 	s.Require().NoError(agentPC.Close())
@@ -290,19 +277,15 @@ func (s *StreamEdgeSuite) TestDropSpeechPublishesScopedCancel() {
 }
 
 type blockingRTCPWriter struct {
-	started chan struct{}
-	release chan struct{}
-	once    sync.Once
-	mu      sync.Mutex
-	serials []uint32
-	fail    error
+	started, release chan struct{}
+	once             sync.Once
+	mu               sync.Mutex
+	serials          []uint32
+	fail             error
 }
 
 func (w *blockingRTCPWriter) WriteRTCP(pkts []rtcp.Packet) error {
-	w.once.Do(func() {
-		close(w.started)
-		<-w.release
-	})
+	w.once.Do(func() { close(w.started); <-w.release })
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, p := range pkts {
@@ -313,81 +296,45 @@ func (w *blockingRTCPWriter) WriteRTCP(pkts []rtcp.Packet) error {
 	return w.fail
 }
 
-func (w *blockingRTCPWriter) recorded() []uint32 {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return append([]uint32(nil), w.serials...)
-}
-
 func speechCancelFailureCount() float64 {
-	families, err := prometheus.DefaultGatherer.Gather()
-	if err != nil {
-		panic(err)
-	}
-	for _, family := range families {
-		if family.GetName() == "router_agent_speech_cancel_write_failures_total" {
-			return family.GetMetric()[0].GetCounter().GetValue()
+	families, _ := prometheus.DefaultGatherer.Gather()
+	for _, f := range families {
+		if f.GetName() == "router_agent_speech_cancel_write_failures_total" {
+			return f.GetMetric()[0].GetCounter().GetValue()
 		}
 	}
 	return 0
 }
 
 func (s *StreamEdgeSuite) TestDropSpeechCoalescesNonBlockingAndSkipsZeroSerial() {
-	edge, err := New(Options{CallID: "call-coalesce", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
-	s.Require().NoError(err)
-
-	agentPC, sfuPC := s.loopbackPeer(), s.loopbackPeer()
-	voice, err := edge.voiceTrack(&sfu_models.TrackInfo{
-		TrackId:   "agent-voice",
-		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
-	})
-	s.Require().NoError(err)
-	_, err = agentPC.AddTrack(voice)
-	s.Require().NoError(err)
-	sfuPC.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+	edge, _, voice := s.connectVoiceEdge("call-coalesce", func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		for {
 			if _, _, err := remote.ReadRTP(); err != nil {
 				return
 			}
 		}
 	})
-	caller, err := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: opusSampleRate, Channels: 2},
-		"caller-voice", "caller")
-	s.Require().NoError(err)
-	s.connect(agentPC, sfuPC, caller)
 	s.Require().Eventually(func() bool { return voice.SSRC() != 0 }, connectionUp, 10*time.Millisecond)
 
-	writer := &blockingRTCPWriter{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-		fail:    errors.New("stalled transport"),
-	}
+	writer := &blockingRTCPWriter{started: make(chan struct{}), release: make(chan struct{}), fail: errors.New("stalled")}
 	edge.mu.Lock()
-	edge.publishedVoice = voice
-	edge.rtcpOut = writer
-	// Start right before uint32 wrap so the next serial is 0xFFFFFFFF and the one after wraps to 1.
-	edge.cancelSerial = ^uint32(0) - 1
+	edge.rtcpOut, edge.cancelSerial = writer, ^uint32(0)-1
 	edge.mu.Unlock()
 
 	beforeFailures := speechCancelFailureCount()
-
-	// First DropSpeech starts the blocked WriteRTCP with serial 0xFFFFFFFF.
-	edge.DropSpeech()
+	edge.DropSpeech() // 0xFFFFFFFF (blocks in WriteRTCP)
 	select {
 	case <-writer.started:
 	case <-time.After(2 * time.Second):
 		s.FailNow("cancel sender did not start first write")
 	}
 
-	// Subsequent DropSpeech calls must return immediately while WriteRTCP is blocked,
-	// skipping serial 0 on wraparound and coalescing to the latest serial (3).
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		edge.DropSpeech() // wraps 0xFFFFFFFF -> 0 -> skipped to 1
 		edge.DropSpeech() // 2
-		edge.DropSpeech() // 3 (coalesced winner)
+		edge.DropSpeech() // 3 (coalesced)
 	}()
 	select {
 	case <-done:
@@ -397,12 +344,13 @@ func (s *StreamEdgeSuite) TestDropSpeechCoalescesNonBlockingAndSkipsZeroSerial()
 
 	close(writer.release)
 	s.Require().Eventually(func() bool {
-		return len(writer.recorded()) == 2
+		writer.mu.Lock()
+		defer writer.mu.Unlock()
+		return len(writer.serials) == 2
 	}, 2*time.Second, 5*time.Millisecond)
 
-	s.Equal([]uint32{^uint32(0), 3}, writer.recorded(),
-		"coalescing sender must emit first in-flight serial and latest coalesced serial skipping 0")
-	s.GreaterOrEqual(speechCancelFailureCount()-beforeFailures, 2.0,
-		"failed RTCP cancel writes must be exported via Prometheus counter")
-	s.Require().NoError(edge.Leave())
+	writer.mu.Lock()
+	s.Equal([]uint32{^uint32(0), 3}, writer.serials)
+	writer.mu.Unlock()
+	s.GreaterOrEqual(speechCancelFailureCount()-beforeFailures, 2.0)
 }

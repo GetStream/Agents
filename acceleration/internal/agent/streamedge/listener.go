@@ -23,16 +23,11 @@ const (
 	inboundRTPBufferBytes = 2048
 	// maxInboundOpusSamples is the largest mono Opus frame (120 ms) at stt.SampleRate.
 	maxInboundOpusSamples = stt.SampleRate * 120 / 1000
-	// inboundFrameSamples is one 20 ms mono frame at stt.SampleRate, used for PLC concealment.
-	inboundFrameSamples = stt.SampleRate * int(opusFrameDuration) / int(time.Second)
-	// reorderMaxPackets is the maximum number of future RTP payloads held while waiting for a
-	// missing sequence number before falling back to PLC.
-	reorderMaxPackets = 3
-	// reorderMaxWait bounds how long gap-only lookahead waits from the first observed hole.
-	reorderMaxWait = 40 * time.Millisecond
+	inboundFrameSamples   = stt.SampleRate * int(opusFrameDuration) / int(time.Second)
+	reorderMaxPackets     = 3
+	reorderMaxWait        = 40 * time.Millisecond
 )
 
-// readDeadliner is the subset of webrtc.TrackRemote used to bound gap-only lookahead reads.
 type readDeadliner interface {
 	SetReadDeadline(time.Time) error
 }
@@ -82,8 +77,6 @@ func newInboundReader(stream *inboundStream, codec webrtc.RTPCodecCapability) (i
 	return newOpusFrameReader(stream, codec.ClockRate)
 }
 
-// opusFrameReader reads RTP packets from stream and decodes Opus directly into int16 mono
-// at stt.SampleRate without float32 intermediate buffers or per-packet RTP allocations.
 type opusFrameReader struct {
 	stream     *inboundStream
 	dec        *gopus.Decoder
@@ -104,12 +97,10 @@ type opusFrameReader struct {
 	readErr             error
 	expectedSeq         uint16
 	haveSeq             bool
-	// Extended 64-bit RTP timestamp timeline so calls longer than 2^32 ticks (~24h 51m at
-	// 48 kHz) keep a monotonic PTS without 32-bit wraparound.
+	// Extended 64-bit RTP timestamp timeline avoids 32-bit wrap after ~24h 51m at 48 kHz.
 	baseExtTS         int64
 	lastRawTS         uint32
 	lastExtTS         int64
-	haveTS            bool
 	ptsOffset         time.Duration
 	lastDecodedEndPTS time.Duration
 	lastDecodedEndTS  uint32
@@ -133,18 +124,6 @@ func newOpusFrameReader(stream *inboundStream, clockRate uint32) (*opusFrameRead
 	}, nil
 }
 
-func (r *opusFrameReader) recordFrame(frame inboundFrame) inboundFrame {
-	switch frame.kind {
-	case frameRecovered:
-		r.stream.recoveredPrimary()
-	case frameConcealed:
-		r.stream.concealedFrame()
-	default:
-		r.stream.decodedPrimary()
-	}
-	return frame
-}
-
 func (r *opusFrameReader) readFrame() (inboundFrame, error) {
 	for {
 		if r.stream.isInterrupted() {
@@ -155,23 +134,31 @@ func (r *opusFrameReader) readFrame() (inboundFrame, error) {
 			n := copy(r.pending, r.pending[1:])
 			r.pending[n] = inboundFrame{}
 			r.pending = r.pending[:n]
-			return r.recordFrame(frame), nil
+			r.stream.recordFrame(frame.kind)
+			return frame, nil
 		}
 
 		if len(r.reorder) > 0 {
 			head := r.reorder[0]
 			if head.seq == r.expectedSeq {
-				r.popReorder()
+				n := copy(r.reorder, r.reorder[1:])
+				r.reorder[n] = bufferedRTP{}
+				r.reorder = r.reorder[:n]
+				if len(r.reorder) == 0 {
+					r.gapDeadline = time.Time{}
+				}
 				r.expectedSeq++
 				if frame, ok := r.decodePayload(head.payload, head.timestamp, head.late); ok {
-					return r.recordFrame(frame), nil
+					r.stream.recordFrame(frame.kind)
+					return frame, nil
 				}
 				continue
 			}
 			if !r.eof && r.readErr == nil {
 				if _, ok := r.stream.source.(readDeadliner); ok {
 					if frame, ok := r.waitForHole(); ok {
-						return r.recordFrame(frame), nil
+						r.stream.recordFrame(frame.kind)
+						return frame, nil
 					}
 					continue
 				}
@@ -196,59 +183,72 @@ func (r *opusFrameReader) readFrame() (inboundFrame, error) {
 
 		if !r.haveSeq {
 			r.resetTimeline(pkt.Timestamp, 0)
-			r.expectedSeq = pkt.SequenceNumber + 1
-			r.haveSeq = true
+			r.expectedSeq, r.haveSeq = pkt.SequenceNumber+1, true
 			if frame, ok := r.decodePayload(pkt.Payload, pkt.Timestamp, !inOrder); ok {
-				return r.recordFrame(frame), nil
+				r.stream.recordFrame(frame.kind)
+				return frame, nil
 			}
 			continue
 		}
 
-		if r.hasRestartCandidate {
-			if pkt.SequenceNumber == r.restartCandidate.seq+1 {
-				if frame, ok := r.confirmRestart(pkt); ok {
-					return r.recordFrame(frame), nil
-				}
-				continue
-			}
-			r.clearRestartCandidate()
-		}
-
-		ahead := pkt.SequenceNumber - (r.expectedSeq - 1)
-		switch {
-		case ahead == 0 || ahead >= rtpSeqHalf:
-			continue // duplicate or old packet
-		case ahead >= rtpMaxDropout:
-			// Hold candidate until a second consecutive packet confirms a stream restart.
-			r.setRestartCandidate(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload)
-			continue
-		case ahead == 1:
-			r.expectedSeq = pkt.SequenceNumber + 1
-			if frame, ok := r.decodePayload(pkt.Payload, pkt.Timestamp, !inOrder); ok {
-				return r.recordFrame(frame), nil
-			}
-			continue
-		default:
-			if _, ok := r.stream.source.(readDeadliner); ok {
-				r.insertReorder(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload, !inOrder)
-				if frame, ok := r.waitForHole(); ok {
-					return r.recordFrame(frame), nil
-				}
-				continue
-			}
-			// Live source without deadline support: retain immediate gap handling.
-			r.concealGap(int(ahead-1), pkt.Timestamp)
-			r.expectedSeq = pkt.SequenceNumber + 1
-			if frame, ok := r.decodePayload(pkt.Payload, pkt.Timestamp, !inOrder); ok {
-				return r.recordFrame(frame), nil
-			}
-			continue
+		if frame, ok := r.ingest(pkt, inOrder, false); ok {
+			r.stream.recordFrame(frame.kind)
+			return frame, nil
 		}
 	}
 }
 
+// ingest classifies pkt against expectedSeq. When inHole is true it buffers future packets
+// for the active waitForHole loop instead of re-entering waitForHole.
+func (r *opusFrameReader) ingest(pkt *rtp.Packet, inOrder, inHole bool) (inboundFrame, bool) {
+	if r.hasRestartCandidate {
+		if pkt.SequenceNumber == r.restartCandidate.seq+1 {
+			first := r.restartCandidate
+			r.restartCandidate, r.hasRestartCandidate = bufferedRTP{}, false
+			clear(r.reorder)
+			r.reorder, r.gapDeadline = r.reorder[:0], time.Time{}
+			r.dec.Reset()
+			r.resetTimeline(first.timestamp, r.lastDecodedEndPTS)
+			r.expectedSeq = first.seq + 1
+			r.insertReorder(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload, false)
+			return r.decodePayload(first.payload, first.timestamp, false)
+		}
+		r.restartCandidate, r.hasRestartCandidate = bufferedRTP{}, false
+	}
+
+	ahead := pkt.SequenceNumber - (r.expectedSeq - 1)
+	switch {
+	case ahead == 0 || ahead >= rtpSeqHalf:
+		return inboundFrame{}, false
+	case ahead >= rtpMaxDropout:
+		r.restartCandidate = bufferedRTP{
+			seq:       pkt.SequenceNumber,
+			timestamp: pkt.Timestamp,
+			payload:   append([]byte(nil), pkt.Payload...),
+		}
+		r.hasRestartCandidate = true
+		return inboundFrame{}, false
+	case ahead == 1:
+		r.expectedSeq = pkt.SequenceNumber + 1
+		return r.decodePayload(pkt.Payload, pkt.Timestamp, !inOrder)
+	default:
+		if inHole {
+			r.insertReorder(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload, !inOrder)
+			return inboundFrame{}, false
+		}
+		if _, ok := r.stream.source.(readDeadliner); ok {
+			r.insertReorder(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload, !inOrder)
+			return r.waitForHole()
+		}
+		// Live source without deadline support: retain immediate gap handling.
+		r.concealGap(int(ahead-1), pkt.Timestamp)
+		r.expectedSeq = pkt.SequenceNumber + 1
+		return r.decodePayload(pkt.Payload, pkt.Timestamp, !inOrder)
+	}
+}
+
 func (r *opusFrameReader) waitForHole() (inboundFrame, bool) {
-	// Carry the deadline of the first observed hole until the reorder buffer drains or restarts.
+	// Keep the first hole's deadline until the reorder buffer drains or the stream restarts.
 	if r.gapDeadline.IsZero() {
 		r.gapDeadline = r.now().Add(reorderMaxWait)
 	}
@@ -257,15 +257,12 @@ func (r *opusFrameReader) waitForHole() (inboundFrame, bool) {
 		return inboundFrame{}, false
 	}
 	if err := r.stream.setReadDeadline(r.gapDeadline); err != nil {
-		if r.stream.isInterrupted() {
-			return inboundFrame{}, false
+		if !r.stream.isInterrupted() {
+			r.resolveHeadHole()
 		}
-		r.resolveHeadHole()
 		return inboundFrame{}, false
 	}
-	defer func() {
-		_ = r.stream.setReadDeadline(time.Time{})
-	}()
+	defer func() { _ = r.stream.setReadDeadline(time.Time{}) }()
 
 	for len(r.reorder) < reorderMaxPackets {
 		pkt, inOrder, err := r.stream.readInto(r.rawBuf[:], &r.pkt)
@@ -273,37 +270,18 @@ func (r *opusFrameReader) waitForHole() (inboundFrame, bool) {
 			if r.stream.isInterrupted() {
 				return inboundFrame{}, false
 			}
-			if isReadTimeout(err) {
-				break
-			}
-			if errors.Is(err, io.EOF) {
+			var netErr net.Error
+			switch {
+			case (errors.As(err, &netErr) && netErr.Timeout()) || errors.Is(err, os.ErrDeadlineExceeded):
+			case errors.Is(err, io.EOF):
 				r.eof = true
-				break
+			default:
+				r.readErr = err
 			}
-			r.readErr = err
 			break
 		}
-
-		if r.hasRestartCandidate {
-			if pkt.SequenceNumber == r.restartCandidate.seq+1 {
-				return r.confirmRestart(pkt)
-			}
-			r.clearRestartCandidate()
-		}
-
-		ahead := pkt.SequenceNumber - (r.expectedSeq - 1)
-		switch {
-		case ahead == 0 || ahead >= rtpSeqHalf:
-			// Duplicate or already-passed packet: ignore without extending the deadline.
-			continue
-		case ahead >= rtpMaxDropout:
-			r.setRestartCandidate(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload)
-			continue
-		case ahead == 1:
-			r.expectedSeq = pkt.SequenceNumber + 1
-			return r.decodePayload(pkt.Payload, pkt.Timestamp, !inOrder)
-		default:
-			r.insertReorder(pkt.SequenceNumber, pkt.Timestamp, pkt.Payload, !inOrder)
+		if frame, ok := r.ingest(pkt, inOrder, true); ok {
+			return frame, true
 		}
 	}
 
@@ -317,8 +295,7 @@ func (r *opusFrameReader) resolveHeadHole() {
 		return
 	}
 	head := r.reorder[0]
-	gap := int(head.seq - r.expectedSeq)
-	if gap > 0 {
+	if gap := int(head.seq - r.expectedSeq); gap > 0 {
 		r.concealGap(gap, head.timestamp)
 		r.expectedSeq = head.seq
 	}
@@ -336,73 +313,19 @@ func (r *opusFrameReader) insertReorder(seq uint16, timestamp uint32, payload []
 			break
 		}
 	}
-	owned := make([]byte, len(payload))
-	copy(owned, payload)
 	r.reorder = append(r.reorder, bufferedRTP{})
 	copy(r.reorder[pos+1:], r.reorder[pos:])
 	r.reorder[pos] = bufferedRTP{
 		seq:       seq,
 		timestamp: timestamp,
-		payload:   owned,
+		payload:   append([]byte(nil), payload...),
 		late:      late,
 	}
 }
 
-func (r *opusFrameReader) popReorder() {
-	n := copy(r.reorder, r.reorder[1:])
-	r.reorder[n] = bufferedRTP{}
-	r.reorder = r.reorder[:n]
-	if len(r.reorder) == 0 {
-		r.gapDeadline = time.Time{}
-	}
-}
-
-func (r *opusFrameReader) clearReorder() {
-	clear(r.reorder)
-	r.reorder = r.reorder[:0]
-	r.gapDeadline = time.Time{}
-}
-
-func (r *opusFrameReader) setRestartCandidate(seq uint16, timestamp uint32, payload []byte) {
-	owned := make([]byte, len(payload))
-	copy(owned, payload)
-	r.restartCandidate = bufferedRTP{
-		seq:       seq,
-		timestamp: timestamp,
-		payload:   owned,
-	}
-	r.hasRestartCandidate = true
-}
-
-func (r *opusFrameReader) clearRestartCandidate() {
-	r.restartCandidate = bufferedRTP{}
-	r.hasRestartCandidate = false
-}
-
-func (r *opusFrameReader) confirmRestart(second *rtp.Packet) (inboundFrame, bool) {
-	first := r.restartCandidate
-	r.clearRestartCandidate()
-	r.restartStream(first.seq, first.timestamp)
-	// Buffer the confirming packet so it drains on the next readFrame without blocking.
-	r.insertReorder(second.SequenceNumber, second.Timestamp, second.Payload, false)
-	return r.decodePayload(first.payload, first.timestamp, false)
-}
-
-func (r *opusFrameReader) restartStream(seq uint16, timestamp uint32) {
-	r.clearReorder()
-	r.dec.Reset()
-	r.resetTimeline(timestamp, r.lastDecodedEndPTS)
-	r.expectedSeq = seq + 1
-	r.haveSeq = true
-}
-
 func (r *opusFrameReader) resetTimeline(raw uint32, offset time.Duration) {
-	r.baseExtTS = int64(raw)
-	r.lastRawTS = raw
-	r.lastExtTS = int64(raw)
-	r.haveTS = true
-	r.ptsOffset = offset
-	r.haveLastDecodedTS = false
+	r.baseExtTS, r.lastRawTS, r.lastExtTS = int64(raw), raw, int64(raw)
+	r.ptsOffset, r.haveLastDecodedTS = offset, false
 }
 
 func (r *opusFrameReader) decodePayload(payload []byte, timestamp uint32, late bool) (inboundFrame, bool) {
@@ -428,22 +351,11 @@ func (r *opusFrameReader) decodePayload(payload []byte, timestamp uint32, late b
 	dur := time.Duration(n) * time.Second / time.Duration(stt.SampleRate)
 	r.noteDecoded(timestamp, pts, dur)
 	if len(r.pending) == 0 {
-		return inboundFrame{
-			samples:  r.decodeBuf[:n],
-			pts:      pts,
-			duration: dur,
-			kind:     kind,
-			borrowed: true,
-		}, true
+		return inboundFrame{samples: r.decodeBuf[:n], pts: pts, duration: dur, kind: kind, borrowed: true}, true
 	}
 	owned := make([]int16, n)
 	copy(owned, r.decodeBuf[:n])
-	r.pending = append(r.pending, inboundFrame{
-		samples:  owned,
-		pts:      pts,
-		duration: dur,
-		kind:     kind,
-	})
+	r.pending = append(r.pending, inboundFrame{samples: owned, pts: pts, duration: dur, kind: kind})
 	return inboundFrame{}, false
 }
 
@@ -457,12 +369,7 @@ func (r *opusFrameReader) concealFrame(timestamp uint32) (inboundFrame, bool) {
 	r.noteDecoded(timestamp, pts, dur)
 	owned := make([]int16, n)
 	copy(owned, r.decodeBuf[:n])
-	return inboundFrame{
-		samples:  owned,
-		pts:      pts,
-		duration: dur,
-		kind:     frameConcealed,
-	}, true
+	return inboundFrame{samples: owned, pts: pts, duration: dur, kind: frameConcealed}, true
 }
 
 func (r *opusFrameReader) concealGap(count int, timestamp uint32) {
@@ -472,10 +379,7 @@ func (r *opusFrameReader) concealGap(count int, timestamp uint32) {
 		if int32(delta) <= 0 {
 			return
 		}
-		tsFrames := int(delta / frameTicks)
-		if tsFrames < count {
-			count = tsFrames
-		}
+		count = min(count, int(delta/frameTicks))
 	}
 	if count <= 0 {
 		return
@@ -485,8 +389,7 @@ func (r *opusFrameReader) concealGap(count int, timestamp uint32) {
 		r.dec.Reset()
 	}
 	for i := count; i > 0; i-- {
-		slotTS := timestamp - uint32(i)*frameTicks
-		frame, ok := r.concealFrame(slotTS)
+		frame, ok := r.concealFrame(timestamp - uint32(i)*frameTicks)
 		if !ok {
 			return
 		}
@@ -494,46 +397,28 @@ func (r *opusFrameReader) concealGap(count int, timestamp uint32) {
 	}
 }
 
-func (r *opusFrameReader) extendTS(raw uint32) int64 {
-	if !r.haveTS {
-		return int64(raw)
-	}
-	return r.lastExtTS + int64(int32(raw-r.lastRawTS))
-}
-
 func (r *opusFrameReader) noteDecoded(timestamp uint32, pts, dur time.Duration) {
-	ext := r.extendTS(timestamp)
+	r.lastExtTS += int64(int32(timestamp - r.lastRawTS))
 	r.lastRawTS = timestamp
-	r.lastExtTS = ext
-	r.haveTS = true
 	r.lastDecodedEndPTS = pts + dur
 	r.lastDecodedEndTS = timestamp + uint32(dur*time.Duration(r.clockRate)/time.Second)
 	r.haveLastDecodedTS = true
 }
 
 func (r *opusFrameReader) ptsOf(timestamp uint32) time.Duration {
-	elapsed := r.extendTS(timestamp) - r.baseExtTS
+	elapsed := r.lastExtTS + int64(int32(timestamp-r.lastRawTS)) - r.baseExtTS
 	return r.ptsOffset + ticksToDuration(elapsed, r.clockRate)
 }
 
 func ticksToDuration(ticks int64, clockRate uint32) time.Duration {
 	rate := int64(clockRate)
-	secs := ticks / rate
-	rem := ticks % rate
-	return time.Duration(secs)*time.Second + time.Duration(rem)*time.Second/time.Duration(rate)
-}
-
-func isReadTimeout(err error) bool {
-	var netErr net.Error
-	return (errors.As(err, &netErr) && netErr.Timeout()) || errors.Is(err, os.ErrDeadlineExceeded)
+	return time.Duration(ticks/rate)*time.Second + time.Duration(ticks%rate)*time.Second/time.Duration(rate)
 }
 
 func (r *opusFrameReader) Close() error {
-	r.pending = nil
-	r.clearReorder()
-	r.reorder = nil
-	r.clearRestartCandidate()
-	r.dec = nil
+	clear(r.reorder)
+	r.pending, r.reorder, r.gapDeadline = nil, nil, time.Time{}
+	r.restartCandidate, r.hasRestartCandidate, r.dec = bufferedRTP{}, false, nil
 	return nil
 }
 

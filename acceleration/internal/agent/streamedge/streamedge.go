@@ -425,15 +425,13 @@ func (e *Edge) runCancelSender() {
 		}
 		for {
 			e.mu.Lock()
-			if e.left || e.pendingCancel == nil {
-				e.pendingCancel = nil
-				e.mu.Unlock()
+			req := e.pendingCancel
+			e.pendingCancel = nil
+			left := e.left
+			e.mu.Unlock()
+			if left || req == nil {
 				break
 			}
-			req := *e.pendingCancel
-			e.pendingCancel = nil
-			e.mu.Unlock()
-
 			app := &rtcp.ApplicationDefined{
 				SubType: agentCancelSubtype,
 				SSRC:    req.ssrc,
