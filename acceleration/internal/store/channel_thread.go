@@ -257,3 +257,50 @@ func ChannelAuthorUserID(customerID, connectorID, providerUnitID, authorID strin
 	sum := sha256.Sum256([]byte(customerID + "\x00" + connectorID + "\x00" + providerUnitID + "\x00" + authorID))
 	return connectorID + "-" + hex.EncodeToString(sum[:16])
 }
+
+// channelThreadIdleKeep is how long a thread is kept after its last inbound message: far past
+// the 24 hours WhatsApp takes free text in, and a message after it links the thread again, to a
+// new thread channel. A choice, not a measurement.
+const channelThreadIdleKeep = 90 * 24 * time.Hour
+
+// Prune deletes the threads with no inbound message in the channelThreadIdleKeep before now,
+// with their claimed messages and episodes, and their members and queued messages by cascade,
+// a batch to a transaction, and returns how many threads it deleted.
+func (r *ChannelThreads) Prune(ctx context.Context, now time.Time) (int64, error) {
+	cutoff := now.Add(-channelThreadIdleKeep).UTC()
+	var pruned int64
+	for {
+		limit := r.store.currentWriteBatch()
+		var threads []ChannelThread
+		err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			// A message arriving for a thread as it is pruned (Link) waits for its lock and links
+			// the thread afresh, rather than marking a thread this then deletes; one already
+			// locked by a message is skipped, as it is no longer idle.
+			if err := tx.NewSelect().Model(&threads).Column("channel_id", "customer_id").
+				Where("last_inbound_at < ?", cutoff).Order("channel_id").Limit(limit).
+				For("UPDATE SKIP LOCKED").Scan(ctx); err != nil {
+				return err
+			}
+			if len(threads) == 0 {
+				return nil
+			}
+			ids, customers := make([]string, len(threads)), make([]string, len(threads))
+			for i, thread := range threads {
+				ids[i], customers[i] = thread.ChannelID, thread.CustomerID
+			}
+			for _, set := range (userBridge{threads: ids}).threadRows(customers, &UserSettings{}) {
+				if _, err := tx.NewDelete().Model(set.model).ApplyQueryBuilder(set.where).Exec(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return pruned, stack.Wrap(fmt.Errorf("store: prune channel threads: %w", err))
+		}
+		pruned += int64(len(threads))
+		if len(threads) < limit {
+			return pruned, nil
+		}
+	}
+}

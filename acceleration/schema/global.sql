@@ -352,6 +352,7 @@ TABLE channel_deliveries
     received_at timestamp with time zone NOT NULL
     CONSTRAINT channel_deliveries_pkey PRIMARY KEY (account_id, message_id)
     CREATE INDEX channel_deliveries_from_idx ON public.channel_deliveries USING btree (account_id, from_address, received_at DESC)
+    CREATE INDEX channel_deliveries_received_idx ON public.channel_deliveries USING btree (received_at)
 
 TABLE channel_link_failures
     account_id text NOT NULL
@@ -443,6 +444,7 @@ TABLE channel_threads
     thread_key text NOT NULL
     thread_parts jsonb NOT NULL DEFAULT '{}'::jsonb
     CONSTRAINT channel_threads_pkey PRIMARY KEY (channel_id)
+    CREATE INDEX channel_threads_last_inbound_idx ON public.channel_threads USING btree (last_inbound_at)
     CREATE UNIQUE INDEX channel_threads_thread ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key)
 
 TABLE channel_turns
