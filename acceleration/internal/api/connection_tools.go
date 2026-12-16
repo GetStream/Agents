@@ -181,7 +181,7 @@ type ConnectionTool struct {
 	InputSchema  map[string]any `json:"input_schema" doc:"The JSON Schema of the arguments."`
 	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again."`
 	NeedsScopes  []string       `json:"needs_scopes,omitempty" doc:"The scopes that the connector declares for a call of the tool."`
-	ReadOnly     bool           `json:"read_only" doc:"If true, the latest revision of the connector declares that the tool only reads data. An agent config can grant such a tool of a sensitive connector by name without require_approval."`
+	ReadOnly     bool           `json:"read_only" doc:"If true, the tool only reads data on this connection's revision and on the latest revision of the connector. Beside a sensitive connector, an agent config accepts an MCP tool by name without require_approval, or an HTTP tool at the latest revision's schema_digest."`
 }
 
 // ConnectionTools is the tools a connection offered when it was last validated.

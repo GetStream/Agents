@@ -3456,7 +3456,7 @@ components:
           nullable: true
           type: array
         read_only:
-          description: If true, the latest revision of the connector declares that the tool only reads data. An agent config can grant such a tool of a sensitive connector by name without require_approval.
+          description: If true, the tool only reads data on this connection's revision and on the latest revision of the connector. Beside a sensitive connector, an agent config accepts an MCP tool by name without require_approval, or an HTTP tool at the latest revision's schema_digest.
           type: boolean
         schema_digest:
           description: The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again.
