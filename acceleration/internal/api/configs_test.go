@@ -3100,7 +3100,7 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionWasDeleted
 // since its pinned revision already matches latest.
 func (s *ConfigsSuite) TestACurrentHTTPConnectionReadsOnlyItsLatestDefinition() {
 	s.useInternalApp()
-	tool := core.HTTPTool{Name: "list_items", Description: "Items.", Method: http.MethodGet, Path: "/items", ReadOnly: true}
+	tool := core.HTTPTool{Name: "list_items", Description: "Items.", Method: http.MethodGet, Path: "/list-items", ReadOnly: true}
 	connectorID, connectionID, _, _ := s.httpConnection(tool, nil)
 
 	reads := s.definitionReads.during(connectorID, func() {
@@ -3137,8 +3137,8 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionCannotBeRe
 func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWithStaleCachedDigestListsToolsAsNotReadOnly() {
 	s.useInternalApp()
 	ctx := s.T().Context()
-	rev1Tool := core.HTTPTool{Name: "get_item", Description: "Get v1.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
-	rev2Tool := core.HTTPTool{Name: "get_item", Description: "Get v2.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	rev1Tool := core.HTTPTool{Name: "get_item", Description: "Get v1.", Method: http.MethodGet, Path: "/get-item", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "get_item", Description: "Get v2.", Method: http.MethodGet, Path: "/get-item", ReadOnly: true}
 	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, &rev2Tool)
 	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
 	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)

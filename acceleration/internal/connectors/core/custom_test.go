@@ -376,20 +376,21 @@ func (s *CustomConnectorSuite) TestAManifestPastALimitIsNoCustomOne() {
 }
 
 func (s *CustomConnectorSuite) TestCheckPublicURLDistinguishesLiteralPrivateIPsFromHostNames() {
-	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://10.0.0.5/mcp"),
+	const endpointField, baseURLField = "endpoint", "base_url"
+	s.EqualError(CheckPublicURL(s.T().Context(), endpointField, "https://10.0.0.5/mcp"),
 		`the host "10.0.0.5" of endpoint is not a public address`)
-	s.EqualError(CheckPublicURL(s.T().Context(), "base_url", "https://[::1]/api"),
+	s.EqualError(CheckPublicURL(s.T().Context(), baseURLField, "https://[::1]/api"),
 		`the host "::1" of base_url is not a public address`)
-	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://localhost/mcp"),
+	s.EqualError(CheckPublicURL(s.T().Context(), endpointField, "https://localhost/mcp"),
 		`the host "localhost" of endpoint does not resolve to a public address: check the host name`)
-	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://router-probe.invalid/mcp"),
+	s.EqualError(CheckPublicURL(s.T().Context(), endpointField, "https://router-probe.invalid/mcp"),
 		`the host "router-probe.invalid" of endpoint does not resolve to a public address: check the host name`)
-	longSuffix := strings.Repeat("a", quote.Limit+10)
+	longSuffix := strings.Repeat("x", quote.Limit+10)
 	longHost := longSuffix + ".invalid"
-	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://"+longHost+"/mcp"),
+	s.EqualError(CheckPublicURL(s.T().Context(), endpointField, "https://"+longHost+"/mcp"),
 		fmt.Sprintf(`the host %q of endpoint does not resolve to a public address: check the host name`, longHost[:quote.Limit]))
 	longIP := "fe80::1%" + longSuffix
-	s.EqualError(CheckPublicURL(s.T().Context(), "base_url", "https://[fe80::1%25"+longSuffix+"]/api"),
+	s.EqualError(CheckPublicURL(s.T().Context(), baseURLField, "https://[fe80::1%25"+longSuffix+"]/api"),
 		fmt.Sprintf(`the host %q of base_url is not a public address`, longIP[:quote.Limit]))
 }
 
