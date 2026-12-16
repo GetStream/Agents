@@ -42,6 +42,16 @@ func TestTheFlagsHaveTheDesignsDefaults(t *testing.T) {
 	assert.Equal(t, "us", cfg.SIPLookupFrom)
 	assert.Equal(t, "", cfg.Region)
 	assert.Equal(t, "text", cfg.LogFormat)
+	assert.Equal(t, "inworld/inworld-tts-2-flash", cfg.TTS)
+}
+
+func TestAnotherVoiceModelCanBeNamed(t *testing.T) {
+	providers, _ := fakeProviders()
+
+	cfg, _, err := parseRun(person.Outbound, required("-tts", "cartesia/sonic-preview"), providers)
+
+	require.NoError(t, err)
+	assert.Equal(t, "cartesia/sonic-preview", cfg.TTS)
 }
 
 func TestTheRegionIsAFreeLabel(t *testing.T) {
@@ -111,6 +121,35 @@ func TestAnUnknownSIPLookupPlaceIsRefused(t *testing.T) {
 	_, _, err := parseRun(person.Outbound, required("-sip-lookup-from", "mars"), providers)
 
 	require.ErrorContains(t, err, "-sip-lookup-from must be one of: ap, eu, us")
+}
+
+func TestTheKeysThePersonPressesOnAnInboundCallAreRead(t *testing.T) {
+	providers, _ := fakeProviders()
+
+	cfg, _, err := parseRun(person.Inbound, required("-digits", "1234#"), providers)
+
+	require.NoError(t, err)
+	assert.Equal(t, "1234#", cfg.Digits)
+}
+
+// Outbound, the person side answers with a script set on its number by hand, so keys given
+// here would never be pressed.
+func TestKeysOnAnOutboundCallAreRefused(t *testing.T) {
+	providers, _ := fakeProviders()
+
+	_, _, err := parseRun(person.Outbound, required("-digits", "1"), providers)
+
+	require.ErrorContains(t, err, "-digits is for inbound calls only")
+}
+
+func TestAKeyThatIsNotOnAPhoneKeypadIsRefused(t *testing.T) {
+	for _, digits := range []string{"12x", "1 2", "1\"/>", "a"} {
+		providers, _ := fakeProviders()
+
+		_, _, err := parseRun(person.Inbound, required("-digits", digits), providers)
+
+		require.ErrorContains(t, err, "-digits takes only 0-9, * and #", digits)
+	}
 }
 
 func TestAProviderWordThatIsAFlagValueIsNotTheProvider(t *testing.T) {
