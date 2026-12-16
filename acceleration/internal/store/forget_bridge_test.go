@@ -105,3 +105,54 @@ func (s *StoreSuite) TestForgettingALinkedUserDeletesTheChatsOfTheirNumber() {
 	s.Equal(1, s.countOf("channel_threads WHERE channel_id = ?", group), "the group stays")
 	s.Equal(1, s.countOf("channel_thread_members WHERE channel_id = ? AND member = '+15550102'", group), "its other member stays")
 }
+
+// idleFor makes a thread's last inbound message as old as age.
+func (s *StoreSuite) idleFor(channelID string, age time.Duration) {
+	_, err := s.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("last_inbound_at = ?", time.Now().Add(-age).UTC()).Where("channel_id = ?", channelID).Exec(s.ctx)
+	s.Require().NoError(err)
+}
+
+func (s *StoreSuite) TestAThreadIdleForNinetyDaysIsPrunedWithItsMessagesAndEpisodes() {
+	s.agentConfigs()
+	idle := s.whatsAppThread("acme-app", "15550100")
+	s.bridged("acme-app", idle, "+15550100")
+	s.idleFor(idle, 91*24*time.Hour)
+	recent := s.whatsAppThread("acme-app", "15550101")
+	s.bridged("acme-app", recent, "+15550101")
+	s.idleFor(recent, 89*24*time.Hour)
+
+	pruned, err := s.store.ChannelThreads.Prune(s.ctx, time.Now())
+
+	s.Require().NoError(err)
+	s.EqualValues(1, pruned)
+	s.Zero(s.bridgeRowsOf(idle, "+15550100"))
+	s.Equal(4, s.bridgeRowsOf(recent, "+15550101"), "a thread written to within 90 days stays, with its rows")
+}
+
+func (s *StoreSuite) TestLineDeliveriesAndLinkCodeCountsArePrunedAfterThirtyDays() {
+	account := s.line("acme-app", "+15559990000")
+	_, err := s.store.ChannelDeliveries.Claim(s.ctx, account.ID, "wamid.old", "+15550100")
+	s.Require().NoError(err)
+	_, err = s.store.ChannelDeliveries.Claim(s.ctx, account.ID, "wamid.new", "+15550100")
+	s.Require().NoError(err)
+	_, err = s.store.global.NewUpdate().Model((*channelDelivery)(nil)).Set("received_at = ?", time.Now().Add(-31*24*time.Hour).UTC()).
+		Where("message_id = 'wamid.old'").Exec(s.ctx)
+	s.Require().NoError(err)
+	for _, age := range []time.Duration{31 * 24 * time.Hour, 29 * 24 * time.Hour} {
+		window := time.Now().Add(-age).UTC().Truncate(time.Hour)
+		// Reserve forgets nothing older than a year back, so both windows are written.
+		_, err := s.store.ChannelLinkFailures.Reserve(s.ctx, account.ID, "+15550100", window, window.Add(-365*24*time.Hour), 5, 50)
+		s.Require().NoError(err)
+	}
+
+	deliveries, err := s.store.ChannelDeliveries.Prune(s.ctx, time.Now())
+	s.Require().NoError(err)
+	failures, err := s.store.ChannelLinkFailures.Prune(s.ctx, time.Now())
+	s.Require().NoError(err)
+
+	s.EqualValues(1, deliveries)
+	s.EqualValues(1, failures)
+	s.Equal(1, s.countOf("channel_deliveries WHERE message_id = 'wamid.new'"))
+	s.Equal(1, s.countOf("channel_link_failures WHERE from_address = '+15550100'"))
+}
