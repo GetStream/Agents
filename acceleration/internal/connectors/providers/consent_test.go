@@ -311,12 +311,11 @@ func (s *ConsentSuite) TestSalesforceRefusesAServerOutsideTheEnum() {
 	}
 }
 
-// Control: a sign-in that picks sobject-all on revision 6 resolves as it did on revision 4, so it
-// keeps the endpoints, scopes, client, captures and refresh a connection had before.
-// The expected JSON is what revision 4 printed, less client.env. Revision 6 differs in five
-// fields: revision, read_only_tools, client.registration (the customer's own client only since
-// revision 5), client.env (dropped then: no operator client reads it) and the server input.
-// The test clears the first two and the server, asserts registration, and the JSON has no env.
+// Control: a sign-in that picks sobject-all resolves as it did on revision 4: the same endpoints,
+// scopes, captures and refresh. The expected JSON is what revision 4 printed.
+// Five fields differ on revision 6. The test sets aside revision, read_only_tools and the server
+// input, asserts client.registration (customer only since revision 5), and leaves out client.env
+// (dropped in revision 5).
 func (s *ConsentSuite) TestASalesforceSignInOnSObjectAllResolvesAsOnRevision4() {
 	revision4 := map[string]string{
 		"production": `{"ConnectorID":"salesforce","Builtin":false,"Revision":0,"Scheme":"oauth2_code","Endpoints":{"authorize":"https://login.salesforce.com/services/oauth2/authorize","mcp":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","resource":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","revoke":"https://login.salesforce.com/services/oauth2/revoke","token":"https://login.salesforce.com/services/oauth2/token"},"Inputs":{"environment":"production"},"Metadata":null,"Hooks":{},"Client":{"registration":["operator","customer"]},"AuthorizeParams":null,"TokenParams":null,"Scopes":{"list":["mcp_api","refresh_token"]},"Identity":["identity_url"],"Capture":[{"name":"identity_url","from":"token_response","path":"$.id","host_suffixes":[".salesforce.com"],"keep_path":true}],"Refresh":{"margin":"1m0s","access_ttl":"15m0s"},"RateLimit":{"per":"tenant"},"OwnerEmail":false,"ToolSources":[{"kind":"mcp","endpoint":"mcp"}],"Channel":null,"Sandbox":null}`,
@@ -339,10 +338,9 @@ func (s *ConsentSuite) TestASalesforceSignInOnSObjectAllResolvesAsOnRevision4() 
 	}
 }
 
-// Control: a connection stays on the revision it connected on until its next consent, so one made
-// on revision 5 keeps reaching sobject-all. The expected JSON is what revision 5 resolved to on
-// the commit before revision 6. Revision 6 changes what such a connection reads, so the API
-// shows it outdated.
+// Control: a connection keeps the revision it connected on until its next consent, so one made on
+// revision 5 still reaches sobject-all. The expected JSON is what revision 5 resolved to.
+// The API shows such a connection as outdated, since revision 6 changes what it reads.
 func (s *ConsentSuite) TestASalesforceConnectionOnRevision5StillReachesSObjectAll() {
 	revision5 := map[string]string{
 		"production": `{"ConnectorID":"salesforce","Builtin":false,"Revision":5,"Scheme":"oauth2_code","Endpoints":{"authorize":"https://login.salesforce.com/services/oauth2/authorize","mcp":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","resource":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","revoke":"https://login.salesforce.com/services/oauth2/revoke","token":"https://login.salesforce.com/services/oauth2/token"},"Inputs":{"environment":"production"},"Metadata":null,"Hooks":{},"Client":{"registration":["customer"]},"AuthorizeParams":null,"TokenParams":null,"Scopes":{"list":["mcp_api","refresh_token"]},"Identity":["identity_url"],"Capture":[{"name":"identity_url","from":"token_response","path":"$.id","host_suffixes":[".salesforce.com"],"keep_path":true}],"Refresh":{"margin":"1m0s","access_ttl":"15m0s"},"RateLimit":{"per":"tenant"},"OwnerEmail":false,"ToolSources":[{"kind":"mcp","endpoint":"mcp","read_only_tools":["find","getObjectSchema","getRelatedRecords","getUserInfo","listRecentSobjectRecords","soqlQuery"]}],"Channel":null,"Sandbox":null}`,
