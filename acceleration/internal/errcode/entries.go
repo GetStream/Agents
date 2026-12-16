@@ -32,35 +32,23 @@ var ExcludedCodes = []string{
 
 // Entries are the codes that a user of the API can get.
 var Entries = []Entry{
-	{InvalidRequest, 400, "The request is not correct. " +
-		"Correct the request, then send it again. " +
-		"A knowledge page can have this `error_code` when the router cannot get the URL of that page."},
-	{Unauthenticated, 401, "The request does not have the credentials that its route needs. " +
-		"For example, a webhook delivery has no correct signature."},
+	{InvalidRequest, 400, "Bad request."},
+	{Unauthenticated, 401, "Unauthorized."},
 	{Forbidden, 403, "The caller cannot perform this action."},
-	{PaymentRequired, 402, "The organization cannot pay for the work. " +
-		"The router usually gives a more specific code, such as `insufficient_credits`, in place of this code."},
-	{NotFound, 404, "The resource in the path does not exist, or the caller cannot see it. " +
-		"Make sure that the ID is correct."},
-	{MethodNotAllowed, 405, "The route does not accept this HTTP method. Use a method that the route accepts."},
-	{NotAcceptable, 406, "The route cannot send a response in a format that the `Accept` header of the request lists. " +
-		"Set the `Accept` header to `application/json`."},
-	{Conflict, 409, "The request conflicts with the current state of the resource."},
-	{Gone, 410, "The data that the request selects is not available now."},
-	{PayloadTooLarge, 413, "The request body is larger than the route accepts. Send a smaller body."},
-	{UnsupportedMediaType, 415, "The route does not accept the content type or the encoding of the request body. " +
-		"Send the body in a content type and an encoding that the route accepts."},
-	{RateLimited, 429, "The request is over a limit, for example the daily quota of an end user or a limit of a provider. " +
-		"Send the request again after a wait. " +
+	{PaymentRequired, 402, "Payment required."},
+	{NotFound, 404, "Not found."},
+	{MethodNotAllowed, 405, "Method not allowed."},
+	{NotAcceptable, 406, "Not acceptable. Set the `Accept` header to `application/json`."},
+	{Conflict, 409, "Conflict."},
+	{Gone, 410, "Gone."},
+	{PayloadTooLarge, 413, "Payload too large."},
+	{UnsupportedMediaType, 415, "Unsupported media type."},
+	{RateLimited, 429, "Too many requests. " +
 		"If the response has a `Retry-After` header, wait for that number of seconds."},
 	{InternalError, 500, "Internal server error."},
-	{Unavailable, 503, "A service that the request needs is not available now. Send the request again later. " +
-		"A knowledge document or page can have this `error_code`. In this case, the router could not read the document or page. " +
-		"The router reads the document or page again later."},
-	{Timeout, 504, "The work did not end before its time limit. For a run, start the run again, or set a longer `timeout_ms`. " +
-		"For an import, send the body without pauses. " +
-		"A detection, an OCR read or an image generation can have this error code. " +
-		"For these, the request did not end within its time limit."},
+	{Unavailable, 503, "Service unavailable."},
+	{Timeout, 504, "Timeout. For a run, set a higher `timeout_ms`. " +
+		"For an import, send the body without pauses."},
 
 	{ValidationFailed, 400, "One or more fields of the request are not correct. " +
 		"`exception_fields` contains the path of each field that is not correct and a text to show for that field. " +
@@ -68,7 +56,6 @@ var Entries = []Entry{
 	{MissingOrganization, 400, "The request does not select an organization. " +
 		"Use an API key of an organization, or a token with an `organization_id` claim."},
 	{ServerSideOnly, 403, "A client device called an operation that only a backend can call, or set a field that only a backend can set. " +
-		"For example, only a backend can set the `instructions` of a scheduled task. " +
 		"To use the operation, call it from your backend with a server token. For a field, remove the field from the request of the device."},
 	{PermissionDenied, 403, "The token does not have a permission that the request needs. " +
 		"Use a token that has the missing permission."},
@@ -111,10 +98,9 @@ var Entries = []Entry{
 		"Delete or pause a scheduled task first."},
 	{TaskChanged, 409, "The scheduled task changed during the request, for example because of a pause, an edit or a delivery. " +
 		"The router saved nothing. Get the current task, then send the request again."},
-	{RoleTaken, 409, "Another live agent config of the app has this role. Only one agent config can have a role. " +
+	{RoleTaken, 409, "Another live agent config of the app has this role. " +
 		"Remove the role from this agent config, or from the other agent config."},
 	{ChannelConnectionTaken, 409, "Another live agent config has a fixed binding to the channel connection. " +
-		"Only one agent answers the messages of a channel connection. " +
 		"Remove the binding from that agent config, or use a different connection."},
 	{NoOAuthClient, 400, "The connector has no OAuth client, so the consent cannot start. " +
 		"Add a client, then start the consent again."},
@@ -133,7 +119,6 @@ var Entries = []Entry{
 	{ImageUnavailable, 400, "The router cannot get the image of the run, or the image is not a JPEG, PNG, WebP or GIF image. " +
 		"Make sure that the URL of the image is correct, or send a different image."},
 	{InvalidImage, 400, "The data of an image is not a JPEG, PNG, WebP or GIF image. " +
-		"The media type of the request can give one of those formats, but the data does not match it. " +
 		"Send the image in one of those formats."},
 	{DocumentTooLarge, 413, "A file, or all the files of the conversation together, has too many pages or too much text. " +
 		"Send a smaller file."},
@@ -145,41 +130,28 @@ var Entries = []Entry{
 		"Send the same request again later."},
 	{PhoneTaken, 409, "The phone number is linked to another user of the app. Unlink it from that user first."},
 	{BranchLimitReached, 409, "The maximum number of edit and regenerate points is reached for the conversation. " +
-		"The router continues to accept questions and reads in this conversation. Start a new chat to continue the conversation."},
+		"Start a new chat to continue the conversation."},
 	{BranchUnavailable, 410, "An operation deleted the copies of the hidden branch, for example a memory truncate operation. " +
 		"You cannot read the branch or restore it."},
 	{BranchTooLong, 409, "The branch has more than 100 messages to send again. Start a new chat to continue the conversation."},
 	{SwitchUnfinished, 409, "A regenerate operation, an edit or a branch switch of the conversation did not complete. " +
-		"Send the request again. The router completes the unfinished switch before it does the request."},
-	{CallUnanswered, 409, "Nobody answered the call of the phone session. " +
-		"The router does not open the session."},
+		"Send the request again."},
+	{CallUnanswered, 409, "Nobody answered the call of the phone session."},
 	{MissingCustomer, 401, "The router cannot identify the app that sent the request, because the credentials are missing or not correct. " +
 		"Send the request with the credentials of your app."},
 	{ToolNotConfigured, 400, "The request calls a function that is not in a tool group of the agent config. " +
 		"Add the function to a tool group under `tools` in the agent config."},
 
-	{AccountSuspended, 403, "The organization is suspended. The router refuses each request until the organization is restored. " +
-		"A scheduled task run can have this error code. " +
-		"The router did not deliver such a run because the organization is suspended."},
-	{InsufficientCredits, 402, "The organization has no credit. The router refuses work that costs money until the organization adds credit. " +
-		"A scheduled task run can have this error code. The router did not deliver such a run because the organization has no credit."},
+	{AccountSuspended, 403, "The organization is suspended. The router refuses each request until the organization is restored."},
+	{InsufficientCredits, 402, "The organization has no credit. The router refuses work that costs money until the organization adds credit."},
 	{TopUpRequired, 402, "The organization has only trial credit, and the work needs paid credit. Add credit to the organization."},
-	{SystemLimitReached, 402, "The organization reached its hard spend limit for the day or the month. " +
-		"A scheduled task run can have this error code. " +
-		"The router did not deliver such a run because the organization reached its hard spend limit."},
-	{SpendLimitReached, 402, "The organization used all of a spend limit. " +
-		"A scheduled task run can have this error code. " +
-		"The router did not deliver such a run because the organization used all of a spend limit."},
+	{SystemLimitReached, 402, "The organization reached its hard spend limit for the day or the month."},
+	{SpendLimitReached, 402, "The organization used all of a spend limit."},
 	{UserLimitReached, 429, "The end user of the request used all of a spend limit. The limit blocks only that user. " +
-		"Wait for the number of seconds in the `Retry-After` header. " +
-		"A scheduled task run can have this error code. " +
-		"The router did not deliver such a run because the end user used all of a spend limit."},
-	{TierLimitReached, 400, "The work is above a tier limit of the organization. `context.limit` contains the name of the limit. " +
-		"A scheduled task run can have this error code. For such a run, the tier limits do not allow the call or the text."},
+		"Wait for the number of seconds in the `Retry-After` header."},
+	{TierLimitReached, 400, "The work is above a tier limit of the organization. `context.limit` contains the name of the limit."},
 	{SpendCheckUnavailable, 503, "The router cannot check the spend of the organization now, so the router refuses work that costs money. " +
-		"Wait for the number of seconds in the `Retry-After` header. " +
-		"A scheduled task run can have this error code. " +
-		"The router did not deliver such a run because the router could not check the spend of the organization."},
+		"Wait for the number of seconds in the `Retry-After` header."},
 	{BudgetMoved, 400, "The policy has a `budget`. Spend limits replace budgets. Set spend limits with `/v1/spend/limits`."},
 	{PhoneNumberHeldElsewhere, 409, "Another app has the phone number. Use a different number."},
 	{WrongRegion, 403, "The `routing_policy` of the app does not allow the region of the request. " +
@@ -188,26 +160,19 @@ var Entries = []Entry{
 		"Set a lower amount."},
 	{LimitExists, 409, "The subject has a limit at that level and interval. " +
 		"Change that limit."},
-	{NoLimit, 409, "The subject has no spend limit. " +
-		"The router resets the usage of a subject, or gives a grant to a subject, only when the subject has a spend limit. " +
-		"Create a limit first."},
+	{NoLimit, 409, "The subject has no spend limit. Create a limit first."},
 	{UseTeam, 400, "A category starts with `team:`. To give a team, use the `team` field."},
 	{InvalidExpiry, 400, "The `expires_at` of the grant is not in the future, or the time is more than 366 days from now. " +
 		"Set a time in the future that is 366 days from now or earlier."},
 	{TooManyGrants, 409, "The maximum number of grants is reached for the organization. Revoke a grant first."},
 
-	{ProviderFailed, 0, "A detection, an OCR read or an image generation can have this error code. The provider failed. " +
-		"Send the request again."},
-	{Cancelled, 0, "A detection, an OCR read or an image generation can have this error code. The caller stopped the request."},
-	{UnsupportedOption, 0, "A detection or an image generation can have this error code. " +
-		"No model can use the options of the request. Remove the option that no model supports, or use a model that supports the option."},
-	{ContentFiltered, 0, "An image generation can have this error code. A safety filter blocked the prompt or the image. " +
-		"Change the prompt."},
-	{KeyRefused, 0, "A model call or a usage event can have this error code. " +
-		"The vendor refused the API key that the app stores for the vendor (BYOK). " +
-		"For a model call, the router then sent the request to its own instance of the model."},
-	{Refused, 0, "A model call can have this error code. " +
-		"The prompt injection screen refused the input of the call, so the response failed."},
+	{ProviderFailed, 0, "The provider failed. Send the request again."},
+	{Cancelled, 0, "The caller stopped the request."},
+	{UnsupportedOption, 0, "No model can use the options of the request. " +
+		"Remove the option that no model supports, or use a model that supports the option."},
+	{ContentFiltered, 0, "A safety filter blocked the prompt or the image. Change the prompt."},
+	{KeyRefused, 0, "The vendor refused the API key that the app stores for the vendor (BYOK)."},
+	{Refused, 0, "The prompt injection screen refused the input of the call, so the response failed."},
 
 	{ScheduleInPast, 400, "The time of the schedule is in the past, or the schedule has no occurrence left. " +
 		"Give a time in the future."},
@@ -223,27 +188,23 @@ var Entries = []Entry{
 		"A date, a time or a duration can also be not correct. The schedule can also have `until` without `repeat`. " +
 		"Correct the schedule."},
 
-	{DeliveryFailed, 0, "A scheduled task run can have this error code. The router did not deliver the run."},
-	{TimedOut, 0, "A scheduled task run can have this error code. The delivery did not end within its time limit."},
-	{ScheduleUnreadable, 0, "A scheduled task run can have this error code. The router could not read the stored schedule, " +
+	{DeliveryFailed, 0, "The router did not deliver the run."},
+	{TimedOut, 0, "The delivery did not end within its time limit."},
+	{ScheduleUnreadable, 0, "The router could not read the stored schedule, " +
 		"so the router paused the task. Give the task a new schedule."},
-	{UserOnCall, 0, "A scheduled task run can have this error code. The user was on a call during the delivery."},
-	{ChannelUnreachable, 0, "A scheduled task run can have this error code. The channel did not reach the user, " +
-		"for example because the user opted out."},
-	{NoReply, 0, "A scheduled task run can have this error code. The agent gave no reply to send."},
-	{ReplyFailed, 0, "A scheduled task run can have this error code. The reply of the agent failed or did not complete."},
-	{NoPhoneNumber, 0, "A scheduled task run can have this error code. The router has no phone number to call the user on."},
-	{NoAgentNumber, 0, "A scheduled task run can have this error code. The agent has no phone number to call from."},
-	{NotAnswered, 0, "A scheduled task run can have this error code. Nobody answered the call. The router does not call again."},
-	{AlreadyCalled, 0, "A scheduled task run can have this error code. " +
-		"An earlier attempt called the user for this occurrence."},
-	{OutsideWindow, 0, "A scheduled task run can have this error code. The person of the WhatsApp thread last wrote " +
+	{UserOnCall, 0, "The user was on a call during the delivery."},
+	{ChannelUnreachable, 0, "The channel did not reach the user, for example because the user opted out."},
+	{NoReply, 0, "The agent gave no reply to send."},
+	{ReplyFailed, 0, "The reply of the agent failed or did not complete."},
+	{NoPhoneNumber, 0, "The router has no phone number to call the user on."},
+	{NoAgentNumber, 0, "The agent has no phone number to call from."},
+	{NotAnswered, 0, "Nobody answered the call."},
+	{AlreadyCalled, 0, "An earlier attempt called the user for this occurrence."},
+	{OutsideWindow, 0, "The person of the WhatsApp thread last wrote " +
 		"more than 24 hours ago, and the router sent no template."},
-	{ThreadGone, 0, "A scheduled task run can have this error code. The message thread of the task does not exist, " +
+	{ThreadGone, 0, "The message thread of the task does not exist, " +
 		"or the thread does not belong to the user."},
-	{ConnectionRemoved, 0, "A scheduled task run can have this error code. " +
-		"Someone removed the channel connection of the message thread of the task."},
-	{NotInTeam, 0, "A scheduled task run can have this error code. " +
-		"The user who made the task is not in the team of the agent config."},
-	{TaskPaused, 0, "A missed scheduled task run can have this error code. The task was paused at the time of the run."},
+	{ConnectionRemoved, 0, "Someone removed the channel connection of the message thread of the task."},
+	{NotInTeam, 0, "The user who made the task is not in the team of the agent config."},
+	{TaskPaused, 0, "The task was paused at the time of the run."},
 }
