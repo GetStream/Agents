@@ -29159,13 +29159,13 @@ x-error-codes:
     description: The policy has a `budget`. Spend limits replace budgets. Set spend limits with `/v1/spend/limits`.
     status: 400
   - code: campaign_not_ready
-    description: The campaign cannot call people because it does not have an item that calls need. Add the missing item, then launch the campaign again.
+    description: The campaign setup is not complete or not correct. Correct the campaign, then launch it again.
     status: 400
   - code: carded_session_to_native
     description: The session started with episode cards, so it cannot change to a speech-to-speech model. Start a new session to use that model.
     status: 400
   - code: consent_required
-    description: The launch has no confirmation that the people of the campaign agreed to get calls. Set `consent` to `true`.
+    description: Contact consent is required.
     status: 400
   - code: document_unreadable
     description: The router cannot read a file, for example because the file has a password, is damaged, or has no text. Send a copy without a password, or a copy with a text layer.
@@ -29174,10 +29174,10 @@ x-error-codes:
     description: The router cannot get the image of the run, or the image is not a JPEG, PNG, WebP or GIF image. Make sure that the URL of the image is correct, or send a different image.
     status: 400
   - code: interval_too_short
-    description: The request moves a run to a time that is earlier than 15 minutes from now. The new time is also earlier than the time of the run that it replaces. Move the run to a time that is 15 minutes from now or later.
+    description: The interval between runs is too short.
     status: 400
   - code: invalid_config
-    description: The router cannot start a session with the agent config of the run. This code also applies when the run has images and the agent cannot process images. Correct the agent config, then start the run again.
+    description: The router cannot start a session with the agent config of the run. Correct the agent config.
     status: 400
   - code: invalid_expiry
     description: The `expires_at` of the grant is not in the future, or the time is more than 366 days from now. Set a time in the future that is 366 days from now or earlier.
@@ -29192,7 +29192,7 @@ x-error-codes:
     description: Bad request.
     status: 400
   - code: invalid_schedule
-    description: The router cannot read the schedule. For example, the schedule has both `at` and `in`, or neither of them. A date, a time or a duration can also be not correct. The schedule can also have `until` without `repeat`. Correct the schedule.
+    description: The schedule is not valid.
     status: 400
   - code: invalid_timezone
     description: A timezone in the request is not in the IANA timezone database. Use an IANA name, for example `Europe/Amsterdam`.
@@ -29213,43 +29213,43 @@ x-error-codes:
     description: This deployment does not have the feature that the request uses. `context.feature` contains the name of the feature.
     status: 400
   - code: phone_number_needs_address
-    description: The phone number needs a verified address. The router cannot give a verified address for it. Select a different number.
+    description: The phone number requires a verified address. Select a different number.
     status: 400
   - code: prompt_injection
-    description: The prompt injection screen of the policy refuses the input, for example a message or a tool result.
+    description: The input was refused as a prompt injection.
     status: 400
   - code: provider_takes_no_key
     description: This deployment does not use the key of a customer for the provider.
     status: 400
   - code: schedule_in_past
-    description: The time of the schedule is in the past, or the schedule has no occurrence left. Give a time in the future.
+    description: The time of the schedule is in the past, or the schedule has no occurrence left. Set a time in the future.
     status: 400
   - code: schedule_too_far
-    description: A one-time schedule, or an `in` duration, is more than one year in the future. Give an earlier time.
+    description: A one-time schedule, or an `in` duration, is more than one year in the future. Set an earlier time.
     status: 400
   - code: tier_limit_reached
     description: The work is above a tier limit of the organization. `context.limit` contains the name of the limit.
     status: 400
   - code: timezone_unknown
-    description: The request gives no timezone, and the user and the agent config have no timezone. Give a `timezone` in the schedule.
+    description: The request has no timezone, and the user and the agent config have no timezone. Set `timezone` in the schedule.
     status: 400
   - code: tool_not_configured
     description: The request calls a function that is not in a tool group of the agent config. Add the function to a tool group under `tools` in the agent config.
     status: 400
   - code: use_team
-    description: A category starts with `team:`. To give a team, use the `team` field.
+    description: Set the team with the `team` field, not with a `team:` category.
     status: 400
   - code: validation_failed
-    description: One or more fields of the request are not correct. `exception_fields` contains the path of each field that is not correct and a text to show for that field. Correct those fields, then send the request again.
+    description: Validation failed. `exception_fields` lists each field that is not correct.
     status: 400
   - code: missing_customer
-    description: The router cannot identify the app that sent the request, because the credentials are missing or not correct. Send the request with the credentials of your app.
+    description: The credentials are missing or not correct, so the router cannot identify the app.
     status: 401
   - code: unauthenticated
     description: Unauthorized.
     status: 401
   - code: insufficient_credits
-    description: The organization has no credit. The router refuses work that costs money until the organization adds credit.
+    description: Insufficient credits.
     status: 402
   - code: payment_required
     description: Payment required.
@@ -29264,22 +29264,22 @@ x-error-codes:
     description: The organization has only trial credit, and the work needs paid credit. Add credit to the organization.
     status: 402
   - code: account_suspended
-    description: The organization is suspended. The router refuses each request until the organization is restored.
+    description: The organization is suspended.
     status: 403
   - code: call_refused
-    description: The router refused a call or a transfer to the phone number. For example, the person opted out, or the number is a premium-rate number.
+    description: The router refused the call or the transfer to this phone number.
     status: 403
   - code: forbidden
     description: The caller cannot perform this action.
     status: 403
   - code: permission_denied
-    description: The token does not have a permission that the request needs. Use a token that has the missing permission.
+    description: The token does not have the required permission.
     status: 403
   - code: sandbox_minutes_reached
     description: The sandboxed app used all its call minutes for the day. The minutes are available again on the next day.
     status: 403
   - code: server_side_only
-    description: A client device called an operation that only a backend can call, or set a field that only a backend can set. To use the operation, call it from your backend with a server token. For a field, remove the field from the request of the device.
+    description: Only a backend can call this operation or set this field.
     status: 403
   - code: telephony_suspended
     description: The telephony of the app is suspended.
@@ -29309,7 +29309,7 @@ x-error-codes:
     description: Nobody answered the call of the phone session.
     status: 409
   - code: campaign_locked
-    description: This change is not possible in the current state of the campaign. For example, after a launch, only `name`, `from_number` and `concurrency` can change.
+    description: The current state of the campaign does not allow this change.
     status: 409
   - code: channel_connection_taken
     description: Another live agent config has a fixed binding to the channel connection. Remove the binding from that agent config, or use a different connection.
@@ -29318,19 +29318,19 @@ x-error-codes:
     description: Conflict.
     status: 409
   - code: contact_duplicate
-    description: Another contact of the campaign has the same `to_number`. Use a different number.
+    description: The campaign already has a contact with this `to_number`.
     status: 409
   - code: import_running
-    description: An import of the app runs on this router now. Wait until the import ends, then start your import.
+    description: An import of the app is already in progress.
     status: 409
   - code: knowledge_base_in_use
-    description: Agent configs use the knowledge base, so the router does not delete it. Change the `knowledge_namespace` of those agent configs first.
+    description: The knowledge base is in use.
     status: 409
   - code: limit_exists
     description: The subject has a limit at that level and interval. Change that limit.
     status: 409
   - code: name_taken
-    description: Another resource of the same kind has this name. For a skill, another skill of the same agent config has this name. Use a different name.
+    description: The name is already in use.
     status: 409
   - code: no_limit
     description: The subject has no spend limit. Create a limit first.
@@ -29339,7 +29339,7 @@ x-error-codes:
     description: Another app has the phone number. Use a different number.
     status: 409
   - code: phone_number_settling
-    description: The phone vendor sets up the new phone number now. Release the phone number again after one minute.
+    description: The phone vendor has not finished the setup of the phone number. Release it again after one minute.
     status: 409
   - code: phone_taken
     description: The phone number is linked to another user of the app. Unlink it from that user first.
@@ -29354,7 +29354,7 @@ x-error-codes:
     description: A regenerate operation, an edit or a branch switch of the conversation did not complete. Send the request again.
     status: 409
   - code: task_changed
-    description: The scheduled task changed during the request, for example because of a pause, an edit or a delivery. The router saved nothing. Get the current task, then send the request again.
+    description: The scheduled task changed during the request. Nothing was saved. Get the current task, then send the request again.
     status: 409
   - code: too_many_grants
     description: The maximum number of grants is reached for the organization. Revoke a grant first.
@@ -29366,7 +29366,7 @@ x-error-codes:
     description: The sync would replace changes that someone made after the last sync. Get the changes with `GET /v1/agents/configs/{id}/changes`, then sync again with `base_change`.
     status: 409
   - code: branch_unavailable
-    description: An operation deleted the copies of the hidden branch, for example a memory truncate operation. You cannot read the branch or restore it.
+    description: The messages of this branch no longer exist.
     status: 410
   - code: gone
     description: Gone.
@@ -29396,7 +29396,7 @@ x-error-codes:
     description: The phone vendor did not confirm the call or the transfer, so the call can ring. Do not place the call again now.
     status: 503
   - code: memory_unavailable
-    description: The memory store did not delete the data that the request selects. The router deleted nothing. Send the same request again later.
+    description: The memory store is not available. Send the request again later.
     status: 503
   - code: model_failed
     description: The model failed or returned no answer. Start the run again.
@@ -29424,7 +29424,7 @@ x-error-codes:
   - code: cancelled
     description: The caller stopped the request.
   - code: channel_unreachable
-    description: The channel did not reach the user, for example because the user opted out.
+    description: The channel did not reach the user.
   - code: connection_removed
     description: Someone removed the channel connection of the message thread of the task.
   - code: content_filtered
@@ -29444,7 +29444,7 @@ x-error-codes:
   - code: not_in_team
     description: The user who made the task is not in the team of the agent config.
   - code: outside_window
-    description: The person of the WhatsApp thread last wrote more than 24 hours ago, and the router sent no template.
+    description: The WhatsApp 24-hour window is closed, and the router sent no template.
   - code: provider_failed
     description: The provider failed. Send the request again.
   - code: refused
