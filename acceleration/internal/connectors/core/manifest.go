@@ -1056,12 +1056,16 @@ func (m Manifest) problems() error {
 		if !identifier.MatchString(source.Kind) {
 			fail(field+".kind", "%q is not a lowercase identifier", source.Kind)
 		}
-		if _, ok := m.Endpoints[source.Endpoint]; !ok {
-			fail(field+".endpoint", "%q is not a declared endpoint", source.Endpoint)
-		}
-		for _, scheme := range slices.Sorted(maps.Keys(m.SchemeEndpoints)) {
-			if _, ok := m.SchemeEndpoints[scheme][source.Endpoint]; !ok {
-				fail(field+".endpoint", "%q is not declared in scheme_endpoints.%s", source.Endpoint, scheme)
+		if source.Endpoint == CredentialCheck {
+			fail(field+".endpoint", "%q is only for credential checks, not a tool source", source.Endpoint)
+		} else {
+			if _, ok := m.Endpoints[source.Endpoint]; !ok {
+				fail(field+".endpoint", "%q is not a declared endpoint", source.Endpoint)
+			}
+			for _, scheme := range slices.Sorted(maps.Keys(m.SchemeEndpoints)) {
+				if _, ok := m.SchemeEndpoints[scheme][source.Endpoint]; !ok {
+					fail(field+".endpoint", "%q is not declared in scheme_endpoints.%s", source.Endpoint, scheme)
+				}
 			}
 		}
 		headers := map[string]bool{}
@@ -1358,15 +1362,13 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 	if strings.ContainsAny(placeholder.ReplaceAllString(template, ""), "{}") {
 		return stack.Wrap(errors.New("must not have a { or } outside a {name} placeholder"))
 	}
-	if strings.Contains(template, "#") {
-		return stack.Wrap(errors.New("must not have a fragment"))
-	}
-	queryStart := strings.Index(template, "?")
-	if queryStart >= 0 {
-		if !allowQuery {
-			return stack.Wrap(errors.New("must not have a query string"))
+	queryStart := -1
+	if allowQuery {
+		if strings.Contains(template, "#") {
+			return stack.Wrap(errors.New("must not have a fragment"))
 		}
-		if queryStart == len(template)-1 {
+		queryStart = strings.Index(template, "?")
+		if queryStart >= 0 && queryStart == len(template)-1 {
 			return stack.Wrap(errors.New("must not end with an empty query"))
 		}
 	}
@@ -1484,13 +1486,22 @@ func (m Manifest) render(template string, inputs, metadata, extra map[string]str
 	rendered = b.String()
 	// The same shape the egress check accepts (internal/egress): https, a host, no
 	// userinfo, no fragment, and no query except on credential_check (which may carry a
-	// fixed query string).
+	// fixed query string that vars must not add to or alter).
+	var fixedQuery string
+	if allowQuery {
+		_, fixedQuery, _ = strings.Cut(template, "?")
+	}
 	parsed, err := url.Parse(rendered)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		parsed.Fragment != "" || strings.Contains(rendered, "#") ||
-		parsed.ForceQuery || (!allowQuery && parsed.RawQuery != "") {
+		parsed.Fragment != "" || strings.Contains(rendered, "#") || parsed.ForceQuery {
 		if allowQuery {
 			return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo or fragment", rendered))
+		}
+		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", rendered))
+	}
+	if parsed.RawQuery != fixedQuery {
+		if allowQuery {
+			return "", false, stack.Wrap(fmt.Errorf("%q changed the template's query string", rendered))
 		}
 		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", rendered))
 	}

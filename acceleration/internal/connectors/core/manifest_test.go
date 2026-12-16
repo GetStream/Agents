@@ -1923,16 +1923,19 @@ func (s *ManifestSuite) TestCredentialCheckMayCarryAFixedQueryString() {
 	s.Equal("https://acme.example.com/check?scope=read", resolved.Endpoints[CredentialCheck])
 }
 
-// Endpoints other than credential_check refuse a query string, both when written in the template
-// and when a vars entry would add one at Resolve.
+// Endpoints other than credential_check refuse a query string at Resolve, both when written in
+// the template and when a vars entry would add one.
 func (s *ManifestSuite) TestOtherEndpointsRefuseAQueryString() {
-	for role, url := range map[string]string{
+	for role, raw := range map[string]string{
 		"mcp":      "https://mcp.example.com/mcp?a=1",
 		"token":    "https://api.example.com/token?a=1",
 		"api_base": "https://api.example.com/v1?",
 	} {
-		_, err := ParseManifest(minimal("endpoints:\n  " + role + ": " + url + "\n"))
-		s.ErrorContains(err, "endpoints."+role+": must not have a query string", role)
+		parsed, err := ParseManifest(minimal("endpoints:\n  " + role + ": " + raw + "\n"))
+		s.Require().NoError(err, role)
+		_, err = parsed.Resolve("oauth2_code", nil, nil)
+		s.ErrorContains(err, "endpoints."+role, role)
+		s.ErrorContains(err, "is not an https URL without userinfo, query or fragment", role)
 	}
 
 	viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
@@ -1942,6 +1945,64 @@ func (s *ManifestSuite) TestOtherEndpointsRefuseAQueryString() {
 	_, err = viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
 	s.ErrorContains(err, "endpoints.token")
 	s.ErrorContains(err, "is not an https URL without userinfo, query or fragment")
+}
+
+// A tool source cannot point at credential_check, because credential_check may carry a fixed
+// query string and a tool source's base URL must not.
+func (s *ManifestSuite) TestAToolSourceCannotNameCredentialCheck() {
+	for _, kind := range []string{SourceKindMCP, SourceKindHTTP} {
+		extra := "endpoints:\n  credential_check: https://api.example.com/check?a=1\n" +
+			"tool_sources:\n  - kind: " + kind + "\n    endpoint: credential_check\n"
+		if kind == SourceKindHTTP {
+			extra += "    http_tools:\n      - name: list\n        description: List items.\n        method: GET\n        path: /items\n"
+		}
+		_, err := ParseManifest(minimal(extra))
+		s.ErrorContains(err, `tool_sources[0].endpoint: "credential_check" is only for credential checks, not a tool source`, kind)
+	}
+}
+
+// A vars entry cannot add a query string to credential_check or alter the fixed query string
+// written in the template.
+func (s *ManifestSuite) TestCredentialCheckRefusesAVarThatAddsOrChangesTheQueryString() {
+	for name, tc := range map[string]struct {
+		template string
+		val      string
+		want     string
+	}{
+		"adds query to plain template": {
+			template: "https://api.example.com/{path}",
+			val:      "'check?a=1'",
+			want:     "changed the template's query string",
+		},
+		"smuggles query before fixed query": {
+			template: "https://api.example.com/{path}?postal_code=94107&country_code=US",
+			val:      "'retailers?evil=1'",
+			want:     "changed the template's query string",
+		},
+		"smuggles bare question mark before fixed query": {
+			template: "https://api.example.com/{path}?postal_code=94107&country_code=US",
+			val:      "'retailers?'",
+			want:     "changed the template's query string",
+		},
+		"plain var with fixed query passes": {
+			template: "https://api.example.com/{path}?postal_code=94107&country_code=US",
+			val:      "'retailers'",
+		},
+	} {
+		viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
+			"vars:\n  path:\n    from: env\n    values: {prod: " + tc.val + "}\n" +
+			"endpoints:\n  credential_check: " + tc.template + "\n"))
+		s.Require().NoError(err, name)
+
+		resolved, err := viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
+		if tc.want == "" {
+			s.Require().NoError(err, name)
+			s.Equal("https://api.example.com/retailers?postal_code=94107&country_code=US", resolved.Endpoints[CredentialCheck], name)
+			continue
+		}
+		s.ErrorContains(err, "endpoints.credential_check", name)
+		s.ErrorContains(err, tc.want, name)
+	}
 }
 
 // A placeholder after ? in credential_check is refused so no connection input or captured value

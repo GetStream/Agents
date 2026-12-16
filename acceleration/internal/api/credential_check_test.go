@@ -133,6 +133,7 @@ func (s *CredentialCheckSuite) TestATokenTheProviderTakesIsConnected() {
 		s.Empty(validation.Code, line.connector)
 		s.Equal([]string{line.sent + " Bearer " + token}, s.requests(), line.connector)
 		if line.connector == "instacart" {
+			s.Positive(s.mcpCallCount(), "a passing credential check must proceed to list MCP tools")
 			var tools ConnectionTools
 			s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
 			s.Require().Len(tools.Tools, 1)
