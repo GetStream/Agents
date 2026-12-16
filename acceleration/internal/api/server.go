@@ -333,6 +333,10 @@ type Options struct {
 	// (ConnectorOperatorApps reads it from the environment), which Stream staff make one
 	// customer's. Absent, the staff paths say it is not configured.
 	OperatorProviderApps OperatorAppLookup
+	// OperatorClientOffered reports whether this deployment offers its own OAuth client to every
+	// app for a built-in connector (ConnectorOperatorClientOffered reads it from the environment).
+	// If it is nil, connector reads omit operator from client.registration.
+	OperatorClientOffered OperatorClientOffered
 	// TrustedProxies are the ranges this deployment's own proxies sit in, and they decide
 	// how much of X-Forwarded-For is believed when working out who a request is from.
 	// Empty means none of it is, and the connection's own address is used.
@@ -487,9 +491,10 @@ type Server struct {
 	readCallStats  readCallStats
 	callStatsWaits []time.Duration
 	// slackApps and operatorApps serve the provider app paths.
-	slackApps    *slackapps.Client
-	operatorApps OperatorAppLookup
-	trusted      []netip.Prefix
+	slackApps       *slackapps.Client
+	operatorApps    OperatorAppLookup
+	operatorClients OperatorClientOffered
+	trusted         []netip.Prefix
 
 	// connectorTransports is what the validate endpoint reaches a connection's tools through.
 	connectorTransports *core.Transports
@@ -718,6 +723,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		callStatsWaits:     slices.Clone(defaultCallStatsWaits),
 		slackApps:          options.SlackApps,
 		operatorApps:       options.OperatorProviderApps,
+		operatorClients:    options.OperatorClientOffered,
 		trusted:            options.TrustedProxies,
 		upgrader:           newUpgrader(authMode),
 		channels:           options.Channels,

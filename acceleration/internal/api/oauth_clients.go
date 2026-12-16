@@ -534,11 +534,32 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 				return client, ok, nil
 			}
 		}
-		if registration == core.ClientOperator && (m.Channel == nil || m.Channel.Verifier.Secret == core.SecretOperator) {
+		if registration == core.ClientOperator && usesOperatorEnvClient(m.Channel) {
 			return environment(ctx, ref, m, registration)
 		}
 		return oauth2code.Client{}, false, nil
 	}
+}
+
+// OperatorClientOffered reports whether this deployment offers its own OAuth client to every app
+// for a built-in connector.
+type OperatorClientOffered func(m core.Manifest) bool
+
+// ConnectorOperatorClientOffered reads the deployment's environment, as oauth2code.EnvClients
+// does, to report whether this deployment offers an operator OAuth client to every app for a
+// built-in connector. A channel whose events are not signed by the operator's secret never falls
+// back to the environment, so it always reports false.
+func ConnectorOperatorClientOffered(getenv func(string) string) OperatorClientOffered {
+	return func(m core.Manifest) bool {
+		return usesOperatorEnvClient(m.Channel) && m.Client.Env != "" && getenv(m.Client.Env+"_MCP_CLIENT_ID") != ""
+	}
+}
+
+// usesOperatorEnvClient reports whether ConnectorClients falls back to the deployment's
+// environment for the operator's OAuth client, which holds when there is no channel or when the
+// operator's secret signs the channel's events.
+func usesOperatorEnvClient(channel *core.ChannelRule) bool {
+	return channel == nil || channel.Verifier.Secret == core.SecretOperator
 }
 
 // signedByProviderApp is whether the provider signs the channel's events with the secret of
