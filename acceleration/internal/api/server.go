@@ -334,8 +334,12 @@ type Options struct {
 	// customer's. Absent, the staff paths say it is not configured.
 	OperatorProviderApps OperatorAppLookup
 	// OperatorClientOffered reports whether this deployment offers its own OAuth client to every
-	// app for a built-in connector (ConnectorOperatorClientOffered reads it from the environment).
-	// If it is nil, connector reads omit operator from client.registration.
+	// app by default for a built-in connector (ConnectorOperatorClientOffered reads it from the
+	// environment). Connector reads filter client.registration with this check alone, so
+	// client.registration reflects only the deployment-wide default and omits per-app operator
+	// records that Stream staff stored with setOperatorProviderApp. Callers read those per-app
+	// records from GET /v1/agents/connectors/{id}/oauth-client instead. If OperatorClientOffered
+	// is nil, connector reads omit operator from client.registration.
 	OperatorClientOffered OperatorClientOffered
 	// TrustedProxies are the ranges this deployment's own proxies sit in, and they decide
 	// how much of X-Forwarded-For is believed when working out who a request is from.

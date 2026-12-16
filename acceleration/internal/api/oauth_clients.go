@@ -542,7 +542,9 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 }
 
 // OperatorClientOffered reports whether this deployment offers its own OAuth client to every app
-// for a built-in connector.
+// by default for a built-in connector. Connector reads use it to filter client.registration and
+// omit per-app operator records stored with setOperatorProviderApp. Callers read those records
+// from GET /v1/agents/connectors/{id}/oauth-client.
 type OperatorClientOffered func(m core.Manifest) bool
 
 // ConnectorOperatorClientOffered reads the deployment's environment, as oauth2code.EnvClients
