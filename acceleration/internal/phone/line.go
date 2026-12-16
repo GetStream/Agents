@@ -40,7 +40,7 @@ type Line struct {
 }
 
 // Line returns the call operations for one conversation. It looks up the leg VendorCallID
-// names once, so an agent is offered press only on a call it can press on.
+// names once, so an agent is not offered press on a call that has no such leg.
 func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 	line := &Line{service: s, options: options}
 	if options.VendorCallID == "" || s.store == nil {
@@ -48,12 +48,14 @@ func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 	}
 	vendor, err := s.store.CallLegs.Placed(ctx, options.Owner.CustomerID, options.Vendor, options.VendorCallID)
 	if err != nil {
-		// Press is optional, so a short database failure drops the tool and the session still opens.
-		// A cancelled create is the caller leaving, not a store failure.
+		// A short database failure must not cost the call its press tool: SendDigits looks the
+		// leg up again when the agent presses. A cancelled create is the caller leaving, not a
+		// store failure.
 		if !errors.Is(err, context.Canceled) {
-			s.logger.WarnContext(ctx, "could not find the leg of a placed call, so the agent cannot press digits",
+			s.logger.WarnContext(ctx, "could not look up the leg of a placed call; it is looked up again when the agent presses",
 				"app_id", options.Owner.CustomerID, "vendor_call_id", options.VendorCallID, "error", err)
 		}
+		line.placed = true
 		return line
 	}
 	line.options.Vendor, line.placed = vendor, vendor != ""

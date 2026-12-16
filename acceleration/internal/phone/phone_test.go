@@ -301,6 +301,15 @@ func (s *PhoneSuite) TestALineThatWasNotPlacedFromHereCannotPressAnything() {
 	s.ErrorContains(line.SendDigits(s.ctx, "1"), "not placed from here")
 }
 
+func (s *PhoneSuite) TestALineWithNoStoreHasNothingToPressOn() {
+	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
+	s.Require().NoError(err)
+
+	line := service.Line(s.ctx, LineOptions{From: "+15125551234", CallID: "support-line", VendorCallID: "v3:abc"})
+
+	s.False(line.Placed())
+}
+
 func (s *PhoneSuite) TestACallSaysWhatItIsMissing() {
 	// A call is a trunk and a routing rule as well as a leg at the vendor, so it needs
 	// Stream even when the caller supplied everything else.

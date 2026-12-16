@@ -3,6 +3,7 @@
 package phone
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -180,16 +181,63 @@ func (s *OutcomeSuite) TestALineOnALegNobodyPlacedHasNothingToPressOn() {
 	s.False(line.Placed())
 }
 
-// A failed read of the legs costs the session its press tool, not the session.
-func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadHasNothingToPressOn() {
+// A failed read of the legs keeps the press tool: the leg is looked up again when the agent presses.
+func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadStillPressesOnTheLeg() {
 	placed := s.place()
+	late, cancel := context.WithDeadline(s.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	line := s.service.Line(late, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Require().NoError(line.SendDigits(s.ctx, "12"))
+	s.Equal([]string{placed.VendorCallID + ":12"}, s.vendor.pressed)
+}
+
+func (s *OutcomeSuite) TestALineWhoseCreateWasCancelledLogsNothing() {
+	var logged bytes.Buffer
+	s.service.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	placed := s.place()
+	logged.Reset()
 	ended, cancel := context.WithCancel(s.ctx)
 	cancel()
 	line := s.service.Line(ended, LineOptions{
 		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
 	})
 
-	s.False(line.Placed())
+	s.True(line.Placed())
+	s.NotContains(logged.String(), "could not look up the leg")
+}
+
+func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadIsLoggedAtWarn() {
+	var logged bytes.Buffer
+	s.service.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	placed := s.place()
+	late, cancel := context.WithDeadline(s.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	line := s.service.Line(late, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Contains(logged.String(), `level=WARN msg="could not look up the leg of a placed call`)
+}
+
+// A leg of another vendor with the same id, opened after the line was made, is not pressed on.
+func (s *OutcomeSuite) TestALinePressesOnTheVendorItFound() {
+	placed := s.place()
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+	_, err := s.store.CallLegs.Open(s.ctx, &store.CallLeg{
+		CustomerID: s.customer, CallType: "default", CallID: "call-" + uuid.NewString(),
+		Vendor: "twilio", VendorCallID: placed.VendorCallID, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: s.e164,
+	})
+	s.Require().NoError(err)
+
+	s.Require().NoError(line.SendDigits(s.ctx, "1"))
+	s.Equal([]string{placed.VendorCallID + ":1"}, s.vendor.pressed)
 }
 
 // place places a call from the suite's number.
