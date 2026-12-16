@@ -107,6 +107,22 @@ type Recording struct {
 	Source stt.Recording
 }
 
+// Check refuses a recording sent to a live-call model, or to a live-call shortcut that has no
+// recorded shortcut for its languages.
+func (r *Recordings) Check(recording Recording) error {
+	_, err := r.target(recording)
+	return err
+}
+
+// target is the target a recording goes to: a live-call shortcut becomes its recorded one.
+func (r *Recordings) target(recording Recording) (string, error) {
+	// A priority list is held to the batch half by Realtime in Transcribe; a single target is not.
+	if len(recording.Options.Providers) > 0 {
+		return recording.Options.Target, nil
+	}
+	return r.Config().Recorded(recording.Options.Target, recording.Options.Languages)
+}
+
 // Transcribe selects a provider and transcribes the whole recording, falling back to the
 // next candidate when one fails to start.
 //
@@ -116,13 +132,9 @@ func (r *Recordings) Transcribe(
 	ctx context.Context,
 	recording Recording,
 ) (stt.Transcription, routing.ProviderConfig, error) {
-	// A priority list is held to the batch half by Realtime below; a single target is not.
-	target := recording.Options.Target
-	if len(recording.Options.Providers) == 0 {
-		var err error
-		if target, err = r.Config().Recorded(target, recording.Options.Languages); err != nil {
-			return stt.Transcription{}, routing.ProviderConfig{}, err
-		}
+	target, err := r.target(recording)
+	if err != nil {
+		return stt.Transcription{}, routing.ProviderConfig{}, err
 	}
 	request := routing.Request{
 		CustomerID:    recording.CustomerID,

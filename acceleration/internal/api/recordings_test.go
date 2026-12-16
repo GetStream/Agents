@@ -126,6 +126,19 @@ func (s *RecordingsSuite) TestAnOutputFormatNobodyRendersIsRefusedBeforeTheJobRu
 	s.Contains(failure, "vtt")
 }
 
+func (s *RecordingsSuite) TestARecordingPinnedToALiveCallModelIsRefusedWithWhereToSendIt() {
+	for name, body := range map[string]map[string]any{
+		"stored": {"source": map[string]any{"url": "https://example.test/call.mp3"}, "options": map[string]any{"target": "stub/stub-model"}},
+		"inline": {"inline": true, "source": map[string]any{"audio": "YXVkaW8="}, "options": map[string]any{"target": "stub/stub-model"}},
+	} {
+		status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/stt/recordings", body)
+
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Equal(errcode.InvalidRequest, failure.Code, name)
+		s.Contains(failure.Message, `the model "stub/stub-model" is for live calls: for a recording, use "en-recorded"`, name)
+	}
+}
+
 func (s *RecordingsSuite) TestATextIsSpokenIntoOneFileAndReadBack() {
 	var accepted Speech
 	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/tts/recordings",
