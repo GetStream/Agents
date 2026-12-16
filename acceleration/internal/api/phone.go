@@ -634,8 +634,12 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 		return nil, vendorCallNotFound(request.VendorCallId)
 	}
 	if errors.Is(err, phone.ErrNotImplemented) {
-		// The vendor may be left empty and taken from the leg, so the message names none.
-		return nil, notConfigured("telephony", "the router cannot press digits on calls of this vendor")
+		// The vendor may be left empty and taken from the leg; then the message names none.
+		if request.Body.Vendor == "" {
+			return nil, notConfigured("telephony", "the router cannot press digits on calls of this vendor")
+		}
+		return nil, notConfigured("telephony", fmt.Sprintf("the router cannot press digits on calls of the vendor %q",
+			quote.Value(request.Body.Vendor)))
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
