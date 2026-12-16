@@ -483,8 +483,12 @@ type Agent struct {
 	departed map[string]time.Time
 	// keyTurn is the turn of the last key reply, of anybody in the call (keypad.go).
 	keyTurn string
-	// sessionsOf holds the sessions of each user who joined, by user id. An empty set means the
-	// user left and has no session in the call, so a key from that user came after they left.
+	// nativeKeysAsked holds keys from when a key turn is sent to a speech-to-speech model until
+	// the model starts its reply (keypad.go).
+	nativeKeysAsked bool
+	// sessionsOf holds the sessions of each user seen to join or leave, by user id. An empty set
+	// means the user left and has no session in the call, so a key from that user came after
+	// they left.
 	sessionsOf map[string]map[string]bool
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time
@@ -1111,7 +1115,7 @@ func (a *Agent) RespondTo(ctx context.Context, text string, images []llm.ImagePa
 		return "", err
 	}
 	if a.native() {
-		return "", a.respondNative(ctx, text, images)
+		return "", a.respondNative(ctx, text, images, stt.Participant{ID: typedCaller})
 	}
 	text, undo, err := a.attachDocument(ctx, text)
 	if err != nil {
@@ -1942,16 +1946,22 @@ func (a *Agent) consumeRoster(roster Roster) {
 	}
 }
 
+// sessionsLocked returns the set of sessions of the user, and starts it if it is not there.
+// The caller holds a.mu.
+func (a *Agent) sessionsLocked(userID string) map[string]bool {
+	if a.sessionsOf[userID] == nil {
+		a.sessionsOf[userID] = map[string]bool{}
+	}
+	return a.sessionsOf[userID]
+}
+
 // attend reports one arrival or departure.
 func (a *Agent) attend(attendance Attendance) {
 	if attendance.Joined {
 		a.carried.attended.Store(true)
 		a.mu.Lock()
 		delete(a.departed, attendance.Participant.ID)
-		if a.sessionsOf[attendance.Participant.UserID] == nil {
-			a.sessionsOf[attendance.Participant.UserID] = map[string]bool{}
-		}
-		a.sessionsOf[attendance.Participant.UserID][attendance.Participant.ID] = true
+		a.sessionsLocked(attendance.Participant.UserID)[attendance.Participant.ID] = true
 		a.mu.Unlock()
 		a.logger.Debug("a participant joined",
 			"participant", attendance.Participant.UserID)
@@ -1970,7 +1980,8 @@ func (a *Agent) attend(attendance Attendance) {
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
-	delete(a.sessionsOf[attendance.Participant.UserID], attendance.Participant.ID)
+	// A leave can come with no join before it, and still says the user has no session.
+	delete(a.sessionsLocked(attendance.Participant.UserID), attendance.Participant.ID)
 	listener := a.listeners[attendance.Participant.ID]
 	delete(a.unheardCallers, attendance.Participant.ID)
 	if a.missed.participant == attendance.Participant.ID {

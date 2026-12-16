@@ -63,11 +63,11 @@ func (s *KeypadSuite) collecting(endKey string) *keypad {
 		endKey:  endKey,
 		wait:    2 * time.Second,
 		pressed: func(participant stt.Participant) { k.firsts <- participant },
-		entered: func(participant stt.Participant, digits string) bool {
+		entered: func(participant stt.Participant, entries []string) bool {
 			if k.busy.Load() {
 				return false
 			}
-			k.entries <- entry{participant: participant, digits: digits, at: time.Now()}
+			k.entries <- entry{participant: participant, digits: strings.Join(entries, " "), at: time.Now()}
 			return true
 		},
 	}
@@ -119,9 +119,10 @@ func (s *KeypadSuite) TestTheEndKeySendsTheEntryAtOnce() {
 	})
 }
 
-// An entry the agent cannot take yet stays open: the keys pressed meanwhile join it, and the
-// whole of it is sent once, when the agent takes it.
-func (s *KeypadSuite) TestAnEntryNotTakenYetGathersTheKeysPressedMeanwhile() {
+// Entries the agent cannot take yet are held, and the entries ended meanwhile join them. They
+// stay apart, so an account number and a PIN typed ahead are not one number, and all of them
+// are sent at once, when the agent takes them.
+func (s *KeypadSuite) TestEntriesNotTakenYetAreSentTogetherAndApart() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
 		defer k.stop()
@@ -136,8 +137,84 @@ func (s *KeypadSuite) TestAnEntryNotTakenYetGathersTheKeysPressedMeanwhile() {
 		time.Sleep(keysRetry)
 
 		sent := k.sent()
-		s.Require().Len(sent, 1, "one entry for all the keys")
-		s.Equal("123", sent[0].digits)
+		s.Require().Len(sent, 1, "one turn for the entries held")
+		s.Equal("12 3", sent[0].digits)
+	})
+}
+
+// Keys of an entry not ended yet are not sent with the entries held: they wait for their own
+// end.
+func (s *KeypadSuite) TestAnEntryStillOpenIsNotSentWithTheEntriesHeld() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		k.press(s.alice, "1#")
+		k.press(s.alice, "2")
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1, "the held entry was never sent")
+		s.Equal("1", sent[0].digits)
+
+		time.Sleep(2 * time.Second)
+		sent = k.sent()
+		s.Require().Len(sent, 1, "the open entry was never sent at its wait")
+		s.Equal("2", sent[0].digits)
+	})
+}
+
+// A later entry that names only the user does not take away the session of entries held.
+func (s *KeypadSuite) TestHeldEntriesKeepTheSessionOfAnEarlierEntry() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		k.press(s.alice, "1#")
+		k.press(stt.Participant{UserID: s.alice.UserID}, "2#")
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal(s.alice, sent[0].participant)
+	})
+}
+
+// A key that names only the user does not take away the session of the entry it joins.
+func (s *KeypadSuite) TestAnEntryKeepsItsSessionWhenALaterKeyNamesOnlyTheUser() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+
+		k.press(s.alice, "1")
+		k.press(stt.Participant{UserID: s.alice.UserID}, "2#")
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal(s.alice, sent[0].participant)
+	})
+}
+
+// Entries held from a key from before the person was reported take the person from a later
+// entry, which names their session.
+func (s *KeypadSuite) TestHeldEntriesTakeThePersonFromALaterEntry() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		k.press(stt.Participant{UserID: "alice"}, "1#")
+		k.press(s.alice, "2#")
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal(s.alice, sent[0].participant)
 	})
 }
 
@@ -354,12 +431,15 @@ func (s *AgentSuite) TestTheKeysAPersonPressesAreATurnOfTheirs() {
 		s.Require().Len(said, 1, "one turn for the whole entry")
 		s.Equal("[pressed on the phone keypad: 42]", said[0],
 			"the brackets tell the model the keys were pressed, not said; the end key is not a digit")
-		responding, ok := firstOf[Responding](s.reported())
-		s.Require().True(ok)
+		s.eventually(func() bool {
+			_, responding := firstOf[Responding](s.reported())
+			_, heard := firstOf[Heard](s.reported())
+			return responding && heard
+		}, "the turn was never reported")
+		responding, _ := firstOf[Responding](s.reported())
 		s.Equal(caller, responding.Participant, "the turn is the caller's, not a typed one")
-		heard, ok := firstOf[Heard](s.reported())
-		s.Require().True(ok, "the transcript takes a caller's line from Heard")
-		s.Equal(caller, heard.Participant)
+		heard, _ := firstOf[Heard](s.reported())
+		s.Equal(caller, heard.Participant, "the transcript takes a caller's line from Heard")
 	})
 }
 
@@ -457,6 +537,70 @@ func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterTheCallerLeftIsNotAnswered() {
 	})
 }
 
+// A key that names only the user of a session still in the call is answered.
+func (s *AgentSuite) TestAKeyNamedOnlyByUserOfACallerInTheCallIsAnswered() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		s.edge.attending <- Attendance{Participant: caller, Joined: true}
+		synctest.Wait()
+
+		pressing(keys, stt.Participant{UserID: caller.UserID}, "7#")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the key was never answered")
+	})
+}
+
+// A leave can come with no join before it. A key that names only that user came after they
+// left.
+func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterALeaveWithNoJoinIsNotAnswered() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		s.edge.attending <- Attendance{Participant: caller, Joined: false}
+		synctest.Wait()
+
+		pressing(keys, stt.Participant{UserID: caller.UserID}, "7#")
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+
+		s.Empty(s.model.requests(), "nobody is there to hear the answer")
+	})
+}
+
+// Keys pressed after a session left are dropped, and do not go with the keys of the person's
+// next session.
+func (s *AgentSuite) TestKeysOfASessionThatLeftAreNotAnsweredWhenThePersonComesBack() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		first := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		s.edge.attending <- Attendance{Participant: first, Joined: true}
+		synctest.Wait()
+		s.edge.attending <- Attendance{Participant: first, Joined: false}
+		synctest.Wait()
+		pressing(keys, first, "7#")
+		synctest.Wait()
+
+		second := stt.Participant{ID: "session-2", UserID: first.UserID}
+		s.edge.attending <- Attendance{Participant: second, Joined: true}
+		synctest.Wait()
+		pressing(keys, second, "8#")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the keys of the new session were never answered")
+		var text string
+		for _, message := range s.model.requests()[0].Input {
+			if message.Role == llm.User {
+				text += message.Content
+			}
+		}
+		s.Contains(text, "[pressed on the phone keypad: 8]")
+		s.NotContains(text, "[pressed on the phone keypad: 7]", "a key pressed after the session left was answered")
+	})
+}
+
 // A key can come before the event that reports the person who pressed it, so a key that
 // names only a user who has not joined yet is answered.
 func (s *AgentSuite) TestAKeyOfSomebodyNotReportedYetIsAnswered() {
@@ -537,7 +681,7 @@ func (s *AgentSuite) TestKeysPressedWhileTheModelWritesTheirReplyAreAnsweredAfte
 				last = message.Content
 			}
 		}
-		s.Equal(keysText("2"), last, "the second request answers the second entry")
+		s.Equal("[pressed on the phone keypad: 2]", last, "the second request answers the second entry")
 	})
 }
 
@@ -621,6 +765,76 @@ func (s *AgentSuite) TestANativeModelGetsTheKeysAsATurn() {
 
 	item := s.nativeFrame(peer, "conversation.item.create")
 	s.Contains(string(item["item"]), "[pressed on the phone keypad: 42]")
+	s.nativeFrame(peer, "response.create")
+}
+
+// On a speech-to-speech model too, the keys are a turn of the person who pressed them.
+func (s *AgentSuite) TestANativeKeyTurnIsThePersonsWhoPressedTheKeys() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+
+	pressing(keys, caller, "42#")
+	s.nativeFrame(peer, "response.create")
+
+	s.Eventually(func() bool { _, ok := firstOf[Heard](s.reported()); return ok }, time.Second, time.Millisecond)
+	heard, _ := firstOf[Heard](s.reported())
+	s.Equal(caller, heard.Participant, "the transcript names the person, not a typed caller")
+}
+
+// Entries pressed while a speech-to-speech model has not started or not finished the reply to
+// earlier keys wait for that reply, and then go to the model as one turn.
+func (s *AgentSuite) TestEntriesPressedBeforeANativeKeyReplyEndsAreOneTurnAfterIt() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	pressing(keys, caller, "1#")
+	s.nativeFrame(peer, "response.create")
+
+	pressing(keys, caller, "2#")
+	pressing(keys, caller, "3#")
+	s.Zero(s.nativeFramesWithin(peer, "response.create", 600*time.Millisecond),
+		"a turn started before the model started its reply")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.Zero(s.nativeFramesWithin(peer, "response.create", 600*time.Millisecond),
+		"a turn started while the reply was open")
+
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	item := s.nativeFrame(peer, "conversation.item.create")
+	s.Contains(string(item["item"]), "[pressed on the phone keypad: 2] [pressed on the phone keypad: 3]")
+	s.nativeFrame(peer, "response.create")
+}
+
+// A key turn the model refuses never starts a reply, so it does not hold the keys after it.
+func (s *AgentSuite) TestKeysAfterANativeKeyTurnTheModelRefusedAreAnswered() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	pressing(keys, caller, "1#")
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_value","message":"refused"}}`)
+	s.Eventually(func() bool { return countOf[Error](s.reported()) == 1 }, time.Second, time.Millisecond)
+
+	pressing(keys, caller, "2#")
+
+	s.nativeFrame(peer, "response.create")
+}
+
+// A key turn lost with its session never starts a reply, so it does not hold the keys on the
+// session that replaces it.
+func (s *AgentSuite) TestKeysAfterANativeKeyTurnLostWithItsSessionAreAnswered() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	pressing(keys, caller, "1#")
+	s.nativeFrame(peer, "response.create")
+	old := s.agent.speech()
+	_ = peer.conn.Close()
+	select {
+	case peer.conn = <-peer.next:
+	case <-time.After(settleFor):
+		s.FailNow("the lost session was never replaced")
+	}
+	s.Eventually(func() bool { return !s.agent.switching.Load() && s.agent.speech() != old }, settleFor, time.Millisecond)
+
+	pressing(keys, caller, "2#")
+
 	s.nativeFrame(peer, "response.create")
 }
 

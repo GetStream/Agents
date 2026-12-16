@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -24,12 +25,12 @@ type keyEntries struct {
 	wait   time.Duration
 	// pressed is called with the person when they press the first key of an entry.
 	pressed func(participant stt.Participant)
-	// entered is given each entry as it ends. It returns false to keep the entry open: the
-	// keys pressed meanwhile join it, and it is offered again after keysRetry.
-	entered func(participant stt.Participant, digits string) bool
+	// entered is given a person's ended entries, in order. It returns false to hold them: the
+	// entries that end meanwhile join them, and they are offered again after keysRetry.
+	entered func(participant stt.Participant, entries []string) bool
 }
 
-// keysRetry is how soon an entry the agent did not take yet is offered again.
+// keysRetry is how soon entries the agent did not take yet are offered again.
 const keysRetry = 250 * time.Millisecond
 
 // keyEntry is the keys one person has pressed so far.
@@ -39,10 +40,18 @@ type keyEntry struct {
 	due         time.Time
 }
 
-// collect runs until keys closes. An entry still open then is dropped, since the call is
-// over and nobody hears an answer to it.
+// heldEntries are the ended entries of one person that the agent did not take yet.
+type heldEntries struct {
+	participant stt.Participant
+	entries     []string
+	due         time.Time
+}
+
+// collect runs until keys closes. Entries still open or held then are dropped, since the call
+// is over and nobody hears an answer to them.
 func (k keyEntries) collect(keys <-chan KeyPress) {
 	open := map[string]*keyEntry{}
+	held := map[string]*heldEntries{}
 	timer := time.NewTimer(k.wait)
 	timer.Stop()
 	defer timer.Stop()
@@ -52,13 +61,19 @@ func (k keyEntries) collect(keys <-chan KeyPress) {
 			if !ok {
 				return
 			}
-			k.press(open, key)
+			k.press(open, held, key)
 		case <-timer.C:
 			now := time.Now()
 			for person, entry := range open {
 				if !now.Before(entry.due) {
 					delete(open, person)
-					k.enter(open, entry)
+					k.end(held, entry)
+				}
+			}
+			for person, waiting := range held {
+				if !now.Before(waiting.due) {
+					delete(held, person)
+					k.offer(held, waiting)
 				}
 			}
 		}
@@ -68,13 +83,18 @@ func (k keyEntries) collect(keys <-chan KeyPress) {
 				next = entry.due
 			}
 		}
+		for _, waiting := range held {
+			if next.IsZero() || waiting.due.Before(next) {
+				next = waiting.due
+			}
+		}
 		if !next.IsZero() {
 			timer.Reset(time.Until(next))
 		}
 	}
 }
 
-func (k keyEntries) press(open map[string]*keyEntry, key KeyPress) {
+func (k keyEntries) press(open map[string]*keyEntry, held map[string]*heldEntries, key KeyPress) {
 	person := key.Participant.UserID
 	entry := open[person]
 	if entry == nil {
@@ -92,20 +112,34 @@ func (k keyEntries) press(open map[string]*keyEntry, key KeyPress) {
 		if entry.digits == "" {
 			entry.digits = key.Digit
 		}
-		k.enter(open, entry)
+		k.end(held, entry)
 		return
 	}
 	entry.digits += key.Digit
 	entry.due = time.Now().Add(k.wait)
 }
 
-// enter gives an ended entry to entered, or opens it again if entered does not take it yet.
-func (k keyEntries) enter(open map[string]*keyEntry, entry *keyEntry) {
-	if k.entered(entry.participant, entry.digits) {
+// end gives an ended entry to entered. While the person has entries held, it joins them, so
+// the entries go to the agent in the order the person pressed them.
+func (k keyEntries) end(held map[string]*heldEntries, entry *keyEntry) {
+	waiting := held[entry.participant.UserID]
+	if waiting == nil {
+		k.offer(held, &heldEntries{participant: entry.participant, entries: []string{entry.digits}})
 		return
 	}
-	entry.due = time.Now().Add(keysRetry)
-	open[entry.participant.UserID] = entry
+	waiting.entries = append(waiting.entries, entry.digits)
+	if entry.participant.ID != "" {
+		waiting.participant = entry.participant
+	}
+}
+
+// offer gives held entries to entered, or holds them again if entered does not take them yet.
+func (k keyEntries) offer(held map[string]*heldEntries, waiting *heldEntries) {
+	if k.entered(waiting.participant, waiting.entries) {
+		return
+	}
+	waiting.due = time.Now().Add(keysRetry)
+	held[waiting.participant.UserID] = waiting
 }
 
 // consumeKeys answers each entry of keys a person presses as a turn of theirs.
@@ -132,10 +166,10 @@ func (a *Agent) keyPressed(participant stt.Participant) {
 	a.perform(Action{Kind: ActInterrupt, Participant: participant, Interruption: interruption{cause: causeKeys}})
 }
 
-// keysEntered answers an entry of keys as a turn of the person who pressed them, unless they
-// left the call. It does not take the entry while the model writes a key reply, so people who
-// keep pressing keys start one request at a time.
-func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
+// keysEntered answers a person's entries of keys as a turn of theirs, unless they left the
+// call. It does not take them while the model writes a key reply, so people who keep pressing
+// keys start one request at a time.
+func (a *Agent) keysEntered(participant stt.Participant, entries []string) bool {
 	if a.writingKeyReply() {
 		return false
 	}
@@ -143,17 +177,27 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 	_, left := a.departed[participant.ID]
 	if participant.ID == "" {
 		// The edge names by user only a person it has not reported yet, or one who left.
-		sessions, joined := a.sessionsOf[participant.UserID]
-		left = joined && len(sessions) == 0
+		sessions, seen := a.sessionsOf[participant.UserID]
+		left = seen && len(sessions) == 0
 	}
 	a.mu.Unlock()
 	if left {
 		return true
 	}
-	text := keysText(digits)
+	text := keysText(entries)
 	if a.native() {
-		if err := a.respondNative(a.ctx, text, nil); err != nil && !errors.Is(err, errNotJoined) {
-			a.fail(err, "sts")
+		// The reply starts only when the model says so, and keys must not ask for another
+		// before then.
+		a.mu.Lock()
+		a.nativeKeysAsked = true
+		a.mu.Unlock()
+		if err := a.respondNative(a.ctx, text, nil, participant); err != nil {
+			a.mu.Lock()
+			a.nativeKeysAsked = false
+			a.mu.Unlock()
+			if !errors.Is(err, errNotJoined) {
+				a.fail(err, "sts")
+			}
 		}
 		return true
 	}
@@ -170,18 +214,26 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 }
 
 // writingKeyReply reports whether the model is writing a key reply. A speech-to-speech model
-// does not tell which reply answers the keys, so any reply it writes counts.
+// does not tell which reply answers the keys, so any reply it writes counts, and so does a key
+// turn it has not started yet.
 func (a *Agent) writingKeyReply() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.generating {
-		return false
+	if a.native() {
+		return a.generating || a.nativeKeysAsked
 	}
-	return a.native() || (a.keyTurn != "" && a.speakingTurn == a.keyTurn)
+	return a.generating && a.keyTurn != "" && a.speakingTurn == a.keyTurn
 }
 
-// keysText is an entry of keys as the model reads it. The brackets say that the person
-// pressed the keys and did not say them.
-func keysText(digits string) string {
-	return "[pressed on the phone keypad: " + digits + "]"
+// keysText is entries of keys as the model reads them. The brackets say that the person pressed
+// the keys and did not say them, and keep apart entries the person ended one after another.
+func keysText(entries []string) string {
+	var text strings.Builder
+	for i, digits := range entries {
+		if i > 0 {
+			text.WriteString(" ")
+		}
+		text.WriteString("[pressed on the phone keypad: " + digits + "]")
+	}
+	return text.String()
 }
