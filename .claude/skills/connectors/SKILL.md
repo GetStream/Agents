@@ -130,11 +130,14 @@ only after its next consent or token save.
 
 A `salesforce` connection signs in a person (`oauth2_code`). Salesforce's MCP server takes only a
 token with the `mcp_api` scope: a client credentials token gets 401, and a sign-in without
-`mcp_api` gets 403 (AI-5098). So the OAuth client, Stream's or the app's own, must be an External
+`mcp_api` gets 403 (AI-5098). So the OAuth client, the customer's own, must be an External
 Client App that has `mcp_api`. Salesforce does not let you add that scope to a new app by hand in
 Setup ([setup overview](https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/setup-overview.md)).
 Register an agent in Salesforce's Headless Toolkit App, which creates the app with `mcp_api`, or
-use an app that already has it. Since revision 5 a connection with `oauth2_client_credentials` is
+use an app that already has it; that app works only until December 8, 2027, and after that only
+registered agents connect. The org's admin must also turn the server on: hosted MCP servers are
+off by default, and SObject All is enabled in Setup > API Catalog > MCP Servers (seen live on
+2026-12-16, AI-5098). Since revision 5 a connection with `oauth2_client_credentials` is
 refused with a 400. A connection made on revision 4 keeps that scheme, and Salesforce's MCP server
 still refuses its token.
 

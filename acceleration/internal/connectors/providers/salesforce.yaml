@@ -25,7 +25,9 @@
 #   [setup] https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/setup-overview.md,
 #          read for AI-5098 on December 16, 2026: «You can't create a new External Client App
 #          with the MCP scope by hand». A new client comes from registering an agent in
-#          Salesforce's Headless Toolkit App, which creates the app with mcp_api.
+#          Salesforce's Headless Toolkit App, which creates the app with mcp_api. The same
+#          page: an existing External Client App with the MCP scope keeps working until
+#          December 8, 2027, and after that only registered agents connect.
 #   [reads] https://developer.salesforce.com/docs/platform/hosted-mcp-servers/references/reference/sobject-reads.html
 #          and .../sobject-all.html, read in a browser on December 16, 2026 (a plain fetch
 #          answered 403). SObject Reads lists getObjectSchema, soqlQuery, find, getUserInfo,
@@ -92,7 +94,12 @@ client:
   # The app must have the mcp_api scope, since only mcp_api opens the MCP server ([live]).
   # Setup cannot add that scope to a new app by hand, so the client is the app that the
   # Headless Toolkit App's agent registration creates, or an app that already has mcp_api
-  # ([setup]).
+  # ([setup]). An app that already has it works only until December 8, 2027: after that
+  # Salesforce blocks External Client Apps with the MCP scope, and only registered agents
+  # connect ([setup]).
+  # The org's admin must also turn on the server: hosted MCP servers are off by default, and
+  # SObject All is enabled in Setup > API Catalog > MCP Servers ([live], December 16, 2026,
+  # a Developer Edition org).
   registration: [customer]
   # No auth_method: [oidc] lists client_secret_basic and client_secret_post, so oauth2_code
   # takes basic for a client with a secret and none for one without, which PKCE allows
