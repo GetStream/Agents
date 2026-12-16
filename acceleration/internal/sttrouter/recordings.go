@@ -107,16 +107,18 @@ type Recording struct {
 	Source stt.Recording
 }
 
-// Check refuses a recording sent to a live-call model, or to a live-call shortcut that has no
-// recorded shortcut for its languages.
+// Check returns an error when a recording goes to a live-call model, or to a live-call shortcut
+// that has no recorded shortcut for its languages.
 func (r *Recordings) Check(recording Recording) error {
-	_, err := r.target(recording)
+	_, err := r.resolveTarget(recording)
 	return err
 }
 
-// target is the target that a recording goes to. A live-call shortcut becomes its recorded shortcut.
-func (r *Recordings) target(recording Recording) (string, error) {
-	// A priority list is held to the batch half by Realtime in Transcribe; a single target is not.
+// resolveTarget returns the model or shortcut that the router uses for a recording. It changes a
+// live-call shortcut to the recorded shortcut for the same languages. It returns an error for a
+// live-call model, or for a live-call shortcut that has no recorded shortcut.
+func (r *Recordings) resolveTarget(recording Recording) (string, error) {
+	// In Transcribe, Realtime limits a priority list to the batch half. It does not limit a single target.
 	if len(recording.Options.Providers) > 0 {
 		return recording.Options.Target, nil
 	}
@@ -132,7 +134,7 @@ func (r *Recordings) Transcribe(
 	ctx context.Context,
 	recording Recording,
 ) (stt.Transcription, routing.ProviderConfig, error) {
-	target, err := r.target(recording)
+	target, err := r.resolveTarget(recording)
 	if err != nil {
 		return stt.Transcription{}, routing.ProviderConfig{}, err
 	}
