@@ -1897,3 +1897,104 @@ func (s *ManifestSuite) TestAManifestWithoutSandboxMarshalsAndResolvesWithoutIt(
 	s.Require().NoError(err)
 	s.Nil(resolved.Sandbox)
 }
+
+// credential_check may carry a fixed query string, both plain and after a path placeholder,
+// and in scheme_endpoints too.
+func (s *ManifestSuite) TestCredentialCheckMayCarryAFixedQueryString() {
+	plain, err := ParseManifest(minimal("endpoints:\n  credential_check: https://api.example.com/v1/retailers?postal_code=94107&country_code=US\n"))
+	s.Require().NoError(err)
+	resolved, err := plain.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+	s.Equal("https://api.example.com/v1/retailers?postal_code=94107&country_code=US", resolved.Endpoints[CredentialCheck])
+
+	withPath, err := ParseManifest(minimal("inputs:\n  - name: account\n    pattern: '[0-9]+'\n" +
+		"endpoints:\n  credential_check: https://api.example.com/v1/{account}/profile?fields=id\n"))
+	s.Require().NoError(err)
+	resolved, err = withPath.Resolve("oauth2_code", map[string]string{"account": "42"}, nil)
+	s.Require().NoError(err)
+	s.Equal("https://api.example.com/v1/42/profile?fields=id", resolved.Endpoints[CredentialCheck])
+
+	perScheme, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n" +
+		"    mcp: https://mcp.example.com/mcp\n    credential_check: https://{org}/check?scope=read\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.Require().NoError(err)
+	resolved, err = perScheme.Resolve("oauth2_client_credentials", map[string]string{"org": "acme.example.com"}, nil)
+	s.Require().NoError(err)
+	s.Equal("https://acme.example.com/check?scope=read", resolved.Endpoints[CredentialCheck])
+}
+
+// Endpoints other than credential_check refuse a query string, both when written in the template
+// and when a vars entry would add one at Resolve.
+func (s *ManifestSuite) TestOtherEndpointsRefuseAQueryString() {
+	for role, url := range map[string]string{
+		"mcp":      "https://mcp.example.com/mcp?a=1",
+		"token":    "https://api.example.com/token?a=1",
+		"api_base": "https://api.example.com/v1?",
+	} {
+		_, err := ParseManifest(minimal("endpoints:\n  " + role + ": " + url + "\n"))
+		s.ErrorContains(err, "endpoints."+role+": must not have a query string", role)
+	}
+
+	viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
+		"vars:\n  path:\n    from: env\n    values: {prod: 'check?a=1'}\n" +
+		"endpoints:\n  token: https://api.example.com/{path}\n"))
+	s.Require().NoError(err)
+	_, err = viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
+	s.ErrorContains(err, "endpoints.token")
+	s.ErrorContains(err, "is not an https URL without userinfo, query or fragment")
+}
+
+// A placeholder after ? in credential_check is refused so no connection input or captured value
+// can sit in the query string, and a captured value directly before ? is still refused as in the host.
+func (s *ManifestSuite) TestCredentialCheckRefusesAPlaceholderInItsQueryString() {
+	for name, body := range map[string]string{
+		"input": "inputs:\n  - name: account\n    pattern: '[0-9]+'\n" +
+			"endpoints:\n  credential_check: https://api.example.com/check?account={account}\n",
+		"capture": "capture:\n  - name: account\n    from: token_response\n    path: $.account\n" +
+			"endpoints:\n  credential_check: https://api.example.com/check?account={metadata.account}\n",
+		"var": "inputs:\n  - name: env\n    enum: [prod]\n" +
+			"vars:\n  code:\n    from: env\n    values: {prod: US}\n" +
+			"endpoints:\n  credential_check: https://api.example.com/check?country={code}\n",
+	} {
+		_, err := ParseManifest(minimal(body))
+		s.ErrorContains(err, "is in the query string: a query string must be fixed", name)
+	}
+
+	_, err := ParseManifest(minimal("capture:\n  - name: region\n    from: token_response\n    path: $.region\n" +
+		"endpoints:\n  credential_check: https://{metadata.region}?a=1\n"))
+	s.ErrorContains(err, "endpoints.credential_check: {metadata.region} is in the host")
+}
+
+// credential_check still refuses an empty trailing ?, a fragment, and userinfo.
+func (s *ManifestSuite) TestCredentialCheckRefusesAnEmptyQueryOrFragmentOrUserinfo() {
+	_, err := ParseManifest(minimal("endpoints:\n  credential_check: https://api.example.com/check?\n"))
+	s.ErrorContains(err, "endpoints.credential_check: must not end with an empty query")
+
+	for _, raw := range []string{
+		"https://api.example.com/check?a=1#top",
+		"https://api.example.com/check#",
+	} {
+		_, err := ParseManifest(minimal("endpoints:\n  credential_check: " + raw + "\n"))
+		s.ErrorContains(err, "endpoints.credential_check: must not have a fragment", raw)
+	}
+
+	withUserinfo, err := ParseManifest(minimal("endpoints:\n  credential_check: https://user:pass@api.example.com/check?a=1\n"))
+	s.Require().NoError(err)
+	_, err = withUserinfo.Resolve("oauth2_code", nil, nil)
+	s.ErrorContains(err, "endpoints.credential_check")
+	s.ErrorContains(err, "is not an https URL without userinfo or fragment")
+
+	for name, val := range map[string]string{
+		"trailing question mark": "'check?'",
+		"empty fragment":         "'check?a=1#'",
+		"fragment":               "'check?a=1#top'",
+	} {
+		viaVar, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod]\n" +
+			"vars:\n  path:\n    from: env\n    values: {prod: " + val + "}\n" +
+			"endpoints:\n  credential_check: https://api.example.com/{path}\n"))
+		s.Require().NoError(err, name)
+		_, err = viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
+		s.ErrorContains(err, "endpoints.credential_check", name)
+		s.ErrorContains(err, "is not an https URL without userinfo or fragment", name)
+	}
+}
