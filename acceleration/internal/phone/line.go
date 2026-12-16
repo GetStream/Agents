@@ -49,8 +49,11 @@ func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 	vendor, err := s.store.CallLegs.Placed(ctx, options.Owner.CustomerID, options.Vendor, options.VendorCallID)
 	if err != nil {
 		// Press is optional, so a short database failure drops the tool and the session still opens.
-		s.logger.WarnContext(ctx, "could not find the leg of a placed call, so the agent cannot press digits",
-			"app_id", options.Owner.CustomerID, "vendor_call_id", options.VendorCallID, "error", err)
+		// A cancelled create is the caller leaving, not a store failure.
+		if !errors.Is(err, context.Canceled) {
+			s.logger.WarnContext(ctx, "could not find the leg of a placed call, so the agent cannot press digits",
+				"app_id", options.Owner.CustomerID, "vendor_call_id", options.VendorCallID, "error", err)
+		}
 		return line
 	}
 	line.options.Vendor, line.placed = vendor, vendor != ""

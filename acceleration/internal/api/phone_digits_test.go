@@ -72,8 +72,12 @@ func (s *PhoneDigitsSuite) placedBy(customerID string) string {
 }
 
 func (s *PhoneDigitsSuite) press(vendorCallID string) (int, string) {
+	return s.pressAt("telnyx", vendorCallID)
+}
+
+func (s *PhoneDigitsSuite) pressAt(vendor, vendorCallID string) (int, string) {
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
-		PressDigitsRequest{Vendor: "telnyx", Digits: "12"})
+		PressDigitsRequest{Vendor: vendor, Digits: "12"})
 	return status, string(payload)
 }
 
@@ -93,6 +97,16 @@ func (s *PhoneDigitsSuite) TestDigitsArePressedOnTheCustomersOwnCall() {
 	vendorCallID := s.placedBy(s.customerID())
 
 	status, payload := s.press(vendorCallID)
+
+	s.Equal(http.StatusNoContent, status, payload)
+	s.Len(s.sentFor(vendorCallID), 1)
+}
+
+// The SDK helpers know a call they placed by its vendor call id alone.
+func (s *PhoneDigitsSuite) TestDigitsArePressedOnTheCustomersOwnCallNamedWithoutItsVendor() {
+	vendorCallID := s.placedBy(s.customerID())
+
+	status, payload := s.pressAt("", vendorCallID)
 
 	s.Equal(http.StatusNoContent, status, payload)
 	s.Len(s.sentFor(vendorCallID), 1)
