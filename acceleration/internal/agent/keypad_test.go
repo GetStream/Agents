@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -436,8 +437,8 @@ func (s *AgentSuite) TestTheKeysOfSomebodyWhoLeftAreNotAnswered() {
 	})
 }
 
-// A key the edge could not tie to a session in the call, as one pressed after the caller left
-// is, is not answered.
+// A key that the edge cannot tie to a session in the call, such as one pressed after the caller
+// left, gets no answer.
 func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterTheCallerLeftIsNotAnswered() {
 	s.onFakeClock(func() {
 		keys := s.hearsKeys(true)
@@ -561,8 +562,8 @@ func (s *AgentSuite) TestKeysWhileTheModelWritesASpokenReplyAreAnsweredAtOnce() 
 	})
 }
 
-// A key that stops a reply passing an answer on is the caller taking the floor, as speech is:
-// the next reply still owes them the answer they did not hear.
+// A key that stops a reply passing on an answer also takes the floor, as speech does: the next
+// reply still owes the caller the answer they did not hear.
 func (s *AgentSuite) TestAnAnswerCutOffByAKeyIsToldAgain() {
 	s.onFakeClock(func() {
 		keys := s.hearsKeys(true)
@@ -637,4 +638,63 @@ func (s *AgentSuite) TestAKeyDoesNotStopANativeReply() {
 
 	s.Never(func() bool { return countOf[Interrupted](s.reported()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"a key stopped the native reply")
+}
+
+// A caller who keeps pressing the end key while a speech-to-speech model has a reply open must
+// not start a model turn on every press: the keys wait for the reply to end.
+func (s *AgentSuite) TestAnEndKeyPressedAgainAndAgainOverANativeReplyStartsOneTurnAfterIt() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	pressing(keys, caller, "1#")
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.output_audio.delta","response_id":"r1","delta":"AQACAA=="}`)
+	s.Eventually(func() bool { return len(s.edge.heard()) == 1 }, time.Second, time.Millisecond)
+
+	for range 40 {
+		pressing(keys, caller, "#")
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.Zero(s.nativeFramesWithin(peer, "response.create", 600*time.Millisecond), "a turn started while the reply was open")
+
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.Equal(1, s.nativeFramesWithin(peer, "response.create", time.Second), "the keys pressed over the reply get one turn")
+}
+
+// nativeFramesWithin counts the frames of kind the agent sends the model in the time given.
+func (s *AgentSuite) nativeFramesWithin(peer *nativePeer, kind string, within time.Duration) int {
+	count := 0
+	deadline := time.After(within)
+	for {
+		select {
+		case frame := <-peer.frames:
+			if string(frame["type"]) == strconv.Quote(kind) {
+				count++
+			}
+		case <-deadline:
+			return count
+		}
+	}
+}
+
+// Two callers who take turns pressing the end key share the limit: a key reply to one of them
+// holds the keys of the other.
+func (s *AgentSuite) TestTwoCallersPressingTheEndKeyInTurnStartAHandfulOfRequests() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		s.slowModel()
+		first := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		second := stt.Participant{ID: "session-2", UserID: "sip-+15550111"}
+
+		for i := range 40 {
+			pressing(keys, []stt.Participant{first, second}[i%2], "#")
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+
+		s.NotEmpty(s.model.requests(), "the keys were never answered")
+		s.LessOrEqual(len(s.model.requests()), 6, "one request per press")
+	})
 }

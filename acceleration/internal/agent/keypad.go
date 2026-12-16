@@ -121,23 +121,22 @@ func (a *Agent) consumeKeys(keypad Keypad) {
 
 // keyPressed stops the reply that is being spoken, as the person's voice would, because a key
 // pressed over a spoken menu answers the menu. A speech-to-speech model decides on its own turns.
-// A key does not stop the person's own key reply while the model writes it: the key goes into
-// the next entry.
+// A key does not stop a key reply while the model writes it: the key goes into the next entry.
 func (a *Agent) keyPressed(participant stt.Participant) {
 	if a.native() {
 		return
 	}
-	if !a.floor().Talking || a.writingKeyReply(participant) {
+	if !a.floor().Talking || a.writingKeyReply() {
 		return
 	}
 	a.perform(Action{Kind: ActInterrupt, Participant: participant, Interruption: interruption{cause: causeKeys}})
 }
 
 // keysEntered answers an entry of keys as a turn of the person who pressed them, unless they
-// left the call. It does not take the entry while the model writes that person's last key
-// reply, so a person who keeps pressing keys starts one request at a time.
+// left the call. It does not take the entry while the model writes a key reply, so people who
+// keep pressing keys start one request at a time.
 func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
-	if a.writingKeyReply(participant) {
+	if a.writingKeyReply() {
 		return false
 	}
 	a.mu.Lock()
@@ -160,7 +159,7 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 	}
 	turnID := replyPrefix + turnStamp()
 	a.mu.Lock()
-	a.keyTurns[participant.UserID] = turnID
+	a.keyTurn = turnID
 	a.mu.Unlock()
 	sendHeard(a.emitter, a.options.OnHeard, Heard{Participant: participant, Text: text})
 	err := a.respondTurn(turnID, participant, text, heard{at: time.Now()}, "", nil, options.LLM{}, routing.Caller{}, false, "")
@@ -170,12 +169,15 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 	return true
 }
 
-// writingKeyReply reports whether the model is writing the reply to the person's last keys.
-func (a *Agent) writingKeyReply(participant stt.Participant) bool {
+// writingKeyReply reports whether the model is writing a key reply. A speech-to-speech model
+// does not tell which reply answers the keys, so any reply it writes counts.
+func (a *Agent) writingKeyReply() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	turnID, ok := a.keyTurns[participant.UserID]
-	return ok && a.generating && a.speakingTurn == turnID
+	if !a.generating {
+		return false
+	}
+	return a.native() || (a.keyTurn != "" && a.speakingTurn == a.keyTurn)
 }
 
 // keysText is an entry of keys as the model reads it. The brackets say that the person

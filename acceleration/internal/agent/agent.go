@@ -481,10 +481,10 @@ type Agent struct {
 	// and a session opened for it would stay open until the agent closes. Each holds when
 	// the first such frame was dropped, zero until one is (see departedGrace).
 	departed map[string]time.Time
-	// keyTurns is the turn of each person's last key reply, by user id (keypad.go).
-	keyTurns map[string]string
-	// sessionsOf are the sessions of each user who joined, by user id. An empty set is a user
-	// who left with no session in the call, so a key that names only them came after they left.
+	// keyTurn is the turn of the last key reply, of anybody in the call (keypad.go).
+	keyTurn string
+	// sessionsOf holds the sessions of each user who joined, by user id. An empty set means the
+	// user left and has no session in the call, so a key from that user came after they left.
 	sessionsOf map[string]map[string]bool
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time
@@ -879,7 +879,6 @@ func New(options Options) (*Agent, error) {
 		transcribers:     map[string]*sttrouter.Session{},
 		unheardCallers:   map[string]unheardCaller{},
 		departed:         map[string]time.Time{},
-		keyTurns:         map[string]string{},
 		sessionsOf:       map[string]map[string]bool{},
 		now:              time.Now,
 		hearings:         map[string]*hearing{},
