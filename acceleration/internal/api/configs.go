@@ -2810,7 +2810,7 @@ func schedulingComplaint(config store.AgentConfig) (string, bool) {
 type AgentCalls struct {
 	EndCall  *EndCallSettings  `json:"end_call,omitempty" doc:"The tool that lets the agent end the call. The tool is off by default."`
 	Press    *PressSettings    `json:"press,omitempty" doc:"The tool that lets the agent press keys on the call, for example to use a phone menu. The tool is on by default."`
-	Keypad   *KeypadSettings   `json:"keypad,omitempty" doc:"The keys that a person on the phone presses, which the agent gets as a message from that person. The keypad is off by default."`
+	Keypad   *KeypadSettings   `json:"keypad,omitempty" doc:"The settings for the keys that a person on the phone presses. When enabled, the agent gets the keys as a message from that person. The keypad is off by default. The model gets the keys as it gets speech, and the session and chat logs keep them, so do not ask for secrets such as a PIN by keypad unless that is acceptable."`
 	Transfer *TransferSettings `json:"transfer,omitempty" doc:"The tool that lets the agent transfer the call to a person. The tool is on by default."`
 }
 
@@ -2830,11 +2830,12 @@ type PressSettings struct {
 	Enabled *bool `json:"enabled,omitempty" doc:"If true, the agent gets the tool. Defaults to true."`
 }
 
-// KeypadSettings is how the agent hears the keys pressed on the call.
+// KeypadSettings is how the agent hears the keys pressed on the call. The model gets the keys as
+// it gets speech, and the session and chat logs keep them.
 type KeypadSettings struct {
 	Enabled *bool   `json:"enabled,omitempty" doc:"If true, the agent hears the keys that a person on the phone presses. Defaults to false."`
 	EndKey  *string `json:"end_key,omitempty" pattern:"^[#*]?$" patternDescription:"#, * or empty" doc:"The key that sends the keys pressed before it to the agent. Available values: \"#\", \"*\", \"\". The value \"\" means that only wait_ms sends them. Defaults to \"#\"."`
-	WaitMs  *int    `json:"wait_ms,omitempty" minimum:"500" maximum:"10000" doc:"The time in milliseconds after the last key, after which the agent gets the keys pressed. Defaults to 2000."`
+	WaitMs  *int    `json:"wait_ms,omitempty" minimum:"500" maximum:"10000" doc:"How long to wait, in milliseconds, after the last key. When the time has passed, the agent gets the keys pressed so far. Defaults to 2000."`
 }
 
 // TransferSettings is the transfer tool.

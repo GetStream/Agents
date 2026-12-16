@@ -186,8 +186,8 @@ type Options struct {
 	// EndCallWhen is the condition end_call's description gives; empty takes
 	// defaultEndCallWhen.
 	EndCallWhen string
-	// Keypad, when set, has the agent answer the keys a person presses on an edge that
-	// hears them (Keypad). Nil leaves the keys unheard.
+	// Keypad turns on the keys a person presses, when the edge can hear them (see Keypad).
+	// Nil means the agent does not hear keys.
 	Keypad *KeypadOptions
 	// ToolRunner carries out the tools that are not the two acting on the phone call,
 	// which is how a caller outside this process owns its own tools.
@@ -481,6 +481,8 @@ type Agent struct {
 	// and a session opened for it would stay open until the agent closes. Each holds when
 	// the first such frame was dropped, zero until one is (see departedGrace).
 	departed map[string]time.Time
+	// keyTurns is the turn of each person's last key reply, by user id (keypad.go).
+	keyTurns map[string]string
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time
 	// hearings tally what each participant has been heard to say, kept for the whole call
@@ -874,6 +876,7 @@ func New(options Options) (*Agent, error) {
 		transcribers:     map[string]*sttrouter.Session{},
 		unheardCallers:   map[string]unheardCaller{},
 		departed:         map[string]time.Time{},
+		keyTurns:         map[string]string{},
 		now:              time.Now,
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},

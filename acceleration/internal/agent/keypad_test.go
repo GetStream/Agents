@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -43,6 +44,9 @@ type keypad struct {
 	entries chan entry
 	firsts  chan stt.Participant
 	done    chan struct{}
+	// busy has the collector's receiver refuse each entry, as an agent does while it writes
+	// the person's last key reply.
+	busy atomic.Bool
 }
 
 // collecting starts a collector with endKey and a wait of 2 s. Call it inside the bubble.
@@ -57,8 +61,12 @@ func (s *KeypadSuite) collecting(endKey string) *keypad {
 		endKey:  endKey,
 		wait:    2 * time.Second,
 		pressed: func(participant stt.Participant) { k.firsts <- participant },
-		entered: func(participant stt.Participant, digits string) {
+		entered: func(participant stt.Participant, digits string) bool {
+			if k.busy.Load() {
+				return false
+			}
 			k.entries <- entry{participant: participant, digits: digits, at: time.Now()}
+			return true
 		},
 	}
 	go func() {
@@ -106,6 +114,28 @@ func (s *KeypadSuite) TestTheEndKeySendsTheEntryAtOnce() {
 		s.Equal("123", sent[0].digits, "the end key is not one of the digits")
 		s.Equal(s.alice, sent[0].participant)
 		s.Equal(started, sent[0].at, "the end key does not wait")
+	})
+}
+
+// An entry the agent cannot take yet stays open: the keys pressed meanwhile join it, and the
+// whole of it is sent once, when the agent takes it.
+func (s *KeypadSuite) TestAnEntryNotTakenYetGathersTheKeysPressedMeanwhile() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		k.press(s.alice, "12#")
+		k.press(s.alice, "3#")
+		time.Sleep(5 * time.Second)
+		s.Empty(k.sent(), "the agent took nothing")
+
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1, "one entry for all the keys")
+		s.Equal("123", sent[0].digits)
 	})
 }
 
@@ -311,6 +341,22 @@ func (s *AgentSuite) TestKeysAreNotHeardWithTheKeypadOff() {
 	})
 }
 
+// With the keypad off nothing reads the keys: a reader started without keypad options would
+// fail and take the call down with it.
+func (s *AgentSuite) TestNothingReadsTheKeysWithTheKeypadOff() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(false)
+		s.join(true)
+
+		pressing(keys, stt.Participant{ID: "session-1", UserID: "sip-+15550100"}, "1#")
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+
+		s.Len(keys, 2, "the keys were read")
+		s.Zero(countOf[Left](s.reported()), "the agent left the call")
+	})
+}
+
 func (s *AgentSuite) TestAKeyStopsTheReplyThatIsPlaying() {
 	s.onFakeClock(func() {
 		keys := s.hearsKeys(true)
@@ -355,6 +401,26 @@ func (s *AgentSuite) TestTheKeysOfSomebodyWhoLeftAreNotAnswered() {
 	})
 }
 
+// A key the edge could not tie to a session in the call, as one pressed after the caller left
+// is, is not answered.
+func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterTheCallerLeftIsNotAnswered() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		s.edge.attending <- Attendance{Participant: caller, Joined: true}
+		synctest.Wait()
+		s.edge.attending <- Attendance{Participant: caller, Joined: false}
+		synctest.Wait()
+
+		pressing(keys, stt.Participant{UserID: caller.UserID}, "7#")
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+
+		s.Empty(s.model.requests(), "nobody is there to hear the answer")
+	})
+}
+
 func (s *AgentSuite) TestAKeyWhileTheAgentIsQuietStopsNothing() {
 	s.onFakeClock(func() {
 		keys := s.hearsKeys(true)
@@ -369,5 +435,80 @@ func (s *AgentSuite) TestAKeyWhileTheAgentIsQuietStopsNothing() {
 		synctest.Wait()
 
 		s.NoError(prefetch.Err(), "a key with no reply playing is no barge-in, so the work for the caller's next turn goes on")
+	})
+}
+
+// A caller who keeps pressing the end key must not start a model request on every press:
+// keys pressed while the model writes their key reply go into the next entry.
+func (s *AgentSuite) TestAnEndKeyPressedAgainAndAgainStartsAHandfulOfRequests() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		s.slowModel()
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+
+		for range 40 {
+			pressing(keys, caller, "#")
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+
+		s.NotEmpty(s.model.requests(), "the keys were never answered")
+		s.LessOrEqual(len(s.model.requests()), 5, "one request per press")
+	})
+}
+
+// slowModel has each model request take a second, as a real model's does. Call it after join.
+func (s *AgentSuite) slowModel() {
+	s.model.mu.Lock()
+	s.model.takes = time.Second
+	s.model.mu.Unlock()
+}
+
+func (s *AgentSuite) TestKeysPressedWhileTheModelWritesTheirReplyAreAnsweredAfterIt() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		s.slowModel()
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+
+		pressing(keys, caller, "1#")
+		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		pressing(keys, caller, "2#")
+		synctest.Wait()
+		s.Len(s.model.requests(), 1, "the second entry waits for the first reply")
+
+		time.Sleep(time.Second)
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the second entry was never answered")
+		var last string
+		for _, message := range s.model.requests()[1].Input {
+			if message.Role == llm.User && strings.HasPrefix(message.Content, "[pressed") {
+				last = message.Content
+			}
+		}
+		s.Equal(keysText("2"), last, "the second request answers the second entry")
+	})
+}
+
+// Only the person's own key reply holds their keys: a reply to their speech does not.
+func (s *AgentSuite) TestKeysWhileTheModelWritesASpokenReplyAreAnsweredAtOnce() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		s.slowModel()
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		pressing(keys, caller, "1#")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		s.speak(caller)
+		s.says(caller, "and the opening hours")
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the caller was never answered")
+
+		pressing(keys, caller, "2#")
+		synctest.Wait()
+
+		s.Len(s.model.requests(), 3, "the keys waited for the reply to the caller's speech")
 	})
 }

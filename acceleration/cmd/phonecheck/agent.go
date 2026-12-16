@@ -52,7 +52,7 @@ func newSDKRouter(address, customer, tts string, logger *slog.Logger) (*sdkRoute
 		LLM: stream.Accelerated(stream.Config{
 			Agent:   agentName,
 			Backend: stream.Backend{URL: address, CustomerID: customer},
-			// Named, so a run does not change with the router's default models.
+			// Name the models, so a run does not change when the router's default models change.
 			STT: "deepgram/flux-general-en",
 			LLM: "gemini/gemini-3.8-flash",
 			TTS: tts,

@@ -317,6 +317,9 @@ type stubLLM struct {
 	// holdCreate, if set, is waited on after the request is recorded and before a stream
 	// is returned, so a test can interrupt while Create has not come back.
 	holdCreate <-chan struct{}
+	// takes is how long each request takes before its stream comes back, as a real model's
+	// does.
+	takes time.Duration
 	// holdCompletion delays the terminal event after Close, as an upstream that takes
 	// time to notice cancellation does.
 	holdCompletion <-chan struct{}
@@ -384,6 +387,7 @@ func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	s.senders = append(s.senders, sender)
 	s.scheduled = append(s.scheduled, routing.ScheduledTurn(ctx))
 	hold, completion, refuses, breaks, screen, verdict, panics := s.holdCreate, s.holdCompletion, s.refuses, s.breaks, s.screen, s.verdict, s.panics
+	takes := s.takes
 	s.mu.Unlock()
 
 	if panics != nil {
@@ -393,6 +397,13 @@ func (s *stubLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 		return nil, refuses
 	}
 
+	if takes > 0 {
+		select {
+		case <-time.After(takes):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if hold != nil {
 		select {
 		case <-hold:

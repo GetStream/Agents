@@ -28,7 +28,8 @@ func (s *StreamEdgeSuite) newCoordinatorSocket() *coordinatorSocket {
 	upgrader := websocket.Upgrader{}
 	socket.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/connect" {
-			// The SDK keeps its connection to the API warm, and nothing here depends on the answer.
+			// Any other path is an SDK call to the API that this test does not need, so it gets an
+			// empty answer.
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{}`))
 			return
@@ -81,7 +82,8 @@ func (c *coordinatorSocket) pressed(callCID, userID, userName, digit string) {
 	c.events <- string(event)
 }
 
-// hearingKeys is an edge for call-1, as the user agent, whose keys come from socket.
+// hearingKeys returns an edge for call-1 that joins as the user agent and gets its keys from
+// socket.
 func (s *StreamEdgeSuite) hearingKeys(socket *coordinatorSocket) *Edge {
 	edge, err := New(Options{CallID: "call-1", User: User{ID: "agent"}, APIKey: "key", UserToken: "token",
 		clientOptions: []rtc.Option{rtc.WithCoordinatorOptions(
@@ -119,21 +121,46 @@ func (s *StreamEdgeSuite) TestAKeyIsHeardAsThePersonInTheCallWhoPressedIt() {
 	}, s.nextKey(edge), "the key has the participant whose audio the agent hears")
 }
 
-func (s *StreamEdgeSuite) TestAKeyOfSomebodyNotReportedYetIsNamedByTheEvent() {
+func (s *StreamEdgeSuite) TestAKeyOfSomebodyNotInTheCallIsNotHeard() {
 	socket := s.newCoordinatorSocket()
 	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550200", SessionId: "session-2"}, true)
 
-	socket.pressed("agent:call-1", "sip-+15550100", "Alice", "#")
+	socket.pressed("agent:call-1", "sip-+15550100", "Alice", "1")
+	socket.pressed("agent:call-1", "sip-+15550200", "", "2")
 
-	s.Equal(agent.KeyPress{
-		Participant: stt.Participant{UserID: "sip-+15550100", Name: "Alice"},
-		Digit:       "#",
-	}, s.nextKey(edge))
+	s.Equal("2", s.nextKey(edge).Digit, "the key of somebody not in the call came first")
+}
+
+func (s *StreamEdgeSuite) TestAKeyAfterOneOfTwoSessionsLeftCarriesTheOtherSession() {
+	socket := s.newCoordinatorSocket()
+	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-2"}, true)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, false)
+
+	socket.pressed("agent:call-1", "sip-+15550100", "", "5")
+
+	s.Equal("session-2", s.nextKey(edge).Participant.ID, "the key is the session still in the call")
+}
+
+func (s *StreamEdgeSuite) TestAKeyAfterTheOnlySessionLeftIsNotHeard() {
+	socket := s.newCoordinatorSocket()
+	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550200", SessionId: "session-2"}, true)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, false)
+
+	socket.pressed("agent:call-1", "sip-+15550100", "", "1")
+	socket.pressed("agent:call-1", "sip-+15550200", "", "2")
+
+	s.Equal("2", s.nextKey(edge).Digit, "the key of somebody who hung up came first")
 }
 
 func (s *StreamEdgeSuite) TestAKeyPressedInAnotherCallIsNotHeard() {
 	socket := s.newCoordinatorSocket()
 	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
 
 	socket.pressed("agent:call-2", "sip-+15550100", "", "1")
 	socket.pressed("agent:call-1", "sip-+15550100", "", "2")
@@ -144,6 +171,7 @@ func (s *StreamEdgeSuite) TestAKeyPressedInAnotherCallIsNotHeard() {
 func (s *StreamEdgeSuite) TestTheAgentsOwnKeysAreNotHeard() {
 	socket := s.newCoordinatorSocket()
 	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
 
 	socket.pressed("agent:call-1", "agent", "", "1")
 	socket.pressed("agent:call-1", "sip-+15550100", "", "2")
@@ -154,6 +182,7 @@ func (s *StreamEdgeSuite) TestTheAgentsOwnKeysAreNotHeard() {
 func (s *StreamEdgeSuite) TestAKeyThatIsNoKeyOfAPhoneIsNotHeard() {
 	socket := s.newCoordinatorSocket()
 	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
 
 	socket.pressed("agent:call-1", "sip-+15550100", "", "12")
 	socket.pressed("agent:call-1", "sip-+15550100", "", "x")

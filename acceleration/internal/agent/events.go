@@ -536,11 +536,11 @@ type Pressed struct {
 
 func (Pressed) isAgentEvent() {}
 
-// KeysHeard means a person in the call pressed keys on their phone, which the agent answers
-// as a turn of theirs.
+// KeysHeard means a person in the call pressed keys on their phone. The agent answers them as
+// a turn of that person.
 type KeysHeard struct {
-	// TurnID is the turn the keys are answered as. Empty for a speech-to-speech model, which
-	// names its own turns.
+	// TurnID names the turn that answers the keys. It is empty for a speech-to-speech model,
+	// which names its own turns.
 	TurnID      string
 	Participant stt.Participant
 	Digits      string

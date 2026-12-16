@@ -13,20 +13,24 @@ import (
 type KeypadOptions struct {
 	// EndKey sends the keys pressed before it at once. Empty means only Wait sends them.
 	EndKey string
-	// Wait is how long after the last key the keys pressed are sent.
+	// Wait is how long to wait after the last key before the keys pressed are sent.
 	Wait time.Duration
 }
 
-// keyEntries collects the keys each person presses into one entry, which ends at endKey or
-// wait after their last key.
+// keyEntries collects the keys each person presses into one entry. An entry ends at endKey,
+// or wait after the person's last key.
 type keyEntries struct {
 	endKey string
 	wait   time.Duration
-	// pressed is told of the first key of each entry, as it is pressed.
+	// pressed is called with the person when they press the first key of an entry.
 	pressed func(participant stt.Participant)
-	// entered is given each entry as it ends.
-	entered func(participant stt.Participant, digits string)
+	// entered is given each entry as it ends. It returns false to keep the entry open: the
+	// keys pressed meanwhile join it, and it is offered again after keysRetry.
+	entered func(participant stt.Participant, digits string) bool
 }
+
+// keysRetry is how soon an entry the agent did not take yet is offered again.
+const keysRetry = 250 * time.Millisecond
 
 // keyEntry is the keys one person has pressed so far.
 type keyEntry struct {
@@ -54,7 +58,7 @@ func (k keyEntries) collect(keys <-chan KeyPress) {
 			for person, entry := range open {
 				if !now.Before(entry.due) {
 					delete(open, person)
-					k.entered(entry.participant, entry.digits)
+					k.enter(open, entry)
 				}
 			}
 		}
@@ -84,11 +88,20 @@ func (k keyEntries) press(open map[string]*keyEntry, key KeyPress) {
 		if entry.digits == "" {
 			entry.digits = key.Digit
 		}
-		k.entered(entry.participant, entry.digits)
+		k.enter(open, entry)
 		return
 	}
 	entry.digits += key.Digit
 	entry.due = time.Now().Add(k.wait)
+}
+
+// enter gives an ended entry to entered, or opens it again if entered does not take it yet.
+func (k keyEntries) enter(open map[string]*keyEntry, entry *keyEntry) {
+	if k.entered(entry.participant, entry.digits) {
+		return
+	}
+	entry.due = time.Now().Add(keysRetry)
+	open[entry.participant.UserID] = entry
 }
 
 // consumeKeys answers each entry of keys a person presses as a turn of theirs.
@@ -102,26 +115,33 @@ func (a *Agent) consumeKeys(keypad Keypad) {
 	}.collect(keypad.Keys())
 }
 
-// keyPressed stops the reply being spoken the way the person's voice does, since a key
-// pressed over a spoken menu answers it. A speech-to-speech model decides on its own turns.
+// keyPressed stops the reply that is being spoken, as the person's voice would, because a key
+// pressed over a spoken menu answers the menu. A speech-to-speech model decides on its own turns.
+// A key does not stop the person's own key reply while the model writes it: the key goes into
+// the next entry.
 func (a *Agent) keyPressed(participant stt.Participant) {
 	if a.native() {
 		return
 	}
-	if !a.floor().Talking {
+	if !a.floor().Talking || a.writingKeyReply(participant) {
 		return
 	}
 	a.perform(Action{Kind: ActInterrupt, Participant: participant, Interruption: interruption{cause: causeKeys}})
 }
 
 // keysEntered answers an entry of keys as a turn of the person who pressed them, unless they
-// left the call.
-func (a *Agent) keysEntered(participant stt.Participant, digits string) {
+// left the call. It does not take the entry while the model writes that person's last key
+// reply, so a person who keeps pressing keys starts one request at a time.
+func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
+	if a.writingKeyReply(participant) {
+		return false
+	}
 	a.mu.Lock()
 	_, left := a.departed[participant.ID]
 	a.mu.Unlock()
-	if left {
-		return
+	// A key without a session is from somebody the edge does not have in the call.
+	if left || participant.ID == "" {
+		return true
 	}
 	text := keysText(digits)
 	if a.native() {
@@ -129,15 +149,27 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) {
 		if err := a.respondNative(a.ctx, text, nil); err != nil && !errors.Is(err, errNotJoined) {
 			a.fail(err, "sts")
 		}
-		return
+		return true
 	}
 	turnID := replyPrefix + turnStamp()
+	a.mu.Lock()
+	a.keyTurns[participant.UserID] = turnID
+	a.mu.Unlock()
 	a.emitter.Send(KeysHeard{TurnID: turnID, Participant: participant, Digits: digits})
 	sendHeard(a.emitter, a.options.OnHeard, Heard{Participant: participant, Text: text})
 	err := a.respondTurn(turnID, participant, text, heard{at: time.Now()}, "", nil, options.LLM{}, routing.Caller{}, false, "")
 	if err != nil && !errors.Is(err, errNotJoined) {
 		a.fail(err, "llm")
 	}
+	return true
+}
+
+// writingKeyReply reports whether the model is writing the reply to the person's last keys.
+func (a *Agent) writingKeyReply(participant stt.Participant) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	turnID, ok := a.keyTurns[participant.UserID]
+	return ok && a.generating && a.speakingTurn == turnID
 }
 
 // keysText is an entry of keys as the model reads it. The brackets say that the person

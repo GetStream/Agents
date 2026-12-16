@@ -139,7 +139,7 @@ func TestKeysOnAnOutboundCallAreRefused(t *testing.T) {
 
 	_, _, err := parseRun(person.Outbound, required("-digits", "1"), providers)
 
-	require.ErrorContains(t, err, "-digits is for inbound calls only")
+	require.ErrorContains(t, err, "-digits works only with the inbound command. Remove -digits, or run phonecheck inbound.")
 }
 
 func TestAKeyThatIsNotOnAPhoneKeypadIsRefused(t *testing.T) {

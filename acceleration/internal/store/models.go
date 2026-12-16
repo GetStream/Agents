@@ -398,9 +398,8 @@ type PressSettings struct {
 	Enabled bool `json:"enabled"`
 }
 
-// KeypadSettings has the agent hear the keys a person on the phone presses: off unless a
-// config turns it on. The keys pressed make one entry, which ends at EndKey or WaitMs after
-// the last key. An empty EndKey means only the wait ends an entry.
+// KeypadSettings lets the agent hear the keys a person on the phone presses. It is off unless a
+// config turns it on.
 type KeypadSettings struct {
 	Enabled bool   `json:"enabled"`
 	EndKey  string `json:"end_key"`

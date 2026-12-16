@@ -7,9 +7,8 @@ import (
 
 const markerSentence = "This is a phonecheck test call."
 
-// dialScript is what the person says on an inbound call: a short pause, the marker, then
-// silence for the talk time so the router's session stays up. Keys, when given, are pressed
-// right after the marker.
+// dialScript is the person's side of an inbound call: a pause, the marker, any keys, then
+// silence for the talk time so the router's session stays up.
 func dialScript(talk time.Duration, digits string) string {
 	var keys string
 	if digits != "" {

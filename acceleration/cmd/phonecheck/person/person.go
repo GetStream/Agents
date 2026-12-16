@@ -38,7 +38,7 @@ type Call struct {
 	PersonNumber string
 	AgentNumber  string
 	Talk         time.Duration
-	Digits       string       // keys pressed after the marker on an inbound call; empty presses none
+	Digits       string       // Keys pressed after the marker on an inbound call. Empty presses none.
 	RegionLabel  string       // the free -region label; logged, changes nothing
 	Started      time.Time    // when the run's checks passed; outbound Wait finds the person's call from it
 	Logger       *slog.Logger // already carries call_id

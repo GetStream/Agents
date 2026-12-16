@@ -54,9 +54,8 @@ const audioBuffer = 10
 // would hold up every other event the SFU is trying to report.
 const attendanceBuffer = 32
 
-// keysBuffer is how many keys may queue. A key that finds it full is dropped, because it
-// arrives on the coordinator's event goroutine, which must not wait on an agent that does
-// not read keys.
+// keysBuffer is how many keys may queue. A full queue drops the key, since the coordinator's
+// event goroutine must not wait on an agent that does not read keys.
 const keysBuffer = 32
 
 // Options configures an Edge. The credentials are whoever builds the edge's to give: the
@@ -140,8 +139,8 @@ type Edge struct {
 	present     map[string]string
 	unregisters []func()
 	left        bool
-	// people are the participants reported as in the call, by user id. A key names only the
-	// user who pressed it, and is heard as the participant whose audio the agent hears.
+	// people are the participants reported in the call, by session id. A key event names only
+	// the user who pressed it, so the edge looks the participant up here.
 	people map[string]stt.Participant
 
 	leaveOnce sync.Once
@@ -780,14 +779,14 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	known := present && (name != "" || participant.GetName() == "")
 	if joined && !known {
 		e.present[participant.GetSessionId()] = participant.GetName()
-		e.people[participant.GetUserId()] = stt.Participant{
+		e.people[participant.GetSessionId()] = stt.Participant{
 			ID:     participant.GetSessionId(),
 			UserID: participant.GetUserId(),
 			Name:   participant.GetName(),
 		}
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
-		delete(e.people, participant.GetUserId())
+		delete(e.people, participant.GetSessionId())
 	}
 	// Whoever will be cleaned of the agent's voice is told to the canceller as they arrive,
 	// before their audio does: what the agent says to them meanwhile comes back as echo too.
@@ -813,24 +812,29 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	})
 }
 
-// hearKeys has the keys pressed in call put on Keys. It returns what stops it.
+// hearKeys puts the keys pressed in call on Keys. It returns a function that stops it.
 func (e *Edge) hearKeys(call *rtc.Call) func() {
 	return rtc.HandleCallCoordinatorEvent(call, e.pressed)
 }
 
-// pressed puts a key on Keys, unless the agent pressed it or it is no key of a phone.
+// pressed puts a key on Keys, unless it is no key of a phone or the user who pressed it has no
+// session in the call, as after they hung up. The agent is never one of the people, so its own
+// keys are not heard.
 func (e *Edge) pressed(event *models.CallDTMFEvent) {
-	if event.User.ID == e.options.User.ID || !phoneKey(event.Digit) {
+	if !phoneKey(event.Digit) {
 		return
 	}
 	e.mu.Lock()
-	participant, reported := e.people[event.User.ID]
-	e.mu.Unlock()
-	if !reported {
-		participant = stt.Participant{UserID: event.User.ID}
-		if event.User.Name != nil {
-			participant.Name = *event.User.Name
+	var participant stt.Participant
+	for _, person := range e.people {
+		if person.UserID == event.User.ID {
+			participant = person
+			break
 		}
+	}
+	e.mu.Unlock()
+	if participant.ID == "" {
+		return
 	}
 	e.keys.SendWithin(agent.KeyPress{Participant: participant, Digit: event.Digit}, 0)
 }
