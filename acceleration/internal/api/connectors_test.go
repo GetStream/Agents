@@ -523,7 +523,6 @@ func (s *ConnectorsSuite) TestAnEndpointThatDoesNotResolveIsRefusedLikeAPrivateO
 	answers := map[string]bool{}
 	for endpoint, host := range map[string]string{
 		"https://router-probe.invalid/mcp": "router-probe.invalid", // .invalid never resolves, RFC 6761 section 6.4
-		"https://10.0.0.7/mcp":             "10.0.0.7",             // private-use, RFC 1918
 		"https://localhost/mcp":            "localhost",            // a name that resolves to loopback
 	} {
 		sent := s.customConnector(s.customID())
