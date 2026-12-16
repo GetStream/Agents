@@ -1399,9 +1399,8 @@ func (s *ConnectorsSuite) TestAReadOnlyToolThatWritesIsRefusedNamingItsField() {
 	}
 }
 
-// TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefusedNamingTheHost checks that literal
-// non-public IP addresses say they are not public addresses, while host names that do not resolve
-// or resolve to private addresses share one message so a caller cannot probe the resolver.
+// Literal non-public IPs get a direct error, while host names share one resolution message
+// so callers cannot probe internal DNS names.
 func (s *ConnectorsSuite) TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefusedNamingTheHost() {
 	for base, want := range map[string]string{
 		"https://127.0.0.1":            `the host "127.0.0.1" of base_url is not a public address`,

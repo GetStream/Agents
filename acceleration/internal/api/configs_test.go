@@ -2996,8 +2996,8 @@ func (s *ConfigsSuite) TestAnHTTPToolReadsOnlyAtTheDigestItsGrantPins() {
 	s.Len(value(created.Connectors), 2)
 }
 
-// An outdated HTTP connection keeps read_only true when both its pinned revision and the latest
-// revision declare the tool read-only, even if the tool's description changed between revisions.
+// An outdated HTTP connection keeps read_only true across description changes because both
+// its revision and the latest revision mark the tool read_only.
 func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionKeepsReadOnlyWhenBothRevisionsDeclareIt() {
 	s.useInternalApp()
 	ctx := s.T().Context()
@@ -3027,8 +3027,8 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionKeepsReadOnlyWhenBothRevision
 	s.Equal(map[string]bool{"get_forecast": true}, s.readOnlyTools(connection.ID))
 }
 
-// An outdated HTTP connection reports read_only false once the latest revision revokes read_only
-// on that tool, even though the connection's own revision still declared it read-only.
+// An outdated HTTP connection reports read_only false once the latest revision removes
+// read_only, because config saves check against the latest revision.
 func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionDropsReadOnlyWhenLatestRevokesIt() {
 	s.useInternalApp()
 	ctx := s.T().Context()

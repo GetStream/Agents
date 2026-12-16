@@ -57,8 +57,8 @@ func (s *ImportableDefinitionSuite) TestAnImportedHTTPToolKeepsNeitherAcceptedNo
 	s.JSONEq(importedHTTP, string(kept["manifest"]))
 }
 
-// An import checks an HTTP connector's base URL as the API does: literal non-public IP addresses
-// say they are not public addresses, while host names keep the resolution message.
+// Connector imports use the same URL check as the API so literal non-public IPs get a direct
+// error while host names still hide DNS details.
 func (s *ImportableDefinitionSuite) TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefused() {
 	for base, want := range map[string]string{
 		"https://127.0.0.1":            `the host "127.0.0.1" of base_url is not a public address`,

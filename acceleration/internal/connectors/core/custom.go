@@ -63,10 +63,8 @@ func CheckBaseURL(ctx context.Context, baseURL string) error {
 	return CheckPublicURL(ctx, "base_url", baseURL)
 }
 
-// CheckPublicURL returns nil when egress lets a custom connector reach raw, and otherwise an
-// error naming field. A literal non-public IP address says it is not a public address directly,
-// because no DNS lookup ran. A host name that does not resolve and one that resolves to a private
-// address share one answer, so a caller cannot probe the names the router's resolver knows.
+// CheckPublicURL checks that a URL is public HTTPS, keeping one DNS message for all host
+// names so callers cannot probe internal DNS.
 func CheckPublicURL(ctx context.Context, field, raw string) error {
 	err := egress.ValidatePublicHTTPSURL(ctx, raw)
 	if err == nil {
