@@ -82,6 +82,12 @@ const rtpMaxDropout = 3000
 // rtpSeqHalf splits a 16-bit sequence number difference into ahead (below it) and behind.
 const rtpSeqHalf = 0x8000
 
+// A restarted sender can choose a lower sequence too. Keep nearby late
+// packets (including a replayed burst) out of restart probation.
+func restartJump(delta uint16) bool {
+	return delta >= rtpMaxDropout && -delta >= rtpMaxDropout
+}
+
 // jitterGain is the 1/16 RFC 3550 A.8 smooths the interarrival jitter estimate with.
 const jitterGain = 16
 
@@ -244,7 +250,7 @@ func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) bool
 	switch {
 	case !s.started:
 		s.restart(seq)
-	case ahead >= rtpMaxDropout && ahead < rtpSeqHalf:
+	case restartJump(ahead):
 		// Require a second consecutive packet before rebasing the window so a single stray
 		// sequence discontinuity does not discard subsequent ordinary packets.
 		s.haveBadSeq = true

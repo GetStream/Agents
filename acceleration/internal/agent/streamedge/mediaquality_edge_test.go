@@ -354,3 +354,39 @@ func (s *StreamEdgeSuite) TestDropSpeechCoalescesNonBlockingAndSkipsZeroSerial()
 	writer.mu.Unlock()
 	s.GreaterOrEqual(speechCancelFailureCount()-beforeFailures, 2.0)
 }
+
+func (s *StreamEdgeSuite) TestLeaveDropsTheCoalescedCancelAndWaitsForTheWriter() {
+	edge, _, voice := s.connectVoiceEdge("call-cancel-leave", func(*webrtc.TrackRemote, *webrtc.RTPReceiver) {})
+	s.Require().Eventually(func() bool { return voice.SSRC() != 0 }, connectionUp, 10*time.Millisecond)
+	writer := &blockingRTCPWriter{started: make(chan struct{}), release: make(chan struct{})}
+	edge.mu.Lock()
+	edge.rtcpOut = writer
+	edge.mu.Unlock()
+	edge.DropSpeech()
+	select {
+	case <-writer.started:
+	case <-time.After(connectionUp):
+		close(writer.release)
+		s.FailNow("cancel writer never started")
+	}
+	edge.DropSpeech()
+	done := make(chan error, 1)
+	go func() { done <- edge.Leave() }()
+	select {
+	case <-edge.leftDone:
+	case <-time.After(connectionUp):
+		close(writer.release)
+		s.FailNow("leave never started")
+	}
+	edge.DropSpeech()
+	close(writer.release)
+	select {
+	case err := <-done:
+		s.NoError(err)
+	case <-time.After(connectionUp):
+		s.FailNow("leave did not release the writer")
+	}
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	s.Equal([]uint32{1}, writer.serials)
+}

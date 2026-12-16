@@ -535,3 +535,9 @@ func mediaSeries() map[string]histogramSeries {
 	}
 	return series
 }
+
+func (s *MediaQualitySuite) TestABackwardRestartKeepsLossInTheNewWindow() {
+	packets := s.packets(18000, 18001, 100, 101, 103)
+	summary := s.heard(packets, onTime(packets))
+	s.InDelta(1.0/6, s.value(summary.inboundLoss), 1e-9)
+}

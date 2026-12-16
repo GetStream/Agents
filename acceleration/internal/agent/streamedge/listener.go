@@ -218,15 +218,15 @@ func (r *opusFrameReader) ingest(pkt *rtp.Packet, inOrder, inHole bool) (inbound
 
 	ahead := pkt.SequenceNumber - (r.expectedSeq - 1)
 	switch {
-	case ahead == 0 || ahead >= rtpSeqHalf:
-		return inboundFrame{}, false
-	case ahead >= rtpMaxDropout:
+	case restartJump(ahead):
 		r.restartCandidate = bufferedRTP{
 			seq:       pkt.SequenceNumber,
 			timestamp: pkt.Timestamp,
 			payload:   append([]byte(nil), pkt.Payload...),
 		}
 		r.hasRestartCandidate = true
+		return inboundFrame{}, false
+	case ahead == 0 || ahead >= rtpSeqHalf:
 		return inboundFrame{}, false
 	case ahead == 1:
 		r.expectedSeq = pkt.SequenceNumber + 1
@@ -264,7 +264,8 @@ func (r *opusFrameReader) waitForHole() (inboundFrame, bool) {
 	}
 	defer func() { _ = r.stream.setReadDeadline(time.Time{}) }()
 
-	for len(r.reorder) < reorderMaxPackets {
+	// A source with queued duplicates can keep returning data past its deadline.
+	for len(r.reorder) < reorderMaxPackets && r.now().Before(r.gapDeadline) {
 		pkt, inOrder, err := r.stream.readInto(r.rawBuf[:], &r.pkt)
 		if err != nil {
 			if r.stream.isInterrupted() {

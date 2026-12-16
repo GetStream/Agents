@@ -476,10 +476,10 @@ func (e *Edge) Leave() error {
 func (e *Edge) Call() *rtc.Call { return e.call }
 
 func (e *Edge) leave() error {
-	close(e.leftDone)
 	e.mu.Lock()
 	e.left = true
 	e.pendingCancel = nil
+	close(e.leftDone)
 	cancelStarted := e.cancelStarted
 	unregisters := e.unregisters
 	e.unregisters = nil

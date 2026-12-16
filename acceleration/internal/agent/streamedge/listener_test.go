@@ -539,3 +539,45 @@ func (l *seqLoopingRTPSource) ReadRTP() (*rtp.Packet, interceptor.Attributes, er
 	}
 	return pkt, attr, nil
 }
+
+func (s *ListenerSuite) TestQueuedDuplicatesCannotExtendTheGapDeadline() {
+	ordered, _ := encodeOpusRTPStream(s.T(), 100, 9600, 3, 300)
+	now := time.Unix(1, 0)
+	src := &scriptedDeadlineSource{steps: []func() ([]byte, error){
+		func() ([]byte, error) { return ordered[0], nil },
+		func() ([]byte, error) { return ordered[2], nil },
+		func() ([]byte, error) { now = now.Add(reorderMaxWait); return ordered[2], nil },
+		func() ([]byte, error) { return ordered[1], nil },
+	}}
+	reader, err := newOpusFrameReader(newMediaQuality().inbound(src, opusSampleRate), opusSampleRate)
+	s.Require().NoError(err)
+	defer reader.Close()
+	reader.now = func() time.Time { return now }
+	for _, kind := range []frameKind{framePrimary, frameConcealed, framePrimary} {
+		frame, err := reader.readFrame()
+		s.Require().NoError(err)
+		s.Equal(kind, frame.kind)
+	}
+	_, err = reader.readFrame()
+	s.ErrorIs(err, io.EOF)
+}
+
+func (s *ListenerSuite) TestTwoConsecutivePacketsConfirmABackwardRestartDuringAHole() {
+	before, _ := encodeOpusRTPStream(s.T(), 18000, 9600, 3, 300)
+	after, _ := encodeOpusRTPStream(s.T(), 100, 0x80000000, 3, 300)
+	src := &scriptedDeadlineSource{}
+	for _, pkt := range [][]byte{before[0], before[2], after[0], after[1], after[2]} {
+		src.steps = append(src.steps, func() ([]byte, error) { return pkt, nil })
+	}
+	reader, err := newOpusFrameReader(newMediaQuality().inbound(src, opusSampleRate), opusSampleRate)
+	s.Require().NoError(err)
+	defer reader.Close()
+	for i := range 4 {
+		frame, err := reader.readFrame()
+		s.Require().NoError(err)
+		s.Equal(framePrimary, frame.kind)
+		s.Equal(time.Duration(i)*opusFrameDuration, frame.pts)
+	}
+	_, err = reader.readFrame()
+	s.ErrorIs(err, io.EOF)
+}
