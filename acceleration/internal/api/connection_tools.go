@@ -1066,12 +1066,13 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 	}
 	known := err == nil
 	pinned := definition
-	if known && connection.DefinitionRevision != definition.Revision && core.HTTPSource(definition.Manifest.ToolSources) != nil {
+	if known && connection.DefinitionRevision != definition.Revision {
 		revision, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
-		if err != nil && !errors.Is(err, store.ErrNoConnectorDefinition) {
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			known = false
+		} else if err != nil {
 			return nil, err
-		}
-		if err == nil {
+		} else if core.HTTPSource(revision.Manifest.ToolSources) != nil {
 			pinned = revision
 		}
 	}

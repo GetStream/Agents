@@ -3055,6 +3055,72 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionDropsReadOnlyWhenLatestRevoke
 	s.Equal(map[string]bool{"get_forecast": false}, s.readOnlyTools(connection.ID))
 }
 
+// An outdated HTTP connection keeps write tools read_only false when a newer revision switches
+// the connector to MCP, because its pinned revision still runs HTTP requests.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionSwitchedToMCPKeepsWriteToolsNotReadOnly() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	writeTool := core.HTTPTool{Name: "run", Description: "Writes.", Method: http.MethodPost, Path: "/run", ReadOnly: false}
+	_, connectionID, manifest, _ := s.httpConnection(writeTool, nil)
+
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, ReadOnlyTools: []string{writeTool.Name}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.Equal(map[string]bool{writeTool.Name: false}, s.readOnlyTools(connectionID))
+
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}
+	_, err = s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.Equal(map[string]bool{writeTool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// An outdated HTTP connection whose pinned revision no longer exists lists its tools with
+// read_only false even if the cached digest matches the latest revision.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionWasDeletedListsToolsAsNotReadOnly() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "read_item", Description: "Item v1.", Method: http.MethodGet, Path: "/items", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "read_item", Description: "Item v2.", Method: http.MethodGet, Path: "/items", ReadOnly: true}
+	connectorID, connectionID, manifest, _ := s.httpConnection(rev1Tool, &rev2Tool)
+
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(ctx,
+		"DELETE FROM "+definitionsTable+" WHERE customer_id = ? AND id = ? AND revision = 1", s.customerID(), connectorID)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]bool{rev1Tool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// httpConnection creates a custom HTTP connector with tool at revision 1, inserts an app
+// connection pinned to it, and caches cachedTool (or tool when nil) as its listed tool.
+func (s *ConfigsSuite) httpConnection(tool core.HTTPTool, cachedTool *core.HTTPTool) (connectorID, connectionID string, manifest core.Manifest, digest string) {
+	ctx := s.T().Context()
+	connectorID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	linear, err := s.store.ConnectorDefinitions.Latest(ctx, s.customerID(), "linear")
+	s.Require().NoError(err)
+	manifest = linear.Manifest
+	manifest.ID = connectorID
+	manifest.Endpoints = maps.Clone(manifest.Endpoints)
+	manifest.Endpoints[core.SourceKindHTTP] = "https://8.8.8.8/api"
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}
+	rev1, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+	connection := &store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connectorID,
+		DefinitionRevision: rev1.Revision, OwnerType: store.OwnerApp, AuthScheme: "oauth2_code"}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(ctx, s.connectors, connection))
+	cached := tool
+	if cachedTool != nil {
+		cached = *cachedTool
+	}
+	digest, err = httpsource.ToolSchemaDigest(cached)
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ConnectorConnections.SetTools(ctx, s.customerID(), connection.ID,
+		[]store.ConnectorTool{{Name: cached.Name, InputSchema: map[string]any{"type": "object"}, SchemaDigest: digest}}, "digest", time.Now()))
+	return connectorID, connection.ID, manifest, digest
+}
+
 // A grant by name does not say which source of a connector a tool comes from, so a tool is
 // read_only only when every source lists it in read_only_tools or says outbound: false, and the
 // save beside the sensitive connector agrees. The first source lists search_documentation too, the second does not:
