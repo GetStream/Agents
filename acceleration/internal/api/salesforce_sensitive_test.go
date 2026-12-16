@@ -9,14 +9,6 @@ import "net/http"
 var salesforceReads = []string{"find", "getObjectSchema", "getRelatedRecords", "getUserInfo",
 	"listRecentSobjectRecords", "soqlQuery"}
 
-// salesforceSendsOut is the 400 message for salesforce binding "crm" when it grants a tool in
-// `unheld` that may send data out with no approval.
-func salesforceSendsOut(unheld string) string {
-	return `connector binding "crm" binds "salesforce", whose tools read private data, and connector binding "crm" ` +
-		`can send data out with no person's approval: take them out of this config, or add to each binding's ` +
-		`require_approval its tools that do not only read: "crm" ` + unheld
-}
-
 // A config that binds salesforce for its read tools alone is saved, whether it grants them by
 // name or as tool_patterns with no wildcard.
 func (s *ConfigsSuite) TestSalesforceWithOnlyItsReadToolsIsAccepted() {
@@ -39,7 +31,7 @@ func (s *ConfigsSuite) TestSalesforceGrantingAWriteToolWithoutApprovalIsRefusedA
 		map[string]any{"name": "assistant", "connectors": []map[string]any{crm}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(salesforceSendsOut("updateSobjectRecord"), failure)
+	s.Equal(sendsOut("salesforce", "crm", "updateSobjectRecord"), failure)
 	created := s.createConfig(map[string]any{"name": "assistant",
 		"connectors": []map[string]any{approving(crm, "updateSobjectRecord")}})
 	s.Equal([]string{"updateSobjectRecord"}, value(created.Connectors)[0].RequireApproval)
@@ -54,7 +46,7 @@ func (s *ConfigsSuite) TestSalesforceGrantedByAWildcardIsRefusedUntilApprovalHol
 		map[string]any{"name": "assistant", "connectors": []map[string]any{every}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(salesforceSendsOut("*"), failure)
+	s.Equal(sendsOut("salesforce", "crm", "*"), failure)
 	created := s.createConfig(map[string]any{"name": "assistant", "connectors": []map[string]any{approving(every, "*")}})
 	s.Len(value(created.Connectors), 1)
 }
