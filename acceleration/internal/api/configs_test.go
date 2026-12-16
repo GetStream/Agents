@@ -25,6 +25,7 @@ import (
 
 type ConfigsSuite struct {
 	RouterSuite
+	definitionReads *definitionReads
 }
 
 func TestConfigsSuite(t *testing.T) {
@@ -38,6 +39,8 @@ func TestConfigsSuite(t *testing.T) {
 func (s *ConfigsSuite) SetupSuite() {
 	s.connectors = core.Registry{Schemes: map[string]core.Scheme{"oauth2_code": namedScheme("oauth2_code")}}
 	s.speechToSpeech = true
+	s.definitionReads = &definitionReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads)
 	s.RouterSuite.SetupSuite()
 	s.seedConnectors()
 }
@@ -3055,8 +3058,8 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionDropsReadOnlyWhenLatestRevoke
 	s.Equal(map[string]bool{"get_forecast": false}, s.readOnlyTools(connection.ID))
 }
 
-// An outdated HTTP connection keeps write tools read_only false when a newer revision switches
-// the connector to MCP, because its pinned revision still runs HTTP requests.
+// An outdated HTTP connection keeps write tools read_only false after a newer revision
+// switches to MCP, because its pinned revision still runs HTTP.
 func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionSwitchedToMCPKeepsWriteToolsNotReadOnly() {
 	s.useInternalApp()
 	ctx := s.T().Context()
@@ -3074,8 +3077,8 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionSwitchedToMCPKeepsWriteToolsN
 	s.Equal(map[string]bool{writeTool.Name: false}, s.readOnlyTools(connectionID))
 }
 
-// An outdated HTTP connection whose pinned revision no longer exists lists its tools with
-// read_only false even if the cached digest matches the latest revision.
+// An outdated HTTP connection whose pinned revision was deleted reports read_only false even
+// when its cached digest matches latest, so missing revisions fail closed.
 func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionWasDeletedListsToolsAsNotReadOnly() {
 	s.useInternalApp()
 	ctx := s.T().Context()
@@ -3088,6 +3091,57 @@ func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionWasDeleted
 	s.Require().NoError(err)
 	_, err = s.store.GlobalDB().ExecContext(ctx,
 		"DELETE FROM "+definitionsTable+" WHERE customer_id = ? AND id = ? AND revision = 1", s.customerID(), connectorID)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]bool{rev1Tool.Name: false}, s.readOnlyTools(connectionID))
+}
+
+// A current HTTP connection reads only the latest connector definition when listing tools,
+// since its pinned revision already matches latest.
+func (s *ConfigsSuite) TestACurrentHTTPConnectionReadsOnlyItsLatestDefinition() {
+	s.useInternalApp()
+	tool := core.HTTPTool{Name: "list_items", Description: "Items.", Method: http.MethodGet, Path: "/items", ReadOnly: true}
+	connectorID, connectionID, _, _ := s.httpConnection(tool, nil)
+
+	reads := s.definitionReads.during(connectorID, func() {
+		s.Equal(map[string]bool{tool.Name: true}, s.readOnlyTools(connectionID))
+	})
+
+	s.Equal(int64(1), reads)
+}
+
+// An outdated HTTP connection fails with an internal error when reading its pinned revision
+// fails, so it never falls back to the latest revision.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWhosePinnedRevisionCannotBeReadFailsWithInternalError() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "fetch_item", Description: "Fetch v1.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "fetch_item", Description: "Fetch v2.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, nil)
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	s.failQueriesAfter(definitionsTable, 1, 1)
+	status, payload := s.serverClient.call(http.MethodGet, "/v1/agents/connections/"+connectionID+"/tools", nil)
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, answered.Error)
+	s.NotContains(string(payload), definitionsTable)
+}
+
+// An outdated HTTP connection with a stale cached digest reports read_only false because
+// the session checks the pinned revision's digest.
+func (s *ConfigsSuite) TestAnOutdatedHTTPConnectionWithStaleCachedDigestListsToolsAsNotReadOnly() {
+	s.useInternalApp()
+	ctx := s.T().Context()
+	rev1Tool := core.HTTPTool{Name: "get_item", Description: "Get v1.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	rev2Tool := core.HTTPTool{Name: "get_item", Description: "Get v2.", Method: http.MethodGet, Path: "/item", ReadOnly: true}
+	_, connectionID, manifest, _ := s.httpConnection(rev1Tool, &rev2Tool)
+	manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{rev2Tool}}}
+	_, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
 
 	s.Equal(map[string]bool{rev1Tool.Name: false}, s.readOnlyTools(connectionID))
