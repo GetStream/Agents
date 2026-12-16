@@ -75,7 +75,9 @@ inbound worker (every router)                 off the request
     row's forward -> Options.Unhandled (Forwarder.Unhandled), once
     per delivery
   a Stream Chat 4xx other than 429 (refusedForGood): failed at once, as above
-  store.ChannelInbounds.Prune once an hour: done rows after a day, failed after 30
+  store.ChannelInbounds.Prune once an hour: done rows after a day, failed after 30; with it
+    store.ChannelThreads.Prune (idle 90 days, with messages and episodes),
+    ChannelDeliveries.Prune and ChannelLinkFailures.Prune (30 days)
 Stream Chat -> message.new -> api.receiveMessageEvent (the hook route, served one more release as a way back: the router points no message hook; Chat delivery reaches the same routing through chat_inbound)
   bridged true: nothing, the worker hands it over
   any other message without the router's mark (somebody writing in the app) -> api.answerThread
