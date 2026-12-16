@@ -144,26 +144,6 @@ func (s *DetectionRouterSuite) TestAnOptionAProviderRefusedIsAFailoverUnderReque
 	s.Equal(map[string]float64{"detection use request": 1}, failovertest.Of(s.T(), s.yolo.name), "the caller's option, not the vendor failing")
 }
 
-func (s *DetectionRouterSuite) TestAShortcutWhoseModelsRefuseAnOptionNamesNoModel() {
-	s.yolo.err = detection.Fail(detection.UnsupportedOption, errors.New("options.overwrites must not be set"))
-	s.faces.err = detection.Fail(detection.UnsupportedOption, errors.New("options.overwrites must not be set"))
-
-	_, err := s.router().Detect(s.ctx, Request{CustomerID: "c1", Target: "any"})
-
-	s.Equal(detection.UnsupportedOption, detection.CodeOf(err))
-	s.Require().Error(err)
-	s.Equal("options.overwrites must not be set", err.Error())
-}
-
-func (s *DetectionRouterSuite) TestAModelTheCallerNamedIsNamedInItsRefusal() {
-	s.faces.err = detection.Fail(detection.UnsupportedOption, errors.New("options.overwrites must not be set"))
-
-	_, err := s.router().Detect(s.ctx, Request{CustomerID: "c1", Target: s.faces.name + "/faces"})
-
-	s.Require().Error(err)
-	s.Equal(`for the model "`+s.faces.name+`/faces", options.overwrites must not be set`, err.Error())
-}
-
 func (s *DetectionRouterSuite) TestTheLastProviderFailingIsNoFailover() {
 	s.yolo.err = detection.Fail(detection.ProviderFailed, errors.New("down"))
 	s.faces.err = detection.Fail(detection.ProviderFailed, errors.New("down too"))

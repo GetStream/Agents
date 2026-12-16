@@ -152,7 +152,9 @@ func (r *Router) Detect(ctx context.Context, request Request) (Found, error) {
 		}
 
 		// The list would win over the target, so it is cleared to ask this one alone.
-		one := core.Alone(candidate.Config)
+		one := core
+		one.Target = candidate.Config.Name()
+		one.Providers = nil
 		one.Failovers = moves
 		provider, config, err := r.Select(ctx, one)
 		if err != nil {
@@ -169,9 +171,8 @@ func (r *Router) Detect(ctx context.Context, request Request) (Found, error) {
 		if ctx.Err() != nil || routing.ReservationRefused(err) {
 			return found, err
 		}
-		refused := refusal(err)
-		moves.Failed(ctx, config, refused)
-		failures = append(failures, core.Attribute(config, refused))
+		moves.Failed(ctx, config, refusal(err))
+		failures = append(failures, fmt.Errorf("for the model %q, %w", config.Name(), err))
 	}
 
 	// A request every candidate refused for what it asked is the caller's to change, not a

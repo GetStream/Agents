@@ -164,9 +164,6 @@ type Session struct {
 	// parent already admitted and screened.
 	admit  func(context.Context, routing.Owner) (routing.Admission, error)
 	screen Screen
-	// request is the request that started the session. A refusal shows the name of a model only
-	// if this request selects the model. The router sets it with fallback.
-	request routing.Request
 }
 
 func newSession(
@@ -676,7 +673,7 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	}
 	alternate, fallbackErr := s.fallback(ctx, params)
 	if fallbackErr != nil {
-		return nil, stack.Wrap(routing.Join(s.request.Attribute(s.config, err), fallbackErr))
+		return nil, stack.Wrap(routing.Join(fmt.Errorf("for the model %q, %w", s.config.Name(), err), fallbackErr))
 	}
 	routing.CountHandover(routing.LLM, s.config, err)
 	handed = true

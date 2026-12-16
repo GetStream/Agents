@@ -2,6 +2,7 @@ package searchrouter
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -29,9 +30,6 @@ type Session struct {
 	// the provider that just failed is not the one to ask next time. Nil, which is every
 	// session that was not given a priority list, reports the failure instead.
 	fallback func(ctx context.Context, query search.Query, failed routing.ProviderConfig, failure error) (*Session, search.Result, error)
-	// request is the request that started the session. A refusal shows the name of a model only
-	// if this request selects the model. The router sets it with fallback.
-	request routing.Request
 }
 
 func newSession(
@@ -55,7 +53,7 @@ func (s *Session) Search(ctx context.Context, query search.Query) (search.Result
 	}
 	next, found, fallbackErr := s.fallback(ctx, query, config, err)
 	if fallbackErr != nil {
-		return search.Result{}, stack.Wrap(routing.Join(s.request.Attribute(config, err), fallbackErr))
+		return search.Result{}, stack.Wrap(routing.Join(fmt.Errorf("for the model %q, %w", config.Name(), err), fallbackErr))
 	}
 	s.moveTo(config, next)
 	return found, nil

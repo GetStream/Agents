@@ -534,35 +534,6 @@ type Request struct {
 	// or the caller marked failed in its use, counts as a failover once the next Select
 	// starts a candidate. Nil is a walk Select makes alone.
 	Failovers *Failovers
-	// unnamed is true if Alone narrowed the request to a model that the caller did not select.
-	unnamed bool
-}
-
-// Named reports whether the caller selected the model of config, in Target or in Providers. A
-// refusal shows the name only of a model that the caller selected. The deployment selected the
-// other models.
-func (r Request) Named(config ProviderConfig) bool {
-	name := config.Name()
-	return !r.unnamed && (r.Target == name || slices.Contains(r.Providers, name))
-}
-
-// Alone returns the request narrowed to the one model of config. A caller that walks the
-// candidates uses it. The result records whether the caller selected that model.
-func (r Request) Alone(config ProviderConfig) Request {
-	r.unnamed = !r.Named(config)
-	r.Target = config.Name()
-	r.Providers = nil
-	return r
-}
-
-// Attribute returns err for the model of config, with the name of the model. If err is a
-// refusal of a model that the caller did not select, the result is err with no name. A failure
-// that is not a refusal always has the name. Its text is for the log, not for the caller.
-func (r Request) Attribute(config ProviderConfig, err error) error {
-	if errors.Is(err, ErrRequest) && !r.Named(config) {
-		return err
-	}
-	return fmt.Errorf("for the model %q, %w", config.Name(), err)
 }
 
 // Owner returns who the request is billed to and how it is labelled, and the region its work
@@ -919,8 +890,6 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 	}
 
 	var failures, refusals []error
-	// refused is the text of each refusal in refusals, with no model name.
-	var refused []string
 	// met is the error of every candidate asked, in the order met, and used the last candidate whose
 	// use failed, with usedErr its error. They matter only once use has failed, which
 	// Select's never does.
@@ -980,13 +949,14 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 			stage = failoverUse
 		}
 		moves.moved = &failover{config: candidate.Config, stage: stage, reason: failoverReason(candidate.Config, err, ctx.Err() != nil)}
-		met = append(met, request.Attribute(candidate.Config, err))
+		met = append(met, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
 		if errors.Is(err, ErrRequest) {
 			// One vendor's models refuse the same voice in the same words, and saying it
 			// once per model would bury it.
-			if !slices.Contains(refused, err.Error()) {
-				refused = append(refused, err.Error())
-				refusals = append(refusals, request.Attribute(candidate.Config, err))
+			if !slices.ContainsFunc(refusals, func(seen error) bool {
+				return strings.HasSuffix(seen.Error(), ", "+err.Error())
+			}) {
+				refusals = append(refusals, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
 			}
 			if errors.Is(err, ErrOverwrite) {
 				overwritten = candidate.Config.Provider
