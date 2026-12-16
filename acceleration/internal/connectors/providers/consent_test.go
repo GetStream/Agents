@@ -283,11 +283,11 @@ func (s *ConsentSuite) TestSalesforceSandboxUsesTheSandboxLoginHostAndMCPPath() 
 	}, endpoints)
 }
 
-// Control: a sign-in after revision 5 resolves as one on revision 4 did, so a connection made
-// before keeps its endpoints, scopes, client, captures and refresh when it consents again. The
-// expected JSON is what this test printed on the commit before revision 5, at revision 4. Only
-// the revision and read_only_tools, which the sensitive check reads from the latest revision,
-// are left out, and client.registration, which revision 5 narrows to the customer's own client.
+// Control: a sign-in on revision 5 resolves as it did on revision 4, so a connection made earlier
+// keeps its endpoints, scopes, client, captures and refresh at its next consent.
+// The expected JSON is what revision 4 printed. Revision 5 differs in three fields: revision,
+// read_only_tools and client.registration (now the customer's own client only). The test
+// clears the first two and asserts the third.
 func (s *ConsentSuite) TestASalesforceSignInResolvesAsOnRevision4() {
 	revision4 := map[string]string{
 		"production": `{"ConnectorID":"salesforce","Builtin":false,"Revision":0,"Scheme":"oauth2_code","Endpoints":{"authorize":"https://login.salesforce.com/services/oauth2/authorize","mcp":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","resource":"https://api.salesforce.com/platform/mcp/v1/platform/sobject-all","revoke":"https://login.salesforce.com/services/oauth2/revoke","token":"https://login.salesforce.com/services/oauth2/token"},"Inputs":{"environment":"production"},"Metadata":null,"Hooks":{},"Client":{"registration":["operator","customer"],"env":"SALESFORCE"},"AuthorizeParams":null,"TokenParams":null,"Scopes":{"list":["mcp_api","refresh_token"]},"Identity":["identity_url"],"Capture":[{"name":"identity_url","from":"token_response","path":"$.id","host_suffixes":[".salesforce.com"],"keep_path":true}],"Refresh":{"margin":"1m0s","access_ttl":"15m0s"},"RateLimit":{"per":"tenant"},"OwnerEmail":false,"ToolSources":[{"kind":"mcp","endpoint":"mcp"}],"Channel":null,"Sandbox":null}`,

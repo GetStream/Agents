@@ -118,10 +118,10 @@ func (s *ResolverSuite) TestARefreshAfterTheClientIDChangedMovesTheConnectionToN
 	s.Equal(0, s.f.srv.Refreshes(), "nothing was sent")
 }
 
-// salesforceConnection seeds Salesforce's revision 4 and then the built-in's latest revision,
-// with every endpoint at the fake, makes an app-owned oauth2_client_credentials connection on
-// revision 4, and connects it as the credentials endpoint (T18) will: Begin, which is Done,
-// then Complete with the fake's client, stored under the lock.
+// salesforceConnection returns an app-owned oauth2_client_credentials connection on Salesforce's
+// revision 4, while the built-in's latest revision is 5. Both revisions are seeded with every
+// endpoint at the fake. The connection is connected as the credentials endpoint connects one:
+// Begin, which is Done at once, then Complete with the fake's client, stored under the lock.
 func (s *ResolverSuite) salesforceConnection() core.ConnectionRef {
 	revision4, err := os.ReadFile("../providers/testdata/salesforce_revision4.yaml")
 	s.Require().NoError(err)
