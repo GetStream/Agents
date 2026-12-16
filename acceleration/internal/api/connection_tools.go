@@ -1054,9 +1054,10 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 	if err != nil {
 		return nil, err
 	}
-	// The latest revision, not the one the connection pins: it is what a config save checks a
-	// binding beside a sensitive connector against (sensitive.ConfigComplaint), with each
-	// tool's digest as a grant made from this list pins it (sensitive.GrantSendsOut).
+	// ReadOnly reflects the latest revision, because a config save beside a sensitive connector
+	// checks against it (sensitive.ConfigComplaint). An outdated HTTP connection still runs its
+	// own revision's tools, so its cached tool digests match that revision rather than Latest;
+	// read that revision to judge each cached tool while still requiring Latest to allow it.
 	// A connector the app can no longer see has no definition: a save skips such a binding, so
 	// no tool of it is a read (read_only false) and the tools are still listed.
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
@@ -1064,6 +1065,16 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 		return nil, err
 	}
 	known := err == nil
+	pinned := definition
+	if known && connection.DefinitionRevision != definition.Revision && core.HTTPSource(definition.Manifest.ToolSources) != nil {
+		revision, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+		if err != nil && !errors.Is(err, store.ErrNoConnectorDefinition) {
+			return nil, err
+		}
+		if err == nil {
+			pinned = revision
+		}
+	}
 	tools := make([]ConnectionTool, 0, len(connection.CachedTools))
 	var instructions *ConnectionInstructions
 	for _, tool := range connection.CachedTools {
@@ -1071,10 +1082,11 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 			instructions = &ConnectionInstructions{Text: tool.Description, Digest: tool.SchemaDigest}
 			continue
 		}
+		grant := store.ToolGrant{Name: tool.Name, SchemaDigest: tool.SchemaDigest}
 		tools = append(tools, ConnectionTool{Name: tool.Name, Description: tool.Description,
 			InputSchema: maps.Clone(tool.InputSchema), SchemaDigest: tool.SchemaDigest,
 			NeedsScopes: slices.Clone(tool.NeedsScopes),
-			ReadOnly:    known && !sensitive.GrantSendsOut(definition.Manifest, store.ToolGrant{Name: tool.Name, SchemaDigest: tool.SchemaDigest})})
+			ReadOnly:    known && !definition.Manifest.SendsOutTool(tool.Name) && !sensitive.GrantSendsOut(pinned.Manifest, grant)})
 	}
 	return &connectionToolsResponse{Body: ConnectionTools{ConnectionID: connection.ID, Tools: tools,
 		Instructions: instructions, Digest: connection.ToolsDigest, CheckedAt: connection.ToolsCheckedAt}}, nil

@@ -374,6 +374,17 @@ func (s *CustomConnectorSuite) TestAManifestPastALimitIsNoCustomOne() {
 	s.ErrorContains(err, "name is longer than 120 characters")
 }
 
+func (s *CustomConnectorSuite) TestCheckPublicURLDistinguishesLiteralPrivateIPsFromHostNames() {
+	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://10.0.0.5/mcp"),
+		`the host "10.0.0.5" of endpoint is not a public address`)
+	s.EqualError(CheckPublicURL(s.T().Context(), "base_url", "https://[::1]/api"),
+		`the host "::1" of base_url is not a public address`)
+	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://localhost/mcp"),
+		`the host "localhost" of endpoint does not resolve to a public address: check the host name`)
+	s.EqualError(CheckPublicURL(s.T().Context(), "endpoint", "https://router-probe.invalid/mcp"),
+		`the host "router-probe.invalid" of endpoint does not resolve to a public address: check the host name`)
+}
+
 // ProtectionsSuite runs the protections a custom connector may set as a built-in manifest does.
 type ProtectionsSuite struct {
 	suite.Suite
