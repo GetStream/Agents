@@ -40,6 +40,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -1941,13 +1942,36 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		return slowclient.UnreadBodies(h, bodyTimeout)
 	}
 
+	listening := make(chan error, 4)
+	// ChatBridge says an event is accepted once it is queued, which only holds on asynq: the
+	// in-process queue loses it with the process. In an overlap deploy only one of the two
+	// routers can bind the address, so the other must run without it.
+	var bridgeServer *chatbridge.Server
+	if settings.Chat.BridgeAddr != "" {
+		if pgStore == nil || liveClient == nil || settings.Async.Backend != config.AsyncBackendAsynq {
+			return errors.New("chat.bridge_addr needs postgres, redis and async.backend asynq: ChatBridge answers accepted only for an event queued where a restart keeps it")
+		}
+		bridgeListener, err := net.Listen("tcp", settings.Chat.BridgeAddr)
+		if err != nil {
+			return err
+		}
+		bridgeServer = chatbridge.New(chatbridge.Options{
+			Apps:    server,
+			Threads: pgStore.ChannelThreads,
+			Seen:    pgStore.DeliveriesSeen,
+			Tasks:   taskManager,
+			Logger:  logger,
+		})
+		logger.Info("serving ChatBridge", "address", bridgeListener.Addr().String(), "setting", "chat.bridge_addr")
+		go func() { listening <- bridgeServer.Serve(bridgeListener) }()
+	}
+
 	public, err := listen(settings.Addr, settings.ListenFD, "listen_fd")
 	if err != nil {
 		return err
 	}
 	httpServer := &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 	apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)
-	listening := make(chan error, 3)
 	serve := func(httpServer *http.Server, listener net.Listener) {
 		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			listening <- err
@@ -2000,6 +2024,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		return stopServing(stopping{
 			public:            httpServer,
 			peers:             peerServer,
+			chatBridge:        bridgeServer,
 			drainWork:         server.Drain,
 			asyncStopClaiming: asyncRuntime.StopClaiming,
 			held: func() int {
@@ -2035,6 +2060,9 @@ func listen(address string, fd int, setting string) (net.Listener, error) {
 type stopping struct {
 	public *http.Server
 	peers  *http.Server
+	// chatBridge, when served, reports NOT_SERVING as the drain starts and closes with the
+	// public listener.
+	chatBridge *chatbridge.Server
 	// drainWork sends away the work that reconnects, the dispatch workers.
 	drainWork func()
 	// held is how many sessions, scheduled deliveries, inbound writes and
@@ -2095,6 +2123,7 @@ func stopServing(s stopping) error {
 		closePhone(s.telephony, s.logger)
 		shutdownCtx, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
+		stopChatBridge(shutdownCtx, s.chatBridge)
 		return errors.Join(shutdown(shutdownCtx, s.public, "public", grace, s.logger), shutdown(shutdownCtx, s.peers, "peers", grace, s.logger))
 	}
 
@@ -2114,9 +2143,13 @@ func stopServing(s stopping) error {
 		s.handOverProxy()
 	}
 	httpCtx, cancel := context.WithTimeout(context.Background(), grace)
+	if s.chatBridge != nil {
+		s.chatBridge.Drain()
+	}
 	if err := s.public.Shutdown(httpCtx); err != nil {
 		s.logger.Warn("requests were still running when the public listener closed", "error", err)
 	}
+	stopChatBridge(httpCtx, s.chatBridge)
 	cancel()
 
 	ticker := time.NewTicker(drainPoll)
@@ -2138,6 +2171,13 @@ func stopServing(s stopping) error {
 	peerCtx, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
 	return shutdown(peerCtx, s.peers, "peers", grace, s.logger)
+}
+
+// stopChatBridge lets the ChatBridge calls still open finish until ctx ends.
+func stopChatBridge(ctx context.Context, bridge *chatbridge.Server) {
+	if bridge != nil {
+		bridge.Stop(ctx)
+	}
 }
 
 // lingerMetrics wraps stop for a draining router whose metrics address is its own, which calls it

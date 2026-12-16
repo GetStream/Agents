@@ -544,6 +544,10 @@ type Chat struct {
 	// Stream holds the private key, and no app's secret is one. None leaves the inbound
 	// endpoint off.
 	InboundKeys []string `koanf:"inbound_keys"`
+	// BridgeAddr serves ChatBridge, the gRPC service Chat shards deliver bridged channels'
+	// events to, as h2c on a listener of its own, which only the load balancer that checks
+	// Chat's certificate may reach. Empty means no ChatBridge.
+	BridgeAddr string `koanf:"bridge_addr"`
 }
 
 // Agent is how an agent holds a conversation, where that is the deployment's choice.
@@ -808,6 +812,7 @@ var variables = map[string]string{
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
 
 	"chat.inbound_keys": "ROUTER_CHAT_INBOUND_KEYS",
+	"chat.bridge_addr":  "ROUTER_CHAT_BRIDGE_ADDR",
 
 	"rate_limit.messages_per_day": "ROUTER_RATE_LIMIT_MESSAGES_PER_DAY",
 	"rate_limit.tokens_per_day":   "ROUTER_RATE_LIMIT_TOKENS_PER_DAY",
@@ -1815,6 +1820,7 @@ func (c Config) export() error {
 		"stream.mint_url":               c.Stream.MintURL,
 		"stream.mint_token":             c.Stream.MintToken,
 		"chat.inbound_keys":             strings.Join(c.Chat.InboundKeys, ","),
+		"chat.bridge_addr":              c.Chat.BridgeAddr,
 		"data_move.retention":           c.DataMove.Retention.String(),
 		"rate_limit.messages_per_day":   fmt.Sprint(c.RateLimit.MessagesPerDay),
 		"rate_limit.tokens_per_day":     fmt.Sprint(c.RateLimit.TokensPerDay),

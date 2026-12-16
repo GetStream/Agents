@@ -19,6 +19,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -177,6 +179,7 @@ type asyncTaskDeps struct {
 }
 
 func registerAsyncTasks(reg *tasks.Registry, deps asyncTaskDeps) {
+	chatbridgetasks.Register(reg, chatbridgetasks.Deps{Handler: chatbridge.Unhandled{}})
 	if deps.server != nil {
 		chatinboundtasks.Register(reg, chatinboundtasks.Deps{Dispatcher: deps.server})
 		deps.server.RegisterCallSiteTasks(reg)
