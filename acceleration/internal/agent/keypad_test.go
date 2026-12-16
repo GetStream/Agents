@@ -139,6 +139,23 @@ func (s *KeypadSuite) TestAnEntryNotTakenYetGathersTheKeysPressedMeanwhile() {
 	})
 }
 
+// An entry started by a key from before the person was reported takes the person from a later
+// key, which names their session.
+func (s *KeypadSuite) TestAnEntryTakesThePersonFromAKeyThatNamesTheirSession() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+
+		k.press(stt.Participant{UserID: "alice"}, "1")
+		k.press(s.alice, "2#")
+
+		sent := k.sent()
+		s.Require().Len(sent, 1, "one entry for one person")
+		s.Equal("12", sent[0].digits)
+		s.Equal(s.alice, sent[0].participant)
+	})
+}
+
 func (s *KeypadSuite) TestAnEntryWithoutTheEndKeyIsSentAfterTheWait() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -418,6 +435,19 @@ func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterTheCallerLeftIsNotAnswered() {
 		synctest.Wait()
 
 		s.Empty(s.model.requests(), "nobody is there to hear the answer")
+	})
+}
+
+// A key can come before the event that reports the person who pressed it, so a key that
+// names only a user who has not joined yet is answered.
+func (s *AgentSuite) TestAKeyOfSomebodyNotReportedYetIsAnswered() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+
+		pressing(keys, stt.Participant{UserID: "sip-+15550100"}, "7#")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the key was never answered")
 	})
 }
 

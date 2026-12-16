@@ -142,6 +142,9 @@ type Edge struct {
 	// people are the participants reported in the call, by session id. A key event names only
 	// the user who pressed it, so the edge looks the participant up here.
 	people map[string]stt.Participant
+	// hungUp are the users seen leaving with no session left in the call, by user id. A key
+	// from one of them comes after they left, and is not heard.
+	hungUp map[string]bool
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -191,6 +194,7 @@ func New(options Options) (*Edge, error) {
 		listening: map[string]chan struct{}{},
 		present:   map[string]string{},
 		people:    map[string]stt.Participant{},
+		hungUp:    map[string]bool{},
 		leftDone:  make(chan struct{}),
 	}, nil
 }
@@ -784,9 +788,13 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 			UserID: participant.GetUserId(),
 			Name:   participant.GetName(),
 		}
+		delete(e.hungUp, participant.GetUserId())
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
 		delete(e.people, participant.GetSessionId())
+		if _, stays := e.personLocked(participant.GetUserId()); !stays {
+			e.hungUp[participant.GetUserId()] = true
+		}
 	}
 	// Whoever will be cleaned of the agent's voice is told to the canceller as they arrive,
 	// before their audio does: what the agent says to them meanwhile comes back as echo too.
@@ -817,26 +825,37 @@ func (e *Edge) hearKeys(call *rtc.Call) func() {
 	return rtc.HandleCallCoordinatorEvent(call, e.pressed)
 }
 
-// pressed puts a key on Keys, unless it is no key of a phone or the user who pressed it has no
-// session in the call, as after they hung up. The agent is never one of the people, so its own
-// keys are not heard.
+// pressed puts a key on Keys, unless the agent pressed it, it is no key of a phone, or the user
+// who pressed it has hung up. A key can come before the event that reports the person who
+// pressed it, so a user not reported yet is named by the key event.
 func (e *Edge) pressed(event *models.CallDTMFEvent) {
-	if !phoneKey(event.Digit) {
+	if event.User.ID == e.options.User.ID || !phoneKey(event.Digit) {
 		return
 	}
 	e.mu.Lock()
-	var participant stt.Participant
-	for _, person := range e.people {
-		if person.UserID == event.User.ID {
-			participant = person
-			break
-		}
-	}
+	participant, reported := e.personLocked(event.User.ID)
+	hungUp := e.hungUp[event.User.ID]
 	e.mu.Unlock()
-	if participant.ID == "" {
+	if hungUp {
 		return
 	}
+	if !reported {
+		participant = stt.Participant{UserID: event.User.ID}
+		if event.User.Name != nil {
+			participant.Name = *event.User.Name
+		}
+	}
 	e.keys.SendWithin(agent.KeyPress{Participant: participant, Digit: event.Digit}, 0)
+}
+
+// personLocked is a participant of the user in the call, if one is. The caller holds e.mu.
+func (e *Edge) personLocked(userID string) (stt.Participant, bool) {
+	for _, person := range e.people {
+		if person.UserID == userID {
+			return person, true
+		}
+	}
+	return stt.Participant{}, false
 }
 
 // phoneKey reports whether digit is one key of a phone: 0-9, *, # or A-D.

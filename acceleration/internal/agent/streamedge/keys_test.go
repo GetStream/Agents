@@ -121,15 +121,29 @@ func (s *StreamEdgeSuite) TestAKeyIsHeardAsThePersonInTheCallWhoPressedIt() {
 	}, s.nextKey(edge), "the key has the participant whose audio the agent hears")
 }
 
-func (s *StreamEdgeSuite) TestAKeyOfSomebodyNotInTheCallIsNotHeard() {
+// A key can come before the event that reports the person who pressed it.
+func (s *StreamEdgeSuite) TestAKeyOfSomebodyNotReportedYetIsNamedByTheEvent() {
 	socket := s.newCoordinatorSocket()
 	edge := s.hearingKeys(socket)
-	edge.report(&sfu_models.Participant{UserId: "sip-+15550200", SessionId: "session-2"}, true)
 
-	socket.pressed("agent:call-1", "sip-+15550100", "Alice", "1")
-	socket.pressed("agent:call-1", "sip-+15550200", "", "2")
+	socket.pressed("agent:call-1", "sip-+15550100", "Alice", "#")
 
-	s.Equal("2", s.nextKey(edge).Digit, "the key of somebody not in the call came first")
+	s.Equal(agent.KeyPress{
+		Participant: stt.Participant{UserID: "sip-+15550100", Name: "Alice"},
+		Digit:       "#",
+	}, s.nextKey(edge))
+}
+
+func (s *StreamEdgeSuite) TestAKeyOfSomebodyWhoCameBackIsHeard() {
+	socket := s.newCoordinatorSocket()
+	edge := s.hearingKeys(socket)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, true)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-1"}, false)
+	edge.report(&sfu_models.Participant{UserId: "sip-+15550100", SessionId: "session-3"}, true)
+
+	socket.pressed("agent:call-1", "sip-+15550100", "", "4")
+
+	s.Equal("session-3", s.nextKey(edge).Participant.ID)
 }
 
 func (s *StreamEdgeSuite) TestAKeyAfterOneOfTwoSessionsLeftCarriesTheOtherSession() {

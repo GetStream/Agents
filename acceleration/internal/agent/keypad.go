@@ -82,6 +82,10 @@ func (k keyEntries) press(open map[string]*keyEntry, key KeyPress) {
 		open[person] = entry
 		k.pressed(key.Participant)
 	}
+	// A key pressed before the person was reported names them by user only.
+	if key.Participant.ID != "" {
+		entry.participant = key.Participant
+	}
 	if k.endKey != "" && key.Digit == k.endKey {
 		delete(open, person)
 		// A menu can ask for the end key alone ("press # to hear this again").
@@ -138,9 +142,13 @@ func (a *Agent) keysEntered(participant stt.Participant, digits string) bool {
 	}
 	a.mu.Lock()
 	_, left := a.departed[participant.ID]
+	if participant.ID == "" {
+		// The edge names by user only a person it has not reported yet, or one who left.
+		sessions, joined := a.sessionsOf[participant.UserID]
+		left = joined && len(sessions) == 0
+	}
 	a.mu.Unlock()
-	// A key without a session is from somebody the edge does not have in the call.
-	if left || participant.ID == "" {
+	if left {
 		return true
 	}
 	text := keysText(digits)

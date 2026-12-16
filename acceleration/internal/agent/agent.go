@@ -483,6 +483,9 @@ type Agent struct {
 	departed map[string]time.Time
 	// keyTurns is the turn of each person's last key reply, by user id (keypad.go).
 	keyTurns map[string]string
+	// sessionsOf are the sessions of each user who joined, by user id. An empty set is a user
+	// who left with no session in the call, so a key that names only them came after they left.
+	sessionsOf map[string]map[string]bool
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time
 	// hearings tally what each participant has been heard to say, kept for the whole call
@@ -877,6 +880,7 @@ func New(options Options) (*Agent, error) {
 		unheardCallers:   map[string]unheardCaller{},
 		departed:         map[string]time.Time{},
 		keyTurns:         map[string]string{},
+		sessionsOf:       map[string]map[string]bool{},
 		now:              time.Now,
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},
@@ -1945,6 +1949,10 @@ func (a *Agent) attend(attendance Attendance) {
 		a.carried.attended.Store(true)
 		a.mu.Lock()
 		delete(a.departed, attendance.Participant.ID)
+		if a.sessionsOf[attendance.Participant.UserID] == nil {
+			a.sessionsOf[attendance.Participant.UserID] = map[string]bool{}
+		}
+		a.sessionsOf[attendance.Participant.UserID][attendance.Participant.ID] = true
 		a.mu.Unlock()
 		a.logger.Debug("a participant joined",
 			"participant", attendance.Participant.UserID)
@@ -1963,6 +1971,7 @@ func (a *Agent) attend(attendance Attendance) {
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
+	delete(a.sessionsOf[attendance.Participant.UserID], attendance.Participant.ID)
 	listener := a.listeners[attendance.Participant.ID]
 	delete(a.unheardCallers, attendance.Participant.ID)
 	if a.missed.participant == attendance.Participant.ID {
