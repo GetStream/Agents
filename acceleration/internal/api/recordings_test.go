@@ -126,17 +126,24 @@ func (s *RecordingsSuite) TestAnOutputFormatNobodyRendersIsRefusedBeforeTheJobRu
 	s.Contains(failure, "vtt")
 }
 
-func (s *RecordingsSuite) TestARecordingPinnedToALiveCallModelIsRefusedWithWhereToSendIt() {
-	for name, body := range map[string]map[string]any{
-		"stored": {"source": map[string]any{"url": "https://example.test/call.mp3"}, "options": map[string]any{"target": "stub/stub-model"}},
-		"inline": {"inline": true, "source": map[string]any{"audio": "YXVkaW8="}, "options": map[string]any{"target": "stub/stub-model"}},
-	} {
-		status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/stt/recordings", body)
+func (s *RecordingsSuite) TestARecordingJobPinnedToALiveCallModelIsRefusedWithWhereToSendIt() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/stt/recordings", map[string]any{
+		"source": map[string]any{"url": "https://example.test/call.mp3"}, "options": map[string]any{"target": "stub/stub-model"},
+	})
 
-		s.Equal(http.StatusBadRequest, status, name)
-		s.Equal(errcode.InvalidRequest, failure.Code, name)
-		s.Contains(failure.Message, `the model "stub/stub-model" is for live calls: for a recording, use "en-recorded"`, name)
-	}
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(errcode.InvalidRequest, failure.Code)
+	s.Contains(failure.Message, `the model "stub/stub-model" is for live calls: for a recording, use "en-recorded"`)
+}
+
+func (s *RecordingsSuite) TestAnInlineRecordingPinnedToALiveCallModelIsRefusedWithWhereToSendIt() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/stt/recordings", map[string]any{
+		"inline": true, "source": map[string]any{"audio": "YXVkaW8="}, "options": map[string]any{"target": "stub/stub-model"},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(errcode.InvalidRequest, failure.Code)
+	s.Contains(failure.Message, `the model "stub/stub-model" is for live calls: for a recording, use "en-recorded"`)
 }
 
 func (s *RecordingsSuite) TestATextIsSpokenIntoOneFileAndReadBack() {
