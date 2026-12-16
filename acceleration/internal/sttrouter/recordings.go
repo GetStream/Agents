@@ -114,7 +114,7 @@ func (r *Recordings) Check(recording Recording) error {
 	return err
 }
 
-// target is the target a recording goes to: a live-call shortcut becomes its recorded one.
+// target is the target that a recording goes to. A live-call shortcut becomes its recorded shortcut.
 func (r *Recordings) target(recording Recording) (string, error) {
 	// A priority list is held to the batch half by Realtime in Transcribe; a single target is not.
 	if len(recording.Options.Providers) > 0 {
