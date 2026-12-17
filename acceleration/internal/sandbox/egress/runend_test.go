@@ -136,7 +136,9 @@ func (s *ProxySuite) TestARequestWhoseRunIsFollowedByTheNextReachesNoHost() {
 func (s *ProxySuite) TestATokenComesFromTheRecordInPlaceWhenTheBodyEnds() {
 	fake, record, requests := s.readsWithABody()
 	c := requests[0]
-	record.Grants = []egress.Grant{s.grant("va_ph_another", "api.github.test")}
+	grant := record.Grants[0]
+	grant.Placeholder = "va_ph_another"
+	record.Grants = []egress.Grant{grant}
 	asked := s.asked
 
 	response, _ := s.sendWithAGap(c, func() { s.put(s.credential, record) })
