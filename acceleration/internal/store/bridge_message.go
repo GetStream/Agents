@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -34,9 +36,23 @@ type BridgeMessage struct {
 	// PhoneNumberID is the business number it was sent from.
 	PhoneNumberID string `bun:"phone_number_id,notnull"`
 	// Recipient is the number it was sent to.
-	Recipient string    `bun:"recipient,notnull"`
-	CreatedAt time.Time `bun:"created_at,notnull,default:current_timestamp"`
+	Recipient string `bun:"recipient,notnull"`
+	// Status is the furthest Meta reported for it (BridgeStatusRank), "" before the first.
+	Status   string    `bun:"status,nullzero"`
+	StatusAt time.Time `bun:"status_at,nullzero"`
+	// ErrorCode and ErrorTitle are Meta's for a failed status, zero otherwise.
+	ErrorCode  int       `bun:"error_code,nullzero"`
+	ErrorTitle string    `bun:"error_title,nullzero"`
+	CreatedAt  time.Time `bun:"created_at,notnull,default:current_timestamp"`
 }
+
+// BridgeStatusRank orders the statuses Meta reports for a sent message, so a status only moves
+// forward: a late delivered after read changes nothing, and a delivered after failed proves the
+// message arrived. A status not listed ranks 0 and never moves a message.
+var BridgeStatusRank = map[string]int{"sent": 1, "failed": 2, "delivered": 3, "read": 4}
+
+// bridgeStatusRankSQL is BridgeStatusRank of the status column.
+const bridgeStatusRankSQL = "CASE bm.status WHEN 'sent' THEN 1 WHEN 'failed' THEN 2 WHEN 'delivered' THEN 3 WHEN 'read' THEN 4 ELSE 0 END"
 
 // Validate refuses a row that does not tie a WhatsApp message to a Chat one.
 func (m *BridgeMessage) Validate() error {
@@ -48,6 +64,10 @@ func (m *BridgeMessage) Validate() error {
 		required("recipient", m.Recipient).
 		done()
 }
+
+// ErrNoBridgeMessage says the router sent no message under a wamid: an agent's reply, a
+// template, another sender's message, or one whose row is not written yet.
+var ErrNoBridgeMessage = errors.New("store: no bridge message has this wamid")
 
 // BridgeMessages are the WhatsApp messages sent for staff messages in Chat, in the shared
 // database.
@@ -92,6 +112,72 @@ func (r *BridgeMessages) WAMID(ctx context.Context, customerID, chatMessageID st
 		return "", nil
 	}
 	return ids[0], nil
+}
+
+// Get returns a customer's sent message by its wamid, or ErrNoBridgeMessage.
+func (r *BridgeMessages) Get(ctx context.Context, customerID, wamid string) (BridgeMessage, error) {
+	var message BridgeMessage
+	err := r.store.global.NewSelect().Model(&message).Where("bm.customer_id = ? AND bm.wamid = ?", customerID, wamid).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BridgeMessage{}, stack.Wrap(ErrNoBridgeMessage)
+	}
+	if err != nil {
+		return BridgeMessage{}, stack.Wrap(fmt.Errorf("store: bridge message: %w", err))
+	}
+	return message, nil
+}
+
+// SetStatus records a status Meta reported for a sent message when it ranks above the one
+// recorded (BridgeStatusRank), in one conditional statement, so of two routers applying the same
+// status, or an older one after a newer, one moves it. moved is whether it did.
+func (r *BridgeMessages) SetStatus(ctx context.Context, customerID, wamid, status string, at time.Time, errorCode int, errorTitle string) (moved bool, err error) {
+	rank := BridgeStatusRank[status]
+	if rank == 0 {
+		return false, stack.Wrap(fmt.Errorf("store: unknown bridge message status %q", status))
+	}
+	result, err := r.store.global.NewUpdate().Model((*BridgeMessage)(nil)).
+		Set("status = ?", status).
+		Set("status_at = ?", at.UTC()).
+		Set("error_code = ?", sql.NullInt64{Int64: int64(errorCode), Valid: errorCode != 0}).
+		Set("error_title = ?", sql.NullString{String: errorTitle, Valid: errorTitle != ""}).
+		Where("bm.customer_id = ? AND bm.wamid = ?", customerID, wamid).
+		Where(bridgeStatusRankSQL+" < ?", rank).
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: set bridge message status: %w", err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	return affected > 0, nil
+}
+
+// Overtaken is whether a message sent after message to the same person from the same number
+// already has status or a later one: the person's receipt of the channel is past message, so
+// marking it again would move nothing.
+func (r *BridgeMessages) Overtaken(ctx context.Context, message BridgeMessage, status string) (bool, error) {
+	overtaken, err := r.store.global.NewSelect().Model((*BridgeMessage)(nil)).
+		Where("bm.customer_id = ? AND bm.phone_number_id = ? AND bm.recipient = ?", message.CustomerID, message.PhoneNumberID, message.Recipient).
+		Where("bm.created_at > ?", message.CreatedAt).
+		Where(bridgeStatusRankSQL+" >= ?", BridgeStatusRank[status]).
+		Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: bridge message overtaken: %w", err))
+	}
+	return overtaken, nil
+}
+
+// Sends is how many WhatsApp messages were sent for a customer's Chat message: the first, and
+// each send again after a temporary failure.
+func (r *BridgeMessages) Sends(ctx context.Context, customerID, chatMessageID string) (int, error) {
+	count, err := r.store.global.NewSelect().Model((*BridgeMessage)(nil)).
+		Where("bm.customer_id = ? AND bm.chat_message_id = ?", customerID, chatMessageID).
+		Count(ctx)
+	if err != nil {
+		return 0, stack.Wrap(fmt.Errorf("store: bridge message sends: %w", err))
+	}
+	return count, nil
 }
 
 // prune deletes rows older than bridgeMessageKeep, at most once every bridgeMessagesPrunedEvery.
