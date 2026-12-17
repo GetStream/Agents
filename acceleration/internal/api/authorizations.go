@@ -713,7 +713,7 @@ const handOff = async (handoffToken) => {
   handoffStarted = true;
   try {
     const response = await fetch(window.location.pathname, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ handoff_token: handoffToken }) });
-    if (!response.ok) throw new Error('This consent has expired. Run the command again.');
+    if (!response.ok) throw new Error('This consent has expired. Start again from the page or command that opened this.');
     const authorization = await response.json();
     window.opener = null;
     window.location.replace(authorization.authorization_url);
@@ -727,7 +727,7 @@ window.addEventListener('message', (event) => {
 });
 if (fragmentToken) handOff(fragmentToken);
 else if (window.opener) window.opener.postMessage({ type: 'va.connector.oauth.ready' }, dashboardOrigin);
-else status.textContent = 'Run the command again, so this browser can be checked.';
+else status.textContent = 'Start again from the page or command that opened this.';
 {{else}}
 const dashboardOrigin = {{.OpenerOrigin}};
 const status = document.getElementById('status');
