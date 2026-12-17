@@ -438,6 +438,8 @@ TABLE channel_threads
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     last_inbound_at timestamp with time zone NOT NULL
+    notice_seq bigint NOT NULL DEFAULT 0
+    notices smallint NOT NULL DEFAULT 0
     provider_unit_id text NOT NULL
     starter text NOT NULL DEFAULT ''::text
     stream_app_pk bigint
