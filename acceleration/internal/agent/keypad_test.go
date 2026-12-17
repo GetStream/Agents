@@ -147,7 +147,8 @@ func (s *KeypadSuite) TestEntriesNotTakenYetAreSentTogetherAndApart() {
 	})
 }
 
-// An entry that ends by the wait, not the end key, joins the entries held too.
+// An entry that ends by the wait, not by the end key, is added to the entries held, like one that
+// ends by the end key.
 func (s *KeypadSuite) TestAnEntryEndedByTheWaitJoinsTheEntriesHeld() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -167,8 +168,8 @@ func (s *KeypadSuite) TestAnEntryEndedByTheWaitJoinsTheEntriesHeld() {
 	})
 }
 
-// A person who keeps pressing the end key while the agent is busy does not grow one turn
-// without end: the entries over the limit are dropped.
+// A person who keeps pressing the end key while the agent is busy fills the held entries up to the
+// limit. The entries over the limit are dropped.
 func (s *KeypadSuite) TestEntriesHeldStopAtTheLimit() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -186,7 +187,7 @@ func (s *KeypadSuite) TestEntriesHeldStopAtTheLimit() {
 	})
 }
 
-// One entry does not grow without end either: the keys over the limit are dropped.
+// One entry has a limit on its keys too. The keys over the limit are dropped.
 func (s *KeypadSuite) TestAnEntryStopsAtTheLimit() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -660,8 +661,8 @@ func (s *AgentSuite) TestKeysOfASessionThatLeftAreNotAnsweredWhenThePersonComesB
 	})
 }
 
-// A user whose session left and who joins again with a new session is in the call: a key that
-// names only the user is answered.
+// A user whose session left, and who joins again with a new session, is still in the call. A key
+// that names only the user is answered.
 func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterTheUserJoinedAgainIsAnswered() {
 	s.onFakeClock(func() {
 		keys := s.hearsKeys(true)
@@ -917,7 +918,8 @@ func (s *AgentSuite) TestKeysAfterANativeKeyTurnLostWithItsSessionAreAnswered() 
 	s.nativeFrame(peer, "response.create")
 }
 
-// A key turn the model cannot take is reported, and does not hold the keys after it.
+// A key turn the model cannot take is reported as an error. It does not hold back the keys pressed
+// after it.
 func (s *AgentSuite) TestEachKeyTurnAModelWithoutTypedTurnsCannotTakeIsReported() {
 	keys := make(chan KeyPress, 8)
 	s.joinRealtimeWith(openairealtime.Qwen, func(o *Options) {
@@ -935,8 +937,8 @@ func (s *AgentSuite) TestEachKeyTurnAModelWithoutTypedTurnsCannotTakeIsReported(
 		"the failed turn held the next keys")
 }
 
-// A key pressed before the agent has a model session is not an error, and does not hold the
-// keys pressed once it has one.
+// A key pressed before the agent has a model session is not reported as an error. It does not hold
+// back the keys pressed once the session exists.
 func (s *AgentSuite) TestAKeyTurnWithNoModelSessionYetIsNotAnErrorAndHoldsNothing() {
 	peer, keys := s.joinNativeHearingKeys()
 	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
@@ -956,7 +958,7 @@ func (s *AgentSuite) TestAKeyTurnWithNoModelSessionYetIsNotAnErrorAndHoldsNothin
 	s.nativeFrame(peer, "response.create")
 }
 
-// A typed turn on a speech-to-speech model is the typed caller's.
+// A typed turn on a speech-to-speech model is reported as said by the typed caller.
 func (s *AgentSuite) TestATypedTurnOnANativeModelIsTheTypedCallers() {
 	peer, _ := s.joinNativeHearingKeys()
 
@@ -969,8 +971,8 @@ func (s *AgentSuite) TestATypedTurnOnANativeModelIsTheTypedCallers() {
 	s.Equal(typedCaller, heard.Participant.ID)
 }
 
-// A key turn sent to a session that a model change replaces is lost with it, so it does not
-// hold the keys on the new session, and the model change does not wait for it.
+// A model change replaces the session, and a key turn sent to the old session is lost. The model
+// change does not wait for that turn, and keys pressed on the new session are not held back.
 func (s *AgentSuite) TestKeysAfterAModelChangeLostANativeKeyTurnAreAnswered() {
 	peer, keys := s.joinNativeHearingKeys()
 	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}

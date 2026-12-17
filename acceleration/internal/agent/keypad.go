@@ -29,13 +29,13 @@ type keyEntries struct {
 	// agent cannot take them yet. They are offered again after keysRetry, with the entries that
 	// end meanwhile.
 	entered func(participant stt.Participant, entries []string) bool
-	// dropped is called with the person each time a key or an entry goes over a limit below.
+	// dropped is called with the person who pressed the key each time a key or an entry goes over a
+	// limit below.
 	dropped func(participant stt.Participant)
 }
 
-// A person who keeps pressing keys while the agent is busy must not grow one turn without end:
-// the model reads all of it, and it stays in the conversation. Keys over these limits are
-// dropped, as the edge drops keys when its queue is full.
+// The model reads every key of a turn and keeps it in the conversation, so one turn has limits on
+// its size. A key over a limit is dropped, as the edge drops keys when its queue is full.
 const (
 	// maxHeldEntries is how many ended entries of one person one turn carries.
 	maxHeldEntries = 16
@@ -172,11 +172,13 @@ func (a *Agent) consumeKeys(keypad Keypad) {
 		wait:    a.options.Keypad.Wait,
 		pressed: a.keyPressed,
 		entered: a.keysEntered,
-		// Only the first drop of a call is logged: a person holding a key down drops many.
+		// Only the first drop of a call is logged, since a person who holds a key down drops many
+		// keys.
 		dropped: func(participant stt.Participant) {
 			if !logged {
 				logged = true
-				a.logger.Debug("keys were dropped: the person pressed more than one turn carries",
+				a.logger.Debug(
+					"keys were dropped: a person pressed more keys than one turn can hold",
 					"participant", participant.UserID)
 			}
 		},
