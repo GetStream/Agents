@@ -1114,11 +1114,11 @@ func definitionIDs(definitions []ConnectorDefinition) []string {
 	return ids
 }
 
-// customCRM is a custom definition that takes the customer's own OAuth client and the
-// test_key scheme testSchemes registers.
 // streamsSlackAppReason is why slack revision 14 marks revisions 5 to 7 broken.
 const streamsSlackAppReason = "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
 
+// customCRM is a custom definition that takes the customer's own OAuth client and the
+// test_key scheme testSchemes registers.
 const customCRM = `
 id: custom_crm
 revision: 1
