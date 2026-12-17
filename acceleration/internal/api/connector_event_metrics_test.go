@@ -131,29 +131,8 @@ func (s *SlackChannelSuite) TestAMessageOnTheProviderAppRouteIsCountedHandledUnd
 	connector := "slack_metrics_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	seedSlackChannelClone(s.T(), s.store, connector)
 	app := seedSlackProviderApp(&s.RouterSuite, connector, s.secret)
-	var created Connection
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
-	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
-	payload, err := json.Marshal(map[string]string{"access_token": s.botToken, "token_type": "bot"})
-	s.Require().NoError(err)
-	credentials, err := pgsealed.New(s.store, s.sealer)
-	s.Require().NoError(err)
-	s.Require().NoError(credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
-		state.Credentials = core.StoredCredentials{Scheme: oauth2code.Name, Version: 1, Payload: payload}
-		state.Status = store.ConnectionConnected
-		state.AccountID = s.workspace
-		state.Metadata = map[string]string{"team_id": s.workspace, "bot_user_id": "U0000BOT"}
-		state.ConnectedAt = time.Now().UTC()
-		return true, nil
-	}))
-	config := store.AgentConfig{
-		CustomerID: s.customerID(), Name: "slack-" + s.utils.uuid(), Mode: store.AgentModeText, Models: store.AgentModels{LLM: "noted/noted-model"},
-		Connectors: []store.ConnectorBinding{{
-			Name: "slack", ConnectorID: connector,
-			Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: created.ID},
-		}},
-	}
-	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	bot := seedSlackConnection(&s.RouterSuite, connector, s.workspace, s.botToken)
+	seedSlackAgentConfig(&s.RouterSuite, connector, bot.ConnectionID)
 	before := eventsOf(connector, eventHandled)
 
 	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+connector+"/"+app.ProviderAppID, s.secret,
@@ -287,6 +266,39 @@ func seedSlackProviderApp(s *RouterSuite, connector, signingSecret string) store
 	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
 	return *record
+}
+
+// seedSlackConnection creates an app-owned connection for connector and seals a bot token for team.
+func seedSlackConnection(s *RouterSuite, connector, team, token string) core.ConnectionRef {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	payload, err := json.Marshal(map[string]string{"access_token": token, "token_type": "bot"})
+	s.Require().NoError(err)
+	credentials, err := pgsealed.New(s.store, s.sealer)
+	s.Require().NoError(err)
+	s.Require().NoError(credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		state.Credentials = core.StoredCredentials{Scheme: oauth2code.Name, Version: 1, Payload: payload}
+		state.Status = store.ConnectionConnected
+		state.AccountID = team
+		state.Metadata = map[string]string{"team_id": team, "bot_user_id": "U0000BOT"}
+		state.ConnectedAt = time.Now().UTC()
+		return true, nil
+	}))
+	return ref
+}
+
+// seedSlackAgentConfig inserts a text agent config binding connector to connectionID as fixed.
+func seedSlackAgentConfig(s *RouterSuite, connector, connectionID string) store.AgentConfig {
+	config := store.AgentConfig{
+		CustomerID: s.customerID(), Name: "slack-" + s.utils.uuid(), Mode: store.AgentModeText, Models: store.AgentModels{LLM: "noted/noted-model"},
+		Connectors: []store.ConnectorBinding{{
+			Name: "slack", ConnectorID: connector,
+			Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: connectionID},
+		}},
+	}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	return config
 }
 
 // messageEvent is a Slack message in a team of the test's own, from bot when it is not "".
