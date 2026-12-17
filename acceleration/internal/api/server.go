@@ -1516,6 +1516,7 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			})
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
+			s.recordOrganizationTier(ctx, principal)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
 			recorded := recordsActingFor(principal)
 			if recorded {
@@ -1526,7 +1527,6 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 				s.recordEmail(ctx, principal)
 			}
 			s.recordOrganization(ctx, principal)
-			s.recordOrganizationTier(ctx, principal)
 		}
 		inner.ServeHTTP(w, r)
 	})
