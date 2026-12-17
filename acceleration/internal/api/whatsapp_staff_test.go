@@ -37,10 +37,24 @@ func (s *WhatsAppChannelSuite) staffThread() (store.ChannelThread, string) {
 // handled has the worker act on one event of thread's channel, as the task Deliver queued.
 func (s *WhatsAppChannelSuite) handled(thread store.ChannelThread, req *bridgev1.DeliverRequest) error {
 	req.ChannelCid = "agent:" + thread.ChannelID
+	return s.worked(thread, req)
+}
+
+// userDeleted has the worker act on Chat deleting userID in thread's app: an app-level event,
+// with no channel.
+func (s *WhatsAppChannelSuite) userDeleted(thread store.ChannelThread, userID string) error {
+	return s.worked(thread, &bridgev1.DeliverRequest{
+		IdempotencyKey: s.utils.uuid(), OccurredAtMs: time.Now().UnixMilli(),
+		Event: &bridgev1.DeliverRequest_UserDeleted{UserDeleted: &bridgev1.UserDeleted{UserId: userID}},
+	})
+}
+
+// worked has the worker act on req in thread's app, as the task Deliver queued.
+func (s *WhatsAppChannelSuite) worked(thread store.ChannelThread, req *bridgev1.DeliverRequest) error {
 	payload, err := proto.Marshal(req)
 	s.Require().NoError(err)
 	worker := chatbridge.Worker{
-		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen,
+		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen, Forgetter: s.store,
 		Sender: s.bridge.(*channelbridge.Bridge), Logger: slog.New(slog.DiscardHandler),
 	}
 	return worker.HandleChatBridgeDelivery(context.Background(), chatbridgetasks.Deliver{
@@ -216,4 +230,26 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageOlderThanTheLastSentIsStillSent(
 	stored, err := s.store.ChannelThreads.Get(context.Background(), thread.ChannelID)
 	s.Require().NoError(err)
 	s.Equal(now.UnixMilli(), stored.BridgeSentAt.UnixMilli(), "the newest sent time stays")
+}
+
+// Chat deleting the user a WhatsApp person writes as erases their thread and the WhatsApp ids of
+// the staff messages sent to them; deleting another user erases nothing. Defects caught: the
+// delete left archived and unacted on, or it erasing a person it does not name.
+func (s *WhatsAppChannelSuite) TestAChatUserDeleteErasesTheBridgedPersonsRows() {
+	ctx, one := context.Background(), s.utils.uuid()
+	thread, _ := s.staffThread()
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Hello"})))
+	s.took(2)
+
+	s.Require().NoError(s.userDeleted(thread, s.utils.uuid()))
+	_, err := s.store.ChannelThreads.Get(ctx, thread.ChannelID)
+	s.Require().NoError(err, "another user's delete keeps the thread")
+
+	s.Require().NoError(s.userDeleted(thread, person(thread)))
+
+	_, err = s.store.ChannelThreads.Get(ctx, thread.ChannelID)
+	s.ErrorIs(err, store.ErrNoChannelThread)
+	wamid, err := s.store.BridgeMessages.WAMID(ctx, s.customerID(), one)
+	s.Require().NoError(err)
+	s.Empty(wamid, "the sent message's WhatsApp id is erased with the person's number")
 }
