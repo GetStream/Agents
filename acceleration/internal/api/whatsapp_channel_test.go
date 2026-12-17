@@ -1385,8 +1385,9 @@ func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
 // file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
 // an interactive reply, a video or a document with no caption, an unsupported message, and a
-// delivery report of the agent's own reply, in value.statuses, reach no agent and write
-// nothing to Stream Chat.
+// delivery report of a message the bridge did not send, in value.statuses, reach no agent and
+// write nothing to Stream Chat. The statuses of a staff message's send are written
+// (whatsapp_status_test.go).
 func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritten() {
 	person := "16505551234"
 	kind := func(kind string, body map[string]any) map[string]any {

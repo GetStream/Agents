@@ -36,6 +36,9 @@ type StaffMessage struct {
 	CallbackData string
 	// StreamAppPK is the Stream app the thread channel is in, zero for the deployment's own.
 	StreamAppPK int64
+	// Send numbers a send of the same message again after Meta reported a temporary failure
+	// (Bridge.Resend), 0 for the first, so each send is claimed once on its own.
+	Send int
 }
 
 // SendStaffMessage sends a staff member's message to a WhatsApp thread the way Reply sends an
@@ -71,7 +74,11 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if message.CallbackData != "" {
 		body["biz_opaque_callback_data"] = message.CallbackData
 	}
-	err := b.outbound(ctx, thread, message.ID, func(ctx context.Context, out outlet) error {
+	claim := message.ID
+	if message.Send > 0 {
+		claim = fmt.Sprintf("%s:send:%d", message.ID, message.Send)
+	}
+	err := b.outbound(ctx, thread, claim, func(ctx context.Context, out outlet) error {
 		to, err := b.replyTo(ctx, thread)
 		if err != nil {
 			return err

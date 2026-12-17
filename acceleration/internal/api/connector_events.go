@@ -100,6 +100,8 @@ type ChannelBridge interface {
 	Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error)
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
+	// Statuses writes the statuses of a WhatsApp delivery onto the Chat messages they name.
+	Statuses(ctx context.Context, customerID string, body []byte) error
 }
 
 // droppingBridge is the bridge of a deployment without one: it logs that messages came and
@@ -126,6 +128,10 @@ func (b droppingBridge) Hold(string) (<-chan conversation.FinishedReply, func())
 
 func (b droppingBridge) Send(conversation.FinishedReply) error {
 	return errors.New("this router has no channel bridge to reply on a thread with")
+}
+
+func (b droppingBridge) Statuses(context.Context, string, []byte) error {
+	return nil
 }
 
 // receiveConnectorEvent is the inbound handler for a built-in connector's provider events,
@@ -317,6 +323,7 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //	the messages, and the ones the manifest does not read -> ChannelBridge.Deliver, with app: it queues
 //	  the messages, then records that their people wrote (the unread ones and the ones it drops)
 //	  none, none skipped and no signal -> an info line
+//	a WhatsApp provider app's statuses -> ChannelBridge.Statuses, queued per wamid and status
 //	a provider app's delivery -> eventforward.Forwarder.Enqueue, queued for the customer's event
 //	  destinations, handled when a signal or an answered message was in it
 //	                                                200, or 500 so the provider retries
@@ -377,6 +384,14 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	if forwarding {
 		forward = eventforward.ProviderEvent(manifest, r.Header, body)
 		forward.CustomerID = app.CustomerID
+	}
+	// The manifest reads no WhatsApp delivery report (value.statuses), so they are read here, on a
+	// provider app's route, whose customer the statuses' messages are.
+	if manifest.ID == store.WhatsAppConnector && app.CustomerID != "" {
+		if err := s.channelBridge.Statuses(r.Context(), app.CustomerID, body); err != nil {
+			writeFailure(w, r, err)
+			return
+		}
 	}
 	// A verified event with no message, no message skipped and no signal, such as a WhatsApp
 	// delivery report, is one the manifest reads nothing from. Answered 200 like any other.
