@@ -12,8 +12,9 @@ import (
 // the router container's 1 GiB memory limit.
 // A body counts from before it is read, by its declared length (maxResentBody when it has none), until its request has
 // gone to the host or is answered, so stalled bodies pin no more than this, plus the first body of each sandbox that
-// holds none (keptBudget.take).
-// Past it a body streams, and a body a GraphQL, SQL or LFS check must read is refused.
+// holds none (keptBudget.take), and with a SQL check's body its dry run's copy and answer.
+// Past it a body streams, and a body a GraphQL, SQL or LFS check must read, or a SQL check's dry-run copy or answer, is
+// refused.
 const maxKeptBodies = 64 << 20
 
 // maxSandboxKeptBodies is how much of maxKeptBodies the bodies of one sandbox may hold, 8 MiB. It is 32 KiB for each
@@ -173,9 +174,10 @@ type room int
 
 const (
 	roomLeft room = iota
-	// noSandboxRoom is a body past what its sandbox's bodies may hold (maxSandboxKeptBodies).
+	// noSandboxRoom is a body, or a SQL check's dry-run copy or answer, past what its sandbox's bodies may hold
+	// (maxSandboxKeptBodies).
 	noSandboxRoom
-	// noRouterRoom is a body past what every sandbox's bodies may hold together (maxKeptBodies).
+	// noRouterRoom is the same past what every sandbox's bodies may hold together (maxKeptBodies).
 	noRouterRoom
 )
 
@@ -197,7 +199,7 @@ func newKeptBudget(max, perSandbox int64) *keptBudget {
 // runs. When either owner's share or the whole budget has no room, it reserves nothing and says which. The whole
 // budget refuses only a sandbox that holds some of it already: a sandbox that holds nothing always gets its first
 // body, so other sandboxes' bodies cannot shut it out. The bodies held at once are therefore at most max plus one
-// body for each sandbox.
+// body for each sandbox, and with a SQL check's body its dry-run copy and answer (reserve).
 func (b *keptBudget) take(owner string, n int64) (release func(), full room) {
 	if full := b.reserve(owner, 0, n); full != roomLeft {
 		return func() {}, full

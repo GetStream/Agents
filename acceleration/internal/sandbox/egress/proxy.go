@@ -637,7 +637,8 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	}
 }
 
-// refuseBody answers a request whose body a check would read when the budget of kept bodies has no room for it:
+// refuseBody answers a request whose body a check would read, or a SQL check's dry-run copy or answer, when the budget of
+// kept bodies has no room for it:
 // 429 when its sandbox's bodies hold their whole share, 503 when every sandbox's bodies together hold the whole budget.
 func (p *Proxy) refuseBody(w http.ResponseWriter, r *http.Request, t tunnel, logger *slog.Logger, full room) {
 	if full == noSandboxRoom {
