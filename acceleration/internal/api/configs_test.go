@@ -2513,6 +2513,36 @@ func (s *ConfigsSuite) TestReplacingAConfigThatKeepsASandboxBindingToAConnectorT
 	s.Equal(created.Connectors, read.Connectors)
 }
 
+// A kept binding to a connector the app cannot see does not stop the sandbox check of a later kept
+// binding: the later one still answers 400 when its connector lost the sandbox block.
+func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesStillChecksTheNextBinding() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	hidden := s.sandboxedInternalConnector()
+	source, err := providers.FS.ReadFile("github.yaml")
+	s.Require().NoError(err)
+	manifest, err := core.ParseManifest(source)
+	s.Require().NoError(err)
+	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest.Sandbox.Env = "DOCS_TOKEN"
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	docs := sessionGitHub("docs", true)
+	docs["connector_id"] = manifest.ID
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{sandboxBindingTo(hidden), docs}})
+	s.dropInternalConnectors()
+	manifest.Revision++
+	manifest.Sandbox = nil
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, `the connector "`+manifest.ID+`" of the connector binding "docs" has no sandbox access`)
+}
+
 // A sandbox binding the save sends to a connector the app cannot see is refused with the 400 of a
 // connector nobody defined, and nothing is stored.
 func (s *ConfigsSuite) TestPatchingInASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAsAnUnknownOne() {
