@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -805,4 +806,20 @@ func (s *WhatsAppChannelSuite) TestEachMessageMovesTheWindowsEndOnThePersonsMemb
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, number, "Again")))
 
 	s.Require().Eventually(func() bool { return ends().After(first) }, settleFor, 10*time.Millisecond)
+}
+
+// Defect: a message racing the person's own STOP never reached Chat (RC3, 3/10), so staff lost
+// the person's last words. Whichever is taken first, both are written into the channel.
+func (s *WhatsAppChannelSuite) TestAMessageRacingItsStopStillReachesStaff() {
+	for i := range 10 {
+		thread, _ := s.staffThread()
+		last := fmt.Sprintf("last words %d", i)
+		var wg sync.WaitGroup
+		for _, text := range []string{last, "STOP"} {
+			wg.Go(func() { s.Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, text))) })
+		}
+		wg.Wait()
+		s.writtenText(thread, last)
+		s.writtenText(thread, "STOP")
+	}
 }
