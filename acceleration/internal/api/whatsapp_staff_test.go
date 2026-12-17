@@ -704,3 +704,24 @@ func (s *WhatsAppChannelSuite) TestAPersonsStopAndWhatTheyWriteAfterItReachStaff
 	defer s.meta.mu.Unlock()
 	s.Len(s.meta.messages, 2, "only the agent's first answer and the STOP confirmation are sent")
 }
+
+// Defect: a person writing while Chat erased their user moved the thread to a new user first
+// (personGone), so the erasure that landed after it, by the old user's id, matched no thread and
+// left the thread, the number and the old channel behind. The erasure wins: the old user's id
+// still finds the thread, whichever came first.
+func (s *WhatsAppChannelSuite) TestAnErasureThatLandsAfterThePersonWroteAgainStillErasesTheThread() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	old := person(thread)
+	s.chat.RemoveUser(old, "deleted")
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.text(thread.ThreadKey, "Are you there?"))))
+	s.Require().Eventually(func() bool {
+		now, err := s.store.ChannelThreads.Get(ctx, thread.ChannelID)
+		return err == nil && now.PersonUserID() != old
+	}, settleFor, 10*time.Millisecond, "the person never moved to a new user")
+	s.Require().NoError(s.userDeleted(thread, old))
+
+	_, err := s.store.ChannelThreads.Get(ctx, thread.ChannelID)
+	s.ErrorIs(err, store.ErrNoChannelThread)
+}

@@ -443,6 +443,7 @@ TABLE channel_threads
     notices smallint NOT NULL DEFAULT 0
     person_salt text NOT NULL DEFAULT ''::text
     provider_unit_id text NOT NULL
+    retired_person_salts text[] NOT NULL DEFAULT '{}'::text[]
     starter text NOT NULL DEFAULT ''::text
     stream_app_pk bigint
     thread_key text NOT NULL

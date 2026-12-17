@@ -53,6 +53,9 @@ type ChannelThread struct {
 	// PersonSalt makes the user the thread's person writes as a new one (AuthorUserID): set when
 	// Chat refused the old user as deleted or deactivated (SetPersonSalt), "" before.
 	PersonSalt string `bun:"person_salt,notnull"`
+	// RetiredPersonSalts are the salts PersonSalt moved away from, in order, "" included, so an
+	// erasure of a user the person no longer writes as still finds the thread (AuthorUserIDs).
+	RetiredPersonSalts []string `bun:"retired_person_salts,array,nullzero,notnull,default:'{}'"`
 }
 
 // BridgeChannelType is the Stream Chat channel type of a WhatsApp thread's channel: the one
@@ -93,11 +96,27 @@ func (t ChannelThread) AuthorUserID(authorID string) string {
 	return ChannelAuthorUserID(t.CustomerID, t.ConnectorID, t.ProviderUnitID, authorID+"\x00"+t.PersonSalt)
 }
 
+// AuthorUserIDs are every Stream user authorID has written in the thread as: AuthorUserID, and
+// for the thread's person the users of its retired salts.
+func (t ChannelThread) AuthorUserIDs(authorID string) []string {
+	ids := []string{t.AuthorUserID(authorID)}
+	if authorID != t.ThreadKey {
+		return ids
+	}
+	for _, salt := range t.RetiredPersonSalts {
+		retired := t
+		retired.PersonSalt = salt
+		ids = append(ids, retired.AuthorUserID(authorID))
+	}
+	return ids
+}
+
 // SetPersonSalt moves a thread's person to a new Stream user (AuthorUserID) when the thread's
 // salt is still from: of two routers that found the old user refused, one sets it. set is
 // whether this call did.
 func (r *ChannelThreads) SetPersonSalt(ctx context.Context, channelID, from, to string) (set bool, err error) {
 	result, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("retired_person_salts = array_append(retired_person_salts, person_salt)").
 		Set("person_salt = ?", to).
 		Where("channel_id = ? AND person_salt = ?", channelID, from).
 		Exec(ctx)
