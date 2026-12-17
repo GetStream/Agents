@@ -622,17 +622,23 @@ func (s *ProxiedUsageSuite) TestAClaimedTierChangeReachesARunningSessionAndDatab
 	s.Equal("tier-d", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 4)).OrganizationTier)
 
 	// Repeated unchanged claims must not drop the policy tier cache.
-	_, err = s.enforcer.Attribute(context.Background(), s.customerID())
-	s.Require().NoError(err)
 	_, err = s.store.GlobalDB().NewUpdate().Model((*store.Organization)(nil)).
 		Set("tier = ?", "tier-other").
 		Where("id = ?", s.app.organization.ID).
 		Exec(context.Background())
 	s.Require().NoError(err)
-	s.Require().Equal(http.StatusOK, callerD.do(http.MethodGet, "/v1/agents/configs", nil, nil))
+	s.enforcer.DropOrganization(s.app.organization.ID, "")
 	admitted, err := s.enforcer.Attribute(context.Background(), s.customerID())
 	s.Require().NoError(err)
-	s.Equal("tier-d", admitted.OrganizationTier, "unchanged cached SetTier must not drop policy tier cache")
+	s.Require().Equal("tier-other", admitted.OrganizationTier)
+
+	s.Require().Equal(http.StatusOK, callerD.do(http.MethodGet, "/v1/agents/configs", nil, nil))
+	s.failFirstQueries(s.app.organization.ID, 1)
+	admitted, err = s.enforcer.Attribute(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	s.Equal("tier-other", admitted.OrganizationTier, "unchanged cached SetTier must not drop policy tier cache")
+	s.EqualValues(1, s.failing.left.Load(), "unchanged cached SetTier must not call DropTier")
+	s.failing.value.Store(nil)
 }
 
 func (s *ProxiedUsageSuite) TestAnOmittedOrInvalidTierClaimFallsBackToStoredTierOrDefault() {
