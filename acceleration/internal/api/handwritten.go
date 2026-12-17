@@ -136,8 +136,9 @@ func documentHandWritten(api huma.API) {
 			"`target_user_id` is the caller, and `authorization` has the type oauth, with `provider` (the connector " +
 			"ID), `provider_name`, `title`, `message`, `url` (the launch page), `handoff_token` and `expires_at`. A " +
 			"page with the origin of the `return_url` opens `url` and posts `handoff_token` to it. A native app opens " +
-			"`url#handoff_token=<handoff_token>` in its web authentication sheet. A CLI's local page, on a loopback http " +
-			"`return_url` (127.0.0.1, localhost or [::1]), opens `url#handoff_token=<handoff_token>` in the browser. After the connection, the step runs " +
+			"`url#handoff_token=<handoff_token>` in its web authentication sheet. A CLI's local page, on a loopback " +
+			"http `return_url` (localhost, 127.0.0.0/8 or [::1]), opens `url#handoff_token=<handoff_token>` in the " +
+			"browser. After the connection, the step runs " +
 			"again with `authorization.status` connected and no `handoff_token`, and the call runs in the same reply. " +
 			"The login is declined if the client sends a `tool_approval` with the `tool_call_id` and `allowed` false, " +
 			"or if the person refuses at the provider. A consent that ends without a connection for another reason, " +
