@@ -599,8 +599,17 @@ func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued 
 	}
 	// After the keywords, which reach a person whatever the sandbox says; before the
 	// episode, so a message the gate holds back opens no card and reaches no agent.
-	admitted, err = b.allowed(ctx, thread.CustomerID, message.ConnectorID, episodeSources[message.ConnectorID].recipientOf(message.AuthorID))
-	return admitted, false, err
+	source := episodeSources[message.ConnectorID]
+	to := source.recipientOf(message.AuthorID)
+	admitted, err = b.allowed(ctx, thread.CustomerID, message.ConnectorID, to)
+	if err != nil || admitted || message.ConnectorID != store.WhatsAppConnector {
+		return admitted, false, err
+	}
+	// Why: Deliver records a STOP before its webhook is answered, so one that races this message
+	// can land between keyword's check and the gate's; the message is still the person's, written
+	// quietly as keyword writes it (RC3).
+	optedOut, err := b.store.OptOuts.OptedOut(ctx, thread.CustomerID, to, source.optOuts)
+	return false, optedOut && err == nil, err
 }
 
 // Reply sends an agent's finished reply in a thread channel to its external thread. The
