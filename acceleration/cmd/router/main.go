@@ -1951,6 +1951,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if pgStore == nil || liveClient == nil || settings.Async.Backend != config.AsyncBackendAsynq {
 			return errors.New("chat.bridge_addr needs postgres, redis and async.backend asynq: ChatBridge answers accepted only for an event queued where a restart keeps it")
 		}
+		if bridge == nil {
+			return errors.New("chat.bridge_addr needs the channel bridge, which the connectors' resolver starts: ChatBridge events are sent through it")
+		}
 		bridgeListener, err := net.Listen("tcp", settings.Chat.BridgeAddr)
 		if err != nil {
 			return err
@@ -1959,6 +1962,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			Apps:    server,
 			Threads: pgStore.ChannelThreads,
 			Seen:    pgStore.DeliveriesSeen,
+			Sender:  bridge,
 			Tasks:   taskManager,
 			Logger:  logger,
 		})

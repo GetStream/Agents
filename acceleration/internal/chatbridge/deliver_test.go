@@ -217,3 +217,83 @@ func (s *DeliverSuite) TestAUserDeletedWithoutAChannelIsAccepted() {
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, answer)
 	s.Len(s.queued(), 1)
 }
+
+func channelEvent(cid string, event any) *bridgev1.DeliverRequest {
+	req := &bridgev1.DeliverRequest{IdempotencyKey: uuid.NewString(), AppId: "4242", ChannelCid: cid, OccurredAtMs: time.Now().UnixMilli()}
+	switch event := event.(type) {
+	case *bridgev1.ChannelFrozen:
+		req.Event = &bridgev1.DeliverRequest_ChannelFrozen{ChannelFrozen: event}
+	case *bridgev1.ChannelDeleted:
+		req.Event = &bridgev1.DeliverRequest_ChannelDeleted{ChannelDeleted: event}
+	case *bridgev1.MessageDeleted:
+		req.Event = &bridgev1.DeliverRequest_MessageDeleted{MessageDeleted: event}
+	}
+	return req
+}
+
+func (s *DeliverSuite) TestAfterAFreezeAMessageIsIgnoredAndAfterTheUnfreezeAccepted() {
+	cid := s.linked(servedApp)
+
+	frozen, err := s.deliver(channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true}))
+	s.Require().NoError(err)
+	whileFrozen, err := s.deliver(messageNew(cid, uuid.NewString()))
+	s.Require().NoError(err)
+	unfrozen, err := s.deliver(channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false}))
+	s.Require().NoError(err)
+	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, frozen)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, whileFrozen)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, unfrozen)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
+	s.Len(s.queued(), 1, "only the message after the unfreeze is queued")
+}
+
+func (s *DeliverSuite) TestAfterTheChannelIsDeletedEveryEventIsIgnored() {
+	cid := s.linked(servedApp)
+
+	deleted, err := s.deliver(channelEvent(cid, &bridgev1.ChannelDeleted{}))
+	s.Require().NoError(err)
+	message, err := s.deliver(messageNew(cid, uuid.NewString()))
+	s.Require().NoError(err)
+	messageDeleted, err := s.deliver(channelEvent(cid, &bridgev1.MessageDeleted{MessageId: uuid.NewString()}))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, deleted)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, message)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, messageDeleted)
+	s.Empty(s.queued())
+}
+
+// Catches a message sent although Chat deleted it first: WhatsApp cannot take it back.
+func (s *DeliverSuite) TestAMessageWhoseDeleteCameFirstIsIgnored() {
+	cid, id := s.linked(servedApp), uuid.NewString()
+
+	deleted, err := s.deliver(channelEvent(cid, &bridgev1.MessageDeleted{MessageId: id}))
+	s.Require().NoError(err)
+	message, err := s.deliver(messageNew(cid, id))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, deleted)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, message)
+	s.Empty(s.queued(), "a delete needs no worker")
+}
+
+// WhatsApp cannot take back a message the router took before its delete, so the delete is only
+// recorded, which keeps the message from being sent while it still waits in the queue.
+func (s *DeliverSuite) TestADeleteAfterItsMessageIsRecorded() {
+	cid, id := s.linked(servedApp), uuid.NewString()
+	message, err := s.deliver(messageNew(cid, id))
+	s.Require().NoError(err)
+
+	deleted, err := s.deliver(channelEvent(cid, &bridgev1.MessageDeleted{MessageId: id}))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, message)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, deleted)
+	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridgeDeleted, "4242:"+id)
+	s.Require().NoError(err)
+	s.True(recorded)
+	s.Len(s.queued(), 1)
+}

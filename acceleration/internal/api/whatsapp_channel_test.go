@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -25,6 +26,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -1858,6 +1861,9 @@ type fakeMeta struct {
 	// heldTexts is the same for each text send: its answer waits until it is closed, or the sender gives up, as a Graph that
 	// does not answer a confirmation.
 	heldTexts chan struct{}
+	// tag makes the ids this fake gives messages other than templates its own (sentID), since
+	// the router keeps them in one table for every test.
+	tag string
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body, and its
@@ -1972,11 +1978,13 @@ type metaMessage struct {
 	template string
 	// authorization is the header it was sent with. Compare it with ==, never print it.
 	authorization string
+	// body is the JSON the fake was sent.
+	body string
 }
 
-// withoutAuthorization is the message without its header, to compare and print.
+// withoutAuthorization is the message without its header and its body, to compare and print.
 func (m metaMessage) withoutAuthorization() metaMessage {
-	m.authorization = ""
+	m.authorization, m.body = "", ""
 	return m
 }
 
@@ -1989,7 +1997,7 @@ const confirmTimeout = time.Second
 const metaTokenPrefix = "synthetic-meta-token-"
 
 func newFakeMeta(t *testing.T) *fakeMeta {
-	meta := &fakeMeta{t: t, media: map[string]metaMedia{}, templates: map[string][][]map[string]any{}}
+	meta := &fakeMeta{t: t, media: map[string]metaMedia{}, templates: map[string][][]map[string]any{}, tag: uuid.NewString()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v25.0/{unit}/messages", meta.send)
 	mux.HandleFunc("GET /v25.0/{waba}/message_templates", meta.listTemplates)
@@ -2012,12 +2020,19 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 			Body string `json:"body"`
 		} `json:"text"`
 		Template json.RawMessage `json:"template"`
+		// Status is "read" on a read receipt, which names a message and no recipient
+		// (https://developers.facebook.com/documentation/business-messaging/whatsapp/typing-indicators).
+		Status string `json:"status"`
 	}
+	body, err := io.ReadAll(r.Body)
 	// [send] posts the body with «-H 'Content-Type: application/json'».
-	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.MessagingProduct != "whatsapp" ||
-		sent.RecipientType != "individual" || sent.To == "" || r.Header.Get("Content-Type") != "application/json" {
+	if err != nil || json.Unmarshal(body, &sent) != nil || sent.MessagingProduct != "whatsapp" ||
+		(sent.Status != "read" && (sent.RecipientType != "individual" || sent.To == "")) || r.Header.Get("Content-Type") != "application/json" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	if sent.Status == "read" {
+		sent.Type = "read"
 	}
 	f.mu.Lock()
 	header := r.Header.Get("Authorization")
@@ -2041,7 +2056,13 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.messages = append(f.messages, metaMessage{unit: r.PathValue("unit"), to: sent.To, kind: sent.Type, text: sent.Text.Body,
-		template: string(sent.Template), authorization: header})
+		template: string(sent.Template), authorization: header, body: string(body)})
+	// A template's id is the same each time; any other message's is its own, so a staff message
+	// is found by its id.
+	id := "wamid.sent"
+	if sent.Type != "template" {
+		id = f.sentID(len(f.messages))
+	}
 	lost := sent.Type == "template" && f.lostAnswers > 0
 	if lost {
 		f.lostAnswers--
@@ -2079,8 +2100,14 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"messaging_product": "whatsapp",
 		"contacts":          []map[string]any{{"input": sent.To, "wa_id": sent.To}},
-		"messages":          []map[string]any{{"id": "wamid.sent"}},
+		"messages":          []map[string]any{{"id": id}},
 	})
+}
+
+// sentID is the id the fake gives the count-th message it took, counted from 1, when it is not
+// a template.
+func (f *fakeMeta) sentID(count int) string {
+	return fmt.Sprintf("wamid.%s-%d", f.tag, count)
 }
 
 // listTemplates answers GET /v25.0/{waba}/message_templates as Graph does
