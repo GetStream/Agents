@@ -381,7 +381,9 @@ func (s *WhatsAppChannelSuite) TestStopKeepsTheAgentAwayUntilStart() {
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi, are you there?")))
 
 	s.settled()
-	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	// Staff read the channel, so the keyword and what follows it are written; no agent answers.
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Equal([]string{"Stop", "Hi, are you there?"}, texts(s.personal(channel)))
 	s.Zero(s.episodes(), "a keyword opens no card")
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
@@ -389,7 +391,7 @@ func (s *WhatsAppChannelSuite) TestStopKeepsTheAgentAwayUntilStart() {
 	s.Zero(s.liveOptOuts("+" + person))
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi again")))
-	s.Equal("Hi again", s.written(channel, 1)[0]["text"], "only the text after START reached the thread channel")
+	s.Equal("Hi again", s.written(channel, 4)[3]["text"], "the agent answers only the text after START")
 }
 
 // A reply the agent was writing when the person sent STOP is not sent: nothing follows the
@@ -427,7 +429,8 @@ func (s *WhatsAppChannelSuite) TestAnOptOutOfTheNumberInE164KeepsTheAgentAway() 
 
 	channel := s.threadChannel(person)
 	s.settled()
-	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Equal([]string{"Hi"}, texts(s.personal(channel)), "written for staff, answered by no agent")
 }
 
 // A delivery signed with another app's secret is refused before the bridge runs.
@@ -858,7 +861,8 @@ func (s *WhatsAppChannelSuite) TestAPhotoCaptionedStopIsTheKeyword() {
 	s.Equal(1, s.liveOptOuts("+"+person))
 	channel := s.threadChannel(person)
 	s.settled()
-	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Len(s.personal(channel), 1, "the photo is written for staff, answered by no agent")
 	s.Zero(s.episodes(), "a keyword opens no card")
 }
 
@@ -899,7 +903,8 @@ func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
 			s.Equal(1, s.liveOptOuts("+"+person))
 			channel := s.threadChannel(person)
 			s.settled()
-			s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+			s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+			s.Equal([]string{label}, texts(s.personal(channel)), "the tap is written for staff, answered by no agent")
 		})
 	}
 	s.Zero(s.episodes(), "a keyword opens no card")
@@ -2186,4 +2191,14 @@ func (f *fakeMeta) sent() []metaMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]metaMessage(nil), f.messages...)
+}
+
+// texts are the texts of messages, in order.
+func texts(messages []map[string]any) []string {
+	var found []string
+	for _, message := range messages {
+		text, _ := message["text"].(string)
+		found = append(found, text)
+	}
+	return found
 }

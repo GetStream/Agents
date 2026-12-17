@@ -679,3 +679,28 @@ func (s *WhatsAppChannelSuite) TestALongStaffMessageIsSentInPartsInOrder() {
 	}
 	s.Equal(text, joined)
 }
+
+// Defect: a person's STOP, and everything they wrote after it ("sorry, wrong button, I still need
+// my refund"), never reached Chat, so staff never learnt the person was still there. An opt-out
+// stops what is sent to them, not what they send: each is written into the channel, in order, and
+// no agent answers any of them.
+func (s *WhatsAppChannelSuite) TestAPersonsStopAndWhatTheyWriteAfterItReachStaff() {
+	thread, _ := s.staffThread()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "STOP")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "sorry, wrong button, I still need my refund")))
+	s.writtenText(thread, "sorry, wrong button, I still need my refund")
+
+	var texts []string
+	for _, message := range s.chat.Stored(thread.ChannelID) {
+		if message["type"] != "system" && message["user_id"] == person(thread) {
+			texts = append(texts, message["text"].(string))
+		}
+	}
+	s.Equal([]string{"Hi", "STOP", "sorry, wrong button, I still need my refund"}, texts)
+	s.took(2)
+	time.Sleep(300 * time.Millisecond)
+	s.meta.mu.Lock()
+	defer s.meta.mu.Unlock()
+	s.Len(s.meta.messages, 2, "only the agent's first answer and the STOP confirmation are sent")
+}

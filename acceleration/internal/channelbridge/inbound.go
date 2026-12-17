@@ -15,6 +15,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -253,8 +254,8 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 	if err != nil {
 		return err
 	}
-	admitted, err := b.admit(ctx, &thread, message)
-	if err != nil || !admitted {
+	admitted, quiet, err := b.admit(ctx, &thread, message)
+	if err != nil || !admitted && !quiet {
 		return err
 	}
 	config := store.AgentConfig{ID: message.ConfigID, Name: message.ConfigName}
@@ -305,9 +306,13 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 	if err := b.recordStarter(ctx, thread, inbound); err != nil {
 		return err
 	}
-	opened, err := b.queuedEpisode(ctx, thread, message, inbound)
-	if err != nil {
-		log.Error("could not open the episode of an inbound message", "error", err)
+	// A quiet message opens no episode, so no card: no agent answers it.
+	var opened omnichannel.Opened
+	if !quiet {
+		opened, err = b.queuedEpisode(ctx, thread, message, inbound)
+		if err != nil {
+			log.Error("could not open the episode of an inbound message", "error", err)
+		}
 	}
 	// An earlier attempt may have opened the episode and stopped before its card was written:
 	// it failed, its router stopped or its lease ran out. This Open then finds it open. The
@@ -330,7 +335,7 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 	if err := b.cards.Write(ctx, opened); err != nil && !alreadyWritten(err) {
 		log.Error("could not write the episode card of a thread", "error", err)
 	}
-	if b.answer == nil {
+	if b.answer == nil || quiet {
 		return nil
 	}
 	if written.bounced {
