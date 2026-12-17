@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -213,6 +214,18 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 			if errors.Is(err, errNoConfigBindsLine) {
 				s.logger.Warn("could not open the conversation of a thread channel: no agent config binds its line", "channel", cid,
 					"app_id", customer, "error", err)
+				return
+			}
+			// A channel type no agent can be held in, such as a bridge type whose grants let staff
+			// read every channel, is the app's setup: every message would say the same.
+			if errors.Is(err, session.ErrUnsafeAgentChannelType) || errors.Is(err, session.ErrNoAgentChannelType) {
+				channelType, _, _ := strings.Cut(cid, ":")
+				level := slog.LevelDebug
+				if s.channelTypeLogs.Due(customer+":"+channelType, time.Hour) {
+					level = slog.LevelWarn
+				}
+				s.logger.Log(ctx, level, "the Router does not answer in a channel of this type: no agent can be held in it",
+					"channel", cid, "app_id", customer, "error", err)
 				return
 			}
 			s.logger.Error("could not open the conversation of a channel the Router answers in", "channel", cid,
