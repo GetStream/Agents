@@ -133,14 +133,20 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 // left, so the message itself says it.
 const DeliveryField = "bridge_delivery"
 
-// markUndelivered sets DeliveryField on a staff message. A failure costs the mark, not the
-// notice the refusal posts, so it is logged.
+// markUndelivered sets DeliveryField on a staff message, as its own author: Chat refuses a
+// server-side partial update that names no user. A failure costs the mark, not the notice the
+// refusal posts, so it is logged.
 func (b *Bridge) markUndelivered(ctx context.Context, thread store.ChannelThread, chatMessageID, reason string) {
 	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
 	if err == nil {
-		_, err = bound.Client.Chat().UpdateMessagePartial(ctx, chatMessageID, &getstream.UpdateMessagePartialRequest{
-			Set: map[string]any{DeliveryField: map[string]any{"status": "not_delivered", "reason": reason}},
-		})
+		var got *getstream.StreamResponse[getstream.GetMessageResponse]
+		got, err = bound.Client.Chat().GetMessage(ctx, chatMessageID, &getstream.GetMessageRequest{})
+		if err == nil {
+			author := got.Data.Message.User.ID
+			_, err = bound.Client.Chat().UpdateMessagePartial(ctx, chatMessageID, &getstream.UpdateMessagePartialRequest{
+				UserID: &author, Set: map[string]any{DeliveryField: map[string]any{"status": "not_delivered", "reason": reason}},
+			})
+		}
 	}
 	if err != nil {
 		b.logger.Warn("could not mark a staff message not delivered", "app_id", thread.CustomerID, "channel", thread.ChannelID,

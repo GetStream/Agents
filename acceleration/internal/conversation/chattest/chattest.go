@@ -1346,6 +1346,12 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPut && parts[len(parts)-1] != "ephemeral" {
+			// Stream refuses a server-side partial update that names no user (bridge-local-e2e
+			// SUITE.md, 2026-12-17).
+			if author, _ := body["user_id"].(string); author == "" && body["user"] == nil {
+				refuse(w, "UpdateMessagePartial failed with error: \"either user or user_id must be provided when using server side auth\"")
+				return
+			}
 			if author, _ := body["user_id"].(string); db.knownAuthors && db.users[author] == nil {
 				refuse(w, "UpdateMessagePartial failed with error: \"the user "+author+" does not exist\"")
 				return
