@@ -205,7 +205,8 @@ func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
 }
 
 // TestABodyCutShortGetsTheAnswerOfItsKindAsItsRunEnds: a body cut short after the run ended gets the answer the base
-// gave: the check's 403 when the part that came fails the check, else the 502. No row reaches the host.
+// gave for its kind. A GraphQL or LFS part that fails its check gets the check's 403, else 502. SQL gets 403, upload-pack 502.
+// No row reaches the host.
 func (s *ProxySuite) TestABodyCutShortGetsTheAnswerOfItsKindAsItsRunEnds() {
 	fake, record, requests := s.readsWithABody()
 	want := map[string][2]int{"GraphQL": {403, 502}, "SQL": {403, 403}, "LFS": {403, 502},
