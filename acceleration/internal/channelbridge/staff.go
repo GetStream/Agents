@@ -96,7 +96,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	// own so a retry sends only the parts not sent yet. The first carries the quote and is the
 	// one the message maps to (store.BridgeMessages).
 	var err error
-	for i, part := range splitText(withFiles(message.Text, files), whatsAppTextLimit) {
+	for i, part := range splitText(withFiles(whatsAppFormat(message.Text), files), whatsAppTextLimit) {
 		sent := maps.Clone(body)
 		sent["text"] = map[string]any{"body": part}
 		partClaim := claim
