@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
 	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // forgetKeepsOptOuts is whether forgetting an end user leaves the opt-outs of their numbers. An
@@ -126,8 +129,8 @@ func (b userBridge) threadRows(customers []string, counts *UserSettings) []bridg
 
 // rows are the sets of the bridge's rows that forgetting the user deletes, in the order it
 // deletes them: their membership of other chats first, then their threads (threadRows), then
-// their numbers' deliveries and link failures on the app's lines. Their opt-outs stay while
-// forgetKeepsOptOuts. A set that would match nothing, by an empty list, is left out.
+// their numbers' deliveries, link failures and sent staff messages on the app's lines. Their
+// opt-outs stay while forgetKeepsOptOuts. A set that would match nothing, by an empty list, is left out.
 func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 	var sets []bridgeRows
 	if len(b.addresses) > 0 {
@@ -148,6 +151,10 @@ func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 	}
 	sets = append(sets, bridgeRows{(*channelDelivery)(nil), ofLines, &counts.Deliveries},
 		bridgeRows{(*channelLinkFailure)(nil), ofLines, &counts.LinkFailures})
+	// The WhatsApp ids and statuses of staff messages sent to their numbers.
+	sets = append(sets, bridgeRows{(*BridgeMessage)(nil), func(q bun.QueryBuilder) bun.QueryBuilder {
+		return q.Where("customer_id = ? AND recipient IN (?)", appID, bun.In(b.addresses))
+	}, new(int64)})
 	if !forgetKeepsOptOuts {
 		sets = append(sets, bridgeRows{(*OptOut)(nil), func(q bun.QueryBuilder) bun.QueryBuilder {
 			return q.Where("customer_id = ? AND recipient IN (?)", appID, bun.In(b.addresses))
@@ -188,4 +195,19 @@ func forgetUserBridge(ctx context.Context, tx bun.Tx, appID, userID string, coun
 		}
 	}
 	return nil
+}
+
+// ForgetUserBridge deletes the channel bridge's and the lines' rows of an app's end user
+// (forgetUserBridge) on their own, in one transaction, and returns their counts: what a Chat
+// user delete (ChatBridge UserDeleted) erases. The rest of `router usage forget-user`, the
+// user's links, contact map rows, profile and usage, is still the command's.
+func (s *Store) ForgetUserBridge(ctx context.Context, appID, userID string) (UserSettings, error) {
+	var counts UserSettings
+	err := s.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return forgetUserBridge(ctx, tx, appID, userID, &counts)
+	})
+	if err != nil {
+		return UserSettings{}, stack.Wrap(fmt.Errorf("store: forget user bridge: %w", err))
+	}
+	return counts, nil
 }
