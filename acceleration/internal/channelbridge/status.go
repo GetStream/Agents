@@ -251,10 +251,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 			return nil
 		}
 	}
-	text, named := failureTexts[status.ErrorCode]
-	if !named {
-		text = fmt.Sprintf("Not delivered to WhatsApp (error %d).", status.ErrorCode)
-	}
+	text := failureText(status.ErrorCode)
 	// Under an id of the wamid, so a write repeated after its answer was lost is written once.
 	sum := sha256.Sum256([]byte(message.WAMID))
 	if err := b.post(ctx, thread, "whatsapp-failed-"+hex.EncodeToString(sum[:16]), text, false, message.ChatMessageID); err != nil {
@@ -347,4 +344,12 @@ func chatOutcome(err error) error {
 		return tasks.SkipRetry(err)
 	}
 	return err
+}
+
+// failureText is the notice of a staff message WhatsApp did not deliver, by Meta's error code.
+func failureText(code int) string {
+	if text, named := failureTexts[code]; named {
+		return text
+	}
+	return fmt.Sprintf("Not delivered to WhatsApp (error %d).", code)
 }

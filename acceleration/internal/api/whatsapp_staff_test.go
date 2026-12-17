@@ -621,3 +621,30 @@ func (s *WhatsAppChannelSuite) TestADefaultMemberThatIsNoChatUserIDIsRefused() {
 		s.Contains(failure, "inputs.default_member_ids must match the pattern", value)
 	}
 }
+
+// Defect: a staff message Meta refused on the send itself (a 400, such as 131030 or a text too
+// long) left staff with nothing, while the same failure reported later by a status got a notice
+// and a mark. Both now get them, once per message, and the send is not tried again.
+func (s *WhatsAppChannelSuite) TestAStaffMessageMetaRefusesOnTheSendGetsANoticeAndAMark() {
+	thread, _ := s.staffThread()
+	named := s.staffWritten(thread, "Hello there")
+	unnamed := s.staffWritten(thread, "And again")
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic refusal", "code": 131047}}`}
+	s.meta.mu.Unlock()
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: named, Text: "Hello there"}))
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: named, Text: "Hello there"}))
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic refusal", "code": 131030}}`}
+	s.meta.mu.Unlock()
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: unnamed, Text: "And again"}))
+
+	notices := s.notices(thread.ChannelID)
+	s.Require().Len(notices, 2)
+	s.Equal("Not delivered to WhatsApp: the 24-hour window had closed.", notices[0]["text"])
+	s.Equal(named, notices[0]["quoted_message_id"])
+	s.Equal("Not delivered to WhatsApp (error 131030).", notices[1]["text"])
+	s.Equal(unnamed, notices[1]["quoted_message_id"])
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131047"}, s.bridgeDelivery(thread, named))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131030"}, s.bridgeDelivery(thread, unnamed))
+}

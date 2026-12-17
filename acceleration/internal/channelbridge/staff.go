@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -118,11 +119,19 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		}
 		return nil
 	})
+	var refused metaRefused
 	switch {
 	case errors.Is(err, ErrOptedOut):
 		b.markUndelivered(ctx, thread, message.ID, "opted_out")
 	case errors.Is(err, ErrOutsideWindow):
 		b.markUndelivered(ctx, thread, message.ID, "window_closed")
+	case errors.As(err, &refused):
+		// Told as a failed status of the message is (failed), under an id of the message.
+		sum := sha256.Sum256([]byte(message.ID))
+		if err := b.post(ctx, thread, "whatsapp-refused-"+hex.EncodeToString(sum[:16]), failureText(refused.code), false, message.ID); err != nil {
+			return chatOutcome(err)
+		}
+		b.markUndelivered(ctx, thread, message.ID, strconv.Itoa(refused.code))
 	}
 	return taskOutcome(err)
 }
@@ -365,8 +374,22 @@ func (b *Bridge) postMeta(ctx context.Context, thread store.ChannelThread, out o
 	}
 	b.logger.Warn("WhatsApp refused a staff event", "app_id", thread.CustomerID, "connection", thread.ConnectionID,
 		"channel", thread.ChannelID, "status", answer.Response.StatusCode, "error", refused)
-	return nil, refusal{refused}
+	code := answer.Response.StatusCode
+	if read, found := metagraph.ReadRefusal(answer.Body); found {
+		code = read.Code
+	}
+	return nil, refusal{metaRefused{code: code, err: refused}}
 }
+
+// metaRefused is a send Meta refused for good on its answer, with Meta's error code (the HTTP
+// status when the answer names none).
+type metaRefused struct {
+	code int
+	err  error
+}
+
+func (r metaRefused) Error() string { return r.err.Error() }
+func (r metaRefused) Unwrap() error { return r.err }
 
 // metaFailure names the status and Meta's error code of an answer Meta did not take, without
 // Meta's message, which can hold the person's text.
