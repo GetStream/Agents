@@ -228,6 +228,7 @@ func (s *Server) registerAuthorizations(route *apirouting.Router) {
 			"The consent uses the latest revision of the connector. After the consent connects the connection, the " +
 			"connection uses that revision. If the caller cannot read the connection, the response is a 404. " +
 			ownerNoLongerTakenDoc +
+			"If the latest revision no longer takes the auth_scheme of the connection, the response is a 409. " +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"201": {Description: "The started consent"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
@@ -451,6 +452,9 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// no longer takes.
 	if err := ownerTakenBy(latest, connection); err != nil {
 		return Authorization{}, err
+	}
+	if !slices.Contains(latest.Manifest.Schemes, connection.AuthScheme) {
+		return Authorization{}, authSchemeRemoved(latest, connection)
 	}
 	manifest, err := connectionManifest(ctx, c.store, connection, latest.Revision)
 	if err != nil {
@@ -1334,6 +1338,14 @@ func missingOAuthClient(cause string, manifest core.ResolvedManifest, connectorI
 // and what earlier consents captured.
 func (s *Server) connectionManifest(ctx context.Context, connection store.ConnectorConnection, revision int) (core.ResolvedManifest, error) {
 	return connectionManifest(ctx, s.store, connection, revision)
+}
+
+// authSchemeRemoved refuses a consent for a connection whose auth_scheme the connector's latest
+// revision no longer takes. No write changes a connection's scheme, so the caller needs a new one.
+func authSchemeRemoved(latest store.ConnectorDefinition, connection store.ConnectorConnection) APIError {
+	return APIError{Type: ErrorTypeConflict, Code: codeAuthSchemeRemoved, Message: fmt.Sprintf(
+		"the connector with ID %q no longer takes the auth_scheme %q of the connection with ID %q: create a new connection with auth_scheme %q",
+		latest.ID, connection.AuthScheme, connection.ID, latest.Manifest.Schemes[0])}
 }
 
 // connectionManifest keeps only the inputs and captured values revision still declares. A
