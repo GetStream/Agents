@@ -489,6 +489,17 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 		} else {
 			b.logger.Info("queued an inbound message", "connector", message.ConnectorID, "provider_app", app.ProviderAppID,
 				"app_id", thread.CustomerID, "config", config.ID, "channel", thread.ChannelID)
+			// Why: staff send to a WhatsApp thread on their own; a STOP the worker reaches only
+			// after the webhook is answered lets a staff message sent meanwhile go out. The
+			// worker records it again (keyword), which keeps the first, and answers it.
+			if stop, _, _ := keywordsOf(message); stop && message.ConnectorID == store.WhatsAppConnector {
+				recording, cancel := b.detached(ctx)
+				err := b.store.OptOuts.Insert(recording, episodeSources[message.ConnectorID].optOut(thread.CustomerID, message.AuthorID))
+				cancel()
+				if err != nil {
+					return false, err
+				}
+			}
 		}
 		b.wake()
 	}
