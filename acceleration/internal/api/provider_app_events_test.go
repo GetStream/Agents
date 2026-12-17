@@ -63,10 +63,8 @@ type SlackChannelSuite struct {
 // bot_user_id): https://docs.slack.dev/messaging/formatting-message-text.
 const botMention = "<@U0000BOT> "
 
-// Serialized because TestAMessageOnTheProviderAppRouteIsCountedHandledUnderItsConnector
-// asserts exact counts on the process-wide slack_bot Prometheus counter that other suites increment.
 func TestSlackChannelSuite(t *testing.T) {
-	runSerialSuite(t, new(SlackChannelSuite))
+	runSuite(t, new(SlackChannelSuite))
 }
 
 // SetupSuite registers hmac_header and the real oauth2_code, whose Wrap puts the bot token on
