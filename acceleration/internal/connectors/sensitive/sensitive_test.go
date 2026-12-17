@@ -355,3 +355,25 @@ func (s *SensitiveSuite) TestAChildRefusalThatNoWildcardCausesReadsAsBefore() {
 		`and its child agents pass on to each other what they read: take them out of these agents, or add to each `+
 		`binding's require_approval its tools that do not only read: the agent "parent"'s "salesforce" createRecord`, message)
 }
+
+// A read_only_tools entry that is a wildcard is no tool name to grant, and a name with a comma
+// in it stays one name.
+func (s *SensitiveSuite) TestAReadOnlyEntryWithAWildcardIsNotOfferedAndACommaStaysInItsName() {
+	for _, wildcard := range []string{"get_*", "get_?", "[g]et", `get\_it`} {
+		s.Run(wildcard, func() {
+			manifest := core.Manifest{ID: "crm", Sensitive: true, ToolSources: []core.SourceRule{
+				{Kind: core.SourceKindMCP, ReadOnlyTools: []string{wildcard, "a, b", "peek"}}}}
+			binding := salesforceBinding("*")
+			binding.Name, binding.ConnectorID = "crm", "crm"
+
+			message, ok := s.complaint(configOf("support", binding), manifests{"crm": manifest})
+
+			s.False(ok)
+			s.True(strings.HasSuffix(message, `, or grant "crm" only its read-only tools, by name: "a, b", "peek"`), message)
+			followed := salesforceBinding("a, b", "peek")
+			followed.Name, followed.ConnectorID = "crm", "crm"
+			_, ok = s.complaint(configOf("support", followed), manifests{"crm": manifest})
+			s.True(ok)
+		})
+	}
+}

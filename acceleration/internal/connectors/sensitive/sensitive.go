@@ -183,7 +183,7 @@ func readOnlyInstead(binding store.ConnectorBinding, manifest core.Manifest, unh
 	var names []string
 	for _, source := range manifest.ToolSources {
 		for _, name := range source.ReadOnlyTools {
-			if !slices.Contains(names, name) && !GrantSendsOut(manifest, store.ToolGrant{Name: name}) {
+			if !hasWildcard(name) && !slices.Contains(names, name) && !GrantSendsOut(manifest, store.ToolGrant{Name: name}) {
 				names = append(names, name)
 			}
 		}
