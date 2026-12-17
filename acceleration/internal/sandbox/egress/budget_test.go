@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -465,6 +466,8 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 		finish func(w http.ResponseWriter, answer string)
 		// hangUp has the sandbox close its tunnel during the dry run.
 		hangUp bool
+		// dryRunTimeout is the proxy's limit for the dry run when the row needs a short one; 0 keeps the default.
+		dryRunTimeout time.Duration
 	}{
 		{name: "a dry run that says SELECT", status: http.StatusOK, want: http.StatusOK, answer: dryRunAnswer("SELECT"),
 			finish: func(w http.ResponseWriter, answer string) { _, _ = io.WriteString(w, answer[first:]) }},
@@ -480,7 +483,8 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 					_ = conn.Close()
 				}
 			}},
-		{name: "a dry run that times out", status: http.StatusOK, want: http.StatusForbidden, answer: dryRunAnswer("SELECT")},
+		{name: "a dry run that times out", status: http.StatusOK, want: http.StatusForbidden, answer: dryRunAnswer("SELECT"),
+			dryRunTimeout: 3 * time.Second},
 		{name: "a dry run whose sandbox hangs up", status: http.StatusOK, answer: dryRunAnswer("SELECT"), hangUp: true},
 	}
 	for _, end := range ends {
@@ -503,7 +507,11 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 			case <-r.Context().Done():
 			}
 		})
-		proxy := s.newProxy(s.store, func(options *egress.Options) { options.DryRunTimeout = 3 * time.Second })
+		proxy := s.newProxy(s.store, func(options *egress.Options) {
+			if end.dryRunTimeout > 0 {
+				options.DryRunTimeout = end.dryRunTimeout
+			}
+		})
 		s.serve(proxy)
 
 		conn, answers := s.sendSQLCheck()
@@ -934,6 +942,145 @@ func (s *ProxySuite) TestADryRunAnswerPastTheShareIsRefusedWithoutWaitingForItsE
 	case <-ended:
 	case <-time.After(dryRunTimeout / 2):
 		s.Fail("the dry run to BigQuery did not end with the refusal")
+	}
+	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// holdDryRuns has the fake BigQuery hold the n-th dry run it gets until releases[n] closes, then answer SELECT; the last
+// channel serves every later dry run. arrived gets a value for each dry run that reaches it. The result counts the
+// requests that are no dry run, the queries the proxy let through.
+func (s *ProxySuite) holdDryRuns(arrived chan struct{}, releases ...chan struct{}) *atomic.Int32 {
+	var dryRuns, queries atomic.Int32
+	answer := dryRunAnswer("SELECT")
+	s.answering(func(w http.ResponseWriter, r *http.Request) {
+		_, dry := dryRunOf(w, r)
+		if !dry {
+			queries.Add(1)
+			return
+		}
+		release := releases[min(int(dryRuns.Add(1))-1, len(releases)-1)]
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, answer)
+	})
+	return &queries
+}
+
+// waitForDryRuns waits until n more dry runs have reached the fake BigQuery.
+func (s *ProxySuite) waitForDryRuns(arrived chan struct{}, n int) {
+	for range n {
+		select {
+		case <-arrived:
+		case <-time.After(10 * time.Second):
+			s.FailNow("a dry run did not reach BigQuery")
+		}
+	}
+}
+
+// readSQLCheck reads the sandbox's answer to a SQL check sent with sendSQLCheckAs and closes its tunnel.
+func (s *ProxySuite) readSQLCheck(conn *tls.Conn, answers *bufio.Reader) (int, string) {
+	response, err := http.ReadResponse(answers, nil)
+	s.Require().NoError(err)
+	got, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	_ = conn.Close()
+	return response.StatusCode, string(got)
+}
+
+// TestASQLChecksSecondCopyIsRefusedWhenItsSandboxsFirstCheckFillsTheWholeBudget: the first check of a sandbox waits at
+// BigQuery. The whole budget has room for the second check's body but not for its copy, and the sandbox holds
+// another check, so the first-body rule does not cover the copy: the second check gets the 503 for the copy and
+// reaches no host. The first check still goes through.
+func (s *ProxySuite) TestASQLChecksSecondCopyIsRefusedWhenItsSandboxsFirstCheckFillsTheWholeBudget() {
+	s.readBigQuery()
+	body, cp := int64(len(sqlCheckBody)), int64(len(sqlCheckCopy))
+	arrived, release, open := make(chan struct{}, 4), make(chan struct{}), make(chan struct{})
+	close(open)
+	queries := s.holdDryRuns(arrived, release, open)
+	proxy := s.newProxy(s.store, func(options *egress.Options) { options.KeptBodies, options.SandboxKeptBodies = 2*body+cp, 8<<20 })
+	s.serve(proxy)
+	first, firstAnswers := s.sendSQLCheck()
+	s.waitForDryRuns(arrived, 1)
+	logged := strings.Count(s.logs.String(), noRoomForCopy)
+
+	status, got := s.readSQLCheck(s.sendSQLCheck())
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(routerBudgetAnswer+"\n", got)
+	s.Equal(logged+1, strings.Count(s.logs.String(), noRoomForCopy))
+	s.Zero(queries.Load(), "the refused check reached no host")
+
+	close(release)
+	status, got = s.readSQLCheck(first, firstAnswers)
+	s.Equal(http.StatusOK, status)
+	s.Equal(noRows, got)
+	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// TestAChunkedSQLCheckOfASandboxHoldingNothingGoesThroughWhenOthersFillTheBudget: a chunked SQL check has no length, so
+// its body takes 1 MiB. It is its sandbox's first check, so it goes through, dry run included, while another sandbox's
+// body fills the whole budget.
+func (s *ProxySuite) TestAChunkedSQLCheckOfASandboxHoldingNothingGoesThroughWhenOthersFillTheBudget() {
+	c := s.checkedRequests()[1]
+	other := egress.NewCredential()
+	c.grant(other)
+	c.grant(s.credential)
+	proxy := s.newProxy(s.store, func(options *egress.Options) { options.KeptBodies, options.SandboxKeptBodies = keptBody, 8<<20 })
+	s.serve(proxy)
+	held := s.holdShare(proxy, s.credential, c, keptBody)
+	status, got := s.readSQLCheck(s.sendSQLCheckAs(other, "Bearer "+s.placeholder, true))
+	s.Equal(http.StatusOK, status, got)
+	s.Equal(noRows, got)
+	_ = held.Close()
+	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// TestADryRunAnswerIsRefusedWhenAnotherSandboxsCheckFillsTheWholeBudgetBeforeItIsRead: sandbox A holds two checks at
+// BigQuery and the whole budget holds exactly those two. Sandbox B holds nothing, so its check goes through past the
+// whole budget. When BigQuery then answers A's first check, A holds more than that check and the whole budget has no
+// room: A gets the 503, and the query is not sent. Once that check has ended, A's second check and B's, each alone in
+// its sandbox, go through.
+func (s *ProxySuite) TestADryRunAnswerIsRefusedWhenAnotherSandboxsCheckFillsTheWholeBudgetBeforeItIsRead() {
+	c := s.checkedRequests()[1]
+	other := egress.NewCredential()
+	c.grant(other)
+	c.grant(s.credential)
+	withCopy := int64(len(sqlCheckBody) + len(sqlCheckCopy))
+	arrived := make(chan struct{}, 4)
+	firstA, secondA, onlyB := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	queries := s.holdDryRuns(arrived, firstA, secondA, onlyB)
+	proxy := s.newProxy(s.store, func(options *egress.Options) { options.KeptBodies, options.SandboxKeptBodies = 2*withCopy, 8<<20 })
+	s.serve(proxy)
+	first, firstAnswers := s.sendSQLCheckAs(s.credential, "Bearer "+s.placeholder, false)
+	s.waitForDryRuns(arrived, 1)
+	second, secondAnswers := s.sendSQLCheckAs(s.credential, "Bearer "+s.placeholder, false)
+	s.waitForDryRuns(arrived, 1)
+	third, thirdAnswers := s.sendSQLCheckAs(other, "Bearer "+s.placeholder, false)
+	s.waitForDryRuns(arrived, 1)
+	s.Eventually(func() bool { return proxy.KeptBodies() == 3*withCopy }, 5*time.Second, time.Millisecond)
+	logged := strings.Count(s.logs.String(), noRoomForAnswer)
+
+	close(firstA)
+	status, got := s.readSQLCheck(first, firstAnswers)
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(routerBudgetAnswer+"\n", got)
+	s.Equal(logged+1, strings.Count(s.logs.String(), noRoomForAnswer))
+	s.Zero(queries.Load(), "the refused check reached no host")
+	s.Eventually(func() bool { return proxy.KeptBodies() == 2*withCopy }, 5*time.Second, time.Millisecond,
+		"the refused check gave all its room back")
+
+	close(secondA)
+	close(onlyB)
+	for _, x := range []struct {
+		conn    *tls.Conn
+		answers *bufio.Reader
+	}{{second, secondAnswers}, {third, thirdAnswers}} {
+		status, got = s.readSQLCheck(x.conn, x.answers)
+		s.Equal(http.StatusOK, status)
+		s.Equal(noRows, got)
 	}
 	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
