@@ -7,14 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -511,18 +509,11 @@ func (s *ShippedUsageSuite) TestEveryRowOfASessionCarriesItsID() {
 // the categories in headers of its own.
 type ProxiedUsageSuite struct {
 	RouterSuite
-	tierClock atomic.Pointer[time.Time]
 }
 
 func TestProxiedUsageSuite(t *testing.T) {
 	proxied := new(ProxiedUsageSuite)
 	proxied.proxied = true
-	proxied.policyNow = func() time.Time {
-		if moved := proxied.tierClock.Load(); moved != nil {
-			return *moved
-		}
-		return time.Now()
-	}
 	runSuite(t, proxied)
 }
 
@@ -570,35 +561,20 @@ func (s *ProxiedUsageSuite) TestATierChangeReachesARunningSession() {
 	s.Equal("tier-b", newest(rows).OrganizationTier, "the session's next row carries the organization's tier now")
 }
 
-func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPersistsIt() {
+func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierAndRetriesAfterDatabaseError() {
 	ctx := context.Background()
-	now := time.Now()
-	s.tierClock.Store(&now)
-	s.T().Cleanup(func() { s.tierClock.Store(nil) })
-
 	orgID, appID := "org-claimed-"+s.utils.uuid(), "app-claimed-"+s.utils.uuid()
 	asking := s.proxiedClientWith(auth.TokenClaims{
 		Kind: auth.KindAuthenticated, OrganizationID: orgID, AppID: appID, UserID: s.utils.uuid(), APIKey: "key-" + s.utils.uuid(), OrganizationTier: "verified",
 	}, user)
 
-	// Fail the first insert to verify the request still uses the claimed tier in memory.
-	// Because failed writes are not cached, the next request retries Postgres.
+	// Fail the first insert to verify the request still succeeds and records the JWT tier in usage,
+	// while Postgres stays empty and the next request retries SetTier.
 	s.failFirstQueries(`INSERT INTO "organizations"`, 1)
 	first := searchedBy(&s.RouterSuite, asking)
 	s.Equal("verified", first.OrganizationTier)
 	_, err := s.store.Organizations.Get(ctx, orgID)
 	s.ErrorIs(err, store.ErrNoOrganization)
-
-	// Advance past tierTTL (10s) to verify the unpersisted tier survives expiry.
-	later := now.Add(20 * time.Second)
-	s.tierClock.Store(&later)
-	admitted, err := s.enforcer.Attribute(ctx, appID)
-	s.Require().NoError(err)
-	s.Equal("verified", admitted.OrganizationTier)
-	unclaimed := s.proxiedClientWith(auth.TokenClaims{
-		Kind: auth.KindAuthenticated, OrganizationID: orgID, AppID: appID, UserID: s.utils.uuid(), APIKey: "key-" + s.utils.uuid(),
-	}, user)
-	s.Equal("verified", searchedBy(&s.RouterSuite, unclaimed).OrganizationTier)
 
 	row := searchedBy(&s.RouterSuite, asking)
 	s.Equal(orgID, row.OrganizationID)
@@ -608,13 +584,9 @@ func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPer
 	s.Equal(orgID, saved.Name)
 	s.Equal("verified", saved.Tier)
 
-	// Once persisted, advancing past tierTTL refreshes from Postgres.
-	s.Require().NoError(s.store.Organizations.Upsert(ctx, &store.Organization{ID: orgID, Name: orgID, Tier: "tier-b"}))
-	evenLater := later.Add(20 * time.Second)
-	s.tierClock.Store(&evenLater)
-	admitted, err = s.enforcer.Attribute(ctx, appID)
+	admitted, err := s.enforcer.Attribute(ctx, appID)
 	s.Require().NoError(err)
-	s.Equal("tier-b", admitted.OrganizationTier)
+	s.Equal("verified", admitted.OrganizationTier)
 }
 
 func (s *ProxiedUsageSuite) TestAClaimedTierChangeReachesARunningSessionAndDatabase() {
@@ -633,6 +605,34 @@ func (s *ProxiedUsageSuite) TestAClaimedTierChangeReachesARunningSessionAndDatab
 
 	respondIn(&s.RouterSuite, s.proxiedClient(openerA.userID), opened.Id, "and again")
 	s.Equal("tier-b", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 2)).OrganizationTier)
+
+	// Management API still overrides the tier, and a later proxy claim updates it again.
+	s.Require().Equal(http.StatusOK, s.manageClient(auth.ScopeManage, "proxy", "Proxy").do(http.MethodPut,
+		"/v1/manage/organizations/"+s.app.organization.ID,
+		UpsertOrganizationRequest{Name: s.app.organization.Name, Tier: "tier-c"}, nil))
+	respondIn(&s.RouterSuite, s.proxiedClient(openerA.userID), opened.Id, "after manage")
+	s.Equal("tier-c", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 3)).OrganizationTier)
+
+	callerD := s.proxiedClientWith(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-d"}, server)
+	s.Require().Equal(http.StatusOK, callerD.do(http.MethodGet, "/v1/agents/configs", nil, nil))
+	tier, err = s.store.Organizations.Tier(context.Background(), s.app.organization.ID)
+	s.Require().NoError(err)
+	s.Equal("tier-d", tier)
+	respondIn(&s.RouterSuite, s.proxiedClient(openerA.userID), opened.Id, "after proxy")
+	s.Equal("tier-d", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 4)).OrganizationTier)
+
+	// Repeated unchanged claims must not drop the policy tier cache.
+	_, err = s.enforcer.Attribute(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().NewUpdate().Model((*store.Organization)(nil)).
+		Set("tier = ?", "tier-other").
+		Where("id = ?", s.app.organization.ID).
+		Exec(context.Background())
+	s.Require().NoError(err)
+	s.Require().Equal(http.StatusOK, callerD.do(http.MethodGet, "/v1/agents/configs", nil, nil))
+	admitted, err := s.enforcer.Attribute(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	s.Equal("tier-d", admitted.OrganizationTier, "unchanged cached SetTier must not drop policy tier cache")
 }
 
 func (s *ProxiedUsageSuite) TestAnOmittedOrInvalidTierClaimFallsBackToStoredTierOrDefault() {
@@ -705,132 +705,6 @@ func (h *pauseAPIOrganizationHook) BeforeQuery(ctx context.Context, event *bun.Q
 }
 
 func (*pauseAPIOrganizationHook) AfterQuery(context.Context, *bun.QueryEvent) {}
-
-type pauseTierLogHandler struct {
-	slog.Handler
-	mu               sync.Mutex
-	armed            bool
-	entered, release chan struct{}
-}
-
-func (h *pauseTierLogHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return level >= slog.LevelError
-}
-
-func (h *pauseTierLogHandler) Handle(ctx context.Context, r slog.Record) error {
-	if r.Message == "could not record an organization's tier" {
-		h.mu.Lock()
-		armed, entered, release := h.armed, h.entered, h.release
-		h.armed = false
-		h.mu.Unlock()
-		if armed {
-			close(entered)
-			select {
-			case <-release:
-			case <-time.After(5 * time.Second):
-			}
-		}
-	}
-	return h.Handler.Handle(ctx, r)
-}
-
-func (h *pauseTierLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &pauseTierLogHandler{Handler: h.Handler.WithAttrs(attrs), mu: sync.Mutex{}, armed: false}
-}
-
-func (h *pauseTierLogHandler) WithGroup(name string) slog.Handler {
-	return &pauseTierLogHandler{Handler: h.Handler.WithGroup(name)}
-}
-
-func (s *ProxiedUsageSuite) TestConcurrentManageUpsertPreventsStaleSeeTierOverwrite() {
-	ctx := context.Background()
-	entered, release := make(chan struct{}), make(chan struct{})
-	prevLogger := s.router.logger
-	handler := &pauseTierLogHandler{Handler: prevLogger.Handler(), armed: true, entered: entered, release: release}
-	s.router.logger = slog.New(handler)
-	s.T().Cleanup(func() {
-		s.router.logger = prevLogger
-		handler.mu.Lock()
-		handler.armed = false
-		handler.mu.Unlock()
-	})
-	s.failFirstQueries(`INSERT INTO "organizations"`, 1)
-
-	caller := s.proxiedClientWith(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-a"}, server)
-	statusCh := make(chan int, 1)
-	go func() { statusCh <- caller.do(http.MethodGet, "/v1/agents/configs", nil, nil) }()
-
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("recordOrganizationTier did not pause before SeeTier")
-	}
-
-	s.Require().Equal(http.StatusOK, s.manageClient(auth.ScopeManage, "proxy", "Proxy").do(http.MethodPut,
-		"/v1/manage/organizations/"+s.app.organization.ID,
-		UpsertOrganizationRequest{Name: s.app.organization.Name, Tier: "tier-b"}, nil))
-	close(release)
-	s.Require().Equal(http.StatusOK, <-statusCh)
-
-	tier, err := s.store.Organizations.Tier(ctx, s.app.organization.ID)
-	s.Require().NoError(err)
-	s.Equal("tier-b", tier)
-	admitted, err := s.enforcer.Attribute(ctx, s.customerID())
-	s.Require().NoError(err)
-	s.Equal("tier-b", admitted.OrganizationTier)
-}
-
-func (s *ProxiedUsageSuite) TestConcurrentRecordOrganizationTierKeepsNewerCommittedTier() {
-	ctx := context.Background()
-	entered, release := make(chan struct{}), make(chan struct{})
-	prevLogger := s.router.logger
-	handler := &pauseTierLogHandler{Handler: prevLogger.Handler(), armed: true, entered: entered, release: release}
-	s.router.logger = slog.New(handler)
-	s.T().Cleanup(func() {
-		s.router.logger = prevLogger
-		handler.mu.Lock()
-		handler.armed = false
-		handler.mu.Unlock()
-	})
-	s.failFirstQueries(`INSERT INTO "organizations"`, 1)
-
-	callerA := s.proxiedClientWith(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-a"}, server)
-	statusA := make(chan int, 1)
-	go func() { statusA <- callerA.do(http.MethodGet, "/v1/agents/configs", nil, nil) }()
-
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("recordOrganizationTier did not pause before applying tier")
-	}
-
-	callerB := s.proxiedClientWith(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-b"}, server)
-	statusB := make(chan int, 1)
-	go func() { statusB <- callerB.do(http.MethodGet, "/v1/agents/configs", nil, nil) }()
-
-	var statusBCode int
-	var statusBReady bool
-	select {
-	case statusBCode = <-statusB:
-		statusBReady = true
-	case <-time.After(200 * time.Millisecond):
-	}
-	close(release)
-	s.Require().Equal(http.StatusOK, <-statusA)
-	if !statusBReady {
-		statusBCode = <-statusB
-	}
-	s.Require().Equal(http.StatusOK, statusBCode)
-
-	tier, err := s.store.Organizations.Tier(ctx, s.app.organization.ID)
-	s.Require().NoError(err)
-	s.Equal("tier-b", tier)
-	admitted, err := s.enforcer.Attribute(ctx, s.customerID())
-	s.Require().NoError(err)
-	s.Equal("tier-b", admitted.OrganizationTier)
-	row := searchedBy(&s.RouterSuite, s.proxiedClient(s.utils.uuid()))
-	s.Equal("tier-b", row.OrganizationTier)
-}
 
 func (s *ProxiedUsageSuite) TestAProxyClaimWithoutOrganizationIDIgnoresOrganizationTier() {
 	ctx := context.Background()
@@ -937,7 +811,12 @@ func (s *ProxiedTierSuite) TestANewOrganizationsFirstRequestSendsClaimedTierToSt
 	})
 	caller := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, apiKey: "key", kind: server, token: tok}
 	resp := s.answered(caller, http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"}, http.StatusOK)
-	s.Equal(balanceLow, resp.Header.Get(headerBalanceWarning))
+	if resp.Header.Get(headerBalanceWarning) != balanceLow {
+		s.Require().Eventually(func() bool {
+			again := s.answered(caller, http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"}, http.StatusOK)
+			return again.Header.Get(headerBalanceWarning) == balanceLow
+		}, 5*time.Second, 50*time.Millisecond)
+	}
 
 	select {
 	case <-attrDone:
@@ -956,6 +835,77 @@ func (s *ProxiedTierSuite) TestANewOrganizationsFirstRequestSendsClaimedTierToSt
 	mu.Unlock()
 	s.Require().NotEmpty(gotTiers)
 	s.Equal("tier-b", gotTiers[0])
+
+	tier, err := s.store.Organizations.Tier(context.Background(), orgID)
+	s.Require().NoError(err)
+	s.Equal("tier-b", tier)
+
+	conn := caller.opens("/v1/llm/stream")
+	defer conn.Close() //nolint:errcheck // the test ignores close errors because all assertions already passed
+	s.Require().NoError(conn.WriteJSON(map[string]any{"type": "start", "target": "llm-flow"}))
+	s.Equal("started", s.await(conn, "started")["type"])
+	s.Require().NoError(conn.WriteJSON(map[string]any{"type": "respond", "id": "r1", "instructions": s.utils.uuid(), "messages": []map[string]any{{"role": "user", "content": "hi"}}}))
+	s.Equal("complete", s.await(conn, "complete")["type"])
+
+	var events []ledger.UsageEvent
+	s.Require().Eventually(func() bool {
+		events = nil
+		err := s.usage.Ledger.DB().NewSelect().Model(&events).Where("organization_id = ?", orgID).Scan(context.Background())
+		return err == nil && len(events) >= 1
+	}, 10*time.Second, 50*time.Millisecond)
+	s.Equal("tier-b", events[0].OrganizationTier)
+}
+
+func (s *ProxiedTierSuite) TestATierUpgradeUpdatesStandingsAndUsageEventsImmediately() {
+	orgID, appID := "org-upgrade-"+s.utils.uuid(), "app-upgrade-"+s.utils.uuid()
+	s.usage.SetTier(s.T(), usage.Tier{
+		Name: "tier-a", FailMode: usage.FailClosed,
+		Limits: usage.Limits{LowBalanceMicros: pointerTo(int64(1_000_000))},
+	})
+	s.usage.SetTier(s.T(), usage.Tier{
+		Name: "tier-b", FailMode: usage.FailClosed,
+		Limits: usage.Limits{LowBalanceMicros: pointerTo(int64(5_000_000))},
+	})
+	s.usage.Credit(s.T(), orgID, 4_000_000)
+
+	clientFor := func(tier string) *testClient {
+		tok := s.proxiedToken(auth.TokenClaims{
+			Kind: auth.KindServer, OrganizationID: orgID, OrganizationName: "Acme", AppID: appID,
+			APIKey: "key-" + s.utils.uuid(), OrganizationTier: tier,
+		})
+		return &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, apiKey: "key", kind: server, token: tok}
+	}
+	streamTurn := func(c *testClient, id string) {
+		conn := c.opens("/v1/llm/stream")
+		defer conn.Close() //nolint:errcheck // the test ignores close errors because all assertions already passed
+		s.Require().NoError(conn.WriteJSON(map[string]any{"type": "start", "target": "llm-flow"}))
+		s.Equal("started", s.await(conn, "started")["type"])
+		s.Require().NoError(conn.WriteJSON(map[string]any{"type": "respond", "id": id, "instructions": s.utils.uuid(), "messages": []map[string]any{{"role": "user", "content": "hi"}}}))
+		s.Equal("complete", s.await(conn, "complete")["type"])
+	}
+
+	resp := s.answered(clientFor("tier-a"), http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"}, http.StatusOK)
+	s.Empty(resp.Header.Get(headerBalanceWarning))
+	streamTurn(clientFor("tier-a"), "r1")
+
+	streamTurn(clientFor("tier-b"), "r2")
+	tier, err := s.store.Organizations.Tier(context.Background(), orgID)
+	s.Require().NoError(err)
+	s.Equal("tier-b", tier)
+
+	s.Require().Eventually(func() bool {
+		unclaimed := s.answered(clientFor(""), http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"}, http.StatusOK)
+		return unclaimed.Header.Get(headerBalanceWarning) == balanceLow
+	}, 5*time.Second, 50*time.Millisecond)
+
+	var events []ledger.UsageEvent
+	s.Require().Eventually(func() bool {
+		events = nil
+		err := s.usage.Ledger.DB().NewSelect().Model(&events).Where("organization_id = ?", orgID).Order("occurred_at").Scan(context.Background())
+		return err == nil && len(events) == 2
+	}, 10*time.Second, 50*time.Millisecond)
+	s.Equal("tier-a", events[0].OrganizationTier)
+	s.Equal("tier-b", events[1].OrganizationTier)
 }
 
 func (s *ProxiedUsageSuite) proxiedClientWith(claims auth.TokenClaims, kind callerKind) *testClient {

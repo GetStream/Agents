@@ -153,31 +153,37 @@ func (r *Organizations) Named(ctx context.Context, id, name string) error {
 	return nil
 }
 
-// SetTier inserts a placeholder organization if missing or updates only its tier.
-// It skips unchanged cached tiers so repeated requests avoid Postgres writes.
-func (r *Organizations) SetTier(ctx context.Context, id, tier string) error {
+// SetTier adds an organization with tier when missing or updates only its tier when it changed,
+// and reports whether Postgres wrote a row. It skips unchanged tiers held within tierTTL so
+// repeated requests avoid Postgres writes.
+func (r *Organizations) SetTier(ctx context.Context, id, tier string) (bool, error) {
 	if id == "" || tier == "" || r.tiered.Holds("", id, tier, time.Now()) {
-		return nil
+		return false, nil
 	}
 	lock := r.tierLock(id)
 	lock.Lock()
 	defer lock.Unlock()
 	now := time.Now()
 	if r.tiered.Holds("", id, tier, now) {
-		return nil
+		return false, nil
 	}
 	org := &Organization{ID: id, Name: id, Tier: tier, CreatedAt: now.UTC()}
-	_, err := r.store.global.NewInsert().Model(org).
+	res, err := r.store.global.NewInsert().Model(org).
 		On("CONFLICT (id) DO UPDATE").
 		Set("tier = EXCLUDED.tier").
 		Where("o.tier <> EXCLUDED.tier").
 		Exec(ctx)
 	if err != nil {
 		r.tiered.Remove("", id)
-		return stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
+		return false, stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		r.tiered.Remove("", id)
+		return false, stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
 	}
 	r.tiered.Keep("", id, tier, now.Add(r.tierTTL))
-	return nil
+	return n > 0, nil
 }
 
 // Upsert creates or updates an organization's name and tier.

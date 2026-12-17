@@ -15,7 +15,6 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"log/slog"
 	"mime"
 	"net"
@@ -559,9 +558,6 @@ type Server struct {
 	// workers to another one.
 	draining  chan struct{}
 	drainOnce sync.Once
-
-	// tierLocks serialize tier writes and policy updates per organization.
-	tierLocks [tierLockStripes]sync.Mutex
 
 	// stopBackground ends the work the server runs for as long as it lives, the relay's
 	// subscriptions and the expiry of its watchers, and background is that work, which Close
@@ -1706,33 +1702,20 @@ func (s *Server) recordOrganization(ctx context.Context, principal auth.Principa
 	}
 }
 
-const tierLockStripes = 64
-
-func (s *Server) tierLock(organizationID string) *sync.Mutex {
-	hash := fnv.New32a()
-	hash.Write([]byte(organizationID))
-	return &s.tierLocks[hash.Sum32()%tierLockStripes]
-}
-
-// recordOrganizationTier saves the proxy JWT's billing tier and updates the policy cache.
+// recordOrganizationTier saves the proxy JWT's billing tier and clears the cached tier when it changes.
 // It logs Postgres errors because saving the tier must not fail the request.
 func (s *Server) recordOrganizationTier(ctx context.Context, principal auth.Principal) {
-	if principal.OrganizationID == "" || principal.OrganizationTier == "" {
+	if s.store == nil || principal.OrganizationID == "" || principal.OrganizationTier == "" {
 		return
 	}
-	lock := s.tierLock(principal.OrganizationID)
-	lock.Lock()
-	defer lock.Unlock()
-	apply := s.policies.StartTierWrite(principal.OrganizationID)
-	defer apply("", false)
-	persisted := true
-	if s.store != nil {
-		if err := s.store.Organizations.SetTier(ctx, principal.OrganizationID, principal.OrganizationTier); err != nil {
-			persisted = false
-			s.logger.Error("could not record an organization's tier", "organization", principal.OrganizationID, "error", err)
-		}
+	changed, err := s.store.Organizations.SetTier(ctx, principal.OrganizationID, principal.OrganizationTier)
+	if err != nil {
+		s.logger.Error("could not record an organization's tier", "organization", principal.OrganizationID, "error", err)
+		return
 	}
-	apply(principal.OrganizationTier, persisted)
+	if changed {
+		s.policies.DropTier(principal.OrganizationID)
+	}
 }
 
 // recordEmail keeps the address a backend said its user signs in with (the email claim of its

@@ -129,13 +129,17 @@ func (h *organizationWriteHook) AfterQuery(_ context.Context, event *bun.QueryEv
 
 func (s *StoreSuite) TestSettingAnOrganizationsTierCreatesAPlaceholderAndUpdatesWithoutChangingName() {
 	id := "org-" + uuid.NewString()
-	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	got, err := s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal(Organization{ID: id, Name: id, Tier: "tier-a", CreatedAt: got.CreatedAt}, got)
 
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme Inc", Tier: "tier-a"}))
-	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-b"))
+	changed, err = s.store.Organizations.SetTier(s.ctx, id, "tier-b")
+	s.Require().NoError(err)
+	s.True(changed)
 	got, err = s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("Acme Inc", got.Name)
@@ -144,13 +148,47 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierCreatesAPlaceholderAndUpdates
 
 func (s *StoreSuite) TestSettingAnOrganizationsTierSkipsCachedAndUnchangedWritesAndIgnoresBlanks() {
 	id := "org-" + uuid.NewString()
-	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, "", "tier-a")) }))
-	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "")) }))
+	s.Equal(0, s.countQueries(func() {
+		changed, err := s.store.Organizations.SetTier(s.ctx, "", "tier-a")
+		s.Require().NoError(err)
+		s.False(changed)
+	}))
+	s.Equal(0, s.countQueries(func() {
+		changed, err := s.store.Organizations.SetTier(s.ctx, id, "")
+		s.Require().NoError(err)
+		s.False(changed)
+	}))
 	_, err := s.store.Organizations.Get(s.ctx, id)
 	s.ErrorIs(err, ErrNoOrganization)
 
-	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
-	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+	s.Equal(1, s.countQueries(func() {
+		changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+		s.Require().NoError(err)
+		s.True(changed)
+	}))
+	s.Equal(0, s.countQueries(func() {
+		changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+		s.Require().NoError(err)
+		s.False(changed)
+	}))
+
+	lock := s.store.Organizations.tierLock(id)
+	lock.Lock()
+	fastDone := make(chan bool, 1)
+	go func() {
+		changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+		fastDone <- err == nil && !changed
+	}()
+	var fast bool
+	select {
+	case fast = <-fastDone:
+	case <-time.After(100 * time.Millisecond):
+	}
+	lock.Unlock()
+	s.True(fast, "cached SetTier returns before acquiring tierLock")
+	if !fast {
+		s.True(<-fastDone)
+	}
 
 	other, err := s.openRouter()
 	s.Require().NoError(err)
@@ -158,12 +196,18 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierSkipsCachedAndUnchangedWrites
 	hook := &organizationWriteHook{}
 	other.GlobalDB().AddQueryHook(hook)
 
-	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := other.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.False(changed, "matching tier in Postgres updates zero rows")
 	s.EqualValues(1, hook.queries.Load())
 	s.EqualValues(0, hook.rows.Load(), "matching tier in Postgres updates zero rows")
-	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err = other.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.False(changed)
 	s.EqualValues(1, hook.queries.Load())
-	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-b"))
+	changed, err = other.Organizations.SetTier(s.ctx, id, "tier-b")
+	s.Require().NoError(err)
+	s.True(changed)
 	s.EqualValues(2, hook.queries.Load())
 	s.EqualValues(1, hook.rows.Load())
 }
@@ -173,8 +217,14 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierRetriesAfterDatabaseError() {
 	cancelled, cancel := context.WithCancel(s.ctx)
 	cancel()
 
-	s.Require().Error(s.store.Organizations.SetTier(cancelled, id, "tier-a"))
-	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+	changed, err := s.store.Organizations.SetTier(cancelled, id, "tier-a")
+	s.Require().Error(err)
+	s.False(changed)
+	s.Equal(1, s.countQueries(func() {
+		changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+		s.Require().NoError(err)
+		s.True(changed)
+	}))
 	got, err := s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("tier-a", got.Tier)
@@ -183,9 +233,15 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierRetriesAfterDatabaseError() {
 func (s *StoreSuite) TestUpsertAndTierKeepTieredCacheCoherent() {
 	id := "org-" + uuid.NewString()
 	writesOne := func() {
-		s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+		s.Equal(1, s.countQueries(func() {
+			changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+			s.Require().NoError(err)
+			s.True(changed)
+		}))
 	}
-	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"}))
 	writesOne()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: ""}))
@@ -249,7 +305,9 @@ func (h *pauseOrganizationWriteHook) AfterQuery(_ context.Context, event *bun.Qu
 
 func (s *StoreSuite) TestSettingAnOrganizationsTierExpiresAfterTierTTLForCrossPodUpdates() {
 	id, start := "org-"+uuid.NewString(), time.Now()
-	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	after := time.Now()
 	s.True(s.store.Organizations.tiered.Holds("", id, "tier-a", start.Add(time.Minute-time.Second)))
 	s.False(s.store.Organizations.tiered.Holds("", id, "tier-a", after.Add(time.Minute)))
@@ -261,17 +319,38 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierExpiresAfterTierTTLForCrossPo
 	s.Require().NoError(err)
 	defer func() { s.NoError(podB.Close()) }()
 	podA.Organizations.tierTTL = 50 * time.Millisecond
+	hook := &organizationWriteHook{}
+	podA.GlobalDB().AddQueryHook(hook)
 
-	s.Require().NoError(podA.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err = podA.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.False(changed, "DB row already has tier-a")
+	s.EqualValues(1, hook.queries.Load())
+	s.EqualValues(0, hook.rows.Load())
+	s.Eventually(func() bool {
+		return !podA.Organizations.tiered.Holds("", id, "tier-a", time.Now())
+	}, settleFor, 10*time.Millisecond)
+	changed, err = podA.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.False(changed, "after TTL when DB row already matches, SetTier reports unchanged")
+	s.EqualValues(2, hook.queries.Load())
+	s.EqualValues(0, hook.rows.Load())
+
 	s.Require().NoError(podB.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"}))
 
+	var updated bool
 	s.Eventually(func() bool {
-		if err := podA.Organizations.SetTier(s.ctx, id, "tier-a"); err != nil {
+		changed, err := podA.Organizations.SetTier(s.ctx, id, "tier-a")
+		if err != nil {
 			return false
+		}
+		if changed {
+			updated = true
 		}
 		got, err := s.store.Organizations.Get(s.ctx, id)
 		return err == nil && got.Tier == "tier-a"
 	}, settleFor, 10*time.Millisecond)
+	s.True(updated)
 }
 
 func (s *StoreSuite) TestConcurrentSetTierSerializesCacheAndPostgres() {
@@ -283,30 +362,47 @@ func (s *StoreSuite) TestConcurrentSetTierSerializesCacheAndPostgres() {
 	router.GlobalDB().AddQueryHook(hook)
 
 	entered, release := hook.armAfter()
-	errA := make(chan error, 1)
-	go func() { errA <- router.Organizations.SetTier(s.ctx, id, "tier-a") }()
+	type setResult struct {
+		changed bool
+		err     error
+	}
+	resA := make(chan setResult, 1)
+	go func() {
+		c, e := router.Organizations.SetTier(s.ctx, id, "tier-a")
+		resA <- setResult{c, e}
+	}()
 	<-entered
 
-	doneB := make(chan error, 1)
-	go func() { doneB <- router.Organizations.SetTier(s.ctx, id, "tier-b") }()
+	resB := make(chan setResult, 1)
+	go func() {
+		c, e := router.Organizations.SetTier(s.ctx, id, "tier-b")
+		resB <- setResult{c, e}
+	}()
 
 	select {
-	case err := <-doneB:
+	case b := <-resB:
 		close(release)
-		s.Require().NoError(err)
-		s.Require().NoError(<-errA)
+		s.Require().NoError(b.err)
+		a := <-resA
+		s.Require().NoError(a.err)
 		s.FailNow("concurrent SetTier finished before in-flight SetTier unlocked")
 	case <-time.After(30 * time.Millisecond):
 		close(release)
-		s.Require().NoError(<-errA)
-		s.Require().NoError(<-doneB)
+		a := <-resA
+		b := <-resB
+		s.Require().NoError(a.err)
+		s.True(a.changed)
+		s.Require().NoError(b.err)
+		s.True(b.changed)
 	}
 
 	got, err := s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("tier-b", got.Tier)
 	s.True(router.Organizations.tiered.Holds("", id, "tier-b", time.Now()))
-	s.Require().NoError(router.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := router.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	got, err = s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("tier-a", got.Tier)
@@ -322,7 +418,10 @@ func (s *StoreSuite) TestConcurrentSetTierAndUpsertStayCoherent() {
 
 	entered, release := hook.armAfter()
 	errSet := make(chan error, 1)
-	go func() { errSet <- router.Organizations.SetTier(s.ctx, id, "tier-a") }()
+	go func() {
+		_, err := router.Organizations.SetTier(s.ctx, id, "tier-a")
+		errSet <- err
+	}()
 	<-entered
 
 	doneUpsert := make(chan error, 1)
@@ -346,7 +445,9 @@ func (s *StoreSuite) TestConcurrentSetTierAndUpsertStayCoherent() {
 	s.Require().NoError(err)
 	s.Equal("tier-b", got.Tier)
 	s.False(router.Organizations.tiered.Holds("", id, "tier-a", time.Now()))
-	s.Require().NoError(router.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := router.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	got, err = s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("tier-a", got.Tier)
@@ -365,19 +466,25 @@ func (s *StoreSuite) TestConcurrentIdenticalSetTierWritesOnce() {
 	entered, release := pauseHook.armBefore()
 	var wg sync.WaitGroup
 	errs := make([]error, 5)
-	wg.Go(func() { errs[0] = router.Organizations.SetTier(s.ctx, id, "verified") })
+	changed := make([]bool, 5)
+	wg.Go(func() { changed[0], errs[0] = router.Organizations.SetTier(s.ctx, id, "verified") })
 	<-entered
 	for i := 1; i < len(errs); i++ {
-		wg.Go(func() { errs[i] = router.Organizations.SetTier(s.ctx, id, "verified") })
+		wg.Go(func() { changed[i], errs[i] = router.Organizations.SetTier(s.ctx, id, "verified") })
 	}
 	// Let waiting callers pass the unlocked Holds check and park on tierLock before release.
 	time.Sleep(20 * time.Millisecond)
 	close(release)
 	wg.Wait()
 
-	for _, err := range errs {
+	changedCount := 0
+	for i, err := range errs {
 		s.Require().NoError(err)
+		if changed[i] {
+			changedCount++
+		}
 	}
+	s.Equal(1, changedCount)
 	s.EqualValues(1, writeHook.queries.Load())
 }
 
@@ -469,18 +576,23 @@ func (s *StoreSuite) TestSetTierClearsCachedTierWhenCommitReplyIsLost() {
 	id := "org-" + uuid.NewString()
 	pod, arm := s.openDropReplyStore(id, "tier-b")
 
-	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := pod.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 
 	arm(true)
-	err := pod.Organizations.SetTier(s.ctx, id, "tier-b")
+	changed, err = pod.Organizations.SetTier(s.ctx, id, "tier-b")
 	s.Require().Error(err)
+	s.False(changed)
 	arm(false)
 
 	got, err := s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Require().Equal("tier-b", got.Tier)
 
-	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err = pod.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	got, err = s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("tier-a", got.Tier)
@@ -490,10 +602,12 @@ func (s *StoreSuite) TestUpsertClearsCachedTierWhenCommitReplyIsLost() {
 	id := "org-" + uuid.NewString()
 	pod, arm := s.openDropReplyStore(id, "tier-b")
 
-	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err := pod.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 
 	arm(true)
-	err := pod.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"})
+	err = pod.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"})
 	s.Require().Error(err)
 	arm(false)
 
@@ -501,7 +615,9 @@ func (s *StoreSuite) TestUpsertClearsCachedTierWhenCommitReplyIsLost() {
 	s.Require().NoError(err)
 	s.Require().Equal("tier-b", got.Tier)
 
-	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+	changed, err = pod.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
 	got, err = s.store.Organizations.Get(s.ctx, id)
 	s.Require().NoError(err)
 	s.Equal("tier-a", got.Tier)
