@@ -764,21 +764,7 @@ func (s *EventForwardingSuite) interaction(payload string) []byte {
 // providerApp is a Slack app of the test's customer with signingSecret sealed for it, as
 // SlackChannelSuite.providerApp writes one.
 func (s *EventForwardingSuite) providerApp(signingSecret string) store.ConnectorOAuthClient {
-	record := &store.ConnectorOAuthClient{
-		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
-		ClientID: "synthetic-client", AuthMethod: core.AuthClientSecretPost,
-		ProviderAppID: "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", "")),
-	}
-	var err error
-	record.SecretSealed, err = s.sealer.SealWithAAD("synthetic-client-secret", oauthClientAAD(record.CustomerID, "slack_bot"))
-	s.Require().NoError(err)
-	record.KEKVersion = s.sealer.CurrentVersion()
-	record.SigningSecretSealed, err = s.sealer.SealWithAAD(signingSecret, providerAppAAD(record.CustomerID, "slack_bot", record.ProviderAppID))
-	s.Require().NoError(err)
-	record.SigningKEKVersion = s.sealer.CurrentVersion()
-	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
-	s.Require().NoError(err)
-	return *record
+	return seedSlackProviderApp(&s.RouterSuite, "slack_bot", signingSecret)
 }
 
 // connectedBot is the app's slack_bot connection of the test's workspace, connected with a bot
