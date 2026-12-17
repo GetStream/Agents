@@ -183,9 +183,8 @@ type Principal struct {
 	// "not-verified"), read from the proxy JWT's organization_kyc claim in proxy mode (defaulting
 	// to "not-verified" when absent). Empty in api_key and noauth modes.
 	OrganizationKYC string
-	// OrganizationTier is the organization's billing tier from the proxy JWT's organization_tier
-	// claim. It stays empty in other modes, or when omitted or invalid, so a caller cannot spoof
-	// its tier.
+	// OrganizationTier is the billing tier from a valid organization_tier claim in proxy mode.
+	// Unproxied modes leave it empty so callers cannot spoof their tier.
 	OrganizationTier string
 	// OrganizationName and AppName are the organization's and the app's display names, read
 	// from the proxy JWT's organization_name and app_name claims in proxy mode. Empty in every

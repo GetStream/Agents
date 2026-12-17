@@ -416,7 +416,7 @@ Execute these steps in order for every Router API request:
 
 ### 4. Sync Organizations and Apps to the Router
 
-The router stores organization tiers (`organizations.tier`) and app records (`apps`) in Postgres for billing, limits, and tenancy. In `proxy` mode, the `organization_tier` JWT claim updates the organization's tier automatically on each request. Call the Management API when running in `api_key` mode, syncing organization or app names, or updating tiers out of band:
+The router stores organization tiers and app records in Postgres for billing, limits, and tenancy. In `proxy` mode, the `organization_tier` JWT claim updates the stored tier automatically and overwrites any tier set earlier through the Management API. Call the Management API in `api_key` mode, to sync organization or app names, or to set a tier outside a proxied request:
 
 1. Mint a short-lived Management API HS256 JWT signed with `ROUTER_AUTH_MANAGE_KEYS` (`kid`, `scope: "manage"`, `actor_id`, `iat`, and `exp` with lifetime at most 15 minutes).
 2. Upsert the organization:
@@ -562,7 +562,7 @@ func cleanWSProtocols(r *http.Request) {
 
 - **Network isolation:** Verify that clients cannot reach `ROUTER_ADDR` directly; only the proxy has network access.
 - **Header sanitization:** Always strip `Authorization` and `X-Stream-Hook-App` on every inbound request before attaching proxy-minted values.
-- **No client-asserted tenancy:** Never trust `organization_id`, `app_id`, or `kind` supplied by the caller.
+- **No client-asserted tenancy:** Never trust `organization_id`, `app_id`, `kind`, or `organization_tier` supplied by the caller.
 - **Short token lifetime:** Set `exp` on proxy-minted JWTs to 60 seconds (or less) to limit replay impact.
 - **WebSocket subprotocol scrub:** Remove `stream-auth.*` from `Sec-WebSocket-Protocol` before forwarding so client tokens do not leak into upstream logs or headers.
 - **Separate management keys:** Block `/v1/manage/*` on the public edge and keep `ROUTER_AUTH_MANAGE_KEYS` distinct from `ROUTER_AUTH_SIGNING_KEYS`.

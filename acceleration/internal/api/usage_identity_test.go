@@ -109,7 +109,7 @@ func (s *UsageIdentitySuite) TestACallerClaimedOrganizationTierIsIgnoredInAPIKey
 	wsCaller := spoof(s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, OrganizationTier: "tier-spoof"}, server))
 	startedAt := time.Now().UTC()
 	conn := wsCaller.opens("/v1/llm/stream?organization_tier=tier-spoof")
-	defer conn.Close() //nolint:errcheck // test closes websocket on cleanup
+	defer conn.Close() //nolint:errcheck // the test ignores close errors because all assertions already passed
 	s.Require().NoError(conn.WriteJSON(map[string]any{"type": "start", "target": "llm-flow"}))
 	s.Equal("started", s.await(conn, "started")["type"])
 	s.Require().NoError(conn.WriteJSON(map[string]any{"type": "respond", "id": "r1", "instructions": s.utils.uuid(), "messages": []map[string]any{{"role": "user", "content": "hi"}}}))
@@ -569,8 +569,8 @@ func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPer
 		Kind: auth.KindAuthenticated, OrganizationID: orgID, AppID: appID, UserID: s.utils.uuid(), APIKey: "key-" + s.utils.uuid(), OrganizationTier: "verified",
 	}, user)
 
-	// A SetTier failure must not fail the request or keep Enforcer from learning the tier, and
-	// the next request retries Postgres.
+	// Fail the first insert to verify the request still uses the claimed tier in memory.
+	// Because failed writes are not cached, the next request retries Postgres.
 	s.failFirstQueries(`INSERT INTO "organizations"`, 1)
 	first := searchedBy(&s.RouterSuite, asking)
 	s.Equal("verified", first.OrganizationTier)

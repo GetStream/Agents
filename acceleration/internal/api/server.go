@@ -1702,9 +1702,8 @@ func (s *Server) recordOrganization(ctx context.Context, principal auth.Principa
 	}
 }
 
-// recordOrganizationTier saves the organization's billing tier from a proxy JWT and updates
-// the enforcer so running sessions and limits see it at once. A failure is logged rather than
-// returned because saving the tier must not fail the request.
+// recordOrganizationTier saves the proxy JWT's billing tier and updates the policy cache.
+// It logs Postgres errors because saving the tier must not fail the request.
 func (s *Server) recordOrganizationTier(ctx context.Context, principal auth.Principal) {
 	if principal.OrganizationID == "" || principal.OrganizationTier == "" {
 		return

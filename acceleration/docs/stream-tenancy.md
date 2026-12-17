@@ -33,8 +33,8 @@ App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_
   - Nothing else in the router reads Stream credentials from the environment. A guard test keeps it that way.
 - **What the gateway sends.** Only in `proxy` mode:
   - an HS256 JWT in `Authorization: Bearer <jwt>` carrying `kind`, `organization_id`, and `app_id`, plus optional `user_id` and `api_key` (see [docs/auth.md](auth.md));
-  - `organization_kyc` (`verified` or `not-verified`) in that JWT, which defaults to `not-verified` when omitted so phone number purchases return `403 verification_required`;
-  - optional `organization_tier` (1 to 64 characters matching `[A-Za-z0-9_.:-]`) in that JWT. The router saves it and uses it right away, and falls back to the stored tier or `"default"` when omitted or invalid;
+  - `organization_kyc` (`verified` or `not-verified`) in that JWT. When omitted, it defaults to `not-verified` and phone number purchases return `403 verification_required`;
+  - optional `organization_tier` (1 to 64 characters matching `[A-Za-z0-9_.:-]`) in that JWT. The router saves valid values to Postgres and uses them immediately. When the claim is omitted or invalid, the router uses the tier stored in Postgres, or `"default"` if none is stored;
   - `X-Stream-Hook-App` on a hook whose signature it checked with the app's secret.
 - **Pins.** Sessions, calls, phone numbers and call resources record the app they were made in (`stream_app_pk`): NULL is the deployment's app, `-1` an imported row this deployment cannot place, anything else a customer's own app. Reads and later writes follow the pin, never the caller's current app. A pin that can no longer be written parks, and is never delivered elsewhere.
 - **Conversations.** Held in memory by customer and channel id, since a channel id is unique only within one app. One nobody holds finds its app from its session's pin.
