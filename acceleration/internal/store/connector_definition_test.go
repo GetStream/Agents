@@ -377,7 +377,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheD
 	s.Require().Equal(6, was["whatsapp"])
 	shipped, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
-	asFour := strings.Replace(string(shipped), "\nrevision: 9\n", "\nrevision: 4\n", 1)
+	asFour := strings.Replace(string(shipped), "\nrevision: 10\n", "\nrevision: 4\n", 1)
 	s.Require().Contains(asFour, "\nrevision: 4\n")
 	s.ErrorContains(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"whatsapp.yaml": {Data: []byte(asFour)}}),
 		"whatsapp.yaml says revision 4, which is already stored with other content")
@@ -385,7 +385,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheD
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the shipped revision is new, not an edit of 4 to 6")
 
 	now := latest()
-	s.Equal(9, now["whatsapp"])
+	s.Equal(10, now["whatsapp"])
 	delete(was, "whatsapp")
 	delete(now, "whatsapp")
 	s.Equal(was, now)
@@ -396,7 +396,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheD
 			s.Equal(want, definition.Manifest, "revision %d stays as it was stored", definition.Revision)
 		}
 	}
-	s.Equal([]int{4, 5, 6, 9}, revisions)
+	s.Equal([]int{4, 5, 6, 10}, revisions)
 }
 
 // acmeMarking is acme at revision 3, marking revisions 1 and 2 broken.
@@ -717,7 +717,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurr
 
 	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "whatsapp")
 	s.Require().NoError(err)
-	s.Equal(9, latest.Revision)
+	s.Equal(10, latest.Revision)
 	s.Equal("Phone number ID", latest.Manifest.Inputs[0].Label)
 	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
