@@ -1122,7 +1122,9 @@ func (b *Bridge) openThread(ctx context.Context, thread store.ChannelThread, con
 	if person {
 		data.Members = []getstream.ChannelMemberRequest{{UserID: author}}
 		connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
-		if err != nil {
+		// Why: a connection removed while a person still writes leaves its thread with none; the
+		// person's message is still written, with no default members.
+		if err != nil && !errors.Is(err, store.ErrNoConnectorConnection) {
 			return streamThread{}, err
 		}
 		// The line's default members (whatsapp.yaml default_member_ids), such as its staff.
