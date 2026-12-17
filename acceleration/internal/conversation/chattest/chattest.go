@@ -383,7 +383,8 @@ func (s *Server) Member(id, userID string) (map[string]any, bool) {
 	members, _ := s.db.channels[s.db.cidOf(id)]["members"].([]any)
 	for _, member := range members {
 		if named, ok := member.(map[string]any); ok && named["user_id"] == userID {
-			return named, true
+			// A copy: a member update (serve) sets fields on the stored map under mu, after this returns.
+			return maps.Clone(named), true
 		}
 	}
 	return nil, false
