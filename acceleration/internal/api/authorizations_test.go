@@ -960,6 +960,9 @@ func (s *AuthorizationsSuite) TestAReconnectOnARevisionThatDroppedACaptureConnec
 	s.NotContains(connection.Metadata, "app_id")
 }
 
+// storedOrg is the org input a sign-in beside client credentials stored.
+const storedOrg = "acme.example.com"
+
 // signInBesideCredentials is a connection by sign-in to a connector that also takes client
 // credentials on the host of its org input, as salesforce.yaml revision 4 did. The connection
 // stored org, and is connected on revision 2.
@@ -970,7 +973,7 @@ func (s *AuthorizationsSuite) signInBesideCredentials() (connector, id string) {
 		manifest.SchemeEndpoints = map[string]map[string]string{oauth2cc.Name: {
 			"token": "https://{org}/token", "mcp": manifest.Endpoints["mcp"]}}
 	})
-	sent := appOwned(connector, "org", "acme.example.com")
+	sent := appOwned(connector, "org", storedOrg)
 	sent["auth_scheme"] = oauth2code.Name
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", sent, &created))
@@ -1015,7 +1018,7 @@ func (s *AuthorizationsSuite) TestAConsentOnARevisionThatKeepsTheConnectionsInpu
 
 	connection := s.get(id)
 	s.Equal(3, connection.DefinitionRevision)
-	s.Equal(map[string]string{"org": "acme.example.com"}, connection.Inputs)
+	s.Equal(map[string]string{"org": storedOrg}, connection.Inputs)
 }
 
 // resolvesOnAnOlderBuild resolves the stored connection id as a build from before ResolveStored
@@ -1056,7 +1059,7 @@ func (s *AuthorizationsSuite) TestAConsentOnARevisionThatDroppedTheConnectionsSc
 	s.Require().NoError(err)
 	s.connectors.Schemes[oauth2cc.Name] = clientCredentials
 	s.T().Cleanup(func() { delete(s.connectors.Schemes, oauth2cc.Name) })
-	sent := appOwned(connector, "org", "acme.example.com")
+	sent := appOwned(connector, "org", storedOrg)
 	sent["auth_scheme"] = oauth2cc.Name
 	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/connections", sent)
 	s.Require().Equal(http.StatusCreated, status, string(body))
