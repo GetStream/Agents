@@ -167,7 +167,7 @@ var graphWrites = []graphWrite{
 		docs["tool_patterns"] = []string{"*"}
 		child := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{docs}})
 		return map[string]any{"connectors": []map[string]any{sessionInternal("customers")}, "agents": []ChildAgent{{Config: child.Name, Tool: "ask"}}},
-			[]string{`, or grant the agent ` + strconv.Quote(child.Name) + `'s "notes" only the tools that only read: read_doc`}
+			[]string{`, or grant the agent ` + strconv.Quote(child.Name) + `'s "notes" only its read-only tools, by name: "read_doc"`}
 	}},
 	// The controls: on the base, 4a6dd1132, each of the four writes answered these the same
 	// (author-1.md, «Base probe»).

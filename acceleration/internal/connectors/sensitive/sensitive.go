@@ -128,8 +128,8 @@ func exposureOf(ctx context.Context, definitions store.Definitions, customerID s
 				found.unheld = append(found.unheld, fmt.Sprintf("%q %s", binding.Name, strings.Join(tools, ", ")))
 			}
 			if names := readOnlyInstead(binding, definition.Manifest, tools); len(names) > 0 {
-				found.readOnly = append(found.readOnly, fmt.Sprintf("%q only the tools that only read: %s",
-					binding.Name, strings.Join(names, ", ")))
+				found.readOnly = append(found.readOnly, fmt.Sprintf("%q only its read-only tools, by name: %s",
+					binding.Name, quoteAll(names)))
 			}
 		}
 	}
@@ -189,6 +189,15 @@ func readOnlyInstead(binding store.ConnectorBinding, manifest core.Manifest, unh
 		}
 	}
 	return names
+}
+
+// quoteAll writes each name in quotes, so a name with a comma in it is not read as two.
+func quoteAll(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = fmt.Sprintf("%q", name)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // hasWildcard reports whether a tool pattern has a character that path.Match reads as more than itself.

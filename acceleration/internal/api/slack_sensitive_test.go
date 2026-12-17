@@ -147,7 +147,7 @@ func sendsOut(connector, binding, unheld string) string {
 
 // grantingOnlyReads is what the 400 adds for a binding whose wildcard the connector's read-only tools could replace.
 func grantingOnlyReads(binding string, reads []string) string {
-	return `, or grant "` + binding + `" only the tools that only read: ` + strings.Join(reads, ", ")
+	return `, or grant "` + binding + `" only its read-only tools, by name: "` + strings.Join(reads, `", "`) + `"`
 }
 
 // slackSendsOut is sendsOut for slack binding "chat".

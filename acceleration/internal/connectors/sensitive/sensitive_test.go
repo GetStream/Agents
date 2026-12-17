@@ -197,6 +197,8 @@ func (s *SensitiveSuite) complaint(config store.AgentConfig, definitions manifes
 
 const (
 	salesforceReads = "find, getObjectSchema, getRelatedRecords, getUserInfo, listRecentSobjectRecords, soqlQuery"
+	// salesforceHint is the same tools as the refusal names them.
+	salesforceHint = `"find", "getObjectSchema", "getRelatedRecords", "getUserInfo", "listRecentSobjectRecords", "soqlQuery"`
 	// salesforceRefusal is what the refusal of binding "salesforce" starts with, up to the tools it names.
 	salesforceRefusal = `connector binding "salesforce" binds "salesforce", whose tools read private data, ` +
 		`and connector binding "salesforce" can send data out with no person's approval: take them out of this config`
@@ -216,7 +218,7 @@ func (s *SensitiveSuite) TestAWildcardBindingIsToldItCanGrantTheReadOnlyToolsByN
 
 	s.False(ok)
 	s.Equal(salesforceRefusal+`, or add to each binding's require_approval its tools that do not only read: "salesforce" *`+
-		`, or grant "salesforce" only the tools that only read: `+salesforceReads, message)
+		`, or grant "salesforce" only its read-only tools, by name: `+salesforceHint, message)
 }
 
 // Each of *, ? and [ makes a pattern a wildcard, and so does a name that has one of them in the middle.
@@ -228,7 +230,7 @@ func (s *SensitiveSuite) TestEveryKindOfWildcardIsToldTheSame() {
 
 			s.False(ok)
 			s.Equal(salesforceRefusal+`, or add to each binding's require_approval its tools that do not only read: `+
-				`"salesforce" `+pattern+`, or grant "salesforce" only the tools that only read: `+salesforceReads, message)
+				`"salesforce" `+pattern+`, or grant "salesforce" only its read-only tools, by name: `+salesforceHint, message)
 		})
 	}
 }
@@ -309,7 +311,7 @@ func (s *SensitiveSuite) TestOnlyAToolNoSourceMaySendIsNamedOnce() {
 
 	message, _ := s.complaint(configOf("support", binding), manifests{"three": manifest})
 
-	s.True(strings.HasSuffix(message, `, or grant "three" only the tools that only read: list`), message)
+	s.True(strings.HasSuffix(message, `, or grant "three" only its read-only tools, by name: "list"`), message)
 }
 
 // Each wildcard binding gets its own way out, named by the binding.
@@ -323,8 +325,8 @@ func (s *SensitiveSuite) TestEachWildcardBindingNamesItsOwnWayOut() {
 	s.Equal(`connector binding "reports" binds "salesforce", whose tools read private data, and connector binding "crm", `+
 		`connector binding "reports" can send data out with no person's approval: take them out of this config, or add `+
 		`to each binding's require_approval its tools that do not only read: "crm" *; "reports" so*`+
-		`, or grant "crm" only the tools that only read: `+salesforceReads+
-		`, or grant "reports" only the tools that only read: `+salesforceReads, message)
+		`, or grant "crm" only its read-only tools, by name: `+salesforceHint+
+		`, or grant "reports" only its read-only tools, by name: `+salesforceHint, message)
 }
 
 // A parent and its child agents are weighed as one config, and each agent is named as the rest of the message does.
@@ -338,7 +340,7 @@ func (s *SensitiveSuite) TestAWildcardInAParentAndItsChildNamesTheAgentsWayOut()
 		`connector binding "salesforce" of the agent "parent" can send data out with no person's approval, and a parent `+
 		`and its child agents pass on to each other what they read: take them out of these agents, or add to each `+
 		`binding's require_approval its tools that do not only read: the agent "parent"'s "salesforce" *`+
-		`, or grant the agent "parent"'s "salesforce" only the tools that only read: `+salesforceReads, message)
+		`, or grant the agent "parent"'s "salesforce" only its read-only tools, by name: `+salesforceHint, message)
 }
 
 // Control: a parent and child whose refusal no wildcard causes read as before.
