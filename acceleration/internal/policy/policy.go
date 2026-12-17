@@ -109,6 +109,9 @@ type Settings struct {
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.
 	Now func() time.Time
+	// TierNow says what time cached organization tiers measure freshness and idle age against;
+	// time.Now.
+	TierNow func() time.Time
 	// BalanceNotices takes the warnings that an organization's credit is running out
 	// (NewBalanceNotices). Nil warns nobody, which only tests do: cmd/router sets it whenever
 	// there is a store, and New refuses to run without one.
@@ -287,9 +290,13 @@ func New(config *store.Store, settings Settings, logger *slog.Logger) (*Enforcer
 		logger = slog.Default()
 	}
 	configured := settings.withDefaults()
+	tierNow := time.Now
+	if configured.TierNow != nil {
+		tierNow = configured.TierNow
+	}
 	e := &Enforcer{
 		config: config, logger: logger, settings: configured,
-		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, tierOps: map[string]*tierOp{}, now: configured.Now,
+		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, tierOps: map[string]*tierOp{}, now: tierNow,
 	}
 	e.money.start(e)
 	return e, nil
@@ -444,8 +451,15 @@ func (e *Enforcer) endTierOpLocked(organizationID string, op *tierOp) {
 	}
 }
 
+func (e *Enforcer) tierNow() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
 func (e *Enforcer) seeTierLocked(organizationID, tier string, persisted bool) bool {
-	now := e.now()
+	now := e.tierNow()
 	changed := e.tiers[organizationID].tier != tier
 	e.putTierLocked(organizationID, tierSeen{
 		tier:        tier,
@@ -607,7 +621,7 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	if organizationID == "" {
 		return ""
 	}
-	now := e.now()
+	now := e.tierNow()
 	e.tiersMu.Lock()
 	seen, known := e.tiers[organizationID]
 	if known && (seen.unpersisted || now.Sub(seen.at) < tierTTL) {
@@ -638,7 +652,7 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 		op.gen++
 		op.lastTier = recorded
 	}
-	now = e.now()
+	now = e.tierNow()
 	current.at = now
 	current.used = now
 	e.putTierLocked(organizationID, current, now)
@@ -906,7 +920,7 @@ func (e *Enforcer) forget(customerID string) {
 
 // inUse is the decisions used within Idle, by app, dropping the rest.
 func (e *Enforcer) inUse(now time.Time) map[string]decision {
-	e.pruneTiers(now)
+	e.pruneTiers(e.tierNow())
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	used := make(map[string]decision, len(e.decisions))

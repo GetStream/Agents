@@ -2458,7 +2458,7 @@ func unreadLimits(failure ErrorDetail) bool {
 }
 
 func (s *RouterSuite) policies(logger *slog.Logger) *policy.Enforcer {
-	settings := policy.Settings{Mode: s.limitsMode, Fresh: suiteFresh, SpendEvery: suiteFresh, SumEvery: suiteFresh, Now: s.policyNow}
+	settings := policy.Settings{Mode: s.limitsMode, Fresh: suiteFresh, SpendEvery: suiteFresh, SumEvery: suiteFresh, TierNow: s.policyNow}
 	if s.holds != nil {
 		settings.Holds = s.holds
 		settings.FlushEvery, settings.HoldRefresh, settings.FlushMaxLag = 10*time.Millisecond, 50*time.Millisecond, suiteFlushMaxLag

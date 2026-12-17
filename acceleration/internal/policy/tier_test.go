@@ -344,7 +344,8 @@ func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff()
 	t.clock = t.clock.Add(t.enforcer.settings.Idle)
 	t.enforcer.SeeTier(activeOrg, closedTier, true)
 
-	t.enforcer.inUse(t.clock.Add(time.Second))
+	t.clock = t.clock.Add(time.Second)
+	t.enforcer.inUse(t.clock)
 	t.enforcer.tiersMu.Lock()
 	_, idlePresent := t.enforcer.tiers[s.org]
 	_, activePresent := t.enforcer.tiers[activeOrg]
@@ -353,7 +354,8 @@ func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff()
 	s.True(activePresent)
 
 	// An entry at exact Idle age is kept until Idle has strictly elapsed.
-	t.enforcer.inUse(t.clock.Add(t.enforcer.settings.Idle))
+	t.clock = t.clock.Add(t.enforcer.settings.Idle - time.Second)
+	t.enforcer.inUse(t.clock)
 	t.enforcer.tiersMu.Lock()
 	_, atIdlePresent := t.enforcer.tiers[activeOrg]
 	t.enforcer.tiersMu.Unlock()
@@ -734,4 +736,45 @@ func (s *PolicySuite) TestTierReadAndBookAreIsolatedFromOtherOrganizationsDropAn
 	enforcer.tiersMu.Lock()
 	s.Empty(enforcer.tierOps)
 	enforcer.tiersMu.Unlock()
+}
+
+func (s *PolicySuite) TestSettingsNowDoesNotPruneFreshTiersWhileTierNowControlsIdlePruning() {
+	var clockMu sync.Mutex
+	tierClock := time.Now()
+
+	enforcer := s.billed(func(settings *Settings) {
+		settings.Mode = config.LimitsEnforce
+		settings.Fresh = 20 * time.Millisecond
+		settings.Idle = 500 * time.Millisecond
+		settings.Now = func() time.Time { return time.Now().Add(-2 * time.Hour) }
+		settings.TierNow = func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return tierClock
+		}
+	})
+
+	enforcer.SeeTier(s.org, strictTier, false)
+	enforcer.Join(s.ctx, s.app, s.org)
+
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 2*time.Second, 10*time.Millisecond)
+
+	enforcer.inUse(time.Now())
+	s.Equal(strictTier, enforcer.knownTier(s.org))
+
+	clockMu.Lock()
+	tierClock = tierClock.Add(enforcer.settings.Idle + time.Second)
+	clockMu.Unlock()
+	enforcer.inUse(time.Now())
+	s.Empty(enforcer.knownTier(s.org))
+
+	defaultClock := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) {
+		settings.Now = func() time.Time { return time.Now().Add(-2 * time.Hour) }
+	})
+	s.WithinDuration(time.Now(), defaultClock.now(), 5*time.Second)
 }
