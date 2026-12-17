@@ -2538,6 +2538,23 @@ func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTh
 	s.Contains(failure, `the connector "`+manifest.ID+`" of the connector binding "docs" has no sandbox access`)
 }
 
+// The control: when the store fails to read the connector of a kept sandbox binding, the save
+// answers 500 and stores nothing. Only a connector the app cannot see is skipped.
+func (s *ConfigsSuite) TestPatchingAConfigWhoseKeptSandboxBindingConnectorCannotBeReadAnswersInternalError() {
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{sandboxBindingTo(s.customGitHub().ID)}})
+	s.failFirstQueries(definitionsTable, 1)
+
+	status, payload := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(internalFailure, answered.Error)
+	s.Nil(s.read(created.Id).Instructions)
+}
+
 // A sandbox binding the save sends to a connector the app cannot see is refused with the 400 of a
 // connector nobody defined, and nothing is stored.
 func (s *ConfigsSuite) TestPatchingInASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAsAnUnknownOne() {
