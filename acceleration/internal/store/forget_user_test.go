@@ -461,7 +461,7 @@ var forgottenUserColumns = []string{
 	// a thread's queued messages go with it by cascade.
 	"channel_threads.chat_person", "channel_threads.starter", "channel_threads.thread_key",
 	"channel_thread_inbound.thread_key", "channel_thread_members.member",
-	"channel_deliveries.from_address", "channel_link_failures.from_address",
+	"channel_deliveries.from_address", "channel_link_failures.from_address", "bridge_messages.recipient",
 }
 
 // keptUserColumns are the columns naming an end user that forgetting a user leaves as they are,
