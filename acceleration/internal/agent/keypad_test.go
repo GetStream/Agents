@@ -119,9 +119,9 @@ func (s *KeypadSuite) TestTheEndKeySendsTheEntryAtOnce() {
 	})
 }
 
-// Entries the agent cannot take yet are held, and the entries ended meanwhile join them. They
-// stay apart, so an account number and a PIN typed ahead are not one number, and all of them
-// are sent at once, when the agent takes them.
+// Entries the agent cannot take yet are held, and the entries that end meanwhile join them.
+// Each stays its own entry, so an account number and a PIN are not read as one number. The
+// agent gets all of them at once.
 func (s *KeypadSuite) TestEntriesNotTakenYetAreSentTogetherAndApart() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -199,8 +199,8 @@ func (s *KeypadSuite) TestAnEntryKeepsItsSessionWhenALaterKeyNamesOnlyTheUser() 
 	})
 }
 
-// Entries held from a key from before the person was reported take the person from a later
-// entry, which names their session.
+// A key can name only the user, before the person is reported. Entries held from such a key
+// take the session from a later entry that names it.
 func (s *KeypadSuite) TestHeldEntriesTakeThePersonFromALaterEntry() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("#")
@@ -891,8 +891,8 @@ func (s *AgentSuite) nativeFramesWithin(peer *nativePeer, kind string, within ti
 	}
 }
 
-// Two callers who take turns pressing the end key share the limit: a key reply to one of them
-// holds the keys of the other.
+// Two callers take turns pressing the end key. The agent has one key reply at a time, so a key
+// reply to one of them holds the keys of the other.
 func (s *AgentSuite) TestTwoCallersPressingTheEndKeyInTurnStartAHandfulOfRequests() {
 	s.onFakeClock(func() {
 		keys := s.hearsKeys(true)

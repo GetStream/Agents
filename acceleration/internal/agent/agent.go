@@ -486,9 +486,8 @@ type Agent struct {
 	// nativeKeysAsked holds keys from when a key turn is sent to a speech-to-speech model until
 	// the model starts its reply (keypad.go).
 	nativeKeysAsked bool
-	// sessionsOf holds the sessions of each user seen to join or leave, by user id. An empty set
-	// means the user left and has no session in the call, so a key from that user came after
-	// they left.
+	// sessionsOf holds the sessions of each user seen to join or leave. An empty set means the
+	// user left, so a key from that user came after they left.
 	sessionsOf map[string]map[string]bool
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time

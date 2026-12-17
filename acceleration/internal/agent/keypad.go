@@ -25,8 +25,9 @@ type keyEntries struct {
 	wait   time.Duration
 	// pressed is called with the person when they press the first key of an entry.
 	pressed func(participant stt.Participant)
-	// entered is given a person's ended entries, in order. It returns false to hold them: the
-	// entries that end meanwhile join them, and they are offered again after keysRetry.
+	// entered offers a person's ended entries to the agent, in order. It returns false when the
+	// agent cannot take them yet. They are offered again after keysRetry, with the entries that
+	// end meanwhile.
 	entered func(participant stt.Participant, entries []string) bool
 }
 
@@ -186,8 +187,8 @@ func (a *Agent) keysEntered(participant stt.Participant, entries []string) bool 
 	}
 	text := keysText(entries)
 	if a.native() {
-		// The reply starts only when the model says so, and keys must not ask for another
-		// before then.
+		// A speech-to-speech model starts its reply only when it says so. Until then, later keys
+		// must not send another turn.
 		a.mu.Lock()
 		a.nativeKeysAsked = true
 		a.mu.Unlock()
@@ -213,9 +214,9 @@ func (a *Agent) keysEntered(participant stt.Participant, entries []string) bool 
 	return true
 }
 
-// writingKeyReply reports whether the model is writing a key reply. A speech-to-speech model
-// does not tell which reply answers the keys, so any reply it writes counts, and so does a key
-// turn it has not started yet.
+// writingKeyReply reports whether the model is writing a reply to keys. A speech-to-speech model
+// does not say which reply answers the keys, so any reply it writes counts. A key turn it has
+// not started yet counts too.
 func (a *Agent) writingKeyReply() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -225,8 +226,9 @@ func (a *Agent) writingKeyReply() bool {
 	return a.generating && a.keyTurn != "" && a.speakingTurn == a.keyTurn
 }
 
-// keysText is entries of keys as the model reads them. The brackets say that the person pressed
-// the keys and did not say them, and keep apart entries the person ended one after another.
+// keysText returns the entries as the model reads them, each in its own brackets. The brackets
+// say that the person pressed the keys and did not say them. Two entries are not read as one
+// number.
 func keysText(entries []string) string {
 	var text strings.Builder
 	for i, digits := range entries {
