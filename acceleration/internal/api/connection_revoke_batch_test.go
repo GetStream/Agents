@@ -21,7 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// boundRevoke sets the router's revoke timeout to wait for the duration of the test.
+// boundRevoke sets the router's revoke timeout to the given duration for the current test.
 func (s *AuthorizationsSuite) boundRevoke(wait time.Duration) {
 	s.router.revokeTimeout = wait
 	s.T().Cleanup(func() { s.router.revokeTimeout = revokeTimeout })
@@ -150,8 +150,8 @@ func (p panicOnTokenScheme) Revoke(ctx context.Context, stored core.StoredCreden
 	return p.Scheme.Revoke(ctx, stored, m)
 }
 
-// Removing an OAuth client with 20 connections whose revoke server stalls past revokeTimeout
-// finishes within one timeout budget, leaves all 20 connections connected, and logs each timeout.
+// Removing an OAuth client with 20 stalling revokes finishes within one timeout budget.
+// Each timeout is logged while all 20 connections stay connected.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith20StallingRevokesPastTimeoutFinishesInOneBudget() {
 	s.Require().Equal(30*time.Second, s.router.revokeTimeout)
 	budget := 300 * time.Millisecond
@@ -172,8 +172,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith20StallingRevokesPast
 	}
 }
 
-// Removing an OAuth client with 10 slow revokes that each delay 100 ms completes within a 700 ms
-// batch budget concurrently (impossible sequentially at 10 * 100 ms = 1 s) and marks all 10 revoked.
+// Removing an OAuth client with 10 revokes delayed 100 ms each finishes within 700 ms.
+// That proves concurrency (10 * 100 ms = 1 s sequentially), marking all 10 for reauthorization.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesWithinBudgetRevokesAllConcurrently() {
 	s.boundRevoke(2 * time.Second)
 	slow := s.newProxyingRevokeServer(func(_ string, r *http.Request) (int, bool) {
@@ -200,8 +200,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesWithinBu
 	}
 }
 
-// A forced custom connector delete with 20 slow revokes past revokeTimeout finishes within one
-// timeout budget, logs each failed revoke, and still deletes the connector and all 20 connections.
+// A forced connector delete with 20 stalling revokes finishes within one timeout budget.
+// It logs each failed revoke before deleting the connector with all 20 connections.
 func (s *AuthorizationsSuite) TestAForcedDeleteWith20StallingRevokesPastTimeoutFinishesInOneBudget() {
 	budget := 300 * time.Millisecond
 	s.boundRevoke(budget)
@@ -220,8 +220,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWith20StallingRevokesPastTimeoutF
 	}
 }
 
-// Deleting a user's 20 connections whose revoke server stalls past revokeTimeout finishes within
-// one timeout budget, logs each failed revoke, and deletes all 20 connections.
+// Deleting a user with 20 stalling revokes finishes within one timeout budget.
+// It logs each failed revoke before deleting all 20 connections.
 func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsWith20StallingRevokesPastTimeoutFinishesInOneBudget() {
 	budget := 300 * time.Millisecond
 	s.boundRevoke(budget)
@@ -291,20 +291,20 @@ func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 	}
 }
 
-// Removing an OAuth client with mixed revoke outcomes and an unopted revision marks only the
-// connections whose revokes succeeded, leaves failed and unopted ones connected, and logs errors.
+// Removing an OAuth client marks only connections whose revokes succeeded for reauthorization.
+// Failed revokes log errors while staying connected alongside revisions without revoke_on_delete.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMarksOnlyRevokedConnections() {
 	var failMu sync.RWMutex
 	failTokens := map[string]bool{}
-	var unoptedHits atomic.Int32
-	var unoptedToken string
+	var withoutOptInHits atomic.Int32
+	var withoutOptInToken string
 	mixed := s.newProxyingRevokeServer(func(token string, _ *http.Request) (int, bool) {
 		failMu.RLock()
-		isUnopted := token == unoptedToken && unoptedToken != ""
+		isWithoutOptIn := token == withoutOptInToken && withoutOptInToken != ""
 		shouldFail := failTokens[token]
 		failMu.RUnlock()
-		if isUnopted {
-			unoptedHits.Add(1)
+		if isWithoutOptIn {
+			withoutOptInHits.Add(1)
 		}
 		if shouldFail {
 			return http.StatusInternalServerError, false
@@ -314,8 +314,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMa
 
 	connector := s.revokingConnector("customer", mixed.URL+"/revoke", "")
 	s.putClient(connector, s.provider.ClientSecret)
-	unoptedID := s.connectedAppConnections(connector, 1)[0]
-	unoptedStored, unoptedManifest := s.held(unoptedID)
+	withoutOptInID := s.connectedAppConnections(connector, 1)[0]
+	withoutOptInStored, withoutOptInManifest := s.held(withoutOptInID)
 
 	s.revise(connector, func(m *core.Manifest) { m.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 6)
@@ -324,7 +324,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMa
 	manifestByID := make(map[string]core.ResolvedManifest, len(ids))
 
 	failMu.Lock()
-	unoptedToken = s.refreshTokenOf(unoptedID)
+	withoutOptInToken = s.refreshTokenOf(withoutOptInID)
 	for i, id := range ids {
 		stored, manifest := s.held(id)
 		storedByID[id] = stored
@@ -338,12 +338,12 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMa
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
 
 	s.Require().Equal(http.StatusNoContent, status)
-	s.Zero(unoptedHits.Load(), "an unopted revision connection must not be sent to revoke")
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(unoptedID).Status)
-	s.Empty(s.logged.lines(revokeFailed, unoptedID))
+	s.Zero(withoutOptInHits.Load(), "a connection without revoke_on_delete must not be sent to revoke")
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(withoutOptInID).Status)
+	s.Empty(s.logged.lines(revokeFailed, withoutOptInID))
 
 	s.putClient(connector, s.provider.ClientSecret)
-	s.NoError(s.renew(unoptedStored, unoptedManifest))
+	s.NoError(s.renew(withoutOptInStored, withoutOptInManifest))
 	for i, id := range ids {
 		if failIdx[i] {
 			s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
@@ -357,8 +357,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMa
 	}
 }
 
-// A forced connector delete that fails at the store after mixed revoke outcomes marks only the
-// connections whose revokes succeeded and leaves the failed ones connected.
+// If a forced connector delete fails at the store, only succeeded revokes change status.
+// Connections whose revokes failed stay connected with logged errors.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatFailsWithMixedRevokeOutcomesMarksOnlyRevokedConnections() {
 	var failMu sync.RWMutex
 	failTokens := map[string]bool{}
@@ -399,8 +399,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatFailsWithMixedRevokeOutcomesM
 	s.Len(s.logged.lines(revokeFailed, ids[3]), 1)
 }
 
-// A worker panic inside revokeGrants is recovered and logged so remaining connections still revoke
-// and get marked without crashing the router.
+// A worker panic inside revokeGrants is recovered and logged without crashing the router.
+// Remaining connections still revoke at the provider, changing status to needs_reauthorization.
 func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndCompletesBatch() {
 	connector, ids := s.newRevokingClient(s.provider.URL+fakeprovider.PathRevoke, 3)
 	panicToken := s.refreshTokenOf(ids[1])
@@ -422,8 +422,8 @@ func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndComp
 	s.Contains(panicLines[0], "stack=")
 }
 
-// Canceling the HTTP request after revokes begin does not stop the concurrent batch: all 10
-// connections still revoke at the provider and get marked as needing reauthorization.
+// Canceling the HTTP request mid-flight does not stop a revoke batch.
+// All 10 connections still revoke at the provider, updating status to needs_reauthorization.
 func (s *AuthorizationsSuite) TestRevokeGrantsCompletesBatchWhenCallerCancelsMidFlight() {
 	connector, ids := s.newRevokingClient(s.provider.URL+fakeprovider.PathRevoke, 10)
 	before := s.provider.Hits(fakeprovider.PathRevoke)

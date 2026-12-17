@@ -541,8 +541,8 @@ func (s *Server) readHeldCredentials(ctx context.Context, connection store.Conne
 // (resolver.go), which covers two such requests. Unverified, not measured.
 const revokeTimeout = 30 * time.Second
 
-// revokeConcurrency bounds how many grant revocations run at once during a delete, so a batch
-// finishes within revokeTimeout without opening unbounded outbound requests or database queries.
+// revokeConcurrency caps parallel grant revocations during a delete. This lets a batch finish
+// within revokeTimeout without unbounded outbound requests or database queries.
 const revokeConcurrency = 8
 
 // revokeBudget returns the configured revoke timeout, or revokeTimeout when a Server literal left
@@ -568,8 +568,8 @@ func (s *Server) revokeAtProvider(ctx context.Context, connection store.Connecto
 	return s.revokeOne(ctx, connection, held, after)
 }
 
-// revokeOne revokes one grant within ctx and logs any failure, so single and batched revokes
-// share one revocation and logging path.
+// revokeOne revokes one grant within ctx, logging any failure. Both single and batched revokes
+// call it to share one code path.
 func (s *Server) revokeOne(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
 	revoked, err := s.revokeHeld(ctx, connection, held)
 	if err != nil {
@@ -638,9 +638,8 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 	return held, errors.Join(unread...)
 }
 
-// revokeGrants revokes at the provider each of connections revocableGrants read, concurrently up
-// to revokeConcurrency within one shared revokeTimeout budget, and returns those the provider
-// revoked. One it did not read holds nothing to revoke.
+// revokeGrants revokes each grant in held concurrently (up to revokeConcurrency) under one
+// revokeBudget timeout. It returns the connections that the provider revoked.
 func (s *Server) revokeGrants(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState, after string) []store.ConnectorConnection {
 	// We detach the batch context since caller cancellation must not leave remaining grants
 	// active at the provider once a delete starts.
