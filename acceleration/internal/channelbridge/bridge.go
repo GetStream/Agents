@@ -685,6 +685,7 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 	// was writing when the person texted STOP; nor a reply past the sandbox's daily limit.
 	if err := b.refusesReply(ctx, thread); err != nil {
 		refusedReply(err)
+		b.announceRefusal(ctx, thread, err)
 		// The gate logs the other refusals where it finds them.
 		if errors.Is(err, ErrOptedOut) {
 			b.logger.Info("dropped a reply to a thread whose person opted out", "connector", thread.ConnectorID,
@@ -703,6 +704,7 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 		b.logger.Info("dropped a reply past the reply window of its thread", "connector", thread.ConnectorID,
 			"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
 		refusedReply(ErrOutsideWindow)
+		b.announceRefusal(ctx, thread, ErrOutsideWindow)
 		return stack.Wrap(ErrOutsideWindow)
 	}
 	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, messageID)
