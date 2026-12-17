@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,7 +74,6 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		"messaging_product": "whatsapp",
 		"recipient_type":    "individual",
 		"type":              "text",
-		"text":              map[string]any{"body": withFiles(message.Text, files)},
 	}
 	if message.ReplyTo != "" {
 		quoted, err := b.wamidOf(ctx, thread, message.ReplyTo)
@@ -93,32 +93,48 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if message.Send > 0 {
 		claim = fmt.Sprintf("%s:send:%d", message.ID, message.Send)
 	}
-	err := b.outbound(ctx, thread, claim, func(ctx context.Context, out outlet) error {
-		to, err := b.replyTo(ctx, thread)
+	// A text past WhatsApp's limit is sent as several messages, in order, each claimed on its
+	// own so a retry sends only the parts not sent yet. The first carries the quote and is the
+	// one the message maps to (store.BridgeMessages).
+	var err error
+	for i, part := range splitText(withFiles(message.Text, files), whatsAppTextLimit) {
+		sent := maps.Clone(body)
+		sent["text"] = map[string]any{"body": part}
+		partClaim := claim
+		if i > 0 {
+			partClaim = fmt.Sprintf("%s:part:%d", claim, i)
+			delete(sent, "context")
+		}
+		err = b.outbound(ctx, thread, partClaim, func(ctx context.Context, out outlet) error {
+			to, err := b.replyTo(ctx, thread)
+			if err != nil {
+				return err
+			}
+			sent["to"] = to
+			answer, err := b.postMeta(ctx, thread, out, sent)
+			if err != nil {
+				return err
+			}
+			wamid, err := sentID(answer)
+			if err != nil || i > 0 {
+				return err
+			}
+			row := &store.BridgeMessage{
+				WAMID: wamid, CustomerID: thread.CustomerID, StreamAppPK: message.StreamAppPK, ChatMessageID: message.ID,
+				PhoneNumberID: thread.ProviderUnitID, Recipient: to,
+			}
+			// The message is already on WhatsApp and claimed, so a failed write of its map row does not
+			// send it again. Only a later quote, reaction or status of it finds no match.
+			if err := b.store.BridgeMessages.Insert(ctx, row); err != nil {
+				b.logger.Error("could not record the WhatsApp id of a staff message", "app_id", thread.CustomerID,
+					"channel", thread.ChannelID, "message", message.ID, "error", err)
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			break
 		}
-		body["to"] = to
-		answer, err := b.postMeta(ctx, thread, out, body)
-		if err != nil {
-			return err
-		}
-		wamid, err := sentID(answer)
-		if err != nil {
-			return err
-		}
-		row := &store.BridgeMessage{
-			WAMID: wamid, CustomerID: thread.CustomerID, StreamAppPK: message.StreamAppPK, ChatMessageID: message.ID,
-			PhoneNumberID: thread.ProviderUnitID, Recipient: to,
-		}
-		// The message is already on WhatsApp and claimed, so a failed write of its map row does not
-		// send it again. Only a later quote, reaction or status of it finds no match.
-		if err := b.store.BridgeMessages.Insert(ctx, row); err != nil {
-			b.logger.Error("could not record the WhatsApp id of a staff message", "app_id", thread.CustomerID,
-				"channel", thread.ChannelID, "message", message.ID, "error", err)
-		}
-		return nil
-	})
+	}
 	var refused metaRefused
 	switch {
 	case errors.Is(err, ErrOptedOut):
@@ -434,4 +450,28 @@ func taskOutcome(err error) error {
 func heldBack(err error) bool {
 	return errors.Is(err, ErrOptedOut) || errors.Is(err, ErrHeldBack) || errors.Is(err, dlc.ErrUnpaid) ||
 		errors.Is(err, store.ErrNoChannelThread) || errors.Is(err, ErrOutsideWindow)
+}
+
+// whatsAppTextLimit is the most characters a WhatsApp text body takes: «text.body ... Maximum
+// 4096 characters» (https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages,
+// text object). Meta refuses a longer one with code 100.
+const whatsAppTextLimit = 4096
+
+// splitText cuts text into parts of at most limit runes, in order, at the last line break, else
+// the last space, of each part; a part with neither is cut at limit. Joined, the parts are text.
+func splitText(text string, limit int) []string {
+	var parts []string
+	for utf8.RuneCountInString(text) > limit {
+		runes := []rune(text)[:limit]
+		cut := len(string(runes))
+		head := text[:cut]
+		if at := strings.LastIndexByte(head, '\n'); at > 0 {
+			cut = at + 1
+		} else if at := strings.LastIndexByte(head, ' '); at > 0 {
+			cut = at + 1
+		}
+		parts = append(parts, text[:cut])
+		text = text[cut:]
+	}
+	return append(parts, text)
 }

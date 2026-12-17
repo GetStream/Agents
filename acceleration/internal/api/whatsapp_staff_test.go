@@ -4,12 +4,14 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 	bridgev1 "github.com/GetStream/protocol/protobuf/bridge/v1"
@@ -647,4 +649,33 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageMetaRefusesOnTheSendGetsANoticeA
 	s.Equal(unnamed, notices[1]["quoted_message_id"])
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131047"}, s.bridgeDelivery(thread, named))
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131030"}, s.bridgeDelivery(thread, unnamed))
+}
+
+// Defect: a staff text over WhatsApp's 4096 characters (Chat takes 5000) went to Meta in one
+// piece, which Meta refuses with code 100. It goes as several messages, in order, each within the
+// limit, quoting only in the first; a repeat of the task sends nothing again.
+func (s *WhatsAppChannelSuite) TestALongStaffMessageIsSentInPartsInOrder() {
+	thread, _ := s.staffThread()
+	text := strings.Repeat("Ninety nine bottles on the wall. ", 140) + "\n" + strings.Repeat("x", 4500)
+	id := s.staffWritten(thread, text)
+	quoted := s.writtenText(thread, "Hi")["id"].(string)
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text, ReplyToMessageId: quoted})))
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text, ReplyToMessageId: quoted})))
+
+	took := s.took(4)
+	var joined string
+	for i, message := range took[1:] {
+		var sent struct {
+			Text struct {
+				Body string `json:"body"`
+			} `json:"text"`
+			Context map[string]any `json:"context"`
+		}
+		s.Require().NoError(json.Unmarshal([]byte(message.body), &sent))
+		s.LessOrEqual(utf8.RuneCountInString(sent.Text.Body), 4096)
+		joined += sent.Text.Body
+		s.Equal(i == 0, sent.Context != nil, "part %d", i)
+	}
+	s.Equal(text, joined)
 }
