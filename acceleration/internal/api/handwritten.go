@@ -113,7 +113,8 @@ func documentHandWritten(api huma.API) {
 			"challenge), `authorization_id`, `launch_url`, `handoff_token` and `expires_at`. A page with the origin " +
 			"of the `return_url` of the session opens `launch_url` in a popup and posts `handoff_token` to it, as for " +
 			"`createAuthorization` with that `return_url`. For a session with no `return_url`, the dashboard does " +
-			"this. The launch page accepts the handoff only from that origin. After the consent, the browser goes to " +
+			"this. The launch page accepts the handoff from that origin, or, for a native app or a loopback http `return_url`, " +
+			"from the fragment of `launch_url`. After the consent, the browser goes to " +
 			"the `return_url` of the session, or to the dashboard. The old grant works until the step-up succeeds. " +
 			"After it, the same call works in the same session. While the step-up is open, the router sends no " +
 			"second frame for calls that it refuses for the same access.\n" +
@@ -135,7 +136,8 @@ func documentHandWritten(api huma.API) {
 			"`target_user_id` is the caller, and `authorization` has the type oauth, with `provider` (the connector " +
 			"ID), `provider_name`, `title`, `message`, `url` (the launch page), `handoff_token` and `expires_at`. A " +
 			"page with the origin of the `return_url` opens `url` and posts `handoff_token` to it. A native app opens " +
-			"`url#handoff_token=<handoff_token>` in its web authentication sheet. After the connection, the step runs " +
+			"`url#handoff_token=<handoff_token>` in its web authentication sheet. A CLI's local page, on a loopback http " +
+			"`return_url` (127.0.0.1, localhost or [::1]), opens `url#handoff_token=<handoff_token>` in the browser. After the connection, the step runs " +
 			"again with `authorization.status` connected and no `handoff_token`, and the call runs in the same reply. " +
 			"The login is declined if the client sends a `tool_approval` with the `tool_call_id` and `allowed` false, " +
 			"or if the person refuses at the provider. A consent that ends without a connection for another reason, " +

@@ -206,7 +206,8 @@ func (s *Server) registerAuthorizations(route *apirouting.Router) {
 		Description: "Starts the consent of the provider for a connection. " +
 			"Open launch_url in a popup from a page with the origin of return_url, or of the dashboard if you do not set " +
 			"return_url. When the launch page is ready, send handoff_token to it with postMessage. The page accepts " +
-			"handoff_token only from that origin. The browser goes to " +
+			"handoff_token from that origin, or, for a native app or a loopback http return_url, from the fragment of " +
+			"launch_url. The browser goes to " +
 			"the provider and then back to the router. The router stores the grant and sends the browser to return_url " +
 			"or to the dashboard, with connection_id and status in the query. Available statuses: \"connected\", " +
 			"\"denied\", \"failed\", \"account_mismatch\". The router replaces a connection_id or status that the query " +
