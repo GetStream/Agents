@@ -5,12 +5,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"sync"
 	"time"
 
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
+
+// tierTTL is how long SetTier skips rewriting the same tier in this process.
+const tierTTL = time.Minute
+
+// tierStripes is how many locks SetTier and Upsert share per organization.
+const tierStripes = 64
 
 // Organization owns apps. It exists so a bill, a tier and a rate limit have something to name
 // that outlives any one app.
@@ -36,8 +44,27 @@ type Organizations struct {
 	store *Store
 	// named is the name this process last wrote for each organization (Named).
 	named *seen
-	// tiered is the billing tier this process last wrote or read for each organization (SetTier).
+	// tiered caches each organization's last written billing tier to skip duplicate Postgres writes.
 	tiered *seen
+	// tierTTL is how long SetTier skips rewriting the same tier; tests shorten it.
+	tierTTL time.Duration
+	// tierLocks serialize SetTier and Upsert per organization so cache and Postgres stay aligned.
+	tierLocks [tierStripes]sync.Mutex
+}
+
+func newOrganizations(s *Store) *Organizations {
+	return &Organizations{
+		store:   s,
+		named:   newSeen(seenCapacity),
+		tiered:  newSeen(seenCapacity),
+		tierTTL: tierTTL,
+	}
+}
+
+func (r *Organizations) tierLock(id string) *sync.Mutex {
+	hash := fnv.New32a()
+	hash.Write([]byte(id))
+	return &r.tierLocks[hash.Sum32()%tierStripes]
 }
 
 // Insert stores a new organization and fills in its id (when empty) and timestamp.
@@ -76,7 +103,6 @@ func (r *Organizations) Tier(ctx context.Context, id string) (string, error) {
 	if id == "" {
 		return "", nil
 	}
-	removals := r.tiered.Removals()
 	var tier string
 	err := r.store.global.NewSelect().Model((*Organization)(nil)).
 		Column("tier").
@@ -84,16 +110,10 @@ func (r *Organizations) Tier(ctx context.Context, id string) (string, error) {
 		Limit(1).
 		Scan(ctx, &tier)
 	if errors.Is(err, sql.ErrNoRows) {
-		r.tiered.Remove("", id)
 		return "", nil
 	}
 	if err != nil {
 		return "", stack.Wrap(fmt.Errorf("store: organization tier: %w", err))
-	}
-	if tier != "" {
-		r.tiered.KeepSince(removals, "", id, tier, time.Time{})
-	} else {
-		r.tiered.Remove("", id)
 	}
 	return tier, nil
 }
@@ -133,15 +153,20 @@ func (r *Organizations) Named(ctx context.Context, id, name string) error {
 	return nil
 }
 
-// SetTier saves the billing tier from a proxy JWT, creating a placeholder row when the
-// organization is new and keeping its name. It skips Postgres when this process already wrote or
-// read the same tier, and leaves the cache untouched on error so the next request retries.
+// SetTier inserts a placeholder organization if missing or updates only its tier.
+// It skips unchanged cached tiers so repeated requests avoid Postgres writes.
 func (r *Organizations) SetTier(ctx context.Context, id, tier string) error {
 	if id == "" || tier == "" || r.tiered.Holds("", id, tier, time.Now()) {
 		return nil
 	}
-	removals := r.tiered.Removals()
-	org := &Organization{ID: id, Name: id, Tier: tier, CreatedAt: time.Now().UTC()}
+	lock := r.tierLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	now := time.Now()
+	if r.tiered.Holds("", id, tier, now) {
+		return nil
+	}
+	org := &Organization{ID: id, Name: id, Tier: tier, CreatedAt: now.UTC()}
 	_, err := r.store.global.NewInsert().Model(org).
 		On("CONFLICT (id) DO UPDATE").
 		Set("tier = EXCLUDED.tier").
@@ -150,7 +175,7 @@ func (r *Organizations) SetTier(ctx context.Context, id, tier string) error {
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
 	}
-	r.tiered.KeepSince(removals, "", id, tier, time.Time{})
+	r.tiered.Keep("", id, tier, now.Add(r.tierTTL))
 	return nil
 }
 
@@ -162,6 +187,9 @@ func (r *Organizations) Upsert(ctx context.Context, org *Organization) error {
 		done(); err != nil {
 		return stack.Wrap(err)
 	}
+	lock := r.tierLock(org.ID)
+	lock.Lock()
+	defer lock.Unlock()
 	if org.CreatedAt.IsZero() {
 		org.CreatedAt = time.Now().UTC()
 	}

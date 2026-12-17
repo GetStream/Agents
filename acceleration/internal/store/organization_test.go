@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -186,22 +187,192 @@ func (s *StoreSuite) TestUpsertAndTierKeepTieredCacheCoherent() {
 	writesOne()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: ""}))
 	writesOne()
+}
 
-	other, err := s.openRouter()
-	s.Require().NoError(err)
-	defer func() { s.NoError(other.Close()) }()
+type pauseOrganizationWriteHook struct {
+	mu                       sync.Mutex
+	beforeArmed, afterArmed  bool
+	entered, release         chan struct{}
+}
 
-	checkTier := func(want string) {
-		tier, err := s.store.Organizations.Tier(s.ctx, id)
-		s.Require().NoError(err)
-		s.Equal(want, tier)
-		writesOne()
+func (h *pauseOrganizationWriteHook) armBefore() (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeArmed, h.afterArmed, h.entered, h.release = true, false, entered, release
+	h.mu.Unlock()
+	return entered, release
+}
+
+func (h *pauseOrganizationWriteHook) armAfter() (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.beforeArmed, h.afterArmed, h.entered, h.release = false, true, entered, release
+	h.mu.Unlock()
+	return entered, release
+}
+
+func (h *pauseOrganizationWriteHook) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	if strings.Contains(event.Query, `INSERT INTO "organizations"`) {
+		h.mu.Lock()
+		armed, entered, release := h.beforeArmed, h.entered, h.release
+		h.beforeArmed = false
+		h.mu.Unlock()
+		if armed {
+			close(entered)
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
 	}
-	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-b"))
-	checkTier("tier-b")
-	s.Require().NoError(other.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: ""}))
-	checkTier("")
-	_, err = s.store.GlobalDB().NewDelete().Model((*Organization)(nil)).Where("id = ?", id).Exec(s.ctx)
+	return ctx
+}
+
+func (h *pauseOrganizationWriteHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if strings.Contains(event.Query, `INSERT INTO "organizations"`) {
+		h.mu.Lock()
+		armed, entered, release := h.afterArmed, h.entered, h.release
+		h.afterArmed = false
+		h.mu.Unlock()
+		if armed {
+			close(entered)
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+}
+
+func (s *StoreSuite) TestSettingAnOrganizationsTierExpiresAfterTierTTLForCrossPodUpdates() {
+	id, start := "org-"+uuid.NewString(), time.Now()
+	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+	s.True(s.store.Organizations.tiered.Holds("", id, "tier-a", start))
+	s.False(s.store.Organizations.tiered.Holds("", id, "tier-a", time.Now().Add(time.Minute)))
+
+	podA, err := s.openRouter()
 	s.Require().NoError(err)
-	checkTier("")
+	defer func() { s.NoError(podA.Close()) }()
+	podB, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(podB.Close()) }()
+	podA.Organizations.tierTTL = 50 * time.Millisecond
+
+	s.Require().NoError(podA.Organizations.SetTier(s.ctx, id, "tier-a"))
+	s.Require().NoError(podB.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"}))
+
+	s.Eventually(func() bool {
+		if err := podA.Organizations.SetTier(s.ctx, id, "tier-a"); err != nil {
+			return false
+		}
+		got, err := s.store.Organizations.Get(s.ctx, id)
+		return err == nil && got.Tier == "tier-a"
+	}, settleFor, 10*time.Millisecond)
+}
+
+func (s *StoreSuite) TestConcurrentSetTierSerializesCacheAndPostgres() {
+	id := "org-" + uuid.NewString()
+	router, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+	hook := &pauseOrganizationWriteHook{}
+	router.GlobalDB().AddQueryHook(hook)
+
+	entered, release := hook.armAfter()
+	errA := make(chan error, 1)
+	go func() { errA <- router.Organizations.SetTier(s.ctx, id, "tier-a") }()
+	<-entered
+
+	doneB := make(chan error, 1)
+	go func() { doneB <- router.Organizations.SetTier(s.ctx, id, "tier-b") }()
+
+	select {
+	case err := <-doneB:
+		close(release)
+		s.Require().NoError(err)
+		s.Require().NoError(<-errA)
+		s.FailNow("concurrent SetTier finished before in-flight SetTier unlocked")
+	case <-time.After(30 * time.Millisecond):
+		close(release)
+		s.Require().NoError(<-errA)
+		s.Require().NoError(<-doneB)
+	}
+
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-b", got.Tier)
+	s.True(router.Organizations.tiered.Holds("", id, "tier-b", time.Now()))
+	s.Require().NoError(router.Organizations.SetTier(s.ctx, id, "tier-a"))
+	got, err = s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-a", got.Tier)
+}
+
+func (s *StoreSuite) TestConcurrentSetTierAndUpsertStayCoherent() {
+	id := "org-" + uuid.NewString()
+	router, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+	hook := &pauseOrganizationWriteHook{}
+	router.GlobalDB().AddQueryHook(hook)
+
+	entered, release := hook.armAfter()
+	errSet := make(chan error, 1)
+	go func() { errSet <- router.Organizations.SetTier(s.ctx, id, "tier-a") }()
+	<-entered
+
+	doneUpsert := make(chan error, 1)
+	go func() {
+		doneUpsert <- router.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"})
+	}()
+
+	select {
+	case err := <-doneUpsert:
+		close(release)
+		s.Require().NoError(err)
+		s.Require().NoError(<-errSet)
+		s.FailNow("concurrent Upsert finished before in-flight SetTier unlocked")
+	case <-time.After(30 * time.Millisecond):
+		close(release)
+		s.Require().NoError(<-errSet)
+		s.Require().NoError(<-doneUpsert)
+	}
+
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-b", got.Tier)
+	s.False(router.Organizations.tiered.Holds("", id, "tier-a", time.Now()))
+	s.Require().NoError(router.Organizations.SetTier(s.ctx, id, "tier-a"))
+	got, err = s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-a", got.Tier)
+}
+
+func (s *StoreSuite) TestConcurrentIdenticalSetTierWritesOnce() {
+	id := "org-" + uuid.NewString()
+	router, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+	pauseHook := &pauseOrganizationWriteHook{}
+	writeHook := &organizationWriteHook{}
+	router.GlobalDB().AddQueryHook(pauseHook)
+	router.GlobalDB().AddQueryHook(writeHook)
+
+	entered, release := pauseHook.armBefore()
+	var wg sync.WaitGroup
+	errs := make([]error, 5)
+	wg.Go(func() { errs[0] = router.Organizations.SetTier(s.ctx, id, "verified") })
+	<-entered
+	for i := 1; i < len(errs); i++ {
+		wg.Go(func() { errs[i] = router.Organizations.SetTier(s.ctx, id, "verified") })
+	}
+	// Let waiting callers pass the unlocked Holds check and park on tierLock before release.
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	for _, err := range errs {
+		s.Require().NoError(err)
+	}
+	s.EqualValues(1, writeHook.queries.Load())
 }
