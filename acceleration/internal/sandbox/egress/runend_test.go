@@ -32,6 +32,11 @@ const (
 	uploadPackWant = "0032want 0123456789012345678901234567890123456789\n00000009done\n"
 	// notAPlaceholder is a password that is no grant's placeholder.
 	notAPlaceholder = "not-a-placeholder"
+	// grantEnded and grantsUnreadable are the proxy's refusals once a run's grants are gone or cannot be read.
+	grantEnded        = "egress: the sandbox's grant for this host has ended"
+	grantsUnreadable  = "egress: the sandbox's grants cannot be read just now"
+	logGrantsUnread   = "could not read a sandbox's grants"
+	logRefusedToWrite = "refused a request that may write"
 )
 
 // readsWithABody gives the grant a GraphQL, SQL, LFS and upload-pack read, and answers every host with a fake
@@ -163,14 +168,14 @@ func (s *ProxySuite) TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn() 
 	response, answer := s.sendWithAGap(requests[0], lost.Close)
 
 	s.Equal(http.StatusServiceUnavailable, response.StatusCode)
-	s.Equal("egress: the sandbox's grants cannot be read just now\n", answer)
+	s.Equal(grantsUnreadable+"\n", answer)
 	s.Empty(fake.requests())
-	s.Contains(s.logs.String(), "could not read a sandbox's grants")
+	s.Contains(s.logs.String(), logGrantsUnread)
 	s.Equal(storeErrors+1, s.requestCount("api.github.test", http.MethodPost, "error", "5xx"))
 }
 
 // TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase: a sandbox that closes its side in the middle of a body
-// cancels the request. It gets the 502 of a body cut short, the host gets nothing, and no store error is logged or
+// cancels the request. It gets the 502 of an upload-pack body cut short, the host gets nothing, and no store error is logged or
 // counted.
 func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
 	host := s.readsUploadPackAt()
@@ -194,9 +199,44 @@ func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
 	_ = response.Body.Close()
 	s.Equal(http.StatusBadGateway, response.StatusCode)
 	s.Empty(s.granted.requests())
-	s.NotContains(s.logs.String(), "could not read a sandbox's grants")
+	s.NotContains(s.logs.String(), logGrantsUnread)
 	s.Equal(storeErrors, s.requestCount(host, http.MethodPost, "error", "5xx"))
 	s.Equal(tokens+1, s.requestCount(host, http.MethodPost, "token", "5xx"))
+}
+
+// TestABodyCutShortGetsTheAnswerOfItsKindAsItsRunEnds: a body cut short after the run ended gets the answer the base
+// gave: the check's 403 when the part that came fails the check, else the 502. No row reaches the host.
+func (s *ProxySuite) TestABodyCutShortGetsTheAnswerOfItsKindAsItsRunEnds() {
+	fake, record, requests := s.readsWithABody()
+	want := map[string][2]int{"GraphQL": {403, 502}, "SQL": {403, 403}, "LFS": {403, 502},
+		"upload-pack": {502, 502}, "upload-pack, no placeholder": {502, 502}}
+	for _, c := range requests {
+		for i, part := range []string{c.body[:len(c.body)/2], c.body} {
+			row := fmt.Sprintf("%s, %d of %d bytes", c.name, len(part), len(c.body))
+			s.put(s.credential, record)
+			fake.forget()
+			conn := s.tunnelFor(s.credential, c.host, &tls.Config{})
+			_, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: %s\r\n"+
+				"Content-Length: %d\r\nExpect: 100-continue\r\n\r\n", c.path, c.host, c.authorization, c.contentType, len(c.body)+10)
+			s.Require().NoError(err, row)
+			reader := bufio.NewReader(conn)
+			response, err := http.ReadResponse(reader, nil)
+			s.Require().NoError(err, row)
+			s.Require().Equal(http.StatusContinue, response.StatusCode, row)
+			s.Require().NoError(s.store.Delete(s.ctx, s.credential), row)
+			_, err = io.WriteString(conn, part)
+			s.Require().NoError(err, row)
+			s.Require().NoError(conn.CloseWrite(), row)
+
+			response, err = http.ReadResponse(reader, nil)
+
+			s.Require().NoError(err, row)
+			_ = response.Body.Close()
+			s.Equal(want[c.name][i], response.StatusCode, row)
+			s.Empty(fake.requests(), row)
+			s.Require().NoError(conn.Close(), row)
+		}
+	}
 }
 
 // TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase: a request whose body ends while its run is on reaches the host,
@@ -255,19 +295,18 @@ func (s *ProxySuite) TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun() {
 
 	s.Require().NoError(conn.Close())
 
-	s.Eventually(func() bool { return strings.Contains(s.logs.String(), "refused a request that may write") }, 5*time.Second,
+	s.Eventually(func() bool { return strings.Contains(s.logs.String(), logRefusedToWrite) }, 5*time.Second,
 		time.Millisecond, "the proxy refuses the request once its dry run fails")
 	s.Empty(ran)
-	s.NotContains(s.logs.String(), "could not read a sandbox's grants")
+	s.NotContains(s.logs.String(), logGrantsUnread)
 	s.Equal(storeErrors, s.requestCount("bigquery.github.test", http.MethodPost, "error", "5xx"))
 }
 
 // endedAnswer is the Content-Type and the body of the proxy's refusal of c once its grant has ended: an LFS error under
 // /info/lfs/, plain text elsewhere.
 func (s *ProxySuite) endedAnswer(c keptRequest) (string, string) {
-	const ended = "egress: the sandbox's grant for this host has ended"
 	if c.name == "LFS" {
-		return "application/vnd.git-lfs+json", lfsErrorBody(ended)
+		return "application/vnd.git-lfs+json", lfsErrorBody(grantEnded)
 	}
-	return "text/plain; charset=utf-8", ended + "\n"
+	return "text/plain; charset=utf-8", grantEnded + "\n"
 }

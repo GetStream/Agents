@@ -531,7 +531,7 @@ func (s *ProxySuite) TestAGrantedHostTakesOnlyAGetOrAHead() {
 	}
 	s.Empty(s.granted.requests())
 	s.Equal(asked, s.asked)
-	s.Contains(s.logs.String(), "refused a request that may write")
+	s.Contains(s.logs.String(), logRefusedToWrite)
 }
 
 // TestARefusedMethodIsCountedAndLoggedBounded: a method a granted host does not take is
