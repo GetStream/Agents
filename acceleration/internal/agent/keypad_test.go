@@ -12,8 +12,10 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -49,6 +51,8 @@ type keypad struct {
 	// busy has the collector's receiver refuse each entry, as an agent does while it writes
 	// the person's last key reply.
 	busy atomic.Bool
+	// dropped counts the keys and entries the collector dropped.
+	dropped atomic.Int32
 }
 
 // collecting starts a collector with endKey and a wait of 2 s. Call it inside the bubble.
@@ -56,13 +60,14 @@ func (s *KeypadSuite) collecting(endKey string) *keypad {
 	k := &keypad{
 		keys:    make(chan KeyPress),
 		entries: make(chan entry, 8),
-		firsts:  make(chan stt.Participant, 8),
+		firsts:  make(chan stt.Participant, 512),
 		done:    make(chan struct{}),
 	}
 	collector := keyEntries{
 		endKey:  endKey,
 		wait:    2 * time.Second,
 		pressed: func(participant stt.Participant) { k.firsts <- participant },
+		dropped: func(stt.Participant) { k.dropped.Add(1) },
 		entered: func(participant stt.Participant, entries []string) bool {
 			if k.busy.Load() {
 				return false
@@ -139,6 +144,60 @@ func (s *KeypadSuite) TestEntriesNotTakenYetAreSentTogetherAndApart() {
 		sent := k.sent()
 		s.Require().Len(sent, 1, "one turn for the entries held")
 		s.Equal("12 3", sent[0].digits)
+	})
+}
+
+// An entry that ends by the wait, not the end key, joins the entries held too.
+func (s *KeypadSuite) TestAnEntryEndedByTheWaitJoinsTheEntriesHeld() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		k.press(s.alice, "1#")
+		k.press(s.alice, "2")
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1, "one turn for the entries held")
+		s.Equal("1 2", sent[0].digits)
+	})
+}
+
+// A person who keeps pressing the end key while the agent is busy does not grow one turn
+// without end: the entries over the limit are dropped.
+func (s *KeypadSuite) TestEntriesHeldStopAtTheLimit() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		k.press(s.alice, strings.Repeat("#", 300))
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal(strings.TrimSpace(strings.Repeat("# ", 16)), sent[0].digits, "16 entries, the first ones pressed")
+		s.Equal(int32(284), k.dropped.Load())
+	})
+}
+
+// One entry does not grow without end either: the keys over the limit are dropped.
+func (s *KeypadSuite) TestAnEntryStopsAtTheLimit() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+
+		k.press(s.alice, strings.Repeat("1", 40)+"#")
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal(strings.Repeat("1", 32), sent[0].digits, "the first 32 keys")
+		s.Equal(int32(8), k.dropped.Load())
 	})
 }
 
@@ -601,6 +660,26 @@ func (s *AgentSuite) TestKeysOfASessionThatLeftAreNotAnsweredWhenThePersonComesB
 	})
 }
 
+// A user whose session left and who joins again with a new session is in the call: a key that
+// names only the user is answered.
+func (s *AgentSuite) TestAKeyNamedOnlyByUserAfterTheUserJoinedAgainIsAnswered() {
+	s.onFakeClock(func() {
+		keys := s.hearsKeys(true)
+		s.join(true)
+		first := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+		s.edge.attending <- Attendance{Participant: first, Joined: true}
+		synctest.Wait()
+		s.edge.attending <- Attendance{Participant: first, Joined: false}
+		synctest.Wait()
+		s.edge.attending <- Attendance{Participant: stt.Participant{ID: "session-3", UserID: first.UserID}, Joined: true}
+		synctest.Wait()
+
+		pressing(keys, stt.Participant{UserID: first.UserID}, "7#")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the key was never answered")
+	})
+}
+
 // A key can come before the event that reports the person who pressed it, so a key that
 // names only a user who has not joined yet is answered.
 func (s *AgentSuite) TestAKeyOfSomebodyNotReportedYetIsAnswered() {
@@ -833,6 +912,98 @@ func (s *AgentSuite) TestKeysAfterANativeKeyTurnLostWithItsSessionAreAnswered() 
 	}
 	s.Eventually(func() bool { return !s.agent.switching.Load() && s.agent.speech() != old }, settleFor, time.Millisecond)
 
+	pressing(keys, caller, "2#")
+
+	s.nativeFrame(peer, "response.create")
+}
+
+// A key turn the model cannot take is reported, and does not hold the keys after it.
+func (s *AgentSuite) TestEachKeyTurnAModelWithoutTypedTurnsCannotTakeIsReported() {
+	keys := make(chan KeyPress, 8)
+	s.joinRealtimeWith(openairealtime.Qwen, func(o *Options) {
+		o.SubagentTarget, o.Skills = "", harness.Skills{}
+		o.Edge = keypadEdge{loopbackEdge: s.edge, keys: keys, close: &sync.Once{}}
+		o.Keypad = &KeypadOptions{EndKey: "#", Wait: 2 * time.Second}
+	})
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+
+	pressing(keys, caller, "1#")
+	s.Eventually(func() bool { return countOf[Error](s.reported()) == 1 }, time.Second, time.Millisecond)
+	pressing(keys, caller, "2#")
+
+	s.Eventually(func() bool { return countOf[Error](s.reported()) == 2 }, time.Second, time.Millisecond,
+		"the failed turn held the next keys")
+}
+
+// A key pressed before the agent has a model session is not an error, and does not hold the
+// keys pressed once it has one.
+func (s *AgentSuite) TestAKeyTurnWithNoModelSessionYetIsNotAnErrorAndHoldsNothing() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	s.agent.mu.Lock()
+	session := s.agent.sts
+	s.agent.sts = nil
+	s.agent.mu.Unlock()
+
+	pressing(keys, caller, "1#")
+	s.Never(func() bool { return countOf[Error](s.reported()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
+		"a missing session was reported as an error")
+	s.agent.mu.Lock()
+	s.agent.sts = session
+	s.agent.mu.Unlock()
+	pressing(keys, caller, "2#")
+
+	s.nativeFrame(peer, "response.create")
+}
+
+// A typed turn on a speech-to-speech model is the typed caller's.
+func (s *AgentSuite) TestATypedTurnOnANativeModelIsTheTypedCallers() {
+	peer, _ := s.joinNativeHearingKeys()
+
+	_, err := s.agent.RespondTo(s.ctx, "hi", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+
+	s.Eventually(func() bool { _, ok := firstOf[Heard](s.reported()); return ok }, time.Second, time.Millisecond)
+	heard, _ := firstOf[Heard](s.reported())
+	s.Equal(typedCaller, heard.Participant.ID)
+}
+
+// A key turn sent to a session that a model change replaces is lost with it, so it does not
+// hold the keys on the new session, and the model change does not wait for it.
+func (s *AgentSuite) TestKeysAfterAModelChangeLostANativeKeyTurnAreAnswered() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	pressing(keys, caller, "1#")
+	s.nativeFrame(peer, "response.create")
+	s.agent.mu.Lock()
+	next := s.agent.settingsLocked()
+	s.agent.mu.Unlock()
+	next.Voice = "other-voice"
+	changing, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+
+	s.Require().NoError(s.agent.SetSettings(changing, next), "the model change waited for the key turn")
+	select {
+	case peer.conn = <-peer.next:
+	case <-time.After(settleFor):
+		s.FailNow("the model change opened no new session")
+	}
+	pressing(keys, caller, "2#")
+
+	s.nativeFrame(peer, "response.create")
+}
+
+// A model can answer a key turn with nothing. The person speaking is the next turn, so the keys
+// they press after it are answered.
+func (s *AgentSuite) TestKeysAfterTheCallerSpokeOverASilentNativeKeyTurnAreAnswered() {
+	peer, keys := s.joinNativeHearingKeys()
+	caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+	pressing(keys, caller, "1#")
+	s.nativeFrame(peer, "response.create")
+
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.heardSpeechStart()
 	pressing(keys, caller, "2#")
 
 	s.nativeFrame(peer, "response.create")
