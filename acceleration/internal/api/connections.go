@@ -688,6 +688,9 @@ func (s *Server) revokeHeld(ctx context.Context, connection store.ConnectorConne
 	if held.Credentials.Scheme == "" {
 		return false, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, held.DefinitionRevision)
 	if err != nil || !definition.Manifest.RevokeOnDelete {
 		return false, err

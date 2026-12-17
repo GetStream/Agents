@@ -416,3 +416,23 @@ func (s *AuthorizationsSuite) TestRevokeGrantsCompletesBatchWhenCallerCancelsMid
 		s.Empty(s.logged.lines(markFailed, id), id)
 	}
 }
+
+// Queued connections skip definition queries after the shared batch deadline expires.
+// Every connection still logs one revoke failure while staying connected.
+func (s *AuthorizationsSuite) TestRevokeGrantsSkipsDefinitionQueriesAfterBatchBudgetExpires() {
+	s.boundRevoke(200 * time.Millisecond)
+	slow := s.newStallingRevokeServer()
+	connector, ids := s.newRevokingClient(slow.URL+"/revoke", 20)
+
+	var status int
+	expiredQueries := s.definitionReads.expiredDuring(connector, func() {
+		status = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
+	})
+
+	s.Require().Equal(http.StatusNoContent, status)
+	s.Zero(expiredQueries, "queued workers must not query connector_definitions after batchCtx expires")
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+		s.Len(s.logged.lines(revokeFailed, id), 1, id)
+	}
+}
