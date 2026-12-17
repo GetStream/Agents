@@ -226,6 +226,29 @@ func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread
 	}
 }
 
+// announceRefusal announces the state a send on the shared send path (outbound: an agent's
+// reply or a staff message) was refused for, opted out or window closed, when the thread
+// channel does not show it yet. A failure costs the notice, not the refusal, so it is logged.
+func (b *Bridge) announceRefusal(ctx context.Context, thread store.ChannelThread, err error) {
+	n := noticeWindow
+	switch {
+	case errors.Is(err, ErrOptedOut):
+		n = noticeOptOut
+	case errors.Is(err, ErrOutsideWindow):
+	default:
+		return
+	}
+	// Why: a thread linked before notices existed has no window_close timer and no announced
+	// opt-out, so its staff would type into a closed channel with no notice.
+	if thread.Notices&n.bit != 0 {
+		return
+	}
+	if err := b.announce(ctx, thread.ChannelID, n, true); err != nil {
+		b.logger.Warn("could not announce the state a send was refused for", "connector", thread.ConnectorID,
+			"app_id", thread.CustomerID, "channel", thread.ChannelID, "error", err)
+	}
+}
+
 // refusedReply counts a reply refusesReply or the window kept from its thread, by reason; any
 // other error is no refusal and is not counted.
 func refusedReply(err error) {
