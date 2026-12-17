@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/redis/rueidis"
 
@@ -208,6 +210,46 @@ func (s *ProxySuite) TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase() {
 		s.Equal(tokens[c.name], last.authorization, c.name)
 		s.Equal(c.body, last.body, c.name)
 	}
+}
+
+// TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun: a sandbox that hangs up while BigQuery holds the dry run
+// cancels the dry run with its request. The query never runs, and the proxy logs and counts no store error, as on base
+// 02114beb6.
+func (s *ProxySuite) TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun() {
+	s.readBigQuery()
+	held, ran := make(chan struct{}), make(chan string, 1)
+	s.answering(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"dryRun":true`) {
+			ran <- string(body)
+			return
+		}
+		close(held)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+		_, _ = io.WriteString(w, `{"statementType":"SELECT"}`)
+	})
+	storeErrors := s.requestCount("bigquery.github.test", http.MethodPost, "error", "5xx")
+	conn := s.tunnelFor(s.credential, "bigquery.github.test", &tls.Config{})
+	body := `{"query":"SELECT 1"}`
+	_, err := fmt.Fprintf(conn, "POST /bigquery/v2/projects/p/queries HTTP/1.1\r\nHost: bigquery.github.test\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", s.placeholder, len(body), body)
+	s.Require().NoError(err)
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the dry run never reached BigQuery")
+	}
+
+	s.Require().NoError(conn.Close())
+
+	s.Eventually(func() bool { return strings.Contains(s.logs.String(), "refused a request that may write") }, 5*time.Second,
+		time.Millisecond, "the proxy refuses the request once its dry run fails")
+	s.Empty(ran)
+	s.NotContains(s.logs.String(), "could not read a sandbox's grants")
+	s.Equal(storeErrors, s.requestCount("bigquery.github.test", http.MethodPost, "error", "5xx"))
 }
 
 // endedAnswer is the Content-Type and the body of the proxy's refusal of c once its grant has ended: an LFS error under

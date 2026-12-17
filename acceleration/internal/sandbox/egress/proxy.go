@@ -711,20 +711,13 @@ func (p *Proxy) selectsOrRefuse(w http.ResponseWriter, r *http.Request, t tunnel
 		p.refuseWrite(w, r, t, logger.With("why", err.Error()), true, err)
 		return err
 	}
-	record, _, err := p.lookup(r.Context(), t.credential)
-	if err != nil {
-		p.logger.Warn("the sandbox egress proxy could not read a sandbox's grants", "error", err)
-		refuse(w, t.label, r.Method, decisionError, http.StatusServiceUnavailable, "egress: the sandbox's grants cannot be read just now")
-		return err
-	}
-	if !record.granted(t.host) {
-		refuse(w, t.label, r.Method, decisionDeniedHost, http.StatusForbidden, "egress: the sandbox's grant for this host has ended")
+	if _, ok := p.stillGranted(w, r, t, t.host); !ok {
 		return errGrantEnded
 	}
 	return nil
 }
 
-// errGrantEnded is a grant that ended during a request's dry run.
+// errGrantEnded is a request whose grants, read again after its dry run, ended or could not be read.
 var errGrantEnded = errors.New("egress: the grant ended during the dry run")
 
 // methodOverrides are the headers in which a client names the method a host should run in place
