@@ -1284,6 +1284,10 @@ func (s *Server) sandboxBindingsComplaint(ctx context.Context, customerID string
 				quote.Value(binding.Name), Daytona), false, nil
 		}
 		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			return fmt.Sprintf("the connector %q of the connector binding %q does not exist: %s",
+				quote.Value(binding.ConnectorID), quote.Value(binding.Name), notAConnector(binding.ConnectorID, nil)), false, nil
+		}
 		if err != nil {
 			return "", false, err
 		}

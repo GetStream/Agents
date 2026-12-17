@@ -1325,6 +1325,26 @@ func (s *SyncSuite) TestASyncedSensitiveConnectorBesideANetworkedSandboxIsRefuse
 	s.Empty(s.configsNamed("athena"))
 }
 
+// A sync that leaves connectors out keeps the stored bindings, so one to a connector the app lost
+// sight of is refused with the 400 a new binding to an unknown connector gets, and nothing is stored.
+func (s *SyncSuite) TestASyncKeepingASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAndStoresNothing() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.sandboxedInternalConnector()
+	binding := sessionGitHub("code", true)
+	binding["connector_id"] = connector
+	s.sync(map[string]any{"name": "builder", "hash": "v1", "sandbox": "daytona", "connectors": []map[string]any{binding}})
+	s.dropInternalConnectors()
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "builder", "hash": "v2", "sandbox": "daytona", "instructions": "Be brief.",
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`the connector "`+connector+`" of the connector binding "code" does not exist: `+
+		"grant a function of an SDK or a worker in a tool group under tools", failure)
+	s.Equal("v1", value(s.configsNamed("builder")[0].SyncHash))
+}
+
 func (s *SyncSuite) TestASyncedSandboxBindingWithoutASandboxIsRefusedAndStoresNothing() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
 		"name": "builder", "hash": "v1", "connectors": []map[string]any{sessionGitHub("code", true)},

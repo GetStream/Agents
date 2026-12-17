@@ -2451,6 +2451,73 @@ func (s *ConfigsSuite) TestPatchingASandboxBindingOntoAConfigWithoutASandboxIsRe
 	s.Nil(s.read(created.Id).Connectors)
 }
 
+// sandboxedInternalConnector stores a connector of the app's own that only an internal app sees
+// and that gives a sandbox a variable, and returns its ID.
+func (s *RouterSuite) sandboxedInternalConnector() string {
+	source, err := providers.FS.ReadFile("github.yaml")
+	s.Require().NoError(err)
+	manifest, err := core.ParseManifest(source)
+	s.Require().NoError(err)
+	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest.Internal = true
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return manifest.ID
+}
+
+// configKeepingASandboxBindingToAConnectorTheAppNoLongerSees stores a config with a sandbox
+// binding of an internal connector, then takes the connector from the app.
+func (s *ConfigsSuite) configKeepingASandboxBindingToAConnectorTheAppNoLongerSees() (AgentConfig, string) {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.sandboxedInternalConnector()
+	binding := sessionGitHub("code", true)
+	binding["connector_id"] = connector
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{binding}})
+	s.dropInternalConnectors()
+	return created, connector
+}
+
+func (s *ConfigsSuite) hiddenBindingRefusal(connector string) string {
+	return `the connector "` + connector + `" of the connector binding "code" does not exist: ` +
+		"grant a function of an SDK or a worker in a tool group under tools"
+}
+
+// A save that keeps a sandbox binding to a connector the app lost sight of answers the 400 a new
+// binding to an unknown connector gets, not a 500.
+func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesIsRefused() {
+	created, connector := s.configKeepingASandboxBindingToAConnectorTheAppNoLongerSees()
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(s.hiddenBindingRefusal(connector), failure)
+}
+
+func (s *ConfigsSuite) TestReplacingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesIsRefused() {
+	created, connector := s.configKeepingASandboxBindingToAConnectorTheAppNoLongerSees()
+
+	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "builder", "sandbox": "daytona"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(s.hiddenBindingRefusal(connector), failure)
+}
+
+// The control: the same save with the connector still visible goes through.
+func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppSeesIsStored() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	binding := sessionGitHub("code", true)
+	binding["connector_id"] = s.sandboxedInternalConnector()
+	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
+		"connectors": []map[string]any{binding}})
+
+	s.patch(created.Id, map[string]any{"instructions": "Be brief."})
+
+	s.Equal("Be brief.", value(s.read(created.Id).Instructions))
+}
+
 // seedConnectors seeds the built-ins as a router start does, and the internal connector that no
 // router build ships, which only an app marked internal sees.
 func (s *RouterSuite) seedConnectors() {
