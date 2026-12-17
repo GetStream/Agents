@@ -221,7 +221,7 @@ func (s *SensitiveSuite) TestAWildcardBindingIsToldItCanGrantTheReadOnlyToolsByN
 		`, or grant "salesforce" only its read-only tools, by name: `+salesforceHint, message)
 }
 
-// Each of *, ? and [ makes a pattern a wildcard, and so does a name that has one of them in the middle.
+// A pattern is a wildcard if it has *, ?, [ or \ anywhere, including in the middle of a name.
 func (s *SensitiveSuite) TestEveryKindOfWildcardIsToldTheSame() {
 	for _, pattern := range []string{"so*", "soqlQuer?", "[s]oqlQuery", `soql\Query`} {
 		s.Run(pattern, func() {
@@ -235,7 +235,7 @@ func (s *SensitiveSuite) TestEveryKindOfWildcardIsToldTheSame() {
 	}
 }
 
-// Control: each text below was read from the base commit, where a refusal that no wildcard causes names no way out.
+// Control: a refusal that no wildcard causes names no way out.
 func (s *SensitiveSuite) TestARefusalThatNoWildcardCausesReadsAsBefore() {
 	salesforce := manifests{"salesforce": s.salesforce}
 	byName := configOf("support", store.ConnectorBinding{Name: "salesforce", ConnectorID: "salesforce",
@@ -299,8 +299,8 @@ func (s *SensitiveSuite) TestTheWayOutItNamesIsAccepted() {
 	}
 }
 
-// A tool that one source lists as read-only and another may send is no way out, and a tool that
-// two sources list is named once. The first source sends nothing, so only the later ones name tools.
+// A tool that one source lists as read-only and another may send is not offered.
+// A tool that two sources list is named once.
 func (s *SensitiveSuite) TestOnlyAToolNoSourceMaySendIsNamedOnce() {
 	manifest := core.Manifest{ID: "three", Sensitive: true, ToolSources: []core.SourceRule{
 		{Kind: core.SourceKindMCP, Outbound: new(false)},
@@ -329,7 +329,7 @@ func (s *SensitiveSuite) TestEachWildcardBindingNamesItsOwnWayOut() {
 		`, or grant "reports" only its read-only tools, by name: `+salesforceHint, message)
 }
 
-// A parent and its child agents are weighed as one config, and each agent is named as the rest of the message does.
+// A parent and its child agents are weighed as one config, and each message names its agent.
 func (s *SensitiveSuite) TestAWildcardInAParentAndItsChildNamesTheAgentsWayOut() {
 	message, ok, err := GraphComplaint(s.T().Context(), manifests{"salesforce": s.salesforce}, "customer", []store.AgentConfig{
 		configOf("parent", salesforceBinding("*")), configOf("child", salesforceBinding("find"))})

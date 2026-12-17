@@ -83,7 +83,7 @@ func GraphComplaint(ctx context.Context, definitions store.Definitions, customer
 	return message + grantWays(readOnly), false, nil
 }
 
-// ofAgent names what one binding of an agent says, as a refusal over several agents does.
+// ofAgent prefixes a binding's text with the agent it belongs to.
 func ofAgent(agent, text string) string {
 	return fmt.Sprintf("the agent %q's %s", agent, text)
 }
@@ -97,9 +97,8 @@ func grantWays(ways []string) string {
 	return message
 }
 
-// exposure is what one config holds that the rule weighs: a binding to a sensitive connector,
-// what may send data out, the tools by binding that a require_approval would hold, and for a
-// binding that grants by a wildcard the read-only tools it could grant by name instead.
+// exposure is what the rule weighs in one config: the sensitive binding, what may send data out,
+// the tools a require_approval would hold, and the read-only tools a wildcard could be replaced by.
 type exposure struct {
 	sensitive *store.ConnectorBinding
 	outbound  []string
@@ -174,7 +173,8 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 }
 
 // readOnlyInstead lists, in manifest order, the read-only tools a binding with a wildcard could grant
-// by name instead. The CLI syncs an agent.yaml entry with no tools list as "*", a wildcard.
+// by name instead, or none when the binding has no wildcard. The CLI syncs an agent.yaml entry
+// with no tools list as "*", a wildcard.
 func readOnlyInstead(binding store.ConnectorBinding, manifest core.Manifest, unheld []string) []string {
 	if binding.ToolPatterns == nil || !slices.ContainsFunc(unheld, hasWildcard) {
 		return nil
@@ -199,7 +199,7 @@ func quoteAll(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// hasWildcard reports whether a tool pattern has a character that path.Match reads as more than itself.
+// hasWildcard reports whether the pattern has a character that path.Match treats as special.
 func hasWildcard(pattern string) bool {
 	return strings.ContainsAny(pattern, `*?[\`)
 }

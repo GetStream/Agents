@@ -55,8 +55,8 @@ func (s *ConfigsSuite) TestSalesforceGrantingAWriteToolWithoutApprovalIsRefusedA
 	s.Equal([]string{"updateSobjectRecord"}, value(created.Connectors)[0].RequireApproval)
 }
 
-// A wildcard can match a tool that writes, so it is refused until a require_approval entry holds it,
-// and the message says the read tools can be granted by name instead.
+// A wildcard may match a tool that writes, so it is refused until require_approval holds it.
+// The message names the read tools to grant by name instead.
 func (s *ConfigsSuite) TestSalesforceGrantedByAWildcardIsRefusedUntilApprovalHoldsIt() {
 	every := sessionGranting("salesforce", "crm")
 	every["tool_patterns"] = []string{"*"}

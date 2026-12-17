@@ -166,7 +166,8 @@ func (s *ConfigsSuite) TestSlackToolPatternsThatNameReadToolsAreAcceptedAndOneTh
 	s.Equal(slackSendsOut("slack_send_message"), failure)
 }
 
-// A pattern with a wildcard is refused even when it matches only read tools, and the message names the read tools to grant by name.
+// A wildcard pattern is refused even if it matches only read tools.
+// The message names the read tools to grant by name.
 func (s *ConfigsSuite) TestSlackWildcardPatternOfReadToolsIsRefusedAndTheReadToolsAreNamed() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "assistant", "connectors": []map[string]any{slackTools("slack_read_*")}})
