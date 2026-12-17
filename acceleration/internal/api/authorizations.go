@@ -684,10 +684,8 @@ func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnect
 // from: the app opens the page in its web authentication sheet with the token in the fragment,
 // which the page reads, drops from its history and hands off as the opener's would have been.
 //
-// A consent that returns to a loopback http URL, a CLI's local page, takes the token from the
-// fragment too, since some browsers (webviews, editors' built-in browsers) give the CLI's popup
-// no opener. With no token in the fragment, the page waits for the opener as before, so a CLI
-// that posts the token keeps working.
+// A loopback http return_url, a CLI's local page, reads the token from the fragment. Without one
+// the page waits for the opener, since older CLIs post the token from there.
 var launchPage = template.Must(template.New("connector-launch").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connecting your account</title></head>
 <body><p id="status">Connecting securely to the provider…</p><script nonce="{{.Nonce}}">{{if .FromFragment}}
@@ -803,14 +801,14 @@ type launchOpening struct {
 	// fromFragment is a return_url of a native app's own scheme: no opener and no origin, so
 	// the page reads the token from its fragment.
 	fromFragment bool
-	// fragmentOrOpener is a return_url of plain http, a CLI's local page: the page reads the token
-	// from its fragment, or else takes it from the opener of origin.
+	// fragmentOrOpener is true for a plain http return_url, a CLI's local page: the page reads the
+	// token from the fragment and, with none there, waits for the opener at origin.
 	fragmentOrOpener bool
 }
 
-// launchOpener is how the launch page of attempt id takes the handoff: from the origin of the
-// return_url it sealed, from its fragment when that is a native app's scheme, from its fragment
-// or that origin when that is plain http on loopback, or else from the dashboard's origin.
+// launchOpener says where the launch page of attempt id gets its token: from the opener at the
+// origin of the sealed return_url, from the fragment, or from the dashboard's origin when there
+// is no return_url. The fields of launchOpening tell which.
 func (s *Server) launchOpener(ctx context.Context, id string) (launchOpening, error) {
 	if s.store != nil && s.connectorSecrets != nil {
 		_, sealed, err := s.openAttemptByID(ctx, id)
@@ -1462,7 +1460,7 @@ func returnsToNativeApp(raw string) bool {
 	return err == nil && returnurl.NativeAppScheme(parsed.Scheme)
 }
 
-// returnsOverHTTP is whether a return_url checkReturnURL took is plain http, which it takes only
+// returnsOverHTTP is whether the return_url uses plain http, which checkReturnURL allows only
 // on a loopback host.
 func returnsOverHTTP(raw string) bool {
 	parsed, err := url.Parse(raw)

@@ -41,8 +41,8 @@ if (window.opener) window.opener.postMessage({ type: 'va.connector.oauth.ready' 
 else status.textContent = 'Start from the dashboard, so this browser can be checked.';
 </script></body></html>`
 
-// baseNativeLaunchPage is the launch page base dcb09b7d served a consent returning to a native
-// app's scheme, its nonce written NONCE (probe-base.txt in the AI-5160 ledger, 2026-12-17).
+// baseNativeLaunchPage is the launch page a native app's consent got before this change, with
+// its nonce written NONCE.
 const baseNativeLaunchPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connecting your account</title></head>
 <body><p id="status">Connecting securely to the provider…</p><script nonce="NONCE">
@@ -276,7 +276,8 @@ func (s *AuthorizationsSuite) TestTheHandoffTokenOfALoopbackConsentIsTradedOnce(
 	alice, bob := s.browser(), s.browser()
 	authorize := alice.handOff(started)
 
-	// Bob opened the same launch_url#handoff_token=... after Alice's page used it.
+	// Bob replays the token that Alice's page already used: the router refuses it with the usual
+	// answer and sets no cookie.
 	again := bob.post(started.LaunchURL, consentPublicURL, map[string]string{"handoff_token": started.HandoffToken})
 
 	var refused ErrorResponse
@@ -290,8 +291,8 @@ func (s *AuthorizationsSuite) TestTheHandoffTokenOfALoopbackConsentIsTradedOnce(
 }
 
 func (s *AuthorizationsSuite) TestTheLaunchPageOfAConsentReturningToAnHTTPSPageNeverReadsItsFragment() {
-	// A web page has an opener to post from, so only plain http on loopback reads the fragment,
-	// even for a loopback host over https.
+	// Only plain http on loopback reads the fragment. An https page, even on a loopback host,
+	// has an opener to post from.
 	for returnURL, origin := range map[string]string{
 		appReturnURL:                  "https://app.example",
 		"https://localhost:8443/done": "https://localhost:8443",
