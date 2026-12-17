@@ -155,6 +155,22 @@ TABLE audit_log
     CREATE INDEX audit_log_customer_idx ON public.audit_log USING btree (customer_id, created_at DESC, id DESC)
     CREATE INDEX audit_log_resource_idx ON public.audit_log USING btree (customer_id, resource_type, created_at DESC, id DESC)
 
+TABLE bridge_messages
+    chat_message_id text NOT NULL
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+    customer_id text NOT NULL
+    error_code integer
+    error_title text
+    phone_number_id text NOT NULL
+    recipient text NOT NULL
+    status text
+    status_at timestamp with time zone
+    stream_app_pk bigint
+    wamid text NOT NULL
+    CONSTRAINT bridge_messages_pkey PRIMARY KEY (wamid)
+    CREATE INDEX bridge_messages_chat_message ON public.bridge_messages USING btree (customer_id, chat_message_id)
+    CREATE INDEX bridge_messages_created ON public.bridge_messages USING btree (created_at)
+
 TABLE business_profiles
     authorized_contact_email text NOT NULL DEFAULT ''::text
     authorized_contact_first_name text NOT NULL DEFAULT ''::text
@@ -412,8 +428,10 @@ TABLE channel_thread_waiting
     CREATE INDEX channel_thread_waiting_created ON public.channel_thread_waiting USING btree (created_at)
 
 TABLE channel_threads
+    bridge_sent_at timestamp with time zone
     channel_id text NOT NULL
     chat_person text NOT NULL DEFAULT ''::text
+    closed_at timestamp with time zone
     connection_id text NOT NULL
     connector_id text NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()

@@ -21,13 +21,17 @@ const (
 	// DeliveryScopeChatBridge: an event a Chat shard delivered over ChatBridge, under its app
 	// and idempotency key.
 	DeliveryScopeChatBridge = "chat_bridge"
+	// DeliveryScopeChatBridgeDeleted: a Chat message Chat said was deleted, under its app and
+	// message id, so a MessageNew of it that comes later is not sent.
+	DeliveryScopeChatBridgeDeleted = "chat_bridge_deleted"
 )
 
 // deliveryKeptFor is how long a delivery is remembered, which is longer than Stream retries.
 const deliveryKeptFor = 24 * time.Hour
 
-// chatBridgeDeliveryKeptFor is how long a ChatBridge delivery is remembered, since the
-// ChatBridge contract promises Chat that a key repeated within 3 days is a duplicate.
+// chatBridgeDeliveryKeptFor is how long a ChatBridge delivery or deleted message is remembered,
+// since the ChatBridge contract promises Chat that a key repeated within 3 days is a duplicate
+// and that a message deleted before it arrives is not sent for 3 days.
 const chatBridgeDeliveryKeptFor = 3 * 24 * time.Hour
 
 // deliveriesPrunedEvery is how often deliveries older than a day are forgotten, which is
@@ -46,7 +50,7 @@ type DeliverySeen struct {
 // Validate refuses a delivery of no known scope or without a key.
 func (d *DeliverySeen) Validate() error {
 	return validate("delivery seen").
-		oneOf("scope", d.Scope, DeliveryScopeHook, DeliveryScopeConnectionEvent, DeliveryScopeChatBridge).
+		oneOf("scope", d.Scope, DeliveryScopeHook, DeliveryScopeConnectionEvent, DeliveryScopeChatBridge, DeliveryScopeChatBridgeDeleted).
 		required("key", d.Key).
 		done()
 }
@@ -71,6 +75,15 @@ func (r *DeliveriesSeen) First(ctx context.Context, scope, key string) (bool, er
 	return firstSeen(ctx, r.store.global, scope, key)
 }
 
+// Seen reports whether a delivery with that scope and key is recorded, without recording it.
+func (r *DeliveriesSeen) Seen(ctx context.Context, scope, key string) (bool, error) {
+	seen, err := r.store.global.NewSelect().Model((*DeliverySeen)(nil)).Where("scope = ?", scope).Where("key = ?", key).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: read delivery: %w", err))
+	}
+	return seen, nil
+}
+
 // Forget drops the record of a delivery not acted on after all, so a retry of it is.
 func (r *DeliveriesSeen) Forget(ctx context.Context, scope, key string) error {
 	_, err := r.store.global.NewDelete().Model((*DeliverySeen)(nil)).Where("scope = ?", scope).Where("key = ?", key).Exec(ctx)
@@ -88,7 +101,7 @@ func (r *DeliveriesSeen) prune(ctx context.Context) error {
 		r.pruned.CompareAndSwap(last, now.UnixNano()) {
 		_, err := r.store.global.NewDelete().Model((*DeliverySeen)(nil)).
 			Where("seen_at < ?", now.Add(-deliveryKeptFor)).
-			Where("(scope <> ? OR seen_at < ?)", DeliveryScopeChatBridge, now.Add(-chatBridgeDeliveryKeptFor)).
+			Where("(scope NOT IN (?, ?) OR seen_at < ?)", DeliveryScopeChatBridge, DeliveryScopeChatBridgeDeleted, now.Add(-chatBridgeDeliveryKeptFor)).
 			Exec(ctx)
 		if err != nil {
 			return stack.Wrap(fmt.Errorf("store: forget deliveries: %w", err))
