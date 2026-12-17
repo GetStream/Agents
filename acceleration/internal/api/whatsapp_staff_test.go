@@ -151,6 +151,26 @@ func (s *WhatsAppChannelSuite) TestAStaffReactionIsSentAndTakenBack() {
 		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
 }
 
+// Chat's reaction types are words; WhatsApp takes an emoji, and refuses a word.
+func (s *WhatsAppChannelSuite) TestAStaffReactionOfAChatTypeIsSentAsItsEmojiAndAWordIsDropped() {
+	thread, person := s.staffThread()
+	reaction := func(reactionType string) *bridgev1.DeliverRequest {
+		return &bridgev1.DeliverRequest{IdempotencyKey: s.utils.uuid(), Event: &bridgev1.DeliverRequest_MessageReaction{
+			MessageReaction: &bridgev1.MessageReaction{MessageId: thread.ChannelID + "-" + person, Emoji: reactionType},
+		}}
+	}
+
+	s.Require().NoError(s.handled(thread, reaction("love")))
+	s.Require().NoError(s.handled(thread, reaction("thumbs-up-custom")))
+	s.Require().NoError(s.handled(thread, reaction("🎉")))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "❤️"}}`, s.sentBody(1))
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "🎉"}}`, s.sentBody(2))
+	s.Never(func() bool { return len(s.meta.sent()) > 3 }, dropped, 20*time.Millisecond, "the word was sent")
+}
+
 // The bridge marks the channel read as the person when WhatsApp says they read a staff message;
 // Chat forwards that mark like any other, and it is not staff reading the person's messages.
 func (s *WhatsAppChannelSuite) TestTheWhatsAppPersonsOwnReadIsNotSentBack() {

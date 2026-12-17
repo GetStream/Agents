@@ -7,6 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -119,6 +124,17 @@ func (b *Bridge) SendStaffReaction(ctx context.Context, thread store.ChannelThre
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
 	}
+	// An empty emoji takes a reaction back.
+	if emoji != "" {
+		mapped, ok := whatsAppEmoji(emoji)
+		if !ok {
+			droppedReactions.Inc()
+			b.logger.Info("dropped a staff reaction WhatsApp has no emoji for", "app_id", thread.CustomerID,
+				"channel", thread.ChannelID, "type", emoji)
+			return nil
+		}
+		emoji = mapped
+	}
 	wamid, err := b.wamidOf(ctx, thread, messageID)
 	if err != nil || wamid == "" {
 		return err
@@ -139,6 +155,36 @@ func (b *Bridge) SendStaffReaction(ctx context.Context, thread store.ChannelThre
 	})
 	return taskOutcome(err)
 }
+
+// reactionEmoji are Chat's default reaction types as the emoji WhatsApp takes for them.
+var reactionEmoji = map[string]string{"like": "👍", "love": "❤️", "haha": "😂", "wow": "😮", "sad": "😢"}
+
+// whatsAppEmoji is the emoji WhatsApp takes for a Chat reaction type: a default type's emoji,
+// or the type itself when it is an emoji already. false is a type with none, such as a custom
+// word, which Meta refuses.
+func whatsAppEmoji(reactionType string) (string, bool) {
+	if emoji, ok := reactionEmoji[reactionType]; ok {
+		return emoji, true
+	}
+	// shortcut: any short run of non-ASCII runes counts as one emoji (ZWJ sequences and flags
+	// are several runes); a real grapheme check if Meta refuses what passes.
+	if reactionType == "" || utf8.RuneCountInString(reactionType) > 10 {
+		return "", false
+	}
+	for _, r := range reactionType {
+		if r < utf8.RuneSelf || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) {
+			return "", false
+		}
+	}
+	return reactionType, true
+}
+
+// droppedReactions counts staff reactions of a type WhatsApp has no emoji for (whatsAppEmoji).
+var droppedReactions = promauto.NewCounter(prometheus.CounterOpts{
+	Namespace: "router",
+	Name:      "channelbridge_dropped_reactions_total",
+	Help:      "Staff reactions not sent to WhatsApp because their Chat type is no emoji",
+})
 
 // SendReadReceipt marks the person's messages of a WhatsApp thread read up to the one staff read
 // (lastRead), which marks every earlier one read too. When lastRead is not one of the person's
