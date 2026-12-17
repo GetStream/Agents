@@ -202,6 +202,58 @@ func (s *KeypadSuite) TestAnEntryStopsAtTheLimit() {
 	})
 }
 
+func (s *KeypadSuite) TestTheEntriesKeptAtTheLimitAreTheFirstOnes() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+		k.busy.Store(true)
+
+		for _, digit := range strings.Split("1234567890ABCD*12", "") {
+			k.press(s.alice, digit+"#")
+		}
+		k.busy.Store(false)
+		time.Sleep(keysRetry)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal("1 2 3 4 5 6 7 8 9 0 A B C D * 1", sent[0].digits)
+	})
+}
+
+func (s *KeypadSuite) TestTheKeysKeptAtTheLimitAreTheFirstOnes() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("#")
+		defer k.stop()
+
+		k.press(s.alice, "1234567890ABCD*1234567890ABCD*1234#")
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal("1234567890ABCD*1234567890ABCD*12", sent[0].digits)
+	})
+}
+
+// A person who keeps pressing keys over the limit keeps the one entry open.
+func (s *KeypadSuite) TestKeysOverTheLimitKeepTheEntryOpen() {
+	synctest.Test(s.T(), func(*testing.T) {
+		k := s.collecting("")
+		defer k.stop()
+
+		k.press(s.alice, strings.Repeat("1", 32))
+		for range 4 {
+			time.Sleep(1500 * time.Millisecond)
+			k.press(s.alice, "1")
+			s.Empty(k.sent(), "the entry ended while the person kept pressing")
+		}
+		time.Sleep(2 * time.Second)
+
+		sent := k.sent()
+		s.Require().Len(sent, 1)
+		s.Equal(strings.Repeat("1", 32), sent[0].digits)
+		s.Len(k.firsts, 1, "the keys over the limit started another entry")
+	})
+}
+
 // Keys of an entry not ended yet are not sent with the entries held: they wait for their own
 // end.
 func (s *KeypadSuite) TestAnEntryStillOpenIsNotSentWithTheEntriesHeld() {
@@ -765,6 +817,26 @@ func (s *AgentSuite) TestKeysPressedWhileTheModelWritesTheirReplyAreAnsweredAfte
 	})
 }
 
+// A person who holds a key down drops many keys, so only the first drop of a call is logged.
+func (s *AgentSuite) TestOnlyTheFirstDropOfKeysIsLogged() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		keys := s.hearsKeys(true)
+		s.join(true)
+		s.slowModel()
+		caller := stt.Participant{ID: "session-1", UserID: "sip-+15550100"}
+
+		pressing(keys, caller, "1#")
+		synctest.Wait()
+		pressing(keys, caller, strings.Repeat("#", 20))
+		synctest.Wait()
+
+		dropped := s.logs.records("keys were dropped: a person pressed more keys than one turn can hold")
+		s.Require().Len(dropped, 1)
+		s.Equal("phone_caller", dropped[0]["participant"])
+	})
+}
+
 // Only the person's own key reply holds their keys: a reply to their speech does not.
 func (s *AgentSuite) TestKeysWhileTheModelWritesASpokenReplyAreAnsweredAtOnce() {
 	s.onFakeClock(func() {
@@ -948,7 +1020,8 @@ func (s *AgentSuite) TestAKeyTurnWithNoModelSessionYetIsNotAnErrorAndHoldsNothin
 	s.agent.mu.Unlock()
 
 	pressing(keys, caller, "1#")
-	s.Never(func() bool { return countOf[Error](s.reported()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
+	events := s.events
+	s.Never(func() bool { return countOf[Error](events.seen()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"a missing session was reported as an error")
 	s.agent.mu.Lock()
 	s.agent.sts = session
@@ -1023,7 +1096,8 @@ func (s *AgentSuite) TestAKeyDoesNotStopANativeReply() {
 
 	pressing(keys, stt.Participant{ID: "session-1", UserID: "sip-+15550100"}, "1")
 
-	s.Never(func() bool { return countOf[Interrupted](s.reported()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
+	events := s.events
+	s.Never(func() bool { return countOf[Interrupted](events.seen()) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"a key stopped the native reply")
 }
 
