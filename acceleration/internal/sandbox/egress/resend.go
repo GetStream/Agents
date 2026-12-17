@@ -199,12 +199,18 @@ func newKeptBudget(max, perSandbox int64) *keptBudget {
 // body, so other sandboxes' bodies cannot shut it out. The bodies held at once are therefore at most max plus one
 // body for each sandbox.
 func (b *keptBudget) take(owner string, n int64) (release func(), full room) {
+	return b.takeBeside(owner, 0, n)
+}
+
+// takeBeside is take for a request that holds own bytes of owner's share already. When own is all that owner holds,
+// the request is still its sandbox's first body, so the whole budget does not refuse it.
+func (b *keptBudget) takeBeside(owner string, own, n int64) (release func(), full room) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.bySandbox[owner]+n > b.perSandbox:
 		return func() {}, noSandboxRoom
-	case b.held+n > b.max && b.bySandbox[owner] > 0:
+	case b.held+n > b.max && b.bySandbox[owner] > own:
 		return func() {}, noRouterRoom
 	}
 	b.held += n

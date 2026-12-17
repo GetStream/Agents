@@ -132,9 +132,11 @@ func queryObject(raw []byte) (map[string]json.RawMessage, error) {
 // with the statement's type, SCRIPT for more than one statement, EXPORT_DATA, CREATE_SCHEMA,
 // and a 403 for DML on a table the token cannot write (live probe 2026-10-27T19:55Z). Its error
 // names the answer's status or type alone, never its body; a refusal's error.message, its
-// token's echoes in pairs replaced by the placeholder's, is in a refusedDryRun's said alone.
+// token's echoes in pairs replaced by the placeholder's, is in a refusedDryRun's said alone. The answer takes room
+// as it is read, and room gives back all it took when the dry run ends.
 func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members map[string]json.RawMessage, authorization string,
-	pairs []string) error {
+	pairs []string, room *dryRunRoom) error {
+	defer room.giveBack()
 	members["dryRun"] = json.RawMessage("true")
 	body, err := json.Marshal(members)
 	if err != nil {
@@ -158,7 +160,10 @@ func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members 
 		return errors.New("a jobs.query dry run that got no answer (" + errorClass(err) + ")")
 	}
 	defer response.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxDryRunAnswer))
+	raw, err := io.ReadAll(roomFor{reader: io.LimitReader(response.Body, maxDryRunAnswer), room: room})
+	if room.full != roomLeft {
+		return errNoRoom
+	}
 	if response.StatusCode != http.StatusOK {
 		return refusedDryRun{status: response.StatusCode, said: said(raw, pairs)}
 	}
@@ -175,6 +180,55 @@ func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members 
 		return errors.New("a jobs.query " + answer.StatementType + ", not one SELECT")
 	}
 	return nil
+}
+
+// dryRunRoom is the room a SQL check's dry run takes in the budget of kept bodies, beside the share of the body the
+// check read: the copy of the request the dry run sends, and the answer it reads. The check holds all of it at once,
+// so it counts as one body when its sandbox holds nothing else (keptBudget.takeBeside).
+type dryRunRoom struct {
+	bodies   *keptBudget
+	owner    string
+	held     int64
+	releases []func()
+	// full is which part of the budget had no room, once a take found none.
+	full room
+}
+
+// take takes n more bytes of room, and says whether the budget had them.
+func (d *dryRunRoom) take(n int64) bool {
+	release, full := d.bodies.takeBeside(d.owner, d.held, n)
+	if full != roomLeft {
+		d.full = full
+		return false
+	}
+	d.held += n
+	d.releases = append(d.releases, release)
+	return true
+}
+
+// giveBack gives back every take, so the room is free again once the dry run is over. Each take goes back once,
+// however many times it runs.
+func (d *dryRunRoom) giveBack() {
+	for _, release := range d.releases {
+		release()
+	}
+}
+
+// errNoRoom ends the read of a dry run's answer that the budget of kept bodies has no room for.
+var errNoRoom = errors.New("egress: the kept-body budget has no room for the dry run's answer")
+
+// roomFor reads a dry run's answer and takes room for each part it reads, so a small answer takes little room.
+type roomFor struct {
+	reader io.Reader
+	room   *dryRunRoom
+}
+
+func (f roomFor) Read(p []byte) (int, error) {
+	n, err := f.reader.Read(p)
+	if n > 0 && !f.room.take(int64(n)) {
+		return 0, errNoRoom
+	}
+	return n, err
 }
 
 // refusedDryRun is a dry run BigQuery did not answer 200. Its Error names the status alone, for
