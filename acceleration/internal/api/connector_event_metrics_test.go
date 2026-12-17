@@ -30,23 +30,23 @@ import (
 // runs never read or move each other's counter series.
 
 func (s *ConnectorEventsSuite) TestAMessageAnAgentAnswersIsCountedHandled() {
-	connector := s.seedEventBot("events_handled", eventsBot)
+	connector := s.seedEventBot("events_handled", "", eventsBot)
 	s.countedOnce(connector, eventHandled, http.StatusOK, s.signed(s.messageEvent(""), time.Now()))
 }
 
 func (s *ConnectorEventsSuite) TestASignalIsCountedHandled() {
-	connector := s.seedEventBot("events_signal", eventsBot)
+	connector := s.seedEventBot("events_signal", "", eventsBot)
 	s.countedOnce(connector, eventHandled, http.StatusOK, s.signed(uninstall(s.team()), time.Now()))
 }
 
 // The manifest skips a bot's own message, so the delivery carries nothing the router acts on.
 func (s *ConnectorEventsSuite) TestASkippedMessageIsCountedUnhandled() {
-	connector := s.seedEventBot("events_skipped", eventsBot)
+	connector := s.seedEventBot("events_skipped", "", eventsBot)
 	s.countedOnce(connector, eventUnhandled, http.StatusOK, s.signed(s.messageEvent("B0000BOT"), time.Now()))
 }
 
 func (s *ConnectorEventsSuite) TestAnUnsignedEventIsCountedRefused() {
-	connector := s.seedEventBot("events_unsigned", eventsBot)
+	connector := s.seedEventBot("events_unsigned", "", eventsBot)
 	s.countedOnce(connector, eventRefused, http.StatusUnauthorized,
 		s.signedWith(s.messageEvent(""), time.Now(), "another-secret"))
 }
@@ -54,18 +54,16 @@ func (s *ConnectorEventsSuite) TestAnUnsignedEventIsCountedRefused() {
 // The connector's verifier, ed25519, is not registered in this suite's router.
 func (s *ConnectorEventsSuite) TestAnEventNothingHereVerifiesIsCountedRefused() {
 	manifest := strings.NewReplacer(
-		"env: EVENTS_TEST_BOT", "env: EVENTS_TEST_UNVERIFIABLE",
 		"kind: hmac_header", "kind: ed25519",
 		"    algorithm: sha256\n", "", "    encoding: hex\n", "", "    prefix: v0=\n", "",
 	).Replace(eventsBot)
-	connector := s.seedEventBot("events_unverifiable", manifest)
+	connector := s.seedEventBot("events_unverifiable", "EVENTS_TEST_UNVERIFIABLE", manifest)
 	s.countedOnce(connector, eventRefused, http.StatusNotFound, s.signed(s.messageEvent(""), time.Now()))
 }
 
 // No EVENTS_TEST_SECRETLESS_MCP_SIGNING_SECRET is in the suite's environment.
 func (s *ConnectorEventsSuite) TestAnEventOfABuiltInWithoutASecretIsCountedRefused() {
-	manifest := strings.Replace(eventsBot, "env: EVENTS_TEST_BOT", "env: EVENTS_TEST_SECRETLESS", 1)
-	connector := s.seedEventBot("events_secretless", manifest)
+	connector := s.seedEventBot("events_secretless", "EVENTS_TEST_SECRETLESS", eventsBot)
 	s.countedOnce(connector, eventRefused, http.StatusNotFound, s.signed(s.messageEvent(""), time.Now()))
 }
 
@@ -79,13 +77,13 @@ func (s *ConnectorEventsSuite) TestAnEventOfABuiltInWithoutAChannelIsCountedRefu
 }
 
 func (s *ConnectorEventsSuite) TestAnEventTheBridgeFailsOnIsCountedFailed() {
-	connector := s.seedEventBot("events_failed", eventsBot)
+	connector := s.seedEventBot("events_failed", "", eventsBot)
 	s.delivered.failing(s.T(), errors.New("synthetic bridge failure"))
 	s.countedOnce(connector, eventFailed, http.StatusInternalServerError, s.signed(s.messageEvent(""), time.Now()))
 }
 
 func (s *ConnectorEventsSuite) TestAHandshakeIsCountedAsAChallenge() {
-	connector := s.seedEventBot("events_challenge", eventsBot)
+	connector := s.seedEventBot("events_challenge", "", eventsBot)
 	s.countedOnce(connector, eventChallenge, http.StatusOK,
 		s.signed([]byte(`{"challenge":"synthetic-challenge-value","type":"url_verification"}`), time.Now()))
 }
@@ -228,12 +226,19 @@ func (s *ConnectorEventsSuite) countedOnce(connector, outcome string, status int
 	}
 }
 
-// seedEventBot clones manifest under a fresh connector ID so each test reads its own
-// connectorEvents series.
-func (s *ConnectorEventsSuite) seedEventBot(prefix, manifest string) string {
+// seedEventBot clones manifest under a fresh connector ID, overriding env when set, so each
+// test reads its own connectorEvents series.
+func (s *ConnectorEventsSuite) seedEventBot(prefix, env, manifest string) string {
 	id := prefix + "_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	body := strings.Replace(manifest, "id: events_test_bot", "id: "+id, 1)
+	pairs := []string{"id: events_test_bot", "id: " + id}
+	if env != "" {
+		pairs = append(pairs, "env: EVENTS_TEST_BOT", "env: "+env)
+	}
+	body := strings.NewReplacer(pairs...).Replace(manifest)
 	s.Require().Contains(body, "id: "+id)
+	if env != "" {
+		s.Require().Contains(body, "env: "+env)
+	}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(body)}}))
 	return id
 }
@@ -309,11 +314,6 @@ func (s *ConnectorEventsSuite) messageEvent(bot string) []byte {
 	}
 	return []byte(`{"team_id":"` + s.team() + `","type":"event_callback","event":{"type":"message","channel":"C0000CHAN",` +
 		from + `,"text":"hello","ts":"1759740000.000300"}}`)
-}
-
-// eventsBotAs is eventsBot as another built-in, id, whose operator secret is env's.
-func eventsBotAs(id, env string) string {
-	return strings.NewReplacer("id: events_test_bot", "id: "+id, "env: EVENTS_TEST_BOT", "env: "+env).Replace(eventsBot)
 }
 
 // eventsOf is how many events of connector were counted as outcome.
