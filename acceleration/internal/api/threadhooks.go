@@ -174,11 +174,11 @@ func (s *Server) answerClaimed(ctx context.Context, origin hookOrigin, thread st
 	defer func() {
 		releasing, done := context.WithTimeout(context.WithoutCancel(ctx), threadTurnPoll*20)
 		defer done()
-		if err := s.store.ChannelTurns.Release(releasing, thread.StreamAppPK, chatlog.ChannelType+":"+thread.ChannelID, holder); err != nil {
+		if err := s.store.ChannelTurns.Release(releasing, thread.StreamAppPK, thread.CID(), holder); err != nil {
 			s.logger.Error("could not let go of a thread's turn; it runs out instead", "channel", thread.ChannelID, "app_id", thread.CustomerID, "error", err)
 		}
 	}()
-	s.answerHosted(ctx, origin, chatlog.ChannelType+":"+thread.ChannelID, thread.CustomerID, event,
+	s.answerHosted(ctx, origin, thread.CID(), thread.CustomerID, event,
 		func(turn context.Context) (*session.Session, error) {
 			return s.threadSession(turn, origin, thread, event)
 		})
@@ -331,7 +331,7 @@ const (
 func (s *Server) takeThreadTurn(ctx context.Context, thread store.ChannelThread, holder string) error {
 	return takeTurn(ctx, func(ctx context.Context) (bool, error) {
 		return s.store.ChannelTurns.Take(ctx, store.ChannelTurn{StreamAppPK: thread.StreamAppPK,
-			CID: chatlog.ChannelType + ":" + thread.ChannelID, LeasedBy: holder, Lease: threadTurnLease})
+			CID: thread.CID(), LeasedBy: holder, Lease: threadTurnLease})
 	})
 }
 
@@ -499,7 +499,7 @@ func threadSpec(config store.AgentConfig, thread store.ChannelThread) session.Sp
 	spec.Text = true
 	spec.CallID, spec.STSTarget, spec.Greeting = "", "", ""
 	spec.PersistConversation = true
-	spec.ConversationID = chatlog.ChannelType + ":" + thread.ChannelID
+	spec.ConversationID = thread.CID()
 	spec.Thread = true
 	return spec
 }
@@ -536,13 +536,13 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 	if found.Stored == nil || s.store == nil {
 		return false, nil
 	}
-	channel, held := strings.CutPrefix(found.Stored.ConversationID, chatlog.ChannelType+":")
+	_, channel, held := strings.Cut(found.Stored.ConversationID, ":")
 	if !held || !strings.HasPrefix(channel, conversation.ThreadChannelPrefix) {
 		return false, nil
 	}
-	_, err := s.store.ChannelThreads.Get(ctx, channel)
+	thread, err := s.store.ChannelThreads.Get(ctx, channel)
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return false, nil
 	}
-	return err == nil, err
+	return err == nil && thread.CID() == found.Stored.ConversationID, err
 }

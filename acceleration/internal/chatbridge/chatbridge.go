@@ -35,7 +35,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
@@ -453,7 +452,7 @@ func (s *Server) queue(ctx context.Context, app App, key string, req *bridgev1.D
 // that an external thread is linked to.
 func (s *Server) bridged(ctx context.Context, app App, cid string) (store.ChannelThread, bool, error) {
 	channelType, channelID, _ := strings.Cut(cid, ":")
-	if channelType != streamapp.AgentChannelType || channelID == "" {
+	if channelType != store.BridgeChannelType || channelID == "" {
 		return store.ChannelThread{}, false, nil
 	}
 	thread, err := s.options.Threads.Get(ctx, channelID)
@@ -464,7 +463,7 @@ func (s *Server) bridged(ctx context.Context, app App, cid string) (store.Channe
 		return store.ChannelThread{}, false, err
 	}
 	// A thread stored with no app is in the deployment's own.
-	return thread, thread.StreamAppPK == app.ID || (thread.StreamAppPK == 0 && app.Deployment), nil
+	return thread, thread.CID() == cid && (thread.StreamAppPK == app.ID || (thread.StreamAppPK == 0 && app.Deployment)), nil
 }
 
 // validDelivery returns the app a DeliverRequest names, or INVALID_ARGUMENT for one the proto

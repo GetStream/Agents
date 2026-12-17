@@ -338,8 +338,8 @@ func (s *WhatsAppChannelSuite) TestAWhatsAppMessageIsAnsweredFromTheBusinessNumb
 	channel := s.threadChannel(person)
 	stored := s.written(channel, 1)
 	s.Equal("Does it come in another color?", stored[0]["text"])
-	s.Equal(map[string]any{channelbridge.BridgedField: true}, stored[0]["custom"],
-		"without source, so the conversation takes it as the person's; bridged, so the hook leaves it to the worker")
+	s.Equal(map[string]any{channelbridge.BridgedField: true, channelbridge.SkipBridgeField: true}, stored[0]["custom"],
+		"without source, so the conversation takes it as the person's; bridged, so the hook leaves it to the worker; skip_bridge, so Chat sends it not back")
 	s.writtenByTheInboundWorker(channel)
 
 	sent := s.took(1)[0]
@@ -364,7 +364,7 @@ func (s *WhatsAppChannelSuite) TestAPersonsMessagesAreOneThreadChannelAndOneWhat
 	s.Never(func() bool { return len(s.chat.Stored(omni)) > 1 }, dropped, 20*time.Millisecond)
 	custom, _ := card["custom"].(map[string]any)
 	s.Equal("whatsapp", custom["source"])
-	s.Equal("agent:"+thread, custom["thread_channel"])
+	s.Equal(store.BridgeChannelType+":"+thread, custom["thread_channel"])
 }
 
 // STOP is answered by the bridge with the one confirmation, recorded as the number's WhatsApp
@@ -455,7 +455,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithACaptionReachesTheModelWithItsCapti
 	s.writtenByTheInboundWorker(channel)
 	uploads := s.chat.Uploads()[uploaded:]
 	s.Require().Len(uploads, 1)
-	s.Equal(chattest.Upload{Type: "agent", Channel: channel, Endpoint: "image", Name: "photo-1.jpeg", User: `{"id":"` + store.ChannelAuthorUserID(s.customerID(), "whatsapp", s.unit, person) + `"}`,
+	s.Equal(chattest.Upload{Type: store.BridgeChannelType, Channel: channel, Endpoint: "image", Name: "photo-1.jpeg", User: `{"id":"` + store.ChannelAuthorUserID(s.customerID(), "whatsapp", s.unit, person) + `"}`,
 		Data: s.photoBytes(photo)}, uploads[0])
 	s.Equal([]string{"https://cdn.fake/image/photo-1.jpeg"}, photoURLs(stored[0]))
 	sent := s.took(1)[0]

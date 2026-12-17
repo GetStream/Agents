@@ -163,7 +163,7 @@ func NewServer(t *testing.T) *Server {
 		users: map[string]map[string]any{}, trunks: map[string]map[string]any{},
 		rules: map[string]map[string]any{}, calls: map[string][]Participant{}, callMembers: map[string][]string{}, made: map[string]map[string]any{}, hooks: map[string][]json.RawMessage{},
 		updates: map[string][]json.RawMessage{}, events: map[string][]map[string]any{}, now: time.Now,
-		app: App{ID: 1, ChannelTypes: map[string]map[string][]string{"agent": safeGrants}, CallTypes: []string{"agent"}},
+		app: App{ID: 1, ChannelTypes: map[string]map[string][]string{"agent": safeGrants, "bridge": safeGrants}, CallTypes: []string{"agent"}},
 	}
 	server := httptest.NewServer(http.HandlerFunc(db.serve))
 	t.Cleanup(server.Close)
@@ -196,7 +196,7 @@ func (s *Server) At(at time.Time) {
 func (s *Server) Channel(id string) (map[string]any, bool) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
-	data, ok := s.db.channels[cidOf(id)]
+	data, ok := s.db.channels[s.db.cidOf(id)]
 	return data, ok
 }
 
@@ -205,23 +205,29 @@ func (s *Server) Channel(id string) (map[string]any, bool) {
 func (s *Server) ForgetCustom(id string, fields ...string) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
-	custom, _ := s.db.channels[cidOf(id)]["custom"].(map[string]any)
+	custom, _ := s.db.channels[s.db.cidOf(id)]["custom"].(map[string]any)
 	for _, field := range fields {
 		delete(custom, field)
 	}
 }
 
-// cidOf is the cid a test names a channel by: a cid as it is, or an agent channel's id alone.
-// Channels are held by cid, as Chat holds them: one id under two types is two channels.
-func cidOf(id string) string {
+// cidOf is the cid a test names a channel by: a cid as it is, or an agent channel's id alone,
+// or a bridge channel's (a WhatsApp thread's) when no agent channel has the id. Channels are
+// held by cid, as Chat holds them: one id under two types is two channels. Called under mu.
+func (db *store) cidOf(id string) string {
 	if strings.Contains(id, ":") {
 		return id
+	}
+	if _, agent := db.channels["agent:"+id]; !agent {
+		if _, bridge := db.channels["bridge:"+id]; bridge {
+			return "bridge:" + id
+		}
 	}
 	return "agent:" + id
 }
 
-// SetApp says what the app is from now on. Every server starts as app 1 holding the agent
-// channel type, with safe grants, and the agent call type.
+// SetApp says what the app is from now on. Every server starts as app 1 holding the agent and
+// bridge channel types, with safe grants, and the agent call type.
 func (s *Server) SetApp(app App) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
@@ -336,7 +342,7 @@ func (s *Server) Members(id string) []string {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var ids []string
-	members, _ := s.db.channels[cidOf(id)]["members"].([]any)
+	members, _ := s.db.channels[s.db.cidOf(id)]["members"].([]any)
 	for _, member := range members {
 		if named, ok := member.(map[string]any); ok {
 			if userID, ok := named["user_id"].(string); ok {
@@ -609,7 +615,7 @@ func (s *Server) Messages(id string) []string {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var texts []string
-	for _, message := range s.db.messagesIn(cidOf(id)) {
+	for _, message := range s.db.messagesIn(s.db.cidOf(id)) {
 		text, _ := message["text"].(string)
 		texts = append(texts, text)
 	}
@@ -622,7 +628,7 @@ func (s *Server) Stored(id string) []map[string]any {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var stored []map[string]any
-	for _, message := range s.db.messagesIn(cidOf(id)) {
+	for _, message := range s.db.messagesIn(s.db.cidOf(id)) {
 		stored = append(stored, maps.Clone(message))
 	}
 	return stored
@@ -651,7 +657,7 @@ func (s *Server) Events(id string) []map[string]any {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var sent []map[string]any
-	for _, event := range s.db.events[cidOf(id)] {
+	for _, event := range s.db.events[s.db.cidOf(id)] {
 		sent = append(sent, maps.Clone(event))
 	}
 	return sent

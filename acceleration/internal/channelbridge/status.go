@@ -16,7 +16,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
@@ -210,14 +209,14 @@ func (b *Bridge) mark(ctx context.Context, thread store.ChannelThread, chatMessa
 	if err != nil {
 		return err
 	}
-	person := store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
+	person := thread.PersonUserID()
 	if status == "read" {
-		_, err = bound.Client.Chat().MarkRead(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.MarkReadRequest{
+		_, err = bound.Client.Chat().MarkRead(ctx, thread.ChannelType(), thread.ChannelID, &getstream.MarkReadRequest{
 			UserID: &person, MessageID: &chatMessageID,
 		})
 		return stack.Wrap(err)
 	}
-	cid := chatlog.ChannelType + ":" + thread.ChannelID
+	cid := thread.CID()
 	_, err = bound.Client.Chat().MarkDelivered(ctx, &getstream.MarkDeliveredRequest{
 		UserID: &person, LatestDeliveredMessages: []getstream.DeliveredMessagePayload{{Cid: &cid, ID: &chatMessageID}},
 	})

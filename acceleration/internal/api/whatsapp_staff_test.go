@@ -6,9 +6,11 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	bridgev1 "github.com/GetStream/protocol/protobuf/bridge/v1"
 	"google.golang.org/protobuf/proto"
 
@@ -37,7 +39,7 @@ func (s *WhatsAppChannelSuite) staffThread() (store.ChannelThread, string) {
 
 // handled has the worker act on one event of thread's channel, as the task Deliver queued.
 func (s *WhatsAppChannelSuite) handled(thread store.ChannelThread, req *bridgev1.DeliverRequest) error {
-	req.ChannelCid = "agent:" + thread.ChannelID
+	req.ChannelCid = thread.CID()
 	return s.worked(thread, req)
 }
 
@@ -147,6 +149,35 @@ func (s *WhatsAppChannelSuite) TestAStaffReactionIsSentAndTakenBack() {
 		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "👍"}}`, s.sentBody(1))
 	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
 		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
+}
+
+// A WhatsApp thread lives in a channel of Chat's bridge type, the one Chat forwards staff events
+// of, with the person as a member, so receipts marked as them count. Every message the bridge
+// writes there carries skip_bridge, so Chat does not send the person's own message back.
+func (s *WhatsAppChannelSuite) TestAWhatsAppThreadIsABridgeChannelThePersonIsAMemberOf() {
+	thread, _ := s.staffThread()
+
+	s.Equal(store.BridgeChannelType+":"+thread.ChannelID, thread.CID())
+	_, agentChannel := s.chat.Channel("agent:" + thread.ChannelID)
+	s.False(agentChannel, "an agent channel was made for the thread")
+	s.Contains(s.chat.Members(thread.CID()), thread.PersonUserID())
+	delivered := s.chat.Delivered(thread.CID())
+	s.Require().NotEmpty(delivered)
+	s.Equal(true, delivered[0][channelbridge.SkipBridgeField], "the person's message")
+}
+
+// A thread made before the person was a member gets them on their next message.
+func (s *WhatsAppChannelSuite) TestAPersonMissingFromTheirThreadIsAddedOnTheirNextMessage() {
+	thread, _ := s.staffThread()
+	_, err := s.chat.Client.Chat().UpdateChannel(context.Background(), thread.ChannelType(), thread.ChannelID,
+		&getstream.UpdateChannelRequest{RemoveMembers: []string{thread.PersonUserID()}})
+	s.Require().NoError(err)
+	s.Require().NotContains(s.chat.Members(thread.CID()), thread.PersonUserID())
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.text(thread.ThreadKey, "Still there?"))))
+
+	s.Eventually(func() bool { return slices.Contains(s.chat.Members(thread.CID()), thread.PersonUserID()) },
+		settleFor, 10*time.Millisecond)
 }
 
 func (s *WhatsAppChannelSuite) TestAStaffReadMarksThePersonsMessageRead() {

@@ -86,7 +86,7 @@ func (s *DeliverSuite) linked(app int64) string {
 		ThreadKey: uuid.NewString(), ConnectionID: "connection", StreamAppPK: app,
 	})
 	s.Require().NoError(err)
-	return "agent:" + channel
+	return store.BridgeChannelType + ":" + channel
 }
 
 func messageNew(cid, messageID string) *bridgev1.DeliverRequest {
@@ -250,7 +250,7 @@ func (s *DeliverSuite) TestAnEventFromTwentyFiveMinutesAgoIsAccepted() {
 }
 
 func (s *DeliverSuite) TestAChannelNoThreadIsLinkedToIsIgnored() {
-	answer, err := s.deliver(messageNew("agent:"+uuid.NewString(), "m-1"))
+	answer, err := s.deliver(messageNew(store.BridgeChannelType+":"+uuid.NewString(), "m-1"))
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
@@ -268,7 +268,8 @@ func (s *DeliverSuite) TestAThreadOfAnotherAppIsIgnored() {
 func (s *DeliverSuite) TestAChannelOfAnotherTypeIsIgnored() {
 	_, id, _ := strings.Cut(s.linked(servedApp), ":")
 
-	answer, err := s.deliver(messageNew("messaging:"+id, "m-1"))
+	// agent is the type a thread channel had before WhatsApp threads moved to Chat's bridge type.
+	answer, err := s.deliver(messageNew("agent:"+id, "m-1"))
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)

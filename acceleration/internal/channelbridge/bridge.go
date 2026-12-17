@@ -29,7 +29,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -62,6 +61,20 @@ const agentField = "support_agent_id"
 // The field is in the customer's Stream app, where the customer's own clients write custom
 // fields too, so its name is this router's own: a customer's plain bridged: true marks nothing.
 const BridgedField = "stream_agents_bridged"
+
+// SkipBridgeField is the custom field Chat's bridge reads (GetStream/chat
+// lib/chat/bridge/routergrpc convert.go skipBridgeField): a message of a bridge channel that
+// has it set to true is not sent back to the Router as a staff message. The bridge sets it on
+// every message it writes, so a WhatsApp person's own message never comes back to them.
+const SkipBridgeField = "skip_bridge"
+
+// skipBridge is custom with SkipBridgeField set when thread's channel is a bridge channel.
+func skipBridge(thread store.ChannelThread, custom map[string]any) map[string]any {
+	if thread.ChannelType() == store.BridgeChannelType {
+		custom[SkipBridgeField] = true
+	}
+	return custom
+}
 
 // Written is a person's message as the worker wrote it into its thread channel: what the
 // agent is handed (Answer).
@@ -668,7 +681,8 @@ func (b *Bridge) Send(reply conversation.FinishedReply) error {
 func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply) error {
 	ctx, cancel := context.WithTimeout(parent, sendTimeout)
 	defer cancel()
-	thread, err := b.store.ChannelThreads.Get(ctx, strings.TrimPrefix(reply.CID, chatlog.ChannelType+":"))
+	_, channelID, _ := strings.Cut(reply.CID, ":")
+	thread, err := b.store.ChannelThreads.Get(ctx, channelID)
 	if err != nil {
 		return err
 	}
@@ -984,7 +998,7 @@ func (b *Bridge) episode(ctx context.Context, thread store.ChannelThread, config
 		AgentName:     config.Name,
 		Person:        person,
 		Source:        source.source,
-		ThreadChannel: chatlog.ChannelType + ":" + thread.ChannelID,
+		ThreadChannel: thread.CID(),
 		StartedAt:     started,
 		StreamAppPK:   thread.StreamAppPK,
 	})
@@ -1093,18 +1107,33 @@ func (b *Bridge) openThread(ctx context.Context, thread store.ChannelThread, con
 	// refuses a server-side create without a creator. The stamps are the ones a persistent
 	// conversation is opened by (conversation.ownedBy): the customer and the agent, and no
 	// owner, since no one end user owns a thread several people write in.
-	_, err = bound.Client.Chat().GetOrCreateChannel(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.GetOrCreateChannelRequest{
-		Data: &getstream.ChannelInput{
-			CreatedByID: &author,
-			Custom: map[string]any{
-				configField:                config.ID,
-				conversation.CustomerField: thread.CustomerID,
-				agentField:                 thread.ChannelID,
-			},
+	data := &getstream.ChannelInput{
+		CreatedByID: &author,
+		Custom: map[string]any{
+			configField:                config.ID,
+			conversation.CustomerField: thread.CustomerID,
+			agentField:                 thread.ChannelID,
 		},
-	})
+	}
+	// The WhatsApp person is a member of their bridge channel, so the delivered and read marks
+	// made as them (mark) count: Chat keeps no read state of a user who is not a member.
+	person := thread.ConnectorID == store.WhatsAppConnector
+	if person {
+		data.Members = []getstream.ChannelMemberRequest{{UserID: author}}
+	}
+	channel, err := bound.Client.Chat().GetOrCreateChannel(ctx, thread.ChannelType(), thread.ChannelID, &getstream.GetOrCreateChannelRequest{Data: data})
 	if err != nil {
 		return streamThread{}, stack.Wrap(err)
+	}
+	// Data's members are added only when the channel is created: a thread made before the person
+	// was added gets them on their next message.
+	if person && !slices.ContainsFunc(channel.Data.Members, func(m getstream.ChannelMemberResponse) bool { return m.UserID != nil && *m.UserID == author }) {
+		_, err = bound.Client.Chat().UpdateChannel(ctx, thread.ChannelType(), thread.ChannelID, &getstream.UpdateChannelRequest{
+			AddMembers: []getstream.ChannelMemberRequest{{UserID: author}},
+		})
+		if err != nil {
+			return streamThread{}, stack.Wrap(err)
+		}
 	}
 	return streamThread{client: bound.Client, author: author}, nil
 }
@@ -1119,7 +1148,7 @@ func (b *Bridge) upload(ctx context.Context, target streamThread, thread store.C
 	media = slices.Clone(media)
 	for i, photo := range files {
 		// As the person, as a photo they send in an app chat is (conversation.PublishPhotos).
-		uploaded, err := conversation.Upload(ctx, target.client, chatlog.ChannelType, thread.ChannelID, photo.file, target.author)
+		uploaded, err := conversation.Upload(ctx, target.client, thread.ChannelType(), thread.ChannelID, photo.file, target.author)
 		if err != nil {
 			if !last && !refusedForGood(err) {
 				return nil, stack.Wrap(err)
@@ -1157,8 +1186,8 @@ func (b *Bridge) writeInto(ctx context.Context, target streamThread, thread stor
 	// No router's mark: the conversation reads a message without one as the person's
 	// (conversation.messageFromThread). Bridged: the message hook leaves it to the worker.
 	request := getstream.MessageRequest{ID: &id, Text: &message.Text, UserID: &target.author, Attachments: attachments,
-		Custom: map[string]any{BridgedField: true}}
-	sent, err := target.client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{Message: request})
+		Custom: skipBridge(thread, map[string]any{BridgedField: true})}
+	sent, err := target.client.Chat().SendMessage(ctx, thread.ChannelType(), thread.ChannelID, &getstream.SendMessageRequest{Message: request})
 	if alreadyWritten(err) {
 		return Written{ID: id, Text: message.Text, Author: target.author, Attachments: attachments}, err
 	}

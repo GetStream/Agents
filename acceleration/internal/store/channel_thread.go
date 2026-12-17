@@ -19,7 +19,7 @@ import (
 type ChannelThread struct {
 	bun.BaseModel `bun:"table:channel_threads,alias:ct"`
 
-	// ChannelID is the thread channel's id in the agent channel type.
+	// ChannelID is the thread channel's id, in the channel type ChannelType names.
 	ChannelID      string `bun:"channel_id,pk"`
 	CustomerID     string `bun:"customer_id,notnull"`
 	ConnectorID    string `bun:"connector_id,notnull"`
@@ -50,6 +50,34 @@ type ChannelThread struct {
 	// each, and NoticeSeq how many announcements it made (SetNotices).
 	Notices   int16 `bun:"notices,notnull"`
 	NoticeSeq int64 `bun:"notice_seq,notnull"`
+}
+
+// BridgeChannelType is the Stream Chat channel type of a WhatsApp thread's channel: the one
+// type Chat forwards staff events of to the Router (ChatBridge), and which Chat's own bridge
+// skips skip_bridge messages of.
+const BridgeChannelType = "bridge"
+
+// agentChannelType is streamapp.AgentChannelType, which imports this package.
+const agentChannelType = "agent"
+
+// ChannelType is the Stream Chat channel type of the thread's channel: bridge for a WhatsApp
+// thread, agent for any other.
+func (t ChannelThread) ChannelType() string {
+	if t.ConnectorID == WhatsAppConnector {
+		return BridgeChannelType
+	}
+	return agentChannelType
+}
+
+// CID is the thread channel's cid, type:id.
+func (t ChannelThread) CID() string {
+	return t.ChannelType() + ":" + t.ChannelID
+}
+
+// PersonUserID is the Stream user the person of a one-person thread, such as a WhatsApp
+// thread, whose key is their number, writes as.
+func (t ChannelThread) PersonUserID() string {
+	return ChannelAuthorUserID(t.CustomerID, t.ConnectorID, t.ProviderUnitID, t.ThreadKey)
 }
 
 // Validate refuses a link a reply could not be sent back on.

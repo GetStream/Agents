@@ -449,14 +449,14 @@ func RouterOpensThread(ctx context.Context, cid string) context.Context {
 // or a channel of another type ctx carries the Router's word for (RouterOpensDispatched), which
 // is how a channel of a type an agent config answers in opens. A thread channel is an agent
 // channel too, but opens only for the Router's word (opensThread), which is read once the
-// channel is.
+// channel is; a WhatsApp thread channel is of the bridge type, and opens on that word alone.
 func Openable(ctx context.Context, cid string) bool {
 	channelType, id := channelOf(cid)
 	if !validID(id) {
 		return false
 	}
 	vouched, _ := ctx.Value(dispatchedOpen{}).(string)
-	return channelType == streamapp.AgentChannelType || validChannelType.MatchString(channelType) && vouched == cid
+	return channelType == streamapp.AgentChannelType || validChannelType.MatchString(channelType) && (vouched == cid || opensThread(ctx, cid))
 }
 
 // readsAsWritten is whether a message the user author wrote in the channel cid is read as the

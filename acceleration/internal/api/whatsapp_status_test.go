@@ -60,13 +60,13 @@ func (s *WhatsAppChannelSuite) marks(thread store.ChannelThread) []string {
 	var marks []string
 	for _, request := range s.chat.Requests(suiteStreamKey) {
 		switch {
-		case strings.HasSuffix(request.Path, "/channels/"+chatlog.ChannelType+"/"+thread.ChannelID+"/read"):
+		case strings.HasSuffix(request.Path, "/channels/"+thread.ChannelType()+"/"+thread.ChannelID+"/read"):
 			marks = append(marks, "read "+request.Body["user_id"].(string)+" "+request.Body["message_id"].(string))
 		case strings.HasSuffix(request.Path, "/chat/channels/delivered"):
 			latest, _ := request.Body["latest_delivered_messages"].([]any)
 			for _, raw := range latest {
 				delivered := raw.(map[string]any)
-				if delivered["cid"] == chatlog.ChannelType+":"+thread.ChannelID {
+				if delivered["cid"] == thread.CID() {
 					marks = append(marks, "delivered "+request.Query.Get("user_id")+" "+delivered["id"].(string))
 				}
 			}

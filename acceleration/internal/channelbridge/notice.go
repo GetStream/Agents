@@ -12,7 +12,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -128,12 +127,12 @@ func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text 
 	}
 	request := &getstream.SendMessageRequest{
 		Message: getstream.MessageRequest{ID: &id, Text: &text, UserID: &thread.ChannelID, Type: getstream.PtrTo("system"),
-			Silent: &silent, Custom: map[string]any{conversation.SourceField: noticeSource}},
+			Silent: &silent, Custom: skipBridge(thread, map[string]any{conversation.SourceField: noticeSource})},
 	}
 	if quoted != "" {
 		request.Message.QuotedMessageID = &quoted
 	}
-	_, err = bound.Client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, request)
+	_, err = bound.Client.Chat().SendMessage(ctx, thread.ChannelType(), thread.ChannelID, request)
 	if err != nil && !alreadyWritten(err) {
 		return stack.Wrap(err)
 	}
