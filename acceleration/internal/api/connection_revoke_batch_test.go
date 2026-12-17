@@ -73,6 +73,11 @@ type revokeServer struct {
 	span *revokeSpan
 }
 
+func (s *revokeServer) duration() time.Duration {
+	s.Close()
+	return s.span.duration()
+}
+
 // newStallingRevokeServer returns a TLS server that holds every revoke request until canceled.
 func (s *AuthorizationsSuite) newStallingRevokeServer() *revokeServer {
 	span := &revokeSpan{}
@@ -160,7 +165,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith20StallingRevokesPast
 	connector, ids := s.newRevokingClient(slow.URL+"/revoke", 20)
 
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
-	revokeDuration := slow.span.duration()
+	revokeDuration := slow.duration()
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Positive(revokeDuration)
@@ -188,7 +193,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesWithinBu
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
-	revokeDuration := slow.span.duration()
+	revokeDuration := slow.duration()
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Positive(revokeDuration)
@@ -209,7 +214,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWith20StallingRevokesPastTimeoutF
 	connector, ids := s.newRevokingClient(slow.URL+"/revoke", 20)
 
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil)
-	revokeDuration := slow.span.duration()
+	revokeDuration := slow.duration()
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Positive(revokeDuration)
@@ -233,7 +238,7 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsWith20StallingRevokes
 	}
 
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil)
-	revokeDuration := slow.span.duration()
+	revokeDuration := slow.duration()
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Positive(revokeDuration)
