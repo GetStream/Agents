@@ -201,3 +201,14 @@ func (s *StoreSuite) TestChannelThreadQueryBudgets() {
 		s.Equal("U0000ADA", starter)
 	}), "Starter")
 }
+
+func (s *StoreSuite) TestAThreadIsFoundByItsKey() {
+	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
+	s.Require().NoError(err)
+
+	found, err := s.store.ChannelThreads.GetByKey(s.ctx, "acme-app", ChannelThreadKey{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:1"})
+	s.Require().NoError(err)
+	s.Equal("thread-one", found.ChannelID)
+	_, err = s.store.ChannelThreads.GetByKey(s.ctx, "other-app", ChannelThreadKey{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:1"})
+	s.ErrorIs(err, ErrNoChannelThread, "another customer's thread")
+}
