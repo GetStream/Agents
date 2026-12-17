@@ -377,3 +377,58 @@ func (s *SensitiveSuite) TestAReadOnlyEntryWithAWildcardIsNotOfferedAndACommaSta
 		})
 	}
 }
+
+// A wildcard after, or before, a tool that writes still gets the way out.
+func (s *SensitiveSuite) TestAWildcardBesideAWriteToolStillNamesTheWayOut() {
+	for _, list := range [][]string{{"createRecord", "so*"}, {"so*", "createRecord"}} {
+		message, ok := s.complaint(configOf("support", salesforceBinding(list...)), manifests{"salesforce": s.salesforce})
+
+		s.False(ok)
+		s.Equal(salesforceRefusal+`, or add to each binding's require_approval its tools that do not only read: "salesforce" `+
+			list[0]+", "+list[1]+`, or grant "salesforce" only its read-only tools, by name: `+salesforceHint, message)
+	}
+}
+
+// Sources that send nothing sit first and last. Of the two between them, each may send what the other lists
+// alone, so only the tool both list is offered.
+func (s *SensitiveSuite) TestASourceThatSendsNothingAtEachEndNamesNoTool() {
+	manifest := core.Manifest{ID: "three", Sensitive: true, ToolSources: []core.SourceRule{
+		{Kind: core.SourceKindMCP, Outbound: new(false)},
+		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"list", "peek"}},
+		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"lookup", "list"}},
+		{Kind: core.SourceKindMCP, Outbound: new(false)}}}
+	binding := salesforceBinding("*")
+	binding.Name, binding.ConnectorID = "three", "three"
+
+	message, _ := s.complaint(configOf("support", binding), manifests{"three": manifest})
+
+	s.True(strings.HasSuffix(message, `, or grant "three" only its read-only tools, by name: "list"`), message)
+}
+
+// An http tool with the name of an mcp read-only tool is no way out: a grant by name pins no
+// digest, so the http tool may send, and so may every other tool of that source.
+func (s *SensitiveSuite) TestAnHTTPToolWithTheNameOfAReadOnlyToolIsNoWayOut() {
+	manifest := core.Manifest{ID: "mixed", Sensitive: true, ToolSources: []core.SourceRule{
+		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"peek", "list"}},
+		{Kind: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{{Name: "peek", Description: "Peek.", Method: "GET", Path: "/peek", ReadOnly: true}}}}}
+	binding := salesforceBinding("*")
+	binding.Name, binding.ConnectorID = "mixed", "mixed"
+
+	message, ok := s.complaint(configOf("support", binding), manifests{"mixed": manifest})
+
+	s.False(ok)
+	s.NotContains(message, "or grant")
+}
+
+// The agent named is the one whose binding has the wildcard, not the one with the sensitive binding.
+func (s *SensitiveSuite) TestTheAgentWithTheWildcardIsTheOneNamed() {
+	docs := core.Manifest{ID: "docs", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"read_doc"}}}}
+	star := []string{"*"}
+
+	message, ok, err := GraphComplaint(s.T().Context(), manifests{"salesforce": s.salesforce, "docs": docs}, "customer", []store.AgentConfig{
+		configOf("parent", salesforceBinding("find")), configOf("child", store.ConnectorBinding{Name: "notes", ConnectorID: "docs", ToolPatterns: &star})})
+
+	s.Require().NoError(err)
+	s.False(ok)
+	s.True(strings.HasSuffix(message, `, or grant the agent "child"'s "notes" only its read-only tools, by name: "read_doc"`), message)
+}
