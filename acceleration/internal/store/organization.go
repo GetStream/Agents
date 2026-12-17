@@ -154,8 +154,8 @@ func (r *Organizations) Named(ctx context.Context, id, name string) error {
 }
 
 // SetTier adds an organization with tier when missing or updates only its tier when it changed,
-// and reports whether Postgres wrote a row. It skips unchanged tiers held within tierTTL so
-// repeated requests avoid Postgres writes.
+// and reports whether Postgres was checked. It returns false when id or tier is blank or when
+// the local tierTTL cache already holds tier, and true whenever the Postgres upsert succeeds.
 func (r *Organizations) SetTier(ctx context.Context, id, tier string) (bool, error) {
 	if id == "" || tier == "" || r.tiered.Holds("", id, tier, time.Now()) {
 		return false, nil
@@ -168,7 +168,7 @@ func (r *Organizations) SetTier(ctx context.Context, id, tier string) (bool, err
 		return false, nil
 	}
 	org := &Organization{ID: id, Name: id, Tier: tier, CreatedAt: now.UTC()}
-	res, err := r.store.global.NewInsert().Model(org).
+	_, err := r.store.global.NewInsert().Model(org).
 		On("CONFLICT (id) DO UPDATE").
 		Set("tier = EXCLUDED.tier").
 		Where("o.tier <> EXCLUDED.tier").
@@ -177,13 +177,8 @@ func (r *Organizations) SetTier(ctx context.Context, id, tier string) (bool, err
 		r.tiered.Remove("", id)
 		return false, stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		r.tiered.Remove("", id)
-		return false, stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
-	}
 	r.tiered.Keep("", id, tier, now.Add(r.tierTTL))
-	return n > 0, nil
+	return true, nil
 }
 
 // Upsert creates or updates an organization's name and tier.

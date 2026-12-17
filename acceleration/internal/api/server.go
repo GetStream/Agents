@@ -1702,19 +1702,19 @@ func (s *Server) recordOrganization(ctx context.Context, principal auth.Principa
 	}
 }
 
-// recordOrganizationTier saves the proxy JWT's billing tier and clears the cached tier when it changes.
+// recordOrganizationTier saves the proxy JWT's billing tier and drops a stale cached tier in policies.
 // It logs Postgres errors because saving the tier must not fail the request.
 func (s *Server) recordOrganizationTier(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || principal.OrganizationID == "" || principal.OrganizationTier == "" {
 		return
 	}
-	changed, err := s.store.Organizations.SetTier(ctx, principal.OrganizationID, principal.OrganizationTier)
+	checked, err := s.store.Organizations.SetTier(ctx, principal.OrganizationID, principal.OrganizationTier)
 	if err != nil {
 		s.logger.Error("could not record an organization's tier", "organization", principal.OrganizationID, "error", err)
 		return
 	}
-	if changed {
-		s.policies.DropTier(principal.OrganizationID)
+	if checked {
+		s.policies.DropTier(principal.OrganizationID, principal.OrganizationTier)
 	}
 }
 

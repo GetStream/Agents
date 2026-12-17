@@ -437,12 +437,18 @@ func (e *Enforcer) DropOrganization(organizationID, appID string) {
 	}
 }
 
-// DropTier clears an organization's cached tier and wakes the balance loop so its standing refreshes.
-func (e *Enforcer) DropTier(organizationID string) {
+// DropTier clears an organization's cached tier unless it already matches expected,
+// and wakes the balance loop so its standing refreshes.
+func (e *Enforcer) DropTier(organizationID, expected string) {
 	if e == nil || organizationID == "" {
 		return
 	}
 	e.tiersMu.Lock()
+	cur := e.tiers[organizationID]
+	if expected != "" && cur.tier == expected {
+		e.tiersMu.Unlock()
+		return
+	}
 	delete(e.tiers, organizationID)
 	e.tierGen++
 	e.tiersMu.Unlock()

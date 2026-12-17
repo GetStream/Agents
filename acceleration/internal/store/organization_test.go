@@ -198,7 +198,7 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierSkipsCachedAndUnchangedWrites
 
 	changed, err := other.Organizations.SetTier(s.ctx, id, "tier-a")
 	s.Require().NoError(err)
-	s.False(changed, "matching tier in Postgres updates zero rows")
+	s.True(changed, "SetTier reports true whenever Postgres was checked")
 	s.EqualValues(1, hook.queries.Load())
 	s.EqualValues(0, hook.rows.Load(), "matching tier in Postgres updates zero rows")
 	changed, err = other.Organizations.SetTier(s.ctx, id, "tier-a")
@@ -324,7 +324,7 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierExpiresAfterTierTTLForCrossPo
 
 	changed, err = podA.Organizations.SetTier(s.ctx, id, "tier-a")
 	s.Require().NoError(err)
-	s.False(changed, "DB row already has tier-a")
+	s.True(changed, "SetTier checked Postgres even when row already has tier-a")
 	s.EqualValues(1, hook.queries.Load())
 	s.EqualValues(0, hook.rows.Load())
 	s.Eventually(func() bool {
@@ -332,7 +332,7 @@ func (s *StoreSuite) TestSettingAnOrganizationsTierExpiresAfterTierTTLForCrossPo
 	}, settleFor, 10*time.Millisecond)
 	changed, err = podA.Organizations.SetTier(s.ctx, id, "tier-a")
 	s.Require().NoError(err)
-	s.False(changed, "after TTL when DB row already matches, SetTier reports unchanged")
+	s.True(changed, "after TTL expiry SetTier checks Postgres again")
 	s.EqualValues(2, hook.queries.Load())
 	s.EqualValues(0, hook.rows.Load())
 

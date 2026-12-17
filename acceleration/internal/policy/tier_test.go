@@ -110,11 +110,11 @@ func (s *PolicySuite) TestDropTierClearsCachedTierWithoutTouchingOtherOrgsOrDeci
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-b"}))
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: otherOrg, Name: otherOrg, Tier: "tier-b"}))
 
-	(*Enforcer)(nil).DropTier(s.org)
+	(*Enforcer)(nil).DropTier(s.org, "tier-b")
 	t.enforcer.tiersMu.Lock()
 	emptyDone := make(chan struct{})
 	go func() {
-		t.enforcer.DropTier("")
+		t.enforcer.DropTier("", "tier-b")
 		close(emptyDone)
 	}()
 	var fastEmpty bool
@@ -128,7 +128,7 @@ func (s *PolicySuite) TestDropTierClearsCachedTierWithoutTouchingOtherOrgsOrDeci
 	<-emptyDone
 	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org), "empty and nil DropTier leave the cache intact")
 
-	t.enforcer.DropTier(s.org)
+	t.enforcer.DropTier(s.org, "tier-b")
 
 	admitted, err := t.enforcer.Attribute(s.ctx, s.app)
 	s.Require().NoError(err)
@@ -151,7 +151,7 @@ func (s *PolicySuite) TestDropTierWakesMoneyStandingsOnTrackedOrganizationOnly()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: closedTier}))
 	before := enforcer.front.standings.Load()
 
-	enforcer.DropTier(s.org)
+	enforcer.DropTier(s.org, closedTier)
 
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
@@ -169,7 +169,7 @@ func (s *PolicySuite) TestDropTierWakesMoneyStandingsOnTrackedOrganizationOnly()
 		<-enforcer.money.kickLimits
 	}
 
-	enforcer.DropTier("org-untracked-" + uuid.NewString())
+	enforcer.DropTier("org-untracked-"+uuid.NewString(), "tier-b")
 	s.Empty(enforcer.money.kick)
 	(*money)(nil).tierChanged(s.org)
 	offMoney := &money{
@@ -182,9 +182,61 @@ func (s *PolicySuite) TestDropTierWakesMoneyStandingsOnTrackedOrganizationOnly()
 	enforcer.money.tierChanged("")
 	s.Empty(enforcer.money.kick)
 
-	enforcer.DropTier(s.org)
+	enforcer.DropTier(s.org, "tier-other")
 	s.Len(enforcer.money.kick, 1)
 	s.Empty(enforcer.money.kickLimits)
+}
+
+func (s *PolicySuite) TestDropTierSkipsWhenCachedTierMatchesExpectedAndDropsOtherwise() {
+	t := s.tiered()
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
+	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-other"}))
+
+	t.enforcer.tiersMu.Lock()
+	genBefore := t.enforcer.tierGen
+	t.enforcer.tiersMu.Unlock()
+
+	t.enforcer.DropTier(s.org, "tier-a")
+	t.enforcer.tiersMu.Lock()
+	genAfterMatch := t.enforcer.tierGen
+	t.enforcer.tiersMu.Unlock()
+	s.Equal(genBefore, genAfterMatch, "matching expected tier must not bump tierGen")
+	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org), "matching expected tier must keep cached tier")
+
+	// Empty expected drops even when cached tier is empty.
+	emptyOrg := "org-empty-" + uuid.NewString()
+	s.Require().Equal("", t.enforcer.tier(s.ctx, emptyOrg))
+	t.enforcer.DropTier(emptyOrg, "")
+	t.enforcer.tiersMu.Lock()
+	genAfterEmptyExpected := t.enforcer.tierGen
+	t.enforcer.tiersMu.Unlock()
+	s.Equal(genBefore+1, genAfterEmptyExpected, "empty expected drops even an empty cached tier")
+
+	// Uncached org with non-empty expected bumps tierGen so concurrent empty reads discard.
+	unseenOrg := "org-unseen-" + uuid.NewString()
+	t.enforcer.DropTier(unseenOrg, "tier-b")
+	t.enforcer.tiersMu.Lock()
+	genAfterUncached := t.enforcer.tierGen
+	t.enforcer.tiersMu.Unlock()
+	s.Equal(genBefore+2, genAfterUncached, "uncached org bumps tierGen")
+
+	// Mismatched expected drops cache and reads the updated Postgres tier.
+	t.enforcer.DropTier(s.org, "tier-b")
+	s.Equal("tier-other", t.enforcer.tier(s.ctx, s.org))
+
+	// Matching expected tier also avoids waking the money loop.
+	enforcer := s.billed(func(settings *Settings) { settings.Fresh, settings.Idle = time.Hour, time.Hour })
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.read(enforcer.Enforcer, s.org)
+	enforcer.money.stop()
+	for len(enforcer.money.kick) > 0 {
+		<-enforcer.money.kick
+	}
+	enforcer.DropTier(s.org, openTier)
+	s.Empty(enforcer.money.kick)
+	enforcer.DropTier(s.org, closedTier)
+	s.Len(enforcer.money.kick, 1)
 }
 
 // pauseTierReadHook holds matching SELECT queries on organizations after Postgres answers
@@ -289,7 +341,7 @@ func (s *PolicySuite) TestInFlightTierReadOverlappingDropTierDiscardsStaleResult
 	}
 
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: closedTier}))
-	enforcer.DropTier(s.org)
+	enforcer.DropTier(s.org, closedTier)
 	close(gate)
 
 	var got attrResult
@@ -371,7 +423,7 @@ func (s *PolicySuite) TestInFlightTierReadExhaustingRetriesDoesNotCacheStaleResu
 		if attempt == maxTierReadAttempts-1 {
 			s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-d"}))
 		}
-		t.enforcer.DropTier(s.org)
+		t.enforcer.DropTier(s.org, "")
 		close(gate)
 	}
 
@@ -403,7 +455,7 @@ func (s *PolicySuite) TestInFlightTierReadExhaustingRetriesDoesNotCacheStaleResu
 		if attempt == maxTierReadAttempts-1 {
 			s.Require().NoError(t.store.Close())
 		}
-		t.enforcer.DropTier(s.org)
+		t.enforcer.DropTier(s.org, "")
 		close(gate)
 	}
 	select {

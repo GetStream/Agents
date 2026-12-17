@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,12 +25,19 @@ import (
 // actor claims, OpenAPI tags/security, and organization/app upserts.
 type ManageSuite struct {
 	RouterSuite
-	staff   *testClient
-	actorID string
+	staff         *testClient
+	actorID       string
+	selectOrgHook *pauseManageOrgSelectHook
 }
 
 func TestManageSuite(t *testing.T) {
 	runSuite(t, new(ManageSuite))
+}
+
+func (s *ManageSuite) SetupSuite() {
+	s.selectOrgHook = &pauseManageOrgSelectHook{}
+	s.queryHooks = append(s.queryHooks, s.selectOrgHook)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ManageSuite) SetupTest() {
@@ -290,9 +296,24 @@ func (s *ManageSuite) TestAnOrganizationPutWithoutATierKeepsTheStoredOne() {
 }
 
 type pauseManageOrgSelectHook struct {
+	mu               sync.Mutex
 	orgID            string
-	armed            atomic.Bool
+	armed            bool
 	entered, release chan struct{}
+}
+
+func (h *pauseManageOrgSelectHook) arm(orgID string) (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	h.mu.Lock()
+	h.orgID, h.armed, h.entered, h.release = orgID, true, entered, release
+	h.mu.Unlock()
+	return entered, release
+}
+
+func (h *pauseManageOrgSelectHook) disarm() {
+	h.mu.Lock()
+	h.armed = false
+	h.mu.Unlock()
 }
 
 func (h *pauseManageOrgSelectHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
@@ -300,15 +321,20 @@ func (h *pauseManageOrgSelectHook) BeforeQuery(ctx context.Context, _ *bun.Query
 }
 
 func (h *pauseManageOrgSelectHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if !strings.Contains(event.Query, "SELECT") || !strings.Contains(event.Query, h.orgID) {
+	h.mu.Lock()
+	armed, orgID, entered, release := h.armed, h.orgID, h.entered, h.release
+	if armed && strings.Contains(event.Query, "SELECT") && strings.Contains(event.Query, orgID) {
+		h.armed = false
+	} else {
+		armed = false
+	}
+	h.mu.Unlock()
+	if !armed {
 		return
 	}
-	if !h.armed.CompareAndSwap(true, false) {
-		return
-	}
-	close(h.entered)
+	close(entered)
 	select {
-	case <-h.release:
+	case <-release:
 	case <-time.After(5 * time.Second):
 	}
 }
@@ -318,15 +344,12 @@ func (s *ManageSuite) TestAnOrganizationPutWithoutATierDoesNotOverwriteConcurren
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
 		UpsertOrganizationRequest{Name: "Acme", Tier: "tier-a"}, nil))
 
-	hook := &pauseManageOrgSelectHook{
-		orgID:   orgID,
-		entered: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	hook.armed.Store(true)
-	s.store.GlobalDB().AddQueryHook(hook)
+	entered, hookRelease := s.selectOrgHook.arm(orgID)
 	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(hook.release) }) }
+	release := func() {
+		s.selectOrgHook.disarm()
+		releaseOnce.Do(func() { close(hookRelease) })
+	}
 	s.T().Cleanup(release)
 
 	type putResult struct {
@@ -342,7 +365,7 @@ func (s *ManageSuite) TestAnOrganizationPutWithoutATierDoesNotOverwriteConcurren
 	}()
 
 	select {
-	case <-hook.entered:
+	case <-entered:
 	case <-time.After(5 * time.Second):
 		s.FailNow("expected management PUT to read the stored organization before upserting")
 	}

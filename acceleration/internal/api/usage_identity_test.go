@@ -722,6 +722,48 @@ func (s *ProxiedUsageSuite) TestAProxyClaimWithoutOrganizationIDIgnoresOrganizat
 	s.Empty(tier)
 }
 
+func (s *ProxiedUsageSuite) TestARetriedSetTierAfterLostCommitReplyDropsStaleEnforcerTier() {
+	ctx := context.Background()
+	callerA := s.proxiedClientWith(auth.TokenClaims{
+		Kind: auth.KindAuthenticated, UserID: s.utils.uuid(), APIKey: s.app.key, OrganizationTier: "tier-a",
+	}, user)
+	first := searchedBy(&s.RouterSuite, callerA)
+	s.Equal("tier-a", first.OrganizationTier)
+	admitted, err := s.enforcer.Attribute(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("tier-a", admitted.OrganizationTier)
+
+	// Simulate Postgres already holding tier-b (lost commit reply or cross-pod write) while Enforcer caches tier-a.
+	_, err = s.store.GlobalDB().NewUpdate().Model((*store.Organization)(nil)).
+		Set("tier = ?", "tier-b").
+		Where("id = ?", s.app.organization.ID).
+		Exec(ctx)
+	s.Require().NoError(err)
+
+	callerB := s.proxiedClientWith(auth.TokenClaims{
+		Kind: auth.KindAuthenticated, UserID: s.utils.uuid(), APIKey: s.app.key, OrganizationTier: "tier-b",
+	}, user)
+	retried := searchedBy(&s.RouterSuite, callerB)
+	s.Equal("tier-b", retried.OrganizationTier)
+	admitted, err = s.enforcer.Attribute(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("tier-b", admitted.OrganizationTier)
+
+	// Clear store.tiered (as after 1m tierTTL expiry) while Enforcer already caches tier-b:
+	// SetTier checks PG (checked=true), and DropTier(..., "tier-b") keeps Enforcer's cache intact.
+	s.Require().NoError(s.store.Organizations.Upsert(ctx, &store.Organization{ID: s.app.organization.ID, Name: s.app.organization.Name, Tier: "tier-b"}))
+	serverCallerB := s.proxiedClientWith(auth.TokenClaims{
+		Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-b",
+	}, server)
+	s.Require().Equal(http.StatusOK, serverCallerB.do(http.MethodGet, "/v1/agents/configs", nil, nil))
+	s.failFirstQueries(s.app.organization.ID, 1)
+	admitted, err = s.enforcer.Attribute(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("tier-b", admitted.OrganizationTier)
+	s.EqualValues(1, s.failing.left.Load(), "DropTier with matching expected tier must keep Enforcer's cached tier")
+	s.failing.value.Store(nil)
+}
+
 type ProxiedTierSuite struct {
 	RouterSuite
 }
