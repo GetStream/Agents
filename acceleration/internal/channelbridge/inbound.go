@@ -2,6 +2,7 @@ package channelbridge
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,8 +12,10 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -279,7 +282,7 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 	}
 	target, err := b.openThread(ctx, thread, config, inbound)
 	if err != nil {
-		return err
+		return b.personGone(ctx, thread, inbound, err)
 	}
 	// The row's last attempt writes the message without a photo Stream Chat keeps failing.
 	media, err := b.upload(ctx, target, thread, inbound.Media, files, message.Attempts > len(b.inboundRetries), log)
@@ -328,7 +331,7 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 	// rebuilds it.
 	written, err := b.writeInto(ctx, target, thread, inbound, id, uploaded, config.Moderation)
 	if err != nil && !conversation.AlreadyWritten(err) {
-		return err
+		return b.personGone(ctx, thread, inbound, err)
 	}
 	log.Info("an inbound message is written into its thread channel", "message", id)
 	b.reopenWindow(ctx, thread, log)
@@ -396,6 +399,24 @@ func inboundMessageID(channelID, providerMessageID string) string {
 	}
 	sum := sha256.Sum256([]byte(providerMessageID))
 	return channelID + "=" + hex.EncodeToString(sum[:])
+}
+
+// personGone moves the thread's person to a new Stream user when Chat refused their user as
+// deleted or deactivated, which it never writes again (update_users.go: «user <id> was
+// deleted»), and returns an error the next attempt tries again on, as the new user. Any other
+// error is returned as it is.
+func (b *Bridge) personGone(ctx context.Context, thread store.ChannelThread, message core.InboundMessage, err error) error {
+	var refused *getstream.StreamError
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusNotFound || message.AuthorID != thread.ThreadKey ||
+		(!strings.Contains(refused.Message, " was deleted") && !strings.Contains(refused.Message, " was deactivated")) {
+		return err
+	}
+	if _, err := b.store.ChannelThreads.SetPersonSalt(ctx, thread.ChannelID, thread.PersonSalt, rand.Text()); err != nil {
+		return err
+	}
+	b.logger.Info("Chat refused a thread's person as removed: they write as a new user from now on", "connector", thread.ConnectorID,
+		"app_id", thread.CustomerID, "channel", thread.ChannelID)
+	return stack.Wrap(errors.New("channelbridge: the thread's person was a removed Chat user; tried again as a new one"))
 }
 
 // refusedForGood is whether Stream Chat answered a write with a refusal a later attempt gets
