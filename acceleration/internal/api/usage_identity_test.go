@@ -828,18 +828,27 @@ func (s *ProxiedTierSuite) TestANewOrganizationsFirstRequestSendsClaimedTierToSt
 
 	hook := &pauseAPIOrganizationHook{}
 	s.store.GlobalDB().AddQueryHook(hook)
-	entered, release := hook.armBefore("EXCLUDED.name")
+	entered, release := hook.armBefore("EXCLUDED.tier")
 	s.T().Cleanup(func() {
 		hook.mu.Lock()
 		hook.beforeArmed = false
 		hook.mu.Unlock()
 	})
+	var joinedBeforeSetTier string
+	attrDone := make(chan struct{})
 	go func() {
+		defer close(attrDone)
 		select {
 		case <-entered:
-			select {
-			case <-firstStandingSeen:
-			case <-time.After(5 * time.Second):
+			admitted, attrErr := s.enforcer.Attribute(s.T().Context(), appID)
+			if attrErr == nil {
+				joinedBeforeSetTier = admitted.OrganizationID
+			}
+			if joinedBeforeSetTier != "" {
+				select {
+				case <-firstStandingSeen:
+				case <-time.After(5 * time.Second):
+				}
 			}
 			close(release)
 		case <-time.After(5 * time.Second):
@@ -853,6 +862,13 @@ func (s *ProxiedTierSuite) TestANewOrganizationsFirstRequestSendsClaimedTierToSt
 	caller := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, apiKey: "key", kind: server, token: tok}
 	resp := s.answered(caller, http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"}, http.StatusOK)
 	s.Equal(balanceLow, resp.Header.Get(headerBalanceWarning))
+
+	select {
+	case <-attrDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected SetTier query hook to complete")
+	}
+	s.Empty(joinedBeforeSetTier)
 
 	select {
 	case <-firstStandingSeen:
