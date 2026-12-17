@@ -782,8 +782,8 @@ func unknownConnector(id string) APIError {
 	return invalidRequest(fmt.Sprintf("the connector with ID %q does not exist", quote.Value(id))).Because("no such connector")
 }
 
-// unseenConnector answers a missing definition as an unknown connector, since an app that lost
-// internal_connectors no longer sees an internal connector it still has connections to.
+// unseenConnector turns a missing definition into a not-found, since an app without
+// internal_connectors cannot see an internal connector it still has connections to.
 func unseenConnector(err error, connectorID string) error {
 	return apierr.UnknownOr(err, store.ErrNoConnectorDefinition, apierr.ConnectorNotFound(quote.Value(connectorID)))
 }
