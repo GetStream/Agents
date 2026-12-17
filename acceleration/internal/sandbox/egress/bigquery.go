@@ -135,12 +135,17 @@ func queryObject(raw []byte) (map[string]json.RawMessage, error) {
 // token's echoes in pairs replaced by the placeholder's, is in a refusedDryRun's said alone. The answer takes room
 // as it is read, and room gives back all it took when the dry run ends.
 func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members map[string]json.RawMessage, authorization string,
-	pairs []string, room *dryRunRoom) error {
+	pairs []string) error {
+	room := &dryRunRoom{bodies: p.bodies, owner: t.owner, held: checkShare(r)}
 	defer room.giveBack()
 	members["dryRun"] = json.RawMessage("true")
 	body, err := json.Marshal(members)
 	if err != nil {
 		return errors.New("a jobs.query request the proxy cannot encode again")
+	}
+	// The copy is held until the dry run ends, so it takes room at its real size before it is sent.
+	if !room.take(int64(len(body))) {
+		return noRoom{full: room.full, what: "copy of the body"}
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.dryRunTimeout)
 	defer cancel()
@@ -161,8 +166,8 @@ func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members 
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(roomFor{reader: io.LimitReader(response.Body, maxDryRunAnswer), room: room})
-	if room.full != roomLeft {
-		return errNoRoom
+	if none, ok := errors.AsType[noRoom](err); ok {
+		return none
 	}
 	if response.StatusCode != http.StatusOK {
 		return refusedDryRun{status: response.StatusCode, said: said(raw, pairs)}
@@ -214,8 +219,16 @@ func (d *dryRunRoom) giveBack() {
 	}
 }
 
-// errNoRoom ends the read of a dry run's answer that the budget of kept bodies has no room for.
-var errNoRoom = errors.New("egress: the kept-body budget has no room for the dry run's answer")
+// noRoom is a dry run whose copy of the body or whose answer found no room in the budget of kept bodies. full says
+// which limit refused it, for the sandbox's answer.
+type noRoom struct {
+	full room
+	what string
+}
+
+func (e noRoom) Error() string {
+	return "the kept-body budget has no room for the dry run's " + e.what
+}
 
 // roomFor reads a dry run's answer and takes room for each part it reads, so a small answer takes little room.
 type roomFor struct {
@@ -226,7 +239,7 @@ type roomFor struct {
 func (f roomFor) Read(p []byte) (int, error) {
 	n, err := f.reader.Read(p)
 	if n > 0 && !f.room.take(int64(n)) {
-		return 0, errNoRoom
+		return 0, noRoom{full: f.room.full, what: "answer"}
 	}
 	return n, err
 }

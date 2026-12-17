@@ -388,9 +388,15 @@ func (s *ProxySuite) TestACheckedBodyGivesItsShareBackOnceItReachedTheHost() {
 	}
 }
 
+// sqlCheckQuery is the SQL of sqlCheckBody.
+var sqlCheckQuery = "SELECT 1 -- " + strings.Repeat("x", 10000-24)
+
 // sqlCheckBody is a jobs.query body of 10,000 bytes, so the room a SQL check takes for its body, for the dry run's copy
 // of it and for the dry run's answer each show in the budget.
-var sqlCheckBody = `{"query":"SELECT 1 -- ` + strings.Repeat("x", 10000-24) + `"}`
+var sqlCheckBody = `{"query":"` + sqlCheckQuery + `"}`
+
+// sqlCheckCopy is the dry run's copy of sqlCheckBody that BigQuery gets: the same query with dryRun true.
+var sqlCheckCopy = `{"dryRun":true,"query":"` + sqlCheckQuery + `"}`
 
 // dryRunAnswer is a dry run's answer of 3,000 bytes that says statementType.
 func dryRunAnswer(statementType string) string {
@@ -400,11 +406,24 @@ func dryRunAnswer(statementType string) string {
 
 // sendSQLCheck sends sqlCheckBody in a tunnel of the test's sandbox and returns the tunnel, whose answer the caller reads.
 func (s *ProxySuite) sendSQLCheck() (*tls.Conn, *bufio.Reader) {
-	conn := s.tunnelFor(s.credential, "bigquery.github.test", &tls.Config{})
+	return s.sendSQLCheckAs(s.credential, "Bearer "+s.placeholder, false)
+}
+
+// sendSQLCheckAs is sendSQLCheck in a tunnel of credential's, with authorization when it is not "", and with no length
+// when chunked.
+func (s *ProxySuite) sendSQLCheckAs(credential, authorization string, chunked bool) (*tls.Conn, *bufio.Reader) {
+	conn := s.tunnelFor(credential, "bigquery.github.test", &tls.Config{})
 	s.Require().NoError(conn.SetDeadline(time.Now().Add(30 * time.Second)))
-	_, err := fmt.Fprintf(conn, "POST /bigquery/v2/projects/p/queries HTTP/1.1\r\nHost: bigquery.github.test\r\n"+
-		"Authorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-		s.placeholder, len(sqlCheckBody), sqlCheckBody)
+	header := ""
+	if authorization != "" {
+		header = "Authorization: " + authorization + "\r\n"
+	}
+	framed := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(sqlCheckBody), sqlCheckBody)
+	if chunked {
+		framed = fmt.Sprintf("Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n", len(sqlCheckBody), sqlCheckBody)
+	}
+	_, err := fmt.Fprintf(conn, "POST /bigquery/v2/projects/p/queries HTTP/1.1\r\nHost: bigquery.github.test\r\n%s"+
+		"Content-Type: application/json\r\n%s", header, framed)
 	s.Require().NoError(err)
 	return conn, bufio.NewReader(conn)
 }
@@ -445,7 +464,7 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 		{name: "a dry run whose sandbox hangs up", status: http.StatusOK, answer: dryRunAnswer("SELECT"), hangUp: true},
 	}
 	for _, end := range ends {
-		arrived, next := make(chan struct{}, 1), make(chan struct{})
+		arrived, next := make(chan string, 1), make(chan struct{})
 		s.answering(func(w http.ResponseWriter, r *http.Request) {
 			sent, _ := io.ReadAll(r.Body)
 			if !strings.Contains(string(sent), `"dryRun":true`) {
@@ -456,7 +475,7 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 			w.WriteHeader(end.status)
 			_, _ = io.WriteString(w, end.answer[:first])
 			_ = http.NewResponseController(w).Flush()
-			arrived <- struct{}{}
+			arrived <- string(sent)
 			select {
 			case <-next:
 				if end.finish != nil {
@@ -469,14 +488,16 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 		s.serve(proxy)
 
 		conn, answers := s.sendSQLCheck()
+		var sent string
 		select {
-		case <-arrived:
+		case sent = <-arrived:
 		case <-time.After(10 * time.Second):
 			s.FailNow("the dry run did not reach BigQuery", end.name)
 		}
 
-		s.Eventually(func() bool { return proxy.KeptBodies() == 2*body+first }, 5*time.Second, time.Millisecond,
-			"%s: the check holds its body, the dry run's copy and the answer read so far", end.name)
+		s.Equal(sqlCheckCopy, sent, end.name)
+		s.Eventually(func() bool { return proxy.KeptBodies() == body+int64(len(sent))+first }, 5*time.Second, time.Millisecond,
+			"%s: the check holds its body, the copy BigQuery got and the answer read so far", end.name)
 		switch {
 		case end.hangUp:
 			_ = conn.Close()
@@ -505,7 +526,8 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 // A check that fits to the byte goes through. On the base (02114beb6) each of these went through.
 func (s *ProxySuite) TestASQLCheckWhoseDryRunFindsNoRoomGetsTheBudgetsRefusal() {
 	stalled := s.checkedRequests()[1]
-	body, answer := int64(len(sqlCheckBody)), int64(len(dryRunAnswer("SELECT")))
+	// withCopy is the body and the dry run's copy of it that BigQuery gets.
+	withCopy, answer := int64(len(sqlCheckBody)+len(sqlCheckCopy)), int64(len(dryRunAnswer("SELECT")))
 	cases := []struct {
 		name string
 		// share is the sandbox's share; whole, when not 0, the whole budget, with another body of the sandbox held.
@@ -515,16 +537,16 @@ func (s *ProxySuite) TestASQLCheckWhoseDryRunFindsNoRoomGetsTheBudgetsRefusal() 
 		// reached is how many requests BigQuery got: the dry run, then the query.
 		reached int
 	}{
-		{name: "a check that fits its share to the byte", share: 2*body + answer, status: http.StatusOK, reached: 2},
-		{name: "a copy past the sandbox's share", share: 2*body - 1, status: http.StatusTooManyRequests,
-			refusal: shareAnswer(int(2*body - 1)), reached: 0},
-		{name: "an answer past the sandbox's share", share: 2*body + answer - 1, status: http.StatusTooManyRequests,
-			refusal: shareAnswer(int(2*body + answer - 1)), reached: 1},
-		{name: "a check that fits the whole budget to the byte", share: 8 << 20, whole: keptBody + 2*body + answer,
+		{name: "a check that fits its share to the byte", share: withCopy + answer, status: http.StatusOK, reached: 2},
+		{name: "a copy past the sandbox's share", share: withCopy - 1, status: http.StatusTooManyRequests,
+			refusal: shareAnswer(int(withCopy - 1)), reached: 0},
+		{name: "an answer past the sandbox's share", share: withCopy + answer - 1, status: http.StatusTooManyRequests,
+			refusal: shareAnswer(int(withCopy + answer - 1)), reached: 1},
+		{name: "a check that fits the whole budget to the byte", share: 8 << 20, whole: keptBody + withCopy + answer,
 			status: http.StatusOK, reached: 2},
-		{name: "a copy past the whole budget", share: 8 << 20, whole: keptBody + 2*body - 1,
+		{name: "a copy past the whole budget", share: 8 << 20, whole: keptBody + withCopy - 1,
 			status: http.StatusServiceUnavailable, refusal: routerBudgetAnswer, reached: 0},
-		{name: "an answer past the whole budget", share: 8 << 20, whole: keptBody + 2*body + answer - 1,
+		{name: "an answer past the whole budget", share: 8 << 20, whole: keptBody + withCopy + answer - 1,
 			status: http.StatusServiceUnavailable, refusal: routerBudgetAnswer, reached: 1},
 	}
 	for _, c := range cases {
@@ -563,8 +585,8 @@ func (s *ProxySuite) TestASQLCheckWhoseDryRunFindsNoRoomGetsTheBudgetsRefusal() 
 	}
 }
 
-// TestASQLCheckWhoseConnectionGivesNoTokenGivesItsRoomBack: the room a SQL check takes for the dry run's copy goes
-// back when the check ends before its dry run, as when the connection gives no token.
+// TestASQLCheckWhoseConnectionGivesNoTokenGivesItsRoomBack: a SQL check that ends before its dry run, as when the
+// connection gives no token, sends BigQuery nothing and gives its body's room back.
 func (s *ProxySuite) TestASQLCheckWhoseConnectionGivesNoTokenGivesItsRoomBack() {
 	fake := s.readBigQuery()
 	s.fail(errors.New("the provider is down"))
@@ -604,5 +626,68 @@ func (s *ProxySuite) TestChecksThatFitAnswerAsOnBase() {
 		s.Equal(http.StatusOK, status, c.name)
 		s.Equal(answers[c.name], answer, c.name)
 		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond, c.name)
+	}
+}
+
+// TestSQLChecksAtOnceHoldRoomForTheCopiesBigQueryGot: while their dry runs wait, SQL checks sent at once in one sandbox
+// each hold room for their body and for the copy BigQuery got. A body with no length takes 1 MiB, and its copy takes
+// only its own size, so five small ones still fit the sandbox's share and all go through, as they did before.
+func (s *ProxySuite) TestSQLChecksAtOnceHoldRoomForTheCopiesBigQueryGot() {
+	s.readBigQuery()
+	rows := []struct {
+		name   string
+		checks int
+		// chunked sends each body with no length; share is the room each body takes.
+		chunked bool
+		share   int64
+	}{
+		{name: "bodies with a length", checks: 4, share: int64(len(sqlCheckBody))},
+		{name: "bodies with no length", checks: 5, chunked: true, share: keptBody},
+	}
+	for _, row := range rows {
+		arrived, release := make(chan string, row.checks), make(chan struct{})
+		s.answering(func(w http.ResponseWriter, r *http.Request) {
+			sent, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(sent), `"dryRun":true`) {
+				_, _ = io.WriteString(w, `{"kind":"bigquery#queryResponse","jobComplete":true,"rows":[]}`)
+				return
+			}
+			arrived <- string(sent)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			_, _ = io.WriteString(w, dryRunAnswer("SELECT"))
+		})
+		proxy := s.newProxy(s.store)
+		s.serve(proxy)
+
+		var answers []*bufio.Reader
+		var copies int64
+		for range row.checks {
+			_, answer := s.sendSQLCheckAs(s.credential, "Bearer "+s.placeholder, row.chunked)
+			answers = append(answers, answer)
+			select {
+			case sent := <-arrived:
+				copies += int64(len(sent))
+			case <-time.After(10 * time.Second):
+				s.FailNow("a dry run did not reach BigQuery", "%s: check %d", row.name, len(answers))
+			}
+		}
+
+		s.Equal(int64(row.checks*len(sqlCheckCopy)), copies, row.name)
+		s.Eventually(func() bool { return proxy.KeptBodies() == int64(row.checks)*row.share+copies }, 5*time.Second,
+			time.Millisecond, "%s: the checks hold their bodies and the copies BigQuery got", row.name)
+		close(release)
+		for _, answer := range answers {
+			response, err := http.ReadResponse(answer, nil)
+			s.Require().NoError(err, row.name)
+			got, _ := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			s.Equal(http.StatusOK, response.StatusCode, row.name)
+			s.Equal(`{"kind":"bigquery#queryResponse","jobComplete":true,"rows":[]}`, string(got), row.name)
+		}
+		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
+			"%s: the checks give all their room back", row.name)
 	}
 }

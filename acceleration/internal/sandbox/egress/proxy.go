@@ -532,14 +532,6 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			p.refuseWrite(w, r, t, logger, record.readsSQL(host), why)
 			return
 		}
-		// The members read from the body are the dry run's copy of the request, held until the dry run ends, so they
-		// take room as the body did.
-		dryRun := &dryRunRoom{bodies: p.bodies, owner: t.owner, held: checkShare(r)}
-		defer dryRun.giveBack()
-		if query != nil && !dryRun.take(checkShare(r)) {
-			p.refuseBody(w, r, t, logger, dryRun.full)
-			return
-		}
 		// A host's GOAWAY can leave the request unprocessed; a body kept in memory lets Go send it again.
 		release := p.resendable(r, t.owner)
 		defer release()
@@ -563,7 +555,7 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		}
 		grant, form, placed := record.placed(host, r.Header.Get("Authorization"))
 		if !placed {
-			if err := p.selectsOrRefuse(w, r, t, logger, query, r.Header.Get("Authorization"), nil, dryRun); err != nil {
+			if err := p.selectsOrRefuse(w, r, t, logger, query, r.Header.Get("Authorization"), nil); err != nil {
 				return
 			}
 			sent, done := counted(w, t.label, r.Method, decisionGrantedNoToken)
@@ -599,7 +591,7 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		// An echo of the whole Authorization value in base64 holds the token at another
 		// alignment than the token's own base64.
 		pairs = append(pairs, wholeInBase64(form.scheme+" "+form.credential(token), form.scheme+" "+form.credential(grant.Placeholder))...)
-		if err := p.selectsOrRefuse(w, r, t, logger, query, form.scheme+" "+form.credential(token), pairs, dryRun); err != nil {
+		if err := p.selectsOrRefuse(w, r, t, logger, query, form.scheme+" "+form.credential(token), pairs); err != nil {
 			return
 		}
 		sent, done := counted(w, t.label, r.Method, decisionToken)
@@ -694,13 +686,13 @@ func (p *Proxy) refuseWrite(w http.ResponseWriter, r *http.Request, t tunnel, lo
 // the dry run, which can take dryRunTimeout: a grant that ended meanwhile sends nothing on. An answer the budget of
 // kept bodies has no room for gets the budget's refusal, as a body past it does.
 func (p *Proxy) selectsOrRefuse(w http.ResponseWriter, r *http.Request, t tunnel, logger *slog.Logger,
-	query map[string]json.RawMessage, authorization string, pairs []string, room *dryRunRoom) error {
+	query map[string]json.RawMessage, authorization string, pairs []string) error {
 	if query == nil {
 		return nil
 	}
-	if err := p.selects(r.Context(), r, t, query, authorization, pairs, room); err != nil {
-		if errors.Is(err, errNoRoom) {
-			p.refuseBody(w, r, t, logger, room.full)
+	if err := p.selects(r.Context(), r, t, query, authorization, pairs); err != nil {
+		if none, ok := errors.AsType[noRoom](err); ok {
+			p.refuseBody(w, r, t, logger, none.full)
 			return err
 		}
 		p.refuseWrite(w, r, t, logger.With("why", err.Error()), true, err)
