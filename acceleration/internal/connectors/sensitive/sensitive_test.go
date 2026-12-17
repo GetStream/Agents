@@ -432,3 +432,30 @@ func (s *SensitiveSuite) TestTheAgentWithTheWildcardIsTheOneNamed() {
 	s.False(ok)
 	s.True(strings.HasSuffix(message, `, or grant the agent "child"'s "notes" only its read-only tools, by name: "read_doc"`), message)
 }
+
+// An agent with two wildcard bindings in a parent and child set gets one way out for each.
+func (s *SensitiveSuite) TestEachWildcardBindingOfOneAgentInASetNamesItsOwnWayOut() {
+	crm, reports := salesforceBinding("*"), salesforceBinding("so*")
+	crm.Name, reports.Name = "crm", "reports"
+
+	message, ok, err := GraphComplaint(s.T().Context(), manifests{"salesforce": s.salesforce}, "customer", []store.AgentConfig{
+		configOf("parent", crm, reports), configOf("child", salesforceBinding("find"))})
+	s.Require().NoError(err)
+
+	s.False(ok)
+	s.True(strings.HasSuffix(message, `, or grant the agent "parent"'s "crm" only its read-only tools, by name: `+salesforceHint+
+		`, or grant the agent "parent"'s "reports" only its read-only tools, by name: `+salesforceHint), message)
+}
+
+// Each source of a connector can list read-only tools, and a later one can add a tool an earlier one lacks.
+func (s *SensitiveSuite) TestAReadOnlyToolOfALaterSourceIsNamedToo() {
+	manifest := core.Manifest{ID: "two", Sensitive: true, ToolSources: []core.SourceRule{
+		{Kind: core.SourceKindMCP, Outbound: new(false), ReadOnlyTools: []string{"list"}},
+		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"list", "peek"}}}}
+	binding := salesforceBinding("*")
+	binding.Name, binding.ConnectorID = "two", "two"
+
+	message, _ := s.complaint(configOf("support", binding), manifests{"two": manifest})
+
+	s.True(strings.HasSuffix(message, `, or grant "two" only its read-only tools, by name: "list", "peek"`), message)
+}
