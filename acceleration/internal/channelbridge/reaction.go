@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
@@ -170,6 +171,38 @@ func whatsAppContext(body []byte, wamid string) string {
 			for _, message := range change.Value.Messages {
 				if message.ID == wamid {
 					return message.Context.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// whatsAppProfileName is the WhatsApp profile name Meta sends with the sender's messages
+// (value.contacts[].profile.name for the contact whose wa_id is from), "" when it sends none.
+func whatsAppProfileName(body []byte, from string) string {
+	var event struct {
+		Entry []struct {
+			Changes []struct {
+				Value struct {
+					Contacts []struct {
+						WAID    string `json:"wa_id"`
+						Profile struct {
+							Name string `json:"name"`
+						} `json:"profile"`
+					} `json:"contacts"`
+				} `json:"value"`
+			} `json:"changes"`
+		} `json:"entry"`
+	}
+	if json.Unmarshal(body, &event) != nil {
+		return ""
+	}
+	for _, entry := range event.Entry {
+		for _, change := range entry.Changes {
+			for _, contact := range change.Value.Contacts {
+				if contact.WAID == from {
+					return strings.TrimSpace(contact.Profile.Name)
 				}
 			}
 		}
