@@ -12,6 +12,7 @@ package channelbridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1109,6 +1110,11 @@ func (b *Bridge) openThread(ctx context.Context, thread store.ChannelThread, con
 	}
 	author := thread.AuthorUserID(message.AuthorID)
 	name, agentName := message.AuthorID, config.Name
+	// The WhatsApp number stays in the Router: Chat gets an opaque user id and a name that is no
+	// number.
+	if thread.ConnectorID == store.WhatsAppConnector {
+		name = cmp.Or(whatsAppProfileName(message.Raw, message.AuthorID), "WhatsApp contact")
+	}
 	// The agent of a thread channel writes as a user of the channel's own id: the
 	// conversation held on the channel writes as support_agent_id. The message hook finds
 	// the session answering in the channel by its conversation (Manager.ByConversationWhere).

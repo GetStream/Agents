@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -722,5 +723,33 @@ func (s *WhatsAppChannelSuite) TestAMessageTheBridgeCannotCarryShowsAsAPlacehold
 
 	for _, text := range []string{"[voice message]", "[sticker]", "[location]", "[contact card]", "[unsupported message]", "[video]"} {
 		s.Equal(person(thread), s.writtenText(thread, text)["user_id"], text)
+	}
+}
+
+// Defect: the person's Chat user was named by their phone number, so the number left the Router
+// for Chat (the design keeps it in the Router; Chat gets an opaque id). The user is named by the
+// WhatsApp profile name Meta sends, else «WhatsApp contact».
+func (s *WhatsAppChannelSuite) TestThePersonsChatUserIsNotNamedByTheirNumber() {
+	named, unnamed := s.digits(), s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, named, "Hi")))
+	message := s.text(unnamed, "Hi")
+	raw, err := json.Marshal(map[string]any{"object": "whatsapp_business_account", "entry": []map[string]any{{
+		"id": "102290129340398", "changes": []map[string]any{{"field": "messages", "value": map[string]any{
+			"messaging_product": "whatsapp",
+			"metadata":          map[string]any{"display_phone_number": "15550783881", "phone_number_id": s.unit},
+			"messages":          []map[string]any{message},
+		}}},
+	}}})
+	s.Require().NoError(err)
+	s.Require().Equal(http.StatusOK, s.deliver(raw))
+
+	for number, want := range map[string]string{named: "Sheena Nelson", unnamed: "WhatsApp contact"} {
+		thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(number))
+		s.Require().NoError(err)
+		s.writtenText(thread, "Hi")
+		user, ok := s.chat.User(person(thread))
+		s.Require().True(ok)
+		s.Equal(want, user["name"], number)
+		s.NotContains(fmt.Sprint(user), number)
 	}
 }
