@@ -344,3 +344,113 @@ func TestATeamOfFiftyNineCharactersIsRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"team:" + team}, principal.UsageCategories)
 }
+
+func TestTheProxyNamesTheOrganizationTier(t *testing.T) {
+	maxTier := strings.Repeat("a", 64)
+	for _, row := range []struct {
+		name  string
+		claim string
+		want  string
+	}{
+		{"verified", "verified", "verified"},
+		{"not-verified", "not-verified", "not-verified"},
+		{"trimmed", " pro ", "pro"},
+		{"allowed punctuation", "enterprise.eu-1:v2", "enterprise.eu-1:v2"},
+		{"64 characters", maxTier, maxTier},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tok, err := SignTokenHS256("k1", proxyUsageSecret, TokenClaims{
+				Kind:             KindServer,
+				OrganizationID:   "7",
+				AppID:            "42",
+				OrganizationTier: row.claim,
+				ExpiresAt:        time.Now().Add(time.Hour),
+			})
+			require.NoError(t, err)
+			r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
+			r.Header.Set("Authorization", "Bearer "+tok)
+
+			principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), r)
+
+			require.NoError(t, err)
+			require.Equal(t, row.want, principal.OrganizationTier)
+		})
+	}
+}
+
+func TestTheProxyIgnoresInvalidOrOmittedOrganizationTier(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		claim any
+	}{
+		{"omitted", nil},
+		{"blank", "   "},
+		{"65 characters", strings.Repeat("a", 65)},
+		{"space inside", "pro tier"},
+		{"slash", "tier/1"},
+		{"nul byte", "tier\x00a"},
+		{"10KB", strings.Repeat("a", 10*1024)},
+		{"number", 123},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			claims := jwt.MapClaims{
+				"kind":            string(KindServer),
+				"organization_id": "7",
+				"app_id":          "42",
+				"exp":             time.Now().Add(time.Hour).Unix(),
+			}
+			if row.claim != nil {
+				claims["organization_tier"] = row.claim
+			}
+			tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(proxyUsageSecret))
+			require.NoError(t, err)
+			r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
+			r.Header.Set("Authorization", "Bearer "+tok)
+
+			principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), r)
+
+			require.NoError(t, err)
+			require.Empty(t, principal.OrganizationTier)
+		})
+	}
+}
+
+func TestAKeyedAndNoAuthRequestIgnoresOrganizationTier(t *testing.T) {
+	keyed, keyID, secret := keyedForUsage(t)
+	for _, kind := range []Kind{KindAuthenticated, KindServer} {
+		principal, err := keyed.Authenticate(context.Background(), keyedRequest(t, keyID, secret, jwt.MapClaims{
+			"kind":              string(kind),
+			"user_id":           "user-1",
+			"organization_tier": "verified",
+		}))
+
+		require.NoError(t, err)
+		require.Empty(t, principal.OrganizationTier, "only proxy mode reads organization_tier (%s)", kind)
+	}
+
+	tok, err := UnsignedToken(TokenClaims{
+		Kind:             KindServer,
+		AppID:            "examples",
+		OrganizationID:   "org-1",
+		OrganizationTier: "verified",
+	})
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+
+	noauth, err := New(Options{Mode: NoAuth, Development: true})
+	require.NoError(t, err)
+	principal, err := noauth.Authenticate(context.Background(), r)
+
+	require.NoError(t, err)
+	require.Empty(t, principal.OrganizationTier, "noauth mode ignores organization_tier")
+}
+
+func TestTokenClaimsOmitEmptyOrganizationTier(t *testing.T) {
+	without := TokenClaims{Kind: KindServer, OrganizationID: "org-1", AppID: "app-1"}.toMap()
+	_, present := without["organization_tier"]
+	require.False(t, present, "empty OrganizationTier must not emit organization_tier")
+
+	with := TokenClaims{Kind: KindServer, OrganizationID: "org-1", AppID: "app-1", OrganizationTier: "verified"}.toMap()
+	require.Equal(t, "verified", with["organization_tier"])
+}
