@@ -372,13 +372,16 @@ func TestTheProxyNamesTheOrganizationTier(t *testing.T) {
 func TestTheProxyIgnoresInvalidOrOmittedOrganizationTier(t *testing.T) {
 	for _, row := range []struct {
 		name  string
+		orgID string
 		claim any
 	}{
-		{"omitted", nil}, {"blank", "   "}, {"65 chars", strings.Repeat("a", 65)},
-		{"space", "pro tier"}, {"slash", "tier/1"}, {"nul", "tier\x00a"}, {"10KB", strings.Repeat("a", 10*1024)}, {"number", 123},
+		{"omitted", "7", nil}, {"blank", "7", "   "}, {"65 chars", "7", strings.Repeat("a", 65)},
+		{"space", "7", "pro tier"}, {"slash", "7", "tier/1"}, {"nul", "7", "tier\x00a"},
+		{"10KB", "7", strings.Repeat("a", 10*1024)}, {"number", "7", 123},
+		{"empty organization_id", "", "verified"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			claims := jwt.MapClaims{"kind": string(KindServer), "organization_id": "7", "app_id": "42", "exp": time.Now().Add(time.Hour).Unix()}
+			claims := jwt.MapClaims{"kind": string(KindServer), "organization_id": row.orgID, "app_id": "42", "exp": time.Now().Add(time.Hour).Unix()}
 			if row.claim != nil {
 				claims["organization_tier"] = row.claim
 			}

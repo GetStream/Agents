@@ -340,7 +340,7 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	principal.OrganizationKYC = kyc
 	principal.OrganizationName = stringClaim(claims, "organization_name")
 	principal.AppName = stringClaim(claims, "app_name")
-	if tier := stringClaim(claims, "organization_tier"); usage.ValidTierName(tier) {
+	if tier := stringClaim(claims, "organization_tier"); principal.OrganizationID != "" && usage.ValidTierName(tier) {
 		principal.OrganizationTier = tier
 	}
 	return principal, nil

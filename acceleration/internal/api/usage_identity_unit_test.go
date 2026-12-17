@@ -62,4 +62,7 @@ func TestWrapAppHTTPAttachesOrganizationTierWithoutPolicies(t *testing.T) {
 		OrganizationID: "org-1", OrganizationTier: "verified", OrganizationKYC: auth.KYCNotVerified, CallerKind: routing.CallerServer,
 	}, got)
 	send("")
+	require.Equal(t, routing.Attribution{
+		OrganizationKYC: auth.KYCNotVerified, CallerKind: routing.CallerServer,
+	}, got)
 }
