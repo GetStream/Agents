@@ -308,6 +308,27 @@ func (s *ConnectorEventsSuite) TestStreamsRevocationMovesOnlyTheGrantsOfStreamsS
 	s.Equal(store.ConnectionNeedsReauthorization, s.status(unrecorded))
 }
 
+// A grant of Stream's Slack app on a revision marked broken still ends when Stream's app revokes
+// it, so a later login is asked for, not a token the provider already ended.
+func (s *ConnectorEventsSuite) TestStreamsRevocationEndsAGrantOnABrokenRevision() {
+	team := s.team()
+	streams := s.issuedBy(s.connected("slack", team, "UBOB"), core.ClientOperator, streamsSlackClient)
+	credentials, err := pgsealed.New(s.store, s.sealer)
+	s.Require().NoError(err)
+	s.Require().NoError(credentials.Update(s.T().Context(), streams, func(state *core.CredentialState, _ func() error) (bool, error) {
+		state.DefinitionRevision = 9
+		return true, nil
+	}))
+	_, broken, err := s.store.ConnectorBrokenRevisions.Get(s.T().Context(), "slack", 9)
+	s.Require().NoError(err)
+	s.Require().True(broken)
+
+	status, _, _ := s.deliver("slack", s.signed(revocation(team, "UBOB"), time.Now()))
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(store.ConnectionNeedsReauthorization, s.status(streams))
+}
+
 func (s *ConnectorEventsSuite) TestStreamsUninstallMovesOnlyTheGrantsOfStreamsSlackApp() {
 	team := s.team()
 	s.ownSlackApp()
