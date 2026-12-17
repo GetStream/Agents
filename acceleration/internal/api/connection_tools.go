@@ -20,6 +20,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -980,6 +981,15 @@ func (s *Server) validationAfter(ctx context.Context, connection store.Connector
 			validation.Code = codeCredentialRejected
 		}
 		return &validationResponse{Body: validation}, nil
+	}
+	// An app that lost internal_connectors no longer sees the connector: the validate says it
+	// does not exist, as the other routes of the connection do. A revision missing under a
+	// connector the app still sees stays a router fault.
+	if errors.Is(cause, store.ErrNoConnectorDefinition) {
+		_, seen := s.store.ConnectorDefinitions.Latest(ctx, now.CustomerID, now.ConnectorID)
+		if errors.Is(seen, store.ErrNoConnectorDefinition) {
+			return failed(now, apierr.ConnectorNotFound(quote.Value(now.ConnectorID)).Message), nil
+		}
 	}
 	// A fault of the router's own, such as a store error, is nothing the caller can act on, and its
 	// text names tables and keys, so the answer is a fixed sentence and the request log has the cause.

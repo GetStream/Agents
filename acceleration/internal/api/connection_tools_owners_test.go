@@ -85,18 +85,20 @@ func (s *ConnectionToolsSuite) TestAValidateWhoseOwnerCheckCannotReadTheConnecto
 	s.Equal(hits, s.provider.Hits(fakeprovider.PathMCP))
 }
 
-// A validate of a connection whose internal connector the app no longer sees answers as it did
-// before the owner rule: the credential cannot be read, so the validate failed.
-func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLongerSeesFailsAsBefore() {
+// A validate of a connection whose internal connector the app no longer sees reports it failed
+// with the sentence an unknown connector gets on the connection's other routes, not an internal
+// error. It stays a 200: a validate reports the connection's state.
+func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLongerSeesSaysTheConnectorDoesNotExist() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	id := s.connectionTo(s.internalConnector())
+	connector := s.internalConnector()
+	id := s.connectionTo(connector)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.dropInternalConnectors()
 
 	validation := s.validate(id)
 
 	s.Equal(validationFailed, string(validation.Status))
-	s.Equal("the router cannot validate the connection because of an internal error: try again later", validation.Error)
+	s.Equal(`the connector with ID "`+connector+`" does not exist`, validation.Error)
 }
 
 // A token saved for a connection whose internal connector the app no longer sees answers as an
