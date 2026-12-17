@@ -323,9 +323,8 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		}
 		scheme = chosen
 	}
-	// Every later use of the connection resolves its inputs again, so an input refused here is
-	// one the connection could never be used with. Its errors name the input. This is the
-	// manifest's Resolve and not the definition's, since only the manifest's refuses an input it
+	// Every later use of the connection resolves its inputs again, so a value refused here would be refused there
+	// too. This is the manifest's Resolve and not the definition's, since only the manifest's refuses an input it
 	// does not declare.
 	profile, err := definition.Manifest.Resolve(scheme, sent.Inputs, nil)
 	if err != nil {
