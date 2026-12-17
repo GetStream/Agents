@@ -45,8 +45,8 @@ endpoints:
 schemes: [oauth2_code]
 client:
   # An app the customer creates by hand: [setup], and [as] has no registration_endpoint. [create]
-  # has each customer make the connector «in your HubSpot account», so Stream's own app serves
-  # no other app's users. Connections made on earlier revisions still refresh with it.
+  # has the customer make the connector «in your HubSpot account», so each app brings its own
+  # client, as with slack. Connections made on earlier revisions still refresh with Stream's.
   registration: [customer]
   # [as] lists client_secret_post alone, which is what the plugin sends. Fetched again on
   # December 11, 2026, with the same answer.

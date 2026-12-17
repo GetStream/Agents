@@ -156,14 +156,14 @@ it; create a new connection with `sobject-all` to keep writing.
 
 ### Your own HubSpot connector for `hubspot`
 
-A `hubspot` consent needs the app's own HubSpot MCP connector. HubSpot has each customer create
-one «in your HubSpot account» ([Create a custom MCP
-connector](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-a-custom-mcp-connector)),
-so Stream's HubSpot app serves no other app's users. Since revision 4, a consent of an app with
-no client of its own is refused with a 400 `no_oauth_client` until the app puts one.
+A `hubspot` consent needs the app's own HubSpot MCP connector, the way `slack` needs its own Slack
+app. HubSpot has the customer create one «in your HubSpot account» ([Create a custom MCP
+connector](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-a-custom-mcp-connector)).
+Since revision 4, a consent of an app with no client of its own is refused with a 400
+`no_oauth_client` until the app puts one.
 
 1. **Create the connector.** In HubSpot, open **Development**, then **MCP Connectors**, and
-   choose **Create MCP connector**. Add the router's redirect URI (`redirect_uri` of
+   choose **Create MCP connector**. Add the router's redirect URL (`redirect_uri` of
    `GET /v1/agents/connectors/hubspot`).
 2. **Give the router the client.** `PUT /v1/agents/connectors/hubspot/oauth-client` with the
    connector's `client_id` and `client_secret`. HubSpot's token endpoint takes the secret
