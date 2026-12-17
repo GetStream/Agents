@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -144,6 +145,28 @@ func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatCannot
 	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
 	revision := s.get(id).Revision
 	s.failFirstQueries(definitionsTable, 1)
+
+	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(revision, s.token))
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(internalFailure, answered.Error)
+}
+
+// The control: a token put for a connection whose pinned revision is gone, of a connector the app
+// still sees and whose latest revision no longer takes the connection's scheme, is the router's
+// fault. It answers 500, not the 404 of a connector the app cannot see.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionWhosePinnedRevisionIsGoneAnswersInternalError() {
+	connector := s.connector(bearer.Name, "")
+	id := s.connectionTo(connector)
+	revision := s.get(id).Revision
+	manifest, err := core.ParseManifest([]byte(s.manifest(connector, 2, apikey.Name, "")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.T().Context(), pinGoneRevision, id)
+	s.Require().NoError(err)
 
 	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(revision, s.token))
 
