@@ -233,7 +233,8 @@ func (s *KeypadSuite) TestTheKeysKeptAtTheLimitAreTheFirstOnes() {
 	})
 }
 
-// A person who keeps pressing keys over the limit keeps the one entry open.
+// Keys dropped over the 32-key limit still count as pressing,
+// so the entry stays open until the person stops.
 func (s *KeypadSuite) TestKeysOverTheLimitKeepTheEntryOpen() {
 	synctest.Test(s.T(), func(*testing.T) {
 		k := s.collecting("")
@@ -817,7 +818,8 @@ func (s *AgentSuite) TestKeysPressedWhileTheModelWritesTheirReplyAreAnsweredAfte
 	})
 }
 
-// A person who holds a key down drops many keys, so only the first drop of a call is logged.
+// Holding a key down drops many keys in a row.
+// The log line is written once per call, not once per drop.
 func (s *AgentSuite) TestOnlyTheFirstDropOfKeysIsLogged() {
 	s.onFakeClock(func() {
 		s.logs = &logLines{}
