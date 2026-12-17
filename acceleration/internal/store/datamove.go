@@ -160,7 +160,7 @@ var ofSession = []dataReference{{"session_id", "agent_sessions"}}
 // connection_event_subscriptions: their secrets are sealed under this deployment's key and
 // their callbacks are this deployment's URL. And deliveries_seen, the deliveries this
 // deployment acted on in the last day, which is where their retries arrive. And
-// channel_threads, channel_turns, contact_map and episodes: the thread channels,
+// channel_threads, bridge_messages, channel_turns, contact_map and episodes: the thread channels,
 // omni-channels and cards they point at live in the Stream app, which a move does not carry
 // either; and user_phones, whose links join only those contact_map rows; and
 // channel_thread_waiting and channel_thread_inbound, messages in flight for minutes. And

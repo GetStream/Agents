@@ -37,7 +37,13 @@ type ChannelThread struct {
 	// episode their message opens has; empty until recorded (SetStarter).
 	Starter       string    `bun:"starter,notnull"`
 	LastInboundAt time.Time `bun:"last_inbound_at,notnull"`
-	CreatedAt     time.Time `bun:"created_at,notnull"`
+	// ClosedAt is when Chat froze or deleted the thread channel, zero while it is open
+	// (SetClosed).
+	ClosedAt time.Time `bun:"closed_at,nullzero"`
+	// BridgeSentAt is when, in Chat, the newest staff message sent to the external thread was
+	// written, zero before the first (SetBridgeSent).
+	BridgeSentAt time.Time `bun:"bridge_sent_at,nullzero"`
+	CreatedAt    time.Time `bun:"created_at,notnull"`
 }
 
 // Validate refuses a link a reply could not be sent back on.
@@ -188,4 +194,37 @@ func (r *ChannelThreads) Starter(ctx context.Context, channelID string) (string,
 		return "", nil
 	}
 	return starter[0], nil
+}
+
+// SetClosed records that Chat froze or deleted a thread channel at, or, with a zero at, that it
+// unfroze it.
+func (r *ChannelThreads) SetClosed(ctx context.Context, channelID string, at time.Time) error {
+	if channelID == "" {
+		return stack.Wrap(errors.New("store: a channel id is required"))
+	}
+	closedAt := sql.NullTime{Time: at.UTC(), Valid: !at.IsZero()}
+	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("closed_at = ?", closedAt).
+		Where("channel_id = ?", channelID).
+		Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: set channel thread closed: %w", err))
+	}
+	return nil
+}
+
+// SetBridgeSent records at, when a staff message sent to the external thread was written in
+// Chat, unless a later one is recorded already.
+func (r *ChannelThreads) SetBridgeSent(ctx context.Context, channelID string, at time.Time) error {
+	if channelID == "" {
+		return stack.Wrap(errors.New("store: a channel id is required"))
+	}
+	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("bridge_sent_at = GREATEST(bridge_sent_at, ?)", at.UTC()).
+		Where("channel_id = ?", channelID).
+		Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: set channel thread bridge sent: %w", err))
+	}
+	return nil
 }
