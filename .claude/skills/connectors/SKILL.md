@@ -77,6 +77,10 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 | A token or key | `PUT /v1/agents/connections/{id}/credentials` |
 | Check it | `POST /v1/agents/connections/{id}/validate`, then `GET /v1/agents/connections/{id}/tools` |
 
+A consent whose `return_url` is http on a loopback host, such as a CLI's local page, can also open
+`launch_url#handoff_token=<handoff_token>` with no popup. Some browsers (webviews, an editor's
+built-in browser) give a popup no `window.opener`, so the postMessage handoff never arrives there.
+
 ### Direct calls from your backend
 
 Your backend can call the provider's own API with a connection's credential:

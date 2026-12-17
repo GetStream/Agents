@@ -494,7 +494,8 @@ func documentHandWritten(api huma.API) {
 		Summary:     "Get the launch page of a consent",
 		Description: "Returns the page at the launch_url of an authorization. A page of the origin of the return_url " +
 			"opens it in a popup. If the consent has no return_url, the dashboard opens it. If the return_url uses " +
-			"the scheme of a native app, the app opens launch_url#handoff_token=<handoff_token>. " +
+			"the scheme of a native app, the app opens launch_url#handoff_token=<handoff_token>. If the return_url uses " +
+			"http on a loopback host, the page also takes the token from launch_url#handoff_token=<handoff_token>. " +
 			"The page waits for the handoff token from that origin, sends it to the router, and opens the authorize " +
 			"URL of the provider. If the authorization does not exist, or if it expired or ended, the page is the " +
 			"dashboard page. It has no authentication. The browser of the person opens it.",
