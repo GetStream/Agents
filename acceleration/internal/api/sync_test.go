@@ -1325,23 +1325,36 @@ func (s *SyncSuite) TestASyncedSensitiveConnectorBesideANetworkedSandboxIsRefuse
 	s.Empty(s.configsNamed("athena"))
 }
 
-// A sync that leaves connectors out keeps the stored bindings, so one to a connector the app lost
-// sight of is refused with the 400 a new binding to an unknown connector gets, and nothing is stored.
-func (s *SyncSuite) TestASyncKeepingASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAndStoresNothing() {
+// A sync that leaves connectors out keeps the stored bindings. A sandbox binding to a connector the
+// app cannot see is kept too, and the sync is stored.
+func (s *SyncSuite) TestASyncKeepingASandboxBindingToAConnectorTheAppNoLongerSeesIsStored() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	binding := sandboxBindingTo(s.sandboxedInternalConnector())
+	s.sync(map[string]any{"name": "builder", "hash": "v1", "sandbox": "daytona", "connectors": []map[string]any{binding}})
+	stored := s.configsNamed("builder")[0].Connectors
+	s.dropInternalConnectors()
+
+	s.sync(map[string]any{"name": "builder", "hash": "v2", "sandbox": "daytona", "instructions": "Be brief."})
+
+	synced := s.configsNamed("builder")[0]
+	s.Equal("v2", value(synced.SyncHash))
+	s.Equal(stored, synced.Connectors)
+}
+
+// A sync that sends a sandbox binding to a connector the app cannot see is refused with the 400 of
+// a connector nobody defined, and nothing is stored.
+func (s *SyncSuite) TestASyncSendingASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAndStoresNothing() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector := s.sandboxedInternalConnector()
-	binding := sessionGitHub("code", true)
-	binding["connector_id"] = connector
-	s.sync(map[string]any{"name": "builder", "hash": "v1", "sandbox": "daytona", "connectors": []map[string]any{binding}})
+	s.sync(map[string]any{"name": "builder", "hash": "v1", "sandbox": "daytona"})
 	s.dropInternalConnectors()
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
-		"name": "builder", "hash": "v2", "sandbox": "daytona", "instructions": "Be brief.",
+		"name": "builder", "hash": "v2", "sandbox": "daytona", "connectors": []map[string]any{sandboxBindingTo(connector)},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`the connector "`+connector+`" of the connector binding "code" does not exist: `+
-		"grant a function of an SDK or a worker in a tool group under tools", failure)
+	s.Equal(unknownBindingConnector(connector), failure)
 	s.Equal("v1", value(s.configsNamed("builder")[0].SyncHash))
 }
 
