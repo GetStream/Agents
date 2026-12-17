@@ -402,3 +402,55 @@ func (s *WhatsAppChannelSuite) TestAPersonWhoseChatUserWasRemovedIsWrittenAsANew
 		s.ErrorIs(err, store.ErrNoChannelThread, how)
 	}
 }
+
+// staffWritten writes a staff member's message into thread's channel in Chat, as staff do
+// before Chat hands it to the router, and returns its id.
+func (s *WhatsAppChannelSuite) staffWritten(thread store.ChannelThread, text string) string {
+	id, staff := s.utils.uuid(), "staff-"+s.utils.uuid()
+	_, err := s.chat.Client.Chat().SendMessage(context.Background(), thread.ChannelType(), thread.ChannelID,
+		&getstream.SendMessageRequest{Message: getstream.MessageRequest{ID: &id, Text: &text, UserID: &staff}})
+	s.Require().NoError(err)
+	return id
+}
+
+// delivery is a staff message's bridge_delivery custom data in Chat, nil when it has none.
+func (s *WhatsAppChannelSuite) bridgeDelivery(thread store.ChannelThread, id string) any {
+	for _, message := range s.chat.Stored(thread.ChannelID) {
+		if message["id"] == id {
+			custom, _ := message["custom"].(map[string]any)
+			return custom["bridge_delivery"]
+		}
+	}
+	return nil
+}
+
+// Defect: a staff message the router refused because the person opted out, or the window had
+// closed, later showed as read in Chat once the person read the channel; staff could not tell
+// it never left. The message itself says it was not delivered, and why.
+func (s *WhatsAppChannelSuite) TestARefusedStaffMessageIsMarkedNotDelivered() {
+	optedOut, _ := s.staffThread()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, optedOut.ThreadKey, "STOP")))
+	s.took(2)
+	refused := s.staffWritten(optedOut, "Still there?")
+	s.Require().NoError(s.handled(optedOut, staffMessage(&bridgev1.MessageNew{MessageId: refused, Text: "Still there?"})))
+
+	late, _ := s.staffThread()
+	s.pastTheWindow(late.ChannelID)
+	tooLate := s.staffWritten(late, "Late")
+	s.Require().NoError(s.handled(late, staffMessage(&bridgev1.MessageNew{MessageId: tooLate, Text: "Late"})))
+
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "opted_out"}, s.bridgeDelivery(optedOut, refused))
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "window_closed"}, s.bridgeDelivery(late, tooLate))
+}
+
+// A staff message Meta reports failed for good says so on itself too, with Meta's code.
+func (s *WhatsAppChannelSuite) TestAStaffMessageMetaFailedIsMarkedNotDelivered() {
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(s.meta.sentID(2), "failed", 131026)))
+
+	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id))
+}

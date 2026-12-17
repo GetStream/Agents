@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
@@ -114,7 +115,34 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		}
 		return nil
 	})
+	switch {
+	case errors.Is(err, ErrOptedOut):
+		b.markUndelivered(ctx, thread, message.ID, "opted_out")
+	case errors.Is(err, ErrOutsideWindow):
+		b.markUndelivered(ctx, thread, message.ID, "window_closed")
+	}
 	return taskOutcome(err)
+}
+
+// DeliveryField is the custom field of a staff message the bridge did not deliver: {"status":
+// "not_delivered", "reason": ...}, the reason being opted_out, window_closed or Meta's error
+// code. Chat marks the channel read as the person later, which also covers a message that never
+// left, so the message itself says it.
+const DeliveryField = "bridge_delivery"
+
+// markUndelivered sets DeliveryField on a staff message. A failure costs the mark, not the
+// notice the refusal posts, so it is logged.
+func (b *Bridge) markUndelivered(ctx context.Context, thread store.ChannelThread, chatMessageID, reason string) {
+	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
+	if err == nil {
+		_, err = bound.Client.Chat().UpdateMessagePartial(ctx, chatMessageID, &getstream.UpdateMessagePartialRequest{
+			Set: map[string]any{DeliveryField: map[string]any{"status": "not_delivered", "reason": reason}},
+		})
+	}
+	if err != nil {
+		b.logger.Warn("could not mark a staff message not delivered", "app_id", thread.CustomerID, "channel", thread.ChannelID,
+			"message", chatMessageID, "reason", reason, "error", err)
+	}
 }
 
 // SendStaffReaction sends a staff member's reaction to a message of a WhatsApp thread, or takes

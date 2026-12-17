@@ -230,6 +230,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 	log := b.logger.With("app_id", thread.CustomerID, "channel", thread.ChannelID, "message", message.ChatMessageID, "code", status.ErrorCode)
 	if accountFailures[status.ErrorCode] {
 		log.Error("WhatsApp refused a staff message for a reason that fails the whole business account")
+		b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
 		count("account")
 		return nil
 	}
@@ -259,6 +260,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 	if err := b.post(ctx, thread, "whatsapp-failed-"+hex.EncodeToString(sum[:16]), text, false, message.ChatMessageID); err != nil {
 		return chatOutcome(err)
 	}
+	b.markUndelivered(ctx, thread, message.ChatMessageID, strconv.Itoa(status.ErrorCode))
 	log.Info("posted a notice of a staff message WhatsApp did not deliver")
 	count("notice")
 	return nil

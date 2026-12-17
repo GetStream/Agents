@@ -35,7 +35,7 @@ type store struct {
 	// removed are the users Chat deleted or deactivated, by id, with which: a query finds none
 	// of them and an upsert of one is refused; see RemoveUser.
 	removed map[string]string
-	trunks   map[string]map[string]any
+	trunks  map[string]map[string]any
 	// calls are the participants in each call's session, by "<type>:<id>".
 	calls map[string][]Participant
 	// callMembers are the member ids of each call, by "<type>:<id>".
@@ -1308,6 +1308,11 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			stored := db.messages[id]
+			if stored == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "message " + id + " does not exist", "StatusCode": http.StatusNotFound})
+				return
+			}
 			// The custom fields are set on a copy, not in place: Stored hands a test the
 			// message's custom map, which a later update must not write under it.
 			custom, _ := stored["custom"].(map[string]any)
