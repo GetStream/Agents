@@ -3,7 +3,10 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -376,4 +379,130 @@ func (s *StoreSuite) TestConcurrentIdenticalSetTierWritesOnce() {
 		s.Require().NoError(err)
 	}
 	s.EqualValues(1, writeHook.queries.Load())
+}
+
+func (s *StoreSuite) openDropReplyStore(id, trigger string) (*Store, func(bool)) {
+	parsed, err := url.Parse(s.dsn)
+	s.Require().NoError(err)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	s.Require().NoError(err)
+
+	proxiedURL := *parsed
+	proxiedURL.Host = ln.Addr().String()
+
+	var armed atomic.Bool
+	var wg sync.WaitGroup
+
+	pod, err := Open(proxiedURL.String())
+	s.Require().NoError(err)
+	s.T().Cleanup(func() {
+		_ = pod.Close()
+		_ = ln.Close()
+		wg.Wait()
+	})
+
+	wg.Go(func() {
+		for {
+			clientConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Go(func() {
+				defer func() { _ = clientConn.Close() }()
+				serverConn, err := net.Dial("tcp", parsed.Host)
+				if err != nil {
+					return
+				}
+				defer func() { _ = serverConn.Close() }()
+
+				sawTarget := make(chan struct{})
+				var once sync.Once
+				wg.Go(func() {
+					buf := make([]byte, 16*1024)
+					for {
+						n, err := clientConn.Read(buf)
+						if n > 0 {
+							if armed.Load() && bytes.Contains(buf[:n], []byte(trigger)) {
+								once.Do(func() { close(sawTarget) })
+							}
+							if _, werr := serverConn.Write(buf[:n]); werr != nil {
+								return
+							}
+						}
+						if err != nil {
+							_ = serverConn.Close()
+							return
+						}
+					}
+				})
+
+				buf := make([]byte, 16*1024)
+				for {
+					n, err := serverConn.Read(buf)
+					if n > 0 {
+						select {
+						case <-sawTarget:
+							// Wait for Postgres to commit before dropping the reply so the driver returns an error after commit.
+							if got, gerr := s.store.Organizations.Get(s.ctx, id); gerr == nil && got.Tier == trigger {
+								_ = clientConn.Close()
+								return
+							}
+						default:
+						}
+						if _, werr := clientConn.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			})
+		}
+	})
+
+	return pod, armed.Store
+}
+
+func (s *StoreSuite) TestSetTierClearsCachedTierWhenCommitReplyIsLost() {
+	id := "org-" + uuid.NewString()
+	pod, arm := s.openDropReplyStore(id, "tier-b")
+
+	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+
+	arm(true)
+	err := pod.Organizations.SetTier(s.ctx, id, "tier-b")
+	s.Require().Error(err)
+	arm(false)
+
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Require().Equal("tier-b", got.Tier)
+
+	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+	got, err = s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-a", got.Tier)
+}
+
+func (s *StoreSuite) TestUpsertClearsCachedTierWhenCommitReplyIsLost() {
+	id := "org-" + uuid.NewString()
+	pod, arm := s.openDropReplyStore(id, "tier-b")
+
+	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+
+	arm(true)
+	err := pod.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"})
+	s.Require().Error(err)
+	arm(false)
+
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Require().Equal("tier-b", got.Tier)
+
+	s.Require().NoError(pod.Organizations.SetTier(s.ctx, id, "tier-a"))
+	got, err = s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-a", got.Tier)
 }

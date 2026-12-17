@@ -173,6 +173,7 @@ func (r *Organizations) SetTier(ctx context.Context, id, tier string) error {
 		Where("o.tier <> EXCLUDED.tier").
 		Exec(ctx)
 	if err != nil {
+		r.tiered.Remove("", id)
 		return stack.Wrap(fmt.Errorf("store: set organization tier: %w", err))
 	}
 	r.tiered.Keep("", id, tier, now.Add(r.tierTTL))
@@ -200,6 +201,7 @@ func (r *Organizations) Upsert(ctx context.Context, org *Organization) error {
 		Returning("created_at").
 		Exec(ctx, &org.CreatedAt)
 	if err != nil {
+		r.tiered.Remove("", org.ID)
 		return stack.Wrap(fmt.Errorf("store: upsert organization: %w", err))
 	}
 	r.tiered.Remove("", org.ID)
