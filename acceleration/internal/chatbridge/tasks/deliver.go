@@ -20,6 +20,8 @@ const (
 	// more.
 	deliverRetries    = 12
 	deliverRetryDelay = 5 * time.Minute
+	// DeliverAttempts is how often a delivery's task is tried: once, then deliverRetries more.
+	DeliverAttempts = deliverRetries + 1
 )
 
 // Deliver is a DeliverRequest the router answered STATUS_ACCEPTED, with the app it was

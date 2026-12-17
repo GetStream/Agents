@@ -121,11 +121,26 @@ type Sender interface {
 	NoticeStaffChange(ctx context.Context, thread store.ChannelThread, messageID string, deleted bool) error
 }
 
+// Outbox orders each channel's events by when Chat wrote them (store.ChatBridgeOutbox).
+type Outbox interface {
+	Add(ctx context.Context, event *store.ChatBridgeEvent) error
+	Remove(ctx context.Context, key string) error
+	Ready(ctx context.Context, event *store.ChatBridgeEvent) error
+	Drain(ctx context.Context, channelID string, send func(context.Context, store.ChatBridgeEvent) error) (bool, error)
+}
+
+// DefaultHold is how long a channel's event waits before it is sent, so one Chat wrote earlier
+// that Chat's own queue handed over later still goes first.
+const DefaultHold = 2 * time.Second
+
 // Options are what a Server needs.
 type Options struct {
 	Apps    Apps
 	Threads Threads
 	Seen    Seen
+	Outbox  Outbox
+	// Hold is how long a channel's event waits in Outbox before its task runs; 0 sends at once.
+	Hold time.Duration
 	// Sender sends typing indicators; nil sends none.
 	Sender Sender
 	Tasks  tasks.Manager
@@ -405,7 +420,7 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 	return 0, false, nil
 }
 
-// deliveryKey is what a delivery is deduplicated and queued under: its app, channel, event type
+// deliveryKey is what a delivery is deduplicated, queued and held in Outbox under: its app, channel, event type
 // and idempotency key. The type is the one the router reads from the request, so no value Chat
 // or a Chat user picks can make one event's key another's.
 func deliveryKey(appID int64, req *bridgev1.DeliverRequest) string {
@@ -431,10 +446,24 @@ func occurredAt(req *bridgev1.DeliverRequest) time.Time {
 }
 
 // queue publishes the delivery once per key: a task already queued under it is the same event.
+// A channel's event is added to Outbox first and its task held back for Hold, so the events of
+// a channel are sent in the order Chat wrote them, not the order they arrived in.
 func (s *Server) queue(ctx context.Context, app App, key string, req *bridgev1.DeliverRequest) error {
 	payload, err := proto.Marshal(req)
 	if err != nil {
 		return stack.Wrap(err)
+	}
+	options := []tasks.Option{tasks.WithTaskID("chatbridge:" + key)}
+	channel := req.GetUserDeleted() == nil
+	if channel {
+		_, channelID, _ := strings.Cut(req.GetChannelCid(), ":")
+		err := s.options.Outbox.Add(ctx, &store.ChatBridgeEvent{
+			Key: key, ChannelID: channelID, OccurredAt: occurredAt(req), StreamAppPK: app.ID, Request: payload,
+		})
+		if err != nil {
+			return err
+		}
+		options = append(options, tasks.WithProcessIn(s.options.Hold))
 	}
 	_, err = s.options.Tasks.Publish(ctx, chatbridgetasks.Deliver{
 		StreamAppPK: app.ID,
@@ -442,9 +471,15 @@ func (s *Server) queue(ctx context.Context, app App, key string, req *bridgev1.D
 		Deployment:  app.Deployment,
 		Caller:      caller(ctx),
 		Request:     payload,
-	}, tasks.WithTaskID("chatbridge:"+key))
+	}, options...)
 	if err == nil || errors.Is(err, tasks.ErrTaskIDConflict) {
 		return nil
+	}
+	// An event with no task would hold its channel back until it is taken as lost.
+	if channel {
+		if err := s.options.Outbox.Remove(context.WithoutCancel(ctx), key); err != nil {
+			s.options.Logger.ErrorContext(ctx, "could not remove a ChatBridge event whose task was not queued", "error", err)
+		}
 	}
 	return stack.Wrap(err)
 }

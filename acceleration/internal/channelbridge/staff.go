@@ -18,7 +18,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
-	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metagraph"
@@ -187,9 +186,9 @@ const (
 
 // NoticeStaffChange tells staff, once per message and change, that their edit or delete of a
 // message already sent to WhatsApp did not reach it: a system message quoting the message. A
-// message not sent yet is looked up again, as a status is (ApplyStatus), since Chat hands the
-// change over on its own and it can come first; one never sent, such as one deleted before its
-// send, gets nothing. It returns what SendStaffMessage does.
+// message never sent, such as one deleted before its send, gets nothing: the ChatBridge worker
+// sends a channel's events in the order Chat wrote them, so its send was tried first. It returns
+// what SendStaffMessage does.
 func (b *Bridge) NoticeStaffChange(ctx context.Context, thread store.ChannelThread, messageID string, deleted bool) error {
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
@@ -199,10 +198,6 @@ func (b *Bridge) NoticeStaffChange(ctx context.Context, thread store.ChannelThre
 		return err
 	}
 	if wamid == "" {
-		limit, _ := tasks.MaxRetry(ctx)
-		if retried, _ := tasks.RetryCount(ctx); retried < limit {
-			return tasks.RetryAfter(stack.Wrap(errors.New("channelbridge: the changed staff message is not sent yet")), bridgetasks.StatusPendingWait)
-		}
 		return nil
 	}
 	sent, err := b.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)

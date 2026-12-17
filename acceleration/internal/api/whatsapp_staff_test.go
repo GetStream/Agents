@@ -23,7 +23,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Staff write in a WhatsApp thread channel in Chat, and Chat hands each event to the router over
@@ -67,7 +66,7 @@ func (s *WhatsAppChannelSuite) workedIn(ctx context.Context, thread store.Channe
 	payload, err := proto.Marshal(req)
 	s.Require().NoError(err)
 	worker := chatbridge.Worker{
-		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen, Forgetter: s.store,
+		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen, Outbox: s.store.ChatBridgeOutbox, Forgetter: s.store,
 		Sender: s.bridge.(*channelbridge.Bridge), Logger: slog.New(slog.DiscardHandler),
 	}
 	return worker.HandleChatBridgeDelivery(ctx, chatbridgetasks.Deliver{
@@ -329,21 +328,23 @@ func (s *WhatsAppChannelSuite) TestAChatUserDeleteErasesTheBridgedPersonsRows() 
 }
 
 // Catches a staff message lost in silence: Chat was answered ACCEPTED and does not retry, so when
-// the last attempt of its task fails, staff are told; an earlier attempt that fails tells no one.
+// the last attempt fails and the message is dropped, staff are told; an earlier attempt that
+// fails tells no one.
 func (s *WhatsAppChannelSuite) TestAStaffMessageNotSentOnItsLastAttemptIsNoticed() {
 	thread, _ := s.staffThread()
-	id := s.utils.uuid()
+	id := s.staffWritten(thread, "We ship it in blue.")
 	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
 	req := staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})
 	req.ChannelCid = "agent:" + thread.ChannelID
 
-	early := s.workedIn(tasks.WithMeta(context.Background(), tasks.Meta{Retried: 3, MaxRetry: 12}), thread, req)
+	for range chatbridgetasks.DeliverAttempts - 1 {
+		s.Require().Error(s.worked(thread, req))
+	}
 	noticedEarly := len(s.notices(thread.ChannelID))
-	last := s.workedIn(tasks.WithMeta(context.Background(), tasks.Meta{Retried: 12, MaxRetry: 12}), thread, req)
+	last := s.worked(thread, req)
 
-	s.Error(early)
-	s.Error(last)
 	s.Zero(noticedEarly, "an attempt that will be retried tells no one")
+	s.NoError(last, "the last attempt drops the message, so the channel's next ones still go")
 	notices := s.notices(thread.ChannelID)
 	s.Require().Len(notices, 1)
 	s.Equal("Not delivered to WhatsApp: the message could not be sent. Send it again to retry.", notices[0]["text"])

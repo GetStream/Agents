@@ -59,6 +59,7 @@ type DeliverSuite struct {
 	queue  *failingQueue
 	runner *taskstest.Runner
 	bridge bridgev1.ChatBridgeClient
+	events *sentEvents
 }
 
 func TestDeliverSuite(t *testing.T) {
@@ -69,10 +70,13 @@ func (s *DeliverSuite) SetupTest() {
 	s.Suite.SetupTest()
 	s.runner = taskstest.New(s.T(), taskstest.RecordOnly(chatbridgetasks.Deliver{}))
 	s.queue = &failingQueue{Manager: tasks.NewManager(s.runner)}
+	s.events = &sentEvents{sent: map[string][]string{}, block: map[string]chan struct{}{}}
 	_, conn := served(s.T(), chatbridge.Options{
 		Apps:    servedApps{},
 		Threads: s.Store.ChannelThreads,
 		Seen:    s.Store.DeliveriesSeen,
+		Outbox:  s.Store.ChatBridgeOutbox,
+		Hold:    chatbridge.DefaultHold,
 		Tasks:   s.queue,
 	})
 	s.bridge = bridgev1.NewChatBridgeClient(conn)
@@ -181,7 +185,7 @@ func (s *DeliverSuite) TestAnEventsKeyIsRecordedOnlyAfterItsTaskIsQueued() {
 	key := "4242:" + cid + ":message_new:m-1"
 	probe := &probingQueue{Manager: tasks.NewManager(s.runner), seen: s.Store.DeliveriesSeen, key: key}
 	_, conn := served(s.T(), chatbridge.Options{
-		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: probe,
+		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Outbox: s.Store.ChatBridgeOutbox, Tasks: probe,
 	})
 	bridge := bridgev1.NewChatBridgeClient(conn)
 
@@ -217,7 +221,7 @@ func (q *slowFailingQueue) Publish(ctx context.Context, t tasks.Task, opts ...ta
 func (s *DeliverSuite) TestARetryDuringAFailingPublishIsQueued() {
 	queue := &slowFailingQueue{Manager: s.queue.Manager, entered: make(chan struct{}), release: make(chan struct{})}
 	_, conn := served(s.T(), chatbridge.Options{
-		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: queue,
+		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Outbox: s.Store.ChatBridgeOutbox, Tasks: queue,
 	})
 	client := bridgev1.NewChatBridgeClient(conn)
 	req := messageNew(s.linked(servedApp), uuid.NewString())
