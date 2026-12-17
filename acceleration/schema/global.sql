@@ -170,6 +170,7 @@ TABLE bridge_messages
     CONSTRAINT bridge_messages_pkey PRIMARY KEY (wamid)
     CREATE INDEX bridge_messages_chat_message ON public.bridge_messages USING btree (customer_id, chat_message_id)
     CREATE INDEX bridge_messages_created ON public.bridge_messages USING btree (created_at)
+    CREATE INDEX bridge_messages_recipient ON public.bridge_messages USING btree (customer_id, phone_number_id, recipient, created_at)
 
 TABLE business_profiles
     authorized_contact_email text NOT NULL DEFAULT ''::text
