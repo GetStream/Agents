@@ -179,7 +179,11 @@ type asyncTaskDeps struct {
 }
 
 func registerAsyncTasks(reg *tasks.Registry, deps asyncTaskDeps) {
-	chatbridgetasks.Register(reg, chatbridgetasks.Deps{Handler: chatbridge.Unhandled{}})
+	if deps.bridge != nil && deps.pgStore != nil {
+		chatbridgetasks.Register(reg, chatbridgetasks.Deps{Handler: chatbridge.Worker{
+			Threads: deps.pgStore.ChannelThreads, Seen: deps.pgStore.DeliveriesSeen, Sender: deps.bridge, Logger: deps.logger,
+		}})
+	}
 	if deps.server != nil {
 		chatinboundtasks.Register(reg, chatinboundtasks.Deps{Dispatcher: deps.server})
 		deps.server.RegisterCallSiteTasks(reg)

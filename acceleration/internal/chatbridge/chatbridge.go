@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -60,6 +61,19 @@ var deliveries = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "ChatBridge Deliver calls, by the caller's SPIFFE id and outcome (accepted, duplicate, ignored, or the gRPC code).",
 }, []string{"spiffe_id", "outcome"})
 
+// outOfOrder counts staff messages sent after a newer one of their channel, by when Chat wrote
+// them (occurred_at_ms): Chat delivers each event on its own, so two quick ones can swap.
+var outOfOrder = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "chatbridge_out_of_order_total",
+	Help: "ChatBridge staff messages sent after a message of the same channel that Chat wrote later.",
+})
+
+// typingFailures counts typing indicators the router could not send.
+var typingFailures = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "chatbridge_typing_failures_total",
+	Help: "ChatBridge typing indicators the router could not send.",
+})
+
 // App is the Stream app a call named, as the router serves it.
 type App struct {
 	ID int64
@@ -75,15 +89,28 @@ type Apps interface {
 	ChatBridgeApp(app int64) (App, error)
 }
 
-// Threads finds the thread channel linked to an external thread (store.ChannelThreads).
+// Threads finds the thread channel linked to an external thread and records what Chat says of
+// the channel (store.ChannelThreads).
 type Threads interface {
 	Get(ctx context.Context, channelID string) (store.ChannelThread, error)
+	SetClosed(ctx context.Context, channelID string, at time.Time) error
+	SetBridgeSent(ctx context.Context, channelID string, at time.Time) error
 }
 
-// Seen records the deliveries acted on (store.DeliveriesSeen).
+// Seen records the deliveries acted on and the messages deleted (store.DeliveriesSeen).
 type Seen interface {
 	First(ctx context.Context, scope, key string) (bool, error)
+	Seen(ctx context.Context, scope, key string) (bool, error)
 	Forget(ctx context.Context, scope, key string) error
+}
+
+// Sender sends staff events to a thread's external thread (channelbridge.Bridge). Each returns
+// what the task carrying the event returns.
+type Sender interface {
+	SendStaffMessage(ctx context.Context, thread store.ChannelThread, message channelbridge.StaffMessage) error
+	SendStaffReaction(ctx context.Context, thread store.ChannelThread, key, messageID, emoji string) error
+	SendReadReceipt(ctx context.Context, thread store.ChannelThread, lastRead string) error
+	SendTyping(ctx context.Context, thread store.ChannelThread) error
 }
 
 // Options are what a Server needs.
@@ -91,8 +118,10 @@ type Options struct {
 	Apps    Apps
 	Threads Threads
 	Seen    Seen
-	Tasks   tasks.Manager
-	Logger  *slog.Logger
+	// Sender sends typing indicators; nil sends none.
+	Sender Sender
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // Server serves ChatBridge and the gRPC health service on one gRPC server.
@@ -198,7 +227,7 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 		return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
 	}
 	if req.GetUserDeleted() == nil {
-		bridged, err := s.bridged(ctx, app, req.GetChannelCid())
+		thread, bridged, err := s.bridged(ctx, app, req.GetChannelCid())
 		if err != nil {
 			s.options.Logger.ErrorContext(ctx, "could not find the thread of a ChatBridge delivery", "app_id", appID, "error", err)
 			return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
@@ -206,8 +235,15 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 		if !bridged {
 			return bridgev1.DeliverResponse_STATUS_IGNORED, nil
 		}
+		answer, done, err := s.onChannel(ctx, appID, thread, req)
+		if err != nil {
+			s.options.Logger.ErrorContext(ctx, "could not record a ChatBridge delivery", "app_id", appID, "error", err)
+			return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+		}
+		if done {
+			return answer, nil
+		}
 	}
-	// TODO(CHA-7963): IGNORE a frozen or deleted channel, and a MessageNew whose MessageDeleted came first.
 
 	// The event is not checked for staleness: the contract promises Chat that a retry inside
 	// the 3-day dedupe window is still handled, however old its occurred_at_ms.
@@ -231,6 +267,52 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	return bridgev1.DeliverResponse_STATUS_ACCEPTED, nil
 }
 
+// onChannel acts on what an event says of its channel before it is queued, and answers for the
+// events it needs no worker for: a freeze, unfreeze or delete of the channel is recorded on its
+// thread, after which every event but an unfreeze is IGNORED; a deleted message is remembered for
+// 3 days, and a MessageNew of one IGNORED. done is false for an event still to queue.
+func (s *Server) onChannel(ctx context.Context, appID int64, thread store.ChannelThread, req *bridgev1.DeliverRequest) (answer bridgev1.DeliverResponse_Status, done bool, err error) {
+	at := occurredAt(req)
+	switch event := req.GetEvent().(type) {
+	case *bridgev1.DeliverRequest_ChannelFrozen:
+		if !event.ChannelFrozen.GetFrozen() {
+			at = time.Time{}
+		}
+		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetClosed(ctx, thread.ChannelID, at)
+	case *bridgev1.DeliverRequest_ChannelDeleted:
+		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetClosed(ctx, thread.ChannelID, at)
+	}
+	if !thread.ClosedAt.IsZero() {
+		return bridgev1.DeliverResponse_STATUS_IGNORED, true, nil
+	}
+	switch event := req.GetEvent().(type) {
+	case *bridgev1.DeliverRequest_MessageDeleted:
+		// WhatsApp cannot take a business message back, so a delete only keeps one not sent yet
+		// from being sent (Worker).
+		_, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageDeleted.GetMessageId()))
+		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, err
+	case *bridgev1.DeliverRequest_MessageNew:
+		deleted, err := s.options.Seen.Seen(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageNew.GetMessageId()))
+		if err != nil || deleted {
+			return bridgev1.DeliverResponse_STATUS_IGNORED, true, err
+		}
+	}
+	return 0, false, nil
+}
+
+// deletedKey is what a deleted message is remembered under.
+func deletedKey(appID int64, messageID string) string {
+	return strconv.FormatInt(appID, 10) + ":" + messageID
+}
+
+// occurredAt is when Chat says the event happened, or now when it does not say.
+func occurredAt(req *bridgev1.DeliverRequest) time.Time {
+	if req.GetOccurredAtMs() <= 0 {
+		return time.Now()
+	}
+	return time.UnixMilli(req.GetOccurredAtMs())
+}
+
 // queue publishes the delivery once per key: a task already queued under it is the same event.
 func (s *Server) queue(ctx context.Context, app App, key string, req *bridgev1.DeliverRequest) error {
 	payload, err := proto.Marshal(req)
@@ -250,22 +332,22 @@ func (s *Server) queue(ctx context.Context, app App, key string, req *bridgev1.D
 	return stack.Wrap(err)
 }
 
-// bridged reports whether a channel is a thread channel of app that an external thread is
-// linked to.
-func (s *Server) bridged(ctx context.Context, app App, cid string) (bool, error) {
+// bridged returns the thread of a channel and whether the channel is a thread channel of app
+// that an external thread is linked to.
+func (s *Server) bridged(ctx context.Context, app App, cid string) (store.ChannelThread, bool, error) {
 	channelType, channelID, _ := strings.Cut(cid, ":")
 	if channelType != streamapp.AgentChannelType || channelID == "" {
-		return false, nil
+		return store.ChannelThread{}, false, nil
 	}
 	thread, err := s.options.Threads.Get(ctx, channelID)
 	if errors.Is(err, store.ErrNoChannelThread) {
-		return false, nil
+		return store.ChannelThread{}, false, nil
 	}
 	if err != nil {
-		return false, err
+		return store.ChannelThread{}, false, err
 	}
 	// A thread stored with no app is in the deployment's own.
-	return thread.StreamAppPK == app.ID || (thread.StreamAppPK == 0 && app.Deployment), nil
+	return thread, thread.StreamAppPK == app.ID || (thread.StreamAppPK == 0 && app.Deployment), nil
 }
 
 // validDelivery returns the app a DeliverRequest names, or INVALID_ARGUMENT for one the proto
@@ -294,20 +376,22 @@ func validDelivery(req *bridgev1.DeliverRequest) (int64, error) {
 }
 
 // SendTyping is best effort: nothing is stored or retried, and it answers OK whatever happens.
-func (s *Server) SendTyping(_ context.Context, _ *bridgev1.SendTypingRequest) (*bridgev1.SendTypingResponse, error) {
-	// TODO(CHA-7963): send the typing indicator to the provider, and count a failure in a metric.
+func (s *Server) SendTyping(ctx context.Context, req *bridgev1.SendTypingRequest) (*bridgev1.SendTypingResponse, error) {
+	appID, err := strconv.ParseInt(req.GetAppId(), 10, 64)
+	if err != nil || s.options.Sender == nil {
+		return &bridgev1.SendTypingResponse{}, nil
+	}
+	app, err := s.options.Apps.ChatBridgeApp(appID)
+	if err != nil {
+		return &bridgev1.SendTypingResponse{}, nil
+	}
+	thread, bridged, err := s.bridged(ctx, app, req.GetChannelCid())
+	if err == nil && bridged && thread.ClosedAt.IsZero() {
+		err = s.options.Sender.SendTyping(ctx, thread)
+	}
+	if err != nil {
+		typingFailures.Inc()
+		s.options.Logger.DebugContext(ctx, "could not send a ChatBridge typing indicator", "app_id", appID, "error", err)
+	}
 	return &bridgev1.SendTypingResponse{}, nil
-}
-
-// errNotHandled is a delivery queued before anything acts on it.
-var errNotHandled = errors.New("chatbridge: nothing acts on ChatBridge deliveries yet")
-
-// Unhandled is the task handler until deliveries are acted on: it fails each one permanently,
-// so asynq keeps it archived rather than acknowledging an event nothing did.
-type Unhandled struct{}
-
-// HandleChatBridgeDelivery implements chatbridgetasks.Handler.
-func (Unhandled) HandleChatBridgeDelivery(context.Context, chatbridgetasks.Deliver) error {
-	// TODO(CHA-7963): act on the event: send it to the provider and write the outcome onto the Chat message.
-	return tasks.SkipRetry(errNotHandled)
 }
