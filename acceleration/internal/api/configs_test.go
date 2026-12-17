@@ -3803,6 +3803,89 @@ func (s *ConfigsSuite) TestCallsWhenIsCountedInCharactersNotBytes() {
 	s.Equal(http.StatusBadRequest, status)
 }
 
+func sipDestination(name, uri string) map[string]any {
+	return map[string]any{"name": name, "sip_uri": uri}
+}
+
+func (s *ConfigsSuite) TestAConfigRemembersItsSipDestinations() {
+	calls := callsExample()
+	calls["transfer"].(map[string]any)["sip_destinations"] = []any{
+		map[string]any{"name": "Queue", "sip_uri": "sips:queue@pbx.example.com", "when": "technical questions", "warm": true},
+	}
+	created := s.createConfig(map[string]any{"name": "support", "calls": calls})
+	s.Equal(calls, s.readCalls(created.Id))
+}
+
+func (s *ConfigsSuite) TestATransferSentWithoutSipDestinationsKeepsThemAndAnEmptyListClearsThem() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{
+		"destinations":     []any{map[string]any{"name": "Sales", "number": "+15550001111"}},
+		"sip_destinations": []any{sipDestination("Queue", "sip:queue@pbx.example.com")},
+	}}})
+
+	// A client that does not know sip_destinations saves transfer without it.
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"calls": map[string]any{"transfer": map[string]any{
+			"destinations": []any{map[string]any{"name": "Billing", "number": "+15550002222"}}}}}, nil))
+	transfer := s.readCalls(created.Id)["transfer"].(map[string]any)
+	s.Equal([]any{map[string]any{"name": "Billing", "number": "+15550002222"}}, transfer["destinations"])
+	s.Equal([]any{sipDestination("Queue", "sip:queue@pbx.example.com")}, transfer["sip_destinations"])
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": []any{}}}}, nil))
+	transfer = s.readCalls(created.Id)["transfer"].(map[string]any)
+	s.Nil(transfer["sip_destinations"], "an empty list clears the SIP destinations")
+}
+
+func (s *ConfigsSuite) TestANumberCannotTakeTheNameOfAStoredSipDestination() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{
+		"sip_destinations": []any{sipDestination("Sales", "sip:queue@pbx.example.com")},
+	}}})
+
+	// The SIP list is kept by an update that leaves it out, so a number can clash with it.
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"calls": map[string]any{"transfer": map[string]any{
+			"destinations": []any{map[string]any{"name": " sales ", "number": "+15550001111"}}}}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "sip_destinations[0].name")
+}
+
+func (s *ConfigsSuite) TestASipAddressThatAVendorMustNotDialIsRefusedAtItsField() {
+	for address, problem := range map[string]string{
+		"sip:queue@10.0.0.5":                      "not an IP address",
+		"sips:queue@[::1]":                        "not an IP address",
+		"sip:pbx.example.com":                     "with a user and a host",
+		"sip:queue@":                              "with a user and a host",
+		"tel:+15550001111":                        "starts with sip: or sips:",
+		"sip:queue@pbx.example.com;transport=udp": "parameters or headers",
+		"sip:queue@pbx.example.com?X-Agent=1":     "parameters or headers",
+		"sip:queue@pbx.example.com:5070":          "must not have a port",
+		"sip:queue@pbx":                           "host name such as",
+	} {
+		s.Run(address, func() {
+			calls := map[string]any{"transfer": map[string]any{"sip_destinations": []any{sipDestination("Queue", address)}}}
+			status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": "support-" + s.utils.uuid(), "calls": calls})
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal("validation_failed", refusal.Code)
+			s.Contains(refusal.Message, problem)
+			s.Contains(refusal.ExceptionFields, "calls.transfer.sip_destinations.0.sip_uri")
+
+			created := s.createConfig(map[string]any{"name": "ok-" + s.utils.uuid()})
+			status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+				map[string]any{"calls": calls})
+			s.Equal(http.StatusBadRequest, status)
+			s.Contains(failure, problem)
+		})
+	}
+}
+
+func (s *ConfigsSuite) TestASipDestinationNeedsAnAddress() {
+	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support", "calls": map[string]any{"transfer": map[string]any{
+			"sip_destinations": []any{map[string]any{"name": "Queue"}}}}})
+	s.Equal(http.StatusBadRequest, status)
+}
+
 func (s *ConfigsSuite) TestANewVoiceConfigDefaultsToSTSFast() {
 	created := s.createConfig(map[string]any{"name": "live-default-" + s.utils.uuid()})
 	s.Equal(stsDefaultTarget, value(created.Sts))

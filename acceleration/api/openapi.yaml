@@ -10822,6 +10822,28 @@ components:
         - started_at
         - state
       type: object
+    SipTransferDestination:
+      properties:
+        name:
+          description: The name of the destination for the agent, for example Support.
+          minLength: 1
+          type: string
+        sip_uri:
+          description: 'The SIP address of the destination, for example sips:queue@pbx.example.com. Use sips: for TLS. The host must be a name, not an IP address. Only a call on a Telnyx or Twilio number can transfer to it.'
+          maxLength: 255
+          minLength: 1
+          type: string
+        warm:
+          description: If true, the agent tells the person who answers about the caller before it connects the call.
+          type: boolean
+        when:
+          description: The condition for the agent to transfer the call to this destination, in plain words.
+          maxLength: 1000
+          type: string
+      required:
+        - name
+        - sip_uri
+      type: object
     SipTrunk:
       properties:
         codecs:
@@ -12482,7 +12504,7 @@ components:
             type: string
           type: object
         to:
-          description: The phone number of the person to add to the call.
+          description: The phone number of the person to add to the call. To transfer to a SIP address, set it as sip_uri in a SIP destination of the agent config.
           type: string
       required:
         - from
@@ -12514,7 +12536,7 @@ components:
     TransferSettings:
       properties:
         destinations:
-          description: The numbers that the agent can transfer the call to, each with a name. The names must be unique. The router compares them without letter case and without spaces at the start and the end.
+          description: The numbers that the agent can transfer the call to, each with a name. The names must be unique, also among sip_destinations. The router compares them without letter case and without spaces at the start and the end.
           items:
             $ref: '#/components/schemas/TransferDestination'
           maxItems: 20
@@ -12523,6 +12545,12 @@ components:
         enabled:
           description: If true, the agent gets the tool. Defaults to true.
           type: boolean
+        sip_destinations:
+          description: The SIP addresses that the agent can transfer the call to, each with a name. The names must be unique, also among destinations. If you do not set it in an update, the stored SIP destinations do not change.
+          items:
+            $ref: '#/components/schemas/SipTransferDestination'
+          maxItems: 20
+          type: array
       type: object
     TtsOptions:
       description: Options for a text-to-speech voice. If you set an option that only some models support, the router selects only a model that supports it.

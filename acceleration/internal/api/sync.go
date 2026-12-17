@@ -789,9 +789,10 @@ func missesDefinitions(sent *[]ToolGroup, stored []store.ToolGroup) bool {
 	return false
 }
 
-// Validate refuses a tool definition that its group cannot hold.
+// Validate refuses a tool definition that its group cannot hold, and a SIP destination that
+// sipDestinationErrors refuses.
 func (r *SyncAgentRequest) Validate(context.Context) error {
-	return toolDefinitionErrors(r.Tools).Err()
+	return append(toolDefinitionErrors(r.Tools), sipDestinationErrors(r.Calls)...).Err()
 }
 
 // syncComplaint reports what is wrong with the settings a directory declared, if

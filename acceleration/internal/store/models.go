@@ -419,6 +419,18 @@ const (
 type TransferSettings struct {
 	Enabled      bool                  `json:"enabled"`
 	Destinations []TransferDestination `json:"destinations,omitempty"`
+	// SipDestinations are the SIP addresses the agent may transfer a call to.
+	SipDestinations []SipTransferDestination `json:"sip_destinations,omitempty"`
+}
+
+// SipTransferDestination is a SIP address the agent may transfer a call to.
+type SipTransferDestination struct {
+	Name   string `json:"name"`
+	SipURI string `json:"sip_uri"`
+	// When tells the agent when to transfer here.
+	When string `json:"when,omitempty"`
+	// Warm announces the caller to the person answering before connecting them.
+	Warm bool `json:"warm,omitempty"`
 }
 
 // TransferDestination is a number the agent may transfer a call to.
