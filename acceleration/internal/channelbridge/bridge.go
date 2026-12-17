@@ -611,8 +611,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		defer b.replying.Add(-1)
 		// A reply that is refused on purpose is not a failure to log: the person opted out
 		// (refusesReply), the window is closed, or the thread is gone.
-		if err := b.reply(context.Background(), reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
-			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) && !errors.Is(err, ErrOutsideWindow) {
+		if err := b.reply(context.Background(), reply); err != nil && !heldBack(err) {
 			b.logger.Error("could not send a reply to its external thread", "conversation", reply.CID, "error", err)
 		}
 	}()
@@ -622,16 +621,7 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 // refusals are treated as terminal no-ops; provider 4xx refusals and non-retryable failures
 // are marked SkipRetry so they are never repeated.
 func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.FinishedReply) error {
-	err := b.reply(ctx, reply)
-	if err == nil || errors.Is(err, ErrOptedOut) || errors.Is(err, ErrHeldBack) ||
-		errors.Is(err, dlc.ErrUnpaid) || errors.Is(err, store.ErrNoChannelThread) || errors.Is(err, ErrOutsideWindow) {
-		return nil
-	}
-	var again retryable
-	if !errors.As(err, &again) {
-		return tasks.SkipRetry(err)
-	}
-	return err
+	return taskOutcome(b.reply(ctx, reply))
 }
 
 // Replying is how many replies Reply is still sending. A test waits until it is zero, so no
@@ -677,9 +667,27 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 	if thread.CustomerID != reply.Customer {
 		return stack.Wrap(fmt.Errorf("channelbridge: %s is another customer's thread channel", reply.CID))
 	}
+	text := withFiles(reply.Text, reply.Files)
+	return b.outbound(parent, thread, reply.MessageID, func(ctx context.Context, out outlet) error {
+		return b.send(ctx, thread, out, text)
+	})
+}
+
+// outbound sends one message to a thread's external thread with send, which posts it through
+// out. It holds the message back from a person who opted out (refusesReply) and past the reply
+// window, claims it by its Stream Chat id, so a message handed over again is sent once, and
+// sends it again on a failure a later send can get past. A message not sent is unclaimed again;
+// one whose send failed otherwise keeps the claim, since the provider may have posted it.
+func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, messageID string, send func(context.Context, outlet) error) error {
+	ctx, cancel := context.WithTimeout(parent, sendTimeout)
+	defer cancel()
 	// Nothing follows an opt-out's confirmation (keywords.go), not even a reply the agent
 	// was writing when the person texted STOP; nor a reply past the sandbox's daily limit.
 	if err := b.refusesReply(ctx, thread); err != nil {
+		if errors.Is(err, ErrOptedOut) {
+			b.logger.Info("dropped a reply to a thread whose person opted out", "connector", thread.ConnectorID,
+				"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
+		}
 		return err
 	}
 	out, err := b.connectionOf(ctx, thread)
@@ -694,14 +702,13 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 			"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
 		return stack.Wrap(ErrOutsideWindow)
 	}
-	text := withFiles(reply.Text, reply.Files)
-	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, reply.MessageID)
+	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, messageID)
 	if err != nil || !fresh {
 		return err
 	}
 	for attempt := 0; ; attempt++ {
 		sending, done := context.WithTimeout(parent, sendTimeout)
-		err = b.send(sending, thread, out, text)
+		err = send(sending, out)
 		done()
 		if err == nil {
 			b.sent(thread)
@@ -742,7 +749,7 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 	// Not sent, so not claimed: whoever hands it over next sends it.
 	releasing, done := context.WithTimeout(context.WithoutCancel(parent), sendTimeout)
 	defer done()
-	if released := b.store.ChannelThreadMessages.ReleaseReply(releasing, thread.ChannelID, reply.MessageID); released != nil {
+	if released := b.store.ChannelThreadMessages.ReleaseReply(releasing, thread.ChannelID, messageID); released != nil {
 		return errors.Join(err, released)
 	}
 	return err
