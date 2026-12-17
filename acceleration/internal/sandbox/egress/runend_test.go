@@ -27,6 +27,13 @@ type keptRequest struct {
 	chunked bool
 }
 
+const (
+	// uploadPackWant is the body of a git-upload-pack request that wants one object.
+	uploadPackWant = "0032want 0123456789012345678901234567890123456789\n00000009done\n"
+	// notAPlaceholder is a password that is no grant's placeholder.
+	notAPlaceholder = "not-a-placeholder"
+)
+
 // readsWithABody gives the test's grant a GraphQL read, a SQL read, an LFS read and git's upload-pack read, and has
 // every host answered by a fake BigQuery, which keeps each request it gets. It returns the record it stored and one
 // request to each read.
@@ -51,8 +58,11 @@ func (s *ProxySuite) readsWithABody() (*bigQuery, egress.Record, []keptRequest) 
 		{name: "LFS", host: "github.test", path: "/o/r.git/info/lfs/objects/batch", authorization: git,
 			contentType: "application/vnd.git-lfs+json", body: lfsDownload},
 		{name: "upload-pack", host: "github.test", path: "/o/r.git/git-upload-pack", authorization: git,
-			contentType: "application/x-git-upload-pack-request", body: "0032want 0123456789012345678901234567890123456789\n00000009done\n",
+			contentType: "application/x-git-upload-pack-request", body: uploadPackWant,
 			chunked: true},
+		{name: "upload-pack, no placeholder", host: "github.test", path: "/o/r.git/git-upload-pack",
+			authorization: basic("x-access-token", notAPlaceholder), contentType: "application/x-git-upload-pack-request",
+			body: uploadPackWant},
 	}
 }
 
@@ -193,9 +203,10 @@ func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
 // with the token, as on the base: the expected answers are a probe's on base 02114beb6.
 func (s *ProxySuite) TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase() {
 	fake, _, requests := s.readsWithABody()
-	sent := map[string]int{"GraphQL": 1, "SQL": 2, "LFS": 1, "upload-pack": 1}
+	sent := map[string]int{"GraphQL": 1, "SQL": 2, "LFS": 1, "upload-pack": 1, "upload-pack, no placeholder": 1}
 	tokens := map[string]string{"GraphQL": "Bearer gho_first-token-of-the-connection", "SQL": "Bearer gho_first-token-of-the-connection",
-		"LFS": basic("x-access-token", "gho_first-token-of-the-connection"), "upload-pack": basic("x-access-token", "gho_first-token-of-the-connection")}
+		"LFS": basic("x-access-token", "gho_first-token-of-the-connection"), "upload-pack": basic("x-access-token", "gho_first-token-of-the-connection"),
+		"upload-pack, no placeholder": basic("x-access-token", notAPlaceholder)}
 	for _, c := range requests {
 		fake.forget()
 
