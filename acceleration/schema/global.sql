@@ -441,6 +441,7 @@ TABLE channel_threads
     last_inbound_at timestamp with time zone NOT NULL
     notice_seq bigint NOT NULL DEFAULT 0
     notices smallint NOT NULL DEFAULT 0
+    person_salt text NOT NULL DEFAULT ''::text
     provider_unit_id text NOT NULL
     starter text NOT NULL DEFAULT ''::text
     stream_app_pk bigint
