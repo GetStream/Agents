@@ -563,6 +563,9 @@ func (s *Server) revokeBudget() time.Duration {
 // it can never revoke them later, so a caller that hangs up must not cancel it. It says
 // whether the provider revoked the grant.
 func (s *Server) revokeAtProvider(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
+	if held.Credentials.Scheme == "" {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
 	defer cancel()
 	return s.revokeOne(ctx, connection, held, after)
@@ -642,9 +645,6 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 // to revokeConcurrency within one shared revokeTimeout budget, and returns those the provider
 // revoked. One it did not read holds nothing to revoke.
 func (s *Server) revokeGrants(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState, after string) []store.ConnectorConnection {
-	if len(held) == 0 {
-		return nil
-	}
 	// We detach the batch context since caller cancellation must not leave remaining grants
 	// active at the provider once a delete starts.
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
@@ -683,11 +683,8 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 }
 
 // revokeHeld is revokeAtProvider's revoke, and whether the provider revoked the grant: false
-// with a nil error when there is nothing to revoke or the manifest does not opt in.
+// with a nil error when the manifest does not opt in.
 func (s *Server) revokeHeld(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState) (bool, error) {
-	if held.Credentials.Scheme == "" {
-		return false, nil
-	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

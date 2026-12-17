@@ -436,3 +436,56 @@ func (s *AuthorizationsSuite) TestRevokeGrantsSkipsDefinitionQueriesAfterBatchBu
 		s.Len(s.logged.lines(revokeFailed, id), 1, id)
 	}
 }
+
+// Connections without revoke_on_delete skip worker dispatch and definition queries.
+// All 8 opted-in connections still reach the provider concurrently without waiting on them.
+func (s *AuthorizationsSuite) TestRevokeGrantsSkipsConnectionsWithoutOptInWithoutUsingWorkerSlotsOrReadingDefinitions() {
+	s.boundRevoke(2 * time.Second)
+	var inFlight, maxInFlight, arrivals atomic.Int32
+	firstWaveReady := make(chan struct{})
+	var closeOnce sync.Once
+	gate := s.newProxyingRevokeServer(func(_ string, r *http.Request) (int, bool) {
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if arrivals.Add(1) >= 8 {
+			closeOnce.Do(func() { close(firstWaveReady) })
+		}
+		select {
+		case <-firstWaveReady:
+			return 0, true
+		case <-r.Context().Done():
+			return 0, false
+		}
+	})
+
+	connector := s.revokingConnector("customer", gate.URL+"/revoke", "")
+	s.putClient(connector, s.provider.ClientSecret)
+	withoutOptInIDs := s.connectedAppConnections(connector, 10)
+	s.revise(connector, func(m *core.Manifest) { m.RevokeOnDelete = true })
+	withOptInIDs := s.connectedAppConnections(connector, 8)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	var status int
+	reads := s.definitionReads.during(connector, func() {
+		status = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
+	})
+
+	s.Require().Equal(http.StatusNoContent, status)
+	s.Equal(int64(10), reads, "only the 2 revisions in readRevocableGrants and 8 opted-in connections should query connector_definitions")
+	s.Equal(int32(8), maxInFlight.Load(), "all 8 opted-in connections must run concurrently")
+	s.Equal(before+8, s.provider.Hits(fakeprovider.PathRevoke))
+	for _, id := range withoutOptInIDs {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+		s.Empty(s.logged.lines(revokeFailed, id), id)
+	}
+	for _, id := range withOptInIDs {
+		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
+		s.Empty(s.logged.lines(revokeFailed, id), id)
+	}
+}
