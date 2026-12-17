@@ -696,8 +696,9 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	s.Equal(map[string]DefinitionStatus{"bigquery 2": {Status: DefinitionCurrent}}, statuses)
 }
 
-// The whatsapp revisions after 6 add only catalog text and owners, so a connection pinned to 6 stays
-// current. One pinned to 3, which has no waba_id input, is outdated before and after.
+// Revisions 7 and 8 add only catalog text and owners, so a connection pinned to 6 stays current
+// until revision 9, whose default_member_ids input is part of what a connection reads. One pinned
+// to 3, which has no waba_id input, is outdated before and after.
 func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurrent() {
 	for _, revision := range []int{3, 6} {
 		raw, err := os.ReadFile(fmt.Sprintf("testdata/whatsapp-revision-%d.yaml", revision))
@@ -720,7 +721,7 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurr
 	s.Equal("Phone number ID", latest.Manifest.Inputs[0].Label)
 	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
-	s.Equal(want, statuses)
+	s.Equal(map[string]DefinitionStatus{"whatsapp 3": {Status: DefinitionOutdated}, "whatsapp 6": {Status: DefinitionOutdated}}, statuses)
 }
 
 // slack.yaml revision 11 adds only the provider app's text to revision 10, so a connection on 10
