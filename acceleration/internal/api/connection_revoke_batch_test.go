@@ -28,13 +28,57 @@ func (s *AuthorizationsSuite) boundRevoke(wait time.Duration) {
 	s.T().Cleanup(func() { s.router.revokeTimeout = revokeTimeout })
 }
 
-// revokeProxy returns an httputil reverse proxy forwarding revoke POSTs to the fake provider.
-func (s *AuthorizationsSuite) revokeProxy() *httputil.ReverseProxy {
+// newRevokingClient creates a custom connector opting into revoke_on_delete at revokeURL, puts its
+// OAuth client, and connects n app-owned connections.
+func (s *AuthorizationsSuite) newRevokingClient(revokeURL string, n int) (string, []string) {
+	connector := s.revokingConnector("customer", revokeURL, optInRevoke)
+	s.putClient(connector, s.provider.ClientSecret)
+	return connector, s.connectedAppConnections(connector, n)
+}
+
+// newStallingRevokeServer returns a TLS server that holds every revoke request until canceled.
+func (s *AuthorizationsSuite) newStallingRevokeServer() *httptest.Server {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	s.T().Cleanup(srv.Close)
+	return srv
+}
+
+// newProxyingRevokeServer returns a TLS server that calls onToken (returning HTTP status if non-zero)
+// before forwarding valid revoke requests to the suite's fake provider.
+func (s *AuthorizationsSuite) newProxyingRevokeServer(onToken func(token string, r *http.Request) (status int, ok bool)) *httptest.Server {
 	provider, err := url.Parse(s.provider.URL)
 	s.Require().NoError(err)
 	proxy := httputil.NewSingleHostReverseProxy(provider)
 	proxy.Transport = s.provider.Client().Transport
-	return proxy
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return
+		}
+		form, _ := url.ParseQuery(string(body))
+		if onToken != nil {
+			if status, ok := onToken(form.Get("token"), r); !ok {
+				if status != 0 {
+					w.WriteHeader(status)
+				}
+				return
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.URL.Path = fakeprovider.PathRevoke
+		proxy.ServeHTTP(w, r)
+	}))
+	s.T().Cleanup(srv.Close)
+	return srv
 }
 
 // refreshTokenOf reads the refresh token stored for connection id.
@@ -69,27 +113,15 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesPastTime
 	s.Require().Equal(revokeTimeout, s.router.revokeTimeout)
 	budget := 300 * time.Millisecond
 	s.boundRevoke(budget)
-	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil {
-			return
-		}
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer slow.Close()
-
-	connector := s.revokingConnector("customer", slow.URL+"/revoke", optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, 10)
+	slow := s.newStallingRevokeServer()
+	connector, ids := s.newRevokingClient(slow.URL+"/revoke", 10)
 
 	start := time.Now()
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
 	elapsed := time.Since(start)
 
 	s.Require().Equal(http.StatusNoContent, status)
-	s.Less(elapsed, 2*budget, "10 slow revokes must share one batch budget rather than running in multiple timeout waves or sequentially")
+	s.Less(elapsed, 2*budget, "10 slow revokes must share one batch budget rather than running in waves or sequentially")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
@@ -101,28 +133,16 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesPastTime
 // batch budget concurrently (impossible sequentially at 10 * 100 ms = 1 s) and marks all 10 revoked.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesWithinBudgetRevokesAllConcurrently() {
 	budget := 700 * time.Millisecond
-	perCall := 100 * time.Millisecond
 	s.boundRevoke(budget)
-	proxy := s.revokeProxy()
-	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+	slow := s.newProxyingRevokeServer(func(_ string, r *http.Request) (int, bool) {
 		select {
-		case <-time.After(perCall):
+		case <-time.After(100 * time.Millisecond):
+			return 0, true
 		case <-r.Context().Done():
-			return
+			return 0, false
 		}
-		r.URL.Path = fakeprovider.PathRevoke
-		proxy.ServeHTTP(w, r)
-	}))
-	defer slow.Close()
-
-	connector := s.revokingConnector("customer", slow.URL+"/revoke", optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, 10)
+	})
+	connector, ids := s.newRevokingClient(slow.URL+"/revoke", 10)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	start := time.Now()
@@ -143,20 +163,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith10SlowRevokesWithinBu
 func (s *AuthorizationsSuite) TestAForcedDeleteWith10SlowRevokesPastTimeoutFinishesInOneBudget() {
 	budget := 300 * time.Millisecond
 	s.boundRevoke(budget)
-	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil {
-			return
-		}
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer slow.Close()
-
-	connector := s.revokingConnector("customer", slow.URL+"/revoke", optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, 10)
+	slow := s.newStallingRevokeServer()
+	connector, ids := s.newRevokingClient(slow.URL+"/revoke", 10)
 
 	start := time.Now()
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil)
@@ -175,17 +183,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWith10SlowRevokesPastTimeoutFinis
 func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsWith10SlowRevokesPastTimeoutFinishesInOneBudget() {
 	budget := 300 * time.Millisecond
 	s.boundRevoke(budget)
-	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.ReadAll(r.Body); err != nil {
-			return
-		}
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer slow.Close()
-
+	slow := s.newStallingRevokeServer()
 	alice := s.data.createUser()
 	ids := make([]string, 0, 10)
 	for range 10 {
@@ -209,16 +207,10 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsWith10SlowRevokesPast
 func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 	const total = revokeConcurrency + 4
 	s.boundRevoke(5 * time.Second)
-	proxy := s.revokeProxy()
 	var inFlight, maxInFlight, arrivals atomic.Int32
 	firstWaveReady := make(chan struct{})
 	var closeOnce sync.Once
-	gate := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
+	gate := s.newProxyingRevokeServer(func(_ string, r *http.Request) (int, bool) {
 		cur := inFlight.Add(1)
 		defer inFlight.Add(-1)
 		for {
@@ -235,20 +227,16 @@ func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 			select {
 			case <-time.After(40 * time.Millisecond):
 			case <-r.Context().Done():
-				return
+				return 0, false
 			}
 		case <-time.After(500 * time.Millisecond):
 		case <-r.Context().Done():
-			return
+			return 0, false
 		}
-		r.URL.Path = fakeprovider.PathRevoke
-		proxy.ServeHTTP(w, r)
-	}))
-	defer gate.Close()
+		return 0, true
+	})
 
-	connector := s.revokingConnector("customer", gate.URL+"/revoke", optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, total)
+	connector, ids := s.newRevokingClient(gate.URL+"/revoke", total)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
@@ -265,19 +253,11 @@ func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 // Removing an OAuth client with mixed revoke outcomes and an unopted revision marks only the
 // connections whose revokes succeeded, leaves failed and unopted ones connected, and logs errors.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMarksOnlyRevokedConnections() {
-	proxy := s.revokeProxy()
 	var failMu sync.RWMutex
 	failTokens := map[string]bool{}
 	var unoptedHits atomic.Int32
 	var unoptedToken string
-
-	mixed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return
-		}
-		form, _ := url.ParseQuery(string(body))
-		token := form.Get("token")
+	mixed := s.newProxyingRevokeServer(func(token string, _ *http.Request) (int, bool) {
 		failMu.RLock()
 		isUnopted := token == unoptedToken && unoptedToken != ""
 		shouldFail := failTokens[token]
@@ -286,14 +266,10 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMa
 			unoptedHits.Add(1)
 		}
 		if shouldFail {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+			return http.StatusInternalServerError, false
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.URL.Path = fakeprovider.PathRevoke
-		proxy.ServeHTTP(w, r)
-	}))
-	defer mixed.Close()
+		return 0, true
+	})
 
 	connector := s.revokingConnector("customer", mixed.URL+"/revoke", "")
 	s.putClient(connector, s.provider.ClientSecret)
@@ -343,32 +319,19 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithMixedRevokeOutcomesMa
 // A forced connector delete that fails at the store after mixed revoke outcomes marks only the
 // connections whose revokes succeeded and leaves the failed ones connected.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatFailsWithMixedRevokeOutcomesMarksOnlyRevokedConnections() {
-	proxy := s.revokeProxy()
 	var failMu sync.RWMutex
 	failTokens := map[string]bool{}
-
-	mixed := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			return
-		}
-		form, _ := url.ParseQuery(string(body))
+	mixed := s.newProxyingRevokeServer(func(token string, _ *http.Request) (int, bool) {
 		failMu.RLock()
-		shouldFail := failTokens[form.Get("token")]
+		shouldFail := failTokens[token]
 		failMu.RUnlock()
 		if shouldFail {
-			w.WriteHeader(http.StatusBadGateway)
-			return
+			return http.StatusBadGateway, false
 		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.URL.Path = fakeprovider.PathRevoke
-		proxy.ServeHTTP(w, r)
-	}))
-	defer mixed.Close()
+		return 0, true
+	})
 
-	connector := s.revokingConnector("customer", mixed.URL+"/revoke", optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, 4)
+	connector, ids := s.newRevokingClient(mixed.URL+"/revoke", 4)
 	failMu.Lock()
 	failTokens[s.refreshTokenOf(ids[1])] = true
 	failTokens[s.refreshTokenOf(ids[3])] = true
@@ -398,9 +361,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatFailsWithMixedRevokeOutcomesM
 // A worker panic inside revokeGrants is recovered and logged so remaining connections still revoke
 // and get marked without crashing the router.
 func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndCompletesBatch() {
-	connector := s.revokingConnector("customer", s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, 3)
+	connector, ids := s.newRevokingClient(s.provider.URL+fakeprovider.PathRevoke, 3)
 	panicToken := s.refreshTokenOf(ids[1])
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
@@ -423,9 +384,7 @@ func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndComp
 // Canceling the HTTP request after revokes begin does not stop the concurrent batch: all 10
 // connections still revoke at the provider and get marked as needing reauthorization.
 func (s *AuthorizationsSuite) TestRevokeGrantsCompletesBatchWhenCallerCancelsMidFlight() {
-	connector := s.revokingConnector("customer", s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
-	s.putClient(connector, s.provider.ClientSecret)
-	ids := s.connectedAppConnections(connector, 10)
+	connector, ids := s.newRevokingClient(s.provider.URL+fakeprovider.PathRevoke, 10)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	ctx, cancel := context.WithCancel(context.Background())
