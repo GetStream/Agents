@@ -753,3 +753,28 @@ func (s *WhatsAppChannelSuite) TestThePersonsChatUserIsNotNamedByTheirNumber() {
 		s.NotContains(fmt.Sprint(user), number)
 	}
 }
+
+// Defect: a person writing after Chat froze or deleted their thread channel was written into
+// that closed channel, which staff no longer see. The closed thread lets go of the number: the
+// next message opens a new thread channel, and unfreezing the old one afterwards takes nothing
+// back from the new one.
+func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANewOne() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetClosed(ctx, first, time.Now()))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+
+	second := s.threadChannel(person)
+	s.NotEqual(first, second)
+	thread, err := s.store.ChannelThreads.Get(ctx, second)
+	s.Require().NoError(err)
+	s.writtenText(thread, "Hello again")
+	for _, message := range s.chat.Stored(first) {
+		s.NotEqual("Hello again", message["text"])
+	}
+	s.Require().NoError(s.store.ChannelThreads.SetClosed(ctx, first, time.Time{}))
+	s.Equal(second, s.threadChannel(person))
+}

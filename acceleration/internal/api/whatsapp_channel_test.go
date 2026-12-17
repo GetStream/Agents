@@ -1736,7 +1736,7 @@ func (s *WhatsAppChannelSuite) threadChannel(person string) string {
 	var channel string
 	s.Require().Eventually(func() bool {
 		return s.store.GlobalDB().QueryRowContext(context.Background(),
-			"SELECT channel_id FROM channel_threads WHERE customer_id = ? AND connector_id = 'whatsapp' AND thread_key = ?",
+			"SELECT channel_id FROM channel_threads WHERE customer_id = ? AND connector_id = 'whatsapp' AND thread_key = ? AND closed_at IS NULL",
 			s.customerID(), person).Scan(&channel) == nil
 	}, settleFor, 10*time.Millisecond, "no thread channel for %s", person)
 	return channel
