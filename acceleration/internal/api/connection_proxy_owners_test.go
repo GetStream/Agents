@@ -148,6 +148,22 @@ func (s *ConnectionProxySuite) TestADirectCallWhoseConnectorCannotBeReadAnswersI
 	s.Equal(before, s.hits.Load())
 }
 
+// The control: a connection whose pinned revision is gone, of a connector the app still sees, is
+// the router's fault. The call answers 500, not the 404 of a connector the app cannot see, and is
+// not sent.
+func (s *ConnectionProxySuite) TestADirectCallWhosePinnedRevisionIsGoneAnswersInternalErrorAndIsNotSent() {
+	id := s.connected(s.connector(""), bearer.Name)
+	_, err := s.store.GlobalDB().ExecContext(s.T().Context(), pinGoneRevision, id)
+	s.Require().NoError(err)
+	before := s.hits.Load()
+
+	status, failure := s.refusedCall(s.serverClient, id)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
+	s.Equal(before, s.hits.Load())
+}
+
 // A call refused for its owner is not sent, so it spends none of the connector's cap.
 func (s *ConnectionProxySuite) TestADirectCallOfAConnectionTheConnectorNoLongerTakesIsNotCounted() {
 	owner := s.data.createUser()

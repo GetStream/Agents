@@ -815,22 +815,8 @@ func ownerField(manifest core.Manifest) string {
 // ownerNoLongerTakenDoc is the sentence of each operation that answers ownerNoLongerTaken.
 const ownerNoLongerTakenDoc = "If the connector no longer takes the owner.type of the connection, the response is a 409. "
 
-// ownerStillTaken refuses a connection whose owner type the connector's latest manifest no longer
-// lists, with ownerNoLongerTaken. Its other error is a store failure.
-func ownerStillTaken(ctx context.Context, db *store.Store, connection store.ConnectorConnection) error {
-	latest, err := db.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-	// If the app can no longer see the connector (for example an internal one), skip this check so
-	// the caller's own read handles the error.
-	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return ownerTakenBy(latest, connection)
-}
-
-// ownerTakenBy is ownerStillTaken for a caller that has read the latest definition already.
+// ownerTakenBy refuses a connection whose owner type the connector's latest manifest no longer
+// lists, for a caller that has read the latest definition.
 func ownerTakenBy(latest store.ConnectorDefinition, connection store.ConnectorConnection) error {
 	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
 		return ownerNoLongerTaken(latest)
