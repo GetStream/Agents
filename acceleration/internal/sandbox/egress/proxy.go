@@ -532,8 +532,9 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			return
 		}
 		// A body can end long after its headers came, even after its run ended, so the grants are read again before the
-		// dry run or the token. A request with no body was whole when its headers came and needs no second read.
-		if r.ContentLength != 0 {
+		// dry run or the token. A request with no body needs no second read. A cancelled request (a body cut short, a
+		// sandbox gone) skips it too: the read would fail, and the forward fails without reaching the host.
+		if r.ContentLength != 0 && r.Context().Err() == nil {
 			if record, ok = p.stillGranted(w, r, t, host); !ok {
 				return
 			}

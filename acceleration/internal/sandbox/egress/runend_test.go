@@ -146,11 +146,45 @@ func (s *ProxySuite) TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn() 
 	s.proxy = httptest.NewServer(s.newProxy(egress.NewStore(lost)))
 	s.T().Cleanup(s.proxy.Close)
 
+	storeErrors := s.requestCount("api.github.test", http.MethodPost, "error", "5xx")
+
 	response, answer := s.sendWithAGap(requests[0], lost.Close)
 
 	s.Equal(http.StatusServiceUnavailable, response.StatusCode)
 	s.Equal("egress: the sandbox's grants cannot be read just now\n", answer)
 	s.Empty(fake.requests())
+	s.Contains(s.logs.String(), "could not read a sandbox's grants")
+	s.Equal(storeErrors+1, s.requestCount("api.github.test", http.MethodPost, "error", "5xx"))
+}
+
+// TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase: a sandbox that closes its side in the middle of a body
+// cancels the request, so the proxy does not read the grants again. The sandbox gets the 502 of a body cut short and
+// the host gets nothing, as on base 02114beb6, and the proxy logs and counts no store error.
+func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
+	host := s.readsUploadPackAt()
+	storeErrors, tokens := s.requestCount(host, http.MethodPost, "error", "5xx"), s.requestCount(host, http.MethodPost, "token", "5xx")
+	conn := s.tunnelFor(s.credential, host, &tls.Config{})
+	_, err := fmt.Fprintf(conn, "POST /o/r.git/git-upload-pack HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n"+
+		"Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n", host, s.placeholder)
+	s.Require().NoError(err)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	s.Require().NoError(err)
+	s.Require().Equal(http.StatusContinue, response.StatusCode)
+	s.Require().NoError(s.store.Delete(s.ctx, s.credential))
+	_, err = io.WriteString(conn, "4\r\n0000\r\n")
+	s.Require().NoError(err)
+	s.Require().NoError(conn.CloseWrite())
+
+	response, err = http.ReadResponse(reader, nil)
+
+	s.Require().NoError(err)
+	_ = response.Body.Close()
+	s.Equal(http.StatusBadGateway, response.StatusCode)
+	s.Empty(s.granted.requests())
+	s.NotContains(s.logs.String(), "could not read a sandbox's grants")
+	s.Equal(storeErrors, s.requestCount(host, http.MethodPost, "error", "5xx"))
+	s.Equal(tokens+1, s.requestCount(host, http.MethodPost, "token", "5xx"))
 }
 
 // TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase: a request whose body ends while its run is on reaches the host

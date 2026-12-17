@@ -126,6 +126,7 @@ func (s *ProxySuite) SequentialTests() map[string]bool {
 		"TestGitLFSPushIsRefusedAtLocksVerifyWithTheHint":                          true,
 		"TestGrantsThatCannotBeReadAreCountedAsAnError":                            true,
 		"TestGrantsThatCannotBeReadInAnOpenTunnelAreCountedAsAnError":              true,
+		"TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn":                 true,
 		"TestOpenTunnelsAreCountedUntilTheyClose":                                  true,
 		"TestStalledBodiesKeepNoMoreThanTheBudget":                                 true,
 		"TestTheLabelsHoldNoNameTheSandboxChoosesNorAnySecret":                     true,
