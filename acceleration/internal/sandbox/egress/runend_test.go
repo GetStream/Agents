@@ -1,0 +1,187 @@
+//go:build integration
+
+package egress_test
+
+import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+
+	"github.com/redis/rueidis"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
+)
+
+// keptRequest is a request of code in the sandbox whose body the proxy reads whole before it puts the token on.
+type keptRequest struct {
+	name, host, path, authorization, contentType, body string
+	// chunked sends the body with no declared length, as git does for a large upload-pack request.
+	chunked bool
+}
+
+// readsWithABody gives the test's grant a GraphQL read, a SQL read, an LFS read and git's upload-pack read, and has
+// every host answered by a fake BigQuery, which keeps each request it gets. It returns the record it stored and one
+// request to each read.
+func (s *ProxySuite) readsWithABody() (*bigQuery, egress.Record, []keptRequest) {
+	grant := s.grant(s.placeholder, "api.github.test", "bigquery.github.test", "github.test")
+	grant.Reads = []core.SandboxRead{
+		{Host: "api.github.test", Path: "/graphql", GraphQL: true},
+		{Host: "bigquery.github.test", Path: "/bigquery/v2/projects/*/queries", SQL: true},
+		{Host: "github.test", Path: "/*/*/info/lfs/objects/batch", LFS: true},
+		{Host: "github.test", Method: http.MethodPost, Path: "/*/*/git-upload-pack"},
+	}
+	record := egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{grant}}
+	s.put(s.credential, record)
+	fake := &bigQuery{dryStatus: http.StatusOK, dryAnswer: `{"kind":"bigquery#queryResponse","statementType":"SELECT"}`}
+	s.answering(fake.serve)
+	git := basic("x-access-token", s.placeholder)
+	return fake, record, []keptRequest{
+		{name: "GraphQL", host: "api.github.test", path: "/graphql", authorization: "Bearer " + s.placeholder,
+			contentType: "application/json", body: `{"query":"query { viewer { login } }"}`},
+		{name: "SQL", host: "bigquery.github.test", path: "/bigquery/v2/projects/p/queries", authorization: "Bearer " + s.placeholder,
+			contentType: "application/json", body: `{"query":"SELECT 1"}`},
+		{name: "LFS", host: "github.test", path: "/o/r.git/info/lfs/objects/batch", authorization: git,
+			contentType: "application/vnd.git-lfs+json", body: lfsDownload},
+		{name: "upload-pack", host: "github.test", path: "/o/r.git/git-upload-pack", authorization: git,
+			contentType: "application/x-git-upload-pack-request", body: "0032want 0123456789012345678901234567890123456789\n00000009done\n",
+			chunked: true},
+	}
+}
+
+// sendWithAGap sends c in a tunnel of its own and runs between once the proxy has started to read the body, which is
+// when the tunnel's server answers Expect: 100-continue. The rest of the body goes after between.
+func (s *ProxySuite) sendWithAGap(c keptRequest, between func()) (*http.Response, string) {
+	conn := s.tunnelFor(s.credential, c.host, &tls.Config{})
+	length, body := fmt.Sprintf("Content-Length: %d", len(c.body)), c.body
+	if c.chunked {
+		length, body = "Transfer-Encoding: chunked", fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(c.body), c.body)
+	}
+	_, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: %s\r\n%s\r\nExpect: 100-continue\r\n\r\n",
+		c.path, c.host, c.authorization, c.contentType, length)
+	s.Require().NoError(err, c.name)
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, nil)
+	s.Require().NoError(err, c.name)
+	s.Require().Equal(http.StatusContinue, response.StatusCode, c.name)
+	between()
+	_, err = io.WriteString(conn, body)
+	s.Require().NoError(err, c.name)
+	response, err = http.ReadResponse(reader, nil)
+	s.Require().NoError(err, c.name)
+	answer, err := io.ReadAll(response.Body)
+	s.Require().NoError(err, c.name)
+	s.read = append(s.read, string(answer))
+	return response, string(answer)
+}
+
+// TestARequestWhoseRunEndsWhileItsBodyArrivesReachesNoHost: the proxy reads the grants again once it has read a
+// request's body, so a run that ended meanwhile sends nothing on, not even BigQuery's dry run. The answer is the one a
+// request in the tunnel gets once its grant has ended. On the base each request reached the host with the token.
+func (s *ProxySuite) TestARequestWhoseRunEndsWhileItsBodyArrivesReachesNoHost() {
+	fake, record, requests := s.readsWithABody()
+	for _, c := range requests {
+		s.put(s.credential, record)
+		fake.forget()
+		asked := s.asked
+
+		response, answer := s.sendWithAGap(c, func() { s.Require().NoError(s.store.Delete(s.ctx, s.credential)) })
+
+		contentType, ended := s.endedAnswer(c)
+		s.Equal(http.StatusForbidden, response.StatusCode, c.name)
+		s.Equal(contentType, response.Header.Get("Content-Type"), c.name)
+		s.Equal(ended, answer, c.name)
+		s.Empty(fake.requests(), c.name)
+		s.Equal(asked, s.asked, "%s: no token was asked for", c.name)
+	}
+}
+
+// TestARequestWhoseRunIsFollowedByTheNextReachesNoHost: the next run of the sandbox stores its record under a credential
+// of its own, so the request of the run before it, whose body ends after that, still reaches no host.
+func (s *ProxySuite) TestARequestWhoseRunIsFollowedByTheNextReachesNoHost() {
+	fake, next, requests := s.readsWithABody()
+	c := requests[0]
+
+	response, answer := s.sendWithAGap(c, func() {
+		s.Require().NoError(s.store.Delete(s.ctx, s.credential))
+		s.put(egress.NewCredential(), next)
+	})
+
+	_, ended := s.endedAnswer(c)
+	s.Equal(http.StatusForbidden, response.StatusCode)
+	s.Equal(ended, answer)
+	s.Empty(fake.requests())
+}
+
+// TestATokenComesFromTheRecordInPlaceWhenTheBodyEnds: a record written again under the same credential while a body
+// arrives decides the token. Its grant here has another placeholder, so the request goes on as it was sent, with no
+// token.
+func (s *ProxySuite) TestATokenComesFromTheRecordInPlaceWhenTheBodyEnds() {
+	fake, record, requests := s.readsWithABody()
+	c := requests[0]
+	record.Grants = []egress.Grant{s.grant("va_ph_another", "api.github.test")}
+	asked := s.asked
+
+	response, _ := s.sendWithAGap(c, func() { s.put(s.credential, record) })
+
+	s.Equal(http.StatusOK, response.StatusCode)
+	s.Equal(asked, s.asked, "no token was asked for")
+	got := fake.requests()
+	s.Require().Len(got, 1)
+	s.Equal(c.authorization, got[0].authorization)
+	s.Equal(c.body, got[0].body)
+}
+
+// TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn: when the grants cannot be read again after the body, the
+// sandbox gets the 503 it gets when they cannot be read at the request's headers.
+func (s *ProxySuite) TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn() {
+	fake, _, requests := s.readsWithABody()
+	lost, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{os.Getenv("ROUTER_REDIS_ADDR")}, DisableCache: true})
+	s.Require().NoError(err)
+	s.proxy = httptest.NewServer(s.newProxy(egress.NewStore(lost)))
+	s.T().Cleanup(s.proxy.Close)
+
+	response, answer := s.sendWithAGap(requests[0], lost.Close)
+
+	s.Equal(http.StatusServiceUnavailable, response.StatusCode)
+	s.Equal("egress: the sandbox's grants cannot be read just now\n", answer)
+	s.Empty(fake.requests())
+}
+
+// TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase: a request whose body ends while its run is on reaches the host
+// with the token, as on the base: the expected answers are a probe's on base 02114beb6.
+func (s *ProxySuite) TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase() {
+	fake, _, requests := s.readsWithABody()
+	sent := map[string]int{"GraphQL": 1, "SQL": 2, "LFS": 1, "upload-pack": 1}
+	tokens := map[string]string{"GraphQL": "Bearer gho_first-token-of-the-connection", "SQL": "Bearer gho_first-token-of-the-connection",
+		"LFS": basic("x-access-token", "gho_first-token-of-the-connection"), "upload-pack": basic("x-access-token", "gho_first-token-of-the-connection")}
+	for _, c := range requests {
+		fake.forget()
+
+		response, answer := s.sendWithAGap(c, func() {})
+
+		s.Equal(http.StatusOK, response.StatusCode, c.name)
+		s.Equal(`{"kind":"bigquery#queryResponse","jobComplete":true,"rows":[]}`, answer, c.name)
+		got := fake.requests()
+		s.Require().Len(got, sent[c.name], c.name)
+		last := got[len(got)-1]
+		s.Equal(c.path, last.uri, c.name)
+		s.Equal(tokens[c.name], last.authorization, c.name)
+		s.Equal(c.body, last.body, c.name)
+	}
+}
+
+// endedAnswer is the Content-Type and the body of the proxy's refusal of c once its grant has ended: an LFS error under
+// /info/lfs/, plain text elsewhere.
+func (s *ProxySuite) endedAnswer(c keptRequest) (string, string) {
+	const ended = "egress: the sandbox's grant for this host has ended"
+	if c.name == "LFS" {
+		return "application/vnd.git-lfs+json", lfsErrorBody(ended)
+	}
+	return "text/plain; charset=utf-8", ended + "\n"
+}
