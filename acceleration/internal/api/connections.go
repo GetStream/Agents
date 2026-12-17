@@ -645,8 +645,8 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 	if len(held) == 0 {
 		return nil
 	}
-	// Detached: once the router drops tokens or begins deleting a client or connector, caller
-	// cancellation must not leave remaining grants active at the provider.
+	// We detach the batch context since caller cancellation must not leave remaining grants
+	// active at the provider once a delete starts.
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
 	defer cancel()
 

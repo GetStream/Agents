@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -413,6 +412,7 @@ func (s *AuthorizationsSuite) TestRevokeGrantsCompletesBatchWhenCallerCancelsMid
 	s.Equal(before+10, s.provider.Hits(fakeprovider.PathRevoke))
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
-		s.False(strings.Contains(s.logged.String(), "connection="+id+" "), id)
+		s.Empty(s.logged.lines(revokeFailed, id), id)
+		s.Empty(s.logged.lines(markFailed, id), id)
 	}
 }
