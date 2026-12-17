@@ -1336,11 +1336,9 @@ func (s *Server) connectionManifest(ctx context.Context, connection store.Connec
 	return connectionManifest(ctx, s.store, connection, revision)
 }
 
-// connectionManifest keeps only the captured values revision still captures. A consent runs
-// on the latest revision (begin), which may have dropped a capture rule the connection's own
-// revision had; no template of revision can name that value, and Resolve refuses one it does
-// not capture. At the connection's own revision every value is one it captured, so nothing
-// is left out.
+// connectionManifest keeps only the inputs and captured values revision still declares. A
+// consent runs on the latest revision (begin), which may have dropped an input or a capture rule
+// the connection's own revision had (core.Manifest.ResolveStored).
 func connectionManifest(ctx context.Context, records *store.Store, connection store.ConnectorConnection, revision int) (core.ResolvedManifest, error) {
 	definition, err := records.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, revision)
 	if err != nil {
@@ -1350,14 +1348,9 @@ func connectionManifest(ctx context.Context, records *store.Store, connection st
 }
 
 // definitionManifest is definition resolved for the connection, as connectionManifest. Its
-// only error is Resolve's: definition does not take the connection's scheme, inputs or
-// captured values.
+// only error is Resolve's: definition does not take the connection's scheme or inputs.
 func definitionManifest(definition store.ConnectorDefinition, connection store.ConnectorConnection) (core.ResolvedManifest, error) {
-	metadata := maps.Clone(connection.Metadata)
-	maps.DeleteFunc(metadata, func(name, _ string) bool {
-		return !slices.ContainsFunc(definition.Manifest.Capture, func(rule core.CaptureRule) bool { return rule.Name == name })
-	})
-	return definition.Resolve(connection.AuthScheme, connection.Inputs, metadata)
+	return definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
 }
 
 // openAttemptByID and openAttemptByState read an open attempt and open what it sealed. A

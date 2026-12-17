@@ -959,6 +959,49 @@ func (s *AuthorizationsSuite) TestAReconnectOnARevisionThatDroppedACaptureConnec
 	s.NotContains(connection.Metadata, "app_id")
 }
 
+// signInBesideCredentials is a connection by sign-in to a connector that also takes client
+// credentials on the host of its org input, as salesforce.yaml revision 4 did. The connection
+// stored org, and is connected on revision 2.
+func (s *AuthorizationsSuite) signInBesideCredentials() (connector, id string) {
+	connector = s.connector("inputs:\n  - name: org\n    pattern: '[a-z]+\\.example\\.com'\n    optional: true\n")
+	s.revise(connector, func(manifest *core.Manifest) {
+		manifest.Schemes = append(manifest.Schemes, "oauth2_client_credentials")
+		manifest.SchemeEndpoints = map[string]map[string]string{"oauth2_client_credentials": {
+			"token": "https://{org}/token", "mcp": manifest.Endpoints["mcp"]}}
+	})
+	sent := appOwned(connector, "org", "acme.example.com")
+	sent["auth_scheme"] = oauth2code.Name
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", sent, &created))
+	s.connect(created.ID)
+	return connector, created.ID
+}
+
+// TestAConsentOnARevisionThatDroppedAnInputTheConnectionStoredConnects is salesforce.yaml
+// revision 5 for a sign-in that stored my_domain: the latest revision drops client credentials,
+// their endpoints and the input only they read. The list shows the connection current, its
+// consent moves it to the latest revision, and it still gets a credential there. On base the
+// list said outdated and the consent answered 500.
+func (s *AuthorizationsSuite) TestAConsentOnARevisionThatDroppedAnInputTheConnectionStoredConnects() {
+	connector, id := s.signInBesideCredentials()
+	s.revise(connector, func(manifest *core.Manifest) {
+		manifest.Schemes, manifest.SchemeEndpoints, manifest.Inputs = []string{oauth2code.Name}, nil, nil
+	})
+	var listed ConnectionPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?owner_type=app&connector_id="+connector, nil, &listed))
+	s.Require().Len(listed.Items, 1)
+	s.Require().Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), listed.Items[0].DefinitionStatus)
+
+	s.connect(id)
+
+	connection := s.get(id)
+	s.Equal(3, connection.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), connection.DefinitionStatus)
+	s.Equal(map[string]string{"org": "acme.example.com"}, connection.Inputs, "a consent keeps what the connection stored")
+	_, err := s.resolver.Resolve(context.Background(), core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: id}, core.CredentialRequest{})
+	s.NoError(err)
+}
+
 // TestAReconnectThatDoesNotConnectKeepsTheRevision: the old grant, kept after a consent for
 // another account or a denied one, is still read with the revision it was made on.
 func (s *AuthorizationsSuite) TestAReconnectThatDoesNotConnectKeepsTheRevision() {

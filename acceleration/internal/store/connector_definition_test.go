@@ -538,6 +538,27 @@ func (s *StoreSuite) TestOnlyARevisionChangingWhatAConnectionReadsMakesItOutdate
 	}, statuses)
 }
 
+// acmeKeyEndpoints is acmeManifest with test_key's own endpoints, at revision.
+func acmeKeyEndpoints(revision int, mcp string) string {
+	return strings.Replace(acmeManifest, "revision: 1", fmt.Sprintf("revision: %d", revision), 1) +
+		"scheme_endpoints:\n  test_key:\n    mcp: " + mcp + "\n"
+}
+
+// Each connection is compared by its own scheme. A revision that moves only test_key's MCP
+// server leaves an oauth2_code connection current. Defect caught: every connection of the
+// connector shown as outdated.
+func (s *StoreSuite) TestARevisionChangingOneSchemesEndpointsOutdatesOnlyThatSchemesConnections() {
+	s.seed(acmeKeyEndpoints(1, "https://keys.acme.example/mcp"))
+	s.seed(acmeKeyEndpoints(2, "https://keys.acme.example/v2/mcp"))
+	code, key := pinnedTo("code", "acme", 1), pinnedTo("key", "acme", 1)
+	code.AuthScheme, key.AuthScheme = "oauth2_code", "test_key"
+
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", []ConnectorConnection{code, key})
+
+	s.Require().NoError(err)
+	s.Equal(map[string]DefinitionStatus{"code": {Status: DefinitionCurrent}, "key": {Status: DefinitionOutdated}}, statuses)
+}
+
 // Each connection is compared with its own connector's latest revision, from the revision it
 // pins: a revert makes the revision it reverts to current again, and the one between outdated.
 func (s *StoreSuite) TestEachConnectionIsComparedFromItsOwnRevisionWithItsOwnConnectorsLatest() {
