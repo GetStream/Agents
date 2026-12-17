@@ -17,7 +17,6 @@ import (
 
 	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
@@ -34,11 +33,6 @@ const whatsAppSends = 3
 // resendWait is how long a send again waits per send already made: Meta asks to wait before
 // sending to the same number again after its pair rate limit (131056).
 const resendWait = 30 * time.Second
-
-// failureSource is what a failure notice carries under conversation.SourceField, so the message
-// hook never answers it and Chat's bridge client never sends it to WhatsApp.
-// TODO(CHA-7967): use the notice source and post helper of notice.go once that branch lands.
-const failureSource = "bridge_notice"
 
 // Meta's error codes of a failed status
 // (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes,
@@ -206,7 +200,7 @@ func (b *Bridge) mark(ctx context.Context, thread store.ChannelThread, chatMessa
 	if err != nil {
 		return err
 	}
-	person := AuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
+	person := store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
 	if status == "read" {
 		_, err = bound.Client.Chat().MarkRead(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.MarkReadRequest{
 			UserID: &person, MessageID: &chatMessageID,
@@ -251,31 +245,13 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 	if !named {
 		text = fmt.Sprintf("Not delivered to WhatsApp (error %d).", status.ErrorCode)
 	}
-	if err := b.postFailure(ctx, thread, message, text); err != nil {
+	// Under an id of the wamid, so a write repeated after its answer was lost is written once.
+	sum := sha256.Sum256([]byte(message.WAMID))
+	if err := b.post(ctx, thread, "whatsapp-failed-"+hex.EncodeToString(sum[:16]), text, false, message.ChatMessageID); err != nil {
 		return chatOutcome(err)
 	}
 	log.Info("posted a notice of a staff message WhatsApp did not deliver")
 	count("notice")
-	return nil
-}
-
-// postFailure writes a system message quoting a failed message into its thread channel, as the
-// channel's agent user, under an id of the wamid, so a write repeated after its answer was lost
-// is written once (alreadyWritten).
-func (b *Bridge) postFailure(ctx context.Context, thread store.ChannelThread, message store.BridgeMessage, text string) error {
-	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
-	if err != nil {
-		return err
-	}
-	sum := sha256.Sum256([]byte(message.WAMID))
-	id := "whatsapp-failed-" + hex.EncodeToString(sum[:16])
-	_, err = bound.Client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
-		Message: getstream.MessageRequest{ID: &id, Text: &text, UserID: &thread.ChannelID, Type: getstream.PtrTo("system"),
-			QuotedMessageID: &message.ChatMessageID, Custom: map[string]any{conversation.SourceField: failureSource}},
-	})
-	if err != nil && !alreadyWritten(err) {
-		return stack.Wrap(err)
-	}
 	return nil
 }
 
