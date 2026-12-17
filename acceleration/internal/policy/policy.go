@@ -209,6 +209,8 @@ type Enforcer struct {
 	// tiers is each organization's tier cached from organizations.tier.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
+	// tierSeq counts changes to tiers so an older Postgres read cannot overwrite a newer SeeTier or DropOrganization.
+	tierSeq uint64
 	// now is the clock the tiers are kept by.
 	now func() time.Time
 	// userQuotaLogs throttles (quota.Throttle) the line a user's own quota that cannot be read logs, to once a minute per customer.
@@ -418,6 +420,7 @@ func (e *Enforcer) DropOrganization(organizationID, appID string) {
 	if organizationID != "" {
 		e.tiersMu.Lock()
 		delete(e.tiers, organizationID)
+		e.tierSeq++
 		e.tiersMu.Unlock()
 		e.changed(store.ScopeOrganization, organizationID)
 	}
@@ -462,6 +465,23 @@ func (e *Enforcer) warm(ctx context.Context, appID string) {
 	}()
 }
 
+// SeeTier updates this process's cached tier for an organization from a proxy JWT and wakes the
+// money loops if the tier changed, so usage attribution, bookings, and standings see it at once.
+func (e *Enforcer) SeeTier(organizationID, tier string) {
+	if e == nil || organizationID == "" || tier == "" {
+		return
+	}
+	now := e.now()
+	e.tiersMu.Lock()
+	changed := e.tiers[organizationID].tier != tier
+	e.tiers[organizationID] = tierSeen{tier: tier, at: now}
+	e.tierSeq++
+	e.tiersMu.Unlock()
+	if changed {
+		e.money.tierChanged(organizationID)
+	}
+}
+
 // tier returns an organization's tier from organizations.tier, cached in memory for tierTTL.
 func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	if organizationID == "" {
@@ -471,6 +491,7 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	e.tiersMu.Lock()
 	seen, known := e.tiers[organizationID]
 	fresh := known && now.Sub(seen.at) < tierTTL
+	seq := e.tierSeq
 	e.tiersMu.Unlock()
 	if fresh {
 		return seen.tier
@@ -478,6 +499,9 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
+	if e.tierSeq != seq {
+		return e.tiers[organizationID].tier
+	}
 	current := e.tiers[organizationID]
 	if err == nil {
 		current.tier = recorded

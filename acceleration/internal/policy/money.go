@@ -454,6 +454,20 @@ func (m *money) wake() {
 	}
 }
 
+// tierChanged wakes the money loops when an already tracked organization gets a new tier,
+// so its standing and limits refresh without waiting for Fresh.
+func (m *money) tierChanged(organizationID string) {
+	if organizationID == "" || m.off() {
+		return
+	}
+	m.mu.Lock()
+	_, known := m.accounts[organizationID]
+	m.mu.Unlock()
+	if known {
+		m.wake()
+	}
+}
+
 // nudge asks a loop for a pass at once, unless one is already asked for.
 func nudge(kick chan struct{}) {
 	select {
