@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS bridge_messages (
 );
 CREATE INDEX IF NOT EXISTS bridge_messages_chat_message ON bridge_messages (customer_id, chat_message_id);
 CREATE INDEX IF NOT EXISTS bridge_messages_created ON bridge_messages (created_at);
+-- A status's check for a later message to the same person from the same number that already has
+-- it (store.BridgeMessages.Overtaken).
+CREATE INDEX IF NOT EXISTS bridge_messages_recipient ON bridge_messages (customer_id, phone_number_id, recipient, created_at);
 
 -- closed_at is when Chat froze or deleted the thread channel: the bridge sends nothing for it
 -- until Chat unfreezes it. bridge_sent_at is when, in Chat, the newest staff message the bridge
