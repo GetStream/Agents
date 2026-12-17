@@ -140,11 +140,19 @@ func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text 
 }
 
 // reopenWindow runs after a person's message is written into a window connector's thread: the
-// window announced closed is announced open, and the window's end is scheduled from this
-// message. A failure costs the notice, not the message, so it is logged.
-func (b *Bridge) reopenWindow(ctx context.Context, thread store.ChannelThread, log *slog.Logger) {
-	if !b.chatBridge || episodeSources[thread.ConnectorID].window == 0 {
+// window announced closed is announced open, the window's end is scheduled from this message,
+// and written on the person's member of the channel (bridge.window_expires_at) for staff to
+// see. A failure costs the notice or the field, not the message, so it is logged.
+func (b *Bridge) reopenWindow(ctx context.Context, target streamThread, thread store.ChannelThread, log *slog.Logger) {
+	window := episodeSources[thread.ConnectorID].window
+	if !b.chatBridge || window == 0 {
 		return
+	}
+	end := thread.LastInboundAt.Add(window).UTC().Format(time.RFC3339Nano)
+	if _, err := target.client.Chat().UpdateMemberPartial(ctx, thread.ChannelType(), thread.ChannelID, &getstream.UpdateMemberPartialRequest{
+		UserID: &target.author, Set: map[string]any{"bridge": map[string]any{"window_expires_at": end}},
+	}); err != nil {
+		log.Warn("could not write the end of a thread's window on the person's member", "error", err)
 	}
 	if thread.Notices&noticeWindow.bit != 0 {
 		if err := b.announce(ctx, thread.ChannelID, noticeWindow, false); err != nil {

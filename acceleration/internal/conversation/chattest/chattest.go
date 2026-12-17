@@ -376,6 +376,19 @@ func (s *Server) Members(id string) []string {
 	return ids
 }
 
+// Member returns a channel's member user id as Chat holds them, and whether they are one.
+func (s *Server) Member(id, userID string) (map[string]any, bool) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	members, _ := s.db.channels[s.db.cidOf(id)]["members"].([]any)
+	for _, member := range members {
+		if named, ok := member.(map[string]any); ok && named["user_id"] == userID {
+			return named, true
+		}
+	}
+	return nil, false
+}
+
 // PutCall puts a call in session with the participants named, for a reader of the call's
 // session to find: a SIP caller is sip-<number>.
 func (s *Server) PutCall(callType, id string, participants ...string) {
@@ -1144,6 +1157,24 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		result["users"] = written
+	case r.Method == http.MethodPatch && len(parts) >= 4 && parts[len(parts)-1] == "member" && parts[len(parts)-4] == "channels":
+		// A member's partial update sets the fields it names on the member user_id names. The
+		// path is .../channels/<type>/<id>/member.
+		cid := parts[len(parts)-3] + ":" + parts[len(parts)-2]
+		userID := r.URL.Query().Get("user_id")
+		members, _ := db.channels[cid]["members"].([]any)
+		index := slices.IndexFunc(members, func(member any) bool {
+			named, _ := member.(map[string]any)
+			return named["user_id"] == userID
+		})
+		if index < 0 {
+			refuse(w, "user "+userID+" is not a member of "+cid)
+			return
+		}
+		member, _ := members[index].(map[string]any)
+		set, _ := body["set"].(map[string]any)
+		maps.Copy(member, set)
+		result["channel_member"] = member
 	case r.Method == http.MethodPatch && len(parts) >= 3 && parts[len(parts)-3] == "channels":
 		// A partial update sets the fields it names on the channel. The path is
 		// .../channels/<type>/<id>.

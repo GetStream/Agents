@@ -778,3 +778,30 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 	s.Require().NoError(s.store.ChannelThreads.SetClosed(ctx, first, time.Time{}))
 	s.Equal(second, s.threadChannel(person))
 }
+
+// Defect: Chat never learned when the person's 24-hour window ends, so staff could not see it.
+// Each message the person writes sets bridge.window_expires_at on their member of the thread
+// channel to 24 hours after it, the end the Router sends by.
+func (s *WhatsAppChannelSuite) TestEachMessageMovesTheWindowsEndOnThePersonsMember() {
+	ctx := context.Background()
+	number := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, number, "Hi")))
+	channel := s.threadChannel(number)
+	thread, err := s.store.ChannelThreads.Get(ctx, channel)
+	s.Require().NoError(err)
+	ends := func() time.Time {
+		member, _ := s.chat.Member(channel, person(thread))
+		bridge, _ := member["bridge"].(map[string]any)
+		end, _ := bridge["window_expires_at"].(string)
+		at, _ := time.Parse(time.RFC3339Nano, end)
+		return at
+	}
+	s.Require().Eventually(func() bool { return !ends().IsZero() }, settleFor, 10*time.Millisecond)
+	first := ends()
+	s.WithinDuration(thread.LastInboundAt.Add(24*time.Hour), first, time.Second)
+
+	s.pastTheWindow(channel)
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, number, "Again")))
+
+	s.Require().Eventually(func() bool { return ends().After(first) }, settleFor, 10*time.Millisecond)
+}
