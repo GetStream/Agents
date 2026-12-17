@@ -686,8 +686,8 @@ func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnect
 // from: the app opens the page in its web authentication sheet with the token in the fragment,
 // which the page reads, drops from its history and hands off as the opener's would have been.
 //
-// A loopback http return_url, a CLI's local page, reads the token from the fragment. Without one
-// the page waits for the opener, since older CLIs post the token from there.
+// For a loopback http return_url, a CLI's local page, the launch page reads the token from the
+// fragment. With no token there, it waits for the opener, since older CLIs post the token from there.
 var launchPage = template.Must(template.New("connector-launch").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connecting your account</title></head>
 <body><p id="status">Connecting securely to the provider…</p><script nonce="{{.Nonce}}">{{if .FromFragment}}
