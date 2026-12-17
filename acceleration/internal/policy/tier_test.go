@@ -736,3 +736,90 @@ func (s *PolicySuite) TestSeeTierIsIsolatedFromOtherOrganizationsDropAndEviction
 	t.enforcer.SeeTier(cachedOrg, closedTier, true, dropsCached)
 	s.Equal(closedTier, t.enforcer.knownTier(cachedOrg))
 }
+
+func (s *PolicySuite) TestTierReadAndBookKeepDatabaseTierWhenPriorDropRecordIsEvictedOrPruned() {
+	// Part A (!stillKnown): Book() still enforces SpendHardLimit when capacity evicts a prior drop record.
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: strictTier}))
+	s.usage().SetTier(s.T(), usage.Tier{
+		Name: strictTier, FailMode: usage.FailClosed,
+		Limits: usage.Limits{SpendHardLimit: &usage.SpendHardLimit{DailyMicros: new(int64(1))}},
+	})
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	s.usage().Spend(s.T(), s.org, 1)
+
+	db, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = db.Close() })
+	bookHook := &blockSelectTierHook{}
+	db.GlobalDB().AddQueryHook(bookHook)
+	enforcer := s.billedOn(db, mode(config.LimitsEnforce))
+	enforcer.maxTiers = 2
+	var bookClockMu sync.Mutex
+	bookClock := time.Now()
+	enforcer.now = func() time.Time {
+		bookClockMu.Lock()
+		defer bookClockMu.Unlock()
+		return bookClock
+	}
+
+	enforcer.DropOrganization(s.org, "")
+	s.NotZero(enforcer.TierDrops(s.org))
+
+	entered, release := bookHook.arm()
+	bookErr := make(chan error, 1)
+	go func() {
+		_, err := enforcer.Book(s.ctx, ownerOf(s.app), 1_000)
+		bookErr <- err
+	}()
+	<-entered
+	for i := range enforcer.maxTiers {
+		bookClockMu.Lock()
+		bookClock = bookClock.Add(time.Millisecond)
+		bookClockMu.Unlock()
+		enforcer.DropOrganization(fmt.Sprintf("org-drop-cap-evict-%d-%s", i, uuid.NewString()), "")
+	}
+	s.Zero(enforcer.TierDrops(s.org))
+	s.Empty(enforcer.knownTier(s.org))
+	close(release)
+	s.ErrorIs(<-bookErr, ErrSystemLimit)
+	s.Equal(strictTier, enforcer.knownTier(s.org))
+
+	// Part B (stillKnown): tier() still refreshes from Postgres when Idle prunes a prior drop record.
+	t := s.tiered()
+	t.enforcer.settings.Idle = time.Minute
+	var clockMu sync.Mutex
+	clock := t.clock
+	t.enforcer.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+	hook := &blockSelectTierHook{}
+	t.store.GlobalDB().AddQueryHook(hook)
+
+	t.enforcer.DropOrganization(s.org, "")
+	drops := t.enforcer.TierDrops(s.org)
+	s.NotZero(drops)
+	t.enforcer.SeeTier(s.org, openTier, true, drops)
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: closedTier}))
+
+	clockMu.Lock()
+	clock = clock.Add(t.enforcer.settings.Idle)
+	clockMu.Unlock()
+
+	entered, release = hook.arm()
+	tierGot := make(chan string, 1)
+	go func() { tierGot <- t.enforcer.tier(s.ctx, s.org) }()
+	<-entered
+
+	clockMu.Lock()
+	inUseAt := clock.Add(time.Second)
+	clockMu.Unlock()
+	t.enforcer.inUse(inUseAt)
+	s.Zero(t.enforcer.TierDrops(s.org))
+	s.Equal(openTier, t.enforcer.knownTier(s.org))
+
+	close(release)
+	s.Equal(closedTier, <-tierGot)
+	s.Equal(closedTier, t.enforcer.knownTier(s.org))
+}

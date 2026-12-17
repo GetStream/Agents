@@ -602,10 +602,10 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	dropGen := e.tierDrops[organizationID].gen
 	current, stillKnown := e.tiers[organizationID]
 	if stillKnown {
-		if current.seq != beforeSeq || dropGen != beforeDrops {
+		if current.seq != beforeSeq || dropGen > beforeDrops {
 			return current.tier
 		}
-	} else if dropGen != beforeDrops {
+	} else if dropGen > beforeDrops {
 		return ""
 	}
 	if err == nil {
