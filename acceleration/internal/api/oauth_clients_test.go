@@ -843,9 +843,9 @@ func (s *OAuthClientsSuite) TestAClientSecretSealedUnderAnOlderKeyIsSealedAgainO
 	s.Equal("the-routers-secret", found.Secret)
 }
 
-// The scheme refreshes a slack grant from revision 7 with Stream's client after the app puts its
-// own Slack app, since a refresh uses the client that issued the grant. Revision 14 marks 7 broken,
-// so the resolver no longer asks the scheme for such a connection.
+// A refresh uses the client that issued the grant, so a grant from revision 7 still refreshes with
+// Stream's client after the app puts its own Slack app. Revision 14 marks 7 broken, so the resolver
+// never refreshes such a connection. This test calls the scheme directly.
 func (s *OAuthClientsSuite) TestASlackConnectionFromRevisionSevenRefreshesWithStreamsClientAfterTheAppPutsItsOwn() {
 	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	environment := map[string]string{"SLACK_MCP_CLIENT_ID": srv.ClientID, "SLACK_MCP_CLIENT_SECRET": srv.ClientSecret}

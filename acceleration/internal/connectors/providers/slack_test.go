@@ -116,15 +116,17 @@ func (s *SlackSuite) TestRevision13OnlyMarksRevision12Sensitive() {
 	s.Equal(s.stored(12), without)
 }
 
-// Revision 14 only marks 5 to 9 broken, the revisions whose consent went through Stream's own Slack
-// app, so connections on 10 to 13 stay current. Defects caught: a revision missed or one from 10 on
-// marked, the reason of 1 to 4 changed, or a change a connection reads slipped into 14.
-func (s *SlackSuite) TestRevision14OnlyMarksRevisions5To9Broken() {
+// streamsSlackAppReason is why revision 14 marks revisions 5 to 7 broken.
+const streamsSlackAppReason = "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
+
+// Revision 14 only marks 5 to 7 broken, the revisions that took only Stream's own Slack app, so
+// connections on 10 to 13 stay current. Defects caught: a revision missed, or one from 8 on marked,
+// the reason of 1 to 4 changed, or a change a connection reads slipped into 14.
+func (s *SlackSuite) TestRevision14OnlyMarksRevisions5To7Broken() {
 	s.Require().Equal(14, s.manifest.Revision)
-	operator := "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
 	authedUser := "user_id read from $.authed_user.id; live Slack sends top-level user_id"
 	s.Equal(map[int]string{1: authedUser, 2: authedUser, 3: authedUser, 4: authedUser,
-		5: operator, 6: operator, 7: operator, 8: operator, 9: operator}, s.manifest.Broken())
+		5: streamsSlackAppReason, 6: streamsSlackAppReason, 7: streamsSlackAppReason}, s.manifest.Broken())
 	for _, revision := range []int{10, 11, 12, 13} {
 		s.True(s.stored(revision).ReadsAsConnection(s.manifest), revision)
 	}

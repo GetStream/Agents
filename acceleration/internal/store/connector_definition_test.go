@@ -177,7 +177,7 @@ func (s *StoreSuite) TestGoogleDriveRevisionSixSeedsOverTheRevisionFourTheBuildB
 // says and marks 1 to 4 broken, which is a change, so it is a new revision rather than an
 // edit the seeder refuses. The marks are stored with it, and every other built-in stays.
 // Revision 7 keeps the marks and lists the tools that only read (AI-2756), and later revisions keep them.
-// Revision 14 marks 5 to 9 too, since they logged in through Stream's own Slack app.
+// Revision 14 marks 5 to 7 too, since they took only Stream's own Slack app.
 func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeStored() {
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -218,9 +218,8 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	delete(now, "slack")
 	s.Equal(was, now)
 	authedUser := "user_id read from $.authed_user.id; live Slack sends top-level user_id"
-	operator := "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
 	for revision, want := range map[int]string{1: authedUser, 2: authedUser, 3: authedUser, 4: authedUser,
-		5: operator, 6: operator, 7: operator, 8: operator, 9: operator, 10: "", 13: "", 14: ""} {
+		5: streamsSlackAppReason, 6: streamsSlackAppReason, 7: streamsSlackAppReason, 8: "", 9: "", 10: "", 13: "", 14: ""} {
 		reason, broken, err := s.store.ConnectorBrokenRevisions.Get(s.ctx, "slack", revision)
 		s.Require().NoError(err)
 		s.Equal(want != "", broken, "revision %d", revision)
@@ -752,16 +751,21 @@ func (s *StoreSuite) TestSlackRevisionThirteenLeavesConnectionsOnRevisionsTenToT
 	s.Equal(want, statuses)
 }
 
-// The shipped slack.yaml (revision 14) marks 5 to 9 broken, so a connection on 8 shows as broken
-// with the reason, and connections on 10 to 13 stay current. Defects caught: the marks not stored,
-// or a revision from 10 on marked too.
-func (s *StoreSuite) TestSlackRevisionFourteenMarksAConnectionOnRevisionEightBroken() {
+// The shipped slack.yaml (revision 14) marks 5 to 7 broken, so a connection on 7 shows as broken
+// with the reason, a connection on 8 stays outdated, and connections on 10 to 13 stay current.
+// Defects caught: the marks not stored, or a revision from 8 on marked too.
+func (s *StoreSuite) TestSlackRevisionFourteenMarksAConnectionOnRevisionSevenBroken() {
+	seven, err := os.ReadFile("testdata/slack-revision-7.yaml")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: seven}}))
 	s.seedSlackRevisions(8, 10, 11, 12, 13)
 	pinned := []ConnectorConnection{
-		pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10), pinnedTo("slack 11", "slack", 11),
+		pinnedTo("slack 7", "slack", 7), pinnedTo("slack 8", "slack", 8),
+		pinnedTo("slack 10", "slack", 10), pinnedTo("slack 11", "slack", 11),
 		pinnedTo("slack 12", "slack", 12), pinnedTo("slack 13", "slack", 13),
 	}
 	want := map[string]DefinitionStatus{
+		"slack 7":  {Status: DefinitionOutdated},
 		"slack 8":  {Status: DefinitionOutdated},
 		"slack 10": {Status: DefinitionCurrent},
 		"slack 11": {Status: DefinitionCurrent},
@@ -779,8 +783,7 @@ func (s *StoreSuite) TestSlackRevisionFourteenMarksAConnectionOnRevisionEightBro
 	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
 	s.Require().NoError(err)
 	s.Equal(14, latest.Revision)
-	want["slack 8"] = DefinitionStatus{Status: DefinitionBroken,
-		Reason: "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"}
+	want["slack 7"] = DefinitionStatus{Status: DefinitionBroken, Reason: streamsSlackAppReason}
 	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
 	s.Equal(want, statuses)
@@ -1113,6 +1116,9 @@ func definitionIDs(definitions []ConnectorDefinition) []string {
 
 // customCRM is a custom definition that takes the customer's own OAuth client and the
 // test_key scheme testSchemes registers.
+// streamsSlackAppReason is why slack revision 14 marks revisions 5 to 7 broken.
+const streamsSlackAppReason = "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
+
 const customCRM = `
 id: custom_crm
 revision: 1

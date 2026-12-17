@@ -182,13 +182,15 @@ another app. Since revision 10, a consent of an app with no client of its own is
    uninstalls it, the router then asks that person to log in again.
 4. **Connect.** New `slack` connections now sign in through your app.
 
-A connection made on revisions 5 to 9 logged in through Stream's app. Revision 14 marks those
-revisions broken. Such a connection gets no token and shows `definition_status: broken`, and its
-person logs in again through your app (steps 1 to 3 first). An app-owned one cannot log in again,
-since `slack` takes only user connections: delete it, and have the person create a user
-connection. Stream's events still arrive at `/v1/agents/connectors/events/slack` and end those
-grants. Stream's own deployment still sets `SLACK_MCP_CLIENT_ID`, `SLACK_MCP_CLIENT_SECRET` and
-`SLACK_MCP_SIGNING_SECRET`.
+Revisions 5 to 7 of `slack` took only Stream's app, so a connection made on one of them logged in
+through it. Revision 14 marks those revisions broken. Such a connection gets no token and shows
+`definition_status: broken`, and its person logs in again through your app (steps 1 to 3 first).
+An app-owned one cannot log in again, since `slack` takes only user connections: delete it, and
+have the person create a user connection. A connection made on revision 8 or 9 through Stream's app
+is not marked: it keeps refreshing with Stream's client until its person logs in again through
+your app. Stream's events still arrive at `/v1/agents/connectors/events/slack` and end the grants
+Stream's app issued. Stream's own deployment still sets `SLACK_MCP_CLIENT_ID`,
+`SLACK_MCP_CLIENT_SECRET` and `SLACK_MCP_SIGNING_SECRET`.
 
 Each Slack app's events end only the logins that app made. An event at
 `/v1/agents/connectors/events/slack` ends logins made through Stream's app. An event at

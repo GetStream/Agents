@@ -1344,13 +1344,18 @@ func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppIsNoOAut
 	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
 }
 
-// A connection made on revision 9 logged in through Stream's Slack app, and the shipped slack.yaml
-// marks 9 broken. It gets no credential, so nothing is refreshed with Stream's client, and it shows
-// as broken. Its login again needs the app's own Slack app and moves it to the latest revision.
-func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineIsRefusedUntilItLogsInThroughTheAppsOwnSlackApp() {
+// streamsSlackAppReason is why the shipped slack.yaml marks revisions 5 to 7 broken.
+const streamsSlackAppReason = "logged in through Stream's own Slack app, which installs only in Stream's Slack workspace"
+
+// A connection made on revision 7 took Stream's Slack app, which revision 7 lists alone, and the
+// shipped slack.yaml marks 7 broken. It gets no credential, so nothing is refreshed with Stream's
+// client, and it shows as broken. Its login again needs the app's own Slack app and moves it to the
+// latest revision. The fake manifest lists customer too, since provider_app needs it, and the
+// connection takes the operator's client because the app has put none.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionSevenIsRefusedUntilItLogsInThroughTheAppsOwnSlackApp() {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
+	s.seedSlackRevisionAtFake(connector, 7, "[operator, customer]")
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
 	s.connect(created.ID)
@@ -1363,13 +1368,13 @@ func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineIsRefusedUntilIt
 	_, err := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
 
 	s.Require().ErrorIs(err, resolver.ErrNotConnected)
-	s.EqualError(err, `revision 9 of the connector "`+connector+`" is broken: reconnect the connection`)
+	s.EqualError(err, `revision 7 of the connector "`+connector+`" is broken: reconnect the connection`)
 	s.Equal(refreshes, s.provider.Hits(fakeprovider.PathToken), "nothing was refreshed with Stream's client")
 	kept := s.get(created.ID)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
-	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(7, kept.DefinitionRevision)
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionBroken), kept.DefinitionStatus)
-	s.Equal("logged in through Stream's own Slack app, which installs only in Stream's Slack workspace", kept.DefinitionBrokenReason)
+	s.Equal(streamsSlackAppReason, kept.DefinitionBrokenReason)
 
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
 	var answered ErrorResponse
@@ -1395,15 +1400,81 @@ func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineIsRefusedUntilIt
 	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
 }
 
-// An app-owned slack connection made on revision 8 shows as broken and gets no credential. It gets
+// Revision 9 lists the app's own Slack app too, so revision 14 does not mark it. A connection made
+// on 9 through Stream's client keeps refreshing with it and shows as outdated, not broken. A login
+// again needs the app's own client and moves it to the latest revision.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWithStreamsClient() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 14, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
+	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+	s.Empty(kept.DefinitionBrokenReason)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID}, kept.Client)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, answered.Error.Code)
+
+	s.putClient(connector, s.provider.ClientSecret)
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(14, moved.DefinitionRevision)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+}
+
+// A connection made on revision 9 through the app's own Slack app refreshes with that client after
+// revision 14, which marks only 5 to 7.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineThroughTheAppsOwnSlackAppStillRefreshes() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
+	s.putClient(connector, s.provider.ClientSecret)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 14, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+	_, err := s.resolver.Resolve(s.T().Context(), ref, core.CredentialRequest{})
+
+	s.Require().NoError(err)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+}
+
+// An app-owned slack connection made on revision 7 shows as broken and gets no credential. It gets
 // no consent either, since slack now takes only user connections: the app deletes it, and the
 // person creates a user connection.
 func (s *AuthorizationsSuite) TestAnAppConnectionToSlackOnABrokenRevisionShowsBrokenAndGetsNoConsent() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), providers.FS))
-	eight, err := os.ReadFile("../store/testdata/slack-revision-8.json")
+	seven, err := os.ReadFile("../store/testdata/slack-revision-7.yaml")
 	s.Require().NoError(err)
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{"slack.yaml": {Data: eight}}))
-	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack", DefinitionRevision: 8,
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{"slack.yaml": {Data: seven}}))
+	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack", DefinitionRevision: 7,
 		OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
 	s.Require().NoError(s.store.ConnectorConnections.Insert(s.T().Context(), s.connectors, &old))
 	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: old.ID}
@@ -1421,9 +1492,9 @@ func (s *AuthorizationsSuite) TestAnAppConnectionToSlackOnABrokenRevisionShowsBr
 
 	s.Equal(ConnectionStatus(store.ConnectionConnected), shown.Status)
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionBroken), shown.DefinitionStatus)
-	s.Equal("logged in through Stream's own Slack app, which installs only in Stream's Slack workspace", shown.DefinitionBrokenReason)
+	s.Equal(streamsSlackAppReason, shown.DefinitionBrokenReason)
 	s.Require().ErrorIs(refused, resolver.ErrNotConnected)
-	s.EqualError(refused, `revision 8 of the connector "slack" is broken: reconnect the connection`)
+	s.EqualError(refused, `revision 7 of the connector "slack" is broken: reconnect the connection`)
 	s.Equal(http.StatusConflict, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
@@ -2343,10 +2414,10 @@ func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 // brokenRevisionsBlock is the broken_revisions list of a manifest file, with its entries.
 var brokenRevisionsBlock = regexp.MustCompile(`(?m)^broken_revisions:\n(?:  .*\n)+`)
 
-// seedSlackAs seeds a slack.yaml file as the built-in id at revision. A registration other than ""
-// replaces its client.registration, which lets a test seed a revision that listed the operator.
-// A revision may mark only earlier ones broken, so a copy seeded at a revision the file marks has
-// no marks.
+// seedSlackAs seeds a slack.yaml file as the built-in id at the given revision. A registration that
+// is not "" replaces client.registration, so a test can seed a revision that listed the operator.
+// A revision may mark only earlier ones broken, so when the file marks this revision or a later one,
+// the copy is seeded without its broken_revisions.
 func seedSlackAs(t testing.TB, st *store.Store, file, id string, revision int, registration string) {
 	manifest, err := core.ParseManifest([]byte(file))
 	require.NoError(t, err)
