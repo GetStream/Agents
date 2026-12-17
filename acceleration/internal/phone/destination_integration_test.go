@@ -168,3 +168,44 @@ func (s *AppsSuite) TestACallToAUSAreaCodeThePhoneLibraryDoesNotKnowReachesTheVe
 	s.Require().NoError(err)
 	s.Equal("+12005550123", s.vendor.dialed.To)
 }
+
+func (s *AppsSuite) TestATransferToASipAddressSkipsTheCountriesAndReachesTheVendor() {
+	s.ownApp()
+
+	_, err := s.service.Transfer(s.ctx, TransferRequest{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, To: "sips:queue@pbx.example.com",
+		CallID: "call-1", StreamApp: 4242,
+	})
+
+	s.Require().NoError(err, "a SIP address has no country to refuse")
+	s.Equal("sips:queue@pbx.example.com", s.vendor.dialed.To)
+}
+
+func (s *AppsSuite) TestATransferToASipAddressThroughACustomersOwnTrunkIsRefusedBeforeAnythingIsMade() {
+	s.ownApp()
+	e164 := aNumber()
+	trunk := s.onATrunk(s.customer, e164, StreamLegShared)
+	before := len(s.own.Requests(s.own.Key))
+
+	_, err := trunk.service.Transfer(s.ctx, TransferRequest{
+		Owner: routing.Owner{CustomerID: s.customer}, From: e164, To: "sip:queue@pbx.example.com",
+		CallID: "call-1", StreamApp: 4242,
+	})
+
+	s.ErrorIs(err, ErrInvalid)
+	s.ErrorContains(err, `"sip_trunk"`)
+	s.Empty(trunk.vendor.dialed.To, "the router sent no INVITE to the host")
+	s.Len(s.own.Requests(s.own.Key), before, "nothing was asked of Stream")
+}
+
+func (s *AppsSuite) TestATransferToASipAddressOnAnIPAddressIsRefused() {
+	s.ownApp()
+
+	_, err := s.service.Transfer(s.ctx, TransferRequest{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, To: "sip:queue@10.0.0.5",
+		CallID: "call-1", StreamApp: 4242,
+	})
+
+	s.ErrorIs(err, ErrInvalid)
+	s.Empty(s.vendor.dialed.To)
+}

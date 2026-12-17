@@ -9,6 +9,7 @@ import (
 	"github.com/nyaruka/phonenumbers"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/region"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -24,8 +25,11 @@ func National(e164 string) string {
 }
 
 // Country is the ISO 3166-1 alpha-2 region a number is in, which is what the price of a text
-// or a minute to it depends on (region.Of).
+// or a minute to it depends on (region.Of). A SIP address is sipuri.Country.
 func Country(e164 string) string {
+	if sipuri.Is(e164) {
+		return sipuri.Country
+	}
 	return region.Of(e164)
 }
 

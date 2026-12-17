@@ -648,6 +648,19 @@ func (s *TwilioSuite) TestDiallingOutBridgesTheAnsweredCallIntoTheTrunk() {
 	s.Equal("queued", placed.Status)
 }
 
+func (s *TwilioSuite) TestASecureSipAddressIsDialledAsSipOverTLS() {
+	s.answer(`{"sid":"CA1","status":"queued"}`)
+
+	_, err := s.provider.Dial(s.ctx, phone.Outbound{
+		From:   "+15125551234",
+		To:     "sips:queue@pbx.example.com",
+		Bridge: phone.Bridge{URI: "sip:trunk-7@sip.stream-io-api.com"},
+	})
+	s.Require().NoError(err)
+
+	s.Equal("sip:queue@pbx.example.com;transport=tls", s.seen.form.Get("To"))
+}
+
 func (s *TwilioSuite) TestCallsShareTheirNumbersTrunk() {
 	s.Equal(phone.StreamLegShared, phone.StreamLegOf(s.provider))
 }

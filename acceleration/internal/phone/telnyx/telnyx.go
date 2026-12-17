@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -259,6 +260,12 @@ func (p *Provider) StreamLeg() phone.StreamLeg { return phone.StreamLegShared }
 
 // Dial places a call to a SIP address, which for an agent is the Stream trunk. Stream's
 // SIP is inbound only, so the vendor originates and the agent is already waiting on it.
+// dialsSIPS is whether Telnyx is asked to call a sips: address, as sip: with ;transport=tls.
+// Telnyx documents a SIP URI in To of a TeXML call but no transport for it
+// (https://developers.telnyx.com/api-reference/texml-rest-commands/create-a-connection-scoped-texml-call), so
+// false refuses sips: on Telnyx numbers if a call shows that Telnyx does not take it.
+const dialsSIPS = true
+
 func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dialed, error) {
 	if err := outbound.Validate(); err != nil {
 		return phone.Dialed{}, stack.Wrap(fmt.Errorf("telnyx: %w", err))
@@ -278,6 +285,9 @@ func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dia
 	if len(outbound.Headers) > 0 {
 		return phone.Dialed{}, stack.Wrap(phone.Invalid(errors.New("the vendor \"telnyx\" cannot send custom SIP headers")))
 	}
+	if sipuri.Secure(outbound.To) && !dialsSIPS {
+		return phone.Dialed{}, stack.Wrap(phone.Invalid(errors.New("the vendor \"telnyx\" cannot call a sips: address: use sip:")))
+	}
 	if !p.PlaysDigits(outbound.InitialDigits) {
 		return phone.Dialed{}, stack.Wrap(phone.Invalid(fmt.Errorf(
 			"initial_digits must contain only the keys %q for the vendor \"telnyx\"", playableDigits)))
@@ -291,7 +301,7 @@ func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dia
 	}
 	request := texmlCall{
 		From:    outbound.From,
-		To:      outbound.To,
+		To:      sipuri.Dialed(outbound.To),
 		Texml:   string(texml),
 		Timeout: seconds,
 	}

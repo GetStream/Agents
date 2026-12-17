@@ -263,6 +263,17 @@ func (s *TelnyxSuite) TestDiallingOutStartsATeXMLCallThatDialsTheTrunk() {
 	s.Equal("queued", placed.Status)
 }
 
+func (s *TelnyxSuite) TestASecureSipAddressIsDialledAsSipOverTLS() {
+	s.answer(`{"call_sid":"v3:cc-1","status":"queued"}`)
+	placing := s.outbound()
+	placing.To = "sips:queue@pbx.example.com"
+
+	_, err := s.provider.Dial(s.ctx, placing)
+	s.Require().NoError(err)
+
+	s.Equal("sip:queue@pbx.example.com;transport=tls", s.seen.body["To"])
+}
+
 func (s *TelnyxSuite) TestCallsShareTheirNumbersTrunk() {
 	s.Equal(phone.StreamLegShared, phone.StreamLegOf(s.provider))
 }
