@@ -59,6 +59,9 @@ const joinTimeout = 2 * time.Second
 // is read again from Postgres.
 const tierTTL = 10 * time.Second
 
+// maxTierReadAttempts bounds how many times tier retries after overlapping invalidations.
+const maxTierReadAttempts = 3
+
 // Settings are how an Enforcer reads money. Production passes Mode and Usage; the rest have
 // defaults, which tests shorten.
 type Settings struct {
@@ -213,6 +216,8 @@ type Enforcer struct {
 	// tiers is each organization's tier cached from organizations.tier.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
+	// tierGen counts tier drops so an in-flight Tier read discards stale results.
+	tierGen uint64
 	// now is the clock the tiers are kept by.
 	now func() time.Time
 	// userQuotaLogs throttles (quota.Throttle) the line a user's own quota that cannot be read logs, to once a minute per customer.
@@ -422,6 +427,7 @@ func (e *Enforcer) DropOrganization(organizationID, appID string) {
 	if organizationID != "" {
 		e.tiersMu.Lock()
 		delete(e.tiers, organizationID)
+		e.tierGen++
 		e.tiersMu.Unlock()
 		e.changed(store.ScopeOrganization, organizationID)
 	}
@@ -438,6 +444,7 @@ func (e *Enforcer) DropTier(organizationID string) {
 	}
 	e.tiersMu.Lock()
 	delete(e.tiers, organizationID)
+	e.tierGen++
 	e.tiersMu.Unlock()
 	e.money.tierChanged(organizationID)
 }
@@ -482,24 +489,41 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	if organizationID == "" {
 		return ""
 	}
-	now := e.now()
-	e.tiersMu.Lock()
-	seen, known := e.tiers[organizationID]
-	fresh := known && now.Sub(seen.at) < tierTTL
-	e.tiersMu.Unlock()
-	if fresh {
-		return seen.tier
+	for range maxTierReadAttempts {
+		now := e.now()
+		e.tiersMu.Lock()
+		seen, known := e.tiers[organizationID]
+		if known && now.Sub(seen.at) < tierTTL {
+			e.tiersMu.Unlock()
+			return seen.tier
+		}
+		gen := e.tierGen
+		e.tiersMu.Unlock()
+
+		recorded, err := e.config.Organizations.Tier(ctx, organizationID)
+
+		e.tiersMu.Lock()
+		if e.tierGen == gen {
+			current := e.tiers[organizationID]
+			if err == nil {
+				current.tier = recorded
+			}
+			current.at = e.now()
+			e.tiers[organizationID] = current
+			e.tiersMu.Unlock()
+			return current.tier
+		}
+		e.tiersMu.Unlock()
 	}
+	// All attempts raced with drops, so return one last read without caching stale data.
 	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
-	e.tiersMu.Lock()
-	defer e.tiersMu.Unlock()
-	current := e.tiers[organizationID]
 	if err == nil {
-		current.tier = recorded
+		return recorded
 	}
-	current.at = e.now()
-	e.tiers[organizationID] = current
-	return current.tier
+	e.tiersMu.Lock()
+	seen := e.tiers[organizationID]
+	e.tiersMu.Unlock()
+	return seen.tier
 }
 
 // RequiresOwnStreamApp reports whether a customer must act in a Stream app of its own. It is

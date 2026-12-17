@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -184,4 +185,231 @@ func (s *PolicySuite) TestDropTierWakesMoneyStandingsOnTrackedOrganizationOnly()
 	enforcer.DropTier(s.org)
 	s.Len(enforcer.money.kick, 1)
 	s.Empty(enforcer.money.kickLimits)
+}
+
+// pauseTierReadHook holds matching SELECT queries on organizations after Postgres answers
+// so tests can interleave DropTier or DropOrganization before tier() reacquires tiersMu.
+type pauseTierReadHook struct {
+	orgID     string
+	mu        sync.Mutex
+	remaining int
+	held      chan chan struct{}
+	done      chan struct{}
+}
+
+func newPauseTierReadHook(orgID string) *pauseTierReadHook {
+	return &pauseTierReadHook{
+		orgID: orgID,
+		held:  make(chan chan struct{}),
+		done:  make(chan struct{}),
+	}
+}
+
+func (h *pauseTierReadHook) arm(count int) {
+	h.mu.Lock()
+	h.remaining = count
+	h.mu.Unlock()
+}
+
+func (h *pauseTierReadHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *pauseTierReadHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if !strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") || !strings.Contains(event.Query, `"organizations"`) || !strings.Contains(event.Query, h.orgID) {
+		return
+	}
+	h.mu.Lock()
+	if h.remaining <= 0 {
+		h.mu.Unlock()
+		return
+	}
+	h.remaining--
+	h.mu.Unlock()
+
+	gate := make(chan struct{})
+	select {
+	case h.held <- gate:
+	case <-h.done:
+		return
+	}
+	select {
+	case <-gate:
+	case <-h.done:
+	}
+}
+
+func (s *PolicySuite) TestInFlightTierReadOverlappingDropTierDiscardsStaleResultAndUpdatesStandings() {
+	db, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = db.Close() })
+
+	hook := newPauseTierReadHook(s.org)
+	db.GlobalDB().AddQueryHook(hook)
+	s.T().Cleanup(func() { close(hook.done) })
+
+	var clockMu sync.Mutex
+	clock := time.Now()
+	enforcer := s.billedOn(db, func(settings *Settings) { settings.Fresh, settings.Idle = time.Hour, time.Hour })
+	enforcer.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.read(enforcer.Enforcer, s.org)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && acct.standing.OrganizationTier == openTier
+	}, 5*time.Second, 10*time.Millisecond)
+
+	clockMu.Lock()
+	clock = clock.Add(tierTTL)
+	clockMu.Unlock()
+	hook.arm(1)
+
+	type attrResult struct {
+		tier string
+		err  error
+	}
+	res := make(chan attrResult, 1)
+	go func() {
+		admitted, attrErr := enforcer.Attribute(s.ctx, s.app)
+		res <- attrResult{tier: admitted.OrganizationTier, err: attrErr}
+	}()
+
+	var gate chan struct{}
+	select {
+	case gate = <-hook.held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected in-flight tier read to pause")
+	}
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: closedTier}))
+	enforcer.DropTier(s.org)
+	close(gate)
+
+	var got attrResult
+	select {
+	case got = <-res:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected Attribute to finish")
+	}
+	s.Require().NoError(got.err)
+	s.Equal(closedTier, got.tier)
+	s.Equal(closedTier, enforcer.tier(s.ctx, s.org))
+
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && acct.standing.OrganizationTier == closedTier
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func (s *PolicySuite) TestInFlightTierReadOverlappingDropOrganizationDiscardsStaleResult() {
+	t := s.tiered()
+	hook := newPauseTierReadHook(s.org)
+	t.store.GlobalDB().AddQueryHook(hook)
+	s.T().Cleanup(func() { close(hook.done) })
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: openTier}))
+	hook.arm(1)
+
+	res := make(chan string, 1)
+	go func() {
+		res <- t.enforcer.tier(s.ctx, s.org)
+	}()
+
+	var gate chan struct{}
+	select {
+	case gate = <-hook.held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected in-flight tier read to pause")
+	}
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: closedTier}))
+	t.enforcer.DropOrganization(s.org, "")
+	close(gate)
+
+	select {
+	case got := <-res:
+		s.Equal(closedTier, got)
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected tier read to finish")
+	}
+
+	// Verify closedTier was cached rather than overwritten by a later DB change.
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-c"}))
+	s.Equal(closedTier, t.enforcer.tier(s.ctx, s.org))
+}
+
+func (s *PolicySuite) TestInFlightTierReadExhaustingRetriesDoesNotCacheStaleResult() {
+	t := s.tiered()
+	hook := newPauseTierReadHook(s.org)
+	t.store.GlobalDB().AddQueryHook(hook)
+	s.T().Cleanup(func() { close(hook.done) })
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: openTier}))
+	hook.arm(maxTierReadAttempts)
+
+	res := make(chan string, 1)
+	go func() {
+		res <- t.enforcer.tier(s.ctx, s.org)
+	}()
+
+	for attempt := range maxTierReadAttempts {
+		var gate chan struct{}
+		select {
+		case gate = <-hook.held:
+		case <-time.After(5 * time.Second):
+			s.FailNow("expected tier read attempt to pause")
+		}
+		if attempt == maxTierReadAttempts-1 {
+			s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-d"}))
+		}
+		t.enforcer.DropTier(s.org)
+		close(gate)
+	}
+
+	select {
+	case got := <-res:
+		s.Equal("tier-d", got)
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected tier read to finish")
+	}
+
+	// Fallback read must not cache so subsequent reads see the latest persisted tier.
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-e"}))
+	s.Equal("tier-e", t.enforcer.tier(s.ctx, s.org))
+
+	// If the final fallback read fails, tier returns the last cached tier without error.
+	t.clock = t.clock.Add(tierTTL)
+	hook.arm(maxTierReadAttempts)
+	res = make(chan string, 1)
+	go func() {
+		res <- t.enforcer.tier(s.ctx, s.org)
+	}()
+	for attempt := range maxTierReadAttempts {
+		var gate chan struct{}
+		select {
+		case gate = <-hook.held:
+		case <-time.After(5 * time.Second):
+			s.FailNow("expected tier read attempt to pause before fallback error")
+		}
+		if attempt == maxTierReadAttempts-1 {
+			s.Require().NoError(t.store.Close())
+		}
+		t.enforcer.DropTier(s.org)
+		close(gate)
+	}
+	select {
+	case got := <-res:
+		s.Empty(got)
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected tier read fallback on store error to finish")
+	}
 }
