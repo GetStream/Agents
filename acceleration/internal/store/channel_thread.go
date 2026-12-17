@@ -50,6 +50,9 @@ type ChannelThread struct {
 	// each, and NoticeSeq how many announcements it made (SetNotices).
 	Notices   int16 `bun:"notices,notnull"`
 	NoticeSeq int64 `bun:"notice_seq,notnull"`
+	// PersonSalt makes the user the thread's person writes as a new one (AuthorUserID): set when
+	// Chat refused the old user as deleted or deactivated (SetPersonSalt), "" before.
+	PersonSalt string `bun:"person_salt,notnull"`
 }
 
 // BridgeChannelType is the Stream Chat channel type of a WhatsApp thread's channel: the one
@@ -77,7 +80,35 @@ func (t ChannelThread) CID() string {
 // PersonUserID is the Stream user the person of a one-person thread, such as a WhatsApp
 // thread, whose key is their number, writes as.
 func (t ChannelThread) PersonUserID() string {
-	return ChannelAuthorUserID(t.CustomerID, t.ConnectorID, t.ProviderUnitID, t.ThreadKey)
+	return t.AuthorUserID(t.ThreadKey)
+}
+
+// AuthorUserID is the Stream user an author of the thread writes as (ChannelAuthorUserID), a
+// new one for the thread's person once PersonSalt is set: Chat never writes a deleted or
+// deactivated user again, and the new user links nothing of the old one.
+func (t ChannelThread) AuthorUserID(authorID string) string {
+	if t.PersonSalt == "" || authorID != t.ThreadKey {
+		return ChannelAuthorUserID(t.CustomerID, t.ConnectorID, t.ProviderUnitID, authorID)
+	}
+	return ChannelAuthorUserID(t.CustomerID, t.ConnectorID, t.ProviderUnitID, authorID+"\x00"+t.PersonSalt)
+}
+
+// SetPersonSalt moves a thread's person to a new Stream user (AuthorUserID) when the thread's
+// salt is still from: of two routers that found the old user refused, one sets it. set is
+// whether this call did.
+func (r *ChannelThreads) SetPersonSalt(ctx context.Context, channelID, from, to string) (set bool, err error) {
+	result, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("person_salt = ?", to).
+		Where("channel_id = ? AND person_salt = ?", channelID, from).
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: set channel thread person salt: %w", err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	return affected > 0, nil
 }
 
 // Validate refuses a link a reply could not be sent back on.

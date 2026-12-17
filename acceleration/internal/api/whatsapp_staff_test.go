@@ -365,3 +365,40 @@ func (s *WhatsAppChannelSuite) TestAChatUserDeleteInTheDeploymentsAppEndsQuietly
 	_, err = s.store.ChannelThreads.Get(context.Background(), thread.ChannelID)
 	s.Require().NoError(err, "nothing is erased")
 }
+
+// Defect: a person who writes again after Chat deleted (or deactivated) the user they wrote as
+// was written under the same id, which Chat refuses for good, so their message was lost. They
+// are written as a new user, and the old id is never used again.
+func (s *WhatsAppChannelSuite) TestAPersonWhoseChatUserWasRemovedIsWrittenAsANewUser() {
+	for _, how := range []string{"deleted", "deactivated"} {
+		ctx := context.Background()
+		thread, _ := s.staffThread()
+		old := person(thread)
+		s.chat.RemoveUser(old, how)
+		if how == "deleted" {
+			s.Require().NoError(s.userDeleted(thread, old))
+		}
+
+		s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.text(thread.ThreadKey, "I'm back"))), how)
+
+		channel := s.threadChannel(thread.ThreadKey)
+		var written map[string]any
+		s.Require().Eventually(func() bool {
+			for _, message := range s.chat.Stored(channel) {
+				if message["text"] == "I'm back" {
+					written = message
+					return true
+				}
+			}
+			return false
+		}, settleFor, 10*time.Millisecond, "the returning person's message was never written (%s)", how)
+		now, err := s.store.ChannelThreads.Get(ctx, channel)
+		s.Require().NoError(err)
+		s.NotEqual(old, written["user_id"], how)
+		s.Equal(now.PersonUserID(), written["user_id"], how)
+		// Chat deleting the new user erases the thread as it did the old one's.
+		s.Require().NoError(s.userDeleted(now, now.PersonUserID()))
+		_, err = s.store.ChannelThreads.Get(ctx, channel)
+		s.ErrorIs(err, store.ErrNoChannelThread, how)
+	}
+}

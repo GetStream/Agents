@@ -1092,7 +1092,7 @@ func (b *Bridge) openThread(ctx context.Context, thread store.ChannelThread, con
 	if err != nil {
 		return streamThread{}, err
 	}
-	author := store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, message.AuthorID)
+	author := thread.AuthorUserID(message.AuthorID)
 	name, agentName := message.AuthorID, config.Name
 	// The agent of a thread channel writes as a user of the channel's own id: the
 	// conversation held on the channel writes as support_agent_id. The message hook finds

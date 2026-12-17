@@ -527,7 +527,7 @@ func threadPerson(thread store.ChannelThread) (string, bool) {
 	if personalThreads[thread.ConnectorID] == "" || person == "" {
 		return "", false
 	}
-	return store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, person), true
+	return thread.AuthorUserID(person), true
 }
 
 // personalThreads are the connectors whose thread can be one person's, so its session schedules

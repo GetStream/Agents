@@ -32,6 +32,9 @@ type store struct {
 	channels map[string]map[string]any
 	messages map[string]map[string]any
 	users    map[string]map[string]any
+	// removed are the users Chat deleted or deactivated, by id, with which: a query finds none
+	// of them and an upsert of one is refused; see RemoveUser.
+	removed map[string]string
 	trunks   map[string]map[string]any
 	// calls are the participants in each call's session, by "<type>:<id>".
 	calls map[string][]Participant
@@ -160,7 +163,7 @@ func NewServer(t *testing.T) *Server {
 	t.Helper()
 	db := &store{
 		channels: map[string]map[string]any{}, messages: map[string]map[string]any{},
-		users: map[string]map[string]any{}, trunks: map[string]map[string]any{},
+		users: map[string]map[string]any{}, removed: map[string]string{}, trunks: map[string]map[string]any{},
 		rules: map[string]map[string]any{}, calls: map[string][]Participant{}, callMembers: map[string][]string{}, made: map[string]map[string]any{}, hooks: map[string][]json.RawMessage{},
 		updates: map[string][]json.RawMessage{}, events: map[string][]map[string]any{}, now: time.Now,
 		app: App{ID: 1, ChannelTypes: map[string]map[string][]string{"agent": safeGrants, "bridge": safeGrants}, CallTypes: []string{"agent"}},
@@ -335,6 +338,16 @@ func (s *Server) PutUser(user map[string]any) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	s.db.users[user["id"].(string)] = user
+}
+
+// RemoveUser has Chat delete or deactivate a user, as how says ("deleted" or "deactivated"):
+// a query no longer finds them, and Chat refuses to write the id again, as
+// update_users.go does with 404, code 16 and «user <id> was <how>».
+func (s *Server) RemoveUser(id, how string) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	delete(s.db.users, id)
+	s.db.removed[id] = how
 }
 
 // Members returns the user ids a channel holds as members.
@@ -1108,6 +1121,13 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(r.URL.Path, "/users") && r.Method == http.MethodPost:
 		// An upsert replaces the user whole, which is what Chat does.
 		written, _ := body["users"].(map[string]any)
+		for id := range written {
+			if how, gone := db.removed[id]; gone {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "UpdateUsers failed with error: \"user " + id + " was " + how + "\"", "StatusCode": http.StatusNotFound})
+				return
+			}
+		}
 		for id, user := range written {
 			if fields, ok := user.(map[string]any); ok {
 				db.users[id] = fields
@@ -1204,6 +1224,12 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		if id == "" {
 			id = fmt.Sprintf("msg-%d", len(db.order)+1)
 			message["id"] = id
+		}
+		// A removed author is refused as their upsert is (RemoveUser). The wording is unverified.
+		if author, _ := message["user_id"].(string); db.removed[author] != "" {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "SendMessage failed with error: \"user " + author + " was " + db.removed[author] + "\"", "StatusCode": http.StatusNotFound})
+			return
 		}
 		if _, exists := db.messages[id]; exists {
 			// Chat refuses a message id it already has rather than returning that message,
