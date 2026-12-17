@@ -98,7 +98,7 @@ func (b *Bridge) announce(ctx context.Context, channelID string, n notice, on bo
 			name = n.on
 		}
 		if err := b.post(ctx, thread, fmt.Sprintf("%s-notice-%d-%s", thread.ChannelID, thread.NoticeSeq+1, name),
-			n.text(episodeSources[thread.ConnectorID].label, on), !on); err != nil {
+			n.text(episodeSources[thread.ConnectorID].label, on), !on, ""); err != nil {
 			return err
 		}
 		set, err := b.store.ChannelThreads.SetNotices(ctx, thread.ChannelID, thread.NoticeSeq, thread.Notices^n.bit)
@@ -116,18 +116,23 @@ func (b *Bridge) announce(ctx context.Context, channelID string, n notice, on bo
 }
 
 // post writes a system message into a thread channel as its agent user (openThread), with the
-// router's mark. silent is a message that neither pushes nor counts as unread: one that says the
-// thread is reachable again needs nobody's attention. A notice never reaches the external
-// thread: Chat's bridge client skips type system, and the message hook skips the router's mark.
-func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text string, silent bool) error {
+// router's mark, quoting the Chat message quoted unless it is "". silent is a message that
+// neither pushes nor counts as unread: one that says the thread is reachable again needs
+// nobody's attention. A notice never reaches the external thread: Chat's bridge client skips
+// type system, and the message hook skips the router's mark.
+func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text string, silent bool, quoted string) error {
 	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
 	if err != nil {
 		return err
 	}
-	_, err = bound.Client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+	request := &getstream.SendMessageRequest{
 		Message: getstream.MessageRequest{ID: &id, Text: &text, UserID: &thread.ChannelID, Type: getstream.PtrTo("system"),
 			Silent: &silent, Custom: map[string]any{conversation.SourceField: noticeSource}},
-	})
+	}
+	if quoted != "" {
+		request.Message.QuotedMessageID = &quoted
+	}
+	_, err = bound.Client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, request)
 	if err != nil && !alreadyWritten(err) {
 		return stack.Wrap(err)
 	}
