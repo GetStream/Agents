@@ -46,6 +46,10 @@ type ChannelThread struct {
 	// written, zero before the first (SetBridgeSent).
 	BridgeSentAt time.Time `bun:"bridge_sent_at,nullzero"`
 	CreatedAt    time.Time `bun:"created_at,notnull"`
+	// Notices are the states the channel bridge last announced in the thread channel, one bit
+	// each, and NoticeSeq how many announcements it made (SetNotices).
+	Notices   int16 `bun:"notices,notnull"`
+	NoticeSeq int64 `bun:"notice_seq,notnull"`
 }
 
 // Validate refuses a link a reply could not be sent back on.
@@ -303,4 +307,37 @@ func (r *ChannelThreads) Prune(ctx context.Context, now time.Time) (int64, error
 			return pruned, nil
 		}
 	}
+}
+
+// SetNotices records notices as a thread channel's announced states and counts one more
+// announcement, only while the thread's count is still seq. set is false when another writer
+// announced something since seq was read.
+func (r *ChannelThreads) SetNotices(ctx context.Context, channelID string, seq int64, notices int16) (set bool, err error) {
+	result, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("notices = ?", notices).
+		Set("notice_seq = ?", seq+1).
+		Where("channel_id = ? AND notice_seq = ?", channelID, seq).
+		Exec(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: set channel thread notices: %w", err))
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	return updated == 1, nil
+}
+
+// ByThreadKey returns a customer's threads on a connector with threadKey, on every provider
+// unit: on WhatsApp and SMS a thread key is the person's number, so these are every line's
+// threads with them.
+func (r *ChannelThreads) ByThreadKey(ctx context.Context, customerID, connectorID, threadKey string) ([]ChannelThread, error) {
+	var threads []ChannelThread
+	err := r.store.global.NewSelect().Model(&threads).
+		Where("ct.customer_id = ? AND ct.connector_id = ? AND ct.thread_key = ?", customerID, connectorID, threadKey).
+		Scan(ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: channel threads by thread key: %w", err))
+	}
+	return threads, nil
 }
