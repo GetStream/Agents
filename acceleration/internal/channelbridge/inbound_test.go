@@ -1103,7 +1103,7 @@ func (s *InboundSuite) newBridge(options *Options) *Bridge {
 		Logger: slog.New(slog.NewTextHandler(s.logs, nil)), InboundPoll: 10 * time.Millisecond,
 	}
 	if options != nil {
-		all.InboundRetries, all.Unhandled = options.InboundRetries, options.Unhandled
+		all.InboundRetries, all.Unhandled, all.Tasks = options.InboundRetries, options.Unhandled, options.Tasks
 	}
 	bridge, err := New(all)
 	s.Require().NoError(err)

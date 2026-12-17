@@ -120,9 +120,9 @@ const defaultQueueTimeout = 10 * time.Second
 // none of them itself (keywords.go).
 var episodeSources = map[string]episodeSource{
 	"slack_bot": {source: store.EpisodeSlack, person: omnichannel.SlackUser},
-	"linq":      {source: store.EpisodeIMessage, person: byNumber, optOuts: dlc.IMessage, chats: true, oneToOne: LinqOneToOne},
-	"telnyx":    {source: store.EpisodeSMS, person: byNumber, optOuts: dlc.SMS, answered: telnyxAnswered},
-	"whatsapp":  {source: store.EpisodeWhatsApp, person: byWhatsAppNumber, optOuts: dlc.WhatsApp, recipient: whatsAppNumber, window: whatsAppWindow, tap: whatsAppTap},
+	"linq":      {source: store.EpisodeIMessage, label: "iMessage", person: byNumber, optOuts: dlc.IMessage, chats: true, oneToOne: LinqOneToOne},
+	"telnyx":    {source: store.EpisodeSMS, label: "SMS", person: byNumber, optOuts: dlc.SMS, answered: telnyxAnswered},
+	"whatsapp":  {source: store.EpisodeWhatsApp, label: "WhatsApp", person: byWhatsAppNumber, optOuts: dlc.WhatsApp, recipient: whatsAppNumber, window: whatsAppWindow, tap: whatsAppTap},
 }
 
 // LinqOneToOne is whether a Linq event's chat is one person's: data.chat.is_group false, as the
@@ -150,6 +150,8 @@ const whatsAppWindow = 24 * time.Hour
 // episodeSource is one connector's card source and the person its message's author is.
 type episodeSource struct {
 	source string
+	// label names the channel to staff in a notice (notice.go), such as WhatsApp.
+	label  string
 	person func(providerUnitID, authorID string) (omnichannel.Person, error)
 	// optOuts is the opt-out channel (dlc.OptOutChannels) whose carrier keywords the bridge
 	// answers before the agent and whose opted-out people it neither hands to the agent nor
@@ -682,6 +684,8 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 	// Nothing follows an opt-out's confirmation (keywords.go), not even a reply the agent
 	// was writing when the person texted STOP; nor a reply past the sandbox's daily limit.
 	if err := b.refusesReply(ctx, thread); err != nil {
+		refusedReply(err)
+		// The gate logs the other refusals where it finds them.
 		if errors.Is(err, ErrOptedOut) {
 			b.logger.Info("dropped a reply to a thread whose person opted out", "connector", thread.ConnectorID,
 				"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
@@ -698,6 +702,7 @@ func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, me
 	if windowClosed(thread, out.resolved) {
 		b.logger.Info("dropped a reply past the reply window of its thread", "connector", thread.ConnectorID,
 			"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
+		refusedReply(ErrOutsideWindow)
 		return stack.Wrap(ErrOutsideWindow)
 	}
 	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, messageID)
