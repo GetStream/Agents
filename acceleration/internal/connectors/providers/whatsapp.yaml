@@ -53,7 +53,9 @@ id: whatsapp
 # Revision 10: a placeholder text for a message the bridge cannot carry (audio, sticker,
 # location, contacts, unsupported, and a video or document without a caption), so staff see
 # that the person wrote.
-revision: 10
+# Revision 11: revision 10 without default_member_ids. The customer adds staff to a thread
+# channel themselves, on Chat's channel.created; the Router keeps no staff list per number.
+revision: 11
 # Only the app may own a connection: the channel bridge delivers a message only to an app
 # connection, so a user connection would never get one.
 owners: [app]
@@ -149,16 +151,6 @@ inputs:
       Leave it empty unless the agent sends message templates. The App Dashboard shows it in
       WhatsApp > API Setup as the Messaging account ID. Digits only.
     pattern: "[0-9]{1,32}"
-    optional: true
-  # The Chat user ids, comma-separated, that the channel bridge adds as members of each thread
-  # channel it creates for the number, so staff see new WhatsApp conversations. Empty adds nobody
-  # but the WhatsApp person, as before. A Chat user id keeps to [A-Za-z0-9@_-].
-  - name: default_member_ids
-    label: Default members
-    description: >-
-      Chat user IDs, separated by commas, added as members of every new WhatsApp conversation on
-      this number, such as your support agents. Leave it empty to add nobody.
-    pattern: "[A-Za-z0-9@_-]+(,[A-Za-z0-9@_-]+)*"
     optional: true
 identity: [phone_number_id]
 endpoints:

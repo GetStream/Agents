@@ -152,9 +152,9 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel is revision 3's.
-	// Revisions 6 to 9 changed no channel rule; revision 10 added placeholders, which this
+	// Revisions 6 to 9 and 11 changed no channel rule; revision 10 added placeholders, which this
 	// build-without reading ignores as it ignores media.
-	s.Require().Equal(10, s.manifest.Revision)
+	s.Require().Equal(11, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -286,16 +286,16 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 	}
 }
 
-// Revision 8 is revision 6 with only the text a form shows and owners added, and revision 9 adds
-// the optional default_member_ids input. Defects caught: a lost revision-6 field, such as
-// waba_id's optional, or a change a connection reads.
-func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultMembers() {
+// Revision 8 is revision 6 with only the text a form shows and owners added; revision 11 adds
+// revision 10's placeholders to it (revision 9's default_member_ids is gone again). Defects
+// caught: a lost revision-6 field, such as waba_id's optional, or another change.
+func (s *WhatsAppSuite) TestRevision11IsRevision6WithTheFormTextOwnersAndPlaceholders() {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
 	s.Require().NoError(err)
 	six, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
 	s.Require().Equal(6, six.Revision)
-	s.Require().Equal(10, s.manifest.Revision)
+	s.Require().Equal(11, s.manifest.Revision)
 	s.Equal([]string{core.OwnerApp}, s.manifest.Owners)
 
 	for _, input := range s.manifest.Inputs {
@@ -307,8 +307,7 @@ func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultM
 	s.NotEmpty(s.manifest.ProviderApp.SecretLabel)
 	s.NotEmpty(s.manifest.ProviderApp.SecretDescription)
 	s.Len(s.manifest.Setup.Steps, 6)
-	// An input is part of what a connection reads, so a connection on revision 8 is no longer
-	// current; one that sets default_member_ids is saved again anyway.
+	// The placeholder kinds are part of what a connection reads, so one on revision 6 is not current.
 	s.False(s.manifest.ReadsAsConnection(six))
 
 	withoutText := s.manifest
@@ -327,9 +326,7 @@ func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultM
 	withoutText.Inputs = nil
 	for _, input := range s.manifest.Inputs {
 		input.Label, input.Description = "", ""
-		if input.Name != "default_member_ids" {
-			withoutText.Inputs = append(withoutText.Inputs, input)
-		}
+		withoutText.Inputs = append(withoutText.Inputs, input)
 	}
 	s.Equal(six, withoutText)
 }

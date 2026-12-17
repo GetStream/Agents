@@ -592,10 +592,9 @@ func (s *WhatsAppChannelSuite) TestTheTemplatesOfAnotherLineAreNotOffered() {
 // a slow Postgres leaves the person with no answer.
 func (s *WhatsAppChannelSuite) TestAFailedTemplateLookupOpensTheSessionWithoutTheTool() {
 	unit := s.templateLine(s.digits(), confirmationTemplate)
-	// Opening the thread reads the line's connection first (its default members), the session's
-	// connectors next, and the template lookup (Bridge.Templates) third. The log line below shows
-	// the failure hit the lookup.
-	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 2, 1)
+	// The session's connectors read the line's connection first, and the template lookup
+	// (Bridge.Templates) reads it next. The log line below shows the failure hit the lookup.
+	s.failQueriesAfter("id = '"+s.config.Connectors[0].Connection.ConnectionID+"'", 1, 1)
 
 	s.templateTurn(unit, "16505551234", 1)
 
