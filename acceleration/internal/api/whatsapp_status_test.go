@@ -47,8 +47,8 @@ func (s *WhatsAppChannelSuite) statusOf(wamid, status string, code int) []byte {
 // sentStaffMessage has staff write one message in a new WhatsApp thread, which the bridge sends,
 // and returns the thread, the Chat message's id and its wamid.
 func (s *WhatsAppChannelSuite) sentStaffMessage() (store.ChannelThread, string, string) {
-	id := s.utils.uuid()
 	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
 	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
 	s.took(2)
 	return thread, id, s.meta.sentID(2)
