@@ -278,22 +278,30 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 	}
 }
 
-// Revision 8 is revision 6 with only the text a form shows and owners added. Defects caught: a lost
-// revision-6 field, such as waba_id's optional, or a change a connection reads.
-func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
-	six, eight := s.stored(6), s.stored(8)
-	s.Equal([]string{core.OwnerApp}, eight.Owners)
+// Revision 8 is revision 6 with only the text a form shows and owners added, and revision 9 adds
+// the optional default_member_ids input. Defects caught: a lost revision-6 field, such as
+// waba_id's optional, or a change a connection reads.
+func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultMembers() {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
+	s.Require().NoError(err)
+	six, err := core.ParseManifest(raw)
+	s.Require().NoError(err)
+	s.Require().Equal(6, six.Revision)
+	s.Require().Equal(9, s.manifest.Revision)
+	s.Equal([]string{core.OwnerApp}, s.manifest.Owners)
 
 	for _, input := range eight.Inputs {
 		s.NotEmpty(input.Label, input.Name)
 		s.NotEmpty(input.Description, input.Name)
 	}
-	s.NotEmpty(eight.ProviderApp.IDLabel)
-	s.NotEmpty(eight.ProviderApp.IDDescription)
-	s.NotEmpty(eight.ProviderApp.SecretLabel)
-	s.NotEmpty(eight.ProviderApp.SecretDescription)
-	s.Len(eight.Setup.Steps, 6)
-	s.True(eight.ReadsAsConnection(six))
+	s.NotEmpty(s.manifest.ProviderApp.IDLabel)
+	s.NotEmpty(s.manifest.ProviderApp.IDDescription)
+	s.NotEmpty(s.manifest.ProviderApp.SecretLabel)
+	s.NotEmpty(s.manifest.ProviderApp.SecretDescription)
+	s.Len(s.manifest.Setup.Steps, 6)
+	// An input is part of what a connection reads, so a connection on revision 8 is no longer
+	// current; one that sets default_member_ids is saved again anyway.
+	s.False(s.manifest.ReadsAsConnection(six))
 
 	withoutText := eight
 	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = six.Revision, six.Setup, six.ProviderApp
@@ -301,7 +309,9 @@ func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
 	withoutText.Inputs = nil
 	for _, input := range eight.Inputs {
 		input.Label, input.Description = "", ""
-		withoutText.Inputs = append(withoutText.Inputs, input)
+		if input.Name != "default_member_ids" {
+			withoutText.Inputs = append(withoutText.Inputs, input)
+		}
 	}
 	s.Equal(six, withoutText)
 }
