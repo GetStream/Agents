@@ -569,6 +569,17 @@ func (s *PolicySuite) TestDropOrganizationPreventsStaleTierWriteEvenAfterCapacit
 	applyNext := t.enforcer.StartTierWrite(s.org)
 	applyNext("tier-b", true)
 	s.Equal("tier-b", t.enforcer.knownTier(s.org))
+
+	// An overlapping tier() read finishing first leaves tierOps intact for the active write.
+	overlapOrg := "org-overlap-write-" + uuid.NewString()
+	overlapApply := t.enforcer.StartTierWrite(overlapOrg)
+	s.Empty(t.enforcer.tier(s.ctx, overlapOrg))
+	t.enforcer.DropOrganization(overlapOrg, "")
+	overlapApply(openTier, false)
+	s.Empty(t.enforcer.knownTier(overlapOrg))
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
 }
 
 func (s *PolicySuite) TestActiveOrgDroppedPastIdleAcceptsSeeTierAndWakesMoney() {
@@ -595,6 +606,10 @@ func (s *PolicySuite) TestActiveOrgDroppedPastIdleAcceptsSeeTierAndWakesMoney() 
 	for len(enforcer.money.kick) > 0 {
 		<-enforcer.money.kick
 	}
+	sameApply := enforcer.StartTierWrite(s.org)
+	sameApply(closedTier, true)
+	s.Empty(enforcer.money.kick)
+
 	enforcer.SeeTier(s.org, openTier, true)
 	s.Equal(openTier, enforcer.knownTier(s.org))
 	s.Len(enforcer.money.kick, 1)
