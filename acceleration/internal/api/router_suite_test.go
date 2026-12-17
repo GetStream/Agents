@@ -313,6 +313,7 @@ type RouterSuite struct {
 	limited    bool
 	usageFront *usageFront
 	enforcer   *policy.Enforcer
+	policyNow  func() time.Time
 	// holds is the Redis the suite's policies share holds through, as the routers of a
 	// deployment do; nil keeps them in the process.
 	holds rueidis.Client
@@ -2457,7 +2458,7 @@ func unreadLimits(failure ErrorDetail) bool {
 }
 
 func (s *RouterSuite) policies(logger *slog.Logger) *policy.Enforcer {
-	settings := policy.Settings{Mode: s.limitsMode, Fresh: suiteFresh, SpendEvery: suiteFresh, SumEvery: suiteFresh}
+	settings := policy.Settings{Mode: s.limitsMode, Fresh: suiteFresh, SpendEvery: suiteFresh, SumEvery: suiteFresh, Now: s.policyNow}
 	if s.holds != nil {
 		settings.Holds = s.holds
 		settings.FlushEvery, settings.HoldRefresh, settings.FlushMaxLag = 10*time.Millisecond, 50*time.Millisecond, suiteFlushMaxLag

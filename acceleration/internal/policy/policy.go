@@ -286,9 +286,10 @@ func New(config *store.Store, settings Settings, logger *slog.Logger) (*Enforcer
 	if logger == nil {
 		logger = slog.Default()
 	}
+	configured := settings.withDefaults()
 	e := &Enforcer{
-		config: config, logger: logger, settings: settings.withDefaults(),
-		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, tierOps: map[string]*tierOp{}, now: time.Now,
+		config: config, logger: logger, settings: configured,
+		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, tierOps: map[string]*tierOp{}, now: configured.Now,
 	}
 	e.money.start(e)
 	return e, nil

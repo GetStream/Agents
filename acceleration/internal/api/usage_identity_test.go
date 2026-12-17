@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -510,11 +511,18 @@ func (s *ShippedUsageSuite) TestEveryRowOfASessionCarriesItsID() {
 // the categories in headers of its own.
 type ProxiedUsageSuite struct {
 	RouterSuite
+	tierClock atomic.Pointer[time.Time]
 }
 
 func TestProxiedUsageSuite(t *testing.T) {
 	proxied := new(ProxiedUsageSuite)
 	proxied.proxied = true
+	proxied.policyNow = func() time.Time {
+		if moved := proxied.tierClock.Load(); moved != nil {
+			return *moved
+		}
+		return time.Now()
+	}
 	runSuite(t, proxied)
 }
 
@@ -564,6 +572,10 @@ func (s *ProxiedUsageSuite) TestATierChangeReachesARunningSession() {
 
 func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPersistsIt() {
 	ctx := context.Background()
+	now := time.Now()
+	s.tierClock.Store(&now)
+	s.T().Cleanup(func() { s.tierClock.Store(nil) })
+
 	orgID, appID := "org-claimed-"+s.utils.uuid(), "app-claimed-"+s.utils.uuid()
 	asking := s.proxiedClientWith(auth.TokenClaims{
 		Kind: auth.KindAuthenticated, OrganizationID: orgID, AppID: appID, UserID: s.utils.uuid(), APIKey: "key-" + s.utils.uuid(), OrganizationTier: "verified",
@@ -576,6 +588,10 @@ func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPer
 	s.Equal("verified", first.OrganizationTier)
 	_, err := s.store.Organizations.Get(ctx, orgID)
 	s.ErrorIs(err, store.ErrNoOrganization)
+
+	// Advance past tierTTL (10s) to verify the unpersisted tier survives expiry.
+	later := now.Add(20 * time.Second)
+	s.tierClock.Store(&later)
 	admitted, err := s.enforcer.Attribute(ctx, appID)
 	s.Require().NoError(err)
 	s.Equal("verified", admitted.OrganizationTier)
@@ -591,6 +607,14 @@ func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPer
 	s.Require().NoError(err)
 	s.Equal(orgID, saved.Name)
 	s.Equal("verified", saved.Tier)
+
+	// Once persisted, advancing past tierTTL refreshes from Postgres.
+	s.Require().NoError(s.store.Organizations.Upsert(ctx, &store.Organization{ID: orgID, Name: orgID, Tier: "tier-b"}))
+	evenLater := later.Add(20 * time.Second)
+	s.tierClock.Store(&evenLater)
+	admitted, err = s.enforcer.Attribute(ctx, appID)
+	s.Require().NoError(err)
+	s.Equal("tier-b", admitted.OrganizationTier)
 }
 
 func (s *ProxiedUsageSuite) TestAClaimedTierChangeReachesARunningSessionAndDatabase() {
