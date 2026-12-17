@@ -193,40 +193,38 @@ func (s *PolicySuite) TestDropTierSkipsWhenCachedTierMatchesExpectedAndDropsOthe
 	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-other"}))
 
-	t.enforcer.tiersMu.Lock()
-	genBefore := t.enforcer.tierGen
-	t.enforcer.tiersMu.Unlock()
-
+	// Fresh matching entry keeps the cached tier without re-reading Postgres.
+	readsBefore := t.reads.reads.Load()
 	t.enforcer.DropTier(s.org, "tier-a")
-	t.enforcer.tiersMu.Lock()
-	genAfterMatch := t.enforcer.tierGen
-	t.enforcer.tiersMu.Unlock()
-	s.Equal(genBefore, genAfterMatch, "matching expected tier must not bump tierGen")
-	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org), "matching expected tier must keep cached tier")
+	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org), "fresh matching expected tier must keep cached tier")
+	s.Equal(readsBefore, t.reads.reads.Load(), "fresh matching expected tier must not query Postgres")
 
 	// Empty expected drops even when cached tier is empty.
 	emptyOrg := "org-empty-" + uuid.NewString()
 	s.Require().Equal("", t.enforcer.tier(s.ctx, emptyOrg))
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: emptyOrg, Name: emptyOrg, Tier: "tier-b"}))
 	t.enforcer.DropTier(emptyOrg, "")
-	t.enforcer.tiersMu.Lock()
-	genAfterEmptyExpected := t.enforcer.tierGen
-	t.enforcer.tiersMu.Unlock()
-	s.Equal(genBefore+1, genAfterEmptyExpected, "empty expected drops even an empty cached tier")
-
-	// Uncached org with non-empty expected bumps tierGen so concurrent empty reads discard.
-	unseenOrg := "org-unseen-" + uuid.NewString()
-	t.enforcer.DropTier(unseenOrg, "tier-b")
-	t.enforcer.tiersMu.Lock()
-	genAfterUncached := t.enforcer.tierGen
-	t.enforcer.tiersMu.Unlock()
-	s.Equal(genBefore+2, genAfterUncached, "uncached org bumps tierGen")
+	s.Equal("tier-b", t.enforcer.tier(s.ctx, emptyOrg), "empty expected drops even an empty cached tier")
 
 	// Mismatched expected drops cache and reads the updated Postgres tier.
 	t.enforcer.DropTier(s.org, "tier-b")
 	s.Equal("tier-other", t.enforcer.tier(s.ctx, s.org))
 
-	// Matching expected tier also avoids waking the money loop.
+	// Expired matching entry clears the cached tier instead of retaining it across store errors.
+	t.clock = t.clock.Add(tierTTL)
+	t.enforcer.DropTier(s.org, "tier-other")
+	s.Require().NoError(t.store.Close())
+	s.Empty(t.enforcer.tier(s.ctx, s.org), "expired matching entry must be deleted from cache")
+
+	// Fresh matching entry avoids waking the money loop; expired or mismatched entries wake it.
+	var clockMu sync.Mutex
+	clock := time.Now()
 	enforcer := s.billed(func(settings *Settings) { settings.Fresh, settings.Idle = time.Hour, time.Hour })
+	enforcer.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	enforcer.money.stop()
@@ -235,6 +233,15 @@ func (s *PolicySuite) TestDropTierSkipsWhenCachedTierMatchesExpectedAndDropsOthe
 	}
 	enforcer.DropTier(s.org, openTier)
 	s.Empty(enforcer.money.kick)
+
+	clockMu.Lock()
+	clock = clock.Add(tierTTL)
+	clockMu.Unlock()
+	enforcer.DropTier(s.org, openTier)
+	s.Require().Len(enforcer.money.kick, 1)
+	<-enforcer.money.kick
+
+	s.Equal(openTier, enforcer.tier(s.ctx, s.org))
 	enforcer.DropTier(s.org, closedTier)
 	s.Len(enforcer.money.kick, 1)
 }
@@ -464,4 +471,96 @@ func (s *PolicySuite) TestInFlightTierReadExhaustingRetriesDoesNotCacheStaleResu
 	case <-time.After(5 * time.Second):
 		s.FailNow("expected tier read fallback on store error to finish")
 	}
+}
+
+func (s *PolicySuite) TestInFlightTierReadOverlappingMatchingDropTierWhenExpiredDiscardsStaleResult() {
+	t := s.tiered()
+	hook := newPauseTierReadHook(s.org)
+	t.store.GlobalDB().AddQueryHook(hook)
+	s.T().Cleanup(func() { close(hook.done) })
+
+	var clockMu sync.Mutex
+	clock := time.Now()
+	t.enforcer.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return clock
+	}
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-b"}))
+	s.Require().Equal("tier-b", t.enforcer.tier(s.ctx, s.org))
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
+	clockMu.Lock()
+	clock = clock.Add(tierTTL)
+	clockMu.Unlock()
+	hook.arm(1)
+
+	res := make(chan string, 1)
+	go func() {
+		res <- t.enforcer.tier(s.ctx, s.org)
+	}()
+
+	var gate chan struct{}
+	select {
+	case gate = <-hook.held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected in-flight tier read to pause")
+	}
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-b"}))
+	t.enforcer.DropTier(s.org, "tier-b")
+	close(gate)
+
+	select {
+	case got := <-res:
+		s.Equal("tier-b", got)
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected tier read to finish")
+	}
+
+	// Verify tier-b was cached rather than stale tier-a.
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-c"}))
+	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org))
+}
+
+func (s *PolicySuite) TestInFlightTierReadOverlappingMatchingDropTierWhenFreshDiscardsStaleResult() {
+	t := s.tiered()
+	hook := newPauseTierReadHook(s.org)
+	t.store.GlobalDB().AddQueryHook(hook)
+	s.T().Cleanup(func() { close(hook.done) })
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
+	hook.arm(1)
+
+	res := make(chan string, 1)
+	go func() {
+		res <- t.enforcer.tier(s.ctx, s.org)
+	}()
+
+	var gate chan struct{}
+	select {
+	case gate = <-hook.held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected in-flight tier read to pause")
+	}
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-b"}))
+	s.Require().Equal("tier-b", t.enforcer.tier(s.ctx, s.org))
+
+	t.enforcer.DropTier(s.org, "tier-b")
+	close(gate)
+
+	select {
+	case got := <-res:
+		s.Equal("tier-b", got)
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected tier read to finish")
+	}
+	s.EqualValues(2, t.reads.reads.Load(), "retry should reuse the fresh cached tier-b without re-reading Postgres")
+
+	// Verify fresh tier-b stayed cached rather than being overwritten by stale tier-a.
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-c"}))
+	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org))
+	s.EqualValues(2, t.reads.reads.Load())
 }
