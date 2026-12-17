@@ -2,6 +2,8 @@ package channelbridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metagraph"
@@ -143,6 +146,55 @@ func (b *Bridge) markUndelivered(ctx context.Context, thread store.ChannelThread
 		b.logger.Warn("could not mark a staff message not delivered", "app_id", thread.CustomerID, "channel", thread.ChannelID,
 			"message", chatMessageID, "reason", reason, "error", err)
 	}
+}
+
+// Staff change notices: the WhatsApp Cloud API can neither edit nor take back a business message.
+const (
+	editNotice   = "This edit wasn't delivered to WhatsApp; the customer still sees the original."
+	deleteNotice = "Deleting doesn't remove it from WhatsApp; the customer still sees it."
+)
+
+// NoticeStaffChange tells staff, once per message and change, that their edit or delete of a
+// message already sent to WhatsApp did not reach it: a system message quoting the message. A
+// message not sent yet is looked up again, as a status is (ApplyStatus), since Chat hands the
+// change over on its own and it can come first; one never sent, such as one deleted before its
+// send, gets nothing. It returns what SendStaffMessage does.
+func (b *Bridge) NoticeStaffChange(ctx context.Context, thread store.ChannelThread, messageID string, deleted bool) error {
+	if thread.ConnectorID != store.WhatsAppConnector {
+		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
+	}
+	wamid, err := b.store.BridgeMessages.WAMID(ctx, thread.CustomerID, messageID)
+	if err != nil {
+		return err
+	}
+	if wamid == "" {
+		limit, _ := tasks.MaxRetry(ctx)
+		if retried, _ := tasks.RetryCount(ctx); retried < limit {
+			return tasks.RetryAfter(stack.Wrap(errors.New("channelbridge: the changed staff message is not sent yet")), bridgetasks.StatusPendingWait)
+		}
+		return nil
+	}
+	sent, err := b.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+	if err != nil {
+		return err
+	}
+	// Why: marking a failed message not delivered (markUndelivered) is itself an update Chat
+	// hands over, and the customer never saw that message anyway.
+	if sent.Status == "failed" {
+		return nil
+	}
+	kind, text := "edited", editNotice
+	if deleted {
+		kind, text = "deleted", deleteNotice
+	}
+	sum := sha256.Sum256([]byte(messageID))
+	id := "whatsapp-" + kind + "-" + hex.EncodeToString(sum[:16])
+	err = b.post(ctx, thread, id, text, false, messageID)
+	// Why: Chat may refuse to quote a hard-deleted message; the notice still has to reach staff.
+	if deleted && refusedForGood(err) {
+		err = b.post(ctx, thread, id, text, false, "")
+	}
+	return chatOutcome(err)
 }
 
 // SendStaffReaction sends a staff member's reaction to a message of a WhatsApp thread, or takes

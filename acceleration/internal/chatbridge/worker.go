@@ -67,6 +67,10 @@ func (w Worker) HandleChatBridgeDelivery(ctx context.Context, task chatbridgetas
 			return nil
 		}
 		return w.Sender.SendReadReceipt(ctx, thread, event.MessageRead.GetLastReadMessageId())
+	case *bridgev1.DeliverRequest_MessageUpdated:
+		return w.Sender.NoticeStaffChange(ctx, thread, event.MessageUpdated.GetMessageId(), false)
+	case *bridgev1.DeliverRequest_MessageDeleted:
+		return w.Sender.NoticeStaffChange(ctx, thread, event.MessageDeleted.GetMessageId(), true)
 	case *bridgev1.DeliverRequest_MessageReaction:
 		emoji := event.MessageReaction.GetEmoji()
 		// WhatsApp takes a reaction back with an empty emoji.

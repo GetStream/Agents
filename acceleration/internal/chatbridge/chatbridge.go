@@ -118,6 +118,7 @@ type Sender interface {
 	SendTyping(ctx context.Context, thread store.ChannelThread) error
 	// NoticeNotSent tells staff in the thread channel that a staff message was not sent.
 	NoticeNotSent(ctx context.Context, thread store.ChannelThread, messageID string) error
+	NoticeStaffChange(ctx context.Context, thread store.ChannelThread, messageID string, deleted bool) error
 }
 
 // Options are what a Server needs.
@@ -367,8 +368,8 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 // onChannel acts on what an event says about its channel before the event is queued, and answers
 // the events that need no worker. A freeze, unfreeze or delete of the channel is recorded on its
 // thread, and after that every event but an unfreeze is IGNORED. A deleted message is remembered
-// for 3 days, on a closed thread too, and a MessageNew for it is IGNORED. done is false when the
-// event is still to queue.
+// for 3 days, on a closed thread too, and a MessageNew for it is IGNORED. On an open thread the
+// delete is queued too. done is false when the event is still to queue.
 func (s *Server) onChannel(ctx context.Context, appID int64, thread store.ChannelThread, req *bridgev1.DeliverRequest) (answer bridgev1.DeliverResponse_Status, done bool, err error) {
 	at := occurredAt(req)
 	switch event := req.GetEvent().(type) {
@@ -391,10 +392,10 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 	}
 	switch event := req.GetEvent().(type) {
 	case *bridgev1.DeliverRequest_MessageDeleted:
-		// WhatsApp cannot take a business message back, so a delete only keeps one not sent yet
-		// from being sent (Worker).
+		// WhatsApp cannot take a business message back, so a delete keeps one not sent yet from
+		// being sent, and the worker tells staff of one already sent (Worker).
 		_, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageDeleted.GetMessageId()))
-		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, err
+		return 0, false, err
 	case *bridgev1.DeliverRequest_MessageNew:
 		deleted, err := s.options.Seen.Seen(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageNew.GetMessageId()))
 		if err != nil || deleted {

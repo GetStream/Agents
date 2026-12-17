@@ -12,6 +12,7 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 	bridgev1 "github.com/GetStream/protocol/protobuf/bridge/v1"
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
@@ -453,4 +454,48 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageMetaFailedIsMarkedNotDelivered()
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(s.meta.sentID(2), "failed", 131026)))
 
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131026"}, s.bridgeDelivery(thread, id))
+}
+
+// changed is Chat handing over a staff edit (deleted false) or delete of messageID.
+func changed(messageID string, deleted bool) *bridgev1.DeliverRequest {
+	req := &bridgev1.DeliverRequest{IdempotencyKey: uuid.NewString(), OccurredAtMs: time.Now().UnixMilli()}
+	if deleted {
+		req.Event = &bridgev1.DeliverRequest_MessageDeleted{MessageDeleted: &bridgev1.MessageDeleted{MessageId: messageID}}
+	} else {
+		req.Event = &bridgev1.DeliverRequest_MessageUpdated{MessageUpdated: &bridgev1.MessageUpdated{MessageId: messageID, Text: "We ship it in red."}}
+	}
+	return req
+}
+
+// Defect: a staff edit or delete of a message already on WhatsApp changed nothing there and
+// told nobody, so staff believed the customer saw the edit or lost the message. Each posts one
+// notice quoting the message, however often Chat hands it over; nothing goes to WhatsApp.
+func (s *WhatsAppChannelSuite) TestAStaffEditOrDeleteOfASentMessageIsNoticedOnce() {
+	thread, id, _ := s.sentStaffMessage()
+
+	for range 2 {
+		s.Require().NoError(s.handled(thread, changed(id, false)))
+		s.Require().NoError(s.handled(thread, changed(id, true)))
+	}
+
+	notices := s.notices(thread.ChannelID)
+	s.Require().Len(notices, 2)
+	s.Equal([]string{
+		"This edit wasn't delivered to WhatsApp; the customer still sees the original.",
+		"Deleting doesn't remove it from WhatsApp; the customer still sees it.",
+	}, s.noticeTexts(thread.ChannelID))
+	s.Equal(id, notices[0]["quoted_message_id"])
+	s.Equal(id, notices[1]["quoted_message_id"])
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
+}
+
+// A change of a message never sent to WhatsApp, such as one the bridge refused, has nothing to
+// warn about.
+func (s *WhatsAppChannelSuite) TestAChangeOfAMessageNeverSentIsNotNoticed() {
+	thread, _ := s.staffThread()
+
+	s.Require().NoError(s.handled(thread, changed(s.utils.uuid(), false)))
+	s.Require().NoError(s.handled(thread, changed(s.utils.uuid(), true)))
+
+	s.Empty(s.notices(thread.ChannelID))
 }

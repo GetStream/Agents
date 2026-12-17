@@ -374,7 +374,10 @@ func (s *DeliverSuite) TestAMessageWhoseDeleteCameFirstIsIgnored() {
 
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, deleted)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, message)
-	s.Empty(s.queued(), "a delete needs no worker")
+	s.Require().Len(s.queued(), 1, "only the delete is queued, for the worker to tell staff")
+	queued := &bridgev1.DeliverRequest{}
+	s.Require().NoError(proto.Unmarshal(s.queued()[0].Args.Request, queued))
+	s.NotNil(queued.GetMessageDeleted(), "the message itself is never queued")
 }
 
 // WhatsApp cannot take back a message the router took before its delete, so the delete is only
@@ -392,5 +395,5 @@ func (s *DeliverSuite) TestADeleteAfterItsMessageIsRecorded() {
 	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridgeDeleted, "4242:"+id)
 	s.Require().NoError(err)
 	s.True(recorded)
-	s.Len(s.queued(), 1)
+	s.Len(s.queued(), 2, "the message and its delete")
 }
