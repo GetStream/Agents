@@ -61,6 +61,11 @@ func (w Worker) HandleChatBridgeDelivery(ctx context.Context, task chatbridgetas
 	case *bridgev1.DeliverRequest_MessageNew:
 		return w.messageNew(ctx, task, req, thread, event.MessageNew)
 	case *bridgev1.DeliverRequest_MessageRead:
+		// The bridge marks the channel read as the person when WhatsApp says they read it
+		// (channelbridge mark); Chat forwards that mark too, which is not staff reading.
+		if event.MessageRead.GetUserId() == thread.PersonUserID() {
+			return nil
+		}
 		return w.Sender.SendReadReceipt(ctx, thread, event.MessageRead.GetLastReadMessageId())
 	case *bridgev1.DeliverRequest_MessageReaction:
 		emoji := event.MessageReaction.GetEmoji()

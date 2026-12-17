@@ -151,6 +151,18 @@ func (s *WhatsAppChannelSuite) TestAStaffReactionIsSentAndTakenBack() {
 		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
 }
 
+// The bridge marks the channel read as the person when WhatsApp says they read a staff message;
+// Chat forwards that mark like any other, and it is not staff reading the person's messages.
+func (s *WhatsAppChannelSuite) TestTheWhatsAppPersonsOwnReadIsNotSentBack() {
+	thread, person := s.staffThread()
+
+	s.Require().NoError(s.handled(thread, &bridgev1.DeliverRequest{IdempotencyKey: s.utils.uuid(), Event: &bridgev1.DeliverRequest_MessageRead{
+		MessageRead: &bridgev1.MessageRead{UserId: thread.PersonUserID(), LastReadMessageId: thread.ChannelID + "-" + person},
+	}}))
+
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond, "the person's own read went to Meta")
+}
+
 // A WhatsApp thread lives in a channel of Chat's bridge type, the one Chat forwards staff events
 // of, with the person as a member, so receipts marked as them count. Every message the bridge
 // writes there carries skip_bridge, so Chat does not send the person's own message back.
