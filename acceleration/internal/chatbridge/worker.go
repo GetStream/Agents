@@ -19,13 +19,20 @@ import (
 // errNotHandled is a delivery of an event nothing acts on.
 var errNotHandled = errors.New("chatbridge: nothing acts on this ChatBridge event")
 
+// Forgetter erases what the channel bridge keeps of an app's end user (store.ForgetUserBridge).
+type Forgetter interface {
+	ForgetUserBridge(ctx context.Context, appID, userID string) (store.UserSettings, error)
+}
+
 // Worker acts on the deliveries Deliver queued: it sends each staff event to the external
-// thread of its channel.
+// thread of its channel, and erases a deleted user's bridge rows.
 type Worker struct {
 	Threads Threads
 	Seen    Seen
 	Sender  Sender
-	Logger  *slog.Logger
+	// Forgetter erases on UserDeleted; nil leaves the task archived.
+	Forgetter Forgetter
+	Logger    *slog.Logger
 }
 
 // HandleChatBridgeDelivery implements chatbridgetasks.Handler.
@@ -34,10 +41,8 @@ func (w Worker) HandleChatBridgeDelivery(ctx context.Context, task chatbridgetas
 	if err := proto.Unmarshal(task.Request, req); err != nil {
 		return tasks.SkipRetry(stack.Wrap(err))
 	}
-	if req.GetUserDeleted() != nil {
-		// The router keeps nothing of a staff user to delete, so the task stays archived for the
-		// day it does.
-		return tasks.SkipRetry(errNotHandled)
+	if deleted := req.GetUserDeleted(); deleted != nil {
+		return w.userDeleted(ctx, task, deleted.GetUserId())
 	}
 	_, channelID, _ := strings.Cut(req.GetChannelCid(), ":")
 	thread, err := w.Threads.Get(ctx, channelID)
@@ -95,5 +100,23 @@ func (w Worker) messageNew(ctx context.Context, task chatbridgetasks.Deliver, re
 	if err := w.Threads.SetBridgeSent(ctx, thread.ChannelID, at); err != nil {
 		w.Logger.WarnContext(ctx, "could not record when a sent staff message was written", "channel", thread.ChannelID, "error", err)
 	}
+	return nil
+}
+
+// userDeleted erases the channel bridge's rows of a Chat user deleted in the task's app: the
+// threads of a bridged person who writes as that user, and the rows of their numbers. A user
+// the bridge knows nothing of erases nothing. The deployment's own app has no customer to erase
+// in, so its task stays archived.
+func (w Worker) userDeleted(ctx context.Context, task chatbridgetasks.Deliver, userID string) error {
+	if w.Forgetter == nil || task.CustomerID == "" || userID == "" {
+		return tasks.SkipRetry(errNotHandled)
+	}
+	counts, err := w.Forgetter.ForgetUserBridge(ctx, task.CustomerID, userID)
+	if err != nil {
+		return err
+	}
+	w.Logger.InfoContext(ctx, "erased the channel bridge rows of a deleted Chat user", "app_id", task.StreamAppPK,
+		"threads", counts.Threads, "members", counts.ThreadMembers, "episodes", counts.Episodes,
+		"deliveries", counts.Deliveries, "link_failures", counts.LinkFailures)
 	return nil
 }
