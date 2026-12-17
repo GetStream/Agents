@@ -3,9 +3,13 @@
 package store
 
 import (
+	"context"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/uptrace/bun"
 )
 
 func (s *StoreSuite) TestAnOrganizationNeedsANameAndIsGivenAnID() {
@@ -102,4 +106,115 @@ func (s *StoreSuite) TestOrganizationTierQueryBudgets() {
 		s.Require().NoError(err)
 		s.Empty(tier)
 	}), "no organization is no query")
+}
+
+type organizationWriteHook struct {
+	queries atomic.Int64
+	rows    atomic.Int64
+}
+
+func (*organizationWriteHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *organizationWriteHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if strings.Contains(event.Query, `INSERT INTO "organizations"`) && event.Result != nil {
+		h.queries.Add(1)
+		if affected, err := event.Result.RowsAffected(); err == nil {
+			h.rows.Add(affected)
+		}
+	}
+}
+
+func (s *StoreSuite) TestSettingAnOrganizationsTierCreatesAPlaceholderAndUpdatesWithoutChangingName() {
+	id := "org-" + uuid.NewString()
+	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal(id, got.Name)
+	s.Equal("tier-a", got.Tier)
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme Inc", Tier: "tier-a"}))
+	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-b"))
+	got, err = s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("Acme Inc", got.Name)
+	s.Equal("tier-b", got.Tier)
+}
+
+func (s *StoreSuite) TestSettingAnOrganizationsTierSkipsCachedAndUnchangedWritesAndIgnoresBlanks() {
+	id := "org-" + uuid.NewString()
+	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, "", "tier-a")) }))
+	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "")) }))
+	_, err := s.store.Organizations.Get(s.ctx, id)
+	s.ErrorIs(err, ErrNoOrganization)
+
+	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+
+	other, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(other.Close()) }()
+	hook := &organizationWriteHook{}
+	other.GlobalDB().AddQueryHook(hook)
+
+	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-a"))
+	s.EqualValues(1, hook.queries.Load())
+	s.EqualValues(0, hook.rows.Load(), "matching tier in Postgres updates zero rows")
+
+	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-a"))
+	s.EqualValues(1, hook.queries.Load(), "second call skips Postgres via in-memory cache")
+
+	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-b"))
+	s.EqualValues(2, hook.queries.Load())
+	s.EqualValues(1, hook.rows.Load())
+}
+
+func (s *StoreSuite) TestSettingAnOrganizationsTierRetriesAfterDatabaseError() {
+	id := "org-" + uuid.NewString()
+	cancelled, cancel := context.WithCancel(s.ctx)
+	cancel()
+
+	s.Require().Error(s.store.Organizations.SetTier(cancelled, id, "tier-a"))
+	s.Equal(1, s.countQueries(func() {
+		s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+	}))
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-a", got.Tier)
+}
+
+func (s *StoreSuite) TestUpsertAndTierKeepTieredCacheCoherent() {
+	id := "org-" + uuid.NewString()
+	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: "tier-b"}))
+	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: ""}))
+	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+
+	other, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(other.Close()) }()
+
+	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-b"))
+	tier, err := s.store.Organizations.Tier(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("tier-b", tier)
+	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }),
+		"Tier learned the cross-pod tier-b so SetTier writes tier-a back")
+
+	s.Require().NoError(other.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: ""}))
+	tier, err = s.store.Organizations.Tier(s.ctx, id)
+	s.Require().NoError(err)
+	s.Empty(tier)
+	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
+
+	_, err = s.store.GlobalDB().NewDelete().Model((*Organization)(nil)).Where("id = ?", id).Exec(s.ctx)
+	s.Require().NoError(err)
+	tier, err = s.store.Organizations.Tier(s.ctx, id)
+	s.Require().NoError(err)
+	s.Empty(tier)
+	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a")) }))
 }

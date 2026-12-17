@@ -172,7 +172,7 @@ func (s *Store) wire() {
 		MoveCursors:                    &MoveCursors{store: s},
 		Notices:                        &Notices{store: s},
 		OptOuts:                        &OptOuts{store: s},
-		Organizations:                  &Organizations{store: s, named: newSeen(seenCapacity)},
+		Organizations:                  &Organizations{store: s, named: newSeen(seenCapacity), tiered: newSeen(seenCapacity)},
 		PhoneNumberOrders:              &PhoneNumberOrders{store: s},
 		GuestMemoryMoves:               &GuestMemoryMoves{store: s},
 		PhoneNumbers:                   &PhoneNumbers{store: s},
