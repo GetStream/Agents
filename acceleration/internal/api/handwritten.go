@@ -496,6 +496,7 @@ func documentHandWritten(api huma.API) {
 			"opens it in a popup. If the consent has no return_url, the dashboard opens it. If the return_url uses " +
 			"the scheme of a native app, the app opens launch_url#handoff_token=<handoff_token>. If the return_url uses " +
 			"http on a loopback host, the page also takes the token from launch_url#handoff_token=<handoff_token>. " +
+			"That URL holds a one-time secret. Do not print or log it. Open it from your local page. " +
 			"The page waits for the handoff token from that origin, sends it to the router, and opens the authorize " +
 			"URL of the provider. If the authorization does not exist, or if it expired or ended, the page is the " +
 			"dashboard page. It has no authentication. The browser of the person opens it.",

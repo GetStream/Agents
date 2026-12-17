@@ -143,7 +143,7 @@ type Authorization struct {
 	ID           string            `json:"id" doc:"The ID of the consent."`
 	Kind         AuthorizationKind `json:"kind"`
 	LaunchURL    string            `json:"launch_url" doc:"The URL of the launch page of the router. Open it in a popup from a page with the origin of return_url, or of the dashboard if you did not set return_url. The page then sends the browser to the provider."`
-	HandoffToken string            `json:"handoff_token" doc:"The token for the launch page. Send it to the page with postMessage from the origin of return_url or of the dashboard. Do not put it in a query string. A native app puts it in the fragment of launch_url. The router binds the consent to the first browser that sends the token, and refuses a second handoff."`
+	HandoffToken string            `json:"handoff_token" doc:"The token for the launch page. Send it to the page with postMessage from the origin of return_url or of the dashboard. Do not put it in a query string. A native app, or the local page of a CLI with an http loopback return_url, puts it in the fragment of launch_url. The router binds the consent to the first browser that sends the token, and refuses a second handoff."`
 	ExpiresAt    time.Time         `json:"expires_at" doc:"The time when the consent expires, 10 minutes after it started. After this time, the router refuses the handoff and the callback."`
 }
 
@@ -214,6 +214,7 @@ func (s *Server) registerAuthorizations(route *apirouting.Router) {
 			"?a=1&a=2&b=&connection_id=...&status=.... For a return_url with the scheme of a native app, the app opens " +
 			"launch_url#handoff_token=<handoff_token> in its web authentication sheet. For an http return_url on a loopback " +
 			"host, such as the local page of a CLI, you can also open launch_url#handoff_token=<handoff_token> in the browser. " +
+			"That URL holds a one-time secret. Do not print or log it. Open it from your local page. " +
 			"The return_url must have 2048 bytes or fewer. An http return_url is allowed only for localhost, 127.0.0.0/8 or " +
 			"[::1]. Its host must be ASCII, with punycode (xn--) for other characters. The host must not be an IPv4-mapped " +
 			"IPv6 address. The return_url must not have a user name, a password or a fragment. Its query must be " +

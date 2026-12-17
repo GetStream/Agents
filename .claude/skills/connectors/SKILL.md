@@ -80,6 +80,7 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 A consent whose `return_url` is http on a loopback host, such as a CLI's local page, can also open
 `launch_url#handoff_token=<handoff_token>` with no popup. Some browsers (webviews, an editor's
 built-in browser) give a popup no `window.opener`, so the postMessage handoff never arrives there.
+That URL holds a one-time secret. Do not print or log it. Open it from your local page.
 
 ### Direct calls from your backend
 
