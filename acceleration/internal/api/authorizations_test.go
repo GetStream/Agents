@@ -1390,7 +1390,7 @@ func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, r
 	file := s.slackFileAtFake(id)
 	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
 	file = strings.Replace(file, "\nrefresh:\n", "\nrefresh:\n  margin: 24h\n", 1)
-	seedSlackAs(s.T(), s.store, file, id, revision, registration)
+	seedBuiltInAs(s.T(), s.store, file, id, revision, registration)
 }
 
 // An app with no HubSpot client of its own is asked for one at Connect, although Stream's client
@@ -1427,8 +1427,8 @@ func (s *AuthorizationsSuite) TestAHubSpotConsentGoesThroughTheAppsOwnHubSpotCli
 // A connection made on revision 3 keeps refreshing with Stream's client, because it pins that revision.
 // A reconnect runs on revision 4, needs the app's own client, and moves the connection to revision 4.
 func (s *AuthorizationsSuite) TestAHubSpotConnectionOnRevisionThreeStillRefreshesWithStreamsClient() {
-	connector := "hubspotfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	s.seedHubSpotRevisionThreeAtFake(connector)
+	connector := s.hubspotFakeID()
+	s.seedHubSpotRevisionAtFake(connector, 3)
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
 	s.connect(created.ID)
@@ -1461,6 +1461,29 @@ func (s *AuthorizationsSuite) TestAHubSpotConnectionOnRevisionThreeStillRefreshe
 	moved := s.get(created.ID)
 	s.Equal(4, moved.DefinitionRevision)
 	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+}
+
+// Connections made on revisions 1 and 2 keep refreshing with Stream's client too: the latest
+// revision must not list them as broken.
+func (s *AuthorizationsSuite) TestAHubSpotConnectionOnRevisionOneOrTwoStillRefreshesWithStreamsClient() {
+	for _, revision := range []int{1, 2} {
+		name := fmt.Sprintf("revision %d", revision)
+		connector := s.hubspotFakeID()
+		s.seedHubSpotRevisionAtFake(connector, revision)
+		var created Connection
+		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created), name)
+		s.connect(created.ID)
+		s.seedHubSpotAtFake(connector, s.hubspotFileAtFake(connector))
+		refreshes := s.provider.Hits(fakeprovider.PathToken)
+
+		_, err := s.resolver.Resolve(context.Background(), core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}, core.CredentialRequest{})
+
+		s.Require().NoError(err, name)
+		s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), name)
+		kept := s.get(created.ID)
+		s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status, name)
+		s.Equal(revision, kept.DefinitionRevision, name)
+	}
 }
 
 func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUsesTheOneItPut() {
@@ -2363,9 +2386,9 @@ func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 	return id
 }
 
-// seedSlackAs seeds a slack.yaml file as the built-in id at revision. A registration other than ""
+// seedBuiltInAs seeds a built-in manifest file (slack.yaml, hubspot.yaml) as the built-in id at revision. A registration other than ""
 // replaces its client.registration, which lets a test seed a revision that listed the operator.
-func seedSlackAs(t testing.TB, st *store.Store, file, id string, revision int, registration string) {
+func seedBuiltInAs(t testing.TB, st *store.Store, file, id string, revision int, registration string) {
 	for _, rewrite := range []struct{ pattern, with string }{
 		{`(?m)^id: .*$`, "id: " + id},
 		{`(?m)^revision: \d+$`, fmt.Sprintf("revision: %d", revision)},
@@ -2430,24 +2453,25 @@ func (s *AuthorizationsSuite) seedHubSpotAtFake(id, file string) {
 // fake. Stream's client is the fake's own, read from the FAKE variables, which the manifest at
 // the latest revision does not name.
 func (s *AuthorizationsSuite) hubspotBuiltInAtFake() string {
-	id := "hubspotfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.hubspotFakeID()
 	s.seedHubSpotAtFake(id, s.hubspotFileAtFake(id))
 	return id
 }
 
-// seedHubSpotRevisionThreeAtFake seeds revision 3 of hubspot as the built-in id: the latest file with
-// the operator back in client.registration and client.env named, which is what revision 3 said.
-func (s *AuthorizationsSuite) seedHubSpotRevisionThreeAtFake(id string) {
+// hubspotFakeID is a new id for a built-in at the fake that takes hubspot's manifest.
+func (s *AuthorizationsSuite) hubspotFakeID() string {
+	return "hubspotfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+}
+
+// seedHubSpotRevisionAtFake seeds an earlier revision (1 to 3) of hubspot as the built-in id: the
+// latest file with the operator back in client.registration and client.env named, which is what
+// those revisions said.
+func (s *AuthorizationsSuite) seedHubSpotRevisionAtFake(id string, revision int) {
 	file := s.hubspotFileAtFake(id)
-	for from, to := range map[string]string{
-		"\nrevision: 4\n":                   "\nrevision: 3\n",
-		"registration: [customer]\n":        "registration: [operator, customer]\n",
-		"auth_method: client_secret_post\n": "auth_method: client_secret_post\n  env: FAKE\n",
-	} {
-		s.Require().Equal(1, strings.Count(file, from), from)
-		file = strings.Replace(file, from, to, 1)
-	}
-	s.seedHubSpotAtFake(id, file)
+	const authMethod = "auth_method: client_secret_post\n"
+	s.Require().Equal(1, strings.Count(file, authMethod))
+	file = strings.Replace(file, authMethod, authMethod+"  env: FAKE\n", 1)
+	seedBuiltInAs(s.T(), s.store, file, id, revision, "[operator, customer]")
 }
 
 // ownerChecked stores a connector of the test's app at the fake that reads who consented from
