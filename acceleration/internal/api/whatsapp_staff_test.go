@@ -736,3 +736,31 @@ func (s *WhatsAppChannelSuite) TestAStopIsRecordedBeforeItsWebhookIsAnswered() {
 		s.Equal(1, s.liveOptOuts("+"+person), "recorded when the webhook was answered")
 	}
 }
+
+// Defect: a voice note, a sticker, a location, a contact card, an unsupported message or a video
+// without a caption showed nothing in Chat, so staff never knew the person wrote. Each is written
+// as a placeholder text (whatsapp.yaml revision 10); its content is not carried.
+func (s *WhatsAppChannelSuite) TestAMessageTheBridgeCannotCarryShowsAsAPlaceholder() {
+	thread, _ := s.staffThread()
+	for kind, body := range map[string]map[string]any{
+		"audio":       {"mime_type": "audio/ogg; codecs=opus", "id": "400000000000001", "voice": true},
+		"sticker":     {"mime_type": "image/webp", "id": "400000000000002", "animated": false},
+		"location":    {"latitude": 52.37, "longitude": 4.89},
+		"contacts":    nil,
+		"unsupported": nil,
+		"video":       {"mime_type": "video/mp4", "id": "400000000000003"},
+	} {
+		message := map[string]any{"from": thread.ThreadKey, "id": "wamid." + s.utils.uuid(), "timestamp": "1762250000", "type": kind}
+		if body != nil {
+			message[kind] = body
+		}
+		if kind == "contacts" {
+			message["contacts"] = []any{map[string]any{"name": map[string]any{"formatted_name": "Ann"}}}
+		}
+		s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, message)), kind)
+	}
+
+	for _, text := range []string{"[voice message]", "[sticker]", "[location]", "[contact card]", "[unsupported message]", "[video]"} {
+		s.Equal(person(thread), s.writtenText(thread, text)["user_id"], text)
+	}
+}

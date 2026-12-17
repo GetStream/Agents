@@ -63,7 +63,9 @@ func (s *WhatsAppSuite) TestTextMessagesAndAPhotoWithoutACaptionAreRead() {
 // by it alone, with no file, as on revision 2. Revision 5 reads a tap on a quick-reply button by
 // its label. A video and a document with no caption, a sticker (an image/webp file of another
 // type), a reaction, audio, location, interactive reply, an unsupported message and the
-// statuses are not read.
+// statuses are not read. Revision 10 reads a video and a document with no caption, a sticker,
+// audio, location, contacts and an unsupported message by a placeholder text; a reaction and an
+// interactive reply are still not read.
 func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndATapByItsLabel() {
 	read, err := s.manifest.Channel.Read("whatsapp", s.kinds())
 
@@ -73,12 +75,18 @@ func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndATapByItsLabel() {
 		{"wamid.synthetic-kind-2", "Is this tooth chipped?", "300000000000001 image/jpeg"},
 		{"wamid.synthetic-kind-3", "", "300000000000002 image/jpeg"},
 		{"wamid.synthetic-kind-4", "", "300000000000003 image/jpeg"},
+		{"wamid.synthetic-kind-6", "[sticker]", ""},
+		{"wamid.synthetic-kind-7", "[voice message]", ""},
+		{"wamid.synthetic-kind-8", "[location]", ""},
 		{"wamid.synthetic-kind-9", "Yes", ""},
 		{"wamid.synthetic-kind-11", "And this one?", ""},
 		{"wamid.synthetic-kind-12", "My x-ray", ""},
+		{"wamid.synthetic-kind-15", "[video]", ""},
+		{"wamid.synthetic-kind-16", "[document]", ""},
+		{"wamid.synthetic-kind-13", "[unsupported message]", ""},
 		{"wamid.synthetic-kind-14", "Last", ""},
 	}, s.messagesOf(read))
-	s.Len(read.Skipped, 8)
+	s.Len(read.Skipped, 2)
 }
 
 // A tap is read by the button's label, which the person saw, and not by its payload, and only a
@@ -144,14 +152,16 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel is revision 3's.
-	// Revisions 6 to 9 changed no channel rule.
-	s.Require().Equal(9, s.manifest.Revision)
+	// Revisions 6 to 9 changed no channel rule; revision 10 added placeholders, which this
+	// build-without reading ignores as it ignores media.
+	s.Require().Equal(10, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
 	older.Messages.Also = append([]core.MessageKind(nil), older.Messages.Also[:len(older.Messages.Also)-1]...)
 	for i := range older.Messages.Also {
 		older.Messages.Also[i].Media = nil
+		older.Messages.Also[i].Placeholder = ""
 	}
 	older.Messages.MediaLookup = nil
 
@@ -285,7 +295,7 @@ func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultM
 	six, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
 	s.Require().Equal(6, six.Revision)
-	s.Require().Equal(9, s.manifest.Revision)
+	s.Require().Equal(10, s.manifest.Revision)
 	s.Equal([]string{core.OwnerApp}, s.manifest.Owners)
 
 	for _, input := range s.manifest.Inputs {
@@ -303,6 +313,16 @@ func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultM
 
 	withoutText := s.manifest
 	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = six.Revision, six.Setup, six.ProviderApp
+	// Revision 10's placeholder kinds, after the video and document ones it gave a placeholder.
+	channel := *s.manifest.Channel
+	channel.Messages.Also = nil
+	for _, kind := range s.manifest.Channel.Messages.Also {
+		if kind.Text != "" || kind.Placeholder == "" {
+			kind.Placeholder = ""
+			channel.Messages.Also = append(channel.Messages.Also, kind)
+		}
+	}
+	withoutText.Channel = &channel
 	withoutText.Owners = nil
 	withoutText.Inputs = nil
 	for _, input := range s.manifest.Inputs {

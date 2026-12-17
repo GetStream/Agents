@@ -131,7 +131,7 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
 // the latest revision, 7, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
-	s.Equal(9, s.connection.DefinitionRevision)
+	s.Equal(10, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -143,14 +143,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(9, created.DefinitionRevision)
+	s.Equal(10, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(9, saved.DefinitionRevision)
+	s.Equal(10, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -202,7 +202,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(9, saved.DefinitionRevision)
+	s.Equal(10, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -1389,10 +1389,11 @@ func (s *WhatsAppChannelSuite) wroteADayAgo(unit string) (person, channel string
 }
 
 // Nothing else is read (payload, the webhook reference pages beside image): an image with no
-// file and no caption, a reaction, a sticker, a voice note, a location, a tap with no label,
-// an interactive reply, a video or a document with no caption, an unsupported message, and a
-// delivery report of a message the bridge did not send, in value.statuses, reach no agent and
-// write nothing to Stream Chat. The statuses of a staff message's send are written
+// file and no caption, a reaction to a message the bridge never sent, a tap with no label, an
+// interactive reply, and a delivery report of a message the bridge did not send, in
+// value.statuses, reach no agent and write nothing to Stream Chat. A sticker, a voice note, a
+// location, a video or a document with no caption and an unsupported message are written as a
+// placeholder (revision 10, TestAMessageTheBridgeCannotCarryShowsAsAPlaceholder). The statuses of a staff message's send are written
 // (whatsapp_status_test.go).
 func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritten() {
 	person := "16505551234"
@@ -1401,25 +1402,12 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithoutACaptionAndOtherKindsAreNotWritt
 		maps.Copy(message, body)
 		return message
 	}
-	media := func(mime string, more map[string]any) map[string]any {
-		file := map[string]any{"mime_type": mime, "sha256": "c3ludGhldGlj", "id": s.digits()}
-		maps.Copy(file, more)
-		return file
-	}
 	others := s.delivery(s.unit,
 		// The fixture this suite started with: an image whose text.body is no caption.
 		kind("image", map[string]any{"text": map[string]any{"body": "x"}}),
 		kind("reaction", map[string]any{"reaction": map[string]any{"message_id": "wamid.out", "emoji": "\U0001F44D"}}),
-		kind("sticker", map[string]any{"sticker": media("image/webp", map[string]any{"animated": false})}),
-		kind("audio", map[string]any{"audio": media("audio/ogg; codecs=opus", map[string]any{"voice": true})}),
-		kind("location", map[string]any{"location": map[string]any{"latitude": 37.48, "longitude": -122.15, "name": "Dental Co"}}),
 		kind("button", map[string]any{"button": map[string]any{"payload": "yes"}}),
 		kind("interactive", map[string]any{"interactive": map[string]any{"type": "button_reply", "button_reply": map[string]any{"id": "yes", "title": "Yes"}}}),
-		kind("video", map[string]any{"video": media("video/mp4", nil)}),
-		kind("video", map[string]any{"video": media("video/mp4", map[string]any{"caption": ""})}),
-		kind("document", map[string]any{"document": media("application/pdf", map[string]any{"filename": "xray.pdf"})}),
-		kind("document", map[string]any{"document": media("application/pdf", map[string]any{"caption": "", "filename": "xray.pdf"})}),
-		kind("unsupported", map[string]any{"errors": []map[string]any{{"code": 131051, "title": "Message type unknown"}}}),
 	)
 	statuses := []byte(`{"object":"whatsapp_business_account","entry":[{"id":"1","changes":[{"field":"messages","value":{` +
 		`"messaging_product":"whatsapp","metadata":{"display_phone_number":"15550783881","phone_number_id":"` + s.unit + `"},` +
@@ -1544,12 +1532,17 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	check := credentialCheckBlock(s.T(), string(raw))
-	older := strings.NewReplacer("\nrevision: 9\n", "\nrevision: 3\n", string(raw)[start:end], "",
+	// Revision 10's placeholders: the kinds read by one alone, and those of a video and a document.
+	kindsStart, kindsEnd := strings.Index(string(raw), "      # [payload]'s message types"), strings.Index(string(raw), "      # [button]")
+	s.Require().True(kindsStart >= 0 && kindsEnd > kindsStart)
+	older := strings.NewReplacer("\nrevision: 10\n", "\nrevision: 3\n", string(raw)[start:end], "",
+		string(raw)[kindsStart:kindsEnd], "", "        placeholder: \"[video]\"\n", "", "        placeholder: \"[document]\"\n", "",
 		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(withoutOwners(s.T(), string(raw)))
 	s.Require().NotContains(older, "\n  credential_check: ")
 	s.Require().NotContains(older, "name: waba_id")
 	s.Require().NotContains(older, "name: default_member_ids")
 	s.Require().NotContains(older, "button.text")
+	s.Require().NotContains(older, "placeholder:")
 	return []byte(older)
 }
 
