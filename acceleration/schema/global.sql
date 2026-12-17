@@ -457,6 +457,22 @@ TABLE channel_turns
     stream_app_pk bigint NOT NULL
     CONSTRAINT channel_turns_pkey PRIMARY KEY (stream_app_pk, cid)
 
+TABLE chat_bridge_outbox
+    attempts integer NOT NULL DEFAULT 0
+    channel_id text NOT NULL
+    done_at timestamp with time zone
+    key text NOT NULL
+    occurred_at timestamp with time zone NOT NULL
+    ready boolean NOT NULL DEFAULT false
+    received_at timestamp with time zone NOT NULL DEFAULT now()
+    request bytea
+    seq bigint NOT NULL DEFAULT nextval('chat_bridge_outbox_seq_seq'::regclass)
+    stream_app_pk bigint NOT NULL
+    CONSTRAINT chat_bridge_outbox_key_check CHECK ((key <> ''::text))
+    CONSTRAINT chat_bridge_outbox_pkey PRIMARY KEY (key)
+    CREATE INDEX chat_bridge_outbox_done ON public.chat_bridge_outbox USING btree (done_at) WHERE (done_at IS NOT NULL)
+    CREATE INDEX chat_bridge_outbox_pending ON public.chat_bridge_outbox USING btree (channel_id, occurred_at, seq) WHERE (done_at IS NULL)
+
 TABLE chat_inbound
     api_key text NOT NULL DEFAULT ''::text
     attempts integer NOT NULL DEFAULT 0
