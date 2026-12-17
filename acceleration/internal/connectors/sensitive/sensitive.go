@@ -173,9 +173,8 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 	return unheld, len(unheld) > 0
 }
 
-// readOnlyInstead lists, in the order the manifest has them, the tools that only read which a binding
-// could grant by name in place of a wildcard in its tool_patterns, since a binding with no tools list
-// is stored as "*". A binding with no wildcard refused has nothing to swap, so it lists none.
+// readOnlyInstead lists, in manifest order, the read-only tools a binding with a wildcard could grant
+// by name instead. The CLI syncs an agent.yaml entry with no tools list as "*", a wildcard.
 func readOnlyInstead(binding store.ConnectorBinding, manifest core.Manifest, unheld []string) []string {
 	if binding.ToolPatterns == nil || !slices.ContainsFunc(unheld, hasWildcard) {
 		return nil
