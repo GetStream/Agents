@@ -8,6 +8,6 @@ import (
 )
 
 func TestRevokeBudgetDefaultsToRevokeTimeoutWhenZero(t *testing.T) {
-	require.Equal(t, revokeTimeout, (&Server{}).revokeBudget())
+	require.Equal(t, 30*time.Second, (&Server{}).revokeBudget())
 	require.Equal(t, 250*time.Millisecond, (&Server{revokeTimeout: 250 * time.Millisecond}).revokeBudget())
 }

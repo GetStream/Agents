@@ -153,7 +153,7 @@ func (p panicOnTokenScheme) Revoke(ctx context.Context, stored core.StoredCreden
 // Removing an OAuth client with 20 connections whose revoke server stalls past revokeTimeout
 // finishes within one timeout budget, leaves all 20 connections connected, and logs each timeout.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith20StallingRevokesPastTimeoutFinishesInOneBudget() {
-	s.Require().Equal(revokeTimeout, s.router.revokeTimeout)
+	s.Require().Equal(30*time.Second, s.router.revokeTimeout)
 	budget := 300 * time.Millisecond
 	s.boundRevoke(budget)
 	slow := s.newStallingRevokeServer()
@@ -247,8 +247,9 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsWith20StallingRevokes
 // revokeGrants runs concurrently up to revokeConcurrency without spawning unbounded goroutines
 // for more than revokeConcurrency connections.
 func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
-	const total = revokeConcurrency + 4
-	s.boundRevoke(5 * time.Second)
+	const expectedConcurrency = 8
+	const total = 12
+	s.boundRevoke(2 * time.Second)
 	var inFlight, maxInFlight, arrivals atomic.Int32
 	firstWaveReady := make(chan struct{})
 	var closeOnce sync.Once
@@ -261,7 +262,7 @@ func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 				break
 			}
 		}
-		if arrivals.Add(1) >= revokeConcurrency {
+		if arrivals.Add(1) >= expectedConcurrency {
 			closeOnce.Do(func() { close(firstWaveReady) })
 		}
 		select {
@@ -271,7 +272,6 @@ func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 			case <-r.Context().Done():
 				return 0, false
 			}
-		case <-time.After(500 * time.Millisecond):
 		case <-r.Context().Done():
 			return 0, false
 		}
@@ -284,8 +284,7 @@ func (s *AuthorizationsSuite) TestRevokeGrantsEnforcesBoundedConcurrencyCap() {
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
 
 	s.Require().Equal(http.StatusNoContent, status)
-	s.Greater(maxInFlight.Load(), int32(1), "revokes must overlap rather than running sequentially")
-	s.LessOrEqual(maxInFlight.Load(), int32(revokeConcurrency), "active revokes must never exceed revokeConcurrency")
+	s.Equal(int32(expectedConcurrency), maxInFlight.Load(), "active revokes must peak at 8 without exceeding it")
 	s.Equal(before+total, s.provider.Hits(fakeprovider.PathRevoke))
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
