@@ -144,8 +144,8 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
 	// Revision 5 added the button kind, the last also entry; without it the channel is revision 3's.
-	// Revisions 6 to 8 changed no channel rule.
-	s.Require().Equal(8, s.manifest.Revision)
+	// Revisions 6 to 9 changed no channel rule.
+	s.Require().Equal(9, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]
 	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
@@ -276,15 +276,16 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 	}
 }
 
-// Revision 8 is revision 6 with only the text a form shows and owners added. Defects caught: a lost
-// revision-6 field, such as waba_id's optional, or a change a connection reads.
-func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
+// Revision 8 is revision 6 with only the text a form shows and owners added, and revision 9 adds
+// the optional default_member_ids input. Defects caught: a lost revision-6 field, such as
+// waba_id's optional, or a change a connection reads.
+func (s *WhatsAppSuite) TestRevision9IsRevision6WithTheFormTextOwnersAndDefaultMembers() {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
 	s.Require().NoError(err)
 	six, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
 	s.Require().Equal(6, six.Revision)
-	s.Require().Equal(8, s.manifest.Revision)
+	s.Require().Equal(9, s.manifest.Revision)
 	s.Equal([]string{core.OwnerApp}, s.manifest.Owners)
 
 	for _, input := range s.manifest.Inputs {
@@ -296,7 +297,9 @@ func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
 	s.NotEmpty(s.manifest.ProviderApp.SecretLabel)
 	s.NotEmpty(s.manifest.ProviderApp.SecretDescription)
 	s.Len(s.manifest.Setup.Steps, 6)
-	s.True(s.manifest.ReadsAsConnection(six))
+	// An input is part of what a connection reads, so a connection on revision 8 is no longer
+	// current; one that sets default_member_ids is saved again anyway.
+	s.False(s.manifest.ReadsAsConnection(six))
 
 	withoutText := s.manifest
 	withoutText.Revision, withoutText.Setup, withoutText.ProviderApp = six.Revision, six.Setup, six.ProviderApp
@@ -304,7 +307,9 @@ func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
 	withoutText.Inputs = nil
 	for _, input := range s.manifest.Inputs {
 		input.Label, input.Description = "", ""
-		withoutText.Inputs = append(withoutText.Inputs, input)
+		if input.Name != "default_member_ids" {
+			withoutText.Inputs = append(withoutText.Inputs, input)
+		}
 	}
 	s.Equal(six, withoutText)
 }

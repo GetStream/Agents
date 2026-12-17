@@ -131,7 +131,7 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
 // the latest revision, 7, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
-	s.Equal(8, s.connection.DefinitionRevision)
+	s.Equal(9, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -143,14 +143,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(8, created.DefinitionRevision)
+	s.Equal(9, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(8, saved.DefinitionRevision)
+	s.Equal(9, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -181,7 +181,8 @@ func (s *WhatsAppChannelSuite) TestTheCatalogShowsWABAIDAsOptional() {
 	for _, input := range connector.Inputs {
 		inputs = append(inputs, shown{input.Name, input.Pattern, input.Optional})
 	}
-	s.Equal([]shown{{"phone_number_id", "[0-9]{1,32}", false}, {"waba_id", "[0-9]{1,32}", true}}, inputs)
+	s.Equal([]shown{{"phone_number_id", "[0-9]{1,32}", false}, {"waba_id", "[0-9]{1,32}", true},
+		{"default_member_ids", "[A-Za-z0-9@_-]+(,[A-Za-z0-9@_-]+)*", true}}, inputs)
 }
 
 // The control: a connection pinned to revision 3, as every WhatsApp connection made before
@@ -201,7 +202,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(8, saved.DefinitionRevision)
+	s.Equal(9, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -1527,8 +1528,8 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
 	start := strings.Index(string(raw), "  # The WhatsApp Business Account (WABA) that owns")
-	waba := "    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
-	end := strings.Index(string(raw), waba)
+	// Through the inputs added after revision 3: waba_id, then default_member_ids (revision 9).
+	end := strings.Index(string(raw), "identity: [phone_number_id]\n")
 	s.Require().True(start >= 0 && end > start)
 	s.Require().Contains(string(raw)[start:end], "  - name: waba_id\n")
 	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
@@ -1538,10 +1539,11 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	check := credentialCheckBlock(s.T(), string(raw))
-	older := strings.NewReplacer("\nrevision: 8\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+	older := strings.NewReplacer("\nrevision: 9\n", "\nrevision: 3\n", string(raw)[start:end], "",
 		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(withoutOwners(s.T(), string(raw)))
 	s.Require().NotContains(older, "\n  credential_check: ")
 	s.Require().NotContains(older, "name: waba_id")
+	s.Require().NotContains(older, "name: default_member_ids")
 	s.Require().NotContains(older, "button.text")
 	return []byte(older)
 }

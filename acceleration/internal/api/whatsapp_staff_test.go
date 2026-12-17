@@ -19,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
@@ -580,4 +581,43 @@ func (s *WhatsAppChannelSuite) TestAPersonsReplyQuotesTheChatMessageItRepliesTo(
 	s.Equal(staff, s.writtenText(thread, "And in red?")["quoted_message_id"])
 	s.Equal(own, s.writtenText(thread, "As I said")["quoted_message_id"])
 	s.Nil(s.writtenText(thread, "About that offer")["quoted_message_id"])
+}
+
+// Defect: staff were never members of a new WhatsApp thread channel, so nobody saw it unless
+// they went looking. A line's default_member_ids are added when its channel is made; a line
+// without them adds the person alone, as before.
+func (s *WhatsAppChannelSuite) TestANewThreadChannelHasTheLinesDefaultMembers() {
+	plain := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, plain, "Hi")))
+	other, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(plain))
+	s.Require().NoError(err)
+	unit := s.digits()
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned("whatsapp", "phone_number_id", unit, "default_member_ids", "agent-ann,agent_bo@desk"), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &created))
+	s.config.Connectors[0].Connection.ConnectionID = created.ID
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
+	staffed := s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(unit, staffed, "Hi")))
+
+	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(staffed))
+	s.Require().NoError(err)
+	s.Require().Eventually(func() bool { return len(s.chat.Members(thread.ChannelID)) > 0 }, settleFor, 10*time.Millisecond)
+	s.ElementsMatch([]string{person(thread), "agent-ann", "agent_bo@desk"}, s.chat.Members(thread.ChannelID))
+	s.Require().Eventually(func() bool { return len(s.chat.Members(other.ChannelID)) > 0 }, settleFor, 10*time.Millisecond)
+	s.Equal([]string{person(other)}, s.chat.Members(other.ChannelID))
+}
+
+// A default member that is not a Chat user id is refused when the line is connected.
+func (s *WhatsAppChannelSuite) TestADefaultMemberThatIsNoChatUserIDIsRefused() {
+	for _, value := range []string{"", "ann,", "ann bo", "ann;bo"} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
+			appOwned("whatsapp", "phone_number_id", s.digits(), "default_member_ids", value))
+
+		s.Equal(http.StatusBadRequest, status, value)
+		s.Contains(failure, "inputs.default_member_ids must match the pattern", value)
+	}
 }

@@ -1118,10 +1118,30 @@ func (b *Bridge) openThread(ctx context.Context, thread store.ChannelThread, con
 	// The WhatsApp person is a member of their bridge channel, so the delivered and read marks
 	// made as them (mark) count: Chat keeps no read state of a user who is not a member.
 	person := thread.ConnectorID == store.WhatsAppConnector
+	var staff []getstream.ChannelMemberRequest
 	if person {
 		data.Members = []getstream.ChannelMemberRequest{{UserID: author}}
+		connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+		if err != nil {
+			return streamThread{}, err
+		}
+		// The line's default members (whatsapp.yaml default_member_ids), such as its staff.
+		for id := range strings.SplitSeq(connection.Inputs["default_member_ids"], ",") {
+			if id != "" {
+				staff = append(staff, getstream.ChannelMemberRequest{UserID: id})
+			}
+		}
+		data.Members = append(data.Members, staff...)
 	}
 	channel, err := bound.Client.Chat().GetOrCreateChannel(ctx, thread.ChannelType(), thread.ChannelID, &getstream.GetOrCreateChannelRequest{Data: data})
+	// Why: Chat refuses a channel naming a member it does not have, such as a default member id
+	// mistyped; the person's message must still be written, so the channel is made without them.
+	if len(staff) > 0 && refusedForGood(err) {
+		b.logger.Warn("Chat refused a thread channel's default members: it is made without them", "connector", thread.ConnectorID,
+			"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID, "error", err)
+		data.Members = data.Members[:1]
+		channel, err = bound.Client.Chat().GetOrCreateChannel(ctx, thread.ChannelType(), thread.ChannelID, &getstream.GetOrCreateChannelRequest{Data: data})
+	}
 	if err != nil {
 		return streamThread{}, stack.Wrap(err)
 	}

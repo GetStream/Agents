@@ -180,8 +180,8 @@ func (s *ConnectorsSuite) TestAMovedPluginShowsItsSetupSteps() {
 func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
 	whatsapp := s.get("whatsapp")
 
-	s.Equal(8, whatsapp.Revision)
-	s.Require().Len(whatsapp.Inputs, 2)
+	s.Equal(9, whatsapp.Revision)
+	s.Require().Len(whatsapp.Inputs, 3)
 	s.Equal("phone_number_id", whatsapp.Inputs[0].Name)
 	s.Equal("Phone number ID", whatsapp.Inputs[0].Label)
 	s.Contains(whatsapp.Inputs[0].Description, "WhatsApp > API Setup")
