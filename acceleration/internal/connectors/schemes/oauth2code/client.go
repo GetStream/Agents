@@ -81,10 +81,9 @@ type client struct {
 // «Client Registration Approaches» orders them; a customer's client before the operator's,
 // because a customer who registered its own app chose it over ours (T19). The app the router
 // created for the customer (managed) also comes before the operator's, which falls back to the
-// deployment's environment: that shared app serves only Stream's own agents (channels doc on
-// connectors/planning, «Each customer has its own Slack app»). A customer has one record per
-// connector, of one registration (store.ConnectorOAuthClient), so customer and managed are
-// never both found.
+// deployment's environment and so serves every app that has no record of its own. A customer has
+// one record per connector, of one registration (store.ConnectorOAuthClient), so customer and
+// managed are never both found.
 var registrationOrder = []core.ClientRegistrationMethod{core.ClientCustomer, core.ClientManaged, core.ClientOperator, core.ClientCIMD, core.ClientDCR}
 
 // preregistered is the registrations whose client ClientLookup finds, and whose secret is
