@@ -917,11 +917,12 @@ func (s *ProxiedTierSuite) TestATierUpgradeUpdatesStandingsAndUsageEventsImmedia
 	s.usage.Credit(s.T(), orgID, 4_000_000)
 
 	clientFor := func(tier string) *testClient {
+		apiKey := "key-" + s.utils.uuid()
 		tok := s.proxiedToken(auth.TokenClaims{
 			Kind: auth.KindServer, OrganizationID: orgID, OrganizationName: "Acme", AppID: appID,
-			APIKey: "key-" + s.utils.uuid(), OrganizationTier: tier,
+			APIKey: apiKey, OrganizationTier: tier,
 		})
-		return &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, apiKey: "key", kind: server, token: tok}
+		return &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, apiKey: apiKey, kind: server, token: tok}
 	}
 	streamTurn := func(c *testClient, id string) {
 		conn := c.opens("/v1/llm/stream")
@@ -934,9 +935,20 @@ func (s *ProxiedTierSuite) TestATierUpgradeUpdatesStandingsAndUsageEventsImmedia
 
 	resp := s.answered(clientFor("tier-a"), http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"}, http.StatusOK)
 	s.Empty(resp.Header.Get(headerBalanceWarning))
-	streamTurn(clientFor("tier-a"), "r1")
+	r1Client := clientFor("tier-a")
+	streamTurn(r1Client, "r1")
+	var r1Events []ledger.UsageEvent
+	s.Require().Eventually(func() bool {
+		r1Events = nil
+		err := s.usage.Ledger.DB().NewSelect().Model(&r1Events).
+			Where("organization_id = ? AND api_key = ?", orgID, r1Client.apiKey).
+			Scan(context.Background())
+		return err == nil && len(r1Events) == 1
+	}, 10*time.Second, 50*time.Millisecond)
+	s.Equal("tier-a", r1Events[0].OrganizationTier)
 
-	streamTurn(clientFor("tier-b"), "r2")
+	r2Client := clientFor("tier-b")
+	streamTurn(r2Client, "r2")
 	tier, err := s.store.Organizations.Tier(context.Background(), orgID)
 	s.Require().NoError(err)
 	s.Equal("tier-b", tier)
@@ -946,14 +958,15 @@ func (s *ProxiedTierSuite) TestATierUpgradeUpdatesStandingsAndUsageEventsImmedia
 		return unclaimed.Header.Get(headerBalanceWarning) == balanceLow
 	}, 5*time.Second, 50*time.Millisecond)
 
-	var events []ledger.UsageEvent
+	var r2Events []ledger.UsageEvent
 	s.Require().Eventually(func() bool {
-		events = nil
-		err := s.usage.Ledger.DB().NewSelect().Model(&events).Where("organization_id = ?", orgID).Order("occurred_at").Scan(context.Background())
-		return err == nil && len(events) == 2
+		r2Events = nil
+		err := s.usage.Ledger.DB().NewSelect().Model(&r2Events).
+			Where("organization_id = ? AND api_key = ?", orgID, r2Client.apiKey).
+			Scan(context.Background())
+		return err == nil && len(r2Events) == 1
 	}, 10*time.Second, 50*time.Millisecond)
-	s.Equal("tier-a", events[0].OrganizationTier)
-	s.Equal("tier-b", events[1].OrganizationTier)
+	s.Equal("tier-b", r2Events[0].OrganizationTier)
 }
 
 func (s *ProxiedUsageSuite) proxiedClientWith(claims auth.TokenClaims, kind callerKind) *testClient {
