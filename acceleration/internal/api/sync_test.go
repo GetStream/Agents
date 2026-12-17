@@ -1447,6 +1447,41 @@ func (s *ProxiedSyncSuite) TestAnyRequestSavesTheOrganizationNameTheProxyNamed()
 	s.Equal("Acme Inc", saved.Name, "a renamed organization is written again")
 }
 
+func (s *ProxiedSyncSuite) TestSyncAgentPreservesOrganizationTier() {
+	ctx := context.Background()
+	orgID := s.app.organization.ID
+
+	tokWithTier := s.proxiedToken(auth.TokenClaims{
+		Kind: auth.KindServer, APIKey: s.app.key, OrganizationName: "Acme Corp", AppName: "Support", OrganizationTier: "tier-a",
+	})
+	backend := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tokWithTier}}, kind: server, token: tokWithTier}
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief."}, &result))
+
+	saved, err := s.store.Organizations.Get(ctx, orgID)
+	s.Require().NoError(err)
+	s.Equal("Acme Corp", saved.Name)
+	s.Equal("tier-a", saved.Tier)
+
+	s.syncNamed("v2", "Acme Updated", "Support")
+	saved, err = s.store.Organizations.Get(ctx, orgID)
+	s.Require().NoError(err)
+	s.Equal("Acme Updated", saved.Name)
+	s.Equal("tier-a", saved.Tier, "syncAgent without organization_tier preserves the stored tier")
+
+	tokNextTier := s.proxiedToken(auth.TokenClaims{
+		Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-b",
+	})
+	backendNext := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tokNextTier}}, kind: server, token: tokNextTier}
+	s.Require().Equal(http.StatusOK, backendNext.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v3", "instructions": "Be brief."}, &result))
+	saved, err = s.store.Organizations.Get(ctx, orgID)
+	s.Require().NoError(err)
+	s.Equal("Acme Updated", saved.Name)
+	s.Equal("tier-b", saved.Tier)
+}
+
 // listConfigsNamed lists the app's agent configs as its backend, with the organization's name
 // in the proxy's token.
 func (s *ProxiedSyncSuite) listConfigsNamed(organizationName string) {

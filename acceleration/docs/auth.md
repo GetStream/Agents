@@ -296,6 +296,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
 | `organization_kyc` | string | In `proxy` mode, for phone number purchases | `"verified"` or `"not-verified"`. Required in `proxy` mode for phone number purchases: without it the router reads `"not-verified"` and refuses the purchase with `403 verification_required`. Ignored in `api_key` and `noauth` modes. |
+| `organization_tier` | string | No | Billing tier for the organization, read in `proxy` mode only. A valid value is 1 to 64 characters matching `[A-Za-z0-9_.:-]`. When omitted or invalid, the router uses the stored tier, or `"default"` if none is stored. Ignored in `api_key` and `noauth` modes. |
 | `organization_name`, `app_name` | string | No | The organization's and the app's display names, read in `proxy` mode only. `POST /v1/agents/sync` saves them to `organizations` and `apps` when they changed, and the Slack notices name the organization and the app from there. |
 | `api_key` | string | No | Optional in `proxy` mode. Carried inside the proxy-signed JWT for usage attribution, logs, and token minting; unsigned `?api_key=` query parameters are ignored in `proxy` mode. |
 | `exp` | number (Unix seconds) | Conditional | Required in `api_key` and `proxy` modes. Optional in `noauth` mode. |
@@ -401,8 +402,8 @@ Execute these steps in order for every Router API request:
    - `app_id`
    - `kind` (`"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`)
    - `user_id` (required for `"authenticated"` and `"guest"`; optional for `"anonymous"`, a name nobody checks; optional for `"server"`)
-   - Optional `team` and `usage_categories`
-   - Never copy `organization_id`, `app_id`, or `kind` directly from an untrusted client token.
+   - Optional `team`, `usage_categories`, and `organization_tier` (1 to 64 characters matching `[A-Za-z0-9_.:-]`)
+   - Never copy `organization_id`, `app_id`, `kind`, or `organization_tier` directly from an untrusted client token.
 4. **Enforce app policy.** If the resolved app disables guests or anonymous callers, return `403` before forwarding.
 5. **Mint a short-lived HS256 JWT.**
    - Set JWT header `alg: "HS256"` and `kid: "<active-kid>"`.
@@ -415,7 +416,7 @@ Execute these steps in order for every Router API request:
 
 ### 4. Sync Organizations and Apps to the Router
 
-The router stores organization tiers (`organizations.tier`) and app records (`apps`) in Postgres for billing, limits, and tenancy. Whenever an organization or app is created, its tier changes, or an agent sync runs, call the Management API from your control plane or proxy:
+The router stores organization tiers (`organizations.tier`) and app records (`apps`) in Postgres for billing, limits, and tenancy. In `proxy` mode, the `organization_tier` JWT claim updates the organization's tier automatically on each request. Call the Management API when running in `api_key` mode, syncing organization or app names, or updating tiers out of band:
 
 1. Mint a short-lived Management API HS256 JWT signed with `ROUTER_AUTH_MANAGE_KEYS` (`kid`, `scope: "manage"`, `actor_id`, `iat`, and `exp` with lifetime at most 15 minutes).
 2. Upsert the organization:

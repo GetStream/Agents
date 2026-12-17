@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 )
 
@@ -71,6 +72,54 @@ func (s *UsageIdentitySuite) TestAnOrganizationWithNoTierRecordsTheDefault() {
 	row := s.searched(s.client)
 
 	s.Equal("default", row.OrganizationTier)
+}
+
+func (s *UsageIdentitySuite) TestACallerClaimedOrganizationTierIsIgnoredInAPIKeyMode() {
+	ctx := context.Background()
+	spoofedHeader := func(c *testClient) *testClient {
+		return c.with("X-Stream-Organization-Tier", "tier-spoof")
+	}
+
+	serverCaller := spoofedHeader(s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, OrganizationTier: "tier-spoof"}, server))
+	status, payload := serverCaller.call(http.MethodPost, "/v1/search?organization_tier=tier-spoof",
+		SearchRequest{Query: "what is the time", Tags: &map[string]string{"probe": "spoof-server-" + s.utils.uuid()}})
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.Equal(usage.DefaultTier, s.searched(serverCaller).OrganizationTier)
+
+	userCaller := spoofedHeader(s.signedInClaims(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: s.utils.uuid(), OrganizationTier: "tier-spoof"}, user))
+	s.Equal(usage.DefaultTier, s.searched(userCaller).OrganizationTier)
+
+	guestCaller := spoofedHeader(s.signedInClaims(auth.TokenClaims{Kind: auth.KindGuest, UserID: s.utils.uuid(), OrganizationTier: "tier-spoof"}, guest))
+	guestSession := guestCaller.createSession(textSession(nil))
+	s.respond(guestCaller, guestSession.Id, "hello")
+	s.Equal(usage.DefaultTier, newest(s.sessionRows(guestSession.Id, 1)).OrganizationTier)
+
+	anonCaller := spoofedHeader(s.signedInClaims(auth.TokenClaims{Kind: auth.KindAnonymous, UserID: s.utils.uuid(), OrganizationTier: "tier-spoof"}, anonymous))
+	anonSession := anonCaller.createSession(textSession(nil))
+	s.respond(anonCaller, anonSession.Id, "hello")
+	s.Equal(usage.DefaultTier, newest(s.sessionRows(anonSession.Id, 1)).OrganizationTier)
+
+	wsCaller := spoofedHeader(s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, OrganizationTier: "tier-spoof"}, server))
+	startedAt := time.Now().UTC()
+	conn := wsCaller.opens("/v1/llm/stream?organization_tier=tier-spoof")
+	defer conn.Close() //nolint:errcheck // test closes websocket on cleanup
+	s.Require().NoError(conn.WriteJSON(map[string]any{"type": "start", "target": "llm-flow"}))
+	s.Equal("started", s.await(conn, "started")["type"])
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"type": "respond", "id": "r1", "instructions": s.utils.uuid(),
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	}))
+	s.Equal("complete", s.await(conn, "complete")["type"])
+	var wsRows []store.Request
+	s.Require().Eventually(func() bool {
+		wsRows = s.rowsWhere("customer_id = ? AND modality = 'llm' AND started_at >= ?", s.customerID(), startedAt)
+		return len(wsRows) >= 1
+	}, settleFor, 25*time.Millisecond)
+	s.Equal(usage.DefaultTier, wsRows[0].OrganizationTier)
+
+	tier, err := s.store.Organizations.Tier(ctx, s.app.organization.ID)
+	s.Require().NoError(err)
+	s.Empty(tier, "api_key mode must not persist caller-claimed organization_tier")
 }
 
 func (s *UsageIdentitySuite) TestABackendActingForAUserRecordsTheUser() {
@@ -509,6 +558,119 @@ func (s *ProxiedUsageSuite) TestATierChangeReachesARunningSession() {
 
 	rows := sessionRowsOf(&s.RouterSuite, opened.Id, 2)
 	s.Equal("tier-b", newest(rows).OrganizationTier, "the session's next row carries the organization's tier now")
+}
+
+func (s *ProxiedUsageSuite) TestANewOrganizationUsesClaimedTierImmediatelyAndPersistsIt() {
+	ctx := context.Background()
+	orgID := "org-claimed-" + s.utils.uuid()
+	appID := "app-claimed-" + s.utils.uuid()
+	asking := s.proxiedClientWith(auth.TokenClaims{
+		Kind:             auth.KindAuthenticated,
+		OrganizationID:   orgID,
+		AppID:            appID,
+		UserID:           s.utils.uuid(),
+		APIKey:           "key-" + s.utils.uuid(),
+		OrganizationTier: "verified",
+	}, user)
+
+	row := searchedBy(&s.RouterSuite, asking)
+
+	s.Equal(orgID, row.OrganizationID)
+	s.Equal("verified", row.OrganizationTier)
+	saved, err := s.store.Organizations.Get(ctx, orgID)
+	s.Require().NoError(err)
+	s.Equal(orgID, saved.Name, "a new organization gets its id as a placeholder name")
+	s.Equal("verified", saved.Tier)
+}
+
+func (s *ProxiedUsageSuite) TestAClaimedTierChangeReachesARunningSessionAndDatabase() {
+	ctx := context.Background()
+	openerA := s.proxiedClientWith(auth.TokenClaims{
+		Kind:             auth.KindAuthenticated,
+		UserID:           s.utils.uuid(),
+		APIKey:           s.app.key,
+		OrganizationTier: "tier-a",
+	}, user)
+	opened := openerA.createSession(textSession(nil))
+	respondIn(&s.RouterSuite, openerA, opened.Id, "hello")
+	s.Require().Equal("tier-a", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 1)).OrganizationTier)
+
+	// Flip the tier on a different proxied request, then send the next turn without the claim so
+	// the test proves Enforcer memory updated immediately without waiting for tierTTL.
+	callerB := s.proxiedClientWith(auth.TokenClaims{
+		Kind:             auth.KindServer,
+		APIKey:           s.app.key,
+		OrganizationTier: "tier-b",
+	}, server)
+	s.Require().Equal(http.StatusOK, callerB.do(http.MethodGet, "/v1/agents/configs", nil, nil))
+	tier, err := s.store.Organizations.Tier(ctx, s.app.organization.ID)
+	s.Require().NoError(err)
+	s.Equal("tier-b", tier)
+
+	openerNoClaim := s.proxiedClient(openerA.userID)
+	respondIn(&s.RouterSuite, openerNoClaim, opened.Id, "and again")
+	s.Equal("tier-b", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 2)).OrganizationTier)
+}
+
+func (s *ProxiedUsageSuite) TestAnOmittedOrInvalidTierClaimFallsBackToStoredTierOrDefault() {
+	ctx := context.Background()
+	unseenOrg := "org-omitted-" + s.utils.uuid()
+	unseenApp := "app-omitted-" + s.utils.uuid()
+
+	omitted := s.proxiedClientWith(auth.TokenClaims{
+		Kind:           auth.KindAuthenticated,
+		OrganizationID: unseenOrg,
+		AppID:          unseenApp,
+		UserID:         s.utils.uuid(),
+		APIKey:         "key-" + s.utils.uuid(),
+	}, user)
+	s.Equal(usage.DefaultTier, searchedBy(&s.RouterSuite, omitted).OrganizationTier)
+
+	invalid := s.proxiedClientWith(auth.TokenClaims{
+		Kind:             auth.KindAuthenticated,
+		OrganizationID:   unseenOrg,
+		AppID:            unseenApp,
+		UserID:           s.utils.uuid(),
+		APIKey:           "key-" + s.utils.uuid(),
+		OrganizationTier: "bad tier",
+	}, user)
+	s.Equal(usage.DefaultTier, searchedBy(&s.RouterSuite, invalid).OrganizationTier)
+	_, err := s.store.Organizations.Get(ctx, unseenOrg)
+	s.ErrorIs(err, store.ErrNoOrganization)
+
+	s.Require().NoError(s.store.Organizations.Upsert(ctx, &store.Organization{
+		ID: s.app.organization.ID, Name: s.app.organization.Name, Tier: "tier-a",
+	}))
+	s.enforcer.DropOrganization(s.app.organization.ID, "")
+
+	for _, claim := range []string{"", "bad tier", strings.Repeat("x", 65)} {
+		client := s.proxiedClientWith(auth.TokenClaims{
+			Kind:             auth.KindAuthenticated,
+			UserID:           s.utils.uuid(),
+			APIKey:           s.app.key,
+			OrganizationTier: claim,
+		}, user).with("X-Stream-Organization-Tier", "tier-spoof")
+		probe := s.utils.uuid()
+		status, payload := client.call(http.MethodPost, "/v1/search?organization_tier=tier-spoof",
+			SearchRequest{Query: "what is the time", Tags: &map[string]string{"probe": probe}})
+		s.Require().Equal(http.StatusOK, status, string(payload))
+		var rows []store.Request
+		s.Require().Eventually(func() bool {
+			rows = nil
+			err := s.store.ShardDB().NewSelect().Model(&rows).Where("tags->>'probe' = ?", probe).Scan(ctx)
+			return err == nil && len(rows) == 1
+		}, 5*time.Second, 50*time.Millisecond)
+		s.Equal("tier-a", rows[0].OrganizationTier, "claim %q falls back to stored tier", claim)
+	}
+	tier, err := s.store.Organizations.Tier(ctx, s.app.organization.ID)
+	s.Require().NoError(err)
+	s.Equal("tier-a", tier)
+}
+
+func (s *ProxiedUsageSuite) proxiedClientWith(claims auth.TokenClaims, kind callerKind) *testClient {
+	token := s.proxiedToken(claims)
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: claims.APIKey, kind: kind, userID: claims.UserID, token: token}
 }
 
 // proxiedClient is a signed-in user of the app as the proxy signs one.

@@ -1526,6 +1526,7 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 				s.recordEmail(ctx, principal)
 			}
 			s.recordOrganization(ctx, principal)
+			s.recordOrganizationTier(ctx, principal)
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -1597,10 +1598,11 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
 func toAttribution(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
-		OrganizationID:  principal.OrganizationID,
-		OrganizationKYC: principal.OrganizationKYC,
-		APIKey:          principal.APIKey,
-		UsageCategories: principal.UsageCategories,
+		OrganizationID:   principal.OrganizationID,
+		OrganizationTier: principal.OrganizationTier,
+		OrganizationKYC:  principal.OrganizationKYC,
+		APIKey:           principal.APIKey,
+		UsageCategories:  principal.UsageCategories,
 	}
 	switch principal.Kind {
 	case auth.KindServer:
@@ -1698,6 +1700,21 @@ func (s *Server) recordOrganization(ctx context.Context, principal auth.Principa
 	if err := s.store.Organizations.Named(ctx, principal.OrganizationID, principal.OrganizationName); err != nil {
 		s.logger.Error("could not record an organization's name", "organization", principal.OrganizationID, "error", err)
 	}
+}
+
+// recordOrganizationTier saves the organization's billing tier from a proxy JWT and updates
+// the enforcer so running sessions and limits see it at once. A failure is logged rather than
+// returned because saving the tier must not fail the request.
+func (s *Server) recordOrganizationTier(ctx context.Context, principal auth.Principal) {
+	if principal.OrganizationID == "" || principal.OrganizationTier == "" {
+		return
+	}
+	if s.store != nil {
+		if err := s.store.Organizations.SetTier(ctx, principal.OrganizationID, principal.OrganizationTier); err != nil {
+			s.logger.Error("could not record an organization's tier", "organization", principal.OrganizationID, "error", err)
+		}
+	}
+	s.policies.SeeTier(principal.OrganizationID, principal.OrganizationTier)
 }
 
 // recordEmail keeps the address a backend said its user signs in with (the email claim of its
