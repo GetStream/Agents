@@ -548,14 +548,17 @@ func inboundRow(thread store.ChannelThread, config store.AgentConfig, message co
 
 // admit runs the steps a queued message passes before it is written into its thread channel:
 // it records the chat's person and member, answers a keyword, and asks the sandbox gate.
-// admitted is whether the message goes on to be written, for an agent to answer. It reads
+// admitted is whether the message goes on to be written, for an agent to answer; quiet, that it
+// is written for staff to read but no agent answers it: on WhatsApp, a keyword or a message of a
+// person who opted out, since Chat staff read the thread channel and an opt-out stops what is
+// sent to the person, not what they send. It reads
 // only the queued row and the row's thread channel, never the chat person the thread arrives
 // with (store.ChannelThread brings the stored one), so an attempt of the row again decides as
 // the first one did. The chat's person it records is thread's too, which the worker hands the
 // agent (Answer): the person a thread's tools serve. A store that fails is the attempt
 // failing: the worker tries the row again after its next wait, and each step before the
 // failure is one a second run leaves as it is.
-func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued store.ChannelInbound) (admitted bool, err error) {
+func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued store.ChannelInbound) (admitted, quiet bool, err error) {
 	message := queued.Message()
 	// Only for a claimed message, so a retried delivery of an older message, such as a 1:1 one
 	// after the chat became a group, does not name the chat's person again.
@@ -566,7 +569,7 @@ func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued 
 			thread.ChatPerson = message.AuthorID
 		}
 		if err := b.store.ChannelThreads.SetChatPerson(ctx, thread.ChannelID, thread.ChatPerson); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	// Before the keywords, so a person who opted out silences the chat with their STOP and with
@@ -574,17 +577,18 @@ func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued 
 	// says: a reply reaches whoever is in the chat.
 	if source := episodeSources[message.ConnectorID]; source.chats {
 		if err := b.store.ChannelThreadMembers.Insert(ctx, thread.ChannelID, source.recipientOf(message.AuthorID)); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	// Before the episode, so a keyword opens no card.
 	handled, err := b.keyword(ctx, *thread, queued)
 	if err != nil || handled {
-		return false, err
+		return false, err == nil && message.ConnectorID == store.WhatsAppConnector, err
 	}
 	// After the keywords, which reach a person whatever the sandbox says; before the
 	// episode, so a message the gate holds back opens no card and reaches no agent.
-	return b.allowed(ctx, thread.CustomerID, message.ConnectorID, episodeSources[message.ConnectorID].recipientOf(message.AuthorID))
+	admitted, err = b.allowed(ctx, thread.CustomerID, message.ConnectorID, episodeSources[message.ConnectorID].recipientOf(message.AuthorID))
+	return admitted, false, err
 }
 
 // Reply sends an agent's finished reply in a thread channel to its external thread. The
