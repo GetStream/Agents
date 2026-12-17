@@ -247,8 +247,9 @@ func (h *pauseOrganizationWriteHook) AfterQuery(_ context.Context, event *bun.Qu
 func (s *StoreSuite) TestSettingAnOrganizationsTierExpiresAfterTierTTLForCrossPodUpdates() {
 	id, start := "org-"+uuid.NewString(), time.Now()
 	s.Require().NoError(s.store.Organizations.SetTier(s.ctx, id, "tier-a"))
-	s.True(s.store.Organizations.tiered.Holds("", id, "tier-a", start))
-	s.False(s.store.Organizations.tiered.Holds("", id, "tier-a", time.Now().Add(time.Minute)))
+	after := time.Now()
+	s.True(s.store.Organizations.tiered.Holds("", id, "tier-a", start.Add(time.Minute-time.Second)))
+	s.False(s.store.Organizations.tiered.Holds("", id, "tier-a", after.Add(time.Minute)))
 
 	podA, err := s.openRouter()
 	s.Require().NoError(err)
