@@ -1123,6 +1123,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		state.Scopes = account.Scopes
 		// The connection reads the revision its grant was made on from now on.
 		state.DefinitionRevision = sealed.DefinitionRevision
+		state.Inputs = declaredInputs(state.Inputs, manifest)
 		// Unknown here: the expiry is inside the scheme's stored credentials, and the
 		// resolver (T12) sets it the first time it retrieves an access credential.
 		state.ExpiresAt = time.Time{}
@@ -1357,6 +1358,17 @@ func connectionManifest(ctx context.Context, records *store.Store, connection st
 		return core.ResolvedManifest{}, err
 	}
 	return definitionManifest(definition, connection)
+}
+
+// declaredInputs is the part of stored that manifest declares: the inputs a connection keeps when
+// it moves to manifest's revision. Resolve gives every declared input that has a value.
+func declaredInputs(stored map[string]string, manifest core.ResolvedManifest) map[string]string {
+	kept := maps.Clone(stored)
+	maps.DeleteFunc(kept, func(name, _ string) bool {
+		_, declared := manifest.Inputs[name]
+		return !declared
+	})
+	return kept
 }
 
 // definitionManifest is definition resolved for the connection, as connectionManifest. Its

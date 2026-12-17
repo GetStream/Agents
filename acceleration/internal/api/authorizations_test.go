@@ -978,11 +978,10 @@ func (s *AuthorizationsSuite) signInBesideCredentials() (connector, id string) {
 	return connector, created.ID
 }
 
-// TestAConsentOnARevisionThatDroppedAnInputTheConnectionStoredConnects is salesforce.yaml
-// revision 5 for a sign-in that stored my_domain: the latest revision drops client credentials,
-// their endpoints and the input only they read. The list shows the connection current, its
-// consent moves it to the latest revision, and it still gets a credential there. On base the
-// list said outdated and the consent answered 500.
+// A sign-in that stored org stays current when the latest revision drops client credentials and
+// org, as salesforce.yaml revision 5 dropped my_domain. Its consent moves it to that revision,
+// stores its inputs without org, and it still gets a credential. A build from before this change
+// reads the moved connection too. On base the list showed outdated and the consent answered 500.
 func (s *AuthorizationsSuite) TestAConsentOnARevisionThatDroppedAnInputTheConnectionStoredConnects() {
 	connector, id := s.signInBesideCredentials()
 	s.revise(connector, func(manifest *core.Manifest) {
@@ -998,9 +997,36 @@ func (s *AuthorizationsSuite) TestAConsentOnARevisionThatDroppedAnInputTheConnec
 	connection := s.get(id)
 	s.Equal(3, connection.DefinitionRevision)
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), connection.DefinitionStatus)
-	s.Equal(map[string]string{"org": "acme.example.com"}, connection.Inputs, "a consent keeps what the connection stored")
+	s.Empty(connection.Inputs, "the move keeps only the inputs revision 3 declares")
+	s.NoError(s.resolvesOnAnOlderBuild(id))
 	_, err := s.resolver.Resolve(context.Background(), core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: id}, core.CredentialRequest{})
 	s.NoError(err)
+}
+
+// A consent that moves a connection to a revision that still declares its inputs keeps them all,
+// as on base.
+func (s *AuthorizationsSuite) TestAConsentOnARevisionThatKeepsTheConnectionsInputsKeepsThem() {
+	connector, id := s.signInBesideCredentials()
+	s.revise(connector, func(manifest *core.Manifest) {
+		manifest.Schemes, manifest.SchemeEndpoints = []string{oauth2code.Name}, nil
+	})
+
+	s.connect(id)
+
+	connection := s.get(id)
+	s.Equal(3, connection.DefinitionRevision)
+	s.Equal(map[string]string{"org": "acme.example.com"}, connection.Inputs)
+}
+
+// resolvesOnAnOlderBuild resolves the stored connection id as a build from before ResolveStored
+// does, with Manifest.Resolve, which refuses an input the revision does not declare.
+func (s *RouterSuite) resolvesOnAnOlderBuild(id string) error {
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	definition, err := s.store.ConnectorDefinitions.Get(context.Background(), s.customerID(), connection.ConnectorID, connection.DefinitionRevision)
+	s.Require().NoError(err)
+	_, err = definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
+	return err
 }
 
 // schemeRemovedRefusal is the answer to a consent for connection id of connector, by sign-in,
