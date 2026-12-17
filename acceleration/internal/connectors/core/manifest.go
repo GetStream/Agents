@@ -197,9 +197,9 @@ func (m Manifest) connectionReads() Manifest {
 }
 
 // ReadsAsSchemeConnection is ReadsAsConnection for a connection of scheme pinned to m. Such a
-// connection reads no other scheme and no endpoints of another scheme. It also reads no input
-// that other drops. other cannot name that input anywhere, so any template, identity or vars
-// entry that read it already differs in other. An input that other adds still counts.
+// connection reads no other scheme and no endpoints of another scheme. It reads no input that
+// other drops, since other cannot use that input in a template, identity or vars entry, so
+// anything that read it already differs. An input that other adds still counts.
 func (m Manifest) ReadsAsSchemeConnection(scheme string, other Manifest) bool {
 	pinned, later := m.schemeReads(scheme), other.schemeReads(scheme)
 	// A manifest stored without inputs reads back with nil Inputs, so kept stays nil when none is left.
@@ -1301,8 +1301,9 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 }
 
 // ResolveStored is Resolve for the inputs and captured values a connection stored. They may be
-// from an earlier revision, since a consent moves a connection to the latest one and keeps what
-// it stored. m cannot name an input or a captured value it does not declare, so those are left out.
+// from an earlier revision, since a consent reads them on the latest revision before it moves the
+// connection there, and a token saved again keeps the captured values when it moves one. m cannot
+// name an input or a captured value it does not declare, so those are left out.
 func (m Manifest) ResolveStored(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	inputs, metadata = maps.Clone(inputs), maps.Clone(metadata)
 	maps.DeleteFunc(inputs, func(name, _ string) bool { return !m.declaresInput(name) })

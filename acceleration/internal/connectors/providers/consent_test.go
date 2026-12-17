@@ -360,10 +360,10 @@ func (s *ConsentSuite) TestASalesforceConnectionOnRevision5StillReachesSObjectAl
 	s.False(revision5Manifest.ReadsAsConnection(builtInManifest(s.T(), "salesforce")))
 }
 
-// A revision 4 sign-in that stored my_domain (Volt showed the field on the sign-in form) gets
-// its next consent on the latest revision, which has no my_domain: the value is left out, and
-// the connection reaches sobject-reads, the default of the server input revision 6 adds. Such a
-// connection is outdated, since that default changes its MCP endpoint.
+// A revision 4 sign-in stored my_domain, which Volt showed on the sign-in form. Its next consent
+// runs on the latest revision, which has no my_domain, so the value is left out. The connection
+// then gets sobject-reads, the default of the server input that revision 6 adds. That default
+// changes its MCP endpoint, so the connection is outdated.
 func (s *ConsentSuite) TestARevision4SignInThatStoredMyDomainResolvesOnTheLatestRevision() {
 	raw, err := os.ReadFile("testdata/salesforce_revision4.yaml")
 	s.Require().NoError(err)

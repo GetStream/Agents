@@ -88,8 +88,8 @@ func (s *ManifestSuite) TestARevisionDroppingAnInputNothingReadsReadsTheSameForE
 	s.True(s.signIn(nil).ReadsAsSchemeConnection(credentialsScheme, later))
 }
 
-// Defect caught: a pinned revision left with no input compared as an empty list with the later
-// revision's none.
+// Defect caught: a pinned revision whose inputs were all dropped was left with an empty list,
+// which differed from the later revision's nil list.
 func (s *ManifestSuite) TestARevisionDroppingTheOnlyInputReadsTheSame() {
 	pinned, err := ParseManifest(minimal("inputs:\n  - name: team\n    pattern: '[a-z]+'\n    optional: true\n"))
 	s.Require().NoError(err)
@@ -121,7 +121,8 @@ func (s *ManifestSuite) TestARevisionChangingOnlyAnotherSchemesEndpointsReadsThe
 	s.False(s.signIn(nil).ReadsAsSchemeConnection(credentialsScheme, later))
 }
 
-// A scheme with its own set never reads endpoints.
+// Only the sign-in reads the shared endpoints: client credentials have their own scheme_endpoints,
+// so a change to the shared ones leaves them current.
 func (s *ManifestSuite) TestARevisionChangingOnlyEndpointsReadsOtherwiseOnlyForTheSchemeThatUsesThem() {
 	later := s.signIn(func(m *Manifest) {
 		m.Endpoints = map[string]string{"token": "https://{login}/oauth/token", "mcp": "https://mcp.example.com/mcp"}
@@ -206,8 +207,8 @@ func (s *ManifestSuite) TestAStoredInputTheRevisionStillDeclaresIsStillChecked()
 	s.EqualError(err, `the connector with ID "example" has no auth scheme "oauth2_client_credentials"`)
 }
 
-// A connection with no captured values resolves with none, as Resolve gives it: the JSON of a
-// resolved manifest keeps "Metadata":null.
+// A connection with no captured values resolves with a nil Metadata, as Resolve gives it, so the
+// resolved manifest's JSON keeps "Metadata":null.
 func (s *ManifestSuite) TestAStoredConnectionWithoutCapturedValuesResolvesWithNone() {
 	resolved, err := s.signIn(nil).ResolveStored(signInScheme, map[string]string{"region": "eu"}, nil)
 
