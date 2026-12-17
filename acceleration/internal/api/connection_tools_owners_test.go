@@ -85,9 +85,9 @@ func (s *ConnectionToolsSuite) TestAValidateWhoseOwnerCheckCannotReadTheConnecto
 	s.Equal(hits, s.provider.Hits(fakeprovider.PathMCP))
 }
 
-// A validate of a connection whose internal connector the app no longer sees reports it failed
-// with the sentence an unknown connector gets on the connection's other routes, not an internal
-// error. It stays a 200: a validate reports the connection's state.
+// A validate of a connection whose connector the app cannot see answers 200 with status failed,
+// since a validate reports the state of the connection. The message is the one the other routes
+// give for an unknown connector.
 func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLongerSeesSaysTheConnectorDoesNotExist() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector := s.internalConnector()
@@ -101,8 +101,25 @@ func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLon
 	s.Equal(`the connector with ID "`+connector+`" does not exist`, validation.Error)
 }
 
-// A token saved for a connection whose internal connector the app no longer sees answers as an
-// unknown connector does, and the saved token stays as it was.
+// A validate right after one that cached the credential reads the connector too, so it gives the
+// same answer and stores it as the last validation.
+func (s *ConnectionToolsSuite) TestAValidateWithACachedCredentialOfAConnectionToAConnectorTheAppNoLongerSeesSaysTheConnectorDoesNotExist() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.internalConnector()
+	id := s.connectionTo(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.Require().Equal(validationConnected, string(s.validate(id).Status))
+	s.dropInternalConnectors()
+
+	validation := s.validate(id)
+
+	s.Equal(validationFailed, string(validation.Status))
+	s.Equal(`the connector with ID "`+connector+`" does not exist`, validation.Error)
+	s.Equal(`the connector with ID "`+connector+`" does not exist`, s.get(id).LastValidation.Error)
+}
+
+// A token put for a connection whose connector the app cannot see answers 404 and leaves the
+// saved token as it was.
 func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLongerSeesIsNotFound() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector := s.internalConnector()
@@ -122,8 +139,7 @@ func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLo
 	s.Equal(stored.Status, after.Status)
 }
 
-// The control: a connector that cannot be read because the store failed is no unknown connector, so
-// a token put still answers 500.
+// The control: when the store fails to read the connector, the token put still answers 500.
 func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatCannotBeReadAnswersInternalError() {
 	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
 	revision := s.get(id).Revision
@@ -244,7 +260,7 @@ func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorOnABrokenR
 // is the app's own, so no other test's app lists it.
 func (s *ConnectionToolsSuite) internalConnector() string {
 	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, bearer.Name, "") + "internal: true\n"))
+	manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, bearer.Name, "") + internalLine))
 	s.Require().NoError(err)
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)

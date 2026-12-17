@@ -25,6 +25,9 @@ import (
 // definitionsTable is where connector definitions are stored, for a test that makes reading them fail.
 const definitionsTable = "connector_definitions"
 
+// internalLine marks a connector's manifest internal, so only an app with internal_connectors sees it.
+const internalLine = "internal: true\n"
+
 // ownerRefusal is the answer to a new connection whose owner type the connector does not take.
 func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, DocURL: "https://getstream.io/agents/docs/api/errors/#validation_failed",
@@ -44,6 +47,11 @@ func ownerConflict(connector, allowed string) ErrorDetail {
 func connectorNotFound(connector string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeNotFound, Code: errcode.NotFound, DocURL: "https://getstream.io/agents/docs/api/errors/#not_found",
 		Message: `the connector with ID "` + connector + `" does not exist`}
+}
+
+// nobodysConnector is a new connector ID that nobody defined.
+func (s *RouterSuite) nobodysConnector() string {
+	return "custom_nobody_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 }
 
 // internalFailure is the answer to a request whose connector cannot be read.
@@ -250,11 +258,11 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 	s.Zero(s.attempts())
 }
 
-// A consent on a connection whose internal connector the app no longer sees answers as an unknown
-// connector does, and no attempt is stored.
+// A consent on a connection whose connector the app cannot see answers 404, as for an unknown
+// connector. No attempt is stored.
 func (s *AuthorizationsSuite) TestAConsentOnAConnectionToAConnectorTheAppNoLongerSeesIsNotFound() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector := s.withFakeClient(s.connectorRegistering("customer", "internal: true\n"))
+	connector := s.withFakeClient(s.connectorRegistering("customer", internalLine))
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
 	s.dropInternalConnectors()
@@ -266,8 +274,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAConnectionToAConnectorTheAppNoLonge
 	s.Zero(s.attempts())
 }
 
-// The control: a connector that cannot be read because the store failed is no unknown connector, so
-// the consent still answers 500.
+// The control: when the store fails to read the connector, the consent still answers 500.
 func (s *AuthorizationsSuite) TestAConsentWhoseConnectorCannotBeReadAnswersInternalError() {
 	connector := s.withFakeClient(s.connectorRegistering("customer", ""))
 	var created Connection
