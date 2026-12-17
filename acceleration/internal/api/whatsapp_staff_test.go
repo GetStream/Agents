@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -498,4 +499,43 @@ func (s *WhatsAppChannelSuite) TestAChangeOfAMessageNeverSentIsNotNoticed() {
 	s.Require().NoError(s.handled(thread, changed(s.utils.uuid(), true)))
 
 	s.Empty(s.notices(thread.ChannelID))
+}
+
+// reacted is the person's reaction to the WhatsApp message wamid, shaped as Meta's reaction
+// webhook reference: an empty emoji takes it back.
+func (s *WhatsAppChannelSuite) reacted(person, wamid, emoji string) []byte {
+	message := s.message(person, "reaction")
+	message["reaction"] = map[string]any{"message_id": wamid, "emoji": emoji}
+	return s.delivery(s.unit, message)
+}
+
+// Defect: a person's WhatsApp reaction never reached Chat. It is written as the person on the
+// Chat message of the WhatsApp message it names, a staff message or their own, as Chat's type
+// where one has that emoji, marked skip_bridge so Chat does not send it back to WhatsApp; an
+// empty emoji takes it back.
+func (s *WhatsAppChannelSuite) TestAPersonsReactionIsWrittenIntoChatAndTakenBack() {
+	thread, _ := s.staffThread()
+	staff := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: staff, Text: "We ship it in blue."})))
+	s.took(2)
+	var own string
+	for _, message := range s.chat.Stored(thread.ChannelID) {
+		if message["text"] == "Hi" {
+			own = message["id"].(string)
+		}
+	}
+	s.Require().NotEmpty(own)
+	ownWAMID := strings.TrimPrefix(own, thread.ChannelID+"-")
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.reacted(thread.ThreadKey, s.meta.sentID(2), "❤️")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.reacted(thread.ThreadKey, ownWAMID, "🙏")))
+
+	mark := map[string]any{channelbridge.SkipBridgeField: true}
+	s.Equal([]map[string]any{{"type": "love", "user_id": person(thread), "custom": mark}}, s.chat.Reactions(staff))
+	s.Equal([]map[string]any{{"type": "🙏", "user_id": person(thread), "custom": mark}}, s.chat.Reactions(own))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.reacted(thread.ThreadKey, s.meta.sentID(2), "")))
+
+	s.Empty(s.chat.Reactions(staff))
+	s.Len(s.chat.Reactions(own), 1)
 }

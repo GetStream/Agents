@@ -35,7 +35,10 @@ type store struct {
 	// removed are the users Chat deleted or deactivated, by id, with which: a query finds none
 	// of them and an upsert of one is refused; see RemoveUser.
 	removed map[string]string
-	trunks  map[string]map[string]any
+	// reactions are each message's reactions, by message id, in the order they came; see
+	// Reactions.
+	reactions map[string][]map[string]any
+	trunks    map[string]map[string]any
 	// calls are the participants in each call's session, by "<type>:<id>".
 	calls map[string][]Participant
 	// callMembers are the member ids of each call, by "<type>:<id>".
@@ -163,7 +166,7 @@ func NewServer(t *testing.T) *Server {
 	t.Helper()
 	db := &store{
 		channels: map[string]map[string]any{}, messages: map[string]map[string]any{},
-		users: map[string]map[string]any{}, removed: map[string]string{}, trunks: map[string]map[string]any{},
+		users: map[string]map[string]any{}, removed: map[string]string{}, reactions: map[string][]map[string]any{}, trunks: map[string]map[string]any{},
 		rules: map[string]map[string]any{}, calls: map[string][]Participant{}, callMembers: map[string][]string{}, made: map[string]map[string]any{}, hooks: map[string][]json.RawMessage{},
 		updates: map[string][]json.RawMessage{}, events: map[string][]map[string]any{}, now: time.Now,
 		app: App{ID: 1, ChannelTypes: map[string]map[string][]string{"agent": safeGrants, "bridge": safeGrants}, CallTypes: []string{"agent"}},
@@ -348,6 +351,13 @@ func (s *Server) RemoveUser(id, how string) {
 	defer s.db.mu.Unlock()
 	delete(s.db.users, id)
 	s.db.removed[id] = how
+}
+
+// Reactions are a message's reactions as they were sent (type, user_id, custom).
+func (s *Server) Reactions(messageID string) []map[string]any {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	return slices.Clone(s.db.reactions[messageID])
 }
 
 // Members returns the user ids a channel holds as members.
@@ -1269,6 +1279,34 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		db.messages[id] = message
 		result["message"] = db.messages[id]
+	case r.Method == http.MethodPost && parts[len(parts)-1] == "reaction":
+		// The path is .../messages/<id>/reaction. enforce_unique replaces the user's others.
+		id, reaction := parts[len(parts)-2], body["reaction"].(map[string]any)
+		if db.messages[id] == nil {
+			gone(w, "message "+id)
+			return
+		}
+		if unique, _ := body["enforce_unique"].(bool); unique {
+			db.reactions[id] = slices.DeleteFunc(db.reactions[id], func(held map[string]any) bool { return held["user_id"] == reaction["user_id"] })
+		}
+		db.reactions[id] = append(db.reactions[id], reaction)
+		result["reaction"] = reaction
+	case r.Method == http.MethodDelete && len(parts) >= 3 && parts[len(parts)-2] == "reaction":
+		// The path is .../messages/<id>/reaction/<type>, the user in the query.
+		id, kind, user := parts[len(parts)-3], parts[len(parts)-1], r.URL.Query().Get("user_id")
+		db.reactions[id] = slices.DeleteFunc(db.reactions[id], func(held map[string]any) bool {
+			return held["type"] == kind && held["user_id"] == user
+		})
+	case r.Method == http.MethodPost && parts[len(parts)-1] == "reactions":
+		// A query of a message's reactions, by the user_id its filter names.
+		id, filter := parts[len(parts)-2], body["filter"].(map[string]any)
+		found := []map[string]any{}
+		for _, held := range db.reactions[id] {
+			if filter["user_id"] == nil || held["user_id"] == filter["user_id"] {
+				found = append(found, held)
+			}
+		}
+		result["reactions"] = found
 	case strings.Contains(r.URL.Path, "/messages/") && r.Method == http.MethodGet && db.hidden(db.messages[parts[len(parts)-1]]):
 		// Chat answers a read by id of a rewound message as one of a message it does not have.
 		w.WriteHeader(http.StatusNotFound)
