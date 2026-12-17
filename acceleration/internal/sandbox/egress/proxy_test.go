@@ -117,6 +117,7 @@ func (s *ProxySuite) SequentialTests() map[string]bool {
 		"TestASQLReadIsCountedAsTheOtherReadsAre":                                  true,
 		"TestASQLRequestNoCheckReadsTakesNoShare":                                  true,
 		"TestASandboxHoldsAtMostItsLimitOfTunnels":                                 true,
+		"TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun":                     true,
 		"TestATunnelToAnAllowedDomainWhoseEndReadsNothingIsClosedAtTheIdleTimeout": true,
 		"TestAnAllowedDomainTunnelIsCountedAsBlindUnderOther":                      true,
 		"TestAnInformationalResponseDoesNotHideTheFinalStatus":                     true,
