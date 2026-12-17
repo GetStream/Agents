@@ -725,3 +725,14 @@ func (s *WhatsAppChannelSuite) TestAnErasureThatLandsAfterThePersonWroteAgainSti
 	_, err := s.store.ChannelThreads.Get(ctx, thread.ChannelID)
 	s.ErrorIs(err, store.ErrNoChannelThread)
 }
+
+// Defect: a STOP was recorded only when the inbound worker reached it, after Meta's webhook was
+// answered, so a staff message sent in between still went out. The opt-out is recorded before
+// the webhook is answered: right after the answer, a staff message is refused.
+func (s *WhatsAppChannelSuite) TestAStopIsRecordedBeforeItsWebhookIsAnswered() {
+	for range 10 {
+		person := s.digits()
+		s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "STOP")))
+		s.Equal(1, s.liveOptOuts("+"+person), "recorded when the webhook was answered")
+	}
+}
