@@ -80,9 +80,10 @@ type client struct {
 // the manifest lists them in. A preregistered client comes first and CIMD before DCR, as MCP 2025-11-25
 // «Client Registration Approaches» orders them; a customer's client before the operator's,
 // because a customer who registered its own app chose it over ours (T19). The app the router
-// created for the customer (managed) also comes before the operator's, which falls back to the
-// deployment's environment and so serves every app that has no record of its own. A customer has
-// one record per connector, of one registration (store.ConnectorOAuthClient), so customer and
+// created for the customer (managed) also comes before the operator's. For a built-in with no
+// channel, or a channel signed with the operator's secret, api.ConnectorClients falls back to the
+// deployment's environment, so that client serves every app with no record of its own. A customer
+// has one record per connector, of one registration (store.ConnectorOAuthClient), so customer and
 // managed are never both found.
 var registrationOrder = []core.ClientRegistrationMethod{core.ClientCustomer, core.ClientManaged, core.ClientOperator, core.ClientCIMD, core.ClientDCR}
 
