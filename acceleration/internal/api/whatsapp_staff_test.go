@@ -823,3 +823,25 @@ func (s *WhatsAppChannelSuite) TestAMessageRacingItsStopStillReachesStaff() {
 		s.writtenText(thread, "STOP")
 	}
 }
+
+// Defect: after Chat hard-deleted a WhatsApp person's user and the router erased their thread,
+// the person writing again was written under the same user id, derived from their number alone,
+// and, the id known to the router already, with no name. Erasure unlinks: the returning person is
+// a new user, named from their WhatsApp profile.
+func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirErasureIsANewNamedUser() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	old := thread.PersonUserID()
+	s.Require().NoError(s.userDeleted(thread, old))
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "I'm back")))
+
+	channel := s.threadChannel(thread.ThreadKey)
+	now, err := s.store.ChannelThreads.Get(ctx, channel)
+	s.Require().NoError(err)
+	s.NotEqual(old, now.PersonUserID(), "the erased person's id is never used again")
+	s.Equal(now.PersonUserID(), s.writtenText(now, "I'm back")["user_id"])
+	user, ok := s.chat.User(now.PersonUserID())
+	s.Require().True(ok)
+	s.Equal("Sheena Nelson", user["name"])
+}

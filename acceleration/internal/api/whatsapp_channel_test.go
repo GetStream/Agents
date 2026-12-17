@@ -458,7 +458,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoWithACaptionReachesTheModelWithItsCapti
 	s.writtenByTheInboundWorker(channel)
 	uploads := s.chat.Uploads()[uploaded:]
 	s.Require().Len(uploads, 1)
-	s.Equal(chattest.Upload{Type: store.BridgeChannelType, Channel: channel, Endpoint: "image", Name: "photo-1.jpeg", User: `{"id":"` + store.ChannelAuthorUserID(s.customerID(), "whatsapp", s.unit, person) + `"}`,
+	s.Equal(chattest.Upload{Type: store.BridgeChannelType, Channel: channel, Endpoint: "image", Name: "photo-1.jpeg", User: `{"id":"` + s.personOf(channel) + `"}`,
 		Data: s.photoBytes(photo)}, uploads[0])
 	s.Equal([]string{"https://cdn.fake/image/photo-1.jpeg"}, photoURLs(stored[0]))
 	sent := s.took(1)[0]
@@ -791,7 +791,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoStreamChatAlreadyHoldsReachesTheModelFr
 	channel := s.threadChannel(person)
 	// The id the worker writes the message under (channelbridge.inboundMessageID): an earlier
 	// attempt wrote it, and its answer was lost.
-	id, author, empty := channel+"-"+photo["id"].(string), store.ChannelAuthorUserID(s.customerID(), "whatsapp", s.unit, person), ""
+	id, author, empty := channel+"-"+photo["id"].(string), s.personOf(channel), ""
 	_, err := s.chat.Client.Chat().SendMessage(context.Background(), "agent", channel, &getstream.SendMessageRequest{
 		Message: getstream.MessageRequest{ID: &id, Text: &empty, UserID: &author},
 	})
@@ -1740,6 +1740,13 @@ func (s *WhatsAppChannelSuite) threadChannel(person string) string {
 			s.customerID(), person).Scan(&channel) == nil
 	}, settleFor, 10*time.Millisecond, "no thread channel for %s", person)
 	return channel
+}
+
+// personOf is the Chat user the person of a thread channel writes as.
+func (s *WhatsAppChannelSuite) personOf(channel string) string {
+	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	s.Require().NoError(err)
+	return thread.PersonUserID()
 }
 
 // omniChannel is the id of the omni-channel the contact map gives a phone number, for the

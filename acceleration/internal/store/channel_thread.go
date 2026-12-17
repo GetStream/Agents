@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -51,7 +52,8 @@ type ChannelThread struct {
 	Notices   int16 `bun:"notices,notnull"`
 	NoticeSeq int64 `bun:"notice_seq,notnull"`
 	// PersonSalt makes the user the thread's person writes as a new one (AuthorUserID): set when
-	// Chat refused the old user as deleted or deactivated (SetPersonSalt), "" before.
+	// Chat refused the old user as deleted or deactivated (SetPersonSalt), and on a WhatsApp
+	// person's first thread (Link), "" before either.
 	PersonSalt string `bun:"person_salt,notnull"`
 	// RetiredPersonSalts are the salts PersonSalt moved away from, in order, "" included, so an
 	// erasure of a user the person no longer writes as still finds the thread (AuthorUserIDs).
@@ -160,6 +162,13 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 		return false, stack.Wrap(err)
 	}
 	proposed := thread.ChannelID
+	if thread.ConnectorID == WhatsAppConnector && thread.PersonSalt == "" {
+		salt, err := r.personSaltOf(ctx, thread)
+		if err != nil {
+			return false, err
+		}
+		thread.PersonSalt = salt
+	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	thread.LastInboundAt, thread.CreatedAt = now, now
 	thread.ThreadParts = orEmptyMap(thread.ThreadParts)
@@ -173,6 +182,25 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 		return false, stack.Wrap(fmt.Errorf("store: link channel thread: %w", err))
 	}
 	return thread.ChannelID == proposed, nil
+}
+
+// personSaltOf is the salt a new thread of a WhatsApp person starts with: their latest earlier
+// thread's, so a person writing after their channel closed stays the same Chat user, or a new
+// random one for a person with none, such as one whose threads an erasure deleted, so the user
+// they become is not the erased one's (AuthorUserID).
+func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (string, error) {
+	var salt string
+	err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt").
+		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
+			thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey).
+		OrderExpr("created_at DESC").Limit(1).Scan(ctx, &salt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rand.Text(), nil
+	}
+	if err != nil {
+		return "", stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
+	}
+	return salt, nil
 }
 
 // ChannelThreadKey names an external thread of a customer: the connector, the provider unit

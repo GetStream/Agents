@@ -77,7 +77,7 @@ func (s *WhatsAppChannelSuite) marks(thread store.ChannelThread) []string {
 
 // person is the Chat user the WhatsApp person of thread writes as.
 func person(thread store.ChannelThread) string {
-	return store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
+	return thread.PersonUserID()
 }
 
 // queuedBridge is a bridge like the suite's whose statuses are queued on runner, which the test
