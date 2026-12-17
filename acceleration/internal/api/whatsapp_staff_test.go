@@ -179,8 +179,11 @@ func (s *WhatsAppChannelSuite) TestAStaffMessagePastTheWindowIsNotSent() {
 	s.pastTheWindow(thread.ChannelID)
 
 	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Late"})))
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: s.utils.uuid(), Text: "Later"})))
 
 	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	// A thread whose window timer never ran, as one linked before notices, still shows it once.
+	s.Equal([]string{windowClosedNotice}, s.noticeTexts(thread.ChannelID))
 }
 
 func (s *WhatsAppChannelSuite) TestAStaffMessageToAPersonWhoOptedOutIsNotSentAndIsLogged() {
