@@ -210,6 +210,7 @@ send_whatsapp_template (session, a WhatsApp thread whose binding lists templates
     - `go test -run TestTemplateSentSuite ./internal/conversation`
 - **A reply's files go as links** (T62a): `conversation.FinishedReply.Files` are appended to the text, one URL a line after a blank line (`withFiles`), on every provider; a reply that is only files is handed over too. Native media per provider is a later ticket.
 - **No text and no author in logs.** They are a person's.
+- **Staff messages from Chat go out as replies do** (`staff.go`). `internal/chatbridge` takes Chat's ChatBridge events and its worker hands them here. A staff message (`SendStaffMessage`) passes `outbound`, the checks and claim an agent's reply passes (opt-out, gate, window, claim by its Chat id, the bridge's retries), and is posted to Meta's messages URL as text with its attachments as links; a quoted message becomes `context.message_id` and `callback_data` becomes `biz_opaque_callback_data`. The wamid Meta answers is kept in `bridge_messages` against the Chat message. A reaction is posted once per event the same way; a read receipt and the typing indicator mark the person's message read, with no check. A Chat message id is read back as its wamid from the inbound id (`inboundWAMID`: written in the id, or the inbound claim with its digest) or from `bridge_messages`; an id with neither, such as an agent reply's, quotes or reacts to nothing. WhatsApp only. Check: `go test -tags integration -run 'TestWhatsAppChannelSuite/(TestAStaff|TestStaff)' ./internal/api`.
 
 ## Rollback
 
