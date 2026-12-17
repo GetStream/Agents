@@ -199,24 +199,28 @@ func newKeptBudget(max, perSandbox int64) *keptBudget {
 // body, so other sandboxes' bodies cannot shut it out. The bodies held at once are therefore at most max plus one
 // body for each sandbox.
 func (b *keptBudget) take(owner string, n int64) (release func(), full room) {
-	return b.takeBeside(owner, 0, n)
+	if full := b.reserve(owner, 0, n); full != roomLeft {
+		return func() {}, full
+	}
+	var once sync.Once
+	return func() { once.Do(func() { b.giveBack(owner, n) }) }, roomLeft
 }
 
-// takeBeside is take for a request that holds own bytes of owner's share already. When own is all that owner holds,
-// the request is still its sandbox's first body, so the whole budget does not refuse it.
-func (b *keptBudget) takeBeside(owner string, own, n int64) (release func(), full room) {
+// reserve adds n bytes to owner's, for a request that holds own bytes of owner's share already, or says which part of
+// the budget has no room. When own is all that owner holds, the request is still its sandbox's first body, so the
+// whole budget does not refuse it. The caller gives the bytes back with giveBack.
+func (b *keptBudget) reserve(owner string, own, n int64) room {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
 	case b.bySandbox[owner]+n > b.perSandbox:
-		return func() {}, noSandboxRoom
+		return noSandboxRoom
 	case b.held+n > b.max && b.bySandbox[owner] > own:
-		return func() {}, noRouterRoom
+		return noRouterRoom
 	}
 	b.held += n
 	b.bySandbox[owner] += n
-	var once sync.Once
-	return func() { once.Do(func() { b.giveBack(owner, n) }) }, roomLeft
+	return roomLeft
 }
 
 func (b *keptBudget) giveBack(owner string, n int64) {

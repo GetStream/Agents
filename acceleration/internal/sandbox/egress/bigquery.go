@@ -132,11 +132,11 @@ func queryObject(raw []byte) (map[string]json.RawMessage, error) {
 // with the statement's type, SCRIPT for more than one statement, EXPORT_DATA, CREATE_SCHEMA,
 // and a 403 for DML on a table the token cannot write (live probe 2026-10-27T19:55Z). Its error
 // names the answer's status or type alone, never its body; a refusal's error.message, its
-// token's echoes in pairs replaced by the placeholder's, is in a refusedDryRun's said alone. The answer takes room
-// as it is read, and room gives back all it took when the dry run ends.
+// token's echoes in pairs replaced by the placeholder's, is in a refusedDryRun's said alone.
+// The dry run's copy and its answer take room in the budget, and selects gives all of it back when the dry run ends.
 func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members map[string]json.RawMessage, authorization string,
 	pairs []string) error {
-	room := &dryRunRoom{bodies: p.bodies, owner: t.owner, held: checkShare(r)}
+	room := &dryRunRoom{bodies: p.bodies, owner: t.owner, body: checkShare(r)}
 	defer room.giveBack()
 	members["dryRun"] = json.RawMessage("true")
 	body, err := json.Marshal(members)
@@ -189,34 +189,29 @@ func (p *Proxy) selects(ctx context.Context, r *http.Request, t tunnel, members 
 
 // dryRunRoom is the room a SQL check's dry run takes in the budget of kept bodies, beside the share of the body the
 // check read: the copy of the request the dry run sends, and the answer it reads. The check holds all of it at once,
-// so it counts as one body when its sandbox holds nothing else (keptBudget.takeBeside).
+// so it counts as one body when its sandbox holds nothing else (keptBudget.reserve).
 type dryRunRoom struct {
-	bodies   *keptBudget
-	owner    string
-	held     int64
-	releases []func()
-	// full is which part of the budget had no room, once a take found none.
+	bodies *keptBudget
+	owner  string
+	// body is the share the check's body holds; taken is the room the dry run holds beside it, in one reservation
+	// however many takes made it.
+	body, taken int64
+	// full says which limit refused the last take, the sandbox's share or the whole budget, or is roomLeft when it fit.
 	full room
 }
 
 // take takes n more bytes of room, and says whether the budget had them.
 func (d *dryRunRoom) take(n int64) bool {
-	release, full := d.bodies.takeBeside(d.owner, d.held, n)
-	if full != roomLeft {
-		d.full = full
+	if d.full = d.bodies.reserve(d.owner, d.body+d.taken, n); d.full != roomLeft {
 		return false
 	}
-	d.held += n
-	d.releases = append(d.releases, release)
+	d.taken += n
 	return true
 }
 
-// giveBack gives back every take, so the room is free again once the dry run is over. Each take goes back once,
-// however many times it runs.
+// giveBack gives back all the room the dry run took, once the dry run is over.
 func (d *dryRunRoom) giveBack() {
-	for _, release := range d.releases {
-		release()
-	}
+	d.bodies.giveBack(d.owner, d.taken)
 }
 
 // noRoom is a dry run whose copy of the body or whose answer found no room in the budget of kept bodies. full says
