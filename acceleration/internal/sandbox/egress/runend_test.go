@@ -34,9 +34,9 @@ const (
 	notAPlaceholder = "not-a-placeholder"
 )
 
-// readsWithABody gives the test's grant a GraphQL read, a SQL read, an LFS read and git's upload-pack read, and has
-// every host answered by a fake BigQuery, which keeps each request it gets. It returns the record it stored and one
-// request to each read.
+// readsWithABody gives the grant a GraphQL, SQL, LFS and upload-pack read, and answers every host with a fake
+// BigQuery. It returns the fake, the stored record and one request for each read, plus an upload-pack request with no
+// placeholder.
 func (s *ProxySuite) readsWithABody() (*bigQuery, egress.Record, []keptRequest) {
 	grant := s.grant(s.placeholder, "api.github.test", "bigquery.github.test", "github.test")
 	grant.Reads = []core.SandboxRead{
@@ -66,8 +66,8 @@ func (s *ProxySuite) readsWithABody() (*bigQuery, egress.Record, []keptRequest) 
 	}
 }
 
-// sendWithAGap sends c in a tunnel of its own and runs between once the proxy has started to read the body, which is
-// when the tunnel's server answers Expect: 100-continue. The rest of the body goes after between.
+// sendWithAGap sends c's headers in its own tunnel and calls between after the proxy has started to read the body (the
+// server answers Expect: 100-continue). It then sends the body.
 func (s *ProxySuite) sendWithAGap(c keptRequest, between func()) (*http.Response, string) {
 	conn := s.tunnelFor(s.credential, c.host, &tls.Config{})
 	length, body := fmt.Sprintf("Content-Length: %d", len(c.body)), c.body
@@ -92,9 +92,8 @@ func (s *ProxySuite) sendWithAGap(c keptRequest, between func()) (*http.Response
 	return response, string(answer)
 }
 
-// TestARequestWhoseRunEndsWhileItsBodyArrivesReachesNoHost: the proxy reads the grants again once it has read a
-// request's body, so a run that ended meanwhile sends nothing on, not even BigQuery's dry run. The answer is the one a
-// request in the tunnel gets once its grant has ended. On the base each request reached the host with the token.
+// TestARequestWhoseRunEndsWhileItsBodyArrivesReachesNoHost: the proxy reads the grants again after the body, so a run
+// that ended meanwhile sends nothing on, not even the SQL dry run.
 func (s *ProxySuite) TestARequestWhoseRunEndsWhileItsBodyArrivesReachesNoHost() {
 	fake, record, requests := s.readsWithABody()
 	for _, c := range requests {
@@ -113,8 +112,8 @@ func (s *ProxySuite) TestARequestWhoseRunEndsWhileItsBodyArrivesReachesNoHost() 
 	}
 }
 
-// TestARequestWhoseRunIsFollowedByTheNextReachesNoHost: the next run of the sandbox stores its record under a credential
-// of its own, so the request of the run before it, whose body ends after that, still reaches no host.
+// TestARequestWhoseRunIsFollowedByTheNextReachesNoHost: the next run stores its record under a new credential. A
+// request of the earlier run whose body ends later still reaches no host.
 func (s *ProxySuite) TestARequestWhoseRunIsFollowedByTheNextReachesNoHost() {
 	fake, next, requests := s.readsWithABody()
 	c := requests[0]
@@ -130,9 +129,8 @@ func (s *ProxySuite) TestARequestWhoseRunIsFollowedByTheNextReachesNoHost() {
 	s.Empty(fake.requests())
 }
 
-// TestATokenComesFromTheRecordInPlaceWhenTheBodyEnds: a record written again under the same credential while a body
-// arrives decides the token. Its grant here has another placeholder, so the request goes on as it was sent, with no
-// token.
+// TestATokenComesFromTheRecordInPlaceWhenTheBodyEnds: a record rewritten under the same credential while the body
+// arrives decides the token. Its grant has another placeholder, so the request goes on without a token.
 func (s *ProxySuite) TestATokenComesFromTheRecordInPlaceWhenTheBodyEnds() {
 	fake, record, requests := s.readsWithABody()
 	c := requests[0]
@@ -172,8 +170,8 @@ func (s *ProxySuite) TestGrantsThatCannotBeReadOnceTheBodyIsReadSendNothingOn() 
 }
 
 // TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase: a sandbox that closes its side in the middle of a body
-// cancels the request, so the proxy does not read the grants again. The sandbox gets the 502 of a body cut short and
-// the host gets nothing, as on base 02114beb6, and the proxy logs and counts no store error.
+// cancels the request. It gets the 502 of a body cut short, the host gets nothing, and no store error is logged or
+// counted.
 func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
 	host := s.readsUploadPackAt()
 	storeErrors, tokens := s.requestCount(host, http.MethodPost, "error", "5xx"), s.requestCount(host, http.MethodPost, "token", "5xx")
@@ -201,8 +199,8 @@ func (s *ProxySuite) TestABodyCutShortAsItsRunEndsGetsTheAnswerItGotOnBase() {
 	s.Equal(tokens+1, s.requestCount(host, http.MethodPost, "token", "5xx"))
 }
 
-// TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase: a request whose body ends while its run is on reaches the host
-// with the token, as on the base: the expected answers are a probe's on base 02114beb6.
+// TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase: a request whose body ends while its run is on reaches the host,
+// with the token when it carries a placeholder.
 func (s *ProxySuite) TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase() {
 	fake, _, requests := s.readsWithABody()
 	sent := map[string]int{"GraphQL": 1, "SQL": 2, "LFS": 1, "upload-pack": 1, "upload-pack, no placeholder": 1}
@@ -225,9 +223,8 @@ func (s *ProxySuite) TestARequestWhoseBodyEndsDuringItsRunGoesOnAsOnBase() {
 	}
 }
 
-// TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun: a sandbox that hangs up while BigQuery holds the dry run
-// cancels the dry run with its request. The query never runs, and the proxy logs and counts no store error, as on base
-// 02114beb6.
+// TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun: a sandbox that hangs up during the dry run cancels the dry run.
+// The query never runs, and no store error is logged or counted.
 func (s *ProxySuite) TestASandboxThatHangsUpDuringTheDryRunGetsNoQueryRun() {
 	s.readBigQuery()
 	held, ran := make(chan struct{}), make(chan string, 1)

@@ -442,8 +442,8 @@ func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
 
 // inner forwards one request in t's tunnel: a GET or a HEAD, or one a grant's reads list (to a
 // GraphQL read, with queries alone; to a SQL read, one SELECT, as the host's dry run of it
-// says; to an LFS read, a download). It reads the grants again for each, once it has read the
-// body, and after a dry run, so after Delete no request goes out on a tunnel the credential opened.
+// says; to an LFS read, a download). It reads the grants for each request, again after its body and after a dry run,
+// so a request sent after Delete reaches no host.
 func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte, and less
@@ -638,8 +638,8 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	}
 }
 
-// stillGranted is t's record as the store holds it now. When the store cannot be read, or the record no longer grants
-// host, it answers the request and returns false.
+// stillGranted reads t's record from the store again and checks that it grants host. If the store cannot be read or
+// the record does not grant host, it answers the request and returns false.
 func (p *Proxy) stillGranted(w http.ResponseWriter, r *http.Request, t tunnel, host string) (Record, bool) {
 	record, _, err := p.lookup(r.Context(), t.credential)
 	if err != nil {
