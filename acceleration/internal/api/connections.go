@@ -554,14 +554,11 @@ func (s *Server) revokeBudget() time.Duration {
 	return revokeTimeout
 }
 
-// revokeAtProvider asks the provider to revoke the grant held names (RFC 7009 for
-// oauth2_code), when the manifest revision it was connected on says revoke_on_delete
-// (AI-1544): one the router is dropping, as after says, a connection's delete, its user's, a
-// refused consent's, or one whose client is about to go. A delete runs it after the store
-// deleted the row, so a delete the store refuses revokes nothing. The change stands whatever
-// the provider answers, so a failure is logged. Detached: once the router drops the tokens
-// it can never revoke them later, so a caller that hangs up must not cancel it. It says
-// whether the provider revoked the grant.
+// revokeAtProvider revokes one grant at the provider (RFC 7009 for oauth2_code) when its
+// manifest revision sets revoke_on_delete. Connection deletes and refused consents call it,
+// while batch deletes call revokeGrants. A delete runs it after removing the row so a refused
+// delete revokes nothing. It detaches from the caller's context because dropped tokens can
+// never be revoked later. Any failure is logged, and the return value reports success.
 func (s *Server) revokeAtProvider(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
 	if held.Credentials.Scheme == "" {
 		return false
