@@ -285,6 +285,9 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Lock()
 			a.nativeListening = true
 			a.nativeAwaiting = false
+			// A model that answers a key turn with nothing never starts a reply: the person
+			// speaking is the next turn, so keys must not wait any longer either.
+			a.nativeKeysAsked = false
 			a.scheduled = false
 			a.nativeSender = routing.Caller{}
 			if a.goodbye != nil {
@@ -548,7 +551,6 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 	a.saying = ""
 	a.nativeListening = false
 	a.nativeAwaiting = false
-	a.nativeKeysAsked = false
 	a.nativeLastLineID = ""
 	a.nativeKeptLineID = ""
 	clear(a.nativeHearingShown)

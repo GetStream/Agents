@@ -29,7 +29,19 @@ type keyEntries struct {
 	// agent cannot take them yet. They are offered again after keysRetry, with the entries that
 	// end meanwhile.
 	entered func(participant stt.Participant, entries []string) bool
+	// dropped is called with the person each time a key or an entry goes over a limit below.
+	dropped func(participant stt.Participant)
 }
+
+// A person who keeps pressing keys while the agent is busy must not grow one turn without end:
+// the model reads all of it, and it stays in the conversation. Keys over these limits are
+// dropped, as the edge drops keys when its queue is full.
+const (
+	// maxHeldEntries is how many ended entries of one person one turn carries.
+	maxHeldEntries = 16
+	// maxEntryDigits is how many keys one entry carries.
+	maxEntryDigits = 32
+)
 
 // keysRetry is how soon entries the agent did not take yet are offered again.
 const keysRetry = 250 * time.Millisecond
@@ -116,8 +128,12 @@ func (k keyEntries) press(open map[string]*keyEntry, held map[string]*heldEntrie
 		k.end(held, entry)
 		return
 	}
-	entry.digits += key.Digit
 	entry.due = time.Now().Add(k.wait)
+	if len(entry.digits) >= maxEntryDigits {
+		k.dropped(entry.participant)
+		return
+	}
+	entry.digits += key.Digit
 }
 
 // end gives an ended entry to entered. While the person has entries held, it joins them, so
@@ -128,10 +144,14 @@ func (k keyEntries) end(held map[string]*heldEntries, entry *keyEntry) {
 		k.offer(held, &heldEntries{participant: entry.participant, entries: []string{entry.digits}})
 		return
 	}
-	waiting.entries = append(waiting.entries, entry.digits)
 	if entry.participant.ID != "" {
 		waiting.participant = entry.participant
 	}
+	if len(waiting.entries) >= maxHeldEntries {
+		k.dropped(entry.participant)
+		return
+	}
+	waiting.entries = append(waiting.entries, entry.digits)
 }
 
 // offer gives held entries to entered, or holds them again if entered does not take them yet.
@@ -146,11 +166,20 @@ func (k keyEntries) offer(held map[string]*heldEntries, waiting *heldEntries) {
 // consumeKeys answers each entry of keys a person presses as a turn of theirs.
 func (a *Agent) consumeKeys(keypad Keypad) {
 	defer a.running.Done()
+	logged := false
 	keyEntries{
 		endKey:  a.options.Keypad.EndKey,
 		wait:    a.options.Keypad.Wait,
 		pressed: a.keyPressed,
 		entered: a.keysEntered,
+		// Only the first drop of a call is logged: a person holding a key down drops many.
+		dropped: func(participant stt.Participant) {
+			if !logged {
+				logged = true
+				a.logger.Debug("keys were dropped: the person pressed more than one turn carries",
+					"participant", participant.UserID)
+			}
+		},
 	}.collect(keypad.Keys())
 }
 
@@ -223,7 +252,7 @@ func (a *Agent) writingKeyReply() bool {
 	if a.native() {
 		return a.generating || a.nativeKeysAsked
 	}
-	return a.generating && a.keyTurn != "" && a.speakingTurn == a.keyTurn
+	return a.generating && a.speakingTurn == a.keyTurn
 }
 
 // keysText returns the entries as the model reads them, each in its own brackets. The brackets
