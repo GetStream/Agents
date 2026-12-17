@@ -128,20 +128,18 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
-	beforeStandings := enforcer.front.standings.Load()
+	before := enforcer.front.standings.Load()
 	enforcer.SeeTier(s.org, closedTier)
-
 	admitted, err := enforcer.Attribute(s.ctx, s.app)
 	s.Require().NoError(err)
 	s.Equal(closedTier, admitted.OrganizationTier)
-
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
 		acct := enforcer.money.accounts[s.org]
 		return acct != nil && acct.standing.OrganizationTier == closedTier
-	}, 5*time.Second, 10*time.Millisecond, "SeeTier wakes money loop without waiting for Fresh")
-	s.Greater(enforcer.front.standings.Load(), beforeStandings)
+	}, 5*time.Second, 10*time.Millisecond)
+	s.Greater(enforcer.front.standings.Load(), before)
 
 	enforcer.money.stop()
 	for len(enforcer.money.kick) > 0 {
@@ -194,7 +192,6 @@ func (s *PolicySuite) TestSeeingAnEmptyTierIsANoOp() {
 	t := s.tiered()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
 	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
-
 	t.enforcer.SeeTier(s.org, "")
 	t.enforcer.SeeTier("", "tier-b")
 	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
@@ -205,23 +202,16 @@ func (s *PolicySuite) TestSeeingAnEmptyTierIsANoOp() {
 func (s *PolicySuite) TestSeeTierTierAndDropOrganizationConcurrently() {
 	t := s.tiered()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
-
 	var wg sync.WaitGroup
 	run := func(fn func(int)) {
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range 30 {
-				fn(i)
-			}
-		}()
+		go func() { defer wg.Done(); for i := range 30 { fn(i) } }()
 	}
 	run(func(i int) { t.enforcer.SeeTier(s.org, []string{"tier-a", "tier-b"}[i%2]) })
 	run(func(int) { s.Contains([]string{"", "tier-a", "tier-b"}, t.enforcer.tier(s.ctx, s.org)) })
 	run(func(int) { t.enforcer.DropOrganization(s.org, "") })
 	run(func(int) { _, _ = t.enforcer.Attribute(s.ctx, s.app) })
 	wg.Wait()
-
 	t.enforcer.SeeTier(s.org, "tier-final")
 	s.Equal("tier-final", t.enforcer.tier(s.ctx, s.org))
 }

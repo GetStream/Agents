@@ -191,22 +191,17 @@ func (s *StoreSuite) TestUpsertAndTierKeepTieredCacheCoherent() {
 	s.Require().NoError(err)
 	defer func() { s.NoError(other.Close()) }()
 
+	checkTier := func(want string) {
+		tier, err := s.store.Organizations.Tier(s.ctx, id)
+		s.Require().NoError(err)
+		s.Equal(want, tier)
+		writesOne()
+	}
 	s.Require().NoError(other.Organizations.SetTier(s.ctx, id, "tier-b"))
-	tier, err := s.store.Organizations.Tier(s.ctx, id)
-	s.Require().NoError(err)
-	s.Equal("tier-b", tier)
-	writesOne()
-
+	checkTier("tier-b")
 	s.Require().NoError(other.Organizations.Upsert(s.ctx, &Organization{ID: id, Name: "Acme", Tier: ""}))
-	tier, err = s.store.Organizations.Tier(s.ctx, id)
-	s.Require().NoError(err)
-	s.Empty(tier)
-	writesOne()
-
+	checkTier("")
 	_, err = s.store.GlobalDB().NewDelete().Model((*Organization)(nil)).Where("id = ?", id).Exec(s.ctx)
 	s.Require().NoError(err)
-	tier, err = s.store.Organizations.Tier(s.ctx, id)
-	s.Require().NoError(err)
-	s.Empty(tier)
-	writesOne()
+	checkTier("")
 }

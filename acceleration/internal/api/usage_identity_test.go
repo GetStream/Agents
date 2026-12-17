@@ -78,21 +78,22 @@ func (s *UsageIdentitySuite) TestACallerClaimedOrganizationTierIsIgnoredInAPIKey
 	spoof := func(c *testClient) *testClient { return c.with("X-Stream-Organization-Tier", "tier-spoof") }
 
 	srv := spoof(s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, OrganizationTier: "tier-spoof"}, server))
+	probe := s.utils.uuid()
 	status, payload := srv.call(http.MethodPost, "/v1/search?organization_tier=tier-spoof",
-		SearchRequest{Query: "what is the time", Tags: &map[string]string{"probe": "spoof-server-" + s.utils.uuid()}})
+		SearchRequest{Query: "what is the time", Tags: &map[string]string{"probe": probe}})
 	s.Require().Equal(http.StatusOK, status, string(payload))
-	s.Equal(usage.DefaultTier, s.searched(srv).OrganizationTier)
+	s.Require().Eventually(func() bool {
+		rows := s.rowsWhere("tags->>'probe' = ?", probe)
+		return len(rows) == 1 && rows[0].OrganizationTier == usage.DefaultTier
+	}, settleFor, 25*time.Millisecond)
 
 	usr := spoof(s.signedInClaims(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: s.utils.uuid(), OrganizationTier: "tier-spoof"}, user))
 	s.Equal(usage.DefaultTier, s.searched(usr).OrganizationTier)
 
 	for _, tc := range []struct {
-		kind     auth.Kind
-		caller   callerKind
-	}{
-		{auth.KindGuest, guest},
-		{auth.KindAnonymous, anonymous},
-	} {
+		kind   auth.Kind
+		caller callerKind
+	}{{auth.KindGuest, guest}, {auth.KindAnonymous, anonymous}} {
 		c := spoof(s.signedInClaims(auth.TokenClaims{Kind: tc.kind, UserID: s.utils.uuid(), OrganizationTier: "tier-spoof"}, tc.caller))
 		sess := c.createSession(textSession(nil))
 		s.respond(c, sess.Id, "hello")
@@ -107,12 +108,10 @@ func (s *UsageIdentitySuite) TestACallerClaimedOrganizationTierIsIgnoredInAPIKey
 	s.Equal("started", s.await(conn, "started")["type"])
 	s.Require().NoError(conn.WriteJSON(map[string]any{"type": "respond", "id": "r1", "instructions": s.utils.uuid(), "messages": []map[string]any{{"role": "user", "content": "hi"}}}))
 	s.Equal("complete", s.await(conn, "complete")["type"])
-	var wsRows []store.Request
 	s.Require().Eventually(func() bool {
-		wsRows = s.rowsWhere("customer_id = ? AND modality = 'llm' AND started_at >= ?", s.customerID(), startedAt)
-		return len(wsRows) >= 1
+		rows := s.rowsWhere("customer_id = ? AND modality = 'llm' AND started_at >= ?", s.customerID(), startedAt)
+		return len(rows) >= 1 && rows[0].OrganizationTier == usage.DefaultTier
 	}, settleFor, 25*time.Millisecond)
-	s.Equal(usage.DefaultTier, wsRows[0].OrganizationTier)
 
 	tier, err := s.store.Organizations.Tier(context.Background(), s.app.organization.ID)
 	s.Require().NoError(err)
