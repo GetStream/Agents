@@ -212,11 +212,9 @@ type Enforcer struct {
 	// tiers is each organization's tier cached from organizations.tier.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
-	// tierDrops records each organization's latest drop generation, so stale tier claims are skipped.
-	tierDrops map[string]tierDrop
-	// tierSeq generates monotonic per-organization versions so older reads or canceled updates never overwrite newer ones.
-	tierSeq uint64
-	// maxTiers caps cached tiers and drop records; zero uses maxCachedTiers.
+	// tierOps tracks in-flight tier reads and writes per organization while a database call runs.
+	tierOps map[string]*tierOp
+	// maxTiers caps cached tiers in memory; zero uses maxCachedTiers.
 	maxTiers int
 	// now is the clock the tiers are kept by.
 	now func() time.Time
@@ -228,19 +226,20 @@ type Enforcer struct {
 	localBookings localBookings
 }
 
-// tierSeen is an organization's cached tier and its freshness, idle, version, and persistence state.
+// tierSeen is an organization's cached tier and its freshness, idle, and persistence state.
 type tierSeen struct {
 	tier        string
 	at          time.Time
 	used        time.Time
-	seq         uint64
 	unpersisted bool
 }
 
-// tierDrop records when an organization was dropped and its drop generation.
-type tierDrop struct {
-	gen uint64
-	at  time.Time
+// tierOp tracks concurrent tier reads and writes for an organization while a database call runs.
+type tierOp struct {
+	active   int
+	gen      uint64
+	drops    uint64
+	lastTier string
 }
 
 // decision is what an app's policies say. Read through the store's cache, so from process memory once
@@ -289,7 +288,7 @@ func New(config *store.Store, settings Settings, logger *slog.Logger) (*Enforcer
 	}
 	e := &Enforcer{
 		config: config, logger: logger, settings: settings.withDefaults(),
-		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, tierDrops: map[string]tierDrop{}, now: time.Now,
+		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, tierOps: map[string]*tierOp{}, now: time.Now,
 	}
 	e.money.start(e)
 	return e, nil
@@ -427,14 +426,37 @@ func (e *Enforcer) Join(ctx context.Context, appID, organizationID string) {
 	e.money.want(organizationID)
 }
 
-// TierDrops returns the current drop generation for an organization.
-func (e *Enforcer) TierDrops(organizationID string) uint64 {
-	if e == nil || organizationID == "" {
-		return 0
+func (e *Enforcer) beginTierOpLocked(organizationID string) *tierOp {
+	op := e.tierOps[organizationID]
+	if op == nil {
+		op = &tierOp{}
+		e.tierOps[organizationID] = op
 	}
-	e.tiersMu.Lock()
-	defer e.tiersMu.Unlock()
-	return e.tierDrops[organizationID].gen
+	op.active++
+	return op
+}
+
+func (e *Enforcer) endTierOpLocked(organizationID string, op *tierOp) {
+	op.active--
+	if op.active == 0 {
+		delete(e.tierOps, organizationID)
+	}
+}
+
+func (e *Enforcer) seeTierLocked(organizationID, tier string, persisted bool) bool {
+	now := e.now()
+	changed := e.tiers[organizationID].tier != tier
+	e.putTierLocked(organizationID, tierSeen{
+		tier:        tier,
+		at:          now,
+		used:        now,
+		unpersisted: !persisted,
+	}, now)
+	if op := e.tierOps[organizationID]; op != nil {
+		op.gen++
+		op.lastTier = tier
+	}
+	return changed
 }
 
 // DropOrganization clears cached tier and decisions for an organization after a management update.
@@ -443,11 +465,13 @@ func (e *Enforcer) DropOrganization(organizationID, appID string) {
 		return
 	}
 	if organizationID != "" {
-		now := e.now()
 		e.tiersMu.Lock()
 		delete(e.tiers, organizationID)
-		e.tierSeq++
-		e.putTierDropLocked(organizationID, tierDrop{gen: e.tierSeq, at: now}, now)
+		if op := e.tierOps[organizationID]; op != nil {
+			op.drops++
+			op.gen++
+			op.lastTier = ""
+		}
 		e.tiersMu.Unlock()
 		e.changed(store.ScopeOrganization, organizationID)
 	}
@@ -492,27 +516,45 @@ func (e *Enforcer) warm(ctx context.Context, appID string) {
 	}()
 }
 
+// StartTierWrite begins tracking an in-flight tier write so DropOrganization skips stale updates.
+// Callers invoke the returned function once, passing an empty tier when aborting without a write.
+func (e *Enforcer) StartTierWrite(organizationID string) func(tier string, persisted bool) {
+	if e == nil || organizationID == "" {
+		return func(string, bool) {}
+	}
+	e.tiersMu.Lock()
+	op := e.beginTierOpLocked(organizationID)
+	startDrops := op.drops
+	e.tiersMu.Unlock()
+	finished := false
+	return func(tier string, persisted bool) {
+		if finished {
+			return
+		}
+		finished = true
+		e.tiersMu.Lock()
+		dropped := op.drops != startDrops
+		e.endTierOpLocked(organizationID, op)
+		if dropped || tier == "" {
+			e.tiersMu.Unlock()
+			return
+		}
+		changed := e.seeTierLocked(organizationID, tier, persisted)
+		e.tiersMu.Unlock()
+		if changed {
+			e.money.tierChanged(organizationID)
+		}
+	}
+}
+
 // SeeTier caches an organization's tier from a proxy JWT so policy checks see it immediately.
 // It wakes the balance and limit loops when the tier changes.
-func (e *Enforcer) SeeTier(organizationID, tier string, persisted bool, drops uint64) {
+func (e *Enforcer) SeeTier(organizationID, tier string, persisted bool) {
 	if e == nil || organizationID == "" || tier == "" {
 		return
 	}
-	now := e.now()
 	e.tiersMu.Lock()
-	if e.tierDrops[organizationID].gen != drops {
-		e.tiersMu.Unlock()
-		return
-	}
-	changed := e.tiers[organizationID].tier != tier
-	e.tierSeq++
-	e.putTierLocked(organizationID, tierSeen{
-		tier:        tier,
-		at:          now,
-		used:        now,
-		seq:         e.tierSeq,
-		unpersisted: !persisted,
-	}, now)
+	changed := e.seeTierLocked(organizationID, tier, persisted)
 	e.tiersMu.Unlock()
 	if changed {
 		e.money.tierChanged(organizationID)
@@ -528,50 +570,35 @@ func (e *Enforcer) tierCap() int {
 
 func (e *Enforcer) pruneTiers(now time.Time) {
 	e.tiersMu.Lock()
-	defer e.tiersMu.Unlock()
-	pruneIdle(e.tiers, now, e.settings.Idle, tierUsedAt)
-	pruneIdle(e.tierDrops, now, e.settings.Idle, tierDropAt)
+	e.pruneTiersLocked(now)
+	e.tiersMu.Unlock()
 }
 
-func tierUsedAt(entry tierSeen) time.Time { return entry.used }
-func tierDropAt(drop tierDrop) time.Time  { return drop.at }
-
-func pruneIdle[T any](m map[string]T, now time.Time, idle time.Duration, at func(T) time.Time) {
-	for id, entry := range m {
-		if now.Sub(at(entry)) > idle {
-			delete(m, id)
+func (e *Enforcer) pruneTiersLocked(now time.Time) {
+	for id, entry := range e.tiers {
+		if now.Sub(entry.used) > e.settings.Idle {
+			delete(e.tiers, id)
 		}
 	}
-}
-
-func putBounded[T any](m map[string]T, key string, entry T, cap int, now time.Time, idle time.Duration, at func(T) time.Time) {
-	if _, exists := m[key]; !exists && len(m) >= cap {
-		pruneIdle(m, now, idle, at)
-		for len(m) >= cap {
-			var oldestID string
-			var oldestAt time.Time
-			first := true
-			for id, candidate := range m {
-				candidateAt := at(candidate)
-				if first || candidateAt.Before(oldestAt) {
-					oldestID, oldestAt, first = id, candidateAt, false
-				}
-			}
-			if first {
-				break
-			}
-			delete(m, oldestID)
-		}
-	}
-	m[key] = entry
 }
 
 func (e *Enforcer) putTierLocked(organizationID string, entry tierSeen, now time.Time) {
-	putBounded(e.tiers, organizationID, entry, e.tierCap(), now, e.settings.Idle, tierUsedAt)
-}
-
-func (e *Enforcer) putTierDropLocked(organizationID string, drop tierDrop, now time.Time) {
-	putBounded(e.tierDrops, organizationID, drop, e.tierCap(), now, e.settings.Idle, tierDropAt)
+	cap := e.tierCap()
+	if _, exists := e.tiers[organizationID]; !exists && len(e.tiers) >= cap {
+		e.pruneTiersLocked(now)
+		for len(e.tiers) >= cap {
+			var oldestID string
+			var oldestAt time.Time
+			first := true
+			for id, candidate := range e.tiers {
+				if first || candidate.used.Before(oldestAt) {
+					oldestID, oldestAt, first = id, candidate.used, false
+				}
+			}
+			delete(e.tiers, oldestID)
+		}
+	}
+	e.tiers[organizationID] = entry
 }
 
 // tier returns an organization's tier from organizations.tier, cached in memory for tierTTL.
@@ -592,25 +619,25 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 		seen.used = now
 		e.tiers[organizationID] = seen
 	}
-	beforeSeq := seen.seq
-	beforeDrops := e.tierDrops[organizationID].gen
+	op := e.beginTierOpLocked(organizationID)
+	startGen := op.gen
 	e.tiersMu.Unlock()
 	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
-	now = e.now()
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
-	dropGen := e.tierDrops[organizationID].gen
-	current, stillKnown := e.tiers[organizationID]
-	if stillKnown {
-		if current.seq != beforeSeq || dropGen > beforeDrops {
-			return current.tier
-		}
-	} else if dropGen > beforeDrops {
-		return ""
+	updated := op.gen != startGen
+	lastTier := op.lastTier
+	e.endTierOpLocked(organizationID, op)
+	if updated {
+		return lastTier
 	}
+	current := e.tiers[organizationID]
 	if err == nil {
 		current.tier = recorded
+		op.gen++
+		op.lastTier = recorded
 	}
+	now = e.now()
 	current.at = now
 	current.used = now
 	e.putTierLocked(organizationID, current, now)

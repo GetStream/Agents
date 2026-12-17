@@ -150,7 +150,7 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	s.read(enforcer.Enforcer, s.org)
 
 	before := enforcer.front.standings.Load()
-	enforcer.SeeTier(s.org, closedTier, true, 0)
+	enforcer.SeeTier(s.org, closedTier, true)
 	admitted, err := enforcer.Attribute(s.ctx, s.app)
 	s.Require().NoError(err)
 	s.Equal(closedTier, admitted.OrganizationTier)
@@ -166,7 +166,7 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	for len(enforcer.money.kick) > 0 {
 		<-enforcer.money.kick
 	}
-	enforcer.SeeTier("org-untracked-"+uuid.NewString(), openTier, true, 0)
+	enforcer.SeeTier("org-untracked-"+uuid.NewString(), openTier, true)
 	s.Empty(enforcer.money.kick)
 	(*money)(nil).tierChanged("org")
 	offMoney := &money{
@@ -178,13 +178,13 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	s.Empty(offMoney.kick)
 	enforcer.money.tierChanged("")
 	s.Empty(enforcer.money.kick)
-	enforcer.SeeTier(s.org, closedTier, true, 0)
+	enforcer.SeeTier(s.org, closedTier, true)
 	s.Empty(enforcer.money.kick)
-	enforcer.SeeTier(s.org, openTier, true, 0)
+	enforcer.SeeTier(s.org, openTier, true)
 	s.Len(enforcer.money.kick, 1)
 
 	off := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) { settings.Mode = config.LimitsOff })
-	off.SeeTier(s.org, openTier, true, 0)
+	off.SeeTier(s.org, openTier, true)
 	s.Equal(openTier, off.tier(s.ctx, s.org))
 }
 
@@ -198,7 +198,7 @@ func (s *PolicySuite) TestTierReadDoesNotOverwriteConcurrentSeeTierOrDropOrganiz
 	gotCh := make(chan string, 1)
 	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
 	<-entered
-	t.enforcer.SeeTier(s.org, "tier-b", true, t.enforcer.TierDrops(s.org))
+	t.enforcer.SeeTier(s.org, "tier-b", true)
 	close(release)
 	s.Equal("tier-b", <-gotCh)
 	readsBefore := t.reads.reads.Load()
@@ -217,18 +217,25 @@ func (s *PolicySuite) TestTierReadDoesNotOverwriteConcurrentSeeTierOrDropOrganiz
 }
 
 func (s *PolicySuite) TestSeeingAnEmptyTierIsANoOp() {
-	(*Enforcer)(nil).SeeTier(s.org, "tier-a", true, 0)
-	s.Zero((*Enforcer)(nil).TierDrops(s.org))
+	(*Enforcer)(nil).SeeTier(s.org, "tier-a", true)
+	(*Enforcer)(nil).StartTierWrite(s.org)("tier-a", true)
 	t := s.tiered()
-	s.Zero(t.enforcer.TierDrops(""))
+	t.enforcer.StartTierWrite("")("tier-a", true)
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
 	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
-	t.enforcer.SeeTier(s.org, "", true, t.enforcer.TierDrops(s.org))
-	t.enforcer.SeeTier("", "tier-b", true, 0)
+	t.enforcer.SeeTier(s.org, "", true)
+	t.enforcer.SeeTier("", "tier-b", true)
+	apply := t.enforcer.StartTierWrite(s.org)
+	apply("", false)
+	// Calling finish a second time after an early abort must not apply a tier.
+	apply("tier-b", true)
 	s.Empty(t.enforcer.knownTier(""))
 	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
 	s.Empty(t.enforcer.tier(s.ctx, ""))
 	s.EqualValues(1, t.reads.reads.Load())
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
 }
 
 func (s *PolicySuite) TestSeeTierTierAndDropOrganizationConcurrently() {
@@ -239,12 +246,16 @@ func (s *PolicySuite) TestSeeTierTierAndDropOrganizationConcurrently() {
 		wg.Add(1)
 		go func() { defer wg.Done(); for i := range 30 { fn(i) } }()
 	}
-	run(func(i int) { t.enforcer.SeeTier(s.org, []string{"tier-a", "tier-b"}[i%2], true, t.enforcer.TierDrops(s.org)) })
+	run(func(i int) { t.enforcer.SeeTier(s.org, []string{"tier-a", "tier-b"}[i%2], true) })
+	run(func(i int) { t.enforcer.StartTierWrite(s.org)([]string{"tier-a", "tier-b"}[i%2], true) })
 	run(func(int) { s.Contains([]string{"", "tier-a", "tier-b"}, t.enforcer.tier(s.ctx, s.org)) })
 	run(func(int) { t.enforcer.DropOrganization(s.org, "") })
 	run(func(int) { _, _ = t.enforcer.Attribute(s.ctx, s.app) })
 	wg.Wait()
-	t.enforcer.SeeTier(s.org, "tier-final", true, t.enforcer.TierDrops(s.org))
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
+	t.enforcer.SeeTier(s.org, "tier-final", true)
 	s.Equal("tier-final", t.enforcer.tier(s.ctx, s.org))
 }
 
@@ -262,7 +273,7 @@ func (s *PolicySuite) TestTierReadIsIsolatedFromOtherOrganizationsSeeTier() {
 	gotCh := make(chan string, 1)
 	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
 	<-entered
-	t.enforcer.SeeTier(otherOrg, openTier, true, 0)
+	t.enforcer.SeeTier(otherOrg, openTier, true)
 	t.enforcer.DropOrganization(otherOrg, "")
 	close(release)
 	s.Equal(strictTier, <-gotCh)
@@ -289,7 +300,7 @@ func (s *PolicySuite) TestTierReadIsIsolatedFromOtherOrganizationsSeeTier() {
 		bookErr <- err
 	}()
 	<-entered
-	enforcer.SeeTier(otherOrg, openTier, true, 0)
+	enforcer.SeeTier(otherOrg, openTier, true)
 	enforcer.DropOrganization(otherOrg, "")
 	close(release)
 	s.ErrorIs(<-bookErr, ErrSystemLimit)
@@ -300,35 +311,38 @@ func (s *PolicySuite) TestSeeTierUnpersistedSurvivesTTLUntilPersistedOrDropped()
 	t := s.tiered()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: openTier}))
 
-	t.enforcer.SeeTier(s.org, closedTier, false, t.enforcer.TierDrops(s.org))
+	t.enforcer.SeeTier(s.org, closedTier, false)
 	t.clock = t.clock.Add(tierTTL)
 	s.Equal(closedTier, t.enforcer.tier(s.ctx, s.org))
 	s.EqualValues(0, t.reads.reads.Load())
 
-	t.enforcer.SeeTier(s.org, closedTier, true, t.enforcer.TierDrops(s.org))
+	t.enforcer.SeeTier(s.org, closedTier, true)
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: updatedTier}))
 	t.clock = t.clock.Add(tierTTL)
 	s.Equal(updatedTier, t.enforcer.tier(s.ctx, s.org))
 
-	t.enforcer.SeeTier(s.org, closedTier, false, t.enforcer.TierDrops(s.org))
+	t.enforcer.SeeTier(s.org, closedTier, false)
 	t.enforcer.DropOrganization(s.org, "")
 	s.Equal(updatedTier, t.enforcer.tier(s.ctx, s.org))
 }
 
-func (s *PolicySuite) TestSeeTierSkipsUpdateWhenDropOrganizationRanAfterSnapshot() {
+func (s *PolicySuite) TestStartTierWriteSkipsUpdateWhenDropOrganizationRanMidFlight() {
 	t := s.tiered()
-	drops := t.enforcer.TierDrops(s.org)
+	apply := t.enforcer.StartTierWrite(s.org)
 	t.enforcer.DropOrganization(s.org, "")
-	t.enforcer.SeeTier(s.org, openTier, true, drops)
+	apply(openTier, true)
 	s.Empty(t.enforcer.knownTier(s.org))
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
 }
 
 func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff() {
 	t := s.tiered()
-	t.enforcer.SeeTier(s.org, openTier, true, 0)
+	t.enforcer.SeeTier(s.org, openTier, true)
 	activeOrg := "org-active-" + uuid.NewString()
 	t.clock = t.clock.Add(t.enforcer.settings.Idle)
-	t.enforcer.SeeTier(activeOrg, closedTier, true, 0)
+	t.enforcer.SeeTier(activeOrg, closedTier, true)
 
 	t.enforcer.inUse(t.clock.Add(time.Second))
 	t.enforcer.tiersMu.Lock()
@@ -355,7 +369,7 @@ func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff()
 
 	for i := range off.maxTiers + 5 {
 		clock = clock.Add(time.Millisecond)
-		off.SeeTier(fmt.Sprintf("org-cap-%d", i), openTier, true, 0)
+		off.SeeTier(fmt.Sprintf("org-cap-%d", i), openTier, true)
 	}
 	off.tiersMu.Lock()
 	s.Len(off.tiers, off.maxTiers)
@@ -366,7 +380,7 @@ func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff()
 	s.True(newestPresent)
 
 	// Updating an existing org at capacity must not evict another entry.
-	off.SeeTier("org-cap-8", closedTier, true, 0)
+	off.SeeTier("org-cap-8", closedTier, true)
 	off.tiersMu.Lock()
 	s.Len(off.tiers, off.maxTiers)
 	_, keptPresent := off.tiers["org-cap-5"]
@@ -375,9 +389,9 @@ func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff()
 
 	// Idle entries are pruned before active oldest entries when adding a new org at capacity.
 	clock = clock.Add(off.settings.Idle - 2*time.Millisecond)
-	off.SeeTier("org-cap-fresh", openTier, true, 0)
+	off.SeeTier("org-cap-fresh", openTier, true)
 	clock = clock.Add(3 * time.Millisecond)
-	off.SeeTier("org-cap-after-idle", openTier, true, 0)
+	off.SeeTier("org-cap-after-idle", openTier, true)
 	off.tiersMu.Lock()
 	_, freshStillPresent := off.tiers["org-cap-fresh"]
 	_, afterIdlePresent := off.tiers["org-cap-after-idle"]
@@ -422,7 +436,7 @@ func (s *PolicySuite) TestTierReadKeepsDatabaseTierWhenPrunedOrEvictedDuringRead
 	fastOrg := "org-fast-" + uuid.NewString()
 	tFast := s.tiered()
 	tFast.enforcer.settings.Idle = 5 * time.Second
-	tFast.enforcer.SeeTier(fastOrg, strictTier, true, 0)
+	tFast.enforcer.SeeTier(fastOrg, strictTier, true)
 	tFast.clock = tFast.clock.Add(4 * time.Second)
 	s.Equal(strictTier, tFast.enforcer.tier(s.ctx, fastOrg))
 	tFast.clock = tFast.clock.Add(2 * time.Second)
@@ -453,8 +467,7 @@ func (s *PolicySuite) TestTierReadKeepsDatabaseTierWhenPrunedOrEvictedDuringRead
 	}
 
 	enforcer.DropOrganization(s.org, "")
-	dropsBefore := enforcer.TierDrops(s.org)
-	enforcer.SeeTier(s.org, strictTier, true, dropsBefore)
+	enforcer.SeeTier(s.org, strictTier, true)
 	bookClockMu.Lock()
 	bookClock = bookClock.Add(tierTTL)
 	bookClockMu.Unlock()
@@ -470,7 +483,7 @@ func (s *PolicySuite) TestTierReadKeepsDatabaseTierWhenPrunedOrEvictedDuringRead
 		bookClockMu.Lock()
 		bookClock = bookClock.Add(time.Millisecond)
 		bookClockMu.Unlock()
-		enforcer.SeeTier(fmt.Sprintf("org-evict-book-%d-%s", i, uuid.NewString()), openTier, true, 0)
+		enforcer.SeeTier(fmt.Sprintf("org-evict-book-%d-%s", i, uuid.NewString()), openTier, true)
 	}
 	s.Empty(enforcer.knownTier(s.org))
 	close(release)
@@ -478,18 +491,10 @@ func (s *PolicySuite) TestTierReadKeepsDatabaseTierWhenPrunedOrEvictedDuringRead
 	s.Equal(strictTier, enforcer.knownTier(s.org))
 	enforcer.tiersMu.Lock()
 	s.Len(enforcer.tiers, enforcer.maxTiers)
+	s.Empty(enforcer.tierOps)
 	enforcer.tiersMu.Unlock()
 
-	// An undropped org keeps drop generation 0 even after another org was dropped and evicted.
-	unseenOrg := "org-unseen-" + uuid.NewString()
-	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: unseenOrg, Name: unseenOrg, Tier: strictTier}))
-	unseenDrops := enforcer.TierDrops(unseenOrg)
-	s.Zero(unseenDrops)
-	s.Equal(strictTier, enforcer.tier(s.ctx, unseenOrg))
-	enforcer.SeeTier(unseenOrg, closedTier, true, unseenDrops)
-	s.Equal(closedTier, enforcer.knownTier(unseenOrg))
-
-	// Part A3: concurrent tier read #1 started before DropOrganization+eviction does not overwrite tier read #2 started after.
+	// Part A3: concurrent tier read #1 started before DropOrganization+eviction returns tier read #2 even if evicted.
 	raceOrg := "org-race-" + uuid.NewString()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: raceOrg, Name: raceOrg, Tier: openTier}))
 	tRace := s.tiered()
@@ -501,143 +506,145 @@ func (s *PolicySuite) TestTierReadKeepsDatabaseTierWhenPrunedOrEvictedDuringRead
 	go func() { raceGot <- tRace.enforcer.tier(s.ctx, raceOrg) }()
 	<-entered
 	tRace.enforcer.DropOrganization(raceOrg, "")
-	for i := range tRace.enforcer.maxTiers {
-		tRace.clock = tRace.clock.Add(time.Millisecond)
-		tRace.enforcer.SeeTier(fmt.Sprintf("org-race-evict-%d", i), openTier, true, 0)
-	}
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: raceOrg, Name: raceOrg, Tier: closedTier}))
 	s.Require().Equal(closedTier, tRace.enforcer.tier(s.ctx, raceOrg))
+	for i := range tRace.enforcer.maxTiers {
+		tRace.clock = tRace.clock.Add(time.Millisecond)
+		tRace.enforcer.SeeTier(fmt.Sprintf("org-race-evict-%d", i), openTier, true)
+	}
+	s.Empty(tRace.enforcer.knownTier(raceOrg))
 	close(release)
 	s.Equal(closedTier, <-raceGot)
-	s.Equal(closedTier, tRace.enforcer.knownTier(raceOrg))
+	s.Empty(tRace.enforcer.knownTier(raceOrg))
 
-	// Part B: DropOrganization + capacity eviction while tier() DB query is paused rejects the stale DB read.
+	// Part B: DropOrganization + other drops/evictions while tier() DB query is paused after reading rejects the stale DB read.
 	tDrop := s.tiered()
 	tDrop.enforcer.maxTiers = 2
 	dropHook := &blockSelectTierHook{}
 	tDrop.store.GlobalDB().AddQueryHook(dropHook)
-	entered, release = dropHook.arm()
+	entered, release = dropHook.armAfter()
 	dropGot := make(chan string, 1)
 	go func() { dropGot <- tDrop.enforcer.tier(s.ctx, s.org) }()
 	<-entered
+	// A SeeTier before DropOrganization must have its lastTier cleared by DropOrganization.
+	tDrop.enforcer.SeeTier(s.org, closedTier, true)
 	tDrop.enforcer.DropOrganization(s.org, "")
-	for i := range tDrop.enforcer.maxTiers {
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: openTier}))
+	for i := range tDrop.enforcer.maxTiers + 2 {
 		tDrop.clock = tDrop.clock.Add(time.Millisecond)
-		tDrop.enforcer.SeeTier(fmt.Sprintf("org-drop-evict-%d", i), openTier, true, 0)
+		other := fmt.Sprintf("org-drop-evict-%d", i)
+		tDrop.enforcer.DropOrganization(other, "")
+		tDrop.enforcer.SeeTier(other, openTier, true)
 	}
 	close(release)
 	s.Empty(<-dropGot)
 	s.Empty(tDrop.enforcer.knownTier(s.org))
+	s.Equal(openTier, tDrop.enforcer.tier(s.ctx, s.org))
+	tDrop.enforcer.tiersMu.Lock()
+	s.Empty(tDrop.enforcer.tierOps)
+	tDrop.enforcer.tiersMu.Unlock()
 }
 
-func (s *PolicySuite) TestDropOrganizationPreventsStaleSeeTierEvenAfterCapacityEviction() {
+func (s *PolicySuite) TestDropOrganizationPreventsStaleTierWriteEvenAfterCapacityEviction() {
 	t := s.tiered()
 	t.enforcer.maxTiers = 2
 
-	drops := t.enforcer.TierDrops(s.org)
+	apply := t.enforcer.StartTierWrite(s.org)
 	t.enforcer.DropOrganization(s.org, "")
-	for i := range t.enforcer.maxTiers {
+	for i := range t.enforcer.maxTiers + 3 {
 		t.clock = t.clock.Add(time.Millisecond)
-		t.enforcer.SeeTier(fmt.Sprintf("org-cap-evict-%d", i), openTier, true, 0)
+		other := fmt.Sprintf("org-cap-evict-%d", i)
+		t.enforcer.DropOrganization(other, "")
+		t.enforcer.SeeTier(other, openTier, true)
 	}
-	// Updating another org at capacity leaves drop records for dropped orgs intact.
-	t.clock = t.clock.Add(time.Millisecond)
-	t.enforcer.SeeTier("org-cap-evict-2", openTier, true, t.enforcer.TierDrops("org-cap-evict-2"))
 
-	t.enforcer.SeeTier(s.org, "tier-a", false, drops)
+	apply("tier-a", false)
 	s.Empty(t.enforcer.knownTier(s.org))
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
 
-	// Active cached entries for undropped orgs still report drop generation 0.
-	keptDrops := t.enforcer.TierDrops("org-cap-evict-1")
-	s.Zero(keptDrops)
-	t.enforcer.SeeTier("org-cap-evict-1", closedTier, true, keptDrops)
-	s.Equal(closedTier, t.enforcer.knownTier("org-cap-evict-1"))
-
-	drops2 := t.enforcer.TierDrops(s.org)
-	s.NotZero(drops2)
-	t.enforcer.SeeTier(s.org, "tier-b", true, drops2)
+	// A new write started after DropOrganization succeeds even while evicted from e.tiers.
+	applyNext := t.enforcer.StartTierWrite(s.org)
+	applyNext("tier-b", true)
 	s.Equal("tier-b", t.enforcer.knownTier(s.org))
-
-	// Subsequent SeeTier calls keep matching the organization's stored drop generation.
-	drops3 := t.enforcer.TierDrops(s.org)
-	s.Equal(drops2, drops3)
-	t.enforcer.SeeTier(s.org, "tier-c", true, drops3)
-	s.Equal("tier-c", t.enforcer.knownTier(s.org))
-
-	// Pruning within Idle keeps the drop record so stale claims are still skipped.
-	idleDropOrg := "org-idle-drop-" + uuid.NewString()
-	dropsIdle := t.enforcer.TierDrops(idleDropOrg)
-	t.enforcer.DropOrganization(idleDropOrg, "")
-	t.clock = t.clock.Add(t.enforcer.settings.Idle / 2)
-	t.enforcer.inUse(t.clock)
-	t.enforcer.SeeTier(idleDropOrg, "tier-a", false, dropsIdle)
-	s.Empty(t.enforcer.knownTier(idleDropOrg))
 }
 
-func (s *PolicySuite) TestEnforcerTierDropsArePrunedOnIdleAndCappedAtMaxTiers() {
-	t := s.tiered()
-	t.enforcer.maxTiers = 4
-	t.enforcer.settings.Idle = time.Minute
+func (s *PolicySuite) TestActiveOrgDroppedPastIdleAcceptsSeeTierAndWakesMoney() {
+	enforcer := s.billed(func(settings *Settings) { settings.Fresh, settings.Idle = time.Hour, time.Minute })
+	clock := time.Now()
+	enforcer.now = func() time.Time { return clock }
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.read(enforcer.Enforcer, s.org)
 
-	idleOrg := "org-drop-idle-" + uuid.NewString()
-	activeOrg := "org-drop-active-" + uuid.NewString()
-	t.enforcer.DropOrganization(idleOrg, "")
-	idleDrops := t.enforcer.TierDrops(idleOrg)
-	t.clock = t.clock.Add(t.enforcer.settings.Idle)
-	t.enforcer.DropOrganization(activeOrg, "")
-
-	t.enforcer.inUse(t.clock.Add(time.Second))
-	t.enforcer.tiersMu.Lock()
-	_, idlePresent := t.enforcer.tierDrops[idleOrg]
-	_, activePresent := t.enforcer.tierDrops[activeOrg]
-	t.enforcer.tiersMu.Unlock()
-	s.False(idlePresent)
-	s.True(activePresent)
-	s.Zero(t.enforcer.TierDrops(idleOrg))
-	s.NotZero(t.enforcer.TierDrops(activeOrg))
-	t.enforcer.SeeTier(idleOrg, openTier, true, idleDrops)
-	s.Empty(t.enforcer.knownTier(idleOrg))
-
-	// A drop record at exact Idle age is kept until Idle has strictly elapsed.
-	t.enforcer.inUse(t.clock.Add(t.enforcer.settings.Idle))
-	s.NotZero(t.enforcer.TierDrops(activeOrg))
-
-	capped := s.tiered()
-	capped.enforcer.maxTiers = 4
-	capped.enforcer.settings.Idle = time.Minute
-
-	for i := range capped.enforcer.maxTiers + 5 {
-		capped.clock = capped.clock.Add(time.Millisecond)
-		capped.enforcer.DropOrganization(fmt.Sprintf("org-drop-cap-%d", i), "")
+	enforcer.money.stop()
+	for len(enforcer.money.kick) > 0 {
+		<-enforcer.money.kick
 	}
-	capped.enforcer.tiersMu.Lock()
-	s.Len(capped.enforcer.tierDrops, capped.enforcer.maxTiers)
-	_, oldestPresent := capped.enforcer.tierDrops["org-drop-cap-0"]
-	_, newestPresent := capped.enforcer.tierDrops[fmt.Sprintf("org-drop-cap-%d", capped.enforcer.maxTiers+4)]
-	capped.enforcer.tiersMu.Unlock()
-	s.False(oldestPresent)
-	s.True(newestPresent)
 
-	// Re-dropping an organization already in tierDrops must not evict another entry.
-	capped.enforcer.DropOrganization("org-drop-cap-8", "")
-	capped.enforcer.tiersMu.Lock()
-	s.Len(capped.enforcer.tierDrops, capped.enforcer.maxTiers)
-	_, keptPresent := capped.enforcer.tierDrops["org-drop-cap-5"]
-	capped.enforcer.tiersMu.Unlock()
-	s.True(keptPresent)
+	enforcer.DropOrganization(s.org, "")
+	clock = clock.Add(enforcer.settings.Idle + time.Second)
+	enforcer.inUse(clock)
 
-	// Idle drop entries are pruned before active oldest entries when adding a new drop at capacity.
-	capped.clock = capped.clock.Add(capped.enforcer.settings.Idle - 2*time.Millisecond)
-	capped.enforcer.DropOrganization("org-drop-fresh", "")
-	capped.clock = capped.clock.Add(3 * time.Millisecond)
-	capped.enforcer.DropOrganization("org-drop-after-idle", "")
-	capped.enforcer.tiersMu.Lock()
-	_, freshStillPresent := capped.enforcer.tierDrops["org-drop-fresh"]
-	_, afterIdlePresent := capped.enforcer.tierDrops["org-drop-after-idle"]
-	s.Len(capped.enforcer.tierDrops, 2)
-	capped.enforcer.tiersMu.Unlock()
-	s.True(freshStillPresent)
-	s.True(afterIdlePresent)
+	apply := enforcer.StartTierWrite(s.org)
+	apply(closedTier, true)
+	s.Equal(closedTier, enforcer.knownTier(s.org))
+	s.Len(enforcer.money.kick, 1)
+
+	for len(enforcer.money.kick) > 0 {
+		<-enforcer.money.kick
+	}
+	enforcer.SeeTier(s.org, openTier, true)
+	s.Equal(openTier, enforcer.knownTier(s.org))
+	s.Len(enforcer.money.kick, 1)
+}
+
+func (s *PolicySuite) TestTierReadReturnsConcurrentSeeTierEvenAfterCapacityEviction() {
+	t := s.tiered()
+	t.enforcer.maxTiers = 2
+	hook := &blockSelectTierHook{}
+	t.store.GlobalDB().AddQueryHook(hook)
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
+
+	entered, release := hook.armAfter()
+	gotCh := make(chan string, 1)
+	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
+	<-entered
+
+	t.enforcer.SeeTier(s.org, "tier-b", true)
+	for i := range t.enforcer.maxTiers {
+		t.clock = t.clock.Add(time.Millisecond)
+		t.enforcer.SeeTier(fmt.Sprintf("org-evict-2-%d", i), openTier, true)
+	}
+	s.Empty(t.enforcer.knownTier(s.org))
+
+	close(release)
+	s.Equal("tier-b", <-gotCh)
+	s.Empty(t.enforcer.knownTier(s.org))
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
+
+	// Concurrent tier() read #2 succeeding and getting evicted also prevents stale read #1 from overwriting it.
+	concurrentOrg := "org-concurrent-read-" + uuid.NewString()
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: concurrentOrg, Name: concurrentOrg, Tier: "tier-a"}))
+	entered, release = hook.armAfter()
+	read1 := make(chan string, 1)
+	go func() { read1 <- t.enforcer.tier(s.ctx, concurrentOrg) }()
+	<-entered
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: concurrentOrg, Name: concurrentOrg, Tier: "tier-b"}))
+	s.Require().Equal("tier-b", t.enforcer.tier(s.ctx, concurrentOrg))
+	for i := range t.enforcer.maxTiers {
+		t.clock = t.clock.Add(time.Millisecond)
+		t.enforcer.SeeTier(fmt.Sprintf("org-evict-read2-%d", i), openTier, true)
+	}
+	s.Empty(t.enforcer.knownTier(concurrentOrg))
+	close(release)
+	s.Equal("tier-b", <-read1)
+	s.Empty(t.enforcer.knownTier(concurrentOrg))
+	t.enforcer.tiersMu.Lock()
+	s.Empty(t.enforcer.tierOps)
+	t.enforcer.tiersMu.Unlock()
 }
 
 func (s *PolicySuite) TestTierReadAndBookAreIsolatedFromOtherOrganizationsDropAndEviction() {
@@ -682,7 +689,7 @@ func (s *PolicySuite) TestTierReadAndBookAreIsolatedFromOtherOrganizationsDropAn
 		clockMu.Lock()
 		clock = clock.Add(time.Millisecond)
 		clockMu.Unlock()
-		enforcer.SeeTier(fmt.Sprintf("org-evict-other-%d-%s", i, uuid.NewString()), openTier, true, 0)
+		enforcer.SeeTier(fmt.Sprintf("org-evict-other-%d-%s", i, uuid.NewString()), openTier, true)
 	}
 	close(release)
 	s.ErrorIs(<-bookErr, ErrSystemLimit)
@@ -701,125 +708,13 @@ func (s *PolicySuite) TestTierReadAndBookAreIsolatedFromOtherOrganizationsDropAn
 		clockMu.Lock()
 		clock = clock.Add(time.Millisecond)
 		clockMu.Unlock()
-		enforcer.SeeTier(fmt.Sprintf("org-evict-tier-%d-%s", i, uuid.NewString()), openTier, true, 0)
+		enforcer.SeeTier(fmt.Sprintf("org-evict-tier-%d-%s", i, uuid.NewString()), openTier, true)
 	}
 	s.Empty(enforcer.knownTier(s.org))
 	close(release)
 	s.Equal(strictTier, <-tierGot)
 	s.Equal(strictTier, enforcer.knownTier(s.org))
-}
-
-func (s *PolicySuite) TestSeeTierIsIsolatedFromOtherOrganizationsDropAndEviction() {
-	t := s.tiered()
-	t.enforcer.maxTiers = 2
-
-	otherOrg := "org-other-" + uuid.NewString()
-	cachedOrg := "org-cached-" + uuid.NewString()
-
-	dropsCold := t.enforcer.TierDrops(s.org)
-	s.Zero(dropsCold)
-
-	t.enforcer.SeeTier(cachedOrg, openTier, true, 0)
-	dropsCached := t.enforcer.TierDrops(cachedOrg)
-	s.Zero(dropsCached)
-
-	t.enforcer.DropOrganization(otherOrg, "")
-	for i := range t.enforcer.maxTiers {
-		t.clock = t.clock.Add(time.Millisecond)
-		t.enforcer.SeeTier(fmt.Sprintf("org-evict-see-%d", i), openTier, true, 0)
-	}
-	s.Empty(t.enforcer.knownTier(cachedOrg))
-
-	t.enforcer.SeeTier(s.org, closedTier, true, dropsCold)
-	s.Equal(closedTier, t.enforcer.knownTier(s.org))
-
-	t.enforcer.SeeTier(cachedOrg, closedTier, true, dropsCached)
-	s.Equal(closedTier, t.enforcer.knownTier(cachedOrg))
-}
-
-func (s *PolicySuite) TestTierReadAndBookKeepDatabaseTierWhenPriorDropRecordIsEvictedOrPruned() {
-	// Part A (!stillKnown): Book() still enforces SpendHardLimit when capacity evicts a prior drop record.
-	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: strictTier}))
-	s.usage().SetTier(s.T(), usage.Tier{
-		Name: strictTier, FailMode: usage.FailClosed,
-		Limits: usage.Limits{SpendHardLimit: &usage.SpendHardLimit{DailyMicros: new(int64(1))}},
-	})
-	s.usage().Credit(s.T(), s.org, 100_000_000)
-	s.usage().Spend(s.T(), s.org, 1)
-
-	db, err := store.Open(s.dsn)
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = db.Close() })
-	bookHook := &blockSelectTierHook{}
-	db.GlobalDB().AddQueryHook(bookHook)
-	enforcer := s.billedOn(db, mode(config.LimitsEnforce))
-	enforcer.maxTiers = 2
-	var bookClockMu sync.Mutex
-	bookClock := time.Now()
-	enforcer.now = func() time.Time {
-		bookClockMu.Lock()
-		defer bookClockMu.Unlock()
-		return bookClock
-	}
-
-	enforcer.DropOrganization(s.org, "")
-	s.NotZero(enforcer.TierDrops(s.org))
-
-	entered, release := bookHook.arm()
-	bookErr := make(chan error, 1)
-	go func() {
-		_, err := enforcer.Book(s.ctx, ownerOf(s.app), 1_000)
-		bookErr <- err
-	}()
-	<-entered
-	for i := range enforcer.maxTiers {
-		bookClockMu.Lock()
-		bookClock = bookClock.Add(time.Millisecond)
-		bookClockMu.Unlock()
-		enforcer.DropOrganization(fmt.Sprintf("org-drop-cap-evict-%d-%s", i, uuid.NewString()), "")
-	}
-	s.Zero(enforcer.TierDrops(s.org))
-	s.Empty(enforcer.knownTier(s.org))
-	close(release)
-	s.ErrorIs(<-bookErr, ErrSystemLimit)
-	s.Equal(strictTier, enforcer.knownTier(s.org))
-
-	// Part B (stillKnown): tier() still refreshes from Postgres when Idle prunes a prior drop record.
-	t := s.tiered()
-	t.enforcer.settings.Idle = time.Minute
-	var clockMu sync.Mutex
-	clock := t.clock
-	t.enforcer.now = func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return clock
-	}
-	hook := &blockSelectTierHook{}
-	t.store.GlobalDB().AddQueryHook(hook)
-
-	t.enforcer.DropOrganization(s.org, "")
-	drops := t.enforcer.TierDrops(s.org)
-	s.NotZero(drops)
-	t.enforcer.SeeTier(s.org, openTier, true, drops)
-	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: closedTier}))
-
-	clockMu.Lock()
-	clock = clock.Add(t.enforcer.settings.Idle)
-	clockMu.Unlock()
-
-	entered, release = hook.arm()
-	tierGot := make(chan string, 1)
-	go func() { tierGot <- t.enforcer.tier(s.ctx, s.org) }()
-	<-entered
-
-	clockMu.Lock()
-	inUseAt := clock.Add(time.Second)
-	clockMu.Unlock()
-	t.enforcer.inUse(inUseAt)
-	s.Zero(t.enforcer.TierDrops(s.org))
-	s.Equal(openTier, t.enforcer.knownTier(s.org))
-
-	close(release)
-	s.Equal(closedTier, <-tierGot)
-	s.Equal(closedTier, t.enforcer.knownTier(s.org))
+	enforcer.tiersMu.Lock()
+	s.Empty(enforcer.tierOps)
+	enforcer.tiersMu.Unlock()
 }
