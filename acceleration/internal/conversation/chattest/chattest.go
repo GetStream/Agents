@@ -1235,6 +1235,11 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			id = fmt.Sprintf("msg-%d", len(db.order)+1)
 			message["id"] = id
 		}
+		// Chat refuses to quote a message it does not have. The wording is unverified.
+		if quoted, _ := message["quoted_message_id"].(string); quoted != "" && db.messages[quoted] == nil {
+			refuse(w, "SendMessage failed with error: \"quoted message "+quoted+" does not exist\"")
+			return
+		}
 		// A removed author is refused as their upsert is (RemoveUser). The wording is unverified.
 		if author, _ := message["user_id"].(string); db.removed[author] != "" {
 			w.WriteHeader(http.StatusNotFound)

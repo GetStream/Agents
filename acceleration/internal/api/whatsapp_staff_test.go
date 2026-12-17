@@ -539,3 +539,45 @@ func (s *WhatsAppChannelSuite) TestAPersonsReactionIsWrittenIntoChatAndTakenBack
 	s.Empty(s.chat.Reactions(staff))
 	s.Len(s.chat.Reactions(own), 1)
 }
+
+// replying is the person's text that replies to the WhatsApp message wamid, with Meta's
+// «"context": {"from", "id"}».
+func (s *WhatsAppChannelSuite) replying(person, wamid, text string) []byte {
+	message := s.text(person, text)
+	message["context"] = map[string]any{"from": "15550783881", "id": wamid}
+	return s.delivery(s.unit, message)
+}
+
+// writtenText is the Chat message of thread with text, once the worker wrote it.
+func (s *WhatsAppChannelSuite) writtenText(thread store.ChannelThread, text string) map[string]any {
+	var found map[string]any
+	s.Require().Eventually(func() bool {
+		for _, message := range s.chat.Stored(thread.ChannelID) {
+			if message["text"] == text {
+				found = message
+				return true
+			}
+		}
+		return false
+	}, settleFor, 10*time.Millisecond, "%q was never written", text)
+	return found
+}
+
+// Defect: a person's WhatsApp reply arrived in Chat as a plain message, its quote dropped. It
+// quotes the Chat message of the WhatsApp message it replies to, a staff message or their own;
+// one Chat has no message for, such as a template, is written without a quote.
+func (s *WhatsAppChannelSuite) TestAPersonsReplyQuotesTheChatMessageItRepliesTo() {
+	thread, _ := s.staffThread()
+	staff := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: staff, Text: "We ship it in blue."})))
+	s.took(2)
+	own := s.writtenText(thread, "Hi")["id"].(string)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.replying(thread.ThreadKey, s.meta.sentID(2), "And in red?")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.replying(thread.ThreadKey, strings.TrimPrefix(own, thread.ChannelID+"-"), "As I said")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.replying(thread.ThreadKey, "wamid."+s.utils.uuid(), "About that offer")))
+
+	s.Equal(staff, s.writtenText(thread, "And in red?")["quoted_message_id"])
+	s.Equal(own, s.writtenText(thread, "As I said")["quoted_message_id"])
+	s.Nil(s.writtenText(thread, "About that offer")["quoted_message_id"])
+}

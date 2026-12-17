@@ -144,3 +144,35 @@ func chatReactionType(emoji string) string {
 	}
 	return emoji
 }
+
+// whatsAppContext is the wamid a person's WhatsApp message replies to, its «"context": {"id":
+// <wamid>}», read from the delivery's body by the message's id; "" when it quotes nothing.
+func whatsAppContext(body []byte, wamid string) string {
+	var event struct {
+		Entry []struct {
+			Changes []struct {
+				Value struct {
+					Messages []struct {
+						ID      string `json:"id"`
+						Context struct {
+							ID string `json:"id"`
+						} `json:"context"`
+					} `json:"messages"`
+				} `json:"value"`
+			} `json:"changes"`
+		} `json:"entry"`
+	}
+	if json.Unmarshal(body, &event) != nil {
+		return ""
+	}
+	for _, entry := range event.Entry {
+		for _, change := range entry.Changes {
+			for _, message := range change.Value.Messages {
+				if message.ID == wamid {
+					return message.Context.ID
+				}
+			}
+		}
+	}
+	return ""
+}

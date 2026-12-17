@@ -1187,7 +1187,22 @@ func (b *Bridge) writeInto(ctx context.Context, target streamThread, thread stor
 	// (conversation.messageFromThread). Bridged: the message hook leaves it to the worker.
 	request := getstream.MessageRequest{ID: &id, Text: &message.Text, UserID: &target.author, Attachments: attachments,
 		Custom: skipBridge(thread, map[string]any{BridgedField: true})}
+	if thread.ConnectorID == store.WhatsAppConnector {
+		if quoted := whatsAppContext(message.Raw, message.ProviderMessageID); quoted != "" {
+			chatID, err := b.chatMessageOf(ctx, thread, quoted)
+			if err != nil {
+				return Written{}, err
+			}
+			request.QuotedMessageID = &chatID
+		}
+	}
 	sent, err := target.client.Chat().SendMessage(ctx, thread.ChannelType(), thread.ChannelID, &getstream.SendMessageRequest{Message: request})
+	// Why: the quoted message may be none Chat has, such as an agent's reply or a template, which
+	// Chat refuses for good; the person's message is written without the quote then.
+	if request.QuotedMessageID != nil && err != nil && !alreadyWritten(err) && refusedForGood(err) {
+		request.QuotedMessageID = nil
+		sent, err = target.client.Chat().SendMessage(ctx, thread.ChannelType(), thread.ChannelID, &getstream.SendMessageRequest{Message: request})
+	}
 	if alreadyWritten(err) {
 		return Written{ID: id, Text: message.Text, Author: target.author, Attachments: attachments}, err
 	}
