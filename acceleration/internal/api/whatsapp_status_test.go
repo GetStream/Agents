@@ -161,19 +161,19 @@ func (s *WhatsAppChannelSuite) failedNotice(code int) string {
 }
 
 func (s *WhatsAppChannelSuite) TestANumberNotOnWhatsAppPostsANotice() {
-	s.Equal("Not delivered to WhatsApp: this number can't receive WhatsApp messages.", s.failedNotice(131026))
+	s.Equal("Not delivered to WhatsApp: this number can't receive WhatsApp messages (not on WhatsApp, an outdated app, or WhatsApp's terms not accepted).", s.failedNotice(131026))
 }
 
 func (s *WhatsAppChannelSuite) TestAClosedWindowPostsANotice() {
-	s.Equal("Not delivered to WhatsApp: the 24-hour window had closed.", s.failedNotice(131047))
+	s.Equal("Not delivered to WhatsApp: the 24-hour reply window has closed.", s.failedNotice(131047))
 }
 
 func (s *WhatsAppChannelSuite) TestAnAttachmentWhatsAppCouldNotTakePostsANotice() {
-	s.Equal("Attachment not delivered to WhatsApp: file couldn't be sent (too large or unsupported).", s.failedNotice(131053))
+	s.Equal("Not delivered to WhatsApp: the attachment couldn't be sent (too large or unsupported).", s.failedNotice(131053))
 }
 
 func (s *WhatsAppChannelSuite) TestAnyOtherFailurePostsANoticeWithItsCode() {
-	s.Equal("Not delivered to WhatsApp (error 131049).", s.failedNotice(131049))
+	s.Equal("Not delivered to WhatsApp: WhatsApp held it back to limit the messages this person gets.", s.failedNotice(131049))
 }
 
 // A failure of the whole business account would fail every message: no channel gets a notice.
@@ -291,7 +291,7 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 
 	notices := s.notices(thread.ChannelID)
 	s.Require().Len(notices, 1)
-	s.Equal("Not delivered to WhatsApp (error 131056).", notices[0]["text"])
+	s.Equal("Not delivered to WhatsApp: too many messages were sent to this person in a short time.", notices[0]["text"])
 	s.Len(s.meta.sent(), 4, "three sends of the message after the person's answer")
 }
 

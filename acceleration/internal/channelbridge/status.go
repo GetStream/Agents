@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -44,14 +45,27 @@ var (
 	// restricted (131031, 368), its payment method (131042), or the number's spam limit (131048).
 	// A notice in each channel would only repeat it, so they are logged and counted.
 	accountFailures = map[int]bool{131031: true, 131042: true, 368: true, 131048: true}
-	// failureTexts name, for staff, a failure of one message they can act on: a number not on
-	// WhatsApp (131026), the 24-hour window closed (131047), and an attachment WhatsApp could
-	// not take (131051 unsupported type, 131053 media upload).
+	// failureTexts say why, in staff's words, a staff message was not delivered, by Meta's code;
+	// the code itself stays on the message (DeliveryField). 131030 and 10 are not on the page
+	// above: 131030 is a test number's send to a number outside its allowed list, 10 a missing
+	// permission (200-299 on the page).
 	failureTexts = map[int]string{
-		131026: "Not delivered to WhatsApp: this number can't receive WhatsApp messages.",
-		131047: "Not delivered to WhatsApp: the 24-hour window had closed.",
-		131051: "Attachment not delivered to WhatsApp: file couldn't be sent (too large or unsupported).",
-		131053: "Attachment not delivered to WhatsApp: file couldn't be sent (too large or unsupported).",
+		131047: "the 24-hour reply window has closed",
+		131026: "this number can't receive WhatsApp messages (not on WhatsApp, an outdated app, or WhatsApp's terms not accepted)",
+		131030: "this number isn't one of the business's allowed test recipients",
+		131049: "WhatsApp held it back to limit the messages this person gets",
+		131050: "this person has stopped marketing messages from the business",
+		131051: "this kind of message isn't supported",
+		131052: "the attachment couldn't be downloaded",
+		131053: "the attachment couldn't be sent (too large or unsupported)",
+		131056: "too many messages were sent to this person in a short time",
+		130429: "the business number is sending too many messages right now",
+		131000: "something went wrong at WhatsApp",
+		368:    "the business's WhatsApp account is restricted",
+		131031: "the business's WhatsApp account is restricted",
+		10:     "the business's WhatsApp setup is missing a permission",
+		200:    "the business's WhatsApp setup is missing a permission",
+		100:    "WhatsApp refused the message as invalid",
 	}
 )
 
@@ -251,7 +265,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 			return nil
 		}
 	}
-	text := failureText(status.ErrorCode)
+	text := failureText(status.ErrorCode, status.ErrorTitle)
 	// Under an id of the wamid, so a write repeated after its answer was lost is written once.
 	sum := sha256.Sum256([]byte(message.WAMID))
 	if err := b.post(ctx, thread, "whatsapp-failed-"+hex.EncodeToString(sum[:16]), text, false, message.ChatMessageID); err != nil {
@@ -346,10 +360,18 @@ func chatOutcome(err error) error {
 	return err
 }
 
-// failureText is the notice of a staff message WhatsApp did not deliver, by Meta's error code.
-func failureText(code int) string {
-	if text, named := failureTexts[code]; named {
-		return text
+// graphCodePrefix is the "(#131030) " a Graph error message starts with.
+var graphCodePrefix = regexp.MustCompile(`^\s*\(#\d+\)\s*`)
+
+// failureText is the notice of a staff message WhatsApp did not deliver, by Meta's error code,
+// or, for a code failureTexts does not name, by Meta's title of it (title) and the code.
+func failureText(code int, title string) string {
+	if reason, named := failureTexts[code]; named {
+		return "Not delivered to WhatsApp: " + reason + "."
+	}
+	// Graph's own messages start "(#<code>) ", which the notice already says.
+	if title = strings.TrimSpace(graphCodePrefix.ReplaceAllString(title, "")); title != "" {
+		return fmt.Sprintf("Not delivered to WhatsApp: %s (error %d).", strings.TrimSuffix(title, "."), code)
 	}
 	return fmt.Sprintf("Not delivered to WhatsApp (error %d).", code)
 }

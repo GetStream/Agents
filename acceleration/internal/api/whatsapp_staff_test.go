@@ -606,9 +606,9 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageMetaRefusesOnTheSendGetsANoticeA
 
 	notices := s.notices(thread.ChannelID)
 	s.Require().Len(notices, 2)
-	s.Equal("Not delivered to WhatsApp: the 24-hour window had closed.", notices[0]["text"])
+	s.Equal("Not delivered to WhatsApp: the 24-hour reply window has closed.", notices[0]["text"])
 	s.Equal(named, notices[0]["quoted_message_id"])
-	s.Equal("Not delivered to WhatsApp (error 131030).", notices[1]["text"])
+	s.Equal("Not delivered to WhatsApp: this number isn't one of the business's allowed test recipients.", notices[1]["text"])
 	s.Equal(unnamed, notices[1]["quoted_message_id"])
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131047"}, s.bridgeDelivery(thread, named))
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131030"}, s.bridgeDelivery(thread, unnamed))
