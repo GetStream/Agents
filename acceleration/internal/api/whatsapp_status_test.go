@@ -75,20 +75,9 @@ func (s *WhatsAppChannelSuite) marks(thread store.ChannelThread) []string {
 	return marks
 }
 
-// notices are the system messages of a thread channel.
-func (s *WhatsAppChannelSuite) notices(thread store.ChannelThread) []map[string]any {
-	var notices []map[string]any
-	for _, message := range s.chat.Stored(thread.ChannelID) {
-		if message["type"] == "system" {
-			notices = append(notices, message)
-		}
-	}
-	return notices
-}
-
 // person is the Chat user the WhatsApp person of thread writes as.
 func person(thread store.ChannelThread) string {
-	return channelbridge.AuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
+	return store.ChannelAuthorUserID(thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey)
 }
 
 // queuedBridge is a bridge like the suite's whose statuses are queued on runner, which the test
@@ -164,7 +153,7 @@ func (s *WhatsAppChannelSuite) failedNotice(code int) string {
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", code)))
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", code)), "Meta sending it again")
 
-	notices := s.notices(thread)
+	notices := s.notices(thread.ChannelID)
 	s.Require().Len(notices, 1)
 	s.Equal(id, notices[0]["quoted_message_id"])
 	s.Equal(thread.ChannelID, notices[0]["user_id"])
@@ -193,7 +182,7 @@ func (s *WhatsAppChannelSuite) TestAnAccountWideFailurePostsNoNotice() {
 
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131031)))
 
-	s.Empty(s.notices(thread))
+	s.Empty(s.notices(thread.ChannelID))
 }
 
 func (s *WhatsAppChannelSuite) TestAStatusOfAMessageTheBridgeDidNotSendWritesNothing() {
@@ -291,7 +280,7 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 	for send := 2; send <= 3; send++ {
 		s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(send), "failed", 131056)))
 		s.Require().NoError(runner.Drain(context.Background()))
-		s.Empty(s.notices(thread), "no notice while it is sent again")
+		s.Empty(s.notices(thread.ChannelID), "no notice while it is sent again")
 		runner.Advance(time.Duration(send) * time.Minute)
 		s.Require().NoError(runner.Drain(context.Background()))
 		s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
@@ -300,7 +289,7 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(4), "failed", 131056)))
 	s.Require().NoError(runner.Drain(context.Background()))
 
-	notices := s.notices(thread)
+	notices := s.notices(thread.ChannelID)
 	s.Require().Len(notices, 1)
 	s.Equal("Not delivered to WhatsApp (error 131056).", notices[0]["text"])
 	s.Len(s.meta.sent(), 4, "three sends of the message after the person's answer")
