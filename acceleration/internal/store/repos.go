@@ -34,6 +34,7 @@ type repos struct {
 	ChannelThreadMessages          *ChannelThreadMessages
 	ChannelThreads                 *ChannelThreads
 	BridgeMessages                 *BridgeMessages
+	ChatBridgeOutbox               *ChatBridgeOutbox
 	ChannelTurns                   *ChannelTurns
 	ChatInbounds                   *ChatInbounds
 	ConnectionEventSubscriptions   *ConnectionEventSubscriptions
@@ -145,6 +146,7 @@ func (s *Store) wire() {
 		ChannelThreadMessages:          &ChannelThreadMessages{store: s},
 		ChannelThreads:                 &ChannelThreads{store: s},
 		BridgeMessages:                 &BridgeMessages{store: s},
+		ChatBridgeOutbox:               &ChatBridgeOutbox{store: s},
 		ChannelTurns:                   &ChannelTurns{store: s},
 		ChatInbounds:                   &ChatInbounds{store: s},
 		ConnectionEventSubscriptions:   &ConnectionEventSubscriptions{store: s},
