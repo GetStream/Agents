@@ -94,19 +94,15 @@ func (s *PolicySuite) TestAFailedReadKeepsTheLastTier() {
 }
 
 type blockSelectTierHook struct {
-	mu      sync.Mutex
-	armed   bool
-	entered chan struct{}
-	release chan struct{}
+	mu               sync.Mutex
+	armed            bool
+	entered, release chan struct{}
 }
 
 func (h *blockSelectTierHook) arm() (entered, release chan struct{}) {
-	entered = make(chan struct{})
-	release = make(chan struct{})
+	entered, release = make(chan struct{}), make(chan struct{})
 	h.mu.Lock()
-	h.armed = true
-	h.entered = entered
-	h.release = release
+	h.armed, h.entered, h.release = true, entered, release
 	h.mu.Unlock()
 	return entered, release
 }
@@ -114,11 +110,8 @@ func (h *blockSelectTierHook) arm() (entered, release chan struct{}) {
 func (h *blockSelectTierHook) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	if strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") && strings.Contains(event.Query, `"organizations"`) {
 		h.mu.Lock()
-		armed := h.armed
-		if armed {
-			h.armed = false
-		}
-		entered, release := h.entered, h.release
+		armed, entered, release := h.armed, h.entered, h.release
+		h.armed = false
 		h.mu.Unlock()
 		if armed {
 			close(entered)
@@ -131,10 +124,7 @@ func (h *blockSelectTierHook) BeforeQuery(ctx context.Context, event *bun.QueryE
 func (*blockSelectTierHook) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandingsPromptly() {
-	enforcer := s.billed(func(settings *Settings) {
-		settings.Fresh = time.Hour
-		settings.Idle = time.Hour
-	})
+	enforcer := s.billed(func(settings *Settings) { settings.Fresh, settings.Idle = time.Hour, time.Hour })
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
@@ -143,7 +133,7 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 
 	admitted, err := enforcer.Attribute(s.ctx, s.app)
 	s.Require().NoError(err)
-	s.Equal(closedTier, admitted.OrganizationTier, "memory tier updates immediately")
+	s.Equal(closedTier, admitted.OrganizationTier)
 
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
@@ -153,23 +143,20 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	}, 5*time.Second, 10*time.Millisecond, "SeeTier wakes money loop without waiting for Fresh")
 	s.Greater(enforcer.front.standings.Load(), beforeStandings)
 
-	// Verify tierChanged wake-channel edge cases deterministically with the background loop stopped.
 	enforcer.money.stop()
 	for len(enforcer.money.kick) > 0 {
 		<-enforcer.money.kick
 	}
 	enforcer.SeeTier("org-untracked-"+uuid.NewString(), openTier)
-	s.Empty(enforcer.money.kick, "untracked organization does not wake money loop")
+	s.Empty(enforcer.money.kick)
 	enforcer.money.tierChanged("")
-	s.Empty(enforcer.money.kick, "blank organization does not wake money loop")
+	s.Empty(enforcer.money.kick)
 	enforcer.SeeTier(s.org, closedTier)
-	s.Empty(enforcer.money.kick, "unchanged tier does not wake money loop")
+	s.Empty(enforcer.money.kick)
 	enforcer.SeeTier(s.org, openTier)
-	s.Len(enforcer.money.kick, 1, "changed tier nudges money loop")
+	s.Len(enforcer.money.kick, 1)
 
-	off := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) {
-		settings.Mode = config.LimitsOff
-	})
+	off := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) { settings.Mode = config.LimitsOff })
 	off.SeeTier(s.org, openTier)
 	s.Equal(openTier, off.tier(s.ctx, s.org))
 }
@@ -182,43 +169,34 @@ func (s *PolicySuite) TestTierReadDoesNotOverwriteConcurrentSeeTierOrDropOrganiz
 
 	entered, release := hook.arm()
 	gotCh := make(chan string, 1)
-	go func() {
-		gotCh <- t.enforcer.tier(s.ctx, s.org)
-	}()
+	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
 	<-entered
 	t.enforcer.SeeTier(s.org, "tier-b")
 	close(release)
-
-	s.Equal("tier-b", <-gotCh, "stale DB read must not overwrite concurrent SeeTier")
+	s.Equal("tier-b", <-gotCh)
 	readsBefore := t.reads.reads.Load()
 	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org))
-	s.Equal(readsBefore, t.reads.reads.Load(), "SeeTier keeps fresh entry across stale DB read completion")
+	s.Equal(readsBefore, t.reads.reads.Load())
 
 	t.clock = t.clock.Add(tierTTL)
 	entered, release = hook.arm()
-	go func() {
-		gotCh <- t.enforcer.tier(s.ctx, s.org)
-	}()
+	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
 	<-entered
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-c"}))
 	t.enforcer.DropOrganization(s.org, "")
 	close(release)
-
-	s.Empty(<-gotCh, "stale DB read after DropOrganization does not keep stale tier-a")
-	s.Equal("tier-c", t.enforcer.tier(s.ctx, s.org), "next read fetches updated tier-c from DB")
+	s.Empty(<-gotCh)
+	s.Equal("tier-c", t.enforcer.tier(s.ctx, s.org))
 }
 
 func (s *PolicySuite) TestSeeingAnEmptyTierIsANoOp() {
-	var nilEnforcer *Enforcer
-	nilEnforcer.SeeTier(s.org, "tier-a")
-
+	(*Enforcer)(nil).SeeTier(s.org, "tier-a")
 	t := s.tiered()
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
 	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
 
 	t.enforcer.SeeTier(s.org, "")
 	t.enforcer.SeeTier("", "tier-b")
-
 	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
 	s.Empty(t.enforcer.tier(s.ctx, ""))
 	s.EqualValues(1, t.reads.reads.Load())
@@ -229,36 +207,19 @@ func (s *PolicySuite) TestSeeTierTierAndDropOrganizationConcurrently() {
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
 
 	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		for i := range 30 {
-			if i%2 == 0 {
-				t.enforcer.SeeTier(s.org, "tier-a")
-			} else {
-				t.enforcer.SeeTier(s.org, "tier-b")
+	run := func(fn func(int)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 30 {
+				fn(i)
 			}
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 30 {
-			got := t.enforcer.tier(s.ctx, s.org)
-			s.Contains([]string{"", "tier-a", "tier-b"}, got)
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 30 {
-			t.enforcer.DropOrganization(s.org, "")
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 30 {
-			_, _ = t.enforcer.Attribute(s.ctx, s.app)
-		}
-	}()
+		}()
+	}
+	run(func(i int) { t.enforcer.SeeTier(s.org, []string{"tier-a", "tier-b"}[i%2]) })
+	run(func(int) { s.Contains([]string{"", "tier-a", "tier-b"}, t.enforcer.tier(s.ctx, s.org)) })
+	run(func(int) { t.enforcer.DropOrganization(s.org, "") })
+	run(func(int) { _, _ = t.enforcer.Attribute(s.ctx, s.app) })
 	wg.Wait()
 
 	t.enforcer.SeeTier(s.org, "tier-final")
