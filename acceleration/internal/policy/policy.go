@@ -563,7 +563,7 @@ func (e *Enforcer) StartTierWrite(organizationID string) func(tier string, persi
 }
 
 // SeeTier caches an organization's tier from a proxy JWT so policy checks see it immediately.
-// It wakes the balance and limit loops when the tier changes.
+// It wakes the balance loop when the tier changes.
 func (e *Enforcer) SeeTier(organizationID, tier string, persisted bool) {
 	if e == nil || organizationID == "" || tier == "" {
 		return

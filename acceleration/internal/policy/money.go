@@ -454,8 +454,8 @@ func (m *money) wake() {
 	}
 }
 
-// tierChanged wakes the balance and limit loops for a tracked organization
-// to refresh its standing and limits immediately.
+// tierChanged wakes the balance loop for a tracked organization
+// so its standing refreshes immediately.
 func (m *money) tierChanged(organizationID string) {
 	if m.off() {
 		return
@@ -464,7 +464,7 @@ func (m *money) tierChanged(organizationID string) {
 	_, known := m.accounts[organizationID]
 	m.mu.Unlock()
 	if known {
-		m.wake()
+		nudge(m.kick)
 	}
 }
 

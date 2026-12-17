@@ -166,6 +166,9 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	for len(enforcer.money.kick) > 0 {
 		<-enforcer.money.kick
 	}
+	for len(enforcer.money.kickLimits) > 0 {
+		<-enforcer.money.kickLimits
+	}
 	enforcer.SeeTier("org-untracked-"+uuid.NewString(), openTier, true)
 	s.Empty(enforcer.money.kick)
 	(*money)(nil).tierChanged("org")
@@ -182,6 +185,7 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	s.Empty(enforcer.money.kick)
 	enforcer.SeeTier(s.org, openTier, true)
 	s.Len(enforcer.money.kick, 1)
+	s.Empty(enforcer.money.kickLimits)
 
 	off := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) { settings.Mode = config.LimitsOff })
 	off.SeeTier(s.org, openTier, true)
