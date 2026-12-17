@@ -2397,13 +2397,7 @@ func (s *ConfigsSuite) TestTwoSandboxBindingsGivingTheSandboxOneEnvVarAreRefused
 // var the sandbox holds, not on the connector, so a custom connector naming GITHUB_TOKEN clashes
 // with github.
 func (s *ConfigsSuite) TestTwoSandboxBindingsToDifferentConnectorsGivingOneEnvVarAreRefused() {
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub()
 	custom := sessionGitHub("docs", true)
 	custom["connector_id"] = manifest.ID
 
@@ -2454,15 +2448,23 @@ func (s *ConfigsSuite) TestPatchingASandboxBindingOntoAConfigWithoutASandboxIsRe
 // sandboxedInternalConnector stores an internal connector that gives a sandbox a variable, and
 // returns its ID. Only an app with internal_connectors sees it.
 func (s *RouterSuite) sandboxedInternalConnector() string {
+	return s.customGitHub(func(manifest *core.Manifest) { manifest.Internal = true }).ID
+}
+
+// customGitHub stores the app's own copy of the github connector under a new custom_ ID, after
+// each edit has changed the manifest, and returns the stored manifest.
+func (s *RouterSuite) customGitHub(edits ...func(*core.Manifest)) core.Manifest {
 	source, err := providers.FS.ReadFile("github.yaml")
 	s.Require().NoError(err)
 	manifest, err := core.ParseManifest(source)
 	s.Require().NoError(err)
 	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Internal = true
+	for _, edit := range edits {
+		edit(&manifest)
+	}
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
-	return manifest.ID
+	return manifest
 }
 
 // sandboxBindingTo is a session binding named "code" to connector, with sandbox set.
@@ -2518,14 +2520,7 @@ func (s *ConfigsSuite) TestReplacingAConfigThatKeepsASandboxBindingToAConnectorT
 func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesStillChecksTheNextBinding() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	hidden := s.sandboxedInternalConnector()
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sandbox.Env = "DOCS_TOKEN"
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub(func(manifest *core.Manifest) { manifest.Sandbox.Env = "DOCS_TOKEN" })
 	docs := sessionGitHub("docs", true)
 	docs["connector_id"] = manifest.ID
 	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
@@ -2533,7 +2528,7 @@ func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTh
 	s.dropInternalConnectors()
 	manifest.Revision++
 	manifest.Sandbox = nil
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	_, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 
 	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
@@ -2717,16 +2712,11 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideSeveralOutboundToolsNamesThe
 // says outbound: false before one that does not.
 func (s *ConfigsSuite) TestASensitiveConnectorBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused() {
 	s.useInternalApp()
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	readOnly := manifest.ToolSources[0]
-	readOnly.Outbound = new(false)
-	manifest.ToolSources = []core.SourceRule{readOnly, manifest.ToolSources[0]}
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub(func(manifest *core.Manifest) {
+		readOnly := manifest.ToolSources[0]
+		readOnly.Outbound = new(false)
+		manifest.ToolSources = []core.SourceRule{readOnly, manifest.ToolSources[0]}
+	})
 	custom := sessionGitHubGranting("code", "create_issue")
 	custom["connector_id"] = manifest.ID
 
@@ -3610,13 +3600,7 @@ func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOf
 // definition opens nothing. The base, a103c19ab, answered 200 (ai1545/author-1.md, «Control
 // probe»).
 func (s *ConfigsSuite) TestAnUpdateKeepingABindingToAForceDeletedConnectorIsAccepted() {
-	source, err := providers.FS.ReadFile("github.yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(source)
-	s.Require().NoError(err)
-	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	manifest := s.customGitHub()
 	custom := sessionGitHubGranting("code", "create_issue")
 	custom["connector_id"] = manifest.ID
 	created := s.createConfig(map[string]any{"name": "builder", "connectors": []map[string]any{custom}})
