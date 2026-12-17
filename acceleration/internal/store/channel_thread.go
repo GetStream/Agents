@@ -164,7 +164,7 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	thread.LastInboundAt, thread.CreatedAt = now, now
 	thread.ThreadParts = orEmptyMap(thread.ThreadParts)
 	_, err = r.store.global.NewInsert().Model(thread).
-		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) DO UPDATE").
+		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) WHERE closed_at IS NULL DO UPDATE").
 		Set("connection_id = EXCLUDED.connection_id").
 		Set("last_inbound_at = EXCLUDED.last_inbound_at").
 		Returning("*").
@@ -191,7 +191,7 @@ func (r *ChannelThreads) MarkInbound(ctx context.Context, customerID string, thr
 	}
 	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
 		Set("last_inbound_at = ?", time.Now().UTC().Truncate(time.Microsecond)).
-		Where("customer_id = ? AND (connector_id, provider_unit_id, thread_key) IN (?)", customerID, bun.In(tuples)).
+		Where("customer_id = ? AND (connector_id, provider_unit_id, thread_key) IN (?) AND closed_at IS NULL", customerID, bun.In(tuples)).
 		Exec(ctx)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: mark channel thread inbound: %w", err))
@@ -222,6 +222,10 @@ func (r *ChannelThreads) GetByKey(ctx context.Context, customerID string, key Ch
 	err := r.store.global.NewSelect().Model(&thread).
 		Where("ct.customer_id = ? AND ct.connector_id = ? AND ct.provider_unit_id = ? AND ct.thread_key = ?",
 			customerID, key.ConnectorID, key.ProviderUnitID, key.ThreadKey).
+		// The open thread, else the one closed last: a status or reaction of a message sent before
+		// the channel closed still finds its thread.
+		OrderExpr("ct.closed_at DESC NULLS FIRST").
+		Limit(1).
 		Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChannelThread{}, stack.Wrap(fmt.Errorf("%w: %s %s", ErrNoChannelThread, key.ConnectorID, key.ProviderUnitID))
@@ -232,11 +236,11 @@ func (r *ChannelThreads) GetByKey(ctx context.Context, customerID string, key Ch
 	return thread, nil
 }
 
-// Linked is whether an external thread of a customer's provider unit is linked to a thread
+// Linked is whether an external thread of a customer's provider unit is linked to an open thread
 // channel already.
 func (r *ChannelThreads) Linked(ctx context.Context, customerID, connectorID, providerUnitID, threadKey string) (bool, error) {
 	linked, err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).
-		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ?",
+		Where("customer_id = ? AND connector_id = ? AND provider_unit_id = ? AND thread_key = ? AND closed_at IS NULL",
 			customerID, connectorID, providerUnitID, threadKey).
 		Exists(ctx)
 	if err != nil {
@@ -298,16 +302,23 @@ func (r *ChannelThreads) Starter(ctx context.Context, channelID string) (string,
 }
 
 // SetClosed records that Chat froze or deleted a thread channel at, or, with a zero at, that it
-// unfroze it.
+// unfroze it. A closed thread channel lets go of its external thread (Link opens a new one).
 func (r *ChannelThreads) SetClosed(ctx context.Context, channelID string, at time.Time) error {
 	if channelID == "" {
 		return stack.Wrap(errors.New("store: a channel id is required"))
 	}
 	closedAt := sql.NullTime{Time: at.UTC(), Valid: !at.IsZero()}
-	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+	query := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
 		Set("closed_at = ?", closedAt).
-		Where("channel_id = ?", channelID).
-		Exec(ctx)
+		Where("ct.channel_id = ?", channelID)
+	if at.IsZero() {
+		// An unfreeze after the person's next message opened a new thread channel leaves the old
+		// one closed: the external thread has one open channel at a time.
+		query = query.Where(`NOT EXISTS (SELECT 1 FROM channel_threads open WHERE open.closed_at IS NULL
+			AND open.customer_id = ct.customer_id AND open.connector_id = ct.connector_id
+			AND open.provider_unit_id = ct.provider_unit_id AND open.thread_key = ct.thread_key)`)
+	}
+	_, err := query.Exec(ctx)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: set channel thread closed: %w", err))
 	}
