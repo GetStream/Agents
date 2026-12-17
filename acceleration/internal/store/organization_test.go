@@ -622,3 +622,83 @@ func (s *StoreSuite) TestUpsertClearsCachedTierWhenCommitReplyIsLost() {
 	s.Require().NoError(err)
 	s.Equal("tier-a", got.Tier)
 }
+
+func (s *StoreSuite) TestUpsertPreservingTierKeepsExistingTierWhenEmptyAndReplacesWhenSet() {
+	id := "org-" + uuid.NewString()
+	created := Organization{ID: id, Name: "Acme", Tier: ""}
+	s.Require().NoError(s.store.Organizations.UpsertPreservingTier(s.ctx, &created))
+	s.Empty(created.Tier)
+
+	changed, err := s.store.Organizations.SetTier(s.ctx, id, "tier-a")
+	s.Require().NoError(err)
+	s.True(changed)
+
+	preserved := Organization{ID: id, Name: "Acme Inc", Tier: ""}
+	s.Require().NoError(s.store.Organizations.UpsertPreservingTier(s.ctx, &preserved))
+	s.Equal("tier-a", preserved.Tier)
+	s.WithinDuration(created.CreatedAt, preserved.CreatedAt, time.Millisecond)
+
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("Acme Inc", got.Name)
+	s.Equal("tier-a", got.Tier)
+	s.False(s.store.Organizations.tiered.Holds("", id, "tier-a", time.Now()))
+
+	replaced := Organization{ID: id, Name: "Acme Co", Tier: "tier-b"}
+	s.Require().NoError(s.store.Organizations.UpsertPreservingTier(s.ctx, &replaced))
+	s.Equal("tier-b", replaced.Tier)
+	got, err = s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("Acme Co", got.Name)
+	s.Equal("tier-b", got.Tier)
+
+	changed, err = s.store.Organizations.SetTier(s.ctx, id, "tier-c")
+	s.Require().NoError(err)
+	s.True(changed)
+	cancelled, cancel := context.WithCancel(s.ctx)
+	cancel()
+	s.Error(s.store.Organizations.UpsertPreservingTier(cancelled, &Organization{ID: id, Name: "Acme Err"}))
+	s.False(s.store.Organizations.tiered.Holds("", id, "tier-c", time.Now()))
+}
+
+func (s *StoreSuite) TestConcurrentSetTierAndUpsertPreservingTierStayCoherent() {
+	id := "org-" + uuid.NewString()
+	router, err := s.openRouter()
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+	hook := &pauseOrganizationWriteHook{}
+	router.GlobalDB().AddQueryHook(hook)
+
+	entered, release := hook.armAfter()
+	errSet := make(chan error, 1)
+	go func() {
+		_, err := router.Organizations.SetTier(s.ctx, id, "tier-a")
+		errSet <- err
+	}()
+	<-entered
+
+	preserved := Organization{ID: id, Name: "Acme Inc"}
+	doneUpsert := make(chan error, 1)
+	go func() {
+		doneUpsert <- router.Organizations.UpsertPreservingTier(s.ctx, &preserved)
+	}()
+
+	select {
+	case err := <-doneUpsert:
+		close(release)
+		s.Require().NoError(err)
+		s.Require().NoError(<-errSet)
+		s.FailNow("concurrent UpsertPreservingTier finished before in-flight SetTier unlocked")
+	case <-time.After(30 * time.Millisecond):
+		close(release)
+		s.Require().NoError(<-errSet)
+		s.Require().NoError(<-doneUpsert)
+	}
+
+	s.Equal("tier-a", preserved.Tier)
+	got, err := s.store.Organizations.Get(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal("Acme Inc", got.Name)
+	s.Equal("tier-a", got.Tier)
+	s.False(router.Organizations.tiered.Holds("", id, "tier-a", time.Now()))
+}

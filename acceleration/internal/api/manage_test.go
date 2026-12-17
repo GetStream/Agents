@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -284,6 +287,91 @@ func (s *ManageSuite) TestAnOrganizationPutWithoutATierKeepsTheStoredOne() {
 	stored, err := s.store.Organizations.Get(context.Background(), orgID)
 	s.Require().NoError(err)
 	s.Equal("enterprise", stored.Tier)
+}
+
+type pauseManageOrgSelectHook struct {
+	orgID            string
+	armed            atomic.Bool
+	entered, release chan struct{}
+}
+
+func (h *pauseManageOrgSelectHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *pauseManageOrgSelectHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if !strings.Contains(event.Query, "SELECT") || !strings.Contains(event.Query, h.orgID) {
+		return
+	}
+	if !h.armed.CompareAndSwap(true, false) {
+		return
+	}
+	close(h.entered)
+	select {
+	case <-h.release:
+	case <-time.After(5 * time.Second):
+	}
+}
+
+func (s *ManageSuite) TestAnOrganizationPutWithoutATierDoesNotOverwriteConcurrentSetTier() {
+	orgID := "org-manage-" + s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+		UpsertOrganizationRequest{Name: "Acme", Tier: "tier-a"}, nil))
+
+	hook := &pauseManageOrgSelectHook{
+		orgID:   orgID,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	hook.armed.Store(true)
+	s.store.GlobalDB().AddQueryHook(hook)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(hook.release) }) }
+	s.T().Cleanup(release)
+
+	type putResult struct {
+		status int
+		org    ManagedOrganization
+	}
+	done := make(chan putResult, 1)
+	go func() {
+		var org ManagedOrganization
+		status := s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+			UpsertOrganizationRequest{Name: "Acme Inc"}, &org)
+		done <- putResult{status: status, org: org}
+	}()
+
+	select {
+	case <-hook.entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected management PUT to read the stored organization before upserting")
+	}
+
+	_, err := s.store.Organizations.SetTier(context.Background(), orgID, "tier-b")
+	s.Require().NoError(err)
+
+	release()
+
+	var res putResult
+	select {
+	case res = <-done:
+	case <-time.After(5 * time.Second):
+		s.FailNow("expected management PUT to complete")
+	}
+	s.Equal(http.StatusOK, res.status)
+	s.Equal("Acme Inc", res.org.Name)
+	s.Equal("tier-b", res.org.Tier)
+
+	stored, err := s.store.Organizations.Get(context.Background(), orgID)
+	s.Require().NoError(err)
+	s.Equal("Acme Inc", stored.Name)
+	s.Equal("tier-b", stored.Tier)
+
+	_, err = s.store.Organizations.SetTier(context.Background(), orgID, "tier-a")
+	s.Require().NoError(err)
+	stored, err = s.store.Organizations.Get(context.Background(), orgID)
+	s.Require().NoError(err)
+	s.Equal("tier-a", stored.Tier)
 }
 
 func (s *ManageSuite) TestAnAppUnderAnOrganizationThatDoesNotExistIsAValidationFailure() {

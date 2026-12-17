@@ -188,6 +188,16 @@ func (r *Organizations) SetTier(ctx context.Context, id, tier string) (bool, err
 
 // Upsert creates or updates an organization's name and tier.
 func (r *Organizations) Upsert(ctx context.Context, org *Organization) error {
+	return r.upsert(ctx, org, false)
+}
+
+// UpsertPreservingTier creates or updates an organization's name and tier, keeping the existing
+// tier in Postgres when org.Tier is empty.
+func (r *Organizations) UpsertPreservingTier(ctx context.Context, org *Organization) error {
+	return r.upsert(ctx, org, true)
+}
+
+func (r *Organizations) upsert(ctx context.Context, org *Organization, preserveEmptyTier bool) error {
 	if err := validate("organization").
 		required("id", org.ID).
 		required("name", org.Name).
@@ -200,12 +210,17 @@ func (r *Organizations) Upsert(ctx context.Context, org *Organization) error {
 	if org.CreatedAt.IsZero() {
 		org.CreatedAt = time.Now().UTC()
 	}
-	_, err := r.store.global.NewInsert().Model(org).
+	query := r.store.global.NewInsert().Model(org).
 		On("CONFLICT (id) DO UPDATE").
-		Set("name = EXCLUDED.name").
-		Set("tier = EXCLUDED.tier").
-		Returning("created_at").
-		Exec(ctx, &org.CreatedAt)
+		Set("name = EXCLUDED.name")
+	if preserveEmptyTier {
+		query = query.Set("tier = COALESCE(NULLIF(EXCLUDED.tier, ''), o.tier)")
+	} else {
+		query = query.Set("tier = EXCLUDED.tier")
+	}
+	_, err := query.
+		Returning("tier, created_at").
+		Exec(ctx, &org.Tier, &org.CreatedAt)
 	if err != nil {
 		r.tiered.Remove("", org.ID)
 		return stack.Wrap(fmt.Errorf("store: upsert organization: %w", err))
