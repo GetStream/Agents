@@ -380,7 +380,7 @@ func (s *WhatsAppChannelSuite) TestStopKeepsTheAgentAwayUntilStart() {
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi, are you there?")))
 
 	s.settled()
-	s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
 	s.Zero(s.episodes(), "a keyword opens no card")
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "START")))
@@ -426,7 +426,7 @@ func (s *WhatsAppChannelSuite) TestAnOptOutOfTheNumberInE164KeepsTheAgentAway() 
 
 	channel := s.threadChannel(person)
 	s.settled()
-	s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
 }
 
 // A delivery signed with another app's secret is refused before the bridge runs.
@@ -571,7 +571,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoAloneThatCannotBeDownloadedIsNotWritten
 	channel := s.threadChannel(person)
 	s.settled()
 	s.Equal(1, s.inboundRows(store.ChannelInboundDone))
-	s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
 	s.Zero(s.episodes())
 	s.Contains(s.logged.String(), `level=WARN msg="an inbound message that is only files none of which could be downloaded is not written or answered" connector=whatsapp`)
 }
@@ -764,7 +764,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoAloneStreamChatWillNotStoreIsNotWritten
 	channel := s.threadChannel(person)
 	s.settled()
 	s.Equal(1, s.inboundRows(store.ChannelInboundDone))
-	s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 0 }, dropped, 20*time.Millisecond)
 	s.Zero(s.episodes())
 	s.Contains(s.logged.String(), `level=WARN msg="an inbound message that is only files none of which could be stored is not written or answered" connector=whatsapp`)
 }
@@ -857,7 +857,7 @@ func (s *WhatsAppChannelSuite) TestAPhotoCaptionedStopIsTheKeyword() {
 	s.Equal(1, s.liveOptOuts("+"+person))
 	channel := s.threadChannel(person)
 	s.settled()
-	s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+	s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
 	s.Zero(s.episodes(), "a keyword opens no card")
 }
 
@@ -898,7 +898,7 @@ func (s *WhatsAppChannelSuite) TestATapOnAnUnsubscribeButtonOptsThePersonOut() {
 			s.Equal(1, s.liveOptOuts("+"+person))
 			channel := s.threadChannel(person)
 			s.settled()
-			s.Never(func() bool { return len(s.chat.Stored(channel)) > 0 || len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+			s.Never(func() bool { return len(s.personal(channel)) > 0 || len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
 		})
 	}
 	s.Zero(s.episodes(), "a keyword opens no card")
@@ -1786,9 +1786,9 @@ func (s *WhatsAppChannelSuite) nothingLinked() {
 // written waits until a channel holds count messages, written off the request, and returns
 // them.
 func (s *WhatsAppChannelSuite) written(channel string, count int) []map[string]any {
-	s.Require().Eventually(func() bool { return len(s.chat.Stored(channel)) >= count }, settleFor, 10*time.Millisecond,
-		"%s holds %d messages, not %d", channel, len(s.chat.Stored(channel)), count)
-	return s.chat.Stored(channel)
+	s.Require().Eventually(func() bool { return len(s.personal(channel)) >= count }, settleFor, 10*time.Millisecond,
+		"%s holds %d messages, not %d", channel, len(s.personal(channel)), count)
+	return s.personal(channel)
 }
 
 // streamDelivers delivers the message.new Stream Chat sends for the index-th message of a

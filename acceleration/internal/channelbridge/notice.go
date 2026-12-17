@@ -1,0 +1,246 @@
+package channelbridge
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	getstream "github.com/GetStream/getstream-go/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+)
+
+// A notice is a system message the bridge writes into a thread channel when the external
+// thread stops or starts being reachable, so staff reading the channel know their messages are
+// not delivered (CHA-7967). Each state is one bit of store.ChannelThread.Notices, the state last
+// announced, so a change is announced once, not once per message.
+type notice struct {
+	bit int16
+	// on and off name the announcement of the state starting and ending, for the message id
+	// and the metric.
+	on, off string
+	// text is the message for the state starting or ending, given the channel's label.
+	text func(label string, on bool) string
+}
+
+var (
+	// noticeWindow is the provider's reply window closed: WhatsApp takes no free text 24 hours
+	// after the person last wrote (windowClosed).
+	noticeWindow = notice{bit: 1, on: "window_closed", off: "window_reopened", text: func(label string, on bool) string {
+		if on {
+			return label + " 24-hour window closed. Messages won't be delivered until the customer writes again."
+		}
+		return "The customer replied. " + label + " messages can be delivered again."
+	}}
+	// noticeOptOut is a person the thread reaches opted out of the channel (optedOut). It names
+	// nobody: in a group anyone in it silences it (silenced).
+	noticeOptOut = notice{bit: 2, on: "opted_out", off: "opted_in", text: func(label string, on bool) string {
+		if on {
+			return "A member of this chat opted out of " + label + " messages. Messages won't be delivered."
+		}
+		return label + " messages can be delivered again."
+	}}
+)
+
+// noticeSource is what a notice carries under conversation.SourceField: it marks the message as
+// the router's, so the message hook never answers it and the conversation's history leaves it
+// out (conversation.SourceOf). A value of its own, not SourceAgent, so it is never read as
+// something the agent said.
+const noticeSource = "bridge_notice"
+
+// noticeAttempts bounds how often announce reads the thread again after another writer
+// announced something between its read and its write.
+const noticeAttempts = 3
+
+// state is a notice's name, low cardinality: the metric's state label.
+var (
+	notices = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "router",
+		Name:      "channelbridge_state_notice_total",
+		Help:      "System messages the channel bridge wrote into thread channels, by the state announced",
+	}, []string{"state"})
+	// reason is one of refusalReason's fixed values.
+	refusedReplies = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "router",
+		Name:      "channelbridge_refused_total",
+		Help:      "Replies the channel bridge did not send to their external thread, by the reason",
+	}, []string{"reason"})
+)
+
+// announce brings the announced state of n in a thread channel to on, writing one system
+// message into the channel when it changes. The message is written before the state is
+// recorded, under an id of the announcement's count and name, so a write whose answer was lost
+// is written once when tried again (alreadyWritten), and the state is recorded only on the
+// count it was read at (store.ChannelThreads.SetNotices): of two routers announcing the same
+// change, both write the same id and one records it; a different change is read again and
+// written under the next count.
+func (b *Bridge) announce(ctx context.Context, channelID string, n notice, on bool) error {
+	for range noticeAttempts {
+		thread, err := b.store.ChannelThreads.Get(ctx, channelID)
+		if err != nil {
+			return err
+		}
+		if (thread.Notices&n.bit != 0) == on {
+			return nil
+		}
+		name := n.off
+		if on {
+			name = n.on
+		}
+		if err := b.post(ctx, thread, fmt.Sprintf("%s-notice-%d-%s", thread.ChannelID, thread.NoticeSeq+1, name),
+			n.text(episodeSources[thread.ConnectorID].label, on), !on); err != nil {
+			return err
+		}
+		set, err := b.store.ChannelThreads.SetNotices(ctx, thread.ChannelID, thread.NoticeSeq, thread.Notices^n.bit)
+		if err != nil {
+			return err
+		}
+		if set {
+			notices.WithLabelValues(name).Inc()
+			b.logger.Info("announced a state of a thread channel", "connector", thread.ConnectorID,
+				"app_id", thread.CustomerID, "channel", thread.ChannelID, "state", name)
+			return nil
+		}
+	}
+	return stack.Wrap(fmt.Errorf("channelbridge: the notices of %s kept changing", channelID))
+}
+
+// post writes a system message into a thread channel as its agent user (openThread), with the
+// router's mark. silent is a message that neither pushes nor counts as unread: one that says the
+// thread is reachable again needs nobody's attention. A notice never reaches the external
+// thread: Chat's bridge client skips type system, and the message hook skips the router's mark.
+func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text string, silent bool) error {
+	bound, err := b.stream.ForApp(ctx, thread.CustomerID, thread.StreamAppPK)
+	if err != nil {
+		return err
+	}
+	_, err = bound.Client.Chat().SendMessage(ctx, chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, Text: &text, UserID: &thread.ChannelID, Type: getstream.PtrTo("system"),
+			Silent: &silent, Custom: map[string]any{conversation.SourceField: noticeSource}},
+	})
+	if err != nil && !alreadyWritten(err) {
+		return stack.Wrap(err)
+	}
+	return nil
+}
+
+// reopenWindow runs after a person's message is written into a window connector's thread: the
+// window announced closed is announced open, and the window's end is scheduled from this
+// message. A failure costs the notice, not the message, so it is logged.
+func (b *Bridge) reopenWindow(ctx context.Context, thread store.ChannelThread, log *slog.Logger) {
+	if episodeSources[thread.ConnectorID].window == 0 {
+		return
+	}
+	if thread.Notices&noticeWindow.bit != 0 {
+		if err := b.announce(ctx, thread.ChannelID, noticeWindow, false); err != nil {
+			log.Warn("could not announce a thread's reopened window", "error", err)
+		}
+	}
+	if err := b.scheduleWindowClose(ctx, thread); err != nil {
+		log.Warn("could not schedule the end of a thread's window", "error", err)
+	}
+}
+
+// scheduleWindowClose schedules CloseWindow at the end of a thread's window, from its last
+// inbound message. The task id names the end, so the same end is scheduled once and a later
+// message schedules one of its own.
+func (b *Bridge) scheduleWindowClose(ctx context.Context, thread store.ChannelThread) error {
+	// Why: a router built without the async runtime (Options.Tasks nil, as in older tests) has no
+	// timers; its replies are refused past the window all the same.
+	if b.tasks == nil {
+		return nil
+	}
+	due := thread.LastInboundAt.Add(episodeSources[thread.ConnectorID].window)
+	_, err := b.tasks.Publish(ctx, bridgetasks.WindowClose{ChannelID: thread.ChannelID}, tasks.WithProcessAt(due),
+		tasks.WithTaskID(fmt.Sprintf("channelbridge:window_close:%s:%d", thread.ChannelID, due.Unix())))
+	if errors.Is(err, tasks.ErrTaskIDConflict) {
+		return nil
+	}
+	return err
+}
+
+// CloseWindow announces a thread channel's reply window closed, when it is: the
+// channelbridge:window_close task, at the end scheduleWindowClose set. It checks the window again
+// at its end. A person who wrote since moved the end, so it is scheduled there; a message the
+// worker never writes, such as a voice note on a revision that reads none (markInbound), moves it
+// with no task of its own. A manifest with an after_window template sends that template past the
+// window instead (windowClosed), so nothing is announced.
+func (b *Bridge) CloseWindow(ctx context.Context, channelID string) error {
+	thread, err := b.store.ChannelThreads.Get(ctx, channelID)
+	// Why: the thread was erased (the person's data deleted) after the timer was set; there is no
+	// channel to announce in.
+	if errors.Is(err, store.ErrNoChannelThread) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if thread.LastInboundAt.Add(episodeSources[thread.ConnectorID].window).After(time.Now()) {
+		return b.scheduleWindowClose(ctx, thread)
+	}
+	out, err := b.connectionOf(ctx, thread)
+	// Why: the customer removed the line since; no retry finds it again.
+	if errors.Is(err, store.ErrNoConnectorConnection) {
+		return nil
+	}
+	if err != nil || !windowClosed(thread, out.resolved) {
+		return err
+	}
+	return b.announce(ctx, thread.ChannelID, noticeWindow, true)
+}
+
+// announceOptOuts announces, after a person's STOP or START on thread, whether each of the
+// customer's threads with the same thread key on the connector is opted out now: on WhatsApp
+// and SMS those are every line's threads with the person; a chat's key is the chat. A failure
+// costs the notice, not the keyword, so it is logged.
+func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread) {
+	log := b.logger.With("connector", thread.ConnectorID, "app_id", thread.CustomerID, "channel", thread.ChannelID)
+	threads, err := b.store.ChannelThreads.ByThreadKey(ctx, thread.CustomerID, thread.ConnectorID, thread.ThreadKey)
+	if err != nil {
+		log.Warn("could not read the threads to announce an opt-out in", "error", err)
+		return
+	}
+	for _, reached := range threads {
+		_, optedOut, err := b.optedOut(ctx, reached)
+		if err == nil {
+			err = b.announce(ctx, reached.ChannelID, noticeOptOut, optedOut)
+		}
+		if err != nil {
+			log.Warn("could not announce an opt-out", "announced_in", reached.ChannelID, "error", err)
+		}
+	}
+}
+
+// refusedReply counts a reply refusesReply or the window kept from its thread, by reason; any
+// other error is no refusal and is not counted.
+func refusedReply(err error) {
+	if reason := refusalReason(err); reason != "" {
+		refusedReplies.WithLabelValues(reason).Inc()
+	}
+}
+
+// refusalReason is the metric's reason for a refused reply, or "" for an error that is no
+// refusal.
+func refusalReason(err error) string {
+	switch {
+	case errors.Is(err, ErrOptedOut):
+		return "opted_out"
+	case errors.Is(err, ErrHeldBack):
+		return "held_back"
+	case errors.Is(err, dlc.ErrUnpaid):
+		return "unpaid"
+	case errors.Is(err, ErrOutsideWindow):
+		return "outside_window"
+	}
+	return ""
+}

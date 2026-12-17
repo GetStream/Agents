@@ -315,6 +315,7 @@ func (b *Bridge) writeQueued(ctx context.Context, message store.ChannelInbound) 
 		return err
 	}
 	log.Info("an inbound message is written into its thread channel", "message", id)
+	b.reopenWindow(ctx, thread, log)
 	if err := b.cards.Write(ctx, opened); err != nil && !alreadyWritten(err) {
 		log.Error("could not write the episode card of a thread", "error", err)
 	}
