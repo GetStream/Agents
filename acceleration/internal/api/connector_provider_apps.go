@@ -440,11 +440,8 @@ func (s *Server) deleteOperatorProviderApp(ctx context.Context, request *operato
 // Slack app for, or why it cannot.
 func (s *Server) managedConnector(ctx context.Context, customerID, id string) (core.Manifest, error) {
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, id)
-	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return core.Manifest{}, apierr.ConnectorNotFound(quote.Value(id))
-	}
 	if err != nil {
-		return core.Manifest{}, err
+		return core.Manifest{}, unseenConnector(err, id)
 	}
 	manifest := definition.Manifest
 	if err := whyNotManaged(manifest); err != nil {
@@ -687,8 +684,8 @@ func slackFailure(err error) error {
 	return err
 }
 
-// providerAppPutFailure is the answer to a provider app record the store refused. unknown is the
-// answer when the app cannot see the connector, as the route answers for one nobody defined.
+// providerAppPutFailure is the answer to a provider app record the store refused.
+// It returns unknown when the app cannot see the connector.
 func providerAppPutFailure(err error, unknown APIError) error {
 	switch {
 	case errors.Is(err, store.ErrNoConnectorDefinition):

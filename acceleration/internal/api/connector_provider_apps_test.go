@@ -107,6 +107,57 @@ func (s *ConnectorProviderAppsSuite) TestAnUnknownConnectorIsNotFound() {
 	s.Equal(`the connector with ID "custom_nobody" does not exist`, failure)
 }
 
+// The control: when the store fails to read the connector, the PUT answers 500 and Slack is not
+// asked.
+func (s *ConnectorProviderAppsSuite) TestAConnectorThatCannotBeReadAnswersInternalErrorAndCreatesNothing() {
+	before := len(s.slack.SlackApps())
+	s.failFirstQueries(definitionsTable, 1)
+
+	status, failure := s.serverClient.failureDetail(http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"))
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
+	s.Equal(before, len(s.slack.SlackApps()), "nothing created at Slack")
+}
+
+// dropOnCreate passes each request on to base, and calls drop once Slack has answered the request
+// that creates an app.
+type dropOnCreate struct {
+	base http.RoundTripper
+	drop func()
+}
+
+func (d dropOnCreate) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := d.base.RoundTrip(r)
+	if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
+		d.drop()
+	}
+	return resp, err
+}
+
+// A PUT whose app loses internal_connectors while Slack creates the app answers 404, as for an
+// unknown connector. The app Slack made is deleted.
+func (s *ConnectorProviderAppsSuite) TestAPutWhoseAppLosesTheConnectorDuringTheCreateIsNotFoundAndDeletesTheApp() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.internalBuiltin()
+	client := *s.slack.Client()
+	client.Transport = dropOnCreate{base: client.Transport, drop: s.dropInternalConnectors}
+	apps, err := slackapps.New(slackapps.Config{HTTP: &client, BaseURL: s.slack.URL + fakeprovider.PathSlackAPI})
+	s.Require().NoError(err)
+	was := s.router.slackApps
+	s.router.slackApps = apps
+	s.T().Cleanup(func() { s.router.slackApps = was })
+	before := len(s.slack.SlackApps())
+
+	status, failure := s.serverClient.failureDetail(http.MethodPut, providerAppPath(connector), s.withToken("Acme"))
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(connectorNotFound(connector), failure)
+	all := s.slack.SlackApps()
+	s.Require().Len(all, before+1)
+	s.True(all[before].Deleted, "the app Slack made is deleted")
+}
+
 func (s *ConnectorProviderAppsSuite) TestAPublicURLThatIsNotHTTPSIsRefusedInFixedWords() {
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
@@ -487,8 +538,8 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 	s.Equal(http.StatusConflict, s.staff.do(http.MethodPut, operatorAppPath(other.app.ID), nil, nil), "one customer per app")
 }
 
-// A staff PUT for an internal connector on an app without internal_connectors answers as it does
-// for an id nobody defined, and stores no record.
+// A staff PUT for an internal connector on an app without internal_connectors answers 404, as for
+// an unknown id. No record is stored.
 func (s *ConnectorProviderAppsSuite) TestStaffSettingStreamsAppForAnInternalConnectorTheAppDoesNotSeeIsNotFound() {
 	connector := s.internalBuiltin()
 
@@ -500,11 +551,11 @@ func (s *ConnectorProviderAppsSuite) TestStaffSettingStreamsAppForAnInternalConn
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
-// The control for the answer above: an id nobody defined gets the same 404, and an app that sees the
-// internal connector gets its provider app.
+// The control: an unknown id gets the same 404. An app that sees the internal connector gets its
+// provider app.
 func (s *ConnectorProviderAppsSuite) TestStaffSettingStreamsAppForAnInternalConnectorTheAppSeesStoresIt() {
 	connector := s.internalBuiltin()
-	nobody := "custom_nobody_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	nobody := s.nobodysConnector()
 	status, failure := s.staff.failureDetail(http.MethodPut, operatorAppPathFor(s.customerID(), nobody), nil)
 	s.Equal(http.StatusNotFound, status)
 	s.Equal(builtinNotFound(nobody), failure)
@@ -728,6 +779,6 @@ func (s *ConnectorProviderAppsSuite) internalBuiltin() string {
 	id := "internal_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	shipped, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
-	seedSlackAs(s.T(), s.store, string(shipped)+"internal: true\n", id, 1, "")
+	seedSlackAs(s.T(), s.store, string(shipped)+internalLine, id, 1, "")
 	return id
 }
