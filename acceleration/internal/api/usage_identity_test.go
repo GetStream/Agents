@@ -756,6 +756,58 @@ func (s *ProxiedUsageSuite) TestConcurrentManageUpsertPreventsStaleSeeTierOverwr
 	s.Equal("tier-b", admitted.OrganizationTier)
 }
 
+func (s *ProxiedUsageSuite) TestConcurrentRecordOrganizationTierKeepsNewerCommittedTier() {
+	ctx := context.Background()
+	entered, release := make(chan struct{}), make(chan struct{})
+	prevLogger := s.router.logger
+	handler := &pauseTierLogHandler{Handler: prevLogger.Handler(), armed: true, entered: entered, release: release}
+	s.router.logger = slog.New(handler)
+	s.T().Cleanup(func() {
+		s.router.logger = prevLogger
+		handler.mu.Lock()
+		handler.armed = false
+		handler.mu.Unlock()
+	})
+	s.failFirstQueries(`INSERT INTO "organizations"`, 1)
+
+	callerA := s.proxiedClientWith(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-a"}, server)
+	statusA := make(chan int, 1)
+	go func() { statusA <- callerA.do(http.MethodGet, "/v1/agents/configs", nil, nil) }()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("recordOrganizationTier did not pause before applying tier")
+	}
+
+	callerB := s.proxiedClientWith(auth.TokenClaims{Kind: auth.KindServer, APIKey: s.app.key, OrganizationTier: "tier-b"}, server)
+	statusB := make(chan int, 1)
+	go func() { statusB <- callerB.do(http.MethodGet, "/v1/agents/configs", nil, nil) }()
+
+	var statusBCode int
+	var statusBReady bool
+	select {
+	case statusBCode = <-statusB:
+		statusBReady = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	s.Require().Equal(http.StatusOK, <-statusA)
+	if !statusBReady {
+		statusBCode = <-statusB
+	}
+	s.Require().Equal(http.StatusOK, statusBCode)
+
+	tier, err := s.store.Organizations.Tier(ctx, s.app.organization.ID)
+	s.Require().NoError(err)
+	s.Equal("tier-b", tier)
+	admitted, err := s.enforcer.Attribute(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("tier-b", admitted.OrganizationTier)
+	row := searchedBy(&s.RouterSuite, s.proxiedClient(s.utils.uuid()))
+	s.Equal("tier-b", row.OrganizationTier)
+}
+
 func (s *ProxiedUsageSuite) TestAProxyClaimWithoutOrganizationIDIgnoresOrganizationTier() {
 	ctx := context.Background()
 	tok, err := auth.SignTokenHS256(suiteProxyKeyID, suiteProxySigningKey, auth.TokenClaims{
