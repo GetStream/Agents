@@ -59,6 +59,9 @@ const joinTimeout = 2 * time.Second
 // is read again from Postgres.
 const tierTTL = 10 * time.Second
 
+// maxCachedTiers caps cached organization tiers in memory per Enforcer.
+const maxCachedTiers = 10_000
+
 // Settings are how an Enforcer reads money. Production passes Mode and Usage; the rest have
 // defaults, which tests shorten.
 type Settings struct {
@@ -209,8 +212,10 @@ type Enforcer struct {
 	// tiers is each organization's tier cached from organizations.tier.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
-	// tierSeq counts changes to tiers so an older Postgres read cannot overwrite a newer SeeTier or DropOrganization.
+	// tierSeq generates monotonic per-organization versions so older reads or canceled updates never overwrite newer ones.
 	tierSeq uint64
+	// maxTiers caps cached tiers; zero uses maxCachedTiers.
+	maxTiers int
 	// now is the clock the tiers are kept by.
 	now func() time.Time
 	// userQuotaLogs throttles (quota.Throttle) the line a user's own quota that cannot be read logs, to once a minute per customer.
@@ -221,10 +226,14 @@ type Enforcer struct {
 	localBookings localBookings
 }
 
-// tierSeen is an organization's tier, empty when none is known, and when it was last read.
+// tierSeen is an organization's cached tier and its freshness, idle, version, drop, and persistence state.
 type tierSeen struct {
-	tier string
-	at   time.Time
+	tier        string
+	at          time.Time
+	used        time.Time
+	seq         uint64
+	drops       uint64
+	unpersisted bool
 }
 
 // decision is what an app's policies say. Read through the store's cache, so from process memory once
@@ -411,16 +420,26 @@ func (e *Enforcer) Join(ctx context.Context, appID, organizationID string) {
 	e.money.want(organizationID)
 }
 
-// DropOrganization drops cached tier and decisions for an organization (and optionally an app)
-// after an upsert through the management API.
+// TierDrops returns the current drop generation for an organization.
+func (e *Enforcer) TierDrops(organizationID string) uint64 {
+	if e == nil || organizationID == "" {
+		return 0
+	}
+	e.tiersMu.Lock()
+	defer e.tiersMu.Unlock()
+	return e.tiers[organizationID].drops
+}
+
+// DropOrganization clears cached tier and decisions for an organization after a management update.
 func (e *Enforcer) DropOrganization(organizationID, appID string) {
 	if e == nil {
 		return
 	}
 	if organizationID != "" {
+		now := e.now()
 		e.tiersMu.Lock()
-		delete(e.tiers, organizationID)
 		e.tierSeq++
+		e.putTierLocked(organizationID, tierSeen{used: now, seq: e.tierSeq, drops: e.tierSeq}, now)
 		e.tiersMu.Unlock()
 		e.changed(store.ScopeOrganization, organizationID)
 	}
@@ -465,21 +484,75 @@ func (e *Enforcer) warm(ctx context.Context, appID string) {
 	}()
 }
 
-// SeeTier updates this process's cached tier for an organization from a proxy JWT and wakes the
-// money loops if the tier changed, so usage attribution, bookings, and standings see it at once.
-func (e *Enforcer) SeeTier(organizationID, tier string) {
+// SeeTier caches an organization's tier from a proxy JWT so policy checks see it immediately.
+// It wakes the balance and limit loops when the tier changes.
+func (e *Enforcer) SeeTier(organizationID, tier string, persisted bool, drops uint64) {
 	if e == nil || organizationID == "" || tier == "" {
 		return
 	}
 	now := e.now()
 	e.tiersMu.Lock()
-	changed := e.tiers[organizationID].tier != tier
-	e.tiers[organizationID] = tierSeen{tier: tier, at: now}
+	current := e.tiers[organizationID]
+	if current.drops != drops {
+		e.tiersMu.Unlock()
+		return
+	}
+	changed := current.tier != tier
 	e.tierSeq++
+	e.putTierLocked(organizationID, tierSeen{
+		tier:        tier,
+		at:          now,
+		used:        now,
+		seq:         e.tierSeq,
+		drops:       current.drops,
+		unpersisted: !persisted,
+	}, now)
 	e.tiersMu.Unlock()
 	if changed {
 		e.money.tierChanged(organizationID)
 	}
+}
+
+func (e *Enforcer) tierCap() int {
+	if e.maxTiers > 0 {
+		return e.maxTiers
+	}
+	return maxCachedTiers
+}
+
+func (e *Enforcer) pruneTiers(now time.Time) {
+	e.tiersMu.Lock()
+	defer e.tiersMu.Unlock()
+	e.pruneTiersLocked(now)
+}
+
+func (e *Enforcer) pruneTiersLocked(now time.Time) {
+	for orgID, entry := range e.tiers {
+		if now.Sub(entry.used) > e.settings.Idle {
+			delete(e.tiers, orgID)
+		}
+	}
+}
+
+func (e *Enforcer) putTierLocked(organizationID string, entry tierSeen, now time.Time) {
+	if _, exists := e.tiers[organizationID]; !exists && len(e.tiers) >= e.tierCap() {
+		e.pruneTiersLocked(now)
+		for len(e.tiers) >= e.tierCap() {
+			var oldestID string
+			var oldestAt time.Time
+			first := true
+			for id, candidate := range e.tiers {
+				if first || candidate.used.Before(oldestAt) {
+					oldestID, oldestAt, first = id, candidate.used, false
+				}
+			}
+			if first {
+				break
+			}
+			delete(e.tiers, oldestID)
+		}
+	}
+	e.tiers[organizationID] = entry
 }
 
 // tier returns an organization's tier from organizations.tier, cached in memory for tierTTL.
@@ -490,24 +563,28 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	now := e.now()
 	e.tiersMu.Lock()
 	seen, known := e.tiers[organizationID]
-	fresh := known && now.Sub(seen.at) < tierTTL
-	seq := e.tierSeq
-	e.tiersMu.Unlock()
-	if fresh {
+	if known && (seen.unpersisted || (!seen.at.IsZero() && now.Sub(seen.at) < tierTTL)) {
+		seen.used = now
+		e.tiers[organizationID] = seen
+		e.tiersMu.Unlock()
 		return seen.tier
 	}
+	beforeSeq := seen.seq
+	e.tiersMu.Unlock()
 	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
+	now = e.now()
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
-	if e.tierSeq != seq {
-		return e.tiers[organizationID].tier
-	}
 	current := e.tiers[organizationID]
+	if current.seq != beforeSeq {
+		return current.tier
+	}
 	if err == nil {
 		current.tier = recorded
 	}
-	current.at = e.now()
-	e.tiers[organizationID] = current
+	current.at = now
+	current.used = now
+	e.putTierLocked(organizationID, current, now)
 	return current.tier
 }
 
@@ -772,6 +849,7 @@ func (e *Enforcer) forget(customerID string) {
 
 // inUse is the decisions used within Idle, by app, dropping the rest.
 func (e *Enforcer) inUse(now time.Time) map[string]decision {
+	e.pruneTiers(now)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	used := make(map[string]decision, len(e.decisions))

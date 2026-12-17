@@ -1709,12 +1709,15 @@ func (s *Server) recordOrganizationTier(ctx context.Context, principal auth.Prin
 	if principal.OrganizationID == "" || principal.OrganizationTier == "" {
 		return
 	}
+	drops := s.policies.TierDrops(principal.OrganizationID)
+	persisted := true
 	if s.store != nil {
 		if err := s.store.Organizations.SetTier(ctx, principal.OrganizationID, principal.OrganizationTier); err != nil {
+			persisted = false
 			s.logger.Error("could not record an organization's tier", "organization", principal.OrganizationID, "error", err)
 		}
 	}
-	s.policies.SeeTier(principal.OrganizationID, principal.OrganizationTier)
+	s.policies.SeeTier(principal.OrganizationID, principal.OrganizationTier, persisted, drops)
 }
 
 // recordEmail keeps the address a backend said its user signs in with (the email claim of its

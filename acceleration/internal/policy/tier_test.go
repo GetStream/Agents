@@ -4,6 +4,7 @@ package policy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // tierReads counts the reads of organizations.tier a store makes.
@@ -129,7 +131,7 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	s.read(enforcer.Enforcer, s.org)
 
 	before := enforcer.front.standings.Load()
-	enforcer.SeeTier(s.org, closedTier)
+	enforcer.SeeTier(s.org, closedTier, true, 0)
 	admitted, err := enforcer.Attribute(s.ctx, s.app)
 	s.Require().NoError(err)
 	s.Equal(closedTier, admitted.OrganizationTier)
@@ -145,17 +147,25 @@ func (s *PolicySuite) TestSeeingATierUpdatesMemoryImmediatelyAndWakesMoneyStandi
 	for len(enforcer.money.kick) > 0 {
 		<-enforcer.money.kick
 	}
-	enforcer.SeeTier("org-untracked-"+uuid.NewString(), openTier)
+	enforcer.SeeTier("org-untracked-"+uuid.NewString(), openTier, true, 0)
 	s.Empty(enforcer.money.kick)
+	(*money)(nil).tierChanged("org")
+	offMoney := &money{
+		settings: Settings{Mode: config.LimitsOff},
+		accounts: map[string]*account{s.org: {}},
+		kick:     make(chan struct{}, 1),
+	}
+	offMoney.tierChanged(s.org)
+	s.Empty(offMoney.kick)
 	enforcer.money.tierChanged("")
 	s.Empty(enforcer.money.kick)
-	enforcer.SeeTier(s.org, closedTier)
+	enforcer.SeeTier(s.org, closedTier, true, 0)
 	s.Empty(enforcer.money.kick)
-	enforcer.SeeTier(s.org, openTier)
+	enforcer.SeeTier(s.org, openTier, true, 0)
 	s.Len(enforcer.money.kick, 1)
 
 	off := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) { settings.Mode = config.LimitsOff })
-	off.SeeTier(s.org, openTier)
+	off.SeeTier(s.org, openTier, true, 0)
 	s.Equal(openTier, off.tier(s.ctx, s.org))
 }
 
@@ -169,7 +179,7 @@ func (s *PolicySuite) TestTierReadDoesNotOverwriteConcurrentSeeTierOrDropOrganiz
 	gotCh := make(chan string, 1)
 	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
 	<-entered
-	t.enforcer.SeeTier(s.org, "tier-b")
+	t.enforcer.SeeTier(s.org, "tier-b", true, t.enforcer.TierDrops(s.org))
 	close(release)
 	s.Equal("tier-b", <-gotCh)
 	readsBefore := t.reads.reads.Load()
@@ -188,12 +198,15 @@ func (s *PolicySuite) TestTierReadDoesNotOverwriteConcurrentSeeTierOrDropOrganiz
 }
 
 func (s *PolicySuite) TestSeeingAnEmptyTierIsANoOp() {
-	(*Enforcer)(nil).SeeTier(s.org, "tier-a")
+	(*Enforcer)(nil).SeeTier(s.org, "tier-a", true, 0)
+	s.Zero((*Enforcer)(nil).TierDrops(s.org))
 	t := s.tiered()
+	s.Zero(t.enforcer.TierDrops(""))
 	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
 	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
-	t.enforcer.SeeTier(s.org, "")
-	t.enforcer.SeeTier("", "tier-b")
+	t.enforcer.SeeTier(s.org, "", true, t.enforcer.TierDrops(s.org))
+	t.enforcer.SeeTier("", "tier-b", true, 0)
+	s.Empty(t.enforcer.knownTier(""))
 	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
 	s.Empty(t.enforcer.tier(s.ctx, ""))
 	s.EqualValues(1, t.reads.reads.Load())
@@ -207,11 +220,142 @@ func (s *PolicySuite) TestSeeTierTierAndDropOrganizationConcurrently() {
 		wg.Add(1)
 		go func() { defer wg.Done(); for i := range 30 { fn(i) } }()
 	}
-	run(func(i int) { t.enforcer.SeeTier(s.org, []string{"tier-a", "tier-b"}[i%2]) })
+	run(func(i int) { t.enforcer.SeeTier(s.org, []string{"tier-a", "tier-b"}[i%2], true, t.enforcer.TierDrops(s.org)) })
 	run(func(int) { s.Contains([]string{"", "tier-a", "tier-b"}, t.enforcer.tier(s.ctx, s.org)) })
 	run(func(int) { t.enforcer.DropOrganization(s.org, "") })
 	run(func(int) { _, _ = t.enforcer.Attribute(s.ctx, s.app) })
 	wg.Wait()
-	t.enforcer.SeeTier(s.org, "tier-final")
+	t.enforcer.SeeTier(s.org, "tier-final", true, t.enforcer.TierDrops(s.org))
 	s.Equal("tier-final", t.enforcer.tier(s.ctx, s.org))
+}
+
+func (s *PolicySuite) TestTierReadIsIsolatedFromOtherOrganizationsSeeTier() {
+	const strictTier = "strict-tier"
+	otherOrg := "org-b-" + uuid.NewString()
+
+	t := s.tiered()
+	hook := &blockSelectTierHook{}
+	t.store.GlobalDB().AddQueryHook(hook)
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: strictTier}))
+
+	entered, release := hook.arm()
+	gotCh := make(chan string, 1)
+	go func() { gotCh <- t.enforcer.tier(s.ctx, s.org) }()
+	<-entered
+	t.enforcer.SeeTier(otherOrg, openTier, true, 0)
+	t.enforcer.DropOrganization(otherOrg, "")
+	close(release)
+	s.Equal(strictTier, <-gotCh)
+	s.Equal(strictTier, t.enforcer.knownTier(s.org))
+
+	s.usage().SetTier(s.T(), usage.Tier{
+		Name: strictTier, FailMode: usage.FailClosed,
+		Limits: usage.Limits{SpendHardLimit: &usage.SpendHardLimit{DailyMicros: new(int64(1))}},
+	})
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	s.usage().Spend(s.T(), s.org, 1)
+
+	db, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = db.Close() })
+	bookHook := &blockSelectTierHook{}
+	db.GlobalDB().AddQueryHook(bookHook)
+	enforcer := s.billedOn(db, mode(config.LimitsEnforce))
+
+	entered, release = bookHook.arm()
+	bookErr := make(chan error, 1)
+	go func() {
+		_, err := enforcer.Book(s.ctx, ownerOf(s.app), 1_000)
+		bookErr <- err
+	}()
+	<-entered
+	enforcer.SeeTier(otherOrg, openTier, true, 0)
+	enforcer.DropOrganization(otherOrg, "")
+	close(release)
+	s.ErrorIs(<-bookErr, ErrSystemLimit)
+}
+
+func (s *PolicySuite) TestSeeTierUnpersistedSurvivesTTLUntilPersistedOrDropped() {
+	const updatedTier = "tier-c"
+	t := s.tiered()
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: openTier}))
+
+	t.enforcer.SeeTier(s.org, closedTier, false, t.enforcer.TierDrops(s.org))
+	t.clock = t.clock.Add(tierTTL)
+	s.Equal(closedTier, t.enforcer.tier(s.ctx, s.org))
+	s.EqualValues(0, t.reads.reads.Load())
+
+	t.enforcer.SeeTier(s.org, closedTier, true, t.enforcer.TierDrops(s.org))
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: updatedTier}))
+	t.clock = t.clock.Add(tierTTL)
+	s.Equal(updatedTier, t.enforcer.tier(s.ctx, s.org))
+
+	t.enforcer.SeeTier(s.org, closedTier, false, t.enforcer.TierDrops(s.org))
+	t.enforcer.DropOrganization(s.org, "")
+	s.Equal(updatedTier, t.enforcer.tier(s.ctx, s.org))
+}
+
+func (s *PolicySuite) TestSeeTierSkipsUpdateWhenDropOrganizationRanAfterSnapshot() {
+	t := s.tiered()
+	drops := t.enforcer.TierDrops(s.org)
+	t.enforcer.DropOrganization(s.org, "")
+	t.enforcer.SeeTier(s.org, openTier, true, drops)
+	s.Empty(t.enforcer.knownTier(s.org))
+}
+
+func (s *PolicySuite) TestEnforcerTiersArePrunedOnIdleAndBoundedUnderLimitsOff() {
+	t := s.tiered()
+	t.enforcer.SeeTier(s.org, openTier, true, 0)
+	activeOrg := "org-active-" + uuid.NewString()
+	t.clock = t.clock.Add(t.enforcer.settings.Idle)
+	t.enforcer.SeeTier(activeOrg, closedTier, true, 0)
+
+	t.enforcer.inUse(t.clock.Add(time.Second))
+	t.enforcer.tiersMu.Lock()
+	_, idlePresent := t.enforcer.tiers[s.org]
+	_, activePresent := t.enforcer.tiers[activeOrg]
+	t.enforcer.tiersMu.Unlock()
+	s.False(idlePresent)
+	s.True(activePresent)
+
+	off := s.newEnforcer(s.store, slog.New(slog.DiscardHandler), func(settings *Settings) {
+		settings.Mode = config.LimitsOff
+		settings.Idle = time.Minute
+	})
+	off.maxTiers = 4
+	clock := time.Now()
+	off.now = func() time.Time { return clock }
+
+	for i := range off.maxTiers + 5 {
+		clock = clock.Add(time.Millisecond)
+		off.SeeTier(fmt.Sprintf("org-cap-%d", i), openTier, true, 0)
+	}
+	off.tiersMu.Lock()
+	s.Len(off.tiers, off.maxTiers)
+	_, oldestPresent := off.tiers["org-cap-0"]
+	_, newestPresent := off.tiers[fmt.Sprintf("org-cap-%d", off.maxTiers+4)]
+	off.tiersMu.Unlock()
+	s.False(oldestPresent)
+	s.True(newestPresent)
+
+	// Updating an existing org at capacity must not evict another entry.
+	off.SeeTier("org-cap-8", closedTier, true, 0)
+	off.tiersMu.Lock()
+	s.Len(off.tiers, off.maxTiers)
+	_, keptPresent := off.tiers["org-cap-5"]
+	off.tiersMu.Unlock()
+	s.True(keptPresent)
+
+	// Idle entries are pruned before active oldest entries when adding a new org at capacity.
+	clock = clock.Add(off.settings.Idle - 2*time.Millisecond)
+	off.SeeTier("org-cap-fresh", openTier, true, 0)
+	clock = clock.Add(3 * time.Millisecond)
+	off.SeeTier("org-cap-after-idle", openTier, true, 0)
+	off.tiersMu.Lock()
+	_, freshStillPresent := off.tiers["org-cap-fresh"]
+	_, afterIdlePresent := off.tiers["org-cap-after-idle"]
+	s.Len(off.tiers, 2)
+	off.tiersMu.Unlock()
+	s.True(freshStillPresent)
+	s.True(afterIdlePresent)
 }
