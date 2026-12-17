@@ -795,7 +795,8 @@ func (s *Server) serveConnectorLaunch(w http.ResponseWriter, r *http.Request) {
 
 // launchOpening is how the launch page of one attempt is handed its token.
 type launchOpening struct {
-	// origin is the opener the page takes the handoff from, empty when it reads its fragment.
+	// origin is the opener the page takes the handoff from. Only a native app's attempt leaves it
+	// empty, since that page reads only its fragment.
 	origin string
 	// returnsToApp is whether the attempt sealed a return_url, which the page's wording follows:
 	// it does not send the person to a dashboard they never used.
