@@ -131,6 +131,23 @@ func (r *ChannelThreads) Get(ctx context.Context, channelID string) (ChannelThre
 	return thread, nil
 }
 
+// GetByKey returns a customer's external thread by its connector, provider unit and thread key,
+// or ErrNoChannelThread.
+func (r *ChannelThreads) GetByKey(ctx context.Context, customerID string, key ChannelThreadKey) (ChannelThread, error) {
+	var thread ChannelThread
+	err := r.store.global.NewSelect().Model(&thread).
+		Where("ct.customer_id = ? AND ct.connector_id = ? AND ct.provider_unit_id = ? AND ct.thread_key = ?",
+			customerID, key.ConnectorID, key.ProviderUnitID, key.ThreadKey).
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChannelThread{}, stack.Wrap(fmt.Errorf("%w: %s %s", ErrNoChannelThread, key.ConnectorID, key.ProviderUnitID))
+	}
+	if err != nil {
+		return ChannelThread{}, stack.Wrap(fmt.Errorf("store: channel thread: %w", err))
+	}
+	return thread, nil
+}
+
 // Linked is whether an external thread of a customer's provider unit is linked to a thread
 // channel already.
 func (r *ChannelThreads) Linked(ctx context.Context, customerID, connectorID, providerUnitID, threadKey string) (bool, error) {

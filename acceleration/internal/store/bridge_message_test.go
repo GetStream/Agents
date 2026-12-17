@@ -146,3 +146,83 @@ func (s *StoreSuite) TestADeletedChatBridgeMessageIsSeenForThreeDays() {
 	s.True(kept)
 	s.False(expired)
 }
+
+func (s *StoreSuite) status(wamid string) string {
+	message, err := s.store.BridgeMessages.Get(s.ctx, "acme-app", wamid)
+	s.Require().NoError(err)
+	return message.Status
+}
+
+func (s *StoreSuite) TestAStatusMovesASentMessageForwardOnly() {
+	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.one", "chat-1")))
+	at := time.Now()
+	set := func(status string) bool {
+		moved, err := s.store.BridgeMessages.SetStatus(s.ctx, "acme-app", "wamid.one", status, at, 0, "")
+		s.Require().NoError(err)
+		return moved
+	}
+
+	s.True(set("read"))
+	s.False(set("delivered"), "a late delivered after read")
+	s.False(set("read"), "the same status again")
+	s.Equal("read", s.status("wamid.one"))
+}
+
+func (s *StoreSuite) TestADeliveredAfterFailedProvesTheMessageArrived() {
+	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.one", "chat-1")))
+
+	moved, err := s.store.BridgeMessages.SetStatus(s.ctx, "acme-app", "wamid.one", "failed", time.Now(), 131026, "Message undeliverable")
+	s.Require().NoError(err)
+	s.True(moved)
+	moved, err = s.store.BridgeMessages.SetStatus(s.ctx, "acme-app", "wamid.one", "delivered", time.Now(), 0, "")
+	s.Require().NoError(err)
+	s.True(moved)
+
+	message, err := s.store.BridgeMessages.Get(s.ctx, "acme-app", "wamid.one")
+	s.Require().NoError(err)
+	s.Equal("delivered", message.Status)
+	s.Zero(message.ErrorCode, "the error of the failed status is cleared")
+}
+
+// Catches a status update that does not filter on the customer.
+func (s *StoreSuite) TestAnotherCustomersStatusMovesNothing() {
+	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.one", "chat-1")))
+
+	moved, err := s.store.BridgeMessages.SetStatus(s.ctx, "other-app", "wamid.one", "read", time.Now(), 0, "")
+	s.Require().NoError(err)
+	s.False(moved)
+	_, err = s.store.BridgeMessages.Get(s.ctx, "other-app", "wamid.one")
+	s.ErrorIs(err, ErrNoBridgeMessage)
+}
+
+func (s *StoreSuite) TestAMessageIsOvertakenByALaterOneToTheSamePersonWithTheStatus() {
+	older, newer, elsewhere := bridgeMessage("wamid.older", "chat-1"), bridgeMessage("wamid.newer", "chat-2"), bridgeMessage("wamid.other", "chat-3")
+	elsewhere.Recipient = "+16505550199"
+	for _, message := range []*BridgeMessage{older, newer, elsewhere} {
+		s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, message))
+	}
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE bridge_messages SET created_at = created_at - interval '1 minute' WHERE wamid = 'wamid.older'")
+	s.Require().NoError(err)
+	_, err = s.store.BridgeMessages.SetStatus(s.ctx, "acme-app", "wamid.newer", "delivered", time.Now(), 0, "")
+	s.Require().NoError(err)
+	_, err = s.store.BridgeMessages.SetStatus(s.ctx, "acme-app", "wamid.other", "read", time.Now(), 0, "")
+	s.Require().NoError(err)
+	stored, err := s.store.BridgeMessages.Get(s.ctx, "acme-app", "wamid.older")
+	s.Require().NoError(err)
+
+	delivered, err := s.store.BridgeMessages.Overtaken(s.ctx, stored, "delivered")
+	s.Require().NoError(err)
+	s.True(delivered)
+	read, err := s.store.BridgeMessages.Overtaken(s.ctx, stored, "read")
+	s.Require().NoError(err)
+	s.False(read, "another person's read message does not overtake it")
+}
+
+func (s *StoreSuite) TestSendsCountsEveryWAMIDOfAChatMessage() {
+	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.one", "chat-1")))
+	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.two", "chat-1")))
+
+	sends, err := s.store.BridgeMessages.Sends(s.ctx, "acme-app", "chat-1")
+	s.Require().NoError(err)
+	s.Equal(2, sends)
+}
