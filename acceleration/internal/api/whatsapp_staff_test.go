@@ -1,0 +1,216 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	bridgev1 "github.com/GetStream/protocol/protobuf/bridge/v1"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// Staff write in a WhatsApp thread channel in Chat, and Chat hands each event to the router over
+// ChatBridge, which queues it; the worker here is the one that acts on the queued events, on the
+// suite's bridge and its Meta.
+
+// staffThread has a person write on the test's number and waits for the agent's answer, so the
+// thread is linked and its window open. It returns the thread and the person's message's id.
+func (s *WhatsAppChannelSuite) staffThread() (store.ChannelThread, string) {
+	person := s.digits()
+	message := s.text(person, "Hi")
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, message)))
+	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(person))
+	s.Require().NoError(err)
+	s.took(1)
+	return thread, message["id"].(string)
+}
+
+// handled has the worker act on one event of thread's channel, as the task Deliver queued.
+func (s *WhatsAppChannelSuite) handled(thread store.ChannelThread, req *bridgev1.DeliverRequest) error {
+	req.ChannelCid = "agent:" + thread.ChannelID
+	payload, err := proto.Marshal(req)
+	s.Require().NoError(err)
+	worker := chatbridge.Worker{
+		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen,
+		Sender: s.bridge.(*channelbridge.Bridge), Logger: slog.New(slog.DiscardHandler),
+	}
+	return worker.HandleChatBridgeDelivery(context.Background(), chatbridgetasks.Deliver{
+		StreamAppPK: thread.StreamAppPK, CustomerID: thread.CustomerID, Request: payload,
+	})
+}
+
+func staffMessage(message *bridgev1.MessageNew) *bridgev1.DeliverRequest {
+	return &bridgev1.DeliverRequest{
+		IdempotencyKey: message.GetMessageId(), OccurredAtMs: time.Now().UnixMilli(),
+		Event: &bridgev1.DeliverRequest_MessageNew{MessageNew: message},
+	}
+}
+
+// sentBody is the JSON of the index-th message Meta took.
+func (s *WhatsAppChannelSuite) sentBody(index int) string {
+	return s.took(index + 1)[index].body
+}
+
+func (s *WhatsAppChannelSuite) TestAStaffMessageIsSentAsTextAndItsWAMIDIsKept() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "We ship it in blue."})))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "text", "text": {"body": "We ship it in blue."}}`, s.sentBody(1))
+	wamid, err := s.store.BridgeMessages.WAMID(context.Background(), s.customerID(), one)
+	s.Require().NoError(err)
+	s.Equal(s.meta.sentID(2), wamid)
+}
+
+// The WhatsApp send carries text alone, so an attachment is its link after the text.
+func (s *WhatsAppChannelSuite) TestAStaffMessagesAttachmentsAreLinksAfterItsText() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Here it is", Attachments: []*bridgev1.Attachment{
+		{Type: "image", Url: "https://cdn.example/blue.jpg", MimeType: "image/jpeg"},
+		{Type: "file", Url: "https://cdn.example/sizes.pdf", MimeType: "application/pdf"},
+	}})))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "text", "text": {"body": "Here it is\n\nhttps://cdn.example/blue.jpg\nhttps://cdn.example/sizes.pdf"}}`, s.sentBody(1))
+}
+
+func (s *WhatsAppChannelSuite) TestAStaffReplyQuotesThePersonsWhatsAppMessageAndCarriesTheCallbackData() {
+	one := s.utils.uuid()
+	thread, person := s.staffThread()
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{
+		MessageId: one, Text: "Yes", ReplyToMessageId: thread.ChannelID + "-" + person, CallbackData: "ticket-7",
+	})))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "text", "text": {"body": "Yes"}, "context": {"message_id": "`+person+`"},
+		"biz_opaque_callback_data": "ticket-7"}`, s.sentBody(1))
+}
+
+func (s *WhatsAppChannelSuite) TestAStaffReplyToAStaffMessageQuotesItsWAMID() {
+	one, two := s.utils.uuid(), s.utils.uuid()
+	thread, _ := s.staffThread()
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "One"})))
+	s.took(2)
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: two, Text: "Two", ReplyToMessageId: one})))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "text", "text": {"body": "Two"}, "context": {"message_id": "`+s.meta.sentID(2)+`"}}`, s.sentBody(2))
+}
+
+func (s *WhatsAppChannelSuite) TestAStaffReactionIsSentAndTakenBack() {
+	thread, person := s.staffThread()
+	reaction := func(key string, removed bool) *bridgev1.DeliverRequest {
+		return &bridgev1.DeliverRequest{IdempotencyKey: key, Event: &bridgev1.DeliverRequest_MessageReaction{
+			MessageReaction: &bridgev1.MessageReaction{MessageId: thread.ChannelID + "-" + person, Emoji: "👍", Removed: removed},
+		}}
+	}
+
+	s.Require().NoError(s.handled(thread, reaction(s.utils.uuid(), false)))
+	s.Require().NoError(s.handled(thread, reaction(s.utils.uuid(), true)))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": "👍"}}`, s.sentBody(1))
+	s.JSONEq(`{"messaging_product": "whatsapp", "recipient_type": "individual", "to": "+`+thread.ThreadKey+`",
+		"type": "reaction", "reaction": {"message_id": "`+person+`", "emoji": ""}}`, s.sentBody(2))
+}
+
+func (s *WhatsAppChannelSuite) TestAStaffReadMarksThePersonsMessageRead() {
+	thread, person := s.staffThread()
+
+	s.Require().NoError(s.handled(thread, &bridgev1.DeliverRequest{IdempotencyKey: s.utils.uuid(), Event: &bridgev1.DeliverRequest_MessageRead{
+		MessageRead: &bridgev1.MessageRead{UserId: "staff", LastReadMessageId: thread.ChannelID + "-" + person},
+	}}))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "status": "read", "message_id": "`+person+`"}`, s.sentBody(1))
+}
+
+func (s *WhatsAppChannelSuite) TestStaffTypingMarksThePersonsLatestMessageReadWithTheIndicator() {
+	thread, person := s.staffThread()
+
+	s.Require().NoError(s.bridge.(*channelbridge.Bridge).SendTyping(context.Background(), thread))
+
+	s.JSONEq(`{"messaging_product": "whatsapp", "status": "read", "message_id": "`+person+`",
+		"typing_indicator": {"type": "text"}}`, s.sentBody(1))
+}
+
+// Catches a MessageNew sent although its delete came first, while it waited in the queue.
+func (s *WhatsAppChannelSuite) TestAStaffMessageDeletedBeforeItsSendIsNotSent() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+	_, err := s.store.DeliveriesSeen.First(context.Background(), store.DeliveryScopeChatBridgeDeleted,
+		strconv.FormatInt(thread.StreamAppPK, 10)+":"+one)
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Oops"})))
+
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+}
+
+// Catches a send to a channel Chat froze after the event was queued.
+func (s *WhatsAppChannelSuite) TestAStaffMessageInAFrozenChannelIsNotSent() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+	s.Require().NoError(s.store.ChannelThreads.SetClosed(context.Background(), thread.ChannelID, time.Now()))
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Closed"})))
+
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+}
+
+// Meta refuses free text past the 24-hour window, so it is not sent, and the task ends.
+func (s *WhatsAppChannelSuite) TestAStaffMessagePastTheWindowIsNotSent() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+	s.pastTheWindow(thread.ChannelID)
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Late"})))
+
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
+}
+
+func (s *WhatsAppChannelSuite) TestAStaffMessageToAPersonWhoOptedOutIsNotSentAndIsLogged() {
+	one := s.utils.uuid()
+	thread, _ := s.staffThread()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "STOP")))
+	s.took(2)
+
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Still there?"})))
+
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
+	s.Contains(s.logged.String(), "dropped a reply to a thread whose person opted out")
+}
+
+// Catches a send counted as in order although Chat wrote a later message of the channel first.
+func (s *WhatsAppChannelSuite) TestAStaffMessageOlderThanTheLastSentIsStillSent() {
+	one, two := s.utils.uuid(), s.utils.uuid()
+	thread, _ := s.staffThread()
+	now := time.Now()
+	newer := staffMessage(&bridgev1.MessageNew{MessageId: two, Text: "Second"})
+	newer.OccurredAtMs = now.UnixMilli()
+	older := staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "First"})
+	older.OccurredAtMs = now.Add(-time.Second).UnixMilli()
+
+	s.Require().NoError(s.handled(thread, newer))
+	s.Require().NoError(s.handled(thread, older))
+
+	sent := s.took(3)
+	s.Equal([]string{"Second", "First"}, []string{sent[1].text, sent[2].text})
+	stored, err := s.store.ChannelThreads.Get(context.Background(), thread.ChannelID)
+	s.Require().NoError(err)
+	s.Equal(now.UnixMilli(), stored.BridgeSentAt.UnixMilli(), "the newest sent time stays")
+}
