@@ -102,6 +102,36 @@ func (s *ConnectionProxySuite) refusedCall(as *testClient, id string) (int, Erro
 	return status, answered.Error
 }
 
+// A call on a connection whose internal connector the app no longer sees answers as an unknown
+// connector does, and is not sent.
+func (s *ConnectionProxySuite) TestADirectCallOfAConnectionToAConnectorTheAppNoLongerSeesIsNotFoundAndNotSent() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.connector("internal: true\n")
+	id := s.connected(connector, bearer.Name)
+	s.dropInternalConnectors()
+	before := s.hits.Load()
+
+	status, failure := s.refusedCall(s.serverClient, id)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(connectorNotFound(connector), failure)
+	s.Equal(before, s.hits.Load())
+}
+
+// The control: a connector that cannot be read because the store failed is no unknown connector, so
+// the call still answers 500 and is not sent.
+func (s *ConnectionProxySuite) TestADirectCallWhoseConnectorCannotBeReadAnswersInternalErrorAndIsNotSent() {
+	id := s.connected(s.connector(""), bearer.Name)
+	before := s.hits.Load()
+	s.failFirstQueries(definitionsTable, 1)
+
+	status, failure := s.refusedCall(s.serverClient, id)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
+	s.Equal(before, s.hits.Load())
+}
+
 // A call refused for its owner is not sent, so it spends none of the connector's cap.
 func (s *ConnectionProxySuite) TestADirectCallOfAConnectionTheConnectorNoLongerTakesIsNotCounted() {
 	owner := s.data.createUser()

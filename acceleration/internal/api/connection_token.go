@@ -78,6 +78,8 @@ func (s *Server) exportConnectionToken(ctx context.Context, request *connectionR
 			quote.Value(connection.ID)))
 	case errors.Is(err, resolver.ErrTemporarilyUnavailable):
 		return nil, unavailable("the provider cannot renew the credential now: try again later")
+	case errors.Is(err, store.ErrNoConnectorDefinition):
+		return nil, unseenConnector(err, connection.ConnectorID)
 	case err != nil:
 		return nil, keyFault(ctx, err)
 	}

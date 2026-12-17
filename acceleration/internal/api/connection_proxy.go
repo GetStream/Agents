@@ -110,7 +110,7 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	manifest, err := s.connectionManifest(ctx, connection, connection.DefinitionRevision)
 	if err != nil {
-		writeHandError(w, r, err)
+		writeHandError(w, r, unseenConnector(err, connection.ConnectorID))
 		return
 	}
 	// A session and a consent refuse this connection, so a direct call refuses it too.

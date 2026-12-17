@@ -292,7 +292,7 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	// One read of the latest definition serves this check and the revision move below.
 	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
 	if err != nil {
-		return nil, err
+		return nil, unseenConnector(err, connection.ConnectorID)
 	}
 	if err := ownerTakenBy(latest, connection); err != nil {
 		return nil, err

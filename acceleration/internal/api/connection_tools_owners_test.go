@@ -99,26 +99,40 @@ func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLon
 	s.Equal("the router cannot validate the connection because of an internal error: try again later", validation.Error)
 }
 
-// A token saved for a connection whose internal connector the app no longer sees answers as it did
-// before the owner rule: a 500, and the saved token stays as it was.
-func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+// A token saved for a connection whose internal connector the app no longer sees answers as an
+// unknown connector does, and the saved token stays as it was.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLongerSeesIsNotFound() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	id := s.connectionTo(s.internalConnector())
+	connector := s.internalConnector()
+	id := s.connectionTo(connector)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.dropInternalConnectors()
 
 	stored := s.stored(id)
 
-	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(2, s.token))
+	status, failure := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(2, s.token))
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(connectorNotFound(connector), failure)
+	after := s.stored(id)
+	s.Equal(stored.Revision, after.Revision)
+	s.Equal(stored.DefinitionRevision, after.DefinitionRevision)
+	s.Equal(stored.Status, after.Status)
+}
+
+// The control: a connector that cannot be read because the store failed is no unknown connector, so
+// a token put still answers 500.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatCannotBeReadAnswersInternalError() {
+	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
+	revision := s.get(id).Revision
+	s.failFirstQueries(definitionsTable, 1)
+
+	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(revision, s.token))
 
 	s.Equal(http.StatusInternalServerError, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	s.Equal(internalFailure, answered.Error)
-	after := s.stored(id)
-	s.Equal(stored.Revision, after.Revision)
-	s.Equal(stored.DefinitionRevision, after.DefinitionRevision)
-	s.Equal(stored.Status, after.Status)
 }
 
 // A token saved again reads the connector's latest definition once, for the owner rule and for

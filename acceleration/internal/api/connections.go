@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -779,6 +780,12 @@ func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string,
 // of the app.
 func unknownConnector(id string) APIError {
 	return invalidRequest(fmt.Sprintf("the connector with ID %q does not exist", quote.Value(id))).Because("no such connector")
+}
+
+// unseenConnector answers a missing definition as an unknown connector, since an app that lost
+// internal_connectors no longer sees an internal connector it still has connections to.
+func unseenConnector(err error, connectorID string) error {
+	return apierr.UnknownOr(err, store.ErrNoConnectorDefinition, apierr.ConnectorNotFound(quote.Value(connectorID)))
 }
 
 // ownerNotAllowed refuses a new connection whose owner type the connector's manifest does not

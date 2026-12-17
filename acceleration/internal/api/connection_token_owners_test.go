@@ -119,16 +119,18 @@ func (s *ConnectionTokenSuite) appConnectionDueForRenewal() (connector, id strin
 	return connector, id
 }
 
-// An export of a connection whose internal connector the app no longer sees answers as it did
-// before the owner rule: a scheme that does not export is still a 403, and one that does is a 500.
-func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+// An export of a connection whose internal connector the app no longer sees answers as before for
+// a scheme that does not export (a 403), and as an unknown connector does for one that does.
+func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLongerSeesAnswersForItsScheme() {
 	for scheme, want := range map[string]struct {
 		status int
-		error  ErrorDetail
+		error  func(connector string) ErrorDetail
 	}{
-		bearer.Name: {http.StatusForbidden, ErrorDetail{Type: ErrorTypePermission, Code: errcode.Forbidden, DocURL: "https://getstream.io/agents/docs/api/errors/#forbidden",
-			Message: `the token of a connection with the auth scheme "bearer" cannot be exported`}},
-		apikey.Name: {http.StatusInternalServerError, internalFailure},
+		bearer.Name: {http.StatusForbidden, func(string) ErrorDetail {
+			return ErrorDetail{Type: ErrorTypePermission, Code: errcode.Forbidden, DocURL: "https://getstream.io/agents/docs/api/errors/#forbidden",
+				Message: `the token of a connection with the auth scheme "bearer" cannot be exported`}
+		}},
+		apikey.Name: {http.StatusNotFound, connectorNotFound},
 	} {
 		s.Run(scheme, func() {
 			s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
@@ -149,7 +151,7 @@ func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLong
 			status, failure := s.refusedExport(id)
 
 			s.Equal(want.status, status)
-			s.Equal(want.error, failure)
+			s.Equal(want.error(connector), failure)
 			s.Empty(s.exports(id))
 		})
 	}
