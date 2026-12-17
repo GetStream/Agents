@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
@@ -539,6 +541,19 @@ func (s *Server) readHeldCredentials(ctx context.Context, connection store.Conne
 // (resolver.go), which covers two such requests. Unverified, not measured.
 const revokeTimeout = 30 * time.Second
 
+// revokeConcurrency bounds how many grant revocations run at once during a delete, so a batch
+// finishes within revokeTimeout without opening unbounded outbound requests or database queries.
+const revokeConcurrency = 8
+
+// revokeBudget returns the configured revoke timeout, or revokeTimeout when a Server literal left
+// it zero.
+func (s *Server) revokeBudget() time.Duration {
+	if s.revokeTimeout > 0 {
+		return s.revokeTimeout
+	}
+	return revokeTimeout
+}
+
 // revokeAtProvider asks the provider to revoke the grant held names (RFC 7009 for
 // oauth2_code), when the manifest revision it was connected on says revoke_on_delete
 // (AI-1544): one the router is dropping, as after says, a connection's delete, its user's, a
@@ -548,8 +563,14 @@ const revokeTimeout = 30 * time.Second
 // it can never revoke them later, so a caller that hangs up must not cancel it. It says
 // whether the provider revoked the grant.
 func (s *Server) revokeAtProvider(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
 	defer cancel()
+	return s.revokeOne(ctx, connection, held, after)
+}
+
+// revokeOne revokes one grant within ctx and logs any failure, so single and batched revokes
+// share one revocation and logging path.
+func (s *Server) revokeOne(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
 	revoked, err := s.revokeHeld(ctx, connection, held)
 	if err != nil {
 		s.logger.Error("could not revoke a grant at the provider", "after", after, "connection", connection.ID,
@@ -617,13 +638,44 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 	return held, errors.Join(unread...)
 }
 
-// revokeGrants revokes at the provider each of connections revocableGrants read, as
-// revokeAtProvider, one after another, and is those the provider revoked. One it did not read
-// holds nothing to revoke.
+// revokeGrants revokes at the provider each of connections revocableGrants read, concurrently up
+// to revokeConcurrency within one shared revokeTimeout budget, and returns those the provider
+// revoked. One it did not read holds nothing to revoke.
 func (s *Server) revokeGrants(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState, after string) []store.ConnectorConnection {
+	if len(held) == 0 {
+		return nil
+	}
+	// Detached: once the router drops tokens or begins deleting a client or connector, caller
+	// cancellation must not leave remaining grants active at the provider.
+	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
+	defer cancel()
+
+	revokedMask := make([]bool, len(connections))
+	var group errgroup.Group
+	group.SetLimit(revokeConcurrency)
+	for i, connection := range connections {
+		cred := held[connection.ID]
+		if cred.Credentials.Scheme == "" {
+			continue
+		}
+		group.Go(func() error {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					s.logger.Error("a grant revoke panicked", "after", after, "connection", connection.ID,
+						"connector", connection.ConnectorID, "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+				}
+			}()
+			if s.revokeOne(batchCtx, connection, cred, after) {
+				revokedMask[i] = true
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+
 	var revoked []store.ConnectorConnection
-	for _, connection := range connections {
-		if s.revokeAtProvider(ctx, connection, held[connection.ID], after) {
+	for i, connection := range connections {
+		if revokedMask[i] {
 			revoked = append(revoked, connection)
 		}
 	}
