@@ -214,6 +214,8 @@ type Enforcer struct {
 	tiers   map[string]tierSeen
 	// tierSeq generates monotonic per-organization versions so older reads or canceled updates never overwrite newer ones.
 	tierSeq uint64
+	// evictedDrop tracks the highest drop generation removed from tiers so evicted tombstones still reject older claims.
+	evictedDrop uint64
 	// maxTiers caps cached tiers; zero uses maxCachedTiers.
 	maxTiers int
 	// now is the clock the tiers are kept by.
@@ -427,7 +429,10 @@ func (e *Enforcer) TierDrops(organizationID string) uint64 {
 	}
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
-	return e.tiers[organizationID].drops
+	if seen, known := e.tiers[organizationID]; known {
+		return seen.drops
+	}
+	return e.evictedDrop
 }
 
 // DropOrganization clears cached tier and decisions for an organization after a management update.
@@ -492,10 +497,19 @@ func (e *Enforcer) SeeTier(organizationID, tier string, persisted bool, drops ui
 	}
 	now := e.now()
 	e.tiersMu.Lock()
-	current := e.tiers[organizationID]
-	if current.drops != drops {
+	current, known := e.tiers[organizationID]
+	if known {
+		if current.drops != drops {
+			e.tiersMu.Unlock()
+			return
+		}
+	} else if e.evictedDrop > drops {
 		e.tiersMu.Unlock()
 		return
+	}
+	keptDrops := current.drops
+	if !known {
+		keptDrops = e.evictedDrop
 	}
 	changed := current.tier != tier
 	e.tierSeq++
@@ -504,7 +518,7 @@ func (e *Enforcer) SeeTier(organizationID, tier string, persisted bool, drops ui
 		at:          now,
 		used:        now,
 		seq:         e.tierSeq,
-		drops:       current.drops,
+		drops:       keptDrops,
 		unpersisted: !persisted,
 	}, now)
 	e.tiersMu.Unlock()
@@ -526,10 +540,17 @@ func (e *Enforcer) pruneTiers(now time.Time) {
 	e.pruneTiersLocked(now)
 }
 
+func (e *Enforcer) deleteTierLocked(organizationID string) {
+	if victim := e.tiers[organizationID]; victim.drops > e.evictedDrop {
+		e.evictedDrop = victim.drops
+	}
+	delete(e.tiers, organizationID)
+}
+
 func (e *Enforcer) pruneTiersLocked(now time.Time) {
 	for orgID, entry := range e.tiers {
 		if now.Sub(entry.used) > e.settings.Idle {
-			delete(e.tiers, orgID)
+			e.deleteTierLocked(orgID)
 		}
 	}
 }
@@ -549,7 +570,7 @@ func (e *Enforcer) putTierLocked(organizationID string, entry tierSeen, now time
 			if first {
 				break
 			}
-			delete(e.tiers, oldestID)
+			e.deleteTierLocked(oldestID)
 		}
 	}
 	e.tiers[organizationID] = entry
@@ -569,15 +590,27 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 		e.tiersMu.Unlock()
 		return seen.tier
 	}
+	if known {
+		seen.used = now
+		e.tiers[organizationID] = seen
+	}
 	beforeSeq := seen.seq
+	beforeDrops := max(seen.drops, e.evictedDrop)
 	e.tiersMu.Unlock()
 	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
 	now = e.now()
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
-	current := e.tiers[organizationID]
-	if current.seq != beforeSeq {
-		return current.tier
+	current, stillKnown := e.tiers[organizationID]
+	if stillKnown {
+		if current.seq != beforeSeq || current.drops > beforeDrops {
+			return current.tier
+		}
+	} else {
+		if e.evictedDrop > beforeDrops {
+			return ""
+		}
+		current.drops = e.evictedDrop
 	}
 	if err == nil {
 		current.tier = recorded
