@@ -198,7 +198,7 @@ func registerAsyncTasks(reg *tasks.Registry, deps asyncTaskDeps) {
 		filestasks.Register(reg, filestasks.Deps{Reader: deps.uploads})
 	}
 	if deps.bridge != nil {
-		bridgetasks.Register(reg, bridgetasks.Deps{Sender: deps.bridge})
+		bridgetasks.Register(reg, bridgetasks.Deps{Sender: deps.bridge, Statuses: deps.bridge})
 	}
 	if deps.mcpEvents != nil {
 		mcptasks.Register(reg, mcptasks.Deps{Runner: deps.mcpEvents})
