@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -88,7 +87,9 @@ func (s *ConsentSuite) TestCalcomDiscoversItsServerFromTheMCPEndpointAndAsksForN
 
 func (s *ConsentSuite) TestCalcomSignsInWithTheRoutersClientMetadataDocumentAndRegistersNothing() {
 	srv := fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
-	clientID := s.serveClientMetadata(srv)
+	clientID, _ := srv.ServeClientMetadata(func(clientID string) any {
+		return oauth2code.ClientMetadataDocument(clientID, []string{fakeprovider.RedirectURI})
+	})
 	resolved := s.atFake(srv, s.resolve("calcom", nil))
 	scheme := s.schemeWithMetadataURL(srv, clientID)
 
@@ -881,20 +882,6 @@ func (s *ConsentSuite) schemeWithMetadataURL(srv *fakeprovider.Server, metadataU
 	scheme, err := oauth2code.New(oauth2code.Config{HTTP: srv.Client(), PublicEndpoint: loopbackOrPublic, ClientMetadataURL: metadataURL})
 	s.Require().NoError(err)
 	return scheme
-}
-
-// serveClientMetadata serves the router's client metadata document over https for srv to fetch,
-// and returns its URL, which is the client_id.
-func (s *ConsentSuite) serveClientMetadata(srv *fakeprovider.Server) string {
-	var clientID string
-	document := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(oauth2code.ClientMetadataDocument(clientID, []string{fakeprovider.RedirectURI}))
-	}))
-	s.T().Cleanup(document.Close)
-	clientID = document.URL + "/oauth/client-metadata.json"
-	srv.FetchClientMetadataWith(document.Client())
-	return clientID
 }
 
 func (s *ConsentSuite) scheme(srv *fakeprovider.Server, clients oauth2code.ClientLookup) *oauth2code.Scheme {
