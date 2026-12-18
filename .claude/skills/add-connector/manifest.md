@@ -67,12 +67,12 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
    (`SKILL.md`) blocks the merge: probe it.
 6. **Stream's own OAuth client** (only if `client.registration` lists `operator`): set
    `client.env: <ENV>`. The deployment reads `<ENV>_MCP_CLIENT_ID` and
-   `<ENV>_MCP_CLIENT_SECRET` (and `<ENV>_MCP_SIGNING_SECRET` when operator events are
-   verified). Add them to `acceleration/README.md`, «Configuration». The app lives in a
-   company account, not a person's, with one client for each environment. Register
-   `<ROUTER_PUBLIC_URL>/v1/agents/connectors/oauth/callback` of every environment in it,
-   provision the secrets in every deployed environment (both the router and the async worker),
-   and write a rotation runbook if the provider expires client secrets.
+   `<ENV>_MCP_CLIENT_SECRET` (plus `<ENV>_MCP_SIGNING_SECRET` and `<ENV>_MCP_APP_ID` when
+   operator events or provider-app links are used). Add them to `acceleration/README.md`,
+   «Configuration». The app lives in a company account, not a person's, with one client for
+   each environment. Register `<ROUTER_PUBLIC_URL>/v1/agents/connectors/oauth/callback` for
+   each environment in that app. Provision the secrets in every deployed environment, and
+   write a rotation runbook if the provider expires client secrets.
 7. **A consent test.** Every OAuth built-in has a passing consent test in
    `providers/consent_test.go` for its main sign-in path (not only a refusal test). It runs
    `oauth2_code` against `internal/connectors/fakeprovider`, with the manifest's own endpoints
@@ -107,7 +107,8 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
   `channel.verifier.secret`) needs every reader of the old comparison changed, including the
   catalog reader (`toConnector` in `internal/api/connectors.go`) and OAuth client validation
   (`internal/api/oauth_clients.go`; see #3343, #3352, #3407). A change to `schemes` also
-  reaches `internal/session/connector_login.go`, the consent a chat asks for (#3432).
+  affects `internal/session/connector_login.go`, which starts an in-conversation consent
+  (#3432).
 - **Count what the change reaches.** A change to `client.registration`, `sensitive` or `owners`
   can stop existing connections or configs. Count them read-only on staging and prod before the
   merge, and list them in the PR. When a revision drops `operator`, the `<ENV>_MCP_*` variables

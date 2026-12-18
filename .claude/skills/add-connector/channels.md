@@ -5,11 +5,13 @@ answers them. Copy `whatsapp.yaml`, and read `internal/channelbridge/AGENTS.md`.
 `client.registration` of `slack_bot.yaml` (`manifest.md`).
 
 - **A new messaging channel needs Go code too.** A manifest alone does not route a new
-  channel. Each channel connector is wired in `internal/channelbridge/bridge.go` (episode
-  source, contact lookup, opt-outs, reply window), `internal/api/threadhooks.go`
-  (`personalThreads`), and `internal/channels/` (provider and metering where used). `managed`
-  registration (`PUT /v1/agents/connectors/{id}/provider-app`) is wired only for `slack_bot`
-  (`internal/api/connector_provider_apps.go`). Talk to the router owners before you start.
+  channel. Every channel connector is wired in `internal/channelbridge/bridge.go` (episode
+  source, contact lookup, opt-outs, reply window). Personal-thread channels such as SMS,
+  WhatsApp, and iMessage also wire into `internal/api/threadhooks.go` (`personalThreads`) and
+  `internal/channels/` (provider and metering). `managed` registration
+  (`PUT /v1/agents/connectors/{id}/provider-app`) is backed by `internal/connectors/slackapps`
+  for Slack apps only (`internal/api/connector_provider_apps.go`; `slack_bot` is the only
+  built-in that uses it). Talk to the router owners before you start.
 - **Every message type.** List each type in the provider's webhook reference: text, a photo
   with a caption, a video, a document, a button tap. Write a `messages` rule for each type the
   agent answers, and test each one. Put a second type in `messages.also`, with its own match
@@ -23,8 +25,8 @@ answers them. Copy `whatsapp.yaml`, and read `internal/channelbridge/AGENTS.md`.
   connection. Never let an unverified channel sender invoke a per-user OAuth connection.
 - **Webhook replay protection.** Check whether the provider signs a timestamp (like Slack's
   `X-Slack-Request-Timestamp` with `max_age`) or only the body (like Meta's
-  `X-Hub-Signature-256`, which relies on delivery deduplication). Record how replays are
-  stopped.
+  `X-Hub-Signature-256`). Body-only signatures rely on delivery deduplication. Record how
+  replays are stopped.
 - **The order of setup.** The provider checks the events URL at once, so the router must hold
   the signing secret first. Put the client and the `provider_app` before you set the URL at
   the provider.

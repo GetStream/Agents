@@ -16,9 +16,9 @@ code. These do.
 - **A new value a person must enter** (an input, a client field): check that
   `connections create --input` or `connectors client set` takes it, and that the CLI prints
   every URL the person must give the provider (redirect URI, events URL). If the connector
-  uses `provider_app` events URLs, `scopes.narrowable`, or OAuth reconnect in place, check
-  whether the CLI supports it natively or still requires `getstream agents api`, and file a
-  follow-up ticket when a gap affects the new connector.
+  uses `provider_app` events URLs, `scopes.narrowable`, or in-place OAuth reconnect, check
+  whether the CLI supports each feature natively or still requires `getstream agents api`.
+  File a follow-up ticket when a gap affects the new connector.
 - Follow the `cli` skill. CLI PRs go to `main`.
 
 ## The dashboard (GetStream/volt-dashboard)
@@ -54,9 +54,3 @@ connector page the change touches under `content/docs/agents/connectors/`: `cata
 it can and cannot do, and what to check when it fails. Show only CLI commands and server SDK
 calls, never raw HTTP. Run the documented CLI commands against staging or prod, write only
 what the live check (`verification.md`) showed, and merge the docs after it.
-
-## Recurring audit checks
-
-If the connector adds a new registration method, auth scheme, input type or validation rule,
-update the team's recurring connector audit checklist so regressions are caught on future
-runs.

@@ -26,7 +26,6 @@ line when a connector teaches something new. Read it before you start.
 | salesforce | Dropping a scheme and its input caused 500s on next consent and marked valid sign-ins outdated | #3418, #3432 |
 | metabase | A bad host input answered 500 instead of 400 naming the host | #3089 |
 | slack | Turning on `sensitive: true` and `owners: [user]` later broke existing agent configs that used wildcards or app connections | #3357 |
-| cli | `agents sync` printed raw Go maps for connector drift and `connectors client set` leaked raw API field names | GetStream/cli#246 |
 
 After one connector fails, check every connector with the same setting: the same registration,
 the same scheme, the same kind of token.

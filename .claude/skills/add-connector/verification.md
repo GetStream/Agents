@@ -28,7 +28,7 @@ connection id, and what you saw. No token, secret or handoff URL.
 | V10 | A config that grants a write tool with no `require_approval` is refused | `sensitive: true` |
 | V11 | Deleting the connection revokes the grant at the provider | `revoke_on_delete: true` |
 | V12 | Each message type, the signature check and the uninstall event (`channels.md`) | A channel |
-| V13 | The whole life of a connection through the CLI, in a normal browser: create, consent, list tools, bind, call, update or replace (OAuth reconnect in CLI currently replaces the connection via delete and create), and delete. Repeat through the dashboard, including in-place Reconnect. Cross-check both ways: create a connection in one interface, then inspect, bind and delete it in the other. Deleting a bound connection or custom connector answers 409 naming the agent before unbinding or `--force` | Always |
+| V13 | Run a connection's full lifecycle through the CLI in a normal browser: create, consent, list tools, bind, call, update or replace (OAuth reconnect in the CLI currently replaces the connection via delete and create), and delete. Repeat those steps in the dashboard, including in-place Reconnect. Cross-check both ways: create a connection in one interface, then inspect, bind, and delete it in the other. Deleting a bound connection answers 409 until you unbind it or pass `--force`; deleting a bound custom connector answers 409 naming the connection or agent config | Always |
 | V14 | V1, V2 and V4 on prod with the test app | Every built-in |
 
 Start the router locally first if you need to debug (`dashboard` skill), then move to
