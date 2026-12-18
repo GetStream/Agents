@@ -346,23 +346,38 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 
 // More first calls than one standings call asks about arrive while every batch is being read.
 // The next batch reads one call's worth and leaves the rest to batches of their own, read beside
-// it, so the last standing lands as soon as the first.
+// it, so the last standing lands as soon as the first. The money loop's own read is held up, so
+// only the first standings can land in time.
 func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.holdMoneyLoop(enforcer, hold)
 	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
-	early := s.fundedOnClosedTier(firstBatches)
+	slots := cap(enforcer.money.standingSlots)
+	early := s.fundedOnClosedTier(slots)
 	burst := s.fundedOnClosedTier(3*standingsChunk + standingsChunk/2)
 
 	var refused atomic.Int64
 	var wg sync.WaitGroup
-	wg.Go(func() { refused.Add(s.refusedFirstCalls(enforcer, early, 50*time.Millisecond)) })
+	wg.Go(func() { refused.Add(s.refusedFirstCalls(enforcer, early, 30*time.Millisecond)) })
 	// Every slot is taken by the early calls' batches by then, so the burst gathers in one queue.
-	time.Sleep(time.Duration(firstBatches) * 50 * time.Millisecond)
+	time.Sleep(time.Duration(slots) * 30 * time.Millisecond)
 	refused.Add(s.refusedFirstCalls(enforcer, burst, 0))
 	wg.Wait()
 
 	s.Zero(refused.Load(), "every funded first call is admitted")
+}
+
+// Eight batches of first standings are read at once: with seven hung, the next first call still
+// has its standing read in time.
+func (s *PolicySuite) TestEightBatchesOfFirstStandingsAreReadAtOnce() {
+	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.hangStandingSlots(enforcer, 7)
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
 }
 
 // First calls of new organizations keep arriving while every slot is busy. They wait for the next
@@ -542,9 +557,9 @@ func (s *PolicySuite) holdMoneyLoop(enforcer *reading, hold *tierHold) {
 	s.eventually(func() bool { return hold.holding.Load() > held }, 5*time.Second, 5*time.Millisecond, "the money loop's read is held")
 }
 
-// fillStandingSlots takes every slot of first standings with a batch whose tier read hangs.
-func (s *PolicySuite) fillStandingSlots(enforcer *reading) {
-	for range firstBatches {
+// hangStandingSlots takes that many slots of first standings with a batch whose tier read hangs.
+func (s *PolicySuite) hangStandingSlots(enforcer *reading, slots int) {
+	for range slots {
 		org := "hung-org-" + uuid.NewString()
 		s.joinTier(unjoined{}, "", org, closedTier)
 		enforcer.money.askStanding(org)
@@ -558,7 +573,7 @@ func (s *PolicySuite) fillStandingSlots(enforcer *reading) {
 func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
 	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
-	s.fillStandingSlots(enforcer)
+	s.hangStandingSlots(enforcer, cap(enforcer.money.standingSlots))
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
@@ -573,7 +588,7 @@ func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
 // of FirstRead.
 func (s *PolicySuite) TestAFirstCallWaitingForASlotAnswersOnceTheEnforcerCloses() {
 	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
-	s.fillStandingSlots(enforcer)
+	s.hangStandingSlots(enforcer, cap(enforcer.money.standingSlots))
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 	answered := make(chan time.Time, 1)
 	go func() {

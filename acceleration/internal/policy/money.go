@@ -136,7 +136,9 @@ const (
 	firstWindow  = 15 * time.Millisecond
 	firstBatches = 4
 	// recheckTimeout bounds the wait for live standing reads before refusing with no credit,
-	// and recheckConcurrency bounds how many run at once.
+	// and recheckConcurrency bounds how many run at once: rechecks, and batches of first
+	// standings apart. A steady stream of first calls starts a small batch every window, so too
+	// few slots make the next call wait a whole read for one.
 	recheckTimeout     = time.Second
 	recheckConcurrency = 8
 	// passTimeout bounds one pass of any loop.
@@ -403,7 +405,7 @@ func (m *money) start(e *Enforcer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx, m.cancel = ctx, cancel
 	m.firstSlots = make(chan struct{}, firstBatches)
-	m.standingSlots = make(chan struct{}, firstBatches)
+	m.standingSlots = make(chan struct{}, recheckConcurrency)
 	m.recheckSlots = make(chan struct{}, recheckConcurrency)
 	enforcers.Store(e, struct{}{})
 	m.loops.Add(5)
