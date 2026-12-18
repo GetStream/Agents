@@ -622,9 +622,8 @@ func (s *AuthorizationsSuite) beforeQueryOnce(value string, run func()) {
 	s.T().Cleanup(func() { s.beforeQuery.step.Store(nil) })
 }
 
-// grantReads runs act on the context of each query matching marker while it is set, so a test can
-// hold or fail that query. onGrantRead matches only the custom connector's grant read, so the store
-// delete's own queries stay untouched.
+// grantReads runs the active hook's act on the context of any query containing marker, so a test
+// can hold or fail that query.
 type grantReadHook struct {
 	marker string
 	act    func(context.Context) context.Context
@@ -650,8 +649,8 @@ func (s *AuthorizationsSuite) onGrantRead(act func(context.Context) context.Cont
 	s.onQueryRead(`cd.manifest->'revoke_on_delete' = 'true'::jsonb`, act)
 }
 
-// onQueryRead sets what happens to the next queries containing marker, until the test ends; nil
-// lets them pass.
+// onQueryRead runs act on upcoming queries containing marker until the test ends, or clears the
+// hook when act is nil.
 func (s *AuthorizationsSuite) onQueryRead(marker string, act func(context.Context) context.Context) {
 	if act == nil {
 		s.grantReads.hook.Store(nil)

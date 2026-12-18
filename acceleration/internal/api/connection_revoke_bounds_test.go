@@ -144,7 +144,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsBeforeRe
 	s.Empty(s.giveUpLines(connector))
 }
 
-// Without revoke_on_delete, caller hang-up stops the client delete and keeps the row, as on base.
+// When revoke_on_delete is false, caller cancellation stops the client delete and keeps the row because no grant is revoked.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsDeleteWhenCallerHangsUp() {
 	connector := s.customAtFake(func(*core.CustomConnector) {})
 	s.connectedAppConnections(connector, 1)
@@ -161,8 +161,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsDeleteWh
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
 
-// TestRemovingTheAppsClientWithUnreadableGrantStopsDeleteWhenCallerHangsUp verifies that an entry
-// in held with empty Scheme does not detach the client delete.
+// TestRemovingTheAppsClientWithUnreadableGrantStopsDeleteWhenCallerHangsUp verifies that an
+// unreadable grant with an empty Scheme does not detach the client delete.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithUnreadableGrantStopsDeleteWhenCallerHangsUp() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 1)
@@ -333,9 +333,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantListing
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
 
-// TestDeletingAUsersConnectionsTimesOutStuckGrantReadAndDeletesUser verifies that a stuck
-// credential lock stops reading at forcedDeleteWait, revokes what was read, and still deletes
-// the user's connections on the active caller ctx.
+// TestDeletingAUsersConnectionsTimesOutStuckGrantReadAndDeletesUser verifies that a grant-read
+// timeout at forcedDeleteWait still deletes the user on the caller ctx and revokes read grants.
 func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsTimesOutStuckGrantReadAndDeletesUser() {
 	alice := s.data.createUser()
 	ids := []string{
@@ -361,8 +360,8 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsTimesOutStuckGrantRea
 	s.Contains(logs, "stop reading grants before connection "+ids[2]+" (1 remaining)")
 }
 
-// TestDeletingAUsersConnectionsStopsWhenCallerCancelsWhileReadingAGrant verifies that user delete
-// grant reads remain tied to caller ctx so cancellation stops DeleteUser cleanly.
+// TestDeletingAUsersConnectionsStopsWhenCallerCancelsWhileReadingAGrant verifies that caller
+// cancellation stops grant reads and skips DeleteUser.
 func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsStopsWhenCallerCancelsWhileReadingAGrant() {
 	alice := s.data.createUser()
 	ids := []string{

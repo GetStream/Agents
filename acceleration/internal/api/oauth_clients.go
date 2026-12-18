@@ -444,9 +444,8 @@ func hasRevocableGrant(held map[string]core.CredentialState) bool {
 	return false
 }
 
-// markRevoked marks each connection whose grant the provider just revoked as needing a reconnect,
-// so exports and tool calls ask for a reconnect instead of sending the revoked token. It runs
-// detached under revokeBudget with bounded concurrency, matching revokeGrants.
+// markRevoked marks revoked connections as needing a reconnect so exports and tool calls do not
+// send revoked tokens. It runs detached under revokeBudget with bounded concurrency.
 func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState) {
 	if s.connectorResolver == nil || len(connections) == 0 {
 		return
@@ -471,8 +470,8 @@ func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorC
 				}
 			}()
 			ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-			// Revoke keeps a grant connected more than a second after endedAt, so we subtract a
-			// second to preserve any grant connected after the read.
+			// Revoke skips marking a grant connected more than a second after endedAt. Subtracting one
+			// second preserves any grant reconnected after the read.
 			var endedAt time.Time
 			if held != nil {
 				endedAt = held[connection.ID].ConnectedAt.Add(-time.Second)
@@ -484,7 +483,7 @@ func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorC
 			return nil
 		})
 	}
-	// Each worker logs its own error and returns nil, so Wait never sees one.
+	// Each worker logs its own error and returns nil because marking errors do not fail the delete.
 	_ = group.Wait()
 }
 
