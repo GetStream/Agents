@@ -296,6 +296,23 @@ func (s *PolicySuite) TestTheTiersAreReadAgainAfterAFailedRead() {
 	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits)
 }
 
+// A read of the tiers that the usage service never answers is given up after readTimeout, five
+// seconds, so a later tick reads them.
+func (s *PolicySuite) TestATierReadThatIsNeverAnsweredIsGivenUpAndReadAgain() {
+	service := s.usage()
+	f := s.front(service)
+	never := make(chan struct{})
+	f.tiersHold.Store(&never)
+	enforcer := s.billedThrough(f, service, s.store, func(settings *Settings) { settings.Fresh = 100 * time.Millisecond })
+	s.eventually(func() bool { return f.tiersHeld.Load() == 1 }, 5*time.Second, time.Millisecond, "the first read is held")
+
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.defaultFailMode != ""
+	}, 10*time.Second, 10*time.Millisecond, "a later tick reads the tiers")
+}
+
 // A tier changed after the router started has the fail mode of the newest read.
 func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
 	tier := "tier-" + s.org

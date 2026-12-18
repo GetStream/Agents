@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +79,10 @@ type front struct {
 	// standingsGate, when set, holds each standings call that reaches the service until the gate
 	// opens.
 	standingsGate atomic.Pointer[standingsGate]
+	// tiersHold, when set, holds the next tier list answer, already read from the service, until
+	// the channel closes or its caller gives up. tiersHeld counts the answers it held.
+	tiersHold atomic.Pointer[chan struct{}]
+	tiersHeld atomic.Int64
 }
 
 // standingsGate holds standings calls until it is opened: the first `first` calls until openFirst,
@@ -145,6 +150,22 @@ func (s *PolicySuite) front(service *usagetest.Service) *front {
 		if f.tiersGone.Load() && r.URL.Path == usage.PathTiers {
 			http.NotFound(w, r)
 			return
+		}
+		if r.URL.Path == usage.PathTiers {
+			if hold := f.tiersHold.Swap(nil); hold != nil {
+				read := httptest.NewRecorder()
+				proxy.ServeHTTP(read, r)
+				f.tiersHeld.Add(1)
+				select {
+				case <-*hold:
+				case <-r.Context().Done():
+					return
+				}
+				maps.Copy(w.Header(), read.Header())
+				w.WriteHeader(read.Code)
+				_, _ = w.Write(read.Body.Bytes())
+				return
+			}
 		}
 		proxy.ServeHTTP(w, r)
 	}))
