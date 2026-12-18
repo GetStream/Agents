@@ -213,6 +213,21 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveChe
 	s.Equal(http.StatusInternalServerError, status)
 }
 
+// TestAFailedReadOfTheBrokenRevisionsAtTheSensitiveCheckRefusesTheSession: the check reads whether
+// the connection's revision is marked broken, and a failed read refuses the session.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheBrokenRevisionsAtTheSensitiveCheckRefusesTheSession() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	s.setConnection(connection, "status", store.ConnectionConnected)
+	config := s.config(sessionInternal("customers"))
+	s.storeBindings(config, storedInternal("customers"), storedEcho("crm", connector, "fixed", connection, digest))
+	s.failQueriesAfter("connector_broken_revisions", 0, 1)
+
+	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
 // TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession: the check looks up the
 // connection a session binding implies first. A check that went on without it would leave the open
 // to look it up again.
