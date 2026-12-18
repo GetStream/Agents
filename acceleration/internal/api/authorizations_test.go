@@ -2629,17 +2629,6 @@ func (s *AuthorizationsSuite) builtinAtFake(id string, revision int, extra strin
 		fstest.MapFS{id + ".yaml": {Data: []byte(s.fakeManifest(id, revision, "operator", extra))}}))
 }
 
-// revise stores the next revision of the app's own connector, changed by change.
-func (s *AuthorizationsSuite) revise(connector string, change func(*core.Manifest)) {
-	latest, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), connector)
-	s.Require().NoError(err)
-	manifest := latest.Manifest
-	change(&manifest)
-	revised, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
-	s.Require().Equal(latest.Revision+1, revised.Revision)
-}
-
 // slackAtFake stores the built-in Slack manifest as a custom connector of the test's app, with its endpoints at the fake and the fake's client as the app's own.
 // It drops the provider_app text and the channel block after it, which the consent never reads, and the broken revisions, which name revisions the custom connector does not have.
 func (s *AuthorizationsSuite) slackAtFake() string {

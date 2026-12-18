@@ -784,17 +784,6 @@ func (s *ChatLoginsSuite) userConnection(user *testClient, connector, scheme str
 	return created.ID
 }
 
-// revise stores the next revision of the app's own connector, changed by change.
-func (s *ChatLoginsSuite) revise(connector string, change func(*core.Manifest)) {
-	latest, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), connector)
-	s.Require().NoError(err)
-	manifest := latest.Manifest
-	change(&manifest)
-	revised, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
-	s.Require().NoError(err)
-	s.Require().Equal(latest.Revision+1, revised.Revision)
-}
-
 // connectionsOf is how many live connections user has to connector.
 func (s *ChatLoginsSuite) connectionsOf(user *testClient, connector string) int {
 	connections, err := s.store.ConnectorConnections.Select(context.Background(), s.customerID(),
