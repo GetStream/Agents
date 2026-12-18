@@ -593,6 +593,21 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterASyncOfTheSa
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
+// TestASecondUpdateWithoutTheEndpointKeepsItToo: each update keeps the endpoint of the revision it
+// read, the latest one, which is no longer revision 1 after the first update.
+func (s *ConnectorEndpointSuite) TestASecondUpdateWithoutTheEndpointKeepsItToo() {
+	id := s.connector(countedEndpoint)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.describedWithoutEndpoint(id), nil))
+	sent := s.withoutEndpoint(id)
+	sent["description"] = "Finds our customers."
+
+	var updated Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &updated))
+
+	s.Equal(3, updated.Revision)
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
 // TestAnUpdateWithoutTheEndpointAfterADeleteIsAConflictAndTheConnectorStaysDeleted: storing the
 // update would bring back a connector, and its URL, that another request deleted.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteIsAConflictAndTheConnectorStaysDeleted() {
