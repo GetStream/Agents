@@ -216,7 +216,7 @@ func (s *PolicySuite) TestDropTierSkipsWhenCachedTierMatchesExpectedAndDropsOthe
 	s.Require().NoError(t.store.Close())
 	s.Empty(t.enforcer.tier(s.ctx, s.org), "expired matching entry must be deleted from cache")
 
-	// Fresh matching entry avoids waking the money loop; expired or mismatched entries wake it.
+	// A matching entry, fresh or expired, avoids waking the money loop; a mismatched one wakes it.
 	var clockMu sync.Mutex
 	clock := time.Now()
 	enforcer := s.billed(func(settings *Settings) { settings.Fresh, settings.Idle = time.Hour, time.Hour })
@@ -238,8 +238,7 @@ func (s *PolicySuite) TestDropTierSkipsWhenCachedTierMatchesExpectedAndDropsOthe
 	clock = clock.Add(tierTTL)
 	clockMu.Unlock()
 	enforcer.DropTier(s.org, openTier)
-	s.Require().Len(enforcer.money.kick, 1)
-	<-enforcer.money.kick
+	s.Empty(enforcer.money.kick, "an expired entry with the same tier must not wake the money loop")
 
 	s.Equal(openTier, enforcer.tier(s.ctx, s.org))
 	enforcer.DropTier(s.org, closedTier)

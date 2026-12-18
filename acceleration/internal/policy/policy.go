@@ -438,7 +438,9 @@ func (e *Enforcer) DropOrganization(organizationID, appID string) {
 }
 
 // DropTier clears an organization's cached tier unless a fresh entry already matches expected,
-// and always invalidates in-flight tier reads so they cannot overwrite it.
+// and always invalidates in-flight tier reads so they cannot overwrite it. It wakes the balance
+// loop only when the cached tier differs: each wake reads every organization's standing, and the
+// proxy rechecks an unchanged tier about once a minute per organization.
 func (e *Enforcer) DropTier(organizationID, expected string) {
 	if e == nil || organizationID == "" {
 		return
@@ -446,13 +448,16 @@ func (e *Enforcer) DropTier(organizationID, expected string) {
 	e.tiersMu.Lock()
 	e.tierGen++
 	cur, ok := e.tiers[organizationID]
-	if ok && expected != "" && cur.tier == expected && e.now().Sub(cur.at) < tierTTL {
+	same := ok && expected != "" && cur.tier == expected
+	if same && e.now().Sub(cur.at) < tierTTL {
 		e.tiersMu.Unlock()
 		return
 	}
 	delete(e.tiers, organizationID)
 	e.tiersMu.Unlock()
-	e.money.tierChanged(organizationID)
+	if !same {
+		e.money.tierChanged(organizationID)
+	}
 }
 
 // warm starts reading an app's decision in the background when this process has none. It
