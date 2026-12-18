@@ -1,7 +1,7 @@
 # Research the provider
 
 Answer these questions in the Linear ticket before you write a manifest. Answer them for this
-provider. Do not copy the answers of a connector that looks the same: Stream's own Slack,
+provider. Do not reuse the answers of a connector that looks the same: Stream's own Slack,
 Google and HubSpot apps looked like GitHub's, and none of them could serve another customer.
 
 Each answer has a source:
@@ -11,8 +11,8 @@ Each answer has a source:
   or a secret.
 
 A question you cannot answer is `unverified`, with the reason (for example "the docs page
-answers 403 to our fetcher"). An `unverified` answer marked "main path" below blocks the
-decision record: probe it live first.
+answers 403 to our fetcher"). Sections 1 and 2 are the main path (`SKILL.md`): an
+`unverified` answer there blocks the decision record. Probe it live first.
 
 ## 1. Who registers the app (main path)
 
@@ -25,9 +25,9 @@ decision record: probe it live first.
   first)?
 - Does the provider register a client on the fly (`dcr`, `cimd`)? Does it limit how many
   clients one server may register?
-- Which account plan has the feature? (A Salesforce trial org had no hosted MCP server.)
-- How does an install bind to the customer's unit at the provider: a workspace, an org, a
-  team, a phone number?
+- Which account plan has the feature?
+- How does an install bind to one customer at the provider: to a workspace, an org, a team or
+  a phone number?
 
 ## 2. Who the agent acts as (main path)
 
@@ -37,7 +37,8 @@ decision record: probe it live first.
   sign-in method, then call `initialize` and `tools/list` with it. A token the token endpoint
   issues is not proof. (Salesforce's MCP server refuses a client credentials token.)
 - What does the token answer look like? Record the keys of a live answer, not the example in
-  the docs. Every `capture` path reads from it.
+  the docs. Each `capture` rule of the manifest, which copies a value out of that answer, must
+  name one of those keys.
 - How do refresh, rotation, expiry and revoke work? Does the provider send an event when a
   person revokes the app or a workspace uninstalls it?
 - Does the server refuse a bad token on `tools/list`? (Instacart's does not.)
@@ -54,10 +55,11 @@ decision record: probe it live first.
 - Is there an official MCP server? Which other servers exist, and who runs them?
 - List its tools live (`tools/list`), with their descriptions. Which only read? Does the
   provider offer a read-only server or toolset?
-- Do the tool descriptions tell the model what to do? (Slack's told it to save drafts instead
-  of posting.)
-- Which of our use cases do the tools not cover? Is an HTTP tool source, an `api_base` for
-  direct calls, or a sandbox grant needed?
+- Do the tool descriptions tell the model what to do in a way our agents should not follow?
+- Which of our use cases do the tools not cover? Check whether one of these covers them: an
+  HTTP tool source (the «Manifest» section of `acceleration/internal/connectors/core/AGENTS.md`),
+  an `api_base` for direct calls from the app's backend, or a `sandbox` grant for code in a
+  session (the `connectors` skill, «Direct calls from your backend» and «Sandbox access»).
 - Does a "read" tool have side effects? (A BigQuery SELECT can call a remote function.)
 
 ## 5. Messages (only for a channel)
@@ -66,8 +68,9 @@ See `channels.md`.
 
 ## 6. How others do it
 
-How do two or three other agent platforms connect this provider: their own app or the
-customer's, which sign-in, which scopes? Name the page you read.
+Only when the answers to sections 1 and 2 leave the choice open: how do two or three other
+agent platforms connect this provider (their own app or the customer's, which sign-in)? Name
+the page you read.
 
 ## 7. Test accounts
 

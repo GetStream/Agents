@@ -9,7 +9,7 @@ code. These do.
 - **A new built-in: one small PR that adds its id** to `builtins` in
   `internal/agents/connectorrc/builtin.go`. Without it, `connectors add <id>` treats the id as
   the custom connector `custom_<id>`. The CLI's CI checks the list against this repository's
-  manifests (`TestBuiltinListsEveryManifest`), so a missing id fails the next CLI PR.
+  manifests (`TestBuiltin_ListsEveryManifest`), so a missing id fails the next CLI PR.
 - **A changed router error message.** The CLI turns some router messages into hints by
   matching their text. Before you change the text of a connector or connection error,
   `git grep` the CLI for it, and change the hint and its test in the same pass.
@@ -26,8 +26,8 @@ code. These do.
 - **A new manifest field that changes what a person does** (who may own a connection, whether
   the app must bring its own client): the dashboard must decide from the same catalog field
   as the router, not from the connector's id or another field.
-- **The empty state:** with no OAuth client of the app's own, Connect asks for one and says
-  where to get it.
+- **The empty state:** check that, when the app has no OAuth client of its own, Connect asks
+  for one and says where to get it.
 - Follow the `dashboard` skill.
 
 ## The same operations in both

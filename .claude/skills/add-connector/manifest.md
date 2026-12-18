@@ -11,11 +11,13 @@ Write it from your decision record (`decisions.md`). Start from the closest exis
 |---|---|
 | A hosted MCP server with OAuth and dynamic client registration | `linear.yaml` |
 | OAuth with the customer's own app, registered by hand | `hubspot.yaml`, `google_drive.yaml` |
-| Receives messages (a channel) | `slack_bot.yaml`, `whatsapp.yaml` |
+| Receives messages (a channel) | `whatsapp.yaml` |
 | A bearer token only | `linq.yaml` |
 
-`github.yaml` lists `operator` (Stream's own GitHub app). It is the one exception, which was
-decided on its own. Do not copy it for the registration.
+Two built-ins list `operator`, Stream's own app. `github.yaml` uses Stream's GitHub app, which
+was a separate decision for GitHub only. `slack_bot.yaml` uses Stream's own Slack bot, only for
+apps that Stream staff link to it (`connectors` skill, section 1). Do not copy their
+`client.registration`.
 
 ## Fields
 
@@ -34,6 +36,8 @@ decided on its own. Do not copy it for the registration.
    record says (`decisions.md`). `outbound: false` goes on a source whose tools only read
    (`providers/AGENTS.md`). `read_only_tools` lists the tools that only read when others write
    (`google_drive.yaml`). Left out, a tool counts as writing.
+   `owners` is `[user]` for a token that is one person's (`slack.yaml`), `[app]` for a channel
+   (`telnyx.yaml`). When it is left out, both are allowed.
    A tool's `needs_scopes` is the scope the consent asks for; when the provider documents a
    broader scope that gives all it gives, list it under `scopes.covered_by`
    (`google_drive.yaml`), so a grant holding the broader one is not told to consent again.
@@ -49,8 +53,9 @@ decided on its own. Do not copy it for the registration.
    Without it, any token shows as connected.
 4. **What a person sees.** The dashboard and the CLI draw a connector from the catalog, so
    these fields replace UI code:
-   - `setup`: the provider page and every step taken there, admin steps included. Required
-     when `client.registration` lists `customer`.
+   - `setup`: the provider page and every step taken there, admin steps included. A new
+     manifest that lists `customer` in `client.registration` has one. No test checks it, and
+     some older manifests (`slack.yaml`, `salesforce.yaml`) have none.
    - each input's `label` and `description`.
    - for a channel that reads events from the customer's own app
      (`channel.verifier.secret: provider_app`, or `operator` with `customer` in
@@ -59,7 +64,7 @@ decided on its own. Do not copy it for the registration.
 5. **Cite every vendor fact.** Put a comment beside each value with the vendor page and the
    date you opened it, or the live probe (UTC time and what it answered). A value with no
    source gets `# unverified`, and the PR lists it. An `unverified` value on the main path
-   (an endpoint, the token host, a scheme, a `capture` path) blocks the merge: probe it.
+   (`SKILL.md`) blocks the merge: probe it.
 6. **Stream's own OAuth client** (only if `client.registration` lists `operator`): set
    `client.env: <ENV>`. The deployment reads `<ENV>_MCP_CLIENT_ID` and
    `<ENV>_MCP_CLIENT_SECRET`. Add both to `acceleration/README.md`, «Configuration». The app
@@ -93,9 +98,11 @@ decided on its own. Do not copy it for the registration.
     --jq '[.[] | select(any(.files[]; .path | endswith("/<id>.yaml"))) | .number]'
   ```
 - **Find every place that names the old value.** `git grep` it across the repository: skills,
-  docs, SDK notes, `internal/session/connector_login.go` (the consent a chat asks for) and the
-  tests that loop over `providers.FS`. A change to a field the code compares (such as
-  `channel.verifier.secret`) needs every reader of the old comparison changed.
+  docs, SDK notes and the tests that loop over `providers.FS`.
+- **Find every reader of the field.** A change to a field the code compares (such as
+  `channel.verifier.secret`) needs every reader of the old comparison changed. A change to
+  `schemes` also reaches `internal/session/connector_login.go`, the consent a chat asks for
+  (#3432).
 - **Count what the change reaches.** A change to `client.registration`, `sensitive` or `owners`
   can stop existing connections or configs. Count them read-only on staging and prod before the
   merge, and list them in the PR. When a revision drops `operator`, the `<ENV>_MCP_*` variables
@@ -109,6 +116,10 @@ decided on its own. Do not copy it for the registration.
   `provider_app`, an input's `label` and `description`).
   `channel.reply.flags` reaches every connection at once: a reply reads it from the latest
   revision, and a revision that changes only it leaves them `current`.
+  Each connection is compared by its own scheme (`core.Manifest.ReadsAsSchemeConnection`): a
+  revision that drops another scheme, its `scheme_endpoints` and an input nothing else names
+  leaves a connection of the remaining scheme `current`. A stored value of a dropped input is
+  left out when the connection is read, so its next consent works.
 - **To retire a broken revision**, the new revision lists it in `broken_revisions` with a
   reason. Connections on it are asked to sign in again.
 - **Never delete a file to remove a connector.** Its revisions stay for the connections that

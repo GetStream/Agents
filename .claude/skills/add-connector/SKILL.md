@@ -13,6 +13,11 @@ in the code. Stream's own Slack app could serve only Stream's workspace. Salesfo
 server refused the token of one sign-in method. Slack's token answer did not match its docs.
 So most of the steps below come before and after the code. `lessons.md` lists those cases.
 
+**The main path** is what a connection cannot work without: who may register the app, which
+credential the provider's MCP server takes, the shape of the token answer, and the endpoints
+and token host the manifest names. A fact on the main path that is `unverified` stops the work
+at step 1 and blocks the merge at step 4. Probe it live instead.
+
 Connecting an existing connector to an agent is in the `connectors` skill.
 
 ## The steps
@@ -20,7 +25,7 @@ Connecting an existing connector to an agent is in the `connectors` skill.
 | Step | What you do | Go on when | Read |
 |---|---|---|---|
 | 0. Pick the kind | Custom or built-in, channel or not, new or a change | — | below |
-| 1. Research | Answer the questions about the provider, each with a source | No main-path answer is `unverified` | `discovery.md` |
+| 1. Research | Answer the questions about the provider, each with a source | No answer on the main path is `unverified` | `discovery.md` |
 | 2. Decide | Write the decision record | A reviewer has read it | `decisions.md` |
 | 3. Build | The manifest and its tests, or the custom connector | The tests pass | `manifest.md`, `custom.md`, `channels.md` |
 | 4. Review | A main reviewer and a security reviewer | Both say GO | below |
@@ -38,18 +43,16 @@ name test accounts.
 | Every app can pick the provider from the catalog | built-in | a manifest in `acceleration/internal/connectors/providers/` (`manifest.md`) |
 
 - The provider sends messages to the agent (a channel): also read `channels.md`.
-- You change a built-in that exists: read «Change a built-in» in `manifest.md`. The research
-  and the decision cover only what the change touches.
+- You change a built-in that exists: read «Change a built-in» in `manifest.md`. The research,
+  the decision and the live checks cover only what the change touches.
 
 ## 1. Research the provider
 
 Answer the questions in `discovery.md` in the ticket. Each answer cites a vendor page with the
-date you opened it, or a live probe with its UTC time. Do not copy the model of a connector
-that looks the same. Answer the questions for this provider.
+date you opened it, or a live probe with its UTC time. Do not reuse the answers of a
+connector that looks the same. Answer the questions for this provider.
 
-Go on when no answer on the main path is `unverified`. The main path is who may register the
-app, which credential the provider's MCP server takes, and the shape of the token answer.
-Probe them live when the docs do not say.
+Go on when no answer on the main path is `unverified`. Probe it live when the docs do not say.
 
 ## 2. Decide
 
@@ -62,26 +65,25 @@ A reviewer agent reads the record before you write the manifest.
 
 A built-in: `manifest.md`. A custom connector: `custom.md`. A channel: also `channels.md`.
 
-When the router itself must change (a new manifest field, a hook), make it a general
-mechanism that any connector can use, and ask the router owners first. Fields made for one
-connector (`scopes.narrowable` for Slack, `scheme_endpoints` for Salesforce) stayed with that
-one connector, and one was dropped the next day.
+When the router itself must change (a new manifest field, a hook), ask the router owners
+first. Do not add a field for one connector. Only Slack uses `scopes.narrowable`, and
+`scheme_endpoints` was removed from `salesforce.yaml` a day after it was added.
 
 ## 4. Review
 
 Every connector PR gets a main reviewer and a security reviewer, including a revision that
 changes only the manifest. The reviewer compares the manifest with the research in the ticket,
-not only with the code. In the PRs so far, review caught defects in the code but not one wrong
-vendor fact.
+not only with the code. The wrong vendor facts in `lessons.md` were found by live runs and
+audits, not by review.
 
 The PR body lists the sources, every `# unverified` value, and what the change reaches:
 connections and configs on staging and prod (`manifest.md`, «Change a built-in»).
 
 ## 5. Check it live
 
-Run the checks in `verification.md` on staging, then on prod with the test app. Record each
-one in the ticket with its evidence. A check you could not run stays `unverified`. It does not
-count as passed.
+Run the checks in `verification.md` on staging, then the prod ones with the test app. Record
+each one in the ticket with its evidence. A check you could not run stays `unverified`. It
+does not count as passed.
 
 ## 6. The CLI, the dashboard and the docs
 
@@ -92,8 +94,8 @@ in the dashboard. The docs merge only after the live checks, and show only what 
 
 - The research and the decision record are in the ticket.
 - The router PR is merged after both reviews and is deployed to staging.
-- The live checks passed on staging and on prod. Each check left `unverified` is in the ticket
-  with its reason, and none of them is on the main path.
+- The live checks passed on staging and on prod. A check left `unverified` is in the ticket
+  with its reason, is not on the main path, and the router owners accepted it.
 - A person can set the connector up through the CLI and through the dashboard. A difference
   between the two is written down with its reason.
 - The docs are published.
@@ -107,6 +109,6 @@ in the dashboard. The docs merge only after the live checks, and show only what 
 | Question | Answer |
 |---|---|
 | Which scheme? | What the provider supports for an agent acting for someone: OAuth with PKCE (`oauth2_code`) when it has it, otherwise a token (`bearer`, `api_key`). Machine-to-machine OAuth is `oauth2_client_credentials`, but only when the provider's MCP server takes its token. Salesforce's refuses it, so `salesforce.yaml` takes only `oauth2_code` since revision 5. Probe each scheme before you list it |
-| Who registers the OAuth client? | The customer (`customer`), or the provider on the fly (`dcr`, `cimd`). Stream's own app (`operator`) only when the research shows the provider lets it serve every customer (`decisions.md`) |
+| Who registers the OAuth client? | The customer (`customer`), or the provider on the fly (`dcr`, `cimd`). Stream's own app (`operator`) only when the research shows the provider lets it serve every customer (`decisions.md`). `managed` is a provider app the router creates, which only `slack_bot` uses |
 | Do I need Go code? | Usually not. When a connector needs a new field or a hook, talk to the router owners first, and make it general (step 3) |
 | Where does the redirect URI come from? | `<ROUTER_PUBLIC_URL>/v1/agents/connectors/oauth/callback`. Register it at the provider for each environment |
