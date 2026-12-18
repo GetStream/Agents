@@ -145,9 +145,7 @@ func (s *SessionConnectorsSuite) TestASessionBindingIsWeighedAtTheRevisionOfTheC
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), s.client.userID)
 	// Only a connected connection is implied.
-	_, err := s.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).Set("status = ?", store.ConnectionConnected).
-		Where("id = ?", connection).Exec(s.T().Context())
-	s.Require().NoError(err)
+	s.setConnection(connection, "status", store.ConnectionConnected)
 
 	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "session", "", digest))
 
@@ -221,13 +219,50 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveChe
 func (s *SessionConnectorsSuite) TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), s.client.userID)
-	_, err := s.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).Set("status = ?", store.ConnectionConnected).
-		Where("id = ?", connection).Exec(s.T().Context())
-	s.Require().NoError(err)
+	s.setConnection(connection, "status", store.ConnectionConnected)
 	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "session", "", digest))
 	s.failQueriesAfter("owner_id = '"+s.client.userID+"'", 0, 1)
 
 	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
+// TestAConfigWriteWeighsAnOlderRevisionThatOnlyReadsAtTheLatestAsBefore: revision 1 of crm has an
+// mcp source that sends nothing out, and the latest revision a POST. A config with a fixed
+// connection on revision 1 is refused for the POST, as before, and names no revision.
+func (s *SessionConnectorsSuite) TestAConfigWriteWeighsAnOlderRevisionThatOnlyReadsAtTheLatestAsBefore() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := "custom_r" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	_, err := s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), core.Manifest{ID: connector, Name: "CRM",
+		Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}})
+	s.Require().NoError(err)
+	connection := s.storedConnection(connector, apikey.Name, "")
+	_, _, digest := s.httpConnector(connector, echoTool(false), "")
+
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
+			sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", detail.Code)
+	s.Equal(`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector `+
+		`binding "crm" can send data out with no person's approval: take them out of this config, or add to each binding's `+
+		`require_approval its tools that do not only read: "crm" echo`, detail.Message)
+}
+
+// TestAFailedReadOfTheConnectionAtTheSensitiveCheckFailsAConfigWrite: the config write's check
+// reads the fixed connection, and a failed read fails the write, as a failed read of the latest
+// definition does.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveCheckFailsAConfigWrite() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	s.failQueriesAfter(`definition_revision" FROM`, 0, 1)
+
+	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
+			sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
 
 	s.Equal(http.StatusInternalServerError, status)
 }
