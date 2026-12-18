@@ -34,7 +34,7 @@ So "the customer's own Slack app, with one person's token" (`slack.yaml`) needs 
 The router has no way yet to say these:
 
 - **An install token.** A GitHub App works this way: one app, installed by each organization,
-  gets a short-lived token for each install.
+  gets a token for each install.
 - **A service account grant** (JWT bearer, RFC 7523), as a Google service account uses.
   `private_key_jwt` exists, but only as the way a client signs in to the token endpoint.
 - **A bot and a person in one connection.** They are two connectors, as `slack_bot` and
