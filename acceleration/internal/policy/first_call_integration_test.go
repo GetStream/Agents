@@ -205,6 +205,23 @@ func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAd
 	s.Equal(errUnreadable.Error(), err.Error())
 }
 
+// An account dropped after its idle time starts unread again, on a tier the router knows to fail
+// closed. A reservation on it, with no admission that waited in vain, keeps to MaxStale.
+func (s *PolicySuite) TestAReservationOnAKnownClosedTierWaitsForMaxStaleUntilAnAdmissionMissed() {
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.joinTier(enforcer, s.app, s.org, closedTier)
+	s.read(enforcer.Enforcer, s.org)
+	enforcer.money.mu.Lock()
+	delete(enforcer.money.accounts, s.org)
+	enforcer.money.mu.Unlock()
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute))
+}
+
 func (s *PolicySuite) TestAReservationOnAnAccountUnreadForMaxStaleFollowsTheTier() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = 500 * time.Millisecond })
 	enforcer.front.stalled.Store(true)
