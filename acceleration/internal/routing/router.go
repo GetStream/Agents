@@ -255,6 +255,9 @@ type Admission struct {
 	// reserved for the most the provider may bill, because the reservation is what keeps it
 	// within its balance. False before the standing is first read.
 	Unfunded bool
+	// Available is what the organization has left of its balance after every hold, as the
+	// reservation counts it. Zero before the standing is first read.
+	Available int64
 }
 
 // Labelled returns the tags with the policies' laid over them, leaving the ones passed in

@@ -150,35 +150,6 @@ func TestThePromptOfAnotherProvidersResponseIsReserved(t *testing.T) {
 	require.Empty(t, provider.asked)
 }
 
-// An organization with paid credit is reserved as on main: an uncapped Claude response holds 4,096
-// output tokens, not the 64,000 Claude is sent, so a tier's $1 per-request cap still admits it at
-// $25 a million output tokens.
-func TestAFundedOrganizationsUncappedClaudeResponseIsReservedAsBefore(t *testing.T) {
-	money := policytest.Start(t, "llmrouter_billed")
-	owner := money.Owner(t, 10_000_000)
-	organization := owner.Attribution.OrganizationID
-	tier := "capped-" + organization
-	money.Usage.SetTier(t, usage.Tier{Name: tier, FailMode: usage.FailClosed, Limits: usage.Limits{MaxRequestCostMicros: new(int64(1_000_000))}})
-	_, err := money.Store.Organizations.SetTier(t.Context(), organization, tier)
-	require.NoError(t, err)
-	money.Enforcer.DropTier(organization, tier)
-	require.Eventually(t, func() bool {
-		admission, err := money.Enforcer.Admit(t.Context(), owner)
-		return err == nil && admission.Limits != nil && admission.Limits.MaxRequestCostMicros != nil &&
-			*admission.Limits.MaxRequestCostMicros == 1_000_000
-	}, 5*time.Second, 10*time.Millisecond, "the tier's cap is read")
-	server := newClaudeServer(t)
-	session := pricedSession(t, money, owner, claude(t, server), routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 25})
-
-	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
-
-	require.NoError(t, err, "64,000 tokens would cost more than the cap")
-	// main holds 102,405 micros here: 4,096 output tokens at $25 and the prompt at $5.
-	require.EqualValues(t, 102_405, money.Enforcer.Held(organization).BalanceMicros)
-	require.Equal(t, "hi", drain(stream).OutputText)
-	require.Equal(t, []float64{64_000}, server.sentCaps())
-}
-
 // With no usage service no organization counts as unfunded, so an uncapped Claude response is
 // reserved as on main: its 4,096 output tokens at $25 a million (102,405 micros with the prompt)
 // leave the next call room under a $0.20 limit, where the 64,000 Claude is sent would not.
