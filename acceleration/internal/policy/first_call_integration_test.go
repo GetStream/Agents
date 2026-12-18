@@ -371,9 +371,9 @@ func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther
 // Eight batches of first standings are read at once: with seven hung, the next first call still
 // has its standing read in time.
 func (s *PolicySuite) TestEightBatchesOfFirstStandingsAreReadAtOnce() {
-	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, readTimeout })
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, readTimeout })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
-	s.hangStandingSlots(enforcer, 7)
+	s.hangStandingSlots(enforcer, hold, 7)
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
@@ -571,22 +571,25 @@ func (s *PolicySuite) holdMoneyLoop(enforcer *reading, hold *tierHold) {
 }
 
 // hangStandingSlots takes that many slots of first standings with a batch whose tier read hangs.
-func (s *PolicySuite) hangStandingSlots(enforcer *reading, slots int) {
-	for range slots {
+// The money loop is held first, so every read the hold counts is a batch's, and each organization
+// is asked only once the previous one's batch holds its slot.
+func (s *PolicySuite) hangStandingSlots(enforcer *reading, hold *tierHold, slots int) {
+	s.holdMoneyLoop(enforcer, hold)
+	base := hold.holding.Load()
+	for i := range slots {
 		org := hungOrg + uuid.NewString()
 		s.joinTier(unjoined{}, "", org, closedTier)
 		enforcer.money.askStanding(org)
-		// Each in a batch of its own.
-		time.Sleep(50 * time.Millisecond)
+		s.eventually(func() bool { return hold.holding.Load() > base+int64(i) }, 5*time.Second, time.Millisecond, "batch %d holds its slot", i)
 	}
 }
 
 // A batch of first standings whose read of an organization's tier hangs gives its slot back
 // after readTimeout, so the first calls after it still have their standings read.
 func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
-	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
-	s.hangStandingSlots(enforcer, cap(enforcer.money.standingSlots))
+	s.hangStandingSlots(enforcer, hold, cap(enforcer.money.standingSlots))
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
@@ -600,8 +603,8 @@ func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
 // A first call waiting for a slot when the router stops answers at once rather than at the end
 // of FirstRead.
 func (s *PolicySuite) TestAFirstCallWaitingForASlotAnswersOnceTheEnforcerCloses() {
-	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
-	s.hangStandingSlots(enforcer, cap(enforcer.money.standingSlots))
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
+	s.hangStandingSlots(enforcer, hold, cap(enforcer.money.standingSlots))
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 	answered := make(chan time.Time, 1)
 	go func() {
