@@ -607,7 +607,13 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 	optsIn := map[revision]bool{}
 	held := map[string]core.CredentialState{}
 	var unread []error
-	for _, connection := range connections {
+	for i, connection := range connections {
+		// We stop once ctx ends so the remaining connections do not run expired queries against Postgres.
+		if err := ctx.Err(); err != nil {
+			unread = append(unread, stack.Wrap(fmt.Errorf("api: stop reading grants before connection %s (%d remaining): %w",
+				connection.ID, len(connections)-i, err)))
+			break
+		}
 		key := revision{connection.ConnectorID, connection.DefinitionRevision}
 		revokes, read := optsIn[key]
 		if !read {

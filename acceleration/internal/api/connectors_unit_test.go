@@ -22,6 +22,11 @@ func TestAForcedDeleteWaitsLongerThanARefreshHoldsALock(t *testing.T) {
 	require.Greater(t, forcedDeleteWait, refreshHoldsALock)
 }
 
+func TestForcedDeleteBudgetDefaultsToForcedDeleteWaitWhenZero(t *testing.T) {
+	require.Equal(t, time.Minute, (&Server{}).forcedDeleteBudget())
+	require.Equal(t, 250*time.Millisecond, (&Server{forcedDeleteWait: 250 * time.Millisecond}).forcedDeleteBudget())
+}
+
 // An imported http tool keeps exactly the fields this API takes for a custom connector's tool
 // (core's customTools): a field added to the request and not to the import is lost on import,
 // and a field the import keeps that the request does not take, such as accepted, lets an import

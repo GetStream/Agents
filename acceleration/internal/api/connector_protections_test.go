@@ -607,19 +607,24 @@ func (s *AuthorizationsSuite) beforeQueryOnce(value string, run func()) {
 	s.T().Cleanup(func() { s.beforeQuery.step.Store(nil) })
 }
 
-// grantReads runs act on the context of each read of a custom connector's granted connections,
-// while it is set, so a test holds that read or fails it. It matches the revoke_on_delete filter
-// only that read has, so the store delete's own queries are not touched.
+// grantReads runs act on the context of each query matching marker while it is set, so a test can
+// hold or fail that query. onGrantRead matches only the custom connector's grant read, so the store
+// delete's own queries stay untouched.
+type grantReadHook struct {
+	marker string
+	act    func(context.Context) context.Context
+}
+
 type grantReads struct {
-	act atomic.Pointer[func(context.Context) context.Context]
+	hook atomic.Pointer[grantReadHook]
 }
 
 func (g *grantReads) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
-	act := g.act.Load()
-	if act == nil || !strings.Contains(event.Query, `cd.manifest->'revoke_on_delete' = 'true'::jsonb`) {
+	h := g.hook.Load()
+	if h == nil || !strings.Contains(event.Query, h.marker) {
 		return ctx
 	}
-	return (*act)(ctx)
+	return h.act(ctx)
 }
 
 func (*grantReads) AfterQuery(context.Context, *bun.QueryEvent) {}
@@ -627,12 +632,18 @@ func (*grantReads) AfterQuery(context.Context, *bun.QueryEvent) {}
 // onGrantRead sets what happens to the next reads of the grants of a custom connector, until the
 // test ends; nil lets them pass.
 func (s *AuthorizationsSuite) onGrantRead(act func(context.Context) context.Context) {
+	s.onQueryRead(`cd.manifest->'revoke_on_delete' = 'true'::jsonb`, act)
+}
+
+// onQueryRead sets what happens to the next queries containing marker, until the test ends; nil
+// lets them pass.
+func (s *AuthorizationsSuite) onQueryRead(marker string, act func(context.Context) context.Context) {
 	if act == nil {
-		s.grantReads.act.Store(nil)
+		s.grantReads.hook.Store(nil)
 		return
 	}
-	s.grantReads.act.Store(&act)
-	s.T().Cleanup(func() { s.grantReads.act.Store(nil) })
+	s.grantReads.hook.Store(&grantReadHook{marker: marker, act: act})
+	s.T().Cleanup(func() { s.grantReads.hook.Store(nil) })
 }
 
 // giveUpLines are the log lines that say a forced delete of connector gave up reading its grants.

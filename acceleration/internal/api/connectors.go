@@ -771,6 +771,15 @@ func (a *mcpAnswer) answered() bool {
 // the store's delete gives up on a lock after the connection's lock_timeout.
 const forcedDeleteWait = time.Minute
 
+// forcedDeleteBudget returns the configured forcedDeleteWait, or the default when a Server literal
+// left it zero.
+func (s *Server) forcedDeleteBudget() time.Duration {
+	if s.forcedDeleteWait > 0 {
+		return s.forcedDeleteWait
+	}
+	return forcedDeleteWait
+}
+
 // forcedDeleteRanOut notes whether the bound of a forced delete's reads has passed, and logs it.
 func (s *Server) forcedDeleteRanOut(ctx, reads context.Context, connector string) bool {
 	deadline, _ := reads.Deadline()

@@ -10,7 +10,17 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 )
+
+func TestHasRevocableGrantChecksEveryEntryForNonEmptyScheme(t *testing.T) {
+	require.False(t, hasRevocableGrant(nil))
+	require.False(t, hasRevocableGrant(map[string]core.CredentialState{"a": {}}))
+	require.True(t, hasRevocableGrant(map[string]core.CredentialState{
+		"a": {},
+		"b": {Credentials: core.StoredCredentials{Scheme: oauth2code.Name}},
+	}))
+}
 
 // slack_bot's operator client goes only to the app with its record, and slack and hubspot list
 // none, so their users sign in with a record of the app's own. github offers the operator's
