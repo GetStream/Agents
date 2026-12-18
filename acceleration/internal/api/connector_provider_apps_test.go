@@ -811,7 +811,7 @@ func (s *ConnectorProviderAppsSuite) internalBuiltin() string {
 	id := "internal_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	shipped, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
-	seedSlackAs(s.T(), s.store, string(shipped)+internalLine, id, 1, "")
+	seedBuiltInAs(s.T(), s.store, string(shipped)+internalLine, id, 1, "")
 	s.T().Cleanup(func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(),
 			"DELETE FROM "+definitionsTable+" WHERE customer_id = '' AND id = ?", id)
