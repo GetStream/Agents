@@ -420,7 +420,7 @@ func (s *ConnectorLoginSuite) TestAConnectionOnARevisionMarkedBrokenWaitsForALog
 	s.Equal([]string{"crm__whoami"}, names(before), "unmarked, it opens")
 	s.Empty(unmarked)
 
-	s.seedCRM(2, "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n")
+	s.seedCRM(2, brokenRevision1)
 	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM"}
 	d, tools, unavailable, err := s.attachWithConsents(spec)
 	s.Require().NoError(err)
@@ -444,7 +444,7 @@ func (s *ConnectorLoginSuite) TestAnImpliedConnectionOnARevisionMarkedBrokenIsTh
 	s.seedCRM(1, "")
 	mine := s.connection("alice", "primary")
 	s.pending("alice", "secondary")
-	s.seedCRM(2, "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n")
+	s.seedCRM(2, brokenRevision1)
 	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM"}
 	d, tools, unavailable, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
 	s.Require().NoError(err)
@@ -465,7 +465,7 @@ func (s *ConnectorLoginSuite) TestAnImpliedConnectionOnARevisionMarkedBrokenIsTh
 // consent.
 func (s *ConnectorLoginSuite) TestANoneConnectionThatCannotBeUsedIsRejectedNotAskedToLogIn() {
 	broken := func(mine string) {
-		s.seedCRM(2, "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n")
+		s.seedCRM(2, brokenRevision1)
 	}
 	invalidated := func(mine string) {
 		s.setState(mine, func(state *core.CredentialState) { state.Status = store.ConnectionNeedsReauthorization })
@@ -666,7 +666,7 @@ func (s *ConnectorLoginSuite) TestANamedConnectionTheSessionCannotOpenIsNotWeigh
 		"needs reauthorization": {status: store.ConnectionNeedsReauthorization, reason: unavailableReauthorize},
 		"pending":               {status: store.ConnectionPending, reason: unavailableNotConnected},
 		"on a revision marked broken": {status: store.ConnectionConnected, reason: unavailableReauthorize,
-			broken: "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n"},
+			broken: brokenRevision1},
 	} {
 		s.Run(name, func() {
 			s.customerID, s.connectorID, s.revision = "connectors-"+uuid.NewString(), "crm"+strings.ReplaceAll(uuid.NewString(), "-", ""), 1
@@ -712,6 +712,9 @@ func (s *ConnectorLoginSuite) openBesideVault(chosen map[string]string, more ...
 	s.Require().Contains(names(tools), "crm__call_tool", "crm waits for a login")
 	return d, &logged
 }
+
+// brokenRevision1 is manifest YAML that marks revision 1 broken.
+const brokenRevision1 = "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n"
 
 // seedCRM seeds the test's connector as a built-in at revision, with more manifest YAML in
 // extra, as a router start with that file does.
