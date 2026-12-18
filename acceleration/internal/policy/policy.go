@@ -87,8 +87,8 @@ type Settings struct {
 	// MaxStale is how long an account answers after its last read before its tier's fail
 	// mode decides, for its balance and for its limits alike; 60 s.
 	MaxStale time.Duration
-	// FirstRead is how long an admission waits for the first read of an account's limits, or of
-	// what a limited subject spent, before its tier's fail mode decides; 250 ms.
+	// FirstRead is how long an admission waits for the first read of an account's standing, of
+	// its limits, or of what a limited subject spent, before its tier's fail mode decides; 250 ms.
 	FirstRead time.Duration
 	// Idle is how long an unused decision or account is kept; 10 minutes.
 	Idle time.Duration
@@ -204,7 +204,8 @@ func (s Settings) withDefaults() Settings {
 //
 // Every read of the policies fails open, as the daily quota does: a database blip should not
 // become an outage of everything the policies were protecting. Money fails as the
-// organization's tier says, once its account has gone unread for MaxStale.
+// organization's tier says, once its account has gone unread for MaxStale, or when its first
+// read does not land within FirstRead.
 type Enforcer struct {
 	config   *store.Store
 	logger   *slog.Logger

@@ -116,7 +116,7 @@ func Transient(err error) bool {
 }
 
 // errUnreadable is the refusal of billable work for an organization whose tier fails closed
-// and whose balance has not been read for MaxStale.
+// and whose balance was never read, or not for MaxStale.
 var errUnreadable = uncheckedWith(ErrNoCredits, "the router cannot read the balance of the organization: try again later")
 
 // errNoBalance is the refusal of billable work for an organization with no credit left.
@@ -665,8 +665,8 @@ func (m *money) oldest() time.Duration {
 // The order is suspension, then the balance, then the spend hard limit, then the customer's
 // limits. Nothing a customer writes lifts the spend hard limit. grants are those the work is
 // drawn from past the limits it has spent. An account or a limited subject this process never
-// read is read first, for at most FirstRead (firstRead). spent counts what was spent alone, for
-// work already running (AdmitRunning).
+// read is read first, for at most FirstRead in all (firstRead, firstStanding). spent counts what
+// was spent alone, for work already running (AdmitRunning).
 func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided decision, spent bool) (refusal, spend error, grants []int64) {
 	m := &e.money
 	appID := owner.CustomerID
@@ -686,7 +686,9 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 		// An app in no organization bills nobody, and has only its own limits to keep to.
 		organization = appAccount(appID)
 	}
-	m.firstRead(ctx, organization, owner)
+	deadline := time.Now().Add(m.settings.FirstRead)
+	m.firstRead(ctx, organization, owner, deadline)
+	m.firstStanding(ctx, organization, deadline)
 	now := time.Now()
 	m.mu.Lock()
 	acct := m.accounts[organization]
@@ -699,7 +701,7 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, spent, &grants)
 	seen := seenOf(acct)
 	m.mu.Unlock()
-	if reason == reasonNoCredit && m.recheckBalance(ctx, organization, now) {
+	if reason == reasonNoCredit && m.recheckBalance(ctx, organization, now, recheckTimeout) {
 		grants = nil
 		now = time.Now()
 		m.mu.Lock()
@@ -712,6 +714,26 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 	}
 	refusal, spend = e.answer(organization, appID, refusal, spend, reason, named, seen, now)
 	return refusal, spend, grants
+}
+
+// firstStanding waits until deadline for the first standing of a billed account this process
+// never read. The first work of an organization is then checked against its balance and its tier
+// like the rest. When no standing lands in time, the tier's fail mode answers (refusal).
+func (m *money) firstStanding(ctx context.Context, key string, deadline time.Time) {
+	if m.settings.Usage == nil || !billed(key) {
+		return
+	}
+	m.mu.Lock()
+	acct := m.accounts[key]
+	unread := acct != nil && acct.read.IsZero()
+	var wanted time.Time
+	if unread {
+		wanted = acct.wanted
+	}
+	m.mu.Unlock()
+	if unread {
+		m.recheckBalance(ctx, key, wanted, time.Until(deadline))
+	}
 }
 
 // keepStanding keeps a standing read outside the money loop, for one organization already in
@@ -734,12 +756,12 @@ func (m *money) keepStanding(key string, standing usage.Standing, readFrom, land
 // work for lack of credit, so a grant or top-up that landed since the last pass admits at once.
 // Only a read asked at or after since, when the admission began, can have seen credit that
 // landed before it: a read asked earlier is waited out and the next one asked. Concurrent
-// admissions share a read, and a stalled usage service costs at most one wait of recheckTimeout.
-func (m *money) recheckBalance(ctx context.Context, key string, since time.Time) bool {
+// admissions share a read, and a stalled usage service costs at most one wait of wait.
+func (m *money) recheckBalance(ctx context.Context, key string, since time.Time, wait time.Duration) bool {
 	if m.settings.Usage == nil || !billed(key) || m.ctx == nil {
 		return false
 	}
-	timer := time.NewTimer(recheckTimeout)
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		m.mu.Lock()
@@ -913,11 +935,10 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {
-		// No standing read yet: the balance and the spend hard limit admit, unless it has gone
-		// unread for MaxStale and the tier it was last seen on, or failing that the default,
-		// fails closed. The customer's limits are read apart, and apply once they land.
-		if billing && now.Sub(acct.wanted) > m.settings.MaxStale &&
-			m.failModes[m.enforcer.knownTier(decided.organization)] != usage.FailOpen {
+		// No standing read yet, after the admission waited for one (firstStanding): the tier the
+		// organization was last seen on, or failing that the default, answers. The customer's
+		// limits are read apart, and apply once they land.
+		if billing && m.failsClosed(acct, decided.organization) {
 			return nil, errUnreadable, reasonUnreadable, nil
 		}
 	} else {

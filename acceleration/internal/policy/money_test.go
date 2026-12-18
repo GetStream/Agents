@@ -596,16 +596,13 @@ func (s *PolicySuite) TestAnOldAccountAnswersAtOnce() {
 	s.spendRefused(enforcer.Enforcer, s.app, ErrNoCredits)
 }
 
-func (s *PolicySuite) TestAMissReadsThePoliciesNowAndTheMoneyLater() {
+func (s *PolicySuite) TestAMissReadsThePoliciesEvenWhenTheMoneyCannotBeRead() {
 	no := false
 	s.save(store.ScopeApp, s.app, store.PolicyDocument{
 		DataPolicy:    store.PolicyDataPolicy{AllowTraining: &no},
 		AllowedModels: &[]string{"openai/gpt-5.6-luna"},
 	})
-	// An account never read admits until it has gone unread for MaxStale, which the admission
-	// itself can outlast: it waits FirstRead (250 ms) for the first read of the limits, and on a
-	// loaded machine for the policies, so it needs a MaxStale far past both.
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed()
 	enforcer.front.down.Store(true)
 
 	admitted, err := enforcer.Admit(s.ctx, ownerOf(s.app))
@@ -614,7 +611,7 @@ func (s *PolicySuite) TestAMissReadsThePoliciesNowAndTheMoneyLater() {
 	s.Require().NotNil(admitted.DataPolicy.AllowTraining)
 	s.False(*admitted.DataPolicy.AllowTraining)
 	s.Equal([]string{"openai/gpt-5.6-luna"}, admitted.Models)
-	s.NoError(admitted.Spend, "no money read yet admits")
+	s.ErrorIs(admitted.Spend, ErrNoCredits, "money never read follows the default tier, which fails closed")
 }
 
 func (s *PolicySuite) TestJoinWarmsTheDecisionAndTheAccount() {
@@ -1529,14 +1526,13 @@ func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 	s.never(func() bool { return s.admit(learned.Enforcer, other).Spend != nil }, 500*time.Millisecond, 10*time.Millisecond,
 		"a tier whose row was read open admits an organization not read yet")
 
-	// Unread for a second before the default fails closed, so its first admission comes before
-	// that however slow the machine.
-	unknown := s.billed(func(settings *Settings) { settings.MaxStale = time.Second })
+	// MaxStale is a minute, so a refusal of the first admission cannot come from it.
+	unknown := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
 	unknown.front.down.Store(true)
 	s.joinTier(unknown.Enforcer, s.app, s.org, openTier)
-	s.NoError(s.admit(unknown.Enforcer, s.app).Spend, "admitted until the first read is due")
-	spend := s.spendRefused(unknown.Enforcer, s.app, ErrNoCredits)
-	s.ErrorContains(spend, "cannot read the balance", "past MaxStale with no row ever read, the default fails closed")
+	spend := s.admit(unknown.Enforcer, s.app).Spend
+	s.Require().ErrorIs(spend, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), spend.Error(), "with no row ever read, the default fails closed on the first admission")
 }
 
 func (s *PolicySuite) TestWithNoUsageServiceLimitsAreReadFromPostgres() {
