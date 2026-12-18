@@ -18,3 +18,28 @@ write code.
 
 Also check the record against the decisions already made for connectors: the customer's own
 app is the default, and both app connections and user connections are supported.
+
+## What the manifest can say about sign-in
+
+Three fields describe sign-in, and each is chosen on its own:
+
+| Field | Says | Values |
+|---|---|---|
+| `client.registration` | Who registers the OAuth client | `operator`, `customer`, `managed`, `dcr`, `cimd` |
+| `schemes` | How a connection signs in | `oauth2_code`, `oauth2_client_credentials`, `bearer`, `api_key`, `none` |
+| `owners` | Who owns a connection | `app`, `user` |
+
+So "the customer's own Slack app, with one person's token" (`slack.yaml`) needs no Go code.
+
+The router has no way yet to say these:
+
+- **An install token.** A GitHub App works this way: one app, installed by each organization,
+  gets a short-lived token for each install.
+- **A service account grant** (JWT bearer, RFC 7523), as a Google service account uses.
+  `private_key_jwt` exists, but only as the way a client signs in to the token endpoint.
+- **A bot and a person in one connection.** They are two connectors, as `slack_bot` and
+  `slack` are.
+
+If the research shows that the provider needs one of these, it is a router change for any
+connector, in its own ticket, before the connector. Do not make the provider fit an OAuth
+token of one person.
