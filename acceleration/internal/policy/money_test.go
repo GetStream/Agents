@@ -72,6 +72,51 @@ type front struct {
 	stalled   atomic.Bool
 	standings atomic.Int64
 	windows   atomic.Int64
+	// standingsGate, when set, holds each standings call that reaches the service until the gate
+	// opens.
+	standingsGate atomic.Pointer[standingsGate]
+}
+
+// standingsGate holds standings calls until it is opened: the first `first` calls until openFirst,
+// the rest until openRest. It counts the calls each group holds at once, and the most the rest held.
+type standingsGate struct {
+	first                   int64
+	started                 atomic.Int64
+	holdingFirst            atomic.Int64
+	holdingRest, restPeak   atomic.Int64
+	firstOpened, restOpened chan struct{}
+	firstOnce, restOnce     sync.Once
+}
+
+func newStandingsGate(first int) *standingsGate {
+	return &standingsGate{first: int64(first), firstOpened: make(chan struct{}), restOpened: make(chan struct{})}
+}
+
+// openFirst lets the first calls through. It can be called again.
+func (g *standingsGate) openFirst() { g.firstOnce.Do(func() { close(g.firstOpened) }) }
+
+// openRest lets the later calls through. It can be called again.
+func (g *standingsGate) openRest() { g.restOnce.Do(func() { close(g.restOpened) }) }
+
+// hold waits for the gate to open for the call that reaches it, or for its caller to give up.
+func (g *standingsGate) hold(ctx context.Context) {
+	if g.started.Add(1) <= g.first {
+		g.holdingFirst.Add(1)
+		defer g.holdingFirst.Add(-1)
+		select {
+		case <-g.firstOpened:
+		case <-ctx.Done():
+		}
+		return
+	}
+	now := g.holdingRest.Add(1)
+	defer g.holdingRest.Add(-1)
+	for peak := g.restPeak.Load(); now > peak && !g.restPeak.CompareAndSwap(peak, now); peak = g.restPeak.Load() {
+	}
+	select {
+	case <-g.restOpened:
+	case <-ctx.Done():
+	}
 }
 
 func (s *PolicySuite) front(service *usagetest.Service) *front {
@@ -84,6 +129,9 @@ func (s *PolicySuite) front(service *usagetest.Service) *front {
 			time.Sleep(time.Millisecond)
 		}
 		if r.URL.Path == usage.PathStandings {
+			if gate := f.standingsGate.Load(); gate != nil {
+				gate.hold(r.Context())
+			}
 			time.Sleep(time.Duration(f.standingsAfter.Load()))
 		}
 		if f.down.Load() || (f.windowsDown.Load() && r.URL.Path == usage.PathWindows) {
