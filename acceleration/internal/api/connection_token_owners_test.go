@@ -145,7 +145,7 @@ func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLong
 // An export right after one that cached the key reads the connector too, so it answers 404 and
 // hands out nothing more.
 func (s *ConnectionTokenSuite) TestAnExportWithACachedKeyOfAConnectionToAConnectorTheAppNoLongerSeesIsNotFound() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.connectorWith(apikey.Name, internalLine)
 	id := s.connection(appOwned(connector))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", keyValues(), nil))

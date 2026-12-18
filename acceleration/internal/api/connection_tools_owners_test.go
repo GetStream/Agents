@@ -99,7 +99,7 @@ func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLon
 	validation := s.validate(id)
 
 	s.Equal(validationFailed, string(validation.Status))
-	s.Equal(`the connector with ID "`+connector+`" does not exist`, validation.Error)
+	s.Equal(connectorNotFound(connector).Message, validation.Error)
 }
 
 // A validate right after one that cached the credential reads the connector too, so it gives the
@@ -115,14 +115,14 @@ func (s *ConnectionToolsSuite) TestAValidateWithACachedCredentialOfAConnectionTo
 	validation := s.validate(id)
 
 	s.Equal(validationFailed, string(validation.Status))
-	s.Equal(`the connector with ID "`+connector+`" does not exist`, validation.Error)
-	s.Equal(`the connector with ID "`+connector+`" does not exist`, s.get(id).LastValidation.Error)
+	s.Equal(connectorNotFound(connector).Message, validation.Error)
+	s.Equal(connectorNotFound(connector).Message, s.get(id).LastValidation.Error)
 }
 
 // A token put for a connection whose connector the app cannot see answers 404 and leaves the
 // saved token as it was.
 func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLongerSeesIsNotFound() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.internalConnector()
 	id := s.connectionTo(connector)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))

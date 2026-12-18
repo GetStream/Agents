@@ -1328,7 +1328,7 @@ func (s *SyncSuite) TestASyncedSensitiveConnectorBesideANetworkedSandboxIsRefuse
 // A sync that leaves connectors out keeps the stored bindings. A sandbox binding to a connector the
 // app cannot see is kept too, and the sync is stored.
 func (s *SyncSuite) TestASyncKeepingASandboxBindingToAConnectorTheAppNoLongerSeesIsStored() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	binding := sandboxBindingTo(s.sandboxedInternalConnector())
 	s.sync(map[string]any{"name": "builder", "hash": "v1", "sandbox": "daytona", "connectors": []map[string]any{binding}})
 	stored := s.configsNamed("builder")[0].Connectors
@@ -1344,7 +1344,7 @@ func (s *SyncSuite) TestASyncKeepingASandboxBindingToAConnectorTheAppNoLongerSee
 // A sync that sends a sandbox binding to a connector the app cannot see is refused with the 400 of
 // a connector nobody defined, and nothing is stored.
 func (s *SyncSuite) TestASyncSendingASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAndStoresNothing() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.sandboxedInternalConnector()
 	s.sync(map[string]any{"name": "builder", "hash": "v1", "sandbox": "daytona"})
 	s.dropInternalConnectors()

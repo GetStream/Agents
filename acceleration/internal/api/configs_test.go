@@ -2477,7 +2477,7 @@ func sandboxBindingTo(connector string) map[string]any {
 // configKeepingASandboxBindingToAConnectorTheAppNoLongerSees stores a config with a sandbox binding
 // to an internal connector. It then removes internal_connectors from the app.
 func (s *ConfigsSuite) configKeepingASandboxBindingToAConnectorTheAppNoLongerSees() AgentConfig {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
 		"connectors": []map[string]any{sandboxBindingTo(s.sandboxedInternalConnector())}})
 	s.dropInternalConnectors()
@@ -2518,7 +2518,7 @@ func (s *ConfigsSuite) TestReplacingAConfigThatKeepsASandboxBindingToAConnectorT
 // A kept binding to a connector the app cannot see does not stop the sandbox check of a later kept
 // binding: the later one still answers 400 when its connector lost the sandbox block.
 func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppNoLongerSeesStillChecksTheNextBinding() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	hidden := s.sandboxedInternalConnector()
 	manifest := s.customGitHub(func(manifest *core.Manifest) { manifest.Sandbox.Env = "DOCS_TOKEN" })
 	docs := sessionGitHub("docs", true)
@@ -2558,7 +2558,7 @@ func (s *ConfigsSuite) TestPatchingAConfigWhoseKeptSandboxBindingConnectorCannot
 // A sandbox binding the save sends to a connector the app cannot see is refused with the 400 of a
 // connector nobody defined, and nothing is stored.
 func (s *ConfigsSuite) TestPatchingInASandboxBindingToAConnectorTheAppNoLongerSeesIsRefusedAsAnUnknownOne() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.sandboxedInternalConnector()
 	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona"})
 	s.dropInternalConnectors()
@@ -2578,7 +2578,7 @@ func (s *ConfigsSuite) TestPatchingInASandboxBindingToAConnectorTheAppNoLongerSe
 
 // The control: the same save with the connector still visible goes through.
 func (s *ConfigsSuite) TestPatchingAConfigThatKeepsASandboxBindingToAConnectorTheAppSeesIsStored() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	created := s.createConfig(map[string]any{"name": "builder", "sandbox": "daytona",
 		"connectors": []map[string]any{sandboxBindingTo(s.sandboxedInternalConnector())}})
 
@@ -2614,11 +2614,6 @@ func sessionGitHubGranting(alias string, tools ...string) map[string]any {
 	}
 	binding["tools"] = granted
 	return binding
-}
-
-// useInternalApp gives the test an app Stream marks internal, the only kind that sees the internal connector.
-func (s *ConfigsSuite) useInternalApp() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 }
 
 // An app not marked internal cannot bind the internal connector: the answer is the one for an
