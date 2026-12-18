@@ -120,8 +120,18 @@ func (s *OpenAILiveSuite) TestNewRequiresAnAPIKey() {
 func (s *OpenAILiveSuite) TestNewRefusesARealtimeModel() {
 	_, err := New(Options{APIKey: "test-key", Model: "gpt-realtime-2"})
 	s.ErrorContains(err, "not a GPT-Live model")
+	s.True(Serves("gpt-live-1.2"))
 	s.True(Serves("gpt-live-1"))
 	s.False(Serves("gpt-realtime-2"))
+}
+
+func (s *OpenAILiveSuite) TestNewRefusesUnknownSpeechEagerness() {
+	for _, valid := range []string{"", "low", "medium", "high"} {
+		_, err := New(Options{APIKey: "test-key", SpeechEagerness: valid})
+		s.NoError(err, "speech_eagerness %q should be accepted", valid)
+	}
+	_, err := New(Options{APIKey: "test-key", SpeechEagerness: "auto"})
+	s.ErrorContains(err, "speech_eagerness must be low, medium, or high")
 }
 
 func (s *OpenAILiveSuite) TestWhatTheModelCannotDoItRefuses() {

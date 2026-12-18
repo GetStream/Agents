@@ -55,8 +55,8 @@ import (
 // with the Realtime models, because it is the same vendor on the same key.
 const ProviderName = "openai"
 
-// DefaultModel is the only Live model in the API.
-const DefaultModel = "gpt-live-1"
+// DefaultModel is OpenAI's current GA Live model.
+const DefaultModel = "gpt-live-1.2"
 
 // DefaultBackend is the Responses model delegated work goes to when nobody named one, which
 // is the one OpenAI's delegation guide says to start with.
@@ -141,6 +141,13 @@ type Options struct {
 	Tools []llm.Tool
 	// Backend is the Responses model delegated work goes to. Empty is DefaultBackend.
 	Backend string
+	// SpeechEagerness controls how readily the model begins replying during a pause
+	// ("low", "medium", or "high"). Empty leaves the server default ("medium").
+	SpeechEagerness string
+	// IncludeInputAudio sends up to 15 seconds of audio from the caller's latest turn
+	// alongside the transcript on each delegated Responses request. Nil leaves the
+	// server default (false).
+	IncludeInputAudio *bool
 	// ReplyGap is how long the model's audio has to fall silent before its reply is settled.
 	ReplyGap time.Duration
 	// HandshakeTimeout bounds the connect and the session.start exchange.
@@ -167,10 +174,11 @@ type appendEvent struct {
 // sessionConfig is the session.start configuration, and the part of it session.update can
 // change. The API rejects unknown fields, so nothing here is speculative.
 type sessionConfig struct {
-	Model        string       `json:"model,omitempty"`
-	Instructions string       `json:"instructions,omitempty"`
-	Audio        *audioConfig `json:"audio,omitempty"`
-	Delegation   *delegation  `json:"delegation,omitempty"`
+	Model           string       `json:"model,omitempty"`
+	Instructions    string       `json:"instructions,omitempty"`
+	SpeechEagerness string       `json:"speech_eagerness,omitempty"`
+	Audio           *audioConfig `json:"audio,omitempty"`
+	Delegation      *delegation  `json:"delegation,omitempty"`
 }
 
 type audioConfig struct {
@@ -195,10 +203,11 @@ type delegation struct {
 // backend is the Responses configuration delegated work runs under. session.update replaces
 // it whole, so it is always sent complete.
 type backend struct {
-	Model        string `json:"model"`
-	Instructions string `json:"instructions,omitempty"`
-	Tools        []tool `json:"tools,omitempty"`
-	ToolChoice   string `json:"tool_choice,omitempty"`
+	Model             string `json:"model"`
+	Instructions      string `json:"instructions,omitempty"`
+	IncludeInputAudio *bool  `json:"include_input_audio,omitempty"`
+	Tools             []tool `json:"tools,omitempty"`
+	ToolChoice        string `json:"tool_choice,omitempty"`
 	// ParallelToolCalls is off so each backend response waits on one answer, which is what
 	// lets Answer continue it without counting outstanding calls.
 	ParallelToolCalls *bool `json:"parallel_tool_calls,omitempty"`
@@ -410,6 +419,13 @@ func New(settings Options) (*STS, error) {
 	if settings.Backend == "" {
 		settings.Backend = DefaultBackend
 	}
+	if settings.SpeechEagerness != "" {
+		switch settings.SpeechEagerness {
+		case "low", "medium", "high":
+		default:
+			return nil, stack.Wrap(fmt.Errorf("openailive: speech_eagerness must be low, medium, or high, got %q", settings.SpeechEagerness))
+		}
+	}
 	if settings.ReplyGap == 0 {
 		settings.ReplyGap = DefaultReplyGap
 	}
@@ -606,12 +622,12 @@ func (s *STS) SendFrame(llm.ImagePart) error { return sts.ErrNoImages }
 func (s *STS) SetInstructions(string) error { return stack.Wrap(sts.ErrInstructionsFixed) }
 
 // SetTools replaces what the backend may call. The delegation is replaced whole, so the
-// rest of it is sent again unchanged.
+// rest of it is sent again unchanged, omitting startup-only fields like include_input_audio.
 func (s *STS) SetTools(tools []llm.Tool) error {
 	s.mu.Lock()
 	s.tools = tools
 	s.mu.Unlock()
-	return s.send(clientEvent{Type: eventSessionUpdate, Session: &sessionConfig{Delegation: s.delegation(tools)}})
+	return s.send(clientEvent{Type: eventSessionUpdate, Session: &sessionConfig{Delegation: s.delegation(tools, false)}})
 }
 
 // Answer returns a tool's result and continues the backend response, which does not carry
@@ -830,10 +846,11 @@ func (s *STS) handshake(conn *websocket.Conn) error {
 // both ways at SampleRate, and the backend delegated work goes to.
 func (s *STS) session() *sessionConfig {
 	configured := &sessionConfig{
-		Model:        s.options.Model,
-		Instructions: s.options.Instructions,
-		Audio:        &audioConfig{Format: audioFormat{Type: "audio/pcm", Rate: SampleRate}},
-		Delegation:   s.delegation(s.options.Tools),
+		Model:           s.options.Model,
+		Instructions:    s.options.Instructions,
+		SpeechEagerness: s.options.SpeechEagerness,
+		Audio:           &audioConfig{Format: audioFormat{Type: "audio/pcm", Rate: SampleRate}},
+		Delegation:      s.delegation(s.options.Tools, true),
 	}
 	if s.options.Voice != "" {
 		configured.Audio.Output = &audioOutput{Voice: s.options.Voice}
@@ -841,9 +858,13 @@ func (s *STS) session() *sessionConfig {
 	return configured
 }
 
-// delegation is the Responses backend with the given tools.
-func (s *STS) delegation(tools []llm.Tool) *delegation {
+// delegation is the Responses backend with the given tools. Startup-only settings such as
+// include_input_audio are omitted on session.update because the API rejects immutable fields there.
+func (s *STS) delegation(tools []llm.Tool, startup bool) *delegation {
 	configured := &backend{Model: s.options.Backend, Instructions: s.options.Instructions}
+	if startup {
+		configured.IncludeInputAudio = s.options.IncludeInputAudio
+	}
 	if len(tools) > 0 {
 		parallel := false
 		configured.ToolChoice = "auto"
