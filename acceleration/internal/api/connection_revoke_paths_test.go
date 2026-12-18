@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/uptrace/bun"
@@ -345,6 +346,39 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseUpdateRetriesAfterOwnerMismatch
 	s.retryUpdateAfter(id, core.CredentialState{})
 
 	s.Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, "other@fake.example"))
+}
+
+// A reconnect resolves endpoints.revoke from the replaced grant's captured metadata so removing
+// that capture rule on a later revision still revokes the previous grant.
+func (s *AuthorizationsSuite) TestAReconnectRevokesAtTheReplacedGrantsMetadataEndpoint() {
+	var paths sync.Map
+	srv := s.newProxyingRevokeServer(func(token string, r *http.Request) (int, bool) {
+		paths.Store(token, r.URL.Path)
+		return 0, true
+	})
+	id := s.revokingConnection(srv.URL+"/revoke", optInRevoke)
+	connector := s.get(id).ConnectorID
+	s.revise(connector, func(m *core.Manifest) {
+		m.Capture = append(m.Capture, core.CaptureRule{Name: "app_id", From: "token_response", Path: "$.app_id"})
+		m.Endpoints["revoke"] = srv.URL + "/revoke-{metadata.app_id}"
+	})
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	s.revise(connector, func(m *core.Manifest) {
+		m.Capture = m.Capture[:2]
+		m.Endpoints["revoke"] = srv.URL + "/wrong"
+	})
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	var gotPath string
+	paths.Range(func(_, v any) bool { gotPath = v.(string); return false })
+	s.Equal("/revoke-A0000APP", gotPath)
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
 }
 
 // TestRemovingTheAppsClientEndsTheGrantsIssuedToItFirst (AI-1648): the revoke needs the
