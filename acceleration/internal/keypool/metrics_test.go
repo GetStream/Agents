@@ -45,6 +45,13 @@ type RefusedAttemptsSuite struct {
 // out (router log 2026-10-27 21:27Z): a 402 that does not say quota_exceeded.
 const outOfCreditBody = `[{"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing. Learn more at https://ai.google.dev/gemini-api/docs/billing#prepay. ","status":"RESOURCE_EXHAUSTED"}}]`
 
+// anthropicLowCreditBody is how Anthropic refuses every request of an account with no credit
+// left: a 400, not a 402.
+const anthropicLowCreditBody = `{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}`
+
+// anthropicBadRequestBody is a 400 Anthropic gives for the request itself.
+const anthropicBadRequestBody = `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 200000 > 128000, which is the maximum allowed number of output tokens"}}`
+
 func TestRefusedAttemptsSuite(t *testing.T) {
 	suite.Run(t, new(RefusedAttemptsSuite))
 }
@@ -325,17 +332,86 @@ func (s *RefusedAttemptsSuite) TestAWrongKeyIsCountedAndHandedBack() {
 	s.Equal(map[string]float64{"401": 1}, s.counted(p.keyVars[0]))
 }
 
-func (s *RefusedAttemptsSuite) TestAnOutOfCreditKeyIsCountedAndItsRefusalHandedBackWhole() {
+func (s *RefusedAttemptsSuite) TestAnOutOfCreditKeyRestsAndTheRequestGoesToTheNextKey() {
 	p := s.pool("credit")
 	s.answerWith(http.StatusPaymentRequired, outOfCreditBody, p.keys[0])
 
 	status, body := s.postAs(p.Pool, "Bearer placeholder")
 
+	s.Equal(http.StatusOK, status)
+	s.Equal("answered", body)
+	s.Equal(p.keys, s.keysSeen())
+	s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()}, "the key out of credit rests")
+	s.Equal(map[string]float64{"402": 1}, s.counted(p.keyVars[0]))
+}
+
+func (s *RefusedAttemptsSuite) TestARefusalForWantOfCreditOnTheLastKeyIsHandedBackWhole() {
+	p := s.pool("nocredit")
+	s.answerWith(http.StatusPaymentRequired, outOfCreditBody, p.keys...)
+
+	status, body := s.postAs(p.Pool, "Bearer placeholder")
+
 	s.Equal(http.StatusPaymentRequired, status)
 	s.Equal(outOfCreditBody, body)
+	s.Equal(p.keys, s.keysSeen())
+	s.Equal(map[string]float64{"402": 2}, s.counted(p.keyVars[0]))
+}
+
+func (s *RefusedAttemptsSuite) TestAnAnthropicKeyWithTooLowACreditBalanceRestsAndTheRequestGoesToTheNextKey() {
+	p := s.pool("lowcredit")
+	s.answerWith(http.StatusBadRequest, anthropicLowCreditBody, p.keys[0])
+
+	status, body := s.postAs(p.Pool, "Bearer placeholder")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal("answered", body)
+	s.Equal(p.keys, s.keysSeen())
+	s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()}, "the key with too low a balance rests")
+	s.Equal(map[string]float64{"400": 1}, s.counted(p.keyVars[0]))
+}
+
+func (s *RefusedAttemptsSuite) TestTooLowACreditBalanceOnTheLastKeyIsHandedBackWhole() {
+	p := s.pool("lowcreditall")
+	s.answerWith(http.StatusBadRequest, anthropicLowCreditBody, p.keys...)
+
+	status, body := s.postAs(p.Pool, "Bearer placeholder")
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(anthropicLowCreditBody, body)
+	s.Equal(p.keys, s.keysSeen())
+	s.Equal(map[string]float64{"400": 2}, s.counted(p.keyVars[0]))
+}
+
+// A 400 for the request itself says nothing of the key, which stays in turn.
+func (s *RefusedAttemptsSuite) TestAnotherBadRequestIsHandedBackAtOnceAndCountsNoRefusal() {
+	p := s.pool("badrequest")
+	s.answerWith(http.StatusBadRequest, anthropicBadRequestBody, p.keys[0])
+
+	status, body := s.postAs(p.Pool, "Bearer placeholder")
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(anthropicBadRequestBody, body)
 	s.Equal(p.keys[:1], s.keysSeen())
 	s.Equal([]string{p.keys[1], p.keys[0]}, []string{p.Next(), p.Next()}, "the key does not rest")
-	s.Equal(map[string]float64{"402": 1}, s.counted(p.keyVars[0]))
+	s.Empty(s.counted(p.keyVars[0]))
+}
+
+// The body of a 401 or 403 that says the credit is too low is no Anthropic refusal, and leaves
+// the key in turn.
+func (s *RefusedAttemptsSuite) TestTheLowCreditTextOnAnotherStatusDoesNotRestTheKey() {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		s.Run(strconv.Itoa(status), func() {
+			s.SetupTest()
+			p := s.pool("lowcreditother")
+			s.answerWith(status, anthropicLowCreditBody, p.keys[0])
+
+			got, _ := s.postAs(p.Pool, "Bearer placeholder")
+
+			s.Equal(status, got)
+			s.Equal(p.keys[:1], s.keysSeen())
+			s.Equal([]string{p.keys[1], p.keys[0]}, []string{p.Next(), p.Next()}, "the key does not rest")
+		})
+	}
 }
 
 func (s *RefusedAttemptsSuite) TestAForbiddenKeyCountsNoRefusal() {
@@ -389,27 +465,41 @@ func (s *RefusedAttemptsSuite) TestEveryRefusedHandshakeIsCountedWhenNoKeyIsLeft
 	s.Equal(map[string]float64{"429": 2}, s.counted(p.keyVars[0]))
 }
 
-func (s *RefusedAttemptsSuite) TestAHandshakeOnAWrongOrOutOfCreditKeyIsCountedAndNotDialledAgain() {
+func (s *RefusedAttemptsSuite) TestAHandshakeOnAWrongKeyIsCountedAndNotDialledAgain() {
+	p := s.pool("plaindial")
+	s.answerWith(http.StatusUnauthorized, invalidKeyBody, p.keys[0])
+
+	response, key, err := s.dial(p.Pool)
+
+	s.Require().Error(err)
+	s.Equal(http.StatusUnauthorized, response.StatusCode)
+	s.Equal(p.keys[0], key)
+	s.Equal(p.keys[:1], s.keysSeen())
+	s.Equal([]string{p.keys[1], p.keys[0]}, []string{p.Next(), p.Next()}, "the key does not rest")
+	s.Equal(map[string]float64{"401": 1}, s.counted(p.keyVars[0]))
+}
+
+func (s *RefusedAttemptsSuite) TestAHandshakeRefusedForWantOfCreditIsDialledOnTheNextKey() {
 	for _, tc := range []struct {
 		name   string
 		status int
 		body   string
 	}{
-		{"wrong key", http.StatusUnauthorized, invalidKeyBody},
 		{"out of credit", http.StatusPaymentRequired, outOfCreditBody},
+		{"credit balance too low", http.StatusBadRequest, anthropicLowCreditBody},
 	} {
 		s.Run(tc.name, func() {
 			s.SetupTest()
-			p := s.pool("plaindial")
+			p := s.pool("creditdial")
 			s.answerWith(tc.status, tc.body, p.keys[0])
 
 			response, key, err := s.dial(p.Pool)
 
-			s.Require().Error(err)
-			s.Equal(tc.status, response.StatusCode)
-			s.Equal(p.keys[0], key)
-			s.Equal(p.keys[:1], s.keysSeen())
-			s.Equal([]string{p.keys[1], p.keys[0]}, []string{p.Next(), p.Next()}, "the key does not rest")
+			s.Require().NoError(err)
+			s.Equal(http.StatusSwitchingProtocols, response.StatusCode)
+			s.Equal(p.keys[1], key)
+			s.Equal(p.keys, s.keysSeen())
+			s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()}, "the key rests")
 			s.Equal(map[string]float64{strconv.Itoa(tc.status): 1}, s.counted(p.keyVars[0]))
 		})
 	}

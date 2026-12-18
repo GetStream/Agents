@@ -4,9 +4,9 @@
 // Keys come from the variable a provider already reads, comma separated, and from the same
 // name with a number after it: OPENAI_API_KEY=k1,k2 and OPENAI_API_KEY_1=k3 make a pool of
 // three. Requests take the keys in turn. A key answered with 429 is put on cooldown for as
-// long as Retry-After asks, and one whose quota is spent for MaxCooldown, and the request is
-// sent again at once with the next key; only when every key has been refused does the
-// refusal reach the router, which then fails over to another provider as it always did.
+// long as Retry-After asks, and one whose quota or credit is spent for MaxCooldown, and the
+// request is sent again at once with the next key; only when every key has been refused does
+// the refusal reach the router, which then fails over to another provider as it always did.
 //
 // A pool of the router's own keys is shared by every provider built from them, so a key one
 // session wore out is not handed to the next.
@@ -374,8 +374,7 @@ func (p *Pool) InvalidKey(ctx context.Context) {
 
 // OutOfFunds counts as refused, under the status "402", a key a provider accepted at the
 // websocket handshake and then refused in a frame for want of funds: the status the handshake
-// gives the same refusal. Like a 402 there it leaves the key in turn. ctx is the socket's, as
-// for QuotaExceeded.
+// gives the same refusal. It leaves the key in turn. ctx is the socket's, as for QuotaExceeded.
 func (p *Pool) OutOfFunds(ctx context.Context) {
 	p.countRefused(ctx, outOfFundsStatus)
 }
@@ -453,20 +452,31 @@ func (p *Pool) retryAfter(response *http.Response) time.Duration {
 }
 
 // refused reports whether a response says its key cannot be used for now, and for how long
-// the key should rest. That is a 429, for as long as Retry-After asks, or a 401 or 402
-// whose body says the key's quota is spent, which no retry soon will change. The body is
-// read only far enough to tell, and is left for the caller to read whole.
+// the key should rest. That is a 429, for as long as Retry-After asks. It is also a key whose
+// account is out of credit or quota, which no retry soon will change: any 402, a 401 whose body
+// says the quota is spent, and Anthropic's 400 for a credit balance too low. The body is read
+// only far enough to tell, and is left for the caller to read whole.
 func (p *Pool) refused(response *http.Response) (time.Duration, bool) {
 	switch response.StatusCode {
 	case http.StatusTooManyRequests:
 		return p.retryAfter(response), true
-	case http.StatusUnauthorized, http.StatusPaymentRequired:
+	case http.StatusPaymentRequired:
+		return MaxCooldown, true
+	case http.StatusUnauthorized:
 		if bytes.Contains(peek(response), []byte("quota_exceeded")) {
+			return MaxCooldown, true
+		}
+	case http.StatusBadRequest:
+		if bytes.Contains(peek(response), lowCreditMarker) {
 			return MaxCooldown, true
 		}
 	}
 	return 0, false
 }
+
+// lowCreditMarker is what Anthropic's 400 says when the account behind the key has no credit
+// left. A request with any key of that account fails the same way until someone adds credit.
+var lowCreditMarker = []byte("credit balance is too low")
 
 // badKeyMarker is what a provider that answers a key it does not know with a 400 or 403, not
 // a 401, says in the body, as each answered a made-up key on 2026-10-27. It counts only on its
