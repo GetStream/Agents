@@ -239,7 +239,16 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsBeforeReadingDefinit
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s.beforeQueryOnce("cc.client_registration =", cancel)
+	var listCanceled atomic.Bool
+	s.onQueryRead("cc.client_registration =", func(qCtx context.Context) context.Context {
+		cancel()
+		select {
+		case <-qCtx.Done():
+			listCanceled.Store(true)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return qCtx
+	})
 
 	var answer *httptest.ResponseRecorder
 	reads := s.definitionReads.during(connector, func() {
@@ -248,6 +257,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsBeforeReadingDefinit
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.True(listCanceled.Load())
 	s.Zero(reads)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
