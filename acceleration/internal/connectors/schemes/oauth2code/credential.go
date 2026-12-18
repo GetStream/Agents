@@ -174,11 +174,11 @@ func (s *Scheme) Revoke(ctx context.Context, stored core.StoredCredentials, m co
 	}
 	response, raw, err := s.tokenPost(ctx, endpoint, form, c)
 	var code string
-	var okFalse bool
+	var refused bool
 	if err == nil {
-		code, okFalse = revokeErrorCode(raw)
+		code, refused = revokeErrorCode(raw)
 	}
-	if err == nil && response.StatusCode == http.StatusOK && code == "" && !okFalse {
+	if err == nil && response.StatusCode == http.StatusOK && !refused {
 		return nil
 	}
 	if err == nil && code == "unsupported_token_type" {
@@ -191,8 +191,8 @@ func (s *Scheme) Revoke(ctx context.Context, stored core.StoredCredentials, m co
 		outcome.Kind = core.OutcomeTransient
 	}
 	if err == nil {
-		errCode := core.LoggedDescription(code, form.Get("token"), c.Secret)
-		if errCode == "" && okFalse {
+		errCode := core.LoggedDescription(code, current.AccessToken, current.RefreshToken, c.Secret)
+		if errCode == "" && refused {
 			errCode = "ok_false"
 		}
 		err = &TokenError{Status: response.StatusCode, Code: errCode}
@@ -200,9 +200,9 @@ func (s *Scheme) Revoke(ctx context.Context, stored core.StoredCredentials, m co
 	return &core.OutcomeError{Outcome: outcome, Err: fmt.Errorf("oauth2code: revoke: %w", err)}
 }
 
-// revokeErrorCode reads a JSON error code or boolean ok: false from a revocation response.
+// revokeErrorCode reads a JSON error code or refusal signal from a revocation response.
 // RFC 7009 allows an empty or non-JSON 200 body, so those return no failure.
-func revokeErrorCode(raw []byte) (code string, okFalse bool) {
+func revokeErrorCode(raw []byte) (code string, refused bool) {
 	if len(raw) == 0 {
 		return "", false
 	}
@@ -210,9 +210,21 @@ func revokeErrorCode(raw []byte) (code string, okFalse bool) {
 	if err != nil {
 		return "", false
 	}
-	code, _ = body["error"].(string)
-	ok, isBool := body["ok"].(bool)
-	return code, isBool && !ok
+	switch value := body["error"].(type) {
+	case string:
+		code = strings.TrimSpace(value)
+		refused = code != ""
+	case bool:
+		refused = value
+	case nil:
+	default:
+		// Non-string error values (object, number, array) still refuse without leaking nested fields.
+		refused = true
+	}
+	if ok, isBool := body["ok"].(bool); isBool && !ok {
+		refused = true
+	}
+	return code, refused
 }
 
 // refresh is the refresh_token grant (RFC 6749 section 6) with one grace retry, and the

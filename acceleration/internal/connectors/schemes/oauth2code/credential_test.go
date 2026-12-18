@@ -1144,15 +1144,18 @@ func (s *OAuth2CodeSuite) TestRevokeWithoutAccessTokenRefusesBeforeCallingProvid
 
 func (s *OAuth2CodeSuite) TestRevokeAcceptsHTTP200WithoutJSONError() {
 	for name, body := range map[string]string{
-		"empty body":          "",
-		"whitespace only":     "   \n",
-		"plain text":          "ok",
-		"json null":           "null",
-		"json array":          "[]",
-		"empty object":        "{}",
-		"ok true":             `{"ok":true}`,
-		"ok true empty error": `{"ok":true,"error":""}`,
-		"ok string false":     `{"ok":"false"}`,
+		"empty body":            "",
+		"whitespace only":       "   \n",
+		"plain text":            "ok",
+		"json null":             "null",
+		"json array":            "[]",
+		"empty object":          "{}",
+		"ok true":               `{"ok":true}`,
+		"ok true empty error":   `{"ok":true,"error":""}`,
+		"ok string false":       `{"ok":"false"}`,
+		"bool false error":      `{"error":false}`,
+		"null error alone":      `{"error":null}`,
+		"whitespace error only": `{"error":"   "}`,
 	} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.preregistered(srv)
@@ -1167,33 +1170,50 @@ func (s *OAuth2CodeSuite) TestRevokeAcceptsHTTP200WithoutJSONError() {
 }
 
 func (s *OAuth2CodeSuite) TestRevokeFailsOnHTTP200JSONErrorsAndBareRefusals() {
+	const okFalseCode = "ok_false"
 	for name, row := range map[string]struct {
-		status int
-		body   string
-		kind   core.OutcomeKind
-		code   string
+		status      int
+		revokeToken string
+		body        string
+		bodyFn      func(core.StoredCredentials) string
+		kind        core.OutcomeKind
+		code        string
 	}{
-		"ok false with invalid_auth":   {http.StatusOK, `{"ok":false,"error":"invalid_auth"}`, core.OutcomeInvalidGrant, "invalid_auth"},
-		"ok false alone":               {http.StatusOK, `{"ok":false}`, core.OutcomeTransient, "ok_false"},
-		"ok false with empty error":    {http.StatusOK, `{"ok":false,"error":""}`, core.OutcomeTransient, "ok_false"},
-		"ok false with numeric error":  {http.StatusOK, `{"ok":false,"error":123}`, core.OutcomeTransient, "ok_false"},
-		"error invalid_auth alone":     {http.StatusOK, `{"error":"invalid_auth"}`, core.OutcomeInvalidGrant, "invalid_auth"},
-		"ok true with error":           {http.StatusOK, `{"ok":true,"error":"invalid_auth"}`, core.OutcomeInvalidGrant, "invalid_auth"},
-		"unknown error code":           {http.StatusOK, `{"error":"custom_error"}`, core.OutcomeTransient, "custom_error"},
-		"non-200 ok false alone":       {http.StatusBadRequest, `{"ok":false}`, core.OutcomeTransient, "ok_false"},
-		"bare 404 keeps empty code":    {http.StatusNotFound, "", core.OutcomeTransient, ""},
+		"ok false with invalid_auth":   {status: http.StatusOK, body: `{"ok":false,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok false alone":               {status: http.StatusOK, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with empty error":    {status: http.StatusOK, body: `{"ok":false,"error":""}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with numeric error":  {status: http.StatusOK, body: `{"ok":false,"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with spaces error":   {status: http.StatusOK, body: `{"ok":false,"error":"   "}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"object error alone":           {status: http.StatusOK, body: `{"error":{"reason":"bad"}}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"numeric error alone":          {status: http.StatusOK, body: `{"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"array error alone":            {status: http.StatusOK, body: `{"error":["bad"]}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bool true error alone":        {status: http.StatusOK, body: `{"error":true}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"error invalid_auth alone":     {status: http.StatusOK, body: `{"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok true with error":           {status: http.StatusOK, body: `{"ok":true,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"unknown error code":           {status: http.StatusOK, body: `{"error":"custom_error"}`, kind: core.OutcomeTransient, code: "custom_error"},
+		"non-200 ok false alone":       {status: http.StatusBadRequest, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bare 404 keeps empty code":    {status: http.StatusNotFound, body: "", kind: core.OutcomeTransient, code: ""},
+		"default mode redacts access":  {status: http.StatusOK, bodyFn: func(stored core.StoredCredentials) string { return fmt.Sprintf(`{"ok":false,"error":%q}`, s.accessToken(stored)) }, kind: core.OutcomeTransient, code: "[redacted]"},
+		"access mode redacts refresh":  {status: http.StatusOK, revokeToken: core.RevokeTokenAccess, bodyFn: func(stored core.StoredCredentials) string { return fmt.Sprintf(`{"ok":false,"error":%q}`, s.refreshToken(stored)) }, kind: core.OutcomeTransient, code: "[redacted]"},
 	} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.preregistered(srv)
 		resolved.Endpoints["revoke"] = srv.URL + fakeprovider.PathRevoke
+		resolved.RevokeToken = row.revokeToken
 		client, _ := s.revokeTransport(srv.Client().Transport, row.status, row.body, true)
 		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
 		stored, _, err := s.connect(srv, scheme, resolved)
 		s.Require().NoError(err, name)
+		if row.bodyFn != nil {
+			client, _ = s.revokeTransport(srv.Client().Transport, row.status, row.bodyFn(stored), true)
+			scheme = s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		}
 
 		err = scheme.Revoke(s.ctx, stored, resolved)
 		s.Require().Error(err, name)
 		s.Equal(row.kind, s.outcome(err).Kind, name)
+		s.NotContains(err.Error(), s.accessToken(stored), name)
+		s.NotContains(err.Error(), s.refreshToken(stored), name)
 		tokErr, ok := errors.AsType[*oauth2code.TokenError](err)
 		s.Require().True(ok, name)
 		s.Equal(row.status, tokErr.Status, name)
