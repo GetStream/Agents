@@ -352,17 +352,18 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther() {
 	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale = time.Minute })
 	s.holdMoneyLoop(enforcer, hold)
-	early, burstGate := newStandingsGate(), newStandingsGate()
-	enforcer.front.standingsGate.Store(early)
-	defer early.open()
-	defer burstGate.open()
+	slots := cap(enforcer.money.standingSlots)
+	gate := newStandingsGate(slots)
+	enforcer.front.standingsGate.Store(gate)
+	defer gate.openFirst()
+	defer gate.openRest()
 	burst := s.windowOrgs(3*standingsChunk + standingsChunk/2)
-	earlyOrgs := s.windowOrgs(cap(enforcer.money.standingSlots))
+	earlyOrgs := s.windowOrgs(slots)
 
 	// Each early organization is asked once the one before it holds its slot, so every slot is busy.
 	for i, org := range earlyOrgs {
 		enforcer.money.askStanding(org)
-		s.eventually(func() bool { return early.holding.Load() == int64(i+1) }, 10*time.Second, time.Millisecond, "batch %d holds its slot", i)
+		s.eventually(func() bool { return gate.holdingFirst.Load() == int64(i+1) }, 10*time.Second, time.Millisecond, "batch %d holds its slot", i)
 	}
 	asked := make([]chan struct{}, len(burst))
 	for i, org := range burst {
@@ -370,10 +371,9 @@ func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther
 	}
 
 	// The early batches end, and the burst's chunks are read: the service holds all four at once.
-	enforcer.front.standingsGate.Store(burstGate)
-	early.open()
-	s.eventually(func() bool { return burstGate.holding.Load() == 4 }, 10*time.Second, time.Millisecond, "the four chunks of the burst are read at the same time")
-	burstGate.open()
+	gate.openFirst()
+	s.eventually(func() bool { return gate.restPeak.Load() == 4 }, 10*time.Second, time.Millisecond, "the four chunks of the burst are read at the same time")
+	gate.openRest()
 	s.allRead(asked)
 }
 
