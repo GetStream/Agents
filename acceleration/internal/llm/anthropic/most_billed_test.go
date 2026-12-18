@@ -17,7 +17,8 @@ func billedPrompt() llm.ResponseParams {
 	}
 }
 
-// mostBilled is what the provider says one response to params may bill, and the cap it sent.
+// mostBilled returns what the provider says one response to params may bill, and the cap the
+// request was sent with.
 func (s *AnthropicSuite) mostBilled(params llm.ResponseParams) (pricing.Quantities, any) {
 	provider := s.provider(Options{})
 	_, err := s.collect(provider, params)

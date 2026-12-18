@@ -22,7 +22,7 @@ type unjoined struct{}
 func (unjoined) Join(context.Context, string, string) {}
 
 // patient is a billed enforcer whose first admission waits as long as a loaded machine needs for
-// the first standing to land. The standing lands well after the limits, so only a wait for the
+// the first standing to land. The standing lands after the limits, so only a wait for the
 // standing itself finds it.
 func (s *PolicySuite) patient() *reading {
 	enforcer := s.billed(func(settings *Settings) { settings.FirstRead = readTimeout })
@@ -30,8 +30,9 @@ func (s *PolicySuite) patient() *reading {
 	return enforcer
 }
 
-// learnTier makes the enforcer learn a tier's fail mode, as a standing of another organization on
-// that tier does, so the organization under test is the first call of a tier already known.
+// learnTier makes the enforcer learn the fail mode of a tier, as a standing of another
+// organization on that tier would. The organization under test is then the first call of a tier
+// the enforcer already knows.
 func (s *PolicySuite) learnTier(enforcer *reading, tier string, mode usage.FailMode) {
 	stamp := uuid.NewString()
 	app, org := "learn-app-"+stamp, "learn-org-"+stamp
@@ -104,10 +105,10 @@ func (s *PolicySuite) TestAFundedAccountsFirstCallIsAdmittedOnTheStandingItWaite
 	s.EqualValues(8_000_000, available(enforcer.Enforcer, s.org), "the standing landed before the admission answered")
 }
 
-// A usage service that takes connections and never answers costs the first call FirstRead, once:
-// the next call answers at once, and once the service answers again, the standing admits.
-// FirstRead bounds the wait for the limits and the standing together. It is shorter here than
-// the 1 s a live read may take, so a wait for the whole read fails the test.
+// A usage service that accepts connections and never answers costs the first call FirstRead,
+// once. The next call is answered at once, and when the service answers again, the standing
+// admits. FirstRead bounds the wait for the limits and the standing together. The test sets it
+// below the 5 s a read may take, so a wait for the whole read fails the test.
 func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotLand() {
 	const firstRead = 500 * time.Millisecond
 	s.usage().Credit(s.T(), s.org, 10_000_000)
@@ -136,9 +137,9 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 		"admitted once the standing lands")
 }
 
-// Right after a router starts, no tier's fail mode is known. A first call whose read does not
-// land in time is then admitted until MaxStale, as before the first read was waited for, and
-// never refused for a tier that may fail open.
+// Right after a router starts, it knows no tier's fail mode. A first call whose read does not
+// land in time is then admitted until MaxStale, as before the first read was waited for. It is
+// not refused, because the tier may fail open.
 func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetIsAdmittedWhenItsReadDoesNotLand() {
 	for _, tier := range []string{closedTier, openTier} {
 		s.Run(tier, func() {
@@ -170,8 +171,8 @@ func (s *PolicySuite) TestAFirstCallOfAKnownOpenTierIsAdmittedWhenItsReadDoesNot
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute))
 }
 
-// A cold organization on a tier not learned yet is refused once it has gone unread for MaxStale,
-// as on base: the default answers when no row is known.
+// A cold organization on a tier not learned yet is refused once it has gone unread for MaxStale:
+// the default tier answers because no tier row is known.
 func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetFollowsTheDefaultOnceUnreadForMaxStale() {
 	enforcer := s.billed(func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead = 300*time.Millisecond, 50*time.Millisecond
@@ -189,9 +190,9 @@ func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetFollowsTheDefaultOnceUnr
 	s.Equal(errUnreadable.Error(), spend.Error())
 }
 
-// Work reserved with no admission before it, as a booking's is after its own read, keeps to
-// MaxStale. Once an admission waited for the first standing in vain, a reservation follows the
-// tier at once too.
+// Work reserved with no admission before it (a booking after its own read, for example) keeps to
+// MaxStale. Once an admission waited in vain for the first standing, a reservation follows the
+// tier at once as well.
 func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAdmissionMissedIt() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
@@ -209,7 +210,7 @@ func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAd
 }
 
 // An account dropped after its idle time starts unread again, on a tier the router knows to fail
-// closed. A reservation on it, with no admission that waited in vain, keeps to MaxStale.
+// closed. A reservation on it keeps to MaxStale, because no admission waited in vain.
 func (s *PolicySuite) TestAReservationOnAKnownClosedTierWaitsForMaxStaleUntilAnAdmissionMissed() {
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })

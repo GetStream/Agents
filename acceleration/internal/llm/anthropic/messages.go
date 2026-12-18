@@ -631,10 +631,11 @@ func maxTokens(request llm.ResponseParams) int64 {
 	return defaultMaxTokens
 }
 
-// MostBilled is the most Anthropic may bill for one response to request. The whole output cap
-// may be written, and every token of the prompt may be a cache write, which costs more than a
-// plain input token. The tools and the system prompt are written for an hour when the request
-// asks for that TTL; in explicit mode the conversation is not cached and bills as plain input.
+// MostBilled is the most Anthropic may bill for one response to request. It assumes the whole
+// output cap is written and every prompt token is a cache write, which costs more than a plain
+// input token. When the request asks for a one hour TTL, the tools and the system prompt are
+// written at the hour rate. In explicit mode the conversation is not cached and bills as plain
+// input.
 func (l *LLM) MostBilled(request llm.ResponseParams) pricing.Quantities {
 	input := openaicompat.StrictToolOrder(request.Input)
 	leading := 0

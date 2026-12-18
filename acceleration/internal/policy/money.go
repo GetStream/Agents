@@ -115,8 +115,8 @@ func Transient(err error) bool {
 	return errors.As(err, &refusal) && refusal.unchecked
 }
 
-// errUnreadable is the refusal of billable work for an organization whose tier fails closed
-// and whose balance was never read, or not for MaxStale.
+// errUnreadable refuses billable work for an organization whose tier fails closed and whose
+// balance was never read, or was not read for MaxStale.
 var errUnreadable = uncheckedWith(ErrNoCredits, "the router cannot read the balance of the organization: try again later")
 
 // errNoBalance is the refusal of billable work for an organization with no credit left.
@@ -1020,11 +1020,11 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {
-		// No standing read yet: the balance and the spend hard limit admit until it has gone
-		// unread for MaxStale; then the tier it was last seen on, or failing that the default,
-		// answers. Once an admission waited for a standing in vain, a tier known to fail
-		// closed answers at once; one this process has not learned yet keeps to MaxStale. The
-		// customer's limits are read apart, and apply once they land.
+		// No standing read yet: the balance and the spend hard limit admit until the account has
+		// gone unread for MaxStale. Then the tier it was last seen on answers, or the default if
+		// there is none. If an admission already waited in vain for a standing, a tier known to
+		// fail closed answers at once. A tier this process has not learned yet keeps to
+		// MaxStale. The customer's limits are read apart and apply once they land.
 		if billing && m.failsClosed(acct, decided.organization) &&
 			(now.Sub(acct.wanted) > m.settings.MaxStale || acct.firstMissed && m.failModeKnown(decided.organization)) {
 			return nil, errUnreadable, reasonUnreadable, nil

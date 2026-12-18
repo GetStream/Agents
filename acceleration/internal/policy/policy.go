@@ -204,7 +204,7 @@ func (s Settings) withDefaults() Settings {
 //
 // Every read of the policies fails open, as the daily quota does: a database blip should not
 // become an outage of everything the policies were protecting. Money fails as the
-// organization's tier says, once its account has gone unread for MaxStale, or when its first
+// organization's tier says: when its account has gone unread for MaxStale, or when its first
 // read does not land within FirstRead.
 type Enforcer struct {
 	config   *store.Store
