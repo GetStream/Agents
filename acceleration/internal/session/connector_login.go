@@ -411,7 +411,7 @@ func (d *dispatcher) loginEnded(l *login, callID, status string) (*dispatcher, s
 // selection for the binding, so a fork or a reopened chat chooses it again rather than ask
 // for another login. l.mu is held.
 func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID string) bool {
-	opened := &dispatcher{store: d.store, spec: d.spec, routes: map[string]route{}, logger: d.logger}
+	opened := &dispatcher{store: d.store, spec: d.spec, routes: map[string]route{}, logger: d.logger, held: d.held}
 	// Opened as attachConnectors opens a binding, on the context a call runs on, so a refresh
 	// while the tools are listed names this session, whether the turn or the consent's
 	// callback asked for it.

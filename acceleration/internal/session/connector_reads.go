@@ -21,13 +21,18 @@ type connectorReads struct {
 	latest latestDefinitions
 	// selected are the connections of spec's own session bindings by alias, as the session named
 	// or implied them.
-	selected    map[string]string
+	selected map[string]string
+	// implied are the connections the reads implied for the session bindings of other configs.
+	implied     map[bindingOf]string
 	connections map[string]store.ConnectorConnection
 }
 
+// bindingOf names one binding of one config.
+type bindingOf struct{ config, alias string }
+
 func (m *Manager) connectorReads(spec Spec, definitions store.Definitions, latest latestDefinitions, selected map[string]string) *connectorReads {
 	return &connectorReads{Definitions: definitions, manager: m, spec: spec, latest: latest, selected: selected,
-		connections: map[string]store.ConnectorConnection{}}
+		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}}
 }
 
 // Get returns no definition for a revision marked broken, since openBinding opens no connection
@@ -70,20 +75,36 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 	return connection, mayUse(r.spec, binding, connection) && connection.Status == store.ConnectionConnected, nil
 }
 
-// selection is the connection a session binding of config uses. A binding of spec's own config
-// uses the one the session named, else the caller's only connected one. A child agent's session
-// names none, so its binding uses the implied one. The child's spec copies its parent's caller
-// and conversation, so it implies the same connection.
+// selection returns the connection a session binding of config uses. For spec's own config that
+// is the one in selected, else the caller's only connected one. A child agent's binding uses the
+// implied one, and the reads keep it, so the child's session opens it there (Spec.weighed).
 func (r *connectorReads) selection(ctx context.Context, config store.AgentConfig, binding store.ConnectorBinding) (string, error) {
 	own := config.ID == r.spec.ConfigID
 	if id, found := r.selected[binding.Name]; own && found {
 		return id, nil
 	}
 	id, err := r.manager.impliedSelection(ctx, r.spec, binding)
-	if err == nil && own {
-		r.selected[binding.Name] = id
+	if err != nil {
+		return "", err
 	}
-	return id, err
+	if own {
+		r.selected[binding.Name] = id
+	} else {
+		r.implied[bindingOf{config.ID, binding.Name}] = id
+	}
+	return id, nil
+}
+
+// impliedFor returns the connection the reads implied for each session binding of config, by
+// alias.
+func (r *connectorReads) impliedFor(config store.AgentConfig) map[string]string {
+	implied := map[string]string{}
+	for _, binding := range config.Connectors {
+		if id, found := r.implied[bindingOf{config.ID, binding.Name}]; found {
+			implied[binding.Name] = id
+		}
+	}
+	return implied
 }
 
 // connection is the live connection with id, read once for the check and the open.

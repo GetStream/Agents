@@ -59,30 +59,100 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 	}
 }
 
-// TestADelegationWeighsTheConnectionTheParentsSessionNamed: the parent's crm binding is on the
-// connection its session named, on revision 1, whose mcp source may send. The caller has two
-// connected connections, so none is implied, and only the named one can be weighed.
-func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionTheParentsSessionNamed() {
-	named := s.connection("alice", "primary")
-	s.connection("alice", "secondary")
-	for _, yaml := range []string{s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
-		s.revise(yaml)
+// TestADelegationWeighsTheConnectionsTheParentsSessionIsOpenOn: the parent's session opens crm
+// on alice's connection on revision 1, whose mcp source may send: the one it named, or her only
+// connected one. She then connects a second account, so the session would imply none now. A
+// delegation to a child that binds a sensitive connector is still refused.
+func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionsTheParentsSessionIsOpenOn() {
+	for name, named := range map[string]bool{"named": true, "implied": false} {
+		s.Run(name, func() {
+			s.SetupTest()
+			primary := s.connection("alice", "primary")
+			for _, yaml := range []string{s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
+				s.revise(yaml)
+			}
+			child := s.config(vaultBinding())
+			parent := s.config(s.chosen("crm", "whoami"))
+			var chosen map[string]string
+			if named {
+				chosen = map[string]string{"crm": primary}
+			}
+			runner := s.delegating(s.spec(parent, "alice", chosen), parent, child)
+			s.connection("alice", "secondary")
+
+			message, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})
+
+			s.Require().NoError(err)
+			s.False(ok)
+			s.Equal(`the agent "`+child.Name+`"'s connector binding "customers" binds "`+vaultConnector+`", whose tools read private data, `+
+				`and connector binding "crm" (its connection uses revision 1 of "`+s.connectorID+`") of the agent "`+parent.Name+
+				`" can send data out with no person's approval, and a parent and its child agents pass on to each other what `+
+				`they read: take them out of these agents, or add to each binding's require_approval its tools that do not `+
+				`only read: the agent "`+parent.Name+`"'s "crm" whoami`, message)
+		})
 	}
-	child := s.config(vaultBinding())
-	parent := s.config(s.chosen("crm", "whoami"))
-	spec := s.spec(parent, "alice", map[string]string{"crm": named})
+}
+
+// TestAChildOpensEachSessionBindingOnTheConnectionItsDelegationWeighed: the delegation weighs the
+// child's crm on the connection alice's session implies then, or on none. Her connections change
+// before the child's session opens, and it opens crm as the delegation weighed it.
+func (s *AttachConnectorsSuite) TestAChildOpensEachSessionBindingOnTheConnectionItsDelegationWeighed() {
+	for name, c := range map[string]struct {
+		weighed bool
+		tools   []string
+		reasons []ConnectorUnavailable
+	}{
+		// Two connected connections imply none. The one on revision 1, whose mcp source may
+		// send, is then alice's only connected one.
+		"none": {false, nil, []ConnectorUnavailable{{Name: "crm", ConnectorID: "", Reason: unavailableNoSelection}}},
+		// One connected connection, on the latest revision, is implied. A second then implies none.
+		"one": {true, []string{"crm__whoami"}, nil},
+	} {
+		s.Run(name, func() {
+			s.SetupTest()
+			first := s.connection("alice", "primary")
+			for _, yaml := range []string{s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
+				s.revise(yaml)
+			}
+			s.revision = 2
+			second := s.connection("alice", "secondary")
+			if c.weighed {
+				s.setState(first, func(state *core.CredentialState) { state.Status = store.ConnectionPending })
+			}
+			child := s.config(s.chosen("crm", "whoami"))
+			parent := s.config(vaultBinding())
+			runner := s.delegating(s.spec(parent, "alice", nil), parent, child)
+			opens := s.spec(child, "alice", nil)
+			_, ok, err := runner.sensitiveComplaint(s.ctx, child, &opens)
+			s.Require().NoError(err)
+			s.Require().True(ok)
+			if c.weighed {
+				s.connection("alice", "moved")
+			} else {
+				s.setState(second, func(state *core.CredentialState) { state.Status = store.ConnectionPending })
+			}
+
+			d, tools, unavailable, err := s.attach(opens)
+
+			s.Require().NoError(err)
+			s.Equal(c.tools, names(tools))
+			for i := range c.reasons {
+				c.reasons[i].ConnectorID = s.connectorID
+			}
+			s.Equal(c.reasons, unavailable)
+			if c.weighed {
+				s.Equal(second, d.routes["crm__whoami"].connection.ID)
+			}
+		})
+	}
+}
+
+// delegating opens the session of spec, a parent's of child, and returns its runner of child.
+func (s *AttachConnectorsSuite) delegating(spec Spec, parent, child store.AgentConfig) *childRunner {
 	spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
-	runner := &childRunner{manager: s.manager, spec: spec, children: map[string]store.ChildAgent{"ask": spec.Agents[0]}}
-
-	message, ok, err := runner.sensitiveComplaint(s.ctx, child)
-
+	d, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
-	s.False(ok)
-	s.Equal(`the agent "`+child.Name+`"'s connector binding "customers" binds "`+vaultConnector+`", whose tools read private data, `+
-		`and connector binding "crm" (its connection uses revision 1 of "`+s.connectorID+`") of the agent "`+parent.Name+
-		`" can send data out with no person's approval, and a parent and its child agents pass on to each other what `+
-		`they read: take them out of these agents, or add to each binding's require_approval its tools that do not `+
-		`only read: the agent "`+parent.Name+`"'s "crm" whoami`, message)
+	return &childRunner{manager: s.manager, spec: spec, children: map[string]store.ChildAgent{"ask": spec.Agents[0]}, held: d.held}
 }
 
 // TestAGrantAnotherSourceOffersIsWeighedAtTheConnectionsRevision: revision 2 of crm has an mcp

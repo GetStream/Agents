@@ -51,6 +51,9 @@ func (m *Manager) childAgents(spec Spec, parent *Session, declared []harness.Too
 		manager: m, parent: parent, spec: spec, next: next,
 		children: map[string]store.ChildAgent{}, slots: make(chan struct{}, maxChildrenAtOnce),
 	}
+	if parent.connectors != nil {
+		runner.held = parent.connectors.held
+	}
 	for _, child := range spec.Agents {
 		if taken[child.Tool] {
 			m.logger.Warn("a child agent's tool has the name of another tool, which keeps it",
@@ -87,6 +90,8 @@ type childRunner struct {
 	next     agent.ToolRunner
 	children map[string]store.ChildAgent
 	slots    chan struct{}
+	// held are the connections the parent's bindings are open on, nil when it binds none.
+	held *heldConnections
 }
 
 func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
@@ -138,17 +143,6 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 		return nil, fmt.Errorf("the agent %q behind %s runs its models outside %s, where the parent's routing policy keeps work",
 			child.Config, call.Name, geography)
 	}
-	if message, ok, err := r.sensitiveComplaint(ctx, config); err != nil {
-		return nil, err
-	} else if !ok {
-		// The complaint names bindings, connectors and tools of server-side configs: only the
-		// log has it. The model, whose words the end user reads, is told only that the tool
-		// failed (harness.ToolFailure).
-		r.manager.logger.Warn("a delegation was refused: the agent and its children break the sensitive connector rule",
-			"config", r.spec.ConfigID, "tool", call.Name, "complaint", message)
-		return nil, fmt.Errorf("%s was not run: the agents it works with together read private data and can send data out", call.Name)
-	}
-
 	spec := FromConfig(config)
 	spec.CustomerID = r.spec.CustomerID
 	// The child's session gets the same permission check as its parent's. Without it, a device could
@@ -167,6 +161,16 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 		maps.Copy(tags, spec.Tags)
 		maps.Copy(tags, r.spec.Tags)
 		spec.Tags = tags
+	}
+	if message, ok, err := r.sensitiveComplaint(ctx, config, &spec); err != nil {
+		return nil, err
+	} else if !ok {
+		// The complaint names bindings, connectors and tools of server-side configs: only the
+		// log has it. The model, whose words the end user reads, is told only that the tool
+		// failed (harness.ToolFailure).
+		r.manager.logger.Warn("a delegation was refused: the agent and its children break the sensitive connector rule",
+			"config", r.spec.ConfigID, "tool", call.Name, "complaint", message)
+		return nil, fmt.Errorf("%s was not run: the agents it works with together read private data and can send data out", call.Name)
 	}
 
 	run, err := r.manager.Run(ctx, spec, input, nil)
@@ -199,7 +203,9 @@ func (r *childRunner) policyGeography(ctx context.Context) (string, error) {
 // sensitiveComplaint is sensitive.GraphComplaint over the parent as it runs, called and every
 // other child the parent offers as the store holds it now: a stored graph may break the rule,
 // having been saved before the rule held across agents or changed since, as a child can be.
-func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.AgentConfig) (string, bool, error) {
+// The parent's bindings are weighed on the connections they are open on. opens is the spec
+// called's session opens with: it gets the connections the check implied for called.
+func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.AgentConfig, opens *Spec) (string, bool, error) {
 	configs := []store.AgentConfig{{
 		ID: r.spec.ConfigID, Name: r.spec.AgentName, Connectors: r.spec.ConnectorBindings,
 		Sandbox: store.AgentSandbox{Provider: r.spec.Sandbox, Options: r.spec.SandboxOptions},
@@ -220,12 +226,10 @@ func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.Agent
 		}
 		configs = append(configs, config)
 	}
-	selected := map[string]string{}
-	for _, selection := range r.spec.ConnectorSelections {
-		selected[selection.Name] = selection.ConnectionID
-	}
-	reads := r.manager.connectorReads(r.spec, r.manager.options.Store.ConnectorDefinitions, nil, selected)
-	return sensitive.GraphComplaint(ctx, reads, r.spec.CustomerID, configs)
+	reads := r.manager.connectorReads(r.spec, r.manager.options.Store.ConnectorDefinitions, nil, r.held.of(r.spec.ConnectorBindings))
+	message, ok, err := sensitive.GraphComplaint(ctx, reads, r.spec.CustomerID, configs)
+	opens.weighed = reads.impliedFor(called)
+	return message, ok, err
 }
 
 // childEnded is a child given up on before it answered.

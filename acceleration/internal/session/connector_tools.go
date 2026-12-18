@@ -173,6 +173,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		}
 	}
 	spec.ConnectorSelections = kept
+	maps.Copy(selected, spec.weighed)
 	if len(spec.ConnectorBindings) == 0 {
 		return nil, nil, unavailable, nil
 	}
@@ -198,7 +199,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New(message)))
 	}
 	d := &dispatcher{store: m.options.Store, spec: *spec, routes: map[string]route{}, invocations: m.invocations,
-		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger,
+		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger, held: &heldConnections{byAlias: map[string]string{}},
 		approvals: approvals{wait: m.options.Connectors.ApprovalWait, poll: m.options.Connectors.LoginPoll,
 			permissions: m.options.Permissions}}
 	// Opened on the context a call runs on (dispatcher.correlated): a refresh while the tools
@@ -498,6 +499,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 			return unavailableOpenFailed, nil
 		}
 		d.toolsets = append(d.toolsets, toolset)
+		d.held.hold(binding.Name, connection.ID)
 		offered := false
 		for _, tool := range toolset.Tools() {
 			name, found := strings.CutPrefix(tool.Name, binding.Name+mcp.Separator)
