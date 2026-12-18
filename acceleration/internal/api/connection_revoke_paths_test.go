@@ -3,9 +3,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -381,6 +385,91 @@ func (s *AuthorizationsSuite) TestAReconnectRevokesAtTheReplacedGrantsMetadataEn
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
+// Reconnecting when the provider reuses the same refresh token skips revocation so the
+// newly stored grant stays renewable at the provider.
+func (s *AuthorizationsSuite) TestAReconnectWithReusedRefreshTokenSkipsRevokeAndKeepsGrantActive() {
+	var firstRefresh string
+	id := s.revokingConnectionWithTokenRewrite(func(attempt int, token map[string]any) {
+		if attempt == 1 {
+			firstRefresh, _ = token[oauth2code.SuppliedRefreshToken].(string)
+			return
+		}
+		token[oauth2code.SuppliedRefreshToken] = firstRefresh
+	})
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Reconnecting without refresh tokens when the provider reuses the same access token skips
+// revocation so the stored access token still reaches the provider.
+func (s *AuthorizationsSuite) TestAReconnectWithReusedAccessTokenAndNoRefreshTokenSkipsRevokeAndKeepsGrantActive() {
+	var firstAccess string
+	id := s.revokingConnectionWithTokenRewrite(func(attempt int, token map[string]any) {
+		delete(token, oauth2code.SuppliedRefreshToken)
+		if attempt == 1 {
+			firstAccess, _ = token[oauth2code.SuppliedAccessToken].(string)
+			return
+		}
+		token[oauth2code.SuppliedAccessToken] = firstAccess
+	})
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Reconnecting when the provider rotates the refresh token but reuses the access token skips
+// revocation so a connector revoking access tokens cannot invalidate the new grant.
+func (s *AuthorizationsSuite) TestAReconnectWithReusedAccessTokenAndNewRefreshTokenSkipsRevokeAndKeepsGrantActive() {
+	var firstAccess string
+	id := s.revokingConnectionWithTokenRewrite(func(attempt int, token map[string]any) {
+		if attempt == 1 {
+			firstAccess, _ = token[oauth2code.SuppliedAccessToken].(string)
+			return
+		}
+		token[oauth2code.SuppliedAccessToken] = firstAccess
+	})
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Reconnecting without refresh tokens when the provider issues distinct access tokens revokes
+// the replaced access token while keeping the new grant active.
+func (s *AuthorizationsSuite) TestAReconnectWithDistinctAccessTokensAndNoRefreshTokenRevokesTheOldGrant() {
+	id := s.revokingConnectionWithTokenRewrite(func(_ int, token map[string]any) {
+		delete(token, oauth2code.SuppliedRefreshToken)
+	})
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{oauth2code.SuppliedAccessToken}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(firstStored, firstManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
 // TestRemovingTheAppsClientEndsTheGrantsIssuedToItFirst (AI-1648): the revoke needs the
 // client's secret, so it runs before the client goes. The connection stays, and needs a
 // reconnect: it says so at once, and its export answers that rather than the revoked access
@@ -642,4 +731,78 @@ func (s *AuthorizationsSuite) retryUpdateAfter(id string, initial core.Credentia
 	credentials := s.router.credentials
 	s.router.credentials = &retryingUpdateAfterFirstAttempt{CredentialStore: credentials, id: id, initial: initial}
 	s.T().Cleanup(func() { s.router.credentials = credentials })
+}
+
+// revokingConnectionWithTokenRewrite creates a pending connection whose token endpoint
+// proxies through a rewriting server for each consent exchange.
+func (s *AuthorizationsSuite) revokingConnectionWithTokenRewrite(rewrite func(attempt int, token map[string]any)) string {
+	srv := s.newRewritingTokenServer(rewrite)
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.revise(s.get(id).ConnectorID, func(m *core.Manifest) {
+		m.Endpoints["token"] = srv.URL + fakeprovider.PathToken
+	})
+	return id
+}
+
+// newRewritingTokenServer proxies token exchanges to the fake provider and calls rewrite on
+// each 200 JSON payload before returning it.
+func (s *AuthorizationsSuite) newRewritingTokenServer(rewrite func(attempt int, token map[string]any)) *httptest.Server {
+	var attempts atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, s.provider.URL+fakeprovider.PathToken, bytes.NewReader(body))
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		req.Header = r.Header.Clone()
+		resp, err := s.provider.Client().Do(req)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		var parsed map[string]any
+		if resp.StatusCode == http.StatusOK && json.Unmarshal(raw, &parsed) == nil && rewrite != nil {
+			rewrite(int(attempts.Add(1)), parsed)
+			if updated, err := json.Marshal(parsed); err == nil {
+				raw = updated
+			}
+		}
+		for k, values := range resp.Header {
+			if strings.EqualFold(k, "Content-Length") {
+				continue
+			}
+			for _, v := range values {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(raw)
+	}))
+	s.T().Cleanup(srv.Close)
+	return srv
+}
+
+func (s *AuthorizationsSuite) mcpStatus(stored core.StoredCredentials, manifest core.ResolvedManifest) int {
+	accessCred, _, err := s.scheme.Retrieve(context.Background(), stored, manifest, core.RetrieveOptions{})
+	s.Require().NoError(err)
+	client := &http.Client{Transport: s.scheme.Wrap(s.provider.Client().Transport, accessCred)}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, s.provider.URL+fakeprovider.PathMCP,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	s.Require().NoError(err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	s.Require().NoError(err)
+	_ = resp.Body.Close()
+	return resp.StatusCode
 }
