@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
@@ -16,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -268,7 +270,11 @@ func TestACustomersOwnModelIsSentItsDefaultOutputCap(t *testing.T) {
 // With limits off no tier is read, so Claude is sent its default output cap.
 func TestAnUncappedClaudeResponseIsSentItsDefaultCapWithLimitsOff(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed", func(settings *policy.Settings) { settings.Mode = config.LimitsOff })
-	owner := money.Owner(t, 10_000_000)
+	stamp := uuid.NewString()
+	app, organization := "app-"+stamp, "org-"+stamp
+	require.NoError(t, money.Store.Organizations.Upsert(t.Context(), &store.Organization{ID: organization, Name: organization, Tier: usage.DefaultTier}))
+	require.NoError(t, money.Store.Apps.Upsert(t.Context(), &store.App{ID: app, OrganizationID: organization, Name: app}))
+	owner := routing.Owner{CustomerID: app, Attribution: routing.Attribution{OrganizationID: organization}}
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
