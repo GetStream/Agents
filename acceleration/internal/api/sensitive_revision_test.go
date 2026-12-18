@@ -29,9 +29,11 @@ func echoTool(readOnly bool) core.HTTPTool {
 
 // httpConnector stores a custom connector whose revision 1 has tool as its one http tool, and a
 // connection to it, the app's when user is empty and that user's otherwise. It returns the
-// connector, the connection and the digest of tool.
-func (r *RouterSuite) httpConnector(tool core.HTTPTool, user string) (string, string, string) {
-	id := "custom_r" + strings.ReplaceAll(r.utils.uuid(), "-", "")
+// connector, the connection and the digest of tool. The connector is id, or a new one for "".
+func (r *RouterSuite) httpConnector(id string, tool core.HTTPTool, user string) (string, string, string) {
+	if id == "" {
+		id = "custom_r" + strings.ReplaceAll(r.utils.uuid(), "-", "")
+	}
 	_, err := r.store.ConnectorDefinitions.Revise(r.T().Context(), r.customerID(), core.Manifest{ID: id, Name: "CRM",
 		Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindHTTP: "https://8.8.8.8/api"},
 		ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}})
@@ -43,8 +45,8 @@ func (r *RouterSuite) httpConnector(tool core.HTTPTool, user string) (string, st
 
 // switchedConnector is httpConnector with a revision 2 whose one source is mcp and only reads,
 // so the connection stays on revision 1.
-func (r *RouterSuite) switchedConnector(first core.HTTPTool, user string) (string, string, string) {
-	id, connection, digest := r.httpConnector(first, user)
+func (r *RouterSuite) switchedConnector(id string, first core.HTTPTool, user string) (string, string, string) {
+	id, connection, digest := r.httpConnector(id, first, user)
 	_, err := r.store.ConnectorDefinitions.Revise(r.T().Context(), r.customerID(), core.Manifest{ID: id, Name: "CRM",
 		Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"},
 		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}})
@@ -89,9 +91,9 @@ func atRevision1Refusal(connector string) string {
 // status and code of a refusal at the latest revision.
 func (s *SessionConnectorsSuite) TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
 	crm := echoBinding("crm", connector, "fixed", connection, digest)
-	latest, latestConnection, latestDigest := s.httpConnector(echoTool(false), "")
+	latest, latestConnection, latestDigest := s.httpConnector("", echoTool(false), "")
 	control, controlDetail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "latest-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
 			sessionInternal("customers"), echoBinding("crm", latest, "fixed", latestConnection, latestDigest)}})
@@ -126,7 +128,7 @@ func (s *SessionConnectorsSuite) TestAFixedBindingIsWeighedAtTheRevisionItsConne
 // connection on revision 1, named or implied, and so is refused.
 func (s *SessionConnectorsSuite) TestASessionBindingIsWeighedAtTheRevisionOfTheConnectionTheSessionOpens() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector, connection, digest := s.switchedConnector(echoTool(false), s.client.userID)
+	connector, connection, digest := s.switchedConnector("", echoTool(false), s.client.userID)
 	// Only a connected connection is implied.
 	_, err := s.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).Set("status = ?", store.ConnectionConnected).
 		Where("id = ?", connection).Exec(s.T().Context())
@@ -147,7 +149,7 @@ func (s *SessionConnectorsSuite) TestASessionBindingIsWeighedAtTheRevisionOfTheC
 // digest the grant pins, so the config is stored and its session opens.
 func (s *SessionConnectorsSuite) TestABindingThatOnlyReadsAtItsConnectionsRevisionIsAccepted() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector, connection, digest := s.switchedConnector(echoTool(true), "")
+	connector, connection, digest := s.switchedConnector("", echoTool(true), "")
 
 	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest))
 	opened := s.client.createSession(s.session(config, nil))
@@ -160,10 +162,27 @@ func (s *SessionConnectorsSuite) TestABindingThatOnlyReadsAtItsConnectionsRevisi
 // first. A check that went on without it would leave the open to read it again.
 func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveCheckRefusesTheSession() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
 	config := s.config(sessionInternal("customers"))
 	s.storeBindings(config, storedInternal("customers"), storedEcho("crm", connector, "fixed", connection, digest))
 	s.failQueriesAfter("id = '"+connection+"'", 0, 1)
+
+	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
+// TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession: the check looks up the
+// connection a session binding implies first. A check that went on without it would leave the open
+// to look it up again.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector("", echoTool(false), s.client.userID)
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).Set("status = ?", store.ConnectionConnected).
+		Where("id = ?", connection).Exec(s.T().Context())
+	s.Require().NoError(err)
+	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "session", "", digest))
+	s.failQueriesAfter("owner_id = '"+s.client.userID+"'", 0, 1)
 
 	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
 
@@ -175,7 +194,7 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveChe
 // connected.
 func (s *SessionConnectorsSuite) TestASessionOpensTheConnectionItsCheckRead() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector, connection, digest := s.switchedConnector(echoTool(true), "")
+	connector, connection, digest := s.switchedConnector("", echoTool(true), "")
 	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest))
 	s.failQueriesAfter("id = '"+connection+"'", 1, 1)
 
@@ -208,7 +227,8 @@ func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoS
 // session binding, which a session never opens, are not weighed.
 func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
-	_, elsewhere, _ := s.switchedConnector(echoTool(false), "")
+	// Another app's connection to a connector of the same id, on revision 1.
+	shared, elsewhere, _ := s.switchedConnector("", echoTool(false), "")
 	for name, c := range map[string]struct {
 		selection, connection string
 		refused               bool
@@ -220,7 +240,7 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 	} {
 		s.Run(name, func() {
 			s.useInternalApp()
-			connector, connection, digest := s.switchedConnector(echoTool(false), "")
+			connector, connection, digest := s.switchedConnector(shared, echoTool(false), "")
 			if c.connection != "" {
 				connection = c.connection
 			}
@@ -302,7 +322,7 @@ func (s *DataMoveSuite) TestAnImportedEmptyToolPatternsListIsWeighedAsEveryTool(
 // child is refused, and a parent stored past it has each delegation refused.
 func (s *ChildAgentsSuite) TestAChildsBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
-	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
 	child := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{
 		echoBinding("crm", connector, "fixed", connection, digest)}})
 	parent := s.agentWith("fanning/fanning-model", map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
