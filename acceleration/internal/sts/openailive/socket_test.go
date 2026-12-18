@@ -378,6 +378,11 @@ func (s *OpenAILiveSocketSuite) TestATypedTurnGoesToTheBackendAndAPromptToTheLiv
 		"content": []any{map[string]any{"type": "input_text", "text": "My order number is A0042."}},
 	}, typed["item"])
 	s.Equal("response.create", s.nextFrame(conn)["type"])
+	thinking := s.nextFrame(conn)
+	s.Equal("session.thinking.append", thinking["type"])
+	s.Contains(thinking, "delegation_id", "required even when it names no delegation")
+	s.Nil(thinking["delegation_id"])
+	s.Equal(`The caller typed "My order number is A0042.". Reply aloud now.`, thinking["content"])
 
 	s.Require().NoError(provider.Prompt("Greet the caller."))
 	prompt := s.spokenTo(conn)

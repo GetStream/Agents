@@ -543,6 +543,27 @@ func (s *OpenAILiveSuite) TestWorkHandedOverBeforeTheModelSpeaksOpensItsReply() 
 	s.Equal(startedReplies(first)[0], calls[0].ResponseID)
 }
 
+func (s *OpenAILiveSuite) TestBackendProgressKeepsAPendingDelegatedReplyFromSettlingEmpty() {
+	// A delegation that finishes close to ReplyGap must not settle empty before the live
+	// model speaks its first chunk.
+	provider := s.newProviderWithGap(120 * time.Millisecond)
+	provider.handleMessage(s.frame(delegated))
+	time.Sleep(70 * time.Millisecond)
+	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"b1"}}}`))
+	time.Sleep(70 * time.Millisecond)
+	provider.handleMessage(s.frame(spoke(240)))
+
+	events := s.settled(provider)
+	s.Len(startedReplies(events), 1, "backend progress keeps the same reply open until audio arrives")
+	var chunks int
+	for _, event := range events {
+		if _, ok := event.(sts.AudioChunk); ok {
+			chunks++
+		}
+	}
+	s.Equal(1, chunks, "the settled reply carries the audio spoken after backend completion")
+}
+
 func (s *OpenAILiveSuite) TestACallOfWorkHandedOverUnseenTakesTheReplyInFlight() {
 	provider := s.newProvider()
 	provider.handleMessage(s.frame(delegated))

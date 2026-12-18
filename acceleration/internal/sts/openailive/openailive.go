@@ -91,10 +91,16 @@ const (
 	eventSessionClose      = "session.close"
 	eventAudioAppend       = "session.input_audio.append"
 	eventInstructionAppend = "session.instructions.append"
+	eventThinkingAppend    = "session.thinking.append"
 	eventCommentaryAppend  = "session.commentary.append"
 	eventItemCreate        = "response.item.create"
 	eventResponseCreate    = "response.create"
 )
+
+// thinkingAppendRuneCap bounds the typed text echoed into session.thinking.append so long
+// messages stay within the API's 500-token append limit while the backend still receives
+// the full text in response.item.create.
+const thinkingAppendRuneCap = 500
 
 // Server event types.
 const (
@@ -104,6 +110,7 @@ const (
 	eventAudioDelta        = "session.output_audio.delta"
 	eventInputTranscript   = "session.input_transcript.delta"
 	eventOutputTranscript  = "session.output_transcript.delta"
+	eventThinkingAppended  = "session.thinking.appended"
 	eventDelegationCreated = "session.delegation.created"
 	eventResponseEvent     = "response.event"
 	eventError             = "error"
@@ -593,8 +600,9 @@ func (s *STS) ProcessAudio(pcm sts.PcmData, participant sts.Participant) error {
 	return s.send(clientEvent{Type: eventAudioAppend, Audio: base64.StdEncoding.EncodeToString(pcm.Bytes())})
 }
 
-// SendText hands a typed turn to the backend and runs it. That is where OpenAI sends typed
-// input: the live model hears the backend's answer and speaks it.
+// SendText hands a typed turn to the backend so exact values reach tools and also tells
+// the live model what the caller typed, because gpt-live-1.2 otherwise stays silent after
+// a backend response when the caller has not spoken.
 func (s *STS) SendText(text string, participant sts.Participant) error {
 	s.mu.Lock()
 	s.participant = participant
@@ -610,8 +618,22 @@ func (s *STS) SendText(text string, participant sts.Participant) error {
 	if err := s.send(clientEvent{Type: eventResponseCreate}); err != nil {
 		return err
 	}
+	if err := s.send(appendEvent{
+		Type:    eventThinkingAppend,
+		Content: fmt.Sprintf("The caller typed %q. Reply aloud now.", thinkingExcerpt(text)),
+	}); err != nil {
+		return err
+	}
 	s.carryTheClock()
 	return nil
+}
+
+func thinkingExcerpt(text string) string {
+	runes := []rune(text)
+	if len(runes) <= thinkingAppendRuneCap {
+		return text
+	}
+	return string(runes[:thinkingAppendRuneCap]) + "..."
 }
 
 // SendFrame is refused: the live model hears and speaks only.
@@ -1003,7 +1025,10 @@ func (s *STS) handleMessage(event serverEvent) {
 				})
 			}
 		}
+	case eventThinkingAppended:
+		s.keepPendingReplyAlive()
 	case eventResponseEvent:
+		s.keepPendingReplyAlive()
 		s.delegated(event)
 	case eventDelegationCreated:
 		s.delegatedIn(event.Delegation)
@@ -1319,6 +1344,17 @@ func (s *STS) armQuietLocked() {
 	}
 	gen := s.quietGen
 	s.quiet = time.AfterFunc(s.options.ReplyGap, func() { s.fellQuiet(gen) })
+}
+
+// keepPendingReplyAlive resets the quiet timer while a reply opened by a delegation is
+// still waiting for its first audible audio, because backend work and appended context
+// can finish close to ReplyGap before the live model begins speaking.
+func (s *STS) keepPendingReplyAlive() {
+	s.mu.Lock()
+	if s.reply == replySpeaking && s.turn != nil && s.turn.SentMs() == 0 {
+		s.armQuietLocked()
+	}
+	s.mu.Unlock()
 }
 
 // stopQuietLocked stops any active quiet timer and advances quietGen so a callback that
