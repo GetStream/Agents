@@ -408,8 +408,8 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	held, unread := s.readRevocableGrants(reads, granted)
 	readsErr := reads.Err()
 	cancelReads()
-	if ctx.Err() != nil {
-		return store.ConnectorOAuthClient{}, false, ctx.Err()
+	if err := contextEnded(ctx); err != nil {
+		return store.ConnectorOAuthClient{}, false, err
 	}
 	if s.forcedDeleteRanOut(ctx, reads, connectorID) || readsErr != nil {
 		if unread != nil {

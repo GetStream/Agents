@@ -142,6 +142,46 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsQuietlyWhenCallerDea
 	s.Empty(s.giveUpLines(connector))
 }
 
+type shiftingDeadlineNilErrContext struct {
+	context.Context
+	deadline atomic.Pointer[time.Time]
+}
+
+func (c *shiftingDeadlineNilErrContext) Deadline() (time.Time, bool) {
+	if deadline := c.deadline.Load(); deadline != nil {
+		return *deadline, true
+	}
+	return c.Context.Deadline()
+}
+
+// TestRemovingTheAppsClientStopsQuietlyWhenCallerDeadlinePassesBeforeCtxErr verifies that
+// revokeClientGrants stops without logging a forced-delete timeout when the caller's deadline
+// passes during a grant read before ctx.Err flips.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsQuietlyWhenCallerDeadlinePassesBeforeCtxErr() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.boundForcedDelete(time.Minute)
+	future := time.Now().Add(30 * time.Second)
+	ctx := &shiftingDeadlineNilErrContext{Context: context.Background()}
+	ctx.deadline.Store(&future)
+	s.beforeQueryOnce(`FROM "connector_definitions"`, func() {
+		past := time.Now().Add(-time.Millisecond)
+		ctx.deadline.Store(&past)
+	})
+
+	answer := s.deleteWithin(ctx, "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	s.Empty(s.giveUpLines(connector))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+}
+
 // TestRemovingTheAppsClientWithoutOptInStopsBeforeReadingSecondRevisionOnCancel verifies that
 // caller cancellation while reading a non-opt-in connector's first revision skips later revisions.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsBeforeReadingSecondRevisionOnCancel() {
