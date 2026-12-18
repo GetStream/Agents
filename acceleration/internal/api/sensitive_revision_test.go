@@ -347,20 +347,21 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveChe
 	s.Equal(http.StatusInternalServerError, status)
 }
 
-// TestAFailedReadOfTheLatestRevisionAfterTheConnectionFailsAConfigWrite: the config write's check
-// reads the latest definition again to see which owner it takes, once it has read the fixed
-// connection. A failed read fails the write, and the earlier reads of it pass.
-func (s *SessionConnectorsSuite) TestAFailedReadOfTheLatestRevisionAfterTheConnectionFailsAConfigWrite() {
+// TestAConfigWriteWeighsAConnectionOnAnOlderRevisionWithOneReadOfTheLatestDefinition: the check has the
+// latest definition already, so it reads it again for no connection. A read that would fail after
+// the check's own reads never happens, and the write is refused for what the check found.
+func (s *SessionConnectorsSuite) TestAConfigWriteWeighsAConnectionOnAnOlderRevisionWithOneReadOfTheLatestDefinition() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
 	s.setConnection(connection, "status", store.ConnectionConnected)
-	s.failQueriesAfter(`FROM "connector_definitions" AS "cd"`, 4, 1)
+	s.failQueriesAfter(`FROM "connector_definitions" AS "cd"`, 5, 1)
 
-	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
 			sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
 
-	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(atRevision1Refusal(connector), detail.Message)
 }
 
 // TestAFailedReadOfTheBrokenRevisionsAtTheSensitiveCheckFailsAConfigWrite: the config write's
