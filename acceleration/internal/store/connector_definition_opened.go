@@ -19,10 +19,9 @@ type OpenedDefinitions interface {
 	// The store's reader returns none for a revision marked broken; the session's reader leaves
 	// that to Opens.
 	Get(ctx context.Context, customerID, id string, revision int) (ConnectorDefinition, error)
-	// BindingConnection returns the connection that binding of config opens, and false when no
-	// connection is known yet, as for a session binding before a session picks one. It also
-	// returns false for a connection that is not connected or that a session cannot use for
-	// this binding; Opens judges the rest.
+	// BindingConnection returns the connection binding of config opens, and false when none is known
+	// yet or it is not connected or usable here. The session's reader still returns true for a
+	// connection its own binding holds; Opens judges the rest.
 	BindingConnection(ctx context.Context, customerID string, config AgentConfig, binding ConnectorBinding) (ConnectorConnection, bool, error)
 	// Opens reports whether a session opens binding on connection, which is on an older revision
 	// than latest, the connector's latest definition. It reads nothing for a connection on the

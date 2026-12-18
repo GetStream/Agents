@@ -39,16 +39,14 @@ func (m *Manager) connectorReads(spec Spec, definitions store.Definitions, lates
 		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}}
 }
 
-// Get returns the definition of a revision. Opens has already left out a connection on a revision
-// marked broken, which is the only connection whose revision the sensitive rule asks for.
+// Get returns the definition of a revision, even one marked broken. Opens checks that mark for a
+// connection the session's own binding does not hold.
 func (r *connectorReads) Get(ctx context.Context, customerID, id string, revision int) (store.ConnectorDefinition, error) {
 	return r.manager.options.Store.ConnectorDefinitions.Get(ctx, customerID, id, revision)
 }
 
-// BindingConnection returns the connection openBinding would open for binding now. It returns
-// none for a connection that is not connected, and for a session binding when the session
-// cannot use a connection of the caller's own. A connection spec's own binding holds is returned
-// whatever its status.
+// BindingConnection returns the connection for binding, and true when openBinding can use it. A broken
+// revision is left to Opens, and a connection spec's own binding holds is true whatever its status.
 func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config store.AgentConfig, binding store.ConnectorBinding) (store.ConnectorConnection, bool, error) {
 	id := binding.Connection.ConnectionID
 	if binding.Connection.Type == selectionSession {
