@@ -39,8 +39,8 @@ func TestConnectorEndpointSuite(t *testing.T) {
 	runSuite(t, new(ConnectorEndpointSuite))
 }
 
-// SetupSuite serves an MCP server at /mcp, /moved and /counted, one that answers initialize alone at
-// /lists-nothing, a server that asks for a credential at /needs-key, and a web server that is no MCP server at every other path.
+// SetupSuite serves these paths: /mcp, /moved and /counted are MCP servers. /lists-nothing answers initialize and nothing else.
+// /needs-key asks for a credential. Every other path is a web server that is no MCP server.
 func (s *ConnectorEndpointSuite) SetupSuite() {
 	tools := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "crm", Version: "1"}, nil)
 	tools.AddTool(&sdkmcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}},
@@ -304,8 +304,7 @@ func (s *ConnectorEndpointSuite) revision(id string) int {
 	return read.Revision
 }
 
-// TestAnUpdateThatSendsTheSameEndpointKeepsTheRevisionAndReachesNoServer is the control of the
-// update that leaves the endpoint out: re-sending the stored URL changes nothing.
+// This is the control for the update that leaves the endpoint out: sending the stored URL again changes nothing.
 func (s *ConnectorEndpointSuite) TestAnUpdateThatSendsTheSameEndpointKeepsTheRevisionAndReachesNoServer() {
 	id := s.connector(countedEndpoint)
 	connection := s.connectionTo(id)
@@ -357,8 +356,8 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointThatChangesTheDes
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), s.definitionStatus(connection))
 }
 
-// TestAnUpdateWithoutTheEndpointThatChangesTheNameOutdatesAConnectionAsOneWithTheEndpointDoes: a
-// connection reads the name, so both updates leave it outdated. The stored URL does not change.
+// A connection reads the name, so a name change outdates it whether or not the update sends the endpoint.
+// The stored URL stays the same.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointThatChangesTheNameOutdatesAConnectionAsOneWithTheEndpointDoes() {
 	resent, left := s.connector(countedEndpoint), s.connector(countedEndpoint)
 	resentConnection, leftConnection := s.connectionTo(resent), s.connectionTo(left)
@@ -396,8 +395,8 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointCanMarkSomeToolsR
 	s.Equal(countedEndpoint, s.storedEndpoint(left.ID))
 }
 
-// TestAnUpdateWithoutTheEndpointIsRefusedAChangeOutsideASyncAsOneWithItIs: check_changes compares
-// the definition, so the stored URL makes the same definition as the URL sent again.
+// check_changes compares the definition. An update without the endpoint has the same definition as one that
+// sends the stored URL, so both get the same refusal.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointIsRefusedAChangeOutsideASyncAsOneWithItIs() {
 	resent, left := s.connector(countedEndpoint), s.connector(countedEndpoint)
 	changed := func(sent map[string]any) map[string]any {
@@ -414,8 +413,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointIsRefusedAChangeO
 	s.Equal(1, s.revision(left))
 }
 
-// TestAnUpdateWithoutTheEndpointStoresTheSyncHashAsOneWithItDoes: a sync of the same definition
-// stores its hash on the latest revision, as the same sync that sends the URL does.
+// A sync of the same definition stores its hash on the latest revision, with or without the endpoint in the update.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointStoresTheSyncHashAsOneWithItDoes() {
 	resent, left := s.updatedBoth(func(sent map[string]any) { sent["sync_hash"] = "sha256:abc" })
 
@@ -455,8 +453,8 @@ func (s *ConnectorEndpointSuite) TestAnMCPConnectorUpdatedWithHTTPBecomesAnHTTPC
 	s.Equal(reached, s.counted.Load())
 }
 
-// TestABuiltInIDWithoutAnEndpointIsRefusedByItsPattern: a custom connector's ID must start with
-// custom_, so a built-in's ID is refused before any stored endpoint is read.
+// A custom connector's ID must start with custom_. The pattern check refuses a built-in's ID
+// before the router reads any stored endpoint.
 func (s *ConnectorEndpointSuite) TestABuiltInIDWithoutAnEndpointIsRefusedByItsPattern() {
 	status, answered := s.refused(s.withoutEndpoint("linear"))
 
@@ -494,6 +492,20 @@ func (s *ConnectorEndpointSuite) TestAFailedReadOfTheStoredEndpointIsAFailureAnd
 	s.Equal("something went wrong", answered.Message)
 	s.Equal(1, s.revision(id))
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
+// TestAnUpdateWithAnEmptyEndpointKeepsTheStoredOne: an empty endpoint is an endpoint not sent, so
+// it keeps the stored URL as an update without the key does.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithAnEmptyEndpointKeepsTheStoredOne() {
+	id := s.connector(countedEndpoint)
+	reached := s.counted.Load()
+
+	var updated Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, ""), &updated))
+
+	s.Equal(1, updated.Revision)
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
+	s.Equal(reached, s.counted.Load(), "the endpoint did not change, so no server is tried")
 }
 
 // TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost: the caller did not
@@ -634,8 +646,8 @@ func (s *ConnectorEndpointSuite) TestAnUpdateThatSendsTheEndpointAfterAnotherWri
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
-// updatedBoth stores two connectors at countedEndpoint and updates each with change: the first
-// with the endpoint sent again, the second without it. It returns both answers.
+// updatedBoth stores two connectors at countedEndpoint and applies the change func to the body of an update of each.
+// The first update sends the endpoint again, the second leaves it out. It returns both answers.
 func (s *ConnectorEndpointSuite) updatedBoth(change func(sent map[string]any)) (resent, left Connector) {
 	withEndpoint, withoutEndpoint := s.body(s.connector(countedEndpoint), countedEndpoint), s.withoutEndpoint(s.connector(countedEndpoint))
 	change(withEndpoint)
