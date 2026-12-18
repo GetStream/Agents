@@ -404,14 +404,31 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if len(granted) == 0 {
 		return store.ConnectorOAuthClient{}, false, nil
 	}
-	// We detach the grant reads so a caller disconnect mid-read cannot leave opted-in grants unrevoked.
-	detached := context.WithoutCancel(ctx)
-	reads, cancelReads := context.WithDeadline(detached, deadline)
-	held := s.revocableGrants(reads, granted)
+	reads, cancelReads := context.WithDeadline(ctx, deadline)
+	held, unread := s.readRevocableGrants(reads, granted)
+	readsErr := reads.Err()
 	cancelReads()
+	if ctx.Err() != nil {
+		return store.ConnectorOAuthClient{}, false, ctx.Err()
+	}
+	if s.forcedDeleteRanOut(ctx, reads, connectorID) || readsErr != nil {
+		if unread != nil {
+			return store.ConnectorOAuthClient{}, false, unread
+		}
+		if readsErr != nil {
+			return store.ConnectorOAuthClient{}, false, stack.Wrap(readsErr)
+		}
+		return store.ConnectorOAuthClient{}, false, stack.Wrap(context.DeadlineExceeded)
+	}
+	if unread != nil {
+		s.logger.WarnContext(ctx, "could not read whether a connection's grant is revoked", "error", unread)
+	}
 	if !hasRevocableGrant(held) {
 		return store.ConnectorOAuthClient{}, false, nil
 	}
+	// We detach once revocation starts so a caller disconnect cannot leave remaining grants live or
+	// the client row behind.
+	detached := context.WithoutCancel(ctx)
 	// No held: a grant a consent got during the revokes came from the client that goes now, so
 	// it ends too.
 	s.markRevoked(detached, s.revokeGrants(detached, granted, held, "client_delete"), nil)

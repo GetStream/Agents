@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,9 +71,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 	}
 }
 
-// TestRemovingTheAppsClientWhileReadingAGrantAfterCallerHangsUpRevokesAndDeletes verifies that
-// detached grant reads finish revoking opted-in grants and deleting the client after hang-up.
-func (s *AuthorizationsSuite) TestRemovingTheAppsClientWhileReadingAGrantAfterCallerHangsUpRevokesAndDeletes() {
+// TestRemovingTheAppsClientStopsWhenCallerCancelsWhileReadingAGrant verifies that caller
+// cancellation during grant reads stops before revoking or deleting the client row.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWhenCallerCancelsWhileReadingAGrant() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -80,19 +81,53 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWhileReadingAGrantAfterCa
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	answered := make(chan int, 1)
-	go func() { answered <- s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"/oauth-client") }()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client") }()
 
 	s.awaitCredentialWaiter()
 	cancel()
-	release()
-	<-answered
-
-	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
-	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
-	for _, id := range ids {
-		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-answered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("DELETE did not stop promptly after caller canceled during grant read")
 	}
+	release()
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	s.Empty(s.giveUpLines(connector))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+}
+
+// TestRemovingTheAppsClientWithoutOptInStopsBeforeReadingSecondRevisionOnCancel verifies that
+// caller cancellation while reading a non-opt-in connector's first revision skips later revisions.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsBeforeReadingSecondRevisionOnCancel() {
+	connector := s.customAtFake(func(*core.CustomConnector) {})
+	s.connectedAppConnections(connector, 1)
+	s.revise(connector, func(m *core.Manifest) { m.Name = "Fake v2" })
+	s.connectedAppConnections(connector, 1)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.beforeQueryOnce(`FROM "connector_definitions"`, cancel)
+
+	var answer *httptest.ResponseRecorder
+	reads := s.definitionReads.during(connector, func() {
+		answer = s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
+	})
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(int64(1), reads)
+	s.Zero(s.definitionReads.expired.Load())
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	s.Empty(s.giveUpLines(connector))
 }
 
 // Without revoke_on_delete, caller hang-up stops the client delete and keeps the row, as on base.
@@ -127,7 +162,41 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithUnreadableGrantStopsD
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"internal_error"`)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
-	s.Contains(s.logged.String(), "read the tokens of connection "+ids[0])
+	warnLine := s.unreadGrantLine(ids[0])
+	s.Contains(warnLine, "level=WARN")
+	s.Contains(warnLine, "app_id="+s.customerID())
+}
+
+// TestRemovingTheAppsClientWithOneUnreadableGrantStillRevokesAndDeletesTheRest verifies that a
+// permanent decrypt error logs a warning and still revokes and deletes the remaining grants.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithOneUnreadableGrantStillRevokesAndDeletesTheRest() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	s.sealUnderUnknownKey(ids[0])
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	answer := s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	warnLine := s.unreadGrantLine(ids[0])
+	s.Contains(warnLine, "level=WARN")
+	s.Contains(warnLine, "app_id="+s.customerID())
+}
+
+func (s *AuthorizationsSuite) unreadGrantLine(id string) string {
+	var found []string
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, `msg="could not read whether a connection's grant is revoked"`) &&
+			strings.Contains(line, "read the tokens of connection "+id) {
+			found = append(found, line)
+		}
+	}
+	s.Require().Len(found, 1)
+	return found[0]
 }
 
 // TestRemovingTheAppsClientStopsBeforeReadingDefinitionsWhenCallerCancelsBeforeListing verifies
@@ -152,9 +221,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsBeforeReadingDefinit
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
 
-// A stuck credential lock stops reading at forcedDeleteWait and skips later revisions, but it
-// still revokes the grant already read before deleting the client.
-func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadAndRevokesWhatItRead() {
+// A stuck credential lock stops grant reads at forcedDeleteWait before reading later manifest revisions.
+// The delete returns 500 without revoking earlier grants or deleting the client.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWithoutRevokingOrDeleting() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
 	s.revise(connector, func(m *core.Manifest) { m.Name, m.RevokeOnDelete = "Fake v2", true })
@@ -169,17 +238,17 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadAnd
 		answer = s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
 	})
 
-	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
-	s.Equal(int64(2), reads, "only revision 1 in readRevocableGrants and revokeHeld for ids[0] should query connector_definitions")
-	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
-	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[1]).Status)
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[2]).Status)
-	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
-	logs := s.logged.String()
-	s.Contains(logs, "read the tokens of connection "+ids[1])
-	s.Contains(logs, "context deadline exceeded")
-	s.Contains(logs, "stop reading grants before connection "+ids[2]+" (1 remaining)")
+	s.Require().Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(int64(1), reads, "only revision 1 should query connector_definitions before the timeout stops the loop")
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	giveUp := s.giveUpLines(connector)
+	s.Require().Len(giveUp, 1)
+	s.Contains(giveUp[0], "app_id="+s.customerID())
 }
 
 // TestRemovingTheAppsClientTimesOutStuckPostRevokeDeleteWithinBound verifies that the detached
