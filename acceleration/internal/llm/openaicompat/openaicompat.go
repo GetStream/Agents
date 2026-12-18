@@ -39,6 +39,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -400,6 +401,20 @@ func (l *LLM) defaultCap(params llm.ResponseParams) int {
 		return 0
 	}
 	return max(0, l.options.DefaultMaxTokens(params))
+}
+
+// MostBilled is the most one response to params may bill: its prompt, and the output cap the
+// request goes out with. OutputTokens is absent when it goes out with none.
+func (l *LLM) MostBilled(params llm.ResponseParams) pricing.Quantities {
+	most := pricing.Quantities{pricing.InputTokens: llm.Compose(params).Total()}
+	limit := params.MaxOutputTokens
+	if limit <= 0 {
+		limit = l.defaultCap(params)
+	}
+	if limit > 0 {
+		most[pricing.OutputTokens] = int64(limit)
+	}
+	return most
 }
 
 // lengthRefused reports whether a server refused a request because the reply it may write

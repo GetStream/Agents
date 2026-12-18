@@ -43,8 +43,15 @@ type statRecorder interface {
 	Release(uuid.UUID)
 }
 
-// holdOutputTokens is what a response that sets no cap is reserved for generating.
+// holdOutputTokens is what a response is reserved for generating when neither its request nor
+// its provider caps the output.
 const holdOutputTokens = 4_096
+
+// billedAtMost is a provider that knows the most one response may bill, as it sends the request
+// (anthropic.LLM, openaicompat.LLM). OutputTokens is absent when the request goes out uncapped.
+type billedAtMost interface {
+	MostBilled(llm.ResponseParams) pricing.Quantities
+}
 
 // reserveRenewEvery is how often the reservation of a response still streaming is renewed, for
 // twice as long, so a long answer stays held until its row settles it; maxReserved is how long
@@ -119,11 +126,13 @@ func (s *Session) keep(ctx context.Context, held *reservation) func() {
 // reserve sets aside what the response may cost, on its prompt and on the most it may
 // generate, before the provider is asked; ctx carries what was reserved to the row.
 func (s *Session) reserve(ctx context.Context, params llm.ResponseParams) (context.Context, error) {
-	output := int64(params.MaxOutputTokens)
-	if output <= 0 {
-		output = holdOutputTokens
+	estimate := pricing.Quantities{pricing.InputTokens: llm.Compose(params).Total(), pricing.OutputTokens: int64(params.MaxOutputTokens)}
+	if bounded, ok := unwrapped(s.provider).(billedAtMost); ok {
+		estimate = bounded.MostBilled(params)
 	}
-	estimate := pricing.Quantities{pricing.InputTokens: llm.Compose(params).Total(), pricing.OutputTokens: output}
+	if estimate[pricing.OutputTokens] <= 0 {
+		estimate[pricing.OutputTokens] = holdOutputTokens
+	}
 	id := uuid.Must(uuid.NewV7())
 	if err := s.recorder.Reserve(s.config, s.owner, id, estimate, 2*reserveRenewEvery); err != nil {
 		return ctx, err
@@ -302,14 +311,18 @@ func (s *Session) loggedCall(stat routing.Stat) []any {
 // its default endpoint's host too, so every call names where it ran. A provider that says
 // nothing is one with no endpoint to name (mock).
 func vendorHost(provider Provider) string {
-	var inner any = provider
-	if wrapped, ok := provider.(started); ok {
-		inner = wrapped.LLM
-	}
-	if hosted, ok := inner.(interface{ Host() string }); ok {
+	if hosted, ok := unwrapped(provider).(interface{ Host() string }); ok {
 		return hosted.Host()
 	}
 	return ""
+}
+
+// unwrapped is the provider the router's Started wrapped, which is the one that says what it can.
+func unwrapped(provider Provider) any {
+	if wrapped, ok := provider.(started); ok {
+		return wrapped.LLM
+	}
+	return provider
 }
 
 // label puts on a response's row what its caller and its hedge say about it. The response
