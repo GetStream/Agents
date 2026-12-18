@@ -334,8 +334,8 @@ func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID stri
 		default:
 			// The endpoint is compared too, since a connector deleted and created again starts
 			// at revision 1 once more.
-			if keptFrom > 0 && (latest.Revision != keptFrom ||
-				latest.Manifest.Endpoints[core.SourceKindMCP] != manifest.Endpoints[core.SourceKindMCP]) {
+			moved := latest.Revision != keptFrom || latest.Manifest.Endpoints[core.SourceKindMCP] != manifest.Endpoints[core.SourceKindMCP]
+			if keptFrom > 0 && moved {
 				return ErrKeptRevisionMoved
 			}
 			same, err := sameManifest(latest.Manifest, manifest)
