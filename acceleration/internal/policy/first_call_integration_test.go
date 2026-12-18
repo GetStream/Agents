@@ -392,7 +392,7 @@ func (s *PolicySuite) TestASteadyStreamOfFirstCallsIsAdmittedWhileEverySlotIsBus
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	s.holdMoneyLoop(enforcer, hold)
 	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
-	apps := s.fundedOnClosedTier(60)
+	apps := s.fundedOnClosedTier(120)
 
 	s.Zero(s.unansweredFirstCalls(enforcer, apps, 10*time.Millisecond), "every funded first call is admitted on its standing")
 }
