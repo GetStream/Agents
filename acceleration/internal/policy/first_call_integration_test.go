@@ -398,7 +398,7 @@ func (s *PolicySuite) TestAStandingAnsweredAfterTheTiersWereReadKeepsItsFailMode
 func (s *PolicySuite) TestTheTiersReadAfterAStandingLandedReplaceItsFailMode() {
 	tier := s.ownTier(usage.FailClosed)
 	enforcer := s.listedOnce()
-	s.learnTier(enforcer, tier, usage.FailClosed)
+	s.learnTierOnce(enforcer, tier, usage.FailClosed)
 
 	s.ownTier(usage.FailOpen)
 	enforcer.money.tiersPass(s.ctx)
@@ -411,12 +411,29 @@ func (s *PolicySuite) TestTheTiersReadAfterAStandingLandedReplaceItsFailMode() {
 func (s *PolicySuite) TestATierDeletedAfterAStandingNamedItFollowsTheDefaultTier() {
 	tier := s.ownTier(usage.FailOpen)
 	enforcer := s.listedOnce()
-	s.learnTier(enforcer, tier, usage.FailOpen)
+	s.learnTierOnce(enforcer, tier, usage.FailOpen)
 
 	s.Equal(http.StatusNoContent, s.usage().Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
 	enforcer.money.tiersPass(s.ctx)
 
 	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
+}
+
+// learnTierOnce makes the enforcer learn the fail mode of a tier from one standing, and holds every
+// standings call after it, so no standing of the tier lands later.
+func (s *PolicySuite) learnTierOnce(enforcer *reading, tier string, mode usage.FailMode) {
+	gate := newStandingsGate(1)
+	gate.openFirst()
+	enforcer.front.standingsGate.Store(gate)
+	s.T().Cleanup(gate.openRest)
+	org := learnOrg + uuid.NewString()
+	s.joinTier(unjoined{}, "", org, tier)
+	enforcer.money.want(org)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.failModes[tier] == mode
+	}, 5*time.Second, 5*time.Millisecond, "the tier's fail mode is learned")
 }
 
 // listedOnce is a billed enforcer that has read the tier list. Fresh is one minute so only the
