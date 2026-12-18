@@ -273,6 +273,59 @@ func (s *PolicySuite) TestFirstCallsThatArriveTogetherShareOneWait() {
 	s.LessOrEqual(enforcer.front.standings.Load()-learned, int64(2), "the money loop's read and one batch, not one read each")
 }
 
+// First calls of several organizations, several each, arrive together. Each one answers when its
+// standing lands, not when FirstRead runs out.
+func (s *PolicySuite) TestFirstCallsThatArriveTogetherAllAnswerWhenTheirStandingsLand() {
+	enforcer := s.patient()
+	apps := []string{s.app}
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	s.joinTier(unjoined{}, s.app, s.org, openTier)
+	for range 2 {
+		stamp := uuid.NewString()
+		app, org := "together-app-"+stamp, "together-org-"+stamp
+		s.usage().Credit(s.T(), org, 10_000_000)
+		s.joinTier(unjoined{}, app, org, openTier)
+		apps = append(apps, app)
+	}
+
+	started := time.Now()
+	var wg sync.WaitGroup
+	spends := make(chan error, 3*len(apps))
+	for _, app := range apps {
+		for range 3 {
+			wg.Go(func() {
+				admitted, err := enforcer.Admit(s.ctx, ownerOf(app))
+				spends <- errors.Join(err, admitted.Spend)
+			})
+		}
+	}
+	wg.Wait()
+	close(spends)
+
+	s.Less(time.Since(started), readTimeout/2, "every call answers when its standing lands")
+	for spend := range spends {
+		s.NoError(spend)
+	}
+}
+
+// An account dropped after its idle time is read again before its next call, as a first call is,
+// although the app's decision is still kept.
+func (s *PolicySuite) TestAnAccountDroppedAfterItsIdleTimeIsReadAgainBeforeItsNextCall() {
+	s.usage().Trial(s.T(), s.org, 5_000_000)
+	enforcer := s.patient()
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.read(enforcer.Enforcer, s.org)
+	enforcer.money.mu.Lock()
+	delete(enforcer.money.accounts, s.org)
+	enforcer.money.mu.Unlock()
+
+	s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	err := enforcer.Reserve(s.owner(), newID(), 6_000_000, time.Minute)
+
+	s.Require().ErrorIs(err, ErrNoCredits)
+	s.Equal(errNoBalance.Error(), err.Error())
+}
+
 // After a router starts, the first calls of many organizations arrive together. Their first
 // standings are read in one batch, so a healthy usage service answers all of them in time, even
 // on a tier known to fail closed.
