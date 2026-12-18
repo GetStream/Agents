@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -21,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -175,4 +177,34 @@ func TestAFundedOrganizationsUncappedClaudeResponseIsReservedAsBefore(t *testing
 	require.EqualValues(t, 102_405, money.Enforcer.Held(organization).BalanceMicros)
 	require.Equal(t, "hi", drain(stream).OutputText)
 	require.Equal(t, []float64{64_000}, server.sentCaps())
+}
+
+// With no usage service no organization counts as unfunded, so an uncapped Claude response is
+// reserved as on main: its 4,096 output tokens at $25 a million (102,405 micros with the prompt)
+// leave the next call room under a $0.20 limit, where the 64,000 Claude is sent would not.
+func TestAnUncappedClaudeResponseIsReservedAsBeforeWithNoUsageService(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed", func(settings *policy.Settings) { settings.Usage = nil })
+	stamp := uuid.NewString()
+	app, organization := "app-"+stamp, "org-"+stamp
+	require.NoError(t, money.Store.Organizations.Upsert(t.Context(), &store.Organization{ID: organization, Name: organization, Tier: usage.DefaultTier}))
+	require.NoError(t, money.Store.Apps.Upsert(t.Context(), &store.App{ID: app, OrganizationID: organization, Name: app}))
+	limit := store.Limit{
+		Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: organization, AppID: app,
+		Interval: usage.Daily, LimitMicros: 200_000, UpdatedBy: "test",
+	}
+	require.NoError(t, money.Store.Limits.Insert(t.Context(), &limit, store.LimitAudit{CustomerID: app, Source: store.AuditSourceAPI}))
+	owner := routing.Owner{CustomerID: app, Attribution: routing.Attribution{OrganizationID: organization}}
+	money.Enforcer.Join(t.Context(), app, organization)
+	require.Eventually(t, func() bool {
+		admission, err := money.Enforcer.Admit(t.Context(), owner)
+		return err == nil && admission.Limits != nil
+	}, 5*time.Second, 10*time.Millisecond, "the account is read")
+	server := newClaudeServer(t)
+	session := pricedSession(t, money, owner, claude(t, server), routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 25})
+
+	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+	require.NoError(t, err)
+
+	require.NoError(t, money.Spend(t, owner), "the next call fits under the limit beside the hold")
+	require.Equal(t, "hi", drain(stream).OutputText)
 }

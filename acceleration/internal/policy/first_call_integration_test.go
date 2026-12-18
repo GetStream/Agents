@@ -541,3 +541,17 @@ func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
 	s.NoError(spend, "the standing is read once a slot is given back")
 	s.Less(time.Since(started), 2*readTimeout)
 }
+
+// With no usage service there is no paid credit to read, so no organization counts as unfunded
+// and its work is reserved as on main.
+func (s *PolicySuite) TestNoOrganizationCountsAsUnfundedWithNoUsageService() {
+	enforcer := s.newEnforcer(s.store, nil)
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	var admitted routing.Admission
+	s.eventually(func() bool {
+		admitted = s.admit(enforcer, s.app)
+		return admitted.Limits != nil
+	}, 5*time.Second, 5*time.Millisecond, "the account is read")
+
+	s.False(admitted.Unfunded)
+}
