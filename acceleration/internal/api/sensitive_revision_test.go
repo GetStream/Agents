@@ -354,7 +354,7 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheLatestRevisionAfterTheConne
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
 	s.setConnection(connection, "status", store.ConnectionConnected)
-	s.failQueriesAfter(`FROM "connector_definitions" AS "cd"`, 5, 1)
+	s.failQueriesAfter(`FROM "connector_definitions" AS "cd"`, 4, 1)
 
 	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
