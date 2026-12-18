@@ -305,7 +305,7 @@ from Stream.io, Inc. You may use, copy, distribute, modify, and self-host it. Yo
 it to third parties as a hosted or managed service that gives them access to a substantial set of
 its features, or alter, remove, or obscure its licensing, copyright, or other notices.
 
-Versions released before the move to ELv2, up to and including `accelerate-v0.6.<LAST_APACHE_TAG>`,
+Versions released before the move to ELv2, up to and including `accelerate-v0.6.487`,
 were released under the Apache License 2.0 and remain available under it.
 
 The client and server SDKs live in their own `stream-agents-*` repositories and stay under the
