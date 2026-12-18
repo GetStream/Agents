@@ -104,30 +104,29 @@ func (s *ConsentSuite) TestCalcomSignsInWithTheRoutersClientMetadataDocumentAndR
 }
 
 // Where there is no CIMD client_id to send, calcom registers a client as it did before it listed cimd.
-func (s *ConsentSuite) TestCalcomRegistersWhereTheRouterOrTheServerHasNoClientMetadataDocument() {
-	for name, tc := range map[string]struct {
-		personalities []fakeprovider.Personality
-		metadataURL   string
-	}{
-		"the server does not take one": {nil, "https://router.example/oauth/client-metadata.json"},
-		"the router has no https URL":  {[]fakeprovider.Personality{fakeprovider.ClientMetadataDocuments}, ""},
-	} {
-		s.Run(name, func() {
-			srv := fakeprovider.New(s.T(), tc.personalities...)
-			resolved := s.atFake(srv, s.resolve("calcom", nil))
-			scheme := s.schemeWithMetadataURL(srv, tc.metadataURL)
+func (s *ConsentSuite) TestCalcomRegistersWhereTheServerTakesNoClientMetadataDocument() {
+	srv := fakeprovider.New(s.T())
+	s.registersAClient(srv, "https://router.example/oauth/client-metadata.json")
+}
 
-			out := s.begin(scheme, resolved)
-			s.Equal(1, srv.Hits(fakeprovider.PathRegister))
-			clientID := s.query(out.AuthorizeURL).Get("client_id")
-			s.NotEmpty(clientID)
-			s.False(strings.HasPrefix(clientID, "https://"), "the registered client's id, not a URL")
+func (s *ConsentSuite) TestCalcomRegistersWhereTheRouterHasNoHTTPSURLForItsClientMetadataDocument() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
+	s.registersAClient(srv, "")
+}
 
-			stored, _, err := s.complete(srv, scheme, resolved, out)
-			s.Require().NoError(err)
-			s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
-		})
-	}
+func (s *ConsentSuite) registersAClient(srv *fakeprovider.Server, metadataURL string) {
+	resolved := s.atFake(srv, s.resolve("calcom", nil))
+	scheme := s.schemeWithMetadataURL(srv, metadataURL)
+
+	out := s.begin(scheme, resolved)
+	s.Equal(1, srv.Hits(fakeprovider.PathRegister))
+	clientID := s.query(out.AuthorizeURL).Get("client_id")
+	s.NotEmpty(clientID)
+	s.False(strings.HasPrefix(clientID, "https://"), "the registered client's id, not a URL")
+
+	stored, _, err := s.complete(srv, scheme, resolved, out)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
 }
 
 func (s *ConsentSuite) TestGitHubConnectsWithThePreregisteredClientAndRegistersNone() {
