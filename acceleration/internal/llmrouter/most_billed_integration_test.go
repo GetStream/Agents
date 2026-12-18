@@ -151,7 +151,7 @@ func TestThePromptOfAnotherProvidersResponseIsReserved(t *testing.T) {
 }
 
 // An organization with paid credit is reserved as on main: an uncapped Claude response holds 4,096
-// output tokens, not the 64,000 Claude is sent, so a tier's $1 per-request cap still admits it at
+// output tokens, not the 64,000 Claude is sent, so the tier's per-request cap still admits it at
 // $25 a million output tokens.
 func TestAFundedOrganizationsUncappedClaudeResponseIsReservedAsBefore(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")

@@ -308,8 +308,8 @@ func (e *Enforcer) Close() {
 // owner's work may spend no money when it may not, and says what every one of the customer's
 // requests is held to. The owner's key, user and categories are the subjects the customer's
 // limits are checked for, beside its organization and app. It answers from memory: a customer
-// it has no decision for has its policies read now, through the store's cache, and its money left to
-// the loops, which admit until they land.
+// it has no decision for has its policies read now, through the store's cache, and its first standing
+// waited for, up to FirstRead.
 func (e *Enforcer) Admit(ctx context.Context, owner routing.Owner) (routing.Admission, error) {
 	return e.admit(ctx, owner, false)
 }
