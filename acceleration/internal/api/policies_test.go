@@ -356,31 +356,35 @@ func (s *PoliciesSuite) TestAnAllowedReturnURLThatCannotBeAnEntryIsRefusedAtItsI
 	s.Nil(read.AllowedReturnURLs, "nothing of a refused policy is written")
 }
 
-func (s *PoliciesSuite) TestRepeatedOrTooManyAllowedReturnURLsAreRefused() {
+func (s *PoliciesSuite) TestRepeatedAllowedReturnURLsAreRefused() {
+	s.assertEntriesRefused([]string{"https://app.example/a", "https://app.example/a"}, "expected array items to be unique")
+}
+
+func (s *PoliciesSuite) TestMoreThan32AllowedReturnURLsAreRefused() {
 	many := make([]string, 33)
 	for i := range many {
 		many[i] = fmt.Sprintf("https://app.example/%d", i)
 	}
-	for _, refusing := range []struct {
-		entries []string
-		problem string
-	}{
-		{[]string{"https://app.example/a", "https://app.example/a"}, "expected array items to be unique"},
-		{many, "expected array length <= 32"},
-	} {
-		problem := refusing.problem
-		status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/policies/app",
-			map[string]any{"allowed_return_urls": refusing.entries})
 
-		s.Equal(http.StatusBadRequest, status)
-		s.Equal(ErrorDetail{
-			Message: "validation failed: " + problem + " (body.allowed_return_urls)",
-			Type:    ErrorTypeInvalidRequest, Code: "validation_failed",
-			DocURL:          "https://getstream.io/agents/docs/api/errors/#validation_failed",
-			ExceptionFields: map[string]string{"allowed_return_urls": problem},
-		}, refused)
-	}
+	s.assertEntriesRefused(many, "expected array length <= 32")
+
 	s.Len(s.put(map[string]any{"allowed_return_urls": many[:32]}).AllowedReturnURLs, 32)
+}
+
+// assertEntriesRefused checks that saving entries as the app's allowed_return_urls answers a 400
+// with problem on the list.
+func (s *PoliciesSuite) assertEntriesRefused(entries []string, problem string) {
+	s.T().Helper()
+	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/policies/app",
+		map[string]any{"allowed_return_urls": entries})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{
+		Message: "validation failed: " + problem + " (body.allowed_return_urls)",
+		Type:    ErrorTypeInvalidRequest, Code: "validation_failed",
+		DocURL:          "https://getstream.io/agents/docs/api/errors/#validation_failed",
+		ExceptionFields: map[string]string{"allowed_return_urls": problem},
+	}, refused)
 }
 
 func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedOutsideTheAppPolicy() {
