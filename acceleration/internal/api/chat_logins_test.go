@@ -344,8 +344,8 @@ func (s *ChatLoginsSuite) TestAChatLoginPassesOverAConnectionWhoseSchemeWasDropp
 	s.Equal(connectorEchoText, s.carryOn(events).ran["result"])
 }
 
-// TestAChatLoginReusesAConnectionWhoseSchemeIsStillInLatest is the control: when the latest
-// revision still takes the user's connection scheme, the chat asks on that same connection.
+// TestAChatLoginReusesAConnectionWhoseSchemeIsStillInLatest checks that a chat login asks for
+// consent on the existing connection when the latest revision still takes its scheme.
 func (s *ChatLoginsSuite) TestAChatLoginReusesAConnectionWhoseSchemeIsStillInLatest() {
 	connector, grant := s.connectorOf(oauth2code.Name+", "+oauth2cc.Name, "scopes:\n  list: [chat:write]\n")
 	kept := s.userConnection(s.client, connector, oauth2code.Name)
