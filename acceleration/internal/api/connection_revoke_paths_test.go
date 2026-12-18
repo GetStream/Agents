@@ -201,8 +201,8 @@ func (s *AuthorizationsSuite) TestAReconnectEndsTheReplacedGrantAtTheProvider() 
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
-// A first connect replaces no grant, so it sends no revoke request even when revoke_on_delete is
-// set.
+// A first connect sends no revoke request even when revoke_on_delete is set because no
+// previous grant exists.
 func (s *AuthorizationsSuite) TestAFirstConnectRevokesNothing() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -215,8 +215,8 @@ func (s *AuthorizationsSuite) TestAFirstConnectRevokesNothing() {
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
-// Control: without revoke_on_delete, a reconnect sends no revoke request and leaves the replaced
-// grant working.
+// As a control without revoke_on_delete, a reconnect sends no revoke request and leaves the
+// replaced grant working.
 func (s *AuthorizationsSuite) TestAReconnectWithoutTheOptInLeavesTheReplacedGrantAtTheProvider() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.connect(id)
@@ -231,8 +231,8 @@ func (s *AuthorizationsSuite) TestAReconnectWithoutTheOptInLeavesTheReplacedGran
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
-// The opt-in is read from the replaced grant's revision, so moving from a revoking revision to
-// one without revoke_on_delete still revokes the old grant.
+// Moving from a revision with revoke_on_delete to one without still revokes the replaced
+// grant because revoke_on_delete is read from that grant's revision.
 func (s *AuthorizationsSuite) TestAReconnectFromARevokingRevisionToOneWithoutEndsTheOldGrant() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)
@@ -249,8 +249,8 @@ func (s *AuthorizationsSuite) TestAReconnectFromARevokingRevisionToOneWithoutEnd
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
-// The opt-in is read from the replaced grant's revision, so moving from a revision without
-// revoke_on_delete to one with it leaves the old grant working.
+// Moving from a revision without revoke_on_delete to one with revoke_on_delete leaves the
+// replaced grant working because revoke_on_delete is read from that grant's revision.
 func (s *AuthorizationsSuite) TestAReconnectFromANonRevokingRevisionToOneWithOptInLeavesTheOldGrant() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.connect(id)
@@ -266,8 +266,8 @@ func (s *AuthorizationsSuite) TestAReconnectFromANonRevokingRevisionToOneWithOpt
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
-// A 404 from the revoke endpoint during reconnect is logged, and the consent still finishes
-// connected with the new grant working.
+// A reconnect whose revoke returns 404 logs the failure and leaves the connection connected
+// with the new grant working.
 func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns404StillConnects() {
 	id := s.revokingConnection(s.provider.URL+"/no-revoke-here", optInRevoke)
 	s.connect(id)
@@ -281,8 +281,8 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns404StillConnects()
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
-// A 500 from the revoke endpoint during reconnect is logged, and the consent still finishes
-// connected with the new grant working.
+// A reconnect whose revoke returns 500 logs the failure and leaves the connection connected
+// with the new grant working.
 func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns500StillConnects() {
 	srv := s.newProxyingRevokeServer(func(string, *http.Request) (int, bool) {
 		return http.StatusInternalServerError, false
@@ -299,8 +299,8 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns500StillConnects()
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
-// Reconnect revocation records no extra grant_revoked audit row, so the connection keeps only the
-// two grant_created rows from its consents.
+// Reconnect revocation writes no grant_revoked audit row because the two grant_created rows
+// from the consents already record the grant change.
 func (s *AuthorizationsSuite) TestAReconnectThatRevokesWritesNoGrantRevokedAuditRow() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)
@@ -315,8 +315,8 @@ func (s *AuthorizationsSuite) TestAReconnectThatRevokesWritesNoGrantRevokedAudit
 	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[1].Action)
 }
 
-// A reconnect whose credential store update fails must not revoke the existing grant because that
-// grant is still stored.
+// When the credential store returns an error after the update runs, completeConsent returns
+// consentFailed and sends no revoke request so the replaced grant stays usable.
 func (s *AuthorizationsSuite) TestAReconnectWhoseUpdateFailsRevokesNothing() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)
