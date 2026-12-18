@@ -576,10 +576,10 @@ func (s *ConnectorLoginSuite) TestABeginConsentSwitchClearsEarlierAttempts() {
 
 // watchAttemptPollHook signals done after two authorization-attempt reads complete once armed.
 type watchAttemptPollHook struct {
-	armed  atomic.Bool
-	count  atomic.Int64
-	once   sync.Once
-	done   chan struct{}
+	armed atomic.Bool
+	count atomic.Int64
+	once  sync.Once
+	done  chan struct{}
 }
 
 func (*watchAttemptPollHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
