@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
@@ -25,6 +27,21 @@ func (s *PolicySuite) patient() *reading {
 	enforcer := s.billed(func(settings *Settings) { settings.FirstRead = readTimeout })
 	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
 	return enforcer
+}
+
+// learnTier makes the enforcer learn a tier's fail mode, as a standing of another organization on
+// that tier does, so the organization under test is the first call of a tier already known.
+func (s *PolicySuite) learnTier(enforcer *reading, tier string, mode usage.FailMode) {
+	stamp := uuid.NewString()
+	app, org := "learn-app-"+stamp, "learn-org-"+stamp
+	s.registerApp(s.store, app, org)
+	s.joinTier(enforcer, app, org, tier)
+	s.eventually(func() bool {
+		_, _ = enforcer.Admit(s.ctx, ownerOf(app))
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.failModes[tier] == mode
+	}, 5*time.Second, 20*time.Millisecond, "the tier's fail mode is learned")
 }
 
 func (s *PolicySuite) TestAnUnfundedAccountsFirstCallCannotReservePastItsBalance() {
@@ -92,6 +109,7 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 	const firstRead = 500 * time.Millisecond
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, firstRead })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
@@ -115,11 +133,65 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 		"admitted once the standing lands")
 }
 
+// Right after a router starts, no tier's fail mode is known. A first call whose read does not
+// land in time is then admitted until MaxStale, as before the first read was waited for, and
+// never refused for a tier that may fail open.
+func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetIsAdmittedWhenItsReadDoesNotLand() {
+	for _, tier := range []string{closedTier, openTier} {
+		s.Run(tier, func() {
+			stamp := uuid.NewString()
+			app, org := "cold-app-"+stamp, "cold-org-"+stamp
+			s.registerApp(s.store, app, org)
+			enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+			enforcer.front.stalled.Store(true)
+			defer enforcer.front.stalled.Store(false)
+			s.joinTier(unjoined{}, app, org, tier)
+
+			s.NoError(s.admit(enforcer.Enforcer, app).Spend, "as on base, unread for less than MaxStale")
+			s.NoError(s.admit(enforcer.Enforcer, app).Spend, "the next call too")
+			s.NoError(enforcer.Reserve(ownerOf(app), newID(), 1_000_000, time.Minute))
+		})
+	}
+}
+
+// A tier whose fail mode is known to be open admits a first call whose read does not land, as a
+// closed one refuses it (TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotLand).
+func (s *PolicySuite) TestAFirstCallOfAKnownOpenTierIsAdmittedWhenItsReadDoesNotLand() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.learnTier(enforcer, openTier, usage.FailOpen)
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, openTier)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute))
+}
+
+// A cold organization on a tier not learned yet is refused once it has gone unread for MaxStale,
+// as on base: the default answers when no row is known.
+func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetFollowsTheDefaultOnceUnreadForMaxStale() {
+	enforcer := s.billed(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead = 300*time.Millisecond, 50*time.Millisecond
+	})
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, openTier)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	var spend error
+	s.eventually(func() bool {
+		spend = s.admit(enforcer.Enforcer, s.app).Spend
+		return spend != nil
+	}, 5*time.Second, 20*time.Millisecond, "refused once unread for MaxStale")
+	s.Equal(errUnreadable.Error(), spend.Error())
+}
+
 // Work reserved with no admission before it, as a booking's is after its own read, keeps to
 // MaxStale. Once an admission waited for the first standing in vain, a reservation follows the
 // tier at once too.
 func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAdmissionMissedIt() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	enforcer.front.stalled.Store(true)
 	// The front cannot close while a call is stalled, so the test releases it.
 	defer enforcer.front.stalled.Store(false)
@@ -153,11 +225,13 @@ func (s *PolicySuite) TestAReservationOnAnAccountUnreadForMaxStaleFollowsTheTier
 // First calls that arrive together share one wait: none of them waits past FirstRead.
 func (s *PolicySuite) TestFirstCallsThatArriveTogetherShareOneWait() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
 	const calls = 8
+	learned := enforcer.front.standings.Load()
 	spends := make(chan error, calls)
 	started := time.Now()
 	var wg sync.WaitGroup
@@ -175,5 +249,5 @@ func (s *PolicySuite) TestFirstCallsThatArriveTogetherShareOneWait() {
 		s.Require().ErrorIs(spend, ErrNoCredits)
 		s.Equal(errUnreadable.Error(), spend.Error())
 	}
-	s.LessOrEqual(enforcer.front.standings.Load(), int64(2), "the money loop's read and one live read, not one each")
+	s.LessOrEqual(enforcer.front.standings.Load()-learned, int64(2), "the money loop's read and one live read, not one each")
 }

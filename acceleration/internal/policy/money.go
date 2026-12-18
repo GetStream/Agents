@@ -720,7 +720,7 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 
 // firstStanding waits until deadline for the first standing of a billed account this process
 // never read. The first work of an organization is then checked against its balance and its tier
-// like the rest. When no standing lands in time, the tier's fail mode answers (refusal).
+// like the rest. When no standing lands in time, a tier known to fail closed refuses at once.
 func (m *money) firstStanding(ctx context.Context, key string, deadline time.Time) {
 	if m.settings.Usage == nil || !billed(key) {
 		return
@@ -943,12 +943,13 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {
-		// No standing read yet: the balance and the spend hard limit admit until an admission
-		// waited for one in vain, or it has gone unread for MaxStale. Then the tier it was last
-		// seen on, or failing that the default, answers. The customer's limits are read apart,
-		// and apply once they land.
-		if billing && (acct.firstMissed || now.Sub(acct.wanted) > m.settings.MaxStale) &&
-			m.failsClosed(acct, decided.organization) {
+		// No standing read yet: the balance and the spend hard limit admit until it has gone
+		// unread for MaxStale; then the tier it was last seen on, or failing that the default,
+		// answers. Once an admission waited for a standing in vain, a tier known to fail
+		// closed answers at once; one this process has not learned yet keeps to MaxStale. The
+		// customer's limits are read apart, and apply once they land.
+		if billing && m.failsClosed(acct, decided.organization) &&
+			(now.Sub(acct.wanted) > m.settings.MaxStale || acct.firstMissed && m.failModeKnown(decided.organization)) {
 			return nil, errUnreadable, reasonUnreadable, nil
 		}
 	} else {
@@ -1138,6 +1139,13 @@ func (m *money) failsClosed(acct *account, organization string) bool {
 		return acct.standing.Tier.FailMode != usage.FailOpen
 	}
 	return m.failModes[m.enforcer.knownTier(organization)] != usage.FailOpen
+}
+
+// failModeKnown reports, under m.mu, whether a standing of the organization's tier has told this
+// process its fail mode.
+func (m *money) failModeKnown(organization string) bool {
+	_, known := m.failModes[m.enforcer.knownTier(organization)]
+	return known
 }
 
 // overHardLimit is the refusal for an organization with no room left under its spend hard limit
