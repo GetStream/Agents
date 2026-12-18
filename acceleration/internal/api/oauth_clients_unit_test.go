@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,6 +98,69 @@ func TestMarkRevokedRecoversFromPanickingResolverAndMarksRemaining(t *testing.T)
 	require.Len(t, events, 1)
 	require.Equal(t, sentry.LevelFatal, events[0].Level)
 	require.Equal(t, "boom in resolver.Revoke", events[0].Message)
+}
+
+type countingMarkResolver struct {
+	inFlight, maxInFlight, arrivals atomic.Int32
+	firstWaveReady                  chan struct{}
+	closeOnce                       sync.Once
+	mu                              sync.Mutex
+	marked                          []string
+}
+
+func (r *countingMarkResolver) Resolve(context.Context, core.ConnectionRef, core.CredentialRequest) (core.AccessCredential, error) {
+	panic("unexpected Resolve call")
+}
+
+func (r *countingMarkResolver) Invalidate(context.Context, core.ConnectionRef, core.AccessCredential, core.Outcome) error {
+	panic("unexpected Invalidate call")
+}
+
+func (r *countingMarkResolver) Revoke(ctx context.Context, ref core.ConnectionRef, _ core.SignalKind, _ time.Time) error {
+	cur := r.inFlight.Add(1)
+	defer r.inFlight.Add(-1)
+	for {
+		prev := r.maxInFlight.Load()
+		if cur <= prev || r.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if r.arrivals.Add(1) >= revokeConcurrency {
+		r.closeOnce.Do(func() { close(r.firstWaveReady) })
+	}
+	select {
+	case <-r.firstWaveReady:
+		select {
+		case <-time.After(40 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.marked = append(r.marked, ref.ConnectionID)
+	return nil
+}
+
+func TestMarkRevokedCapsConcurrentWorkersAtRevokeConcurrency(t *testing.T) {
+	const total = 16
+	resolver := &countingMarkResolver{firstWaveReady: make(chan struct{})}
+	srv := &Server{
+		connectorResolver: resolver,
+		logger:            slog.New(slog.DiscardHandler),
+		revokeTimeout:     500 * time.Millisecond,
+	}
+	conns := make([]store.ConnectorConnection, total)
+	for i := range conns {
+		conns[i] = store.ConnectorConnection{CustomerID: "app", ConnectorID: "github", ID: fmt.Sprintf("conn-%d", i)}
+	}
+
+	srv.markRevoked(context.Background(), conns, nil)
+
+	require.Equal(t, int32(revokeConcurrency), resolver.maxInFlight.Load())
+	require.Len(t, resolver.marked, total)
 }
 
 func TestHasRevocableGrantChecksEveryEntryForNonEmptyScheme(t *testing.T) {

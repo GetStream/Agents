@@ -27,15 +27,29 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientDeletesTheClientAfterCall
 	var once sync.Once
 	s.provider.BeforeRevoke(func() { once.Do(cancel) })
 	defer s.provider.BeforeRevoke(nil)
+	var deleteRequestID atomic.Value
+	s.onQueryRead(`DELETE FROM "connector_oauth_clients"`, func(qCtx context.Context) context.Context {
+		deleteRequestID.Store(RequestIDFrom(qCtx))
+		return qCtx
+	})
 
-	s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
+	answer := s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
 
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	reqID := answer.Header().Get(RequestIDHeader)
+	s.NotEmpty(reqID)
+	s.Equal(reqID, deleteRequestID.Load())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 		s.Empty(s.logged.lines(revokeFailed, id), id)
 		s.Empty(s.logged.lines(markFailed, id), id)
+		var auditReqID string
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+			"SELECT request_id FROM connector_audit WHERE customer_id = ? AND connection_id = ? AND action = ?",
+			s.customerID(), id, store.AuditGrantRevoked).Scan(&auditReqID))
+		s.Equal(reqID, auditReqID, id)
 	}
 }
 
@@ -251,6 +265,33 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 	s.Contains(giveUp[0], "app_id="+s.customerID())
 }
 
+// TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads verifies that
+// SelectGrantedOfClient and readRevocableGrants share one forcedDeleteWait deadline.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 1)
+	s.boundForcedDelete(500 * time.Millisecond)
+	release := s.holdCredentials(ids[0])
+	defer release()
+	s.onQueryRead("cc.client_registration =", func(ctx context.Context) context.Context {
+		select {
+		case <-time.After(300 * time.Millisecond):
+		case <-ctx.Done():
+		}
+		return ctx
+	})
+
+	start := time.Now()
+	answer := s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+	elapsed := time.Since(start)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Less(elapsed, 720*time.Millisecond)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	s.Len(s.giveUpLines(connector), 1)
+}
+
 // TestRemovingTheAppsClientTimesOutStuckPostRevokeDeleteWithinBound verifies that the detached
 // client row delete is bounded by forcedDeleteWait.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckPostRevokeDeleteWithinBound() {
@@ -360,7 +401,7 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsTimesOutStuckGrantLis
 	alice := s.data.createUser()
 	id := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.boundForcedDelete(300 * time.Millisecond)
-	s.onQueryRead("cc.owner_id =", func(ctx context.Context) context.Context {
+	s.onQueryRead("cc.deleted_at IS NULL", func(ctx context.Context) context.Context {
 		<-ctx.Done()
 		return ctx
 	})
@@ -385,7 +426,7 @@ func (s *AuthorizationsSuite) TestMarkRevokedRunsConcurrentlyAndStopsAtRevokeBud
 	s.boundRevoke(300 * time.Millisecond)
 	release := s.holdCredentials(ids[0])
 	defer release()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(WithLoggedApp(context.Background(), s.customerID(), "test-key"))
 	cancel()
 
 	done := make(chan struct{})
@@ -402,6 +443,8 @@ func (s *AuthorizationsSuite) TestMarkRevokedRunsConcurrentlyAndStopsAtRevokeBud
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
 	line := s.logged.line(s.T(), markFailed, ids[0])
+	s.Contains(line, "level=ERROR")
+	s.Contains(line, "app_id="+s.customerID())
 	s.Contains(line, "context deadline exceeded")
 	s.Empty(s.logged.lines(markFailed, ids[1]))
 }
