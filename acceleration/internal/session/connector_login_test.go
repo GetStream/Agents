@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -305,7 +308,7 @@ func (s *ConnectorLoginSuite) TestAChatConsentRefusedWithAReasonLogsTheReasonNot
 }
 
 // TestABeginConsentRetriesWithoutConnectionIDWhenSchemeWasDropped checks that beginConsent retries
-// once with no connection ID and refreshes connectedBefore from the replacement connection.
+// once with no connection ID, keeps ReturnURL, and refreshes connectedBefore from the replacement connection.
 func (s *ConnectorLoginSuite) TestABeginConsentRetriesWithoutConnectionIDWhenSchemeWasDropped() {
 	old := s.pending("alice", "primary")
 	other := s.connection("alice", "secondary")
@@ -313,12 +316,15 @@ func (s *ConnectorLoginSuite) TestABeginConsentRetriesWithoutConnectionIDWhenSch
 	s.setState(other, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC() })
 	// A second connected account keeps impliedSelection from opening crm before the login runs.
 	s.connection("alice", "third")
-	var requested []string
+	const returnTo = "https://session.example/done"
+	var requested []ConsentRequest
 	dropOld := false
-	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	spec := s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil))
+	spec.ReturnURL = returnTo
+	d, _, _, err := s.attachWithConsents(spec)
 	s.Require().NoError(err)
 	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
-		requested = append(requested, req.ConnectionID)
+		requested = append(requested, req)
 		if !dropOld {
 			return Consent{ConnectionID: old, AuthorizationID: "attempt-old", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
 		}
@@ -341,7 +347,12 @@ func (s *ConnectorLoginSuite) TestABeginConsentRetriesWithoutConnectionIDWhenSch
 	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
 
 	s.Require().NoError(err)
-	s.Equal([]string{"", old, "", other}, requested)
+	s.Equal([]ConsentRequest{
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: "", ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: old, ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: "", ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: other, ReturnURL: returnTo},
+	}, requested)
 	s.Contains(asked, `"status":"authorization_required"`)
 	s.Contains(still, `"status":"authorization_required"`, "a replacement connected earlier must still be reconnected")
 	s.Equal("secondary", said)
@@ -380,15 +391,159 @@ func (s *ConnectorLoginSuite) TestABeginConsentDoesNotRetryOtherErrorsOrEmptyCon
 	s.Equal([]string{""}, requested)
 }
 
+// failFirstQueryHook fails the first left queries whose SQL contains needle with context.DeadlineExceeded.
+type failFirstQueryHook struct {
+	needle atomic.Pointer[string]
+	left   atomic.Int64
+}
+
+func (h *failFirstQueryHook) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	needle := h.needle.Load()
+	if needle == nil || !strings.Contains(event.Query, *needle) || h.left.Add(-1) < 0 {
+		return ctx
+	}
+	expired, cancel := context.WithDeadline(ctx, time.Time{})
+	cancel()
+	return expired
+}
+
+func (*failFirstQueryHook) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// TestABeginConsentDoesNotSwitchWhenReadingReplacementConnectionFails checks that a failed Get
+// leaves l unchanged and prevents openConnected from opening an already-connected replacement.
+func (s *ConnectorLoginSuite) TestABeginConsentDoesNotSwitchWhenReadingReplacementConnectionFails() {
+	own, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	hook := &failFirstQueryHook{}
+	own.GlobalDB().AddQueryHook(hook)
+
+	old := s.pending("alice", "primary")
+	other := s.connection("alice", "secondary")
+	s.setState(other, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC() })
+	s.connection("alice", "third")
+
+	manager := s.managerWith(fixtureRequestTimeout)
+	manager.options.Store = own
+	var logged bytes.Buffer
+	manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	d, _, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	phase := "first"
+	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
+		switch phase {
+		case "first":
+			return Consent{ConnectionID: old, AuthorizationID: "attempt-old", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+		case "switch":
+			if req.ConnectionID == old {
+				return Consent{}, ErrAuthSchemeRemoved
+			}
+			return Consent{ConnectionID: other, AuthorizationID: "attempt-other", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+		default:
+			return Consent{}, ErrAuthSchemeRemoved
+		}
+	}
+
+	_, err = s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	d.loginEndedWithout("attempt-old", old, persistent.AuthorizationFailed)
+
+	phase = "switch"
+	hook.left.Store(1)
+	hook.needle.Store(&other)
+	told, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(told, `"status":"unavailable"`)
+	s.Contains(logged.String(), "could not read the connection for a consent in the conversation")
+	s.Len(s.shown, 1, "ask is not called when reading the replacement fails")
+
+	l := d.logins.byAlias["crm"]
+	l.mu.Lock()
+	s.Equal(old, l.connectionID)
+	s.True(l.asked)
+	s.Equal([]string{"attempt-old"}, l.begun)
+	s.Nil(l.connectedBefore)
+	l.mu.Unlock()
+
+	phase = "blocked"
+	hook.needle.Store(nil)
+	stillUnavailable, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(stillUnavailable, `"status":"unavailable"`, "failed switch must not open replacement without consent")
+}
+
+// TestABeginConsentReaskingSameConnectionKeepsConnectedBefore checks that re-asking the same
+// connection keeps the original connectedBefore timestamp instead of overwriting it.
+func (s *ConnectorLoginSuite) TestABeginConsentReaskingSameConnectionKeepsConnectedBefore() {
+	t0 := time.Now().UTC().Truncate(time.Microsecond)
+	t1 := t0.Add(time.Second)
+	mine := s.connection("alice", "primary")
+	s.setState(mine, func(state *core.CredentialState) {
+		state.Status = store.ConnectionNeedsReauthorization
+		state.ConnectedAt = t0
+	})
+	s.connection("alice", "secondary")
+	s.connection("alice", "third")
+	showing := true
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-1", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.shows = func(id string) bool { return showing && id == "attempt-1" }
+
+	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(asked, `"status":"authorization_required"`)
+
+	s.setState(mine, func(state *core.CredentialState) { state.ConnectedAt = t1 })
+	showing = false
+	s.begun.AuthorizationID = "attempt-2"
+	again, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(again, `"status":"authorization_required"`)
+
+	s.setState(mine, func(state *core.CredentialState) { state.Status = store.ConnectionConnected })
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Equal("primary", said)
+}
+
+// TestABeginConsentPreselectedConnectionCapturesConnectedBefore checks that the first ask for a
+// pre-selected connection records connectedBefore even though l.connectionID does not change.
+func (s *ConnectorLoginSuite) TestABeginConsentPreselectedConnectionCapturesConnectedBefore() {
+	t0 := time.Now().UTC().Truncate(time.Microsecond)
+	stale := s.connection("alice", "primary")
+	s.setState(stale, func(state *core.CredentialState) {
+		state.Status = store.ConnectionNeedsReauthorization
+		state.ConnectedAt = t0
+	})
+	s.begun = Consent{ConnectionID: stale, AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", map[string]string{"crm": stale})))
+	s.Require().NoError(err)
+
+	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(asked, `"status":"authorization_required"`)
+
+	s.setState(stale, func(state *core.CredentialState) { state.Status = store.ConnectionConnected })
+	still, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(still, `"status":"authorization_required"`, "a pre-selected connection connected before must wait for a newer timestamp")
+
+	s.setState(stale, func(state *core.CredentialState) { state.ConnectedAt = t0.Add(time.Second) })
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Equal("primary", said)
+}
+
 // TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts: with two connected, which one
 // the session uses is the person's to say, so the login asks rather than picks.
 func (s *ConnectorLoginSuite) TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts() {
-	s.begun = Consent{ConnectionID: "unused", AuthorizationID: "attempt-alice", Name: "CRM"}
+	first := s.connection("alice", "primary")
+	s.connection("alice", "secondary")
+	s.begun = Consent{ConnectionID: first, AuthorizationID: "attempt-alice", Name: "CRM"}
 	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
 	s.Require().NoError(err)
 
-	s.connection("alice", "primary")
-	s.connection("alice", "secondary")
 	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
 
 	s.Require().NoError(err)

@@ -553,8 +553,8 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 		CustomerID: d.spec.CustomerID, ConnectorID: l.binding.ConnectorID,
 		UserID: d.spec.Caller.UserID, ConnectionID: l.connectionID, ReturnURL: d.spec.ReturnURL,
 	})
-	// We retry without the saved connection ID when its scheme was dropped, so the user still
-	// gets a consent on the connector's default scheme.
+	// A retry without the saved connection ID runs when its scheme was dropped, so the user
+	// still gets a consent for an older valid connection or a new one on the default scheme.
 	if l.connectionID != "" && errors.Is(err, ErrAuthSchemeRemoved) {
 		consent, err = d.logins.consents(ctx, ConsentRequest{
 			CustomerID: d.spec.CustomerID, ConnectorID: l.binding.ConnectorID,
@@ -565,6 +565,16 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 		d.logins.logger.Warn("could not begin a consent in the conversation", "connector", l.binding.Name, "error", core.LoggedError(err))
 		return Consent{}, false
 	}
+	needConnectedBefore := !l.asked || l.connectionID != consent.ConnectionID
+	var connectedBefore *time.Time
+	if needConnectedBefore {
+		connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, consent.ConnectionID)
+		if err != nil {
+			d.logins.logger.Warn("could not read the connection for a consent in the conversation", "connector", l.binding.Name, "error", core.LoggedError(err))
+			return Consent{}, false
+		}
+		connectedBefore = connection.ConnectedAt
+	}
 	shown := d.logins.ask != nil && d.logins.ask(d.spec.Caller.UserID, persistent.ConnectorAuthorization{
 		Name: l.binding.Name, ConnectorID: l.binding.ConnectorID, ConnectionID: consent.ConnectionID,
 		AuthorizationID: consent.AuthorizationID, Title: "Connect " + consent.Name,
@@ -573,12 +583,9 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 	if !shown {
 		return Consent{}, false
 	}
-	if !l.asked || l.connectionID != consent.ConnectionID {
+	if needConnectedBefore {
 		l.asked = true
-		l.connectedBefore = nil
-		if connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, consent.ConnectionID); err == nil {
-			l.connectedBefore = connection.ConnectedAt
-		}
+		l.connectedBefore = connectedBefore
 	}
 	l.connectionID, l.name, l.last = consent.ConnectionID, consent.Name, consent
 	l.begun = append(l.begun, consent.AuthorizationID)
