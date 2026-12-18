@@ -118,6 +118,24 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWhenCallerCancelsWhi
 	}
 }
 
+// TestRemovingTheAppsClientStopsQuietlyWhenCallerDeadlineExpires verifies that an expired caller
+// deadline stops grant reads without logging a forced-delete timeout.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsQuietlyWhenCallerDeadlineExpires() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 1)
+	release := s.holdCredentials(ids[0])
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	answer := s.deleteWithin(ctx, "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	s.Empty(s.giveUpLines(connector))
+}
+
 // TestRemovingTheAppsClientWithoutOptInStopsBeforeReadingSecondRevisionOnCancel verifies that
 // caller cancellation while reading a non-opt-in connector's first revision skips later revisions.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsBeforeReadingSecondRevisionOnCancel() {
