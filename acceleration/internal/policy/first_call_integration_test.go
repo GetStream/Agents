@@ -700,21 +700,32 @@ func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
 }
 
 // First standings asked over several windows are read in one call per window, not one per
-// organization. The money loop's own read is held up first, as above.
+// organization. The money loop's own read is held up first, as above. A batch starts only once the
+// one before it has been taken, firstWindow later at the earliest, so the calls never pass the
+// windows in the span of the asks. A run whose asks the scheduler stretched past half as much again
+// as planned allows nearly one call per organization, so it says nothing and is tried again.
 func (s *PolicySuite) TestAStreamOfFirstStandingsIsReadInOneCallPerWindow() {
 	enforcer, hold := s.hung(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
 	s.holdMoneyLoop(enforcer, hold)
-	orgs := s.windowOrgs(40)
-	before := enforcer.front.standings.Load()
-
-	var asked []chan struct{}
-	for _, org := range orgs {
-		asked = append(asked, enforcer.money.askStanding(org))
-		time.Sleep(2 * time.Millisecond)
+	const gap = firstWindow / 3
+	for range 5 {
+		orgs := s.windowOrgs(40)
+		before := enforcer.front.standings.Load()
+		started := time.Now()
+		var asked []chan struct{}
+		for _, org := range orgs {
+			asked = append(asked, enforcer.money.askStanding(org))
+			time.Sleep(gap)
+		}
+		span := time.Since(started)
+		s.allRead(asked)
+		if span > time.Duration(len(orgs))*gap*3/2 {
+			continue
+		}
+		s.LessOrEqual(enforcer.front.standings.Load()-before, int64(span/firstWindow)+1, "one call per firstWindow, not one per organization")
+		return
 	}
-	s.allRead(asked)
-
-	s.LessOrEqual(enforcer.front.standings.Load()-before, int64(len(orgs)/4), "one call per firstWindow, not one per organization")
+	s.FailNow("the asks never kept pace")
 }
 
 // With no usage service there is no paid credit to read, so no organization counts as unfunded
