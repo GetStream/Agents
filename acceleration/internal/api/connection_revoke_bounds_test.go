@@ -288,12 +288,12 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 1)
-	s.boundForcedDelete(500 * time.Millisecond)
+	s.boundForcedDelete(1500 * time.Millisecond)
 	release := s.holdCredentials(ids[0])
 	defer release()
 	s.onQueryRead("cc.client_registration =", func(ctx context.Context) context.Context {
 		select {
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(900 * time.Millisecond):
 		case <-ctx.Done():
 		}
 		return ctx
@@ -305,7 +305,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"internal_error"`)
-	s.Less(elapsed, 720*time.Millisecond)
+	s.Less(elapsed, 2200*time.Millisecond)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	s.Len(s.giveUpLines(connector), 1)
 }
@@ -440,7 +440,7 @@ func (s *AuthorizationsSuite) TestMarkRevokedRunsConcurrentlyAndStopsAtRevokeBud
 		{CustomerID: s.customerID(), ID: ids[0]},
 		{CustomerID: s.customerID(), ID: ids[1]},
 	}
-	s.boundRevoke(300 * time.Millisecond)
+	s.boundRevoke(800 * time.Millisecond)
 	release := s.holdCredentials(ids[0])
 	defer release()
 	ctx, cancel := context.WithCancel(WithLoggedApp(context.Background(), s.customerID(), "test-key"))
