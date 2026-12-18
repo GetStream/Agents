@@ -345,7 +345,8 @@ is never held: grant its tools by name or as plain names. An empty `tool_pattern
 import can store, is judged as `*`, since a session offers every tool for it. A binding is judged at its
 connector's latest revision and at the revision its connection is on, since a session opens the binding at
 that revision. A config write knows the connection of a fixed binding only; a session binding is judged
-at its connection's revision when its session opens. In agent.yaml it is `require_approval:` on
+at its connection's revision when its session opens, and again when a login in the session opens it on
+the connection the person connected. In agent.yaml it is `require_approval:` on
 the connector entry. Tools a caller declares at createSession are not checked. The caller runs
 them, or a person's device does (`executor: client`). The router sends a client tool's
 arguments to the caller on the events socket (`api/sessionws.go`). Every channel member can
