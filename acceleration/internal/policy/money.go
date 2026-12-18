@@ -733,7 +733,8 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 // askStanding starts the first read of the standing of a billed account this process never
 // read, and returns what an admission waits on for it, or nil when there is nothing to wait
 // for. The read is made in a batch with the other accounts asked within firstWindow, so a burst
-// of first calls makes one call to the usage service rather than one each.
+// of first calls makes one call to the usage service per standingsChunk accounts rather than one
+// each.
 func (m *money) askStanding(key string) chan struct{} {
 	if !m.billing(key) || m.ctx == nil {
 		return nil
@@ -803,7 +804,7 @@ func (m *money) takeStandings(most int) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := min(most, len(m.standingQueue))
-	keys := m.standingQueue[:n:n]
+	keys := m.standingQueue[:n]
 	m.standingQueue = m.standingQueue[n:]
 	if len(m.standingQueue) == 0 {
 		m.standingQueue, m.standingGathering = nil, false
