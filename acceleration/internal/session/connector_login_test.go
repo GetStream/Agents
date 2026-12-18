@@ -625,12 +625,10 @@ func (s *ConnectorLoginSuite) TestALoginWeighsTheOtherBindingsOnTheConnectionsTh
 }
 
 // sensitiveTenant moves the test to a new tenant, whose crm connector's revision 1 is first and
-// whose latest revision 2 has an mcp source that sends nothing out. Its custom_vault connector
-// is sensitive.
+// whose latest revision 2 has an mcp source that sends nothing out, beside vaultConnector.
 func (s *ConnectorLoginSuite) sensitiveTenant(first string) {
 	s.customerID = "connectors-" + uuid.NewString()
-	vault := strings.Replace(s.quietCRM("custom_vault", 1), "name: CRM", "name: Vault\nsensitive: true", 1)
-	for _, yaml := range []string{first, s.quietCRM(s.connectorID, 2), vault} {
+	for _, yaml := range []string{first, s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
 		s.revise(yaml)
 	}
 }
@@ -641,29 +639,14 @@ func (s *ConnectorLoginSuite) openBesideVault(chosen map[string]string, more ...
 	if s.begun.AuthorizationID == "" {
 		s.begun = Consent{ConnectionID: "unused", AuthorizationID: "attempt-alice", Name: "CRM"}
 	}
-	vault := store.ConnectorBinding{Name: "customers", ConnectorID: "custom_vault",
-		Connection: store.ConnectionBinding{Type: selectionSession}, Tools: grants("whoami")}
 	manager := s.managerWith(fixtureRequestTimeout)
 	var logged bytes.Buffer
 	manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	config := s.config(append([]store.ConnectorBinding{s.chosen("crm", "whoami"), vault}, more...)...)
+	config := s.config(append([]store.ConnectorBinding{s.chosen("crm", "whoami"), vaultBinding()}, more...)...)
 	d, tools, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(config, "alice", chosen)))
 	s.Require().NoError(err)
 	s.Require().Contains(names(tools), "crm__call_tool", "crm waits for a login")
 	return d, &logged
-}
-
-// quietCRM is crmManifest whose mcp source sends nothing out.
-func (s *ConnectorLoginSuite) quietCRM(id string, revision int) string {
-	return strings.Replace(s.crmManifest(id, revision), "    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", 1)
-}
-
-// revise stores yaml as a revision of a connector of the test's tenant.
-func (s *ConnectorLoginSuite) revise(yaml string) {
-	manifest, err := core.ParseManifest([]byte(yaml))
-	s.Require().NoError(err)
-	_, err = s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
-	s.Require().NoError(err)
 }
 
 // seedCRM seeds the test's connector as a built-in at revision, with more manifest YAML in

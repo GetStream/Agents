@@ -63,16 +63,10 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionTheParentsSessionNamed() {
 	named := s.connection("alice", "primary")
 	s.connection("alice", "secondary")
-	quiet := strings.Replace(s.crmManifest(s.connectorID, 2), "    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", 1)
-	vault := strings.Replace(strings.Replace(quiet, "name: CRM", "name: Vault\nsensitive: true", 1), "id: "+s.connectorID, "id: custom_vault", 1)
-	for _, yaml := range []string{quiet, vault} {
-		manifest, err := core.ParseManifest([]byte(yaml))
-		s.Require().NoError(err)
-		_, err = s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
-		s.Require().NoError(err)
+	for _, yaml := range []string{s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
+		s.revise(yaml)
 	}
-	child := s.config(store.ConnectorBinding{Name: "customers", ConnectorID: "custom_vault",
-		Connection: store.ConnectionBinding{Type: selectionSession}, Tools: []store.ToolGrant{{Name: "lookup"}}})
+	child := s.config(vaultBinding())
 	parent := s.config(s.chosen("crm", "whoami"))
 	spec := s.spec(parent, "alice", map[string]string{"crm": named})
 	spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
@@ -82,9 +76,36 @@ func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionTheParentsSess
 
 	s.Require().NoError(err)
 	s.False(ok)
-	s.Equal(`the agent "`+child.Name+`"'s connector binding "customers" binds "custom_vault", whose tools read private data, `+
+	s.Equal(`the agent "`+child.Name+`"'s connector binding "customers" binds "`+vaultConnector+`", whose tools read private data, `+
 		`and connector binding "crm" (its connection uses revision 1 of "`+s.connectorID+`") of the agent "`+parent.Name+
 		`" can send data out with no person's approval, and a parent and its child agents pass on to each other what `+
 		`they read: take them out of these agents, or add to each binding's require_approval its tools that do not `+
 		`only read: the agent "`+parent.Name+`"'s "crm" whoami`, message)
+}
+
+// vaultConnector is a connector of the test's tenant whose tools read private data.
+const vaultConnector = "custom_vault"
+
+// vaultManifest is vaultConnector's YAML: sensitive, with an mcp source that sends nothing out.
+func (s *connectorFixture) vaultManifest() string {
+	return strings.Replace(s.quietCRM(vaultConnector, 1), "name: CRM", "name: Vault\nsensitive: true", 1)
+}
+
+// vaultBinding is a session binding of vaultConnector, as customers.
+func vaultBinding() store.ConnectorBinding {
+	return store.ConnectorBinding{Name: "customers", ConnectorID: vaultConnector,
+		Connection: store.ConnectionBinding{Type: selectionSession}, Tools: []store.ToolGrant{{Name: "lookup"}}}
+}
+
+// quietCRM is crmManifest whose mcp source sends nothing out.
+func (s *connectorFixture) quietCRM(id string, revision int) string {
+	return strings.Replace(s.crmManifest(id, revision), "    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", 1)
+}
+
+// revise stores yaml as a revision of a connector of the test's tenant.
+func (s *connectorFixture) revise(yaml string) {
+	manifest, err := core.ParseManifest([]byte(yaml))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+	s.Require().NoError(err)
 }
