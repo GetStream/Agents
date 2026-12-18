@@ -37,13 +37,17 @@ func (r *RouterSuite) httpConnector(id string, tool core.HTTPTool, user string) 
 	if id == "" {
 		id = "custom_r" + strings.ReplaceAll(r.utils.uuid(), "-", "")
 	}
-	_, err := r.store.ConnectorDefinitions.Revise(r.T().Context(), r.customerID(), core.Manifest{ID: id, Name: "CRM",
-		Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindHTTP: "https://8.8.8.8/api"},
-		ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}})
+	_, err := r.store.ConnectorDefinitions.Revise(r.T().Context(), r.customerID(), httpManifest(id, tool))
 	r.Require().NoError(err)
 	digest, err := httpsource.ToolSchemaDigest(tool)
 	r.Require().NoError(err)
 	return id, r.storedConnection(id, apikey.Name, user), digest
+}
+
+// httpManifest is the manifest of connector id with tool as the one tool of its one source, http.
+func httpManifest(id string, tool core.HTTPTool) core.Manifest {
+	return core.Manifest{ID: id, Name: "CRM", Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindHTTP: "https://8.8.8.8/api"},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}}
 }
 
 // switchedConnector is httpConnector with a revision 2 whose one source is mcp and only reads,
@@ -152,6 +156,34 @@ func (s *SessionConnectorsSuite) TestASessionBindingIsWeighedAtTheRevisionOfTheC
 		s.Equal(http.StatusBadRequest, status, name)
 		s.Equal("invalid_request", detail.Code, name)
 		s.Equal(atRevision1Refusal(connector), detail.Message, name)
+	}
+}
+
+// TestARevisionThatReadsAsTheLatestIsWeighedAtTheLatestAlone: revision 2 of crm differs from
+// revision 1 only in a field the rule reads from the latest revision, so a fixed connection on
+// revision 1 is weighed at revision 2, where echo only reads. The config is stored and its
+// session opens, as before.
+func (s *SessionConnectorsSuite) TestARevisionThatReadsAsTheLatestIsWeighedAtTheLatestAlone() {
+	for name, field := range map[string]string{"read_only_tools": "read_only_tools: [echo]", "outbound": "outbound: false"} {
+		s.Run(name, func() {
+			s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+			connector := s.connector()
+			connection, grant := s.connection(nil, connector)
+			later, err := core.ParseManifest([]byte(strings.Replace(strings.Replace(s.manifest(), "custom_crm", connector, 1),
+				"revision: 1", "revision: 2", 1) + "    " + field + "\n"))
+			s.Require().NoError(err)
+			_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), later)
+			s.Require().NoError(err)
+			stored, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), connection)
+			s.Require().NoError(err)
+			s.Require().Equal(1, stored.DefinitionRevision)
+
+			config := s.config(sessionInternal("customers"), s.binding("crm", connector, "fixed", connection, grant))
+			opened := s.client.createSession(s.session(config, nil))
+			s.client.stopSession(opened.Id)
+
+			s.Equal(config, value(opened.ConfigId))
+		})
 	}
 }
 
@@ -373,4 +405,52 @@ func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenAChildGrantsEveryToolByAn
 
 	s.refusedAll(run)
 	s.Contains(s.refusals(parent), `and connector binding "code" of the agent `+strconv.Quote(writer.Name)+" can send data out")
+}
+
+// TestAConnectionsToolIsReadOnlyExactlyWhereTheRuleLetsAFixedBindingGrantIt: revision 2 lists
+// lookup in read_only_tools, and the connection stays on revision 1, whose mcp source may send.
+// When revision 1 differs only in that list, both read lookup at revision 2. When its endpoint
+// differs too, both read it at revision 1.
+func (s *ConfigsSuite) TestAConnectionsToolIsReadOnlyExactlyWhereTheRuleLetsAFixedBindingGrantIt() {
+	s.useInternalApp()
+	linear, err := s.store.ConnectorDefinitions.Latest(s.T().Context(), s.customerID(), "linear")
+	s.Require().NoError(err)
+	digest := strings.Repeat("d", 64)
+	for name, c := range map[string]struct {
+		endpoint string
+		readOnly bool
+	}{
+		"a revision that reads as the latest": {"https://8.8.8.8/mcp", true},
+		"a revision on another endpoint":      {"https://8.8.4.4/mcp", false},
+	} {
+		s.Run(name, func() {
+			manifest := linear.Manifest
+			manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+			manifest.Endpoints = map[string]string{core.SourceKindMCP: c.endpoint}
+			manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP}}
+			_, err := s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
+			s.Require().NoError(err)
+			connection := s.connectionTo(manifest.ID, "")
+			s.Require().NoError(s.store.ConnectorConnections.SetTools(s.T().Context(), s.customerID(), connection,
+				[]store.ConnectorTool{{Name: "lookup", InputSchema: map[string]any{"type": "object"}, SchemaDigest: digest}}, "digest", time.Now()))
+			manifest.Endpoints = map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"}
+			manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, ReadOnlyTools: []string{"lookup"}}}
+			_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
+			s.Require().NoError(err)
+
+			readOnly := s.readOnlyTools(connection)
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+				"name": "triage-" + s.utils.uuid(), "connectors": []map[string]any{sessionInternal("customers"), {
+					"name": "tracker", "connector_id": manifest.ID, "connection": map[string]any{"type": "fixed", "connection_id": connection},
+					"tools": []map[string]any{{"name": "lookup", "schema_digest": digest}}}}})
+
+			s.Equal(map[string]bool{"lookup": c.readOnly}, readOnly)
+			if c.readOnly {
+				s.Equal(http.StatusCreated, status, failure)
+				return
+			}
+			s.Equal(http.StatusBadRequest, status)
+			s.Contains(failure, `(its connection uses revision 1 of "`+manifest.ID+`") can send data out`)
+		})
+	}
 }

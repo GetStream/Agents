@@ -97,9 +97,11 @@ func vaultBinding() store.ConnectorBinding {
 		Connection: store.ConnectionBinding{Type: selectionSession}, Tools: []store.ToolGrant{{Name: "lookup"}}}
 }
 
-// quietCRM is crmManifest whose mcp source sends nothing out.
+// quietCRM is crmManifest whose mcp source sends nothing out. Its input takes one more account,
+// so a connection on crmManifest does not read as one on it (core.Manifest.ReadsAsConnection).
 func (s *connectorFixture) quietCRM(id string, revision int) string {
-	return strings.Replace(s.crmManifest(id, revision), "    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", 1)
+	return strings.NewReplacer("    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", "moved]", "moved, archived]").
+		Replace(s.crmManifest(id, revision))
 }
 
 // revise stores yaml as a revision of a connector of the test's tenant.

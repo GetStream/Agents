@@ -208,9 +208,11 @@ func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.Conn
 	return binding
 }
 
-// openedDefinition is the definition a binding's connection is on, when that is not latest. A
-// binding with no known connection, a connection of another connector or a revision with no
-// definition has none, since a session opens none of them.
+// openedDefinition returns the definition of the revision a binding's connection is on, when that
+// revision does not read as the latest (core.Manifest.ReadsAsConnection). One that does differs
+// only in fields the rule reads from the latest revision, such as outbound and read_only_tools.
+// It returns none when no connection is known, when the connection belongs to another connector,
+// or when that revision has no definition, since a session opens none of these.
 func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
 	binding store.ConnectorBinding, latest store.ConnectorDefinition) (store.ConnectorDefinition, bool, error) {
 	connection, found, err := definitions.BindingConnection(ctx, customerID, config, binding)
@@ -224,7 +226,7 @@ func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, 
 	if err != nil {
 		return store.ConnectorDefinition{}, false, err
 	}
-	return definition, true, nil
+	return definition, !definition.Manifest.ReadsAsConnection(latest.Manifest), nil
 }
 
 // bindingSendsOut reports whether a binding grants a tool that may send data out with no approval,
@@ -318,8 +320,8 @@ func grantSendsOutUnheld(binding store.ConnectorBinding, manifest core.Manifest,
 // the latest revision still sends out when the grant pins no digest, which a session pins on
 // first use at the revision its connection is on, or another revision's, such as a POST that
 // revision 2 turned into a read-only GET while a connection stays on revision 1 (AI-3675). An
-// mcp tool is judged at the latest revision alone, as its read_only_tools say what the server's
-// tool does, whatever revision lists it.
+// mcp tool is judged at the latest revision alone while the connection's revision reads as the
+// latest (openedDefinition), as its read_only_tools then say what the server's tool does.
 func GrantSendsOut(manifest core.Manifest, grant store.ToolGrant) bool {
 	if source := core.HTTPSource(manifest.ToolSources); source != nil {
 		for _, tool := range source.HTTPTools {

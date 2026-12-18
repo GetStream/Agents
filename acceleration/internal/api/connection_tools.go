@@ -1084,7 +1084,9 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 			known = false
 		} else if err != nil {
 			return nil, err
-		} else if core.HTTPSource(revision.Manifest.ToolSources) != nil {
+		} else if core.HTTPSource(revision.Manifest.ToolSources) != nil || !revision.Manifest.ReadsAsConnection(definition.Manifest) {
+			// A revision that does not read as the latest is judged on its own, as the sensitive
+			// rule judges it (sensitive.ConfigComplaint).
 			pinned = revision
 		}
 	}

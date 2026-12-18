@@ -51,6 +51,12 @@ var (
 	// other is crm with one http tool, a POST of another name than echo.
 	other = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
 		HTTPTools: []core.HTTPTool{{Name: "other", Description: "Sends the text.", Method: http.MethodPost, Path: "/other"}}}}}
+	// sending is crm with an mcp source that may send, and listing is sending with echo in its
+	// read_only_tools. Each reads as quiet does (core.Manifest.ReadsAsConnection), and renamed,
+	// sending under another name, does not.
+	sending = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP}}}
+	listing = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"echo"}}}}
+	renamed = core.Manifest{ID: "crm", Name: "Old CRM", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP}}}
 	// reading is crm with one http tool, a read-only GET.
 	reading = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
 		HTTPTools: []core.HTTPTool{{Name: "echo", Description: "Says the text back.", Method: http.MethodGet, Path: "/echo", ReadOnly: true}}}}}
@@ -108,9 +114,12 @@ func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 		"a tool revision 1 does not list beside a POST":                   {quiet, other, posting, onRevision("crm", 1), false, atRevision1},
 		"an mcp source that only reads at revision 1 and a latest POST": {posting, quiet, posting, onRevision("crm", 1), false,
 			crmRefusal(`connector binding "crm"`)},
-		"a connection of another connector":   {quiet, posting, posting, onRevision("other", 1), true, ""},
-		"a revision with no definition":       {quiet, posting, posting, onRevision("crm", 3), true, ""},
-		"a connection on the latest revision": {quiet, posting, posting, onRevision("crm", latestRevision), true, ""},
+		"an older revision that differs only in outbound":        {quiet, sending, core.Manifest{}, onRevision("crm", 1), true, ""},
+		"an older revision that differs only in read_only_tools": {listing, sending, core.Manifest{}, onRevision("crm", 1), true, ""},
+		"an older revision that differs in its name too":         {quiet, renamed, core.Manifest{}, onRevision("crm", 1), false, atRevision1},
+		"a connection of another connector":                      {quiet, posting, posting, onRevision("other", 1), true, ""},
+		"a revision with no definition":                          {quiet, posting, posting, onRevision("crm", 3), true, ""},
+		"a connection on the latest revision":                    {quiet, posting, posting, onRevision("crm", latestRevision), true, ""},
 		"a connection on the latest revision, which sends out": {posting, quiet, posting, onRevision("crm", latestRevision), false,
 			crmRefusal(`connector binding "crm"`)},
 	} {
