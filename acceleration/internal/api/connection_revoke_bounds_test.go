@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -34,6 +35,38 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientDeletesTheClientAfterCall
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 		s.Empty(s.logged.lines(revokeFailed, id), id)
 		s.Empty(s.logged.lines(markFailed, id), id)
+	}
+}
+
+// TestRemovingTheAppsClientPreservesAReplacementClientInstalledAfterDisconnect verifies that a
+// conditional post-revoke delete leaves a replacement OAuth client installed after disconnect intact.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClientInstalledAfterDisconnect() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const replacementClientID = "replacement-client-id"
+	var once sync.Once
+	var putStatus atomic.Int32
+	s.provider.BeforeRevoke(func() {
+		once.Do(func() {
+			cancel()
+			putStatus.Store(int32(s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/oauth-client",
+				ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}, nil)))
+		})
+	})
+	defer s.provider.BeforeRevoke(nil)
+
+	s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
+
+	s.Equal(http.StatusOK, int(putStatus.Load()))
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	var got StoredConnectorOAuthClient
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
+	s.Equal(replacementClientID, got.ClientID)
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 	}
 }
 
