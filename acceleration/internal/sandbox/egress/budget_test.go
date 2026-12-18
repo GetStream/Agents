@@ -533,15 +533,11 @@ func (s *ProxySuite) TestASQLChecksDryRunHoldsRoomForItsCopyAndItsAnswerUntilItE
 			close(next)
 		}
 		if !end.hangUp {
-			response, err := http.ReadResponse(answers, nil)
-			s.Require().NoError(err, end.name)
-			got, _ := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			s.Equal(end.want, response.StatusCode, end.name)
+			status, got := s.readSQLCheck(conn, answers)
+			s.Equal(end.want, status, end.name)
 			if end.want == http.StatusForbidden {
-				s.True(strings.HasSuffix(string(got), sqlRefused), "%s: %s", end.name, got)
+				s.True(strings.HasSuffix(got, sqlRefused), "%s: %s", end.name, got)
 			}
-			_ = conn.Close()
 		}
 		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 10*time.Second, 10*time.Millisecond,
 			"%s: the check gives all its room back", end.name)
@@ -597,15 +593,11 @@ func (s *ProxySuite) TestASQLCheckWhoseDryRunFindsNoRoomGetsTheBudgetsRefusal() 
 
 		logged := strings.Count(s.logs.String(), c.why)
 		conn, answers := s.sendSQLCheck()
-		response, err := http.ReadResponse(answers, nil)
-		s.Require().NoError(err, c.name)
-		got, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		_ = conn.Close()
+		status, got := s.readSQLCheck(conn, answers)
 
-		s.Equal(c.status, response.StatusCode, c.name)
+		s.Equal(c.status, status, c.name)
 		if c.refusal != "" {
-			s.Equal(c.refusal+"\n", string(got), c.name)
+			s.Equal(c.refusal+"\n", got, c.name)
 			s.Equal(logged+1, strings.Count(s.logs.String(), c.why), "%s: the log says why", c.name)
 		}
 		s.Len(fake.requests(), c.reached, c.name)
@@ -626,12 +618,9 @@ func (s *ProxySuite) TestASQLCheckWhoseConnectionGivesNoTokenGivesItsRoomBack() 
 	s.serve(proxy)
 
 	conn, answers := s.sendSQLCheck()
-	response, err := http.ReadResponse(answers, nil)
-	s.Require().NoError(err)
-	_ = response.Body.Close()
-	_ = conn.Close()
+	status, _ := s.readSQLCheck(conn, answers)
 
-	s.Equal(http.StatusBadGateway, response.StatusCode)
+	s.Equal(http.StatusBadGateway, status)
 	s.Empty(fake.requests())
 	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
@@ -759,11 +748,8 @@ func (s *ProxySuite) TestADryRunAnswerSentInTinyPartsTakesRoomForItsSize() {
 	s.Eventually(func() bool { return proxy.KeptBodies() == held }, 5*time.Second, time.Millisecond,
 		"the check holds its body, its copy and every byte of the answer read so far")
 	close(next)
-	response, err := http.ReadResponse(answers, nil)
-	s.Require().NoError(err)
-	_ = response.Body.Close()
-	_ = conn.Close()
-	s.Equal(http.StatusOK, response.StatusCode)
+	status, _ := s.readSQLCheck(conn, answers)
+	s.Equal(http.StatusOK, status)
 	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
 
@@ -803,11 +789,8 @@ func (s *ProxySuite) TestASQLCheckWithoutThePlaceholderHoldsRoomForItsCopyAndIts
 		s.Eventually(func() bool { return proxy.KeptBodies() == held }, 5*time.Second, time.Millisecond,
 			"%q: the check holds its body, its copy and the answer read so far", authorization)
 		next <- struct{}{}
-		response, err := http.ReadResponse(answers, nil)
-		s.Require().NoError(err, authorization)
-		_ = response.Body.Close()
-		_ = conn.Close()
-		s.Equal(http.StatusOK, response.StatusCode, authorization)
+		status, _ := s.readSQLCheck(conn, answers)
+		s.Equal(http.StatusOK, status, authorization)
 		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond, authorization)
 	}
 }
@@ -825,11 +808,8 @@ func (s *ProxySuite) TestASQLCheckWithoutThePlaceholderOfASandboxHoldingNothingG
 	s.serve(proxy)
 	held := s.holdShare(proxy, s.credential, c, keptBody)
 	conn, answers := s.sendSQLCheckAs(other, "Bearer ya29.the-sandboxs-own", false)
-	response, err := http.ReadResponse(answers, nil)
-	s.Require().NoError(err)
-	_ = response.Body.Close()
-	_ = conn.Close()
-	s.Equal(http.StatusOK, response.StatusCode)
+	status, _ := s.readSQLCheck(conn, answers)
+	s.Equal(http.StatusOK, status)
 	_ = held.Close()
 	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
@@ -844,13 +824,9 @@ func (s *ProxySuite) TestADryRunBigQueryRefusesWhoseAnswerFindsNoRoomGetsTheBudg
 	proxy := s.newProxy(s.store, func(options *egress.Options) { options.SandboxKeptBodies = share })
 	s.serve(proxy)
 	conn, answers := s.sendSQLCheck()
-	response, err := http.ReadResponse(answers, nil)
-	s.Require().NoError(err)
-	got, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	_ = conn.Close()
-	s.Equal(http.StatusTooManyRequests, response.StatusCode)
-	s.Equal(shareAnswer(int(share))+"\n", string(got))
+	status, got := s.readSQLCheck(conn, answers)
+	s.Equal(http.StatusTooManyRequests, status)
+	s.Equal(shareAnswer(int(share))+"\n", got)
 	s.Len(fake.requests(), 1)
 	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
 }
@@ -893,11 +869,8 @@ func (s *ProxySuite) TestTheEndOfADryRunsAnswerIsNotRefusedOnceTheBudgetFilledEl
 	s.Eventually(func() bool { return proxy.KeptBodies() == whole }, 5*time.Second, time.Millisecond)
 	elsewhere := s.holdShare(proxy, other, c, whole+keptBody)
 	close(next)
-	response, err := http.ReadResponse(answers, nil)
-	s.Require().NoError(err)
-	_ = response.Body.Close()
-	_ = conn.Close()
-	s.Equal(http.StatusOK, response.StatusCode)
+	status, _ := s.readSQLCheck(conn, answers)
+	s.Equal(http.StatusOK, status)
 	_ = held.Close()
 	_ = elsewhere.Close()
 	s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond)
@@ -930,13 +903,9 @@ func (s *ProxySuite) TestADryRunAnswerPastTheShareIsRefusedWithoutWaitingForItsE
 	s.serve(proxy)
 	start := time.Now()
 	conn, answers := s.sendSQLCheck()
-	response, err := http.ReadResponse(answers, nil)
-	s.Require().NoError(err)
-	got, _ := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	_ = conn.Close()
-	s.Equal(http.StatusTooManyRequests, response.StatusCode)
-	s.Equal(shareAnswer(int(share))+"\n", string(got))
+	status, got := s.readSQLCheck(conn, answers)
+	s.Equal(http.StatusTooManyRequests, status)
+	s.Equal(shareAnswer(int(share))+"\n", got)
 	s.Less(time.Since(start), dryRunTimeout/2)
 	select {
 	case <-ended:
