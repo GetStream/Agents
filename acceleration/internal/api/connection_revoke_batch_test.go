@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/getsentry/sentry-go"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -168,6 +170,8 @@ func (s *AuthorizationsSuite) refreshTokenOf(id string) string {
 	return payload.RefreshToken
 }
 
+const revokePanicMessage = "boom in revoke"
+
 type panicOnTokenScheme struct {
 	core.Scheme
 	panicToken string
@@ -178,7 +182,7 @@ func (p panicOnTokenScheme) Revoke(ctx context.Context, stored core.StoredCreden
 		RefreshToken string `json:"refresh_token"`
 	}
 	if err := json.Unmarshal(stored.Payload, &payload); err == nil && payload.RefreshToken == p.panicToken {
-		panic("boom in revoke")
+		panic(revokePanicMessage)
 	}
 	return p.Scheme.Revoke(ctx, stored, m)
 }
@@ -194,7 +198,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith20StallingRevokesPast
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
 
 	s.Require().Equal(http.StatusNoContent, status)
-	s.LessOrEqual(slow.hits.Load(), int32(8), "20 stalling revokes must stop after one batch timeout without dispatching later waves")
+	hits := slow.hits.Load()
+	s.Positive(hits, "the first wave must dial the provider before the batch timeout expires")
+	s.LessOrEqual(hits, int32(8), "20 stalling revokes must stop after one batch timeout without dispatching later waves")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
@@ -424,9 +430,17 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatFailsWithMixedRevokeOutcomesM
 	s.Len(s.logged.lines(revokeFailed, ids[3]), 1)
 }
 
-// A worker panic inside revokeGrants is recovered and logged without crashing the router.
-// Remaining connections still revoke at the provider, changing status to needs_reauthorization.
+// A worker panic inside revokeGrants is recovered, logged, and reported to Sentry without crashing
+// the router. Remaining connections still revoke at the provider, changing status to needs_reauthorization.
 func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndCompletesBatch() {
+	transport := &sentry.MockTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Transport:  transport,
+		BeforeSend: store.RedactSentryEvent,
+	})
+	s.Require().NoError(err)
+	hub := sentry.NewHub(client, sentry.NewScope())
+
 	connector, ids := s.newRevokingClient(s.provider.URL+fakeprovider.PathRevoke, 3)
 	panicToken := s.refreshTokenOf(ids[1])
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -435,7 +449,8 @@ func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndComp
 	s.connectors.Schemes[oauth2code.Name] = panicOnTokenScheme{Scheme: orig, panicToken: panicToken}
 	s.T().Cleanup(func() { s.connectors.Schemes[oauth2code.Name] = orig })
 
-	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
+	ctx := sentry.SetHubOnContext(context.Background(), hub)
+	status := s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
@@ -446,6 +461,14 @@ func (s *AuthorizationsSuite) TestRevokeGrantsRecoversFromPanickingWorkerAndComp
 	s.Require().Len(panicLines, 1)
 	s.Contains(panicLines[0], "stack=")
 	s.Contains(panicLines[0], "app_id="+s.customerID())
+
+	s.Require().True(hub.Flush(5 * time.Second))
+	events := transport.Events()
+	s.Require().Len(events, 1)
+	s.Equal(sentry.LevelFatal, events[0].Level)
+	s.Equal(revokePanicMessage, events[0].Message)
+	s.Require().NotNil(events[0].Request)
+	s.Equal(http.MethodDelete, events[0].Request.Method)
 }
 
 // Canceling the HTTP request mid-flight does not stop a revoke batch.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/getsentry/sentry-go"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
@@ -659,6 +660,13 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 				if recovered := recover(); recovered != nil {
 					s.logger.ErrorContext(batchCtx, "a grant revoke panicked", "after", after, "connection", connection.ID,
 						"connector", connection.ConnectorID, "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+					// Each worker clones the hub before reporting since multiple workers share batchCtx and
+					// could panic concurrently.
+					hub := sentry.GetHubFromContext(batchCtx)
+					if hub == nil {
+						hub = sentry.CurrentHub()
+					}
+					hub.Clone().RecoverWithContext(batchCtx, recovered)
 				}
 			}()
 			if s.revokeOne(batchCtx, connection, cred, after) {
@@ -667,6 +675,7 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 			return nil
 		})
 	}
+	// Each worker handles its own error in revokeOne and returns nil, so Wait never sees one.
 	_ = group.Wait()
 
 	var revoked []store.ConnectorConnection
