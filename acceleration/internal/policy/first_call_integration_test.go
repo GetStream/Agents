@@ -396,8 +396,9 @@ func (s *PolicySuite) TestAStandingAnsweredAfterTheTiersWereReadKeepsItsFailMode
 
 // A tier list read after a standing landed is the newer, so it replaces the standing's fail mode.
 func (s *PolicySuite) TestTheTiersReadAfterAStandingLandedReplaceItsFailMode() {
-	tier := s.ownTier(usage.FailClosed)
+	tier := s.ownTier(usage.FailOpen)
 	enforcer := s.listedOnce()
+	s.ownTier(usage.FailClosed)
 	s.learnTierOnce(enforcer, tier, usage.FailClosed)
 
 	s.ownTier(usage.FailOpen)
@@ -420,7 +421,8 @@ func (s *PolicySuite) TestATierDeletedAfterAStandingNamedItFollowsTheDefaultTier
 }
 
 // learnTierOnce makes the enforcer learn the fail mode of a tier from one standing, and holds every
-// standings call after it, so no standing of the tier lands later.
+// standings call after it, so no standing of the tier lands later. It waits for the standing
+// itself, since the tier list may already give the same fail mode.
 func (s *PolicySuite) learnTierOnce(enforcer *reading, tier string, mode usage.FailMode) {
 	gate := newStandingsGate(1)
 	gate.openFirst()
@@ -432,8 +434,8 @@ func (s *PolicySuite) learnTierOnce(enforcer *reading, tier string, mode usage.F
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
-		return enforcer.money.failModes[tier] == mode
-	}, 5*time.Second, 5*time.Millisecond, "the tier's fail mode is learned")
+		return enforcer.money.failModes[tier] == mode && !enforcer.money.failModeAt[tier].IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "a standing of the tier lands")
 }
 
 // listedOnce is a billed enforcer that has read the tier list. Fresh is one minute so only the
