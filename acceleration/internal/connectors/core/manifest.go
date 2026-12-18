@@ -116,9 +116,8 @@ type Manifest struct {
 	// (AI-1544), and left out of the JSON when false, so the JSON of every manifest stored
 	// before it stays as it was.
 	RevokeOnDelete bool `yaml:"revoke_on_delete,omitempty" json:"revoke_on_delete,omitempty"`
-	// RevokeToken picks which token Revoke sends first: "" keeps the RFC 7009 default (refresh
-	// token first, then access token), and "access" sends the access token first. It is left
-	// out of the JSON when empty, so stored manifests marshal as before.
+	// RevokeToken sets the token Revoke sends ("access", or "" for the RFC 7009 refresh-token
+	// default). Empty values stay out of JSON so stored manifests marshal as before.
 	RevokeToken string `yaml:"revoke_token,omitempty" json:"revoke_token,omitempty"`
 	// Channel is how the connector is an inbound channel (channel.go). A connector has
 	// sources, a channel, or both.
@@ -670,8 +669,8 @@ const (
 	RateLimitPerUser   RateLimitScope = "user"
 )
 
-// RevokeTokenAccess asks Revoke to send the access token first instead of the refresh token
-// that RFC 7009 section 2 prefers.
+// RevokeTokenAccess asks Revoke to send the access token instead of the refresh token that
+// RFC 7009 section 2 prefers.
 const RevokeTokenAccess = "access"
 
 // sourceHeaderMCPPrefix starts every header the MCP transport defines: Mcp-Session-Id,
@@ -707,8 +706,8 @@ var (
 	// scopeSeparators: a space is RFC 6749 section 3.3; a comma is what Slack and Shopify
 	// take (architecture doc, stress-test rows 4 and 5).
 	scopeSeparators = []string{" ", ","}
-	// revokeTokens lists the non-empty values revoke_token accepts; "" keeps the RFC 7009
-	// default (refresh token first).
+	// revokeTokens lists the non-empty values revoke_token accepts. An empty string keeps the
+	// RFC 7009 default.
 	revokeTokens = []string{RevokeTokenAccess}
 )
 

@@ -609,9 +609,8 @@ func (s *Server) slackShape(body map[string]any, g *grant) map[string]any {
 	return body
 }
 
-// revoke is RFC 7009, or under CommaScopes and SlackUserToken it matches Slack's auth.revoke:
-// HTTP 200 with ok:true for a live access token, and HTTP 200 with ok:false and invalid_auth
-// for a refresh token, an unknown token or an already-revoked token.
+// revoke implements RFC 7009 revocation by default. Under CommaScopes and SlackUserToken,
+// revoke matches Slack's auth.revoke and accepts only live access tokens.
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
