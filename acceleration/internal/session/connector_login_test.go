@@ -521,6 +521,24 @@ func (s *ConnectorLoginSuite) TestALoginIsJudgedAtTheRevisionOfTheConnectionItOp
 	s.Contains(logged.String(), `connector binding \"crm\" (its connection uses revision 1 of \"custom_crm\")`)
 }
 
+// TestALoginIsJudgedAgainstTheLatestRevisionNow: the session opened when crm's latest revision 2
+// sent nothing out. Revision 3 then says its mcp source may send, and differs from revision 2 in
+// nothing else a connection reads. Alice connects on revision 3. The login weighs crm at revision
+// 3, which sends out, and does not open it.
+func (s *ConnectorLoginSuite) TestALoginIsJudgedAgainstTheLatestRevisionNow() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+	d, logged := s.openBesideVault(nil)
+	s.revise(strings.Replace(s.quietCRM(s.connectorID, 3), "    outbound: false\n", "", 1))
+
+	s.revision = 3
+	s.connection("alice", "primary")
+	told, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Contains(told, `"status":"authorization_required"`)
+	s.Contains(logged.String(), `connector binding \"crm\"`)
+}
+
 // TestAConsentOnAConnectionWhoseRevisionSendsOutDoesNotOpenTheLogin: alice has two connected
 // crm connections, so the session implied neither. She consents on a third, on revision 1. The
 // login judges that third connection, not one the session would imply.

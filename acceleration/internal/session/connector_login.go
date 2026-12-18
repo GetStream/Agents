@@ -185,7 +185,7 @@ func (w *logins) waiting(alias string) (*login, bool) {
 // caller's to choose, it is optional, and the session has a conversation to ask in. It
 // reports whether it did. selection is the connection chosen, empty for none.
 func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.ConnectorBinding, reason, selection string,
-	latest latestDefinitions, d *dispatcher) bool {
+	d *dispatcher) bool {
 	if m.options.Connectors.Consents == nil || m.options.Connectors.Transports == nil || !spec.PersistConversation ||
 		binding.Required || binding.Connection.Type != selectionSession || !slices.Contains(loginReasons, reason) {
 		return false
@@ -195,7 +195,7 @@ func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.Conne
 		d.logins = &logins{byAlias: map[string]*login{}, consents: m.options.Connectors.Consents,
 			open: m.openBinding, implied: m.impliedSelection, finished: m.ConnectorConsentFinished,
 			check: func(ctx context.Context, spec Spec, binding store.ConnectorBinding, connectionID string) (*connectorReads, error) {
-				return m.loginReads(ctx, spec, latest, binding, connectionID)
+				return m.loginReads(ctx, spec, binding, connectionID)
 			},
 			watching: watching, stopWatching: stop, poll: m.options.Connectors.LoginPoll, logger: m.logger}
 	}

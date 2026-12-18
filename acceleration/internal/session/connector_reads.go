@@ -151,10 +151,15 @@ func (s Spec) connectorConfig() store.AgentConfig {
 
 // loginReads judges spec's config again before a login opens binding on connectionID, since the
 // check at session start did not know that connection. The other bindings use the connections the
-// session named. It returns the reads the open goes on with. If the rule refuses, it returns that
+// session named. It reads the latest definitions again, since a revision may have come after the
+// session started. It returns the reads the open goes on with. If the rule refuses, it returns that
 // refusal and the login keeps waiting, as it does for a connection the session cannot use.
-func (m *Manager) loginReads(ctx context.Context, spec Spec, latest latestDefinitions, binding store.ConnectorBinding,
+func (m *Manager) loginReads(ctx context.Context, spec Spec, binding store.ConnectorBinding,
 	connectionID string) (*connectorReads, error) {
+	latest, err := m.readLatest(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
 	selected := map[string]string{}
 	for _, selection := range spec.ConnectorSelections {
 		selected[selection.Name] = selection.ConnectionID
