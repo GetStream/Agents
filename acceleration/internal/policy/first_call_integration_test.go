@@ -749,3 +749,71 @@ func (s *PolicySuite) TestNoOrganizationCountsAsUnfundedWithNoUsageService() {
 	s.Require().NotNil(admitted.Limits, "the standing is read")
 	s.False(admitted.Unfunded)
 }
+
+// slowReads delays every select that names org, except its tier read, as a slow limits read.
+type slowReads struct {
+	org   string
+	delay time.Duration
+}
+
+func (h *slowReads) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	if strings.Contains(event.Query, h.org) && !strings.Contains(event.Query, `"organizations"`) &&
+		strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") {
+		select {
+		case <-time.After(h.delay):
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*slowReads) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+func (s *PolicySuite) slowLimits(delay time.Duration, change ...func(*Settings)) (*reading, *tierHold) {
+	own, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	hold := &tierHold{prefix: hungOrg, release: make(chan struct{})}
+	own.GlobalDB().AddQueryHook(hold)
+	slow := &slowReads{org: s.org, delay: delay}
+	own.GlobalDB().AddQueryHook(slow)
+	own.ShardDB().AddQueryHook(slow)
+	enforcer := s.billedOn(own, change...)
+	s.T().Cleanup(func() { close(hold.release) })
+	return enforcer, hold
+}
+
+// The standing is asked beside the limits read, not after it: a standing that takes 250 ms lands
+// within FirstRead although the limits read takes 350 ms.
+func (s *PolicySuite) TestAFirstStandingIsAskedBesideASlowLimitsRead() {
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer, hold := s.slowLimits(350*time.Millisecond, func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead = time.Minute, 500*time.Millisecond
+	})
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.holdMoneyLoop(enforcer, hold)
+	enforcer.front.standingsAfter.Store(int64(250 * time.Millisecond))
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	s.EqualValues(10_000_000, available(enforcer.Enforcer, s.org), "the standing asked beside the limits read landed within FirstRead")
+}
+
+// A limits read and a standing that both hang cost the first call FirstRead in all, not each.
+func (s *PolicySuite) TestASlowLimitsReadAndAStalledStandingCostFirstReadInAll() {
+	const firstRead = 500 * time.Millisecond
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer, hold := s.slowLimits(2*time.Second, func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead = time.Minute, firstRead
+	})
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.holdMoneyLoop(enforcer, hold)
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	started := time.Now()
+	s.admit(enforcer.Enforcer, s.app)
+	waited := time.Since(started)
+	s.Less(waited, firstRead+300*time.Millisecond, "FirstRead bounds the limits and the standing together")
+}
