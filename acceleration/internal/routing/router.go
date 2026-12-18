@@ -251,6 +251,10 @@ type Admission struct {
 	// its standing is first read, and with money not enforced. Read only: it is shared.
 	Limits     *usage.Limits
 	LimitsTier string
+	// Unfunded says the organization's standing, as last read, shows no paid credit. Its work is
+	// reserved for the most the provider may bill, because the reservation is what keeps it
+	// within its balance. False before the standing is first read.
+	Unfunded bool
 }
 
 // Labelled returns the tags with the policies' laid over them, leaving the ones passed in

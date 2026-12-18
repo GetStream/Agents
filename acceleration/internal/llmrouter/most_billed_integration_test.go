@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // claudeServer is the Messages API, answering every request with a short answer and keeping the
@@ -54,8 +55,8 @@ func (c *claudeServer) sentCaps() []float64 {
 	return append([]float64(nil), c.caps...)
 }
 
-// trialOwner is an app of an organization with trial credit micros and no paid credit, once the
-// enforcer has read it.
+// trialOwner is an app of an organization that has trial credit (in micros) and no paid credit,
+// after the enforcer has read it.
 func trialOwner(t *testing.T, money *policytest.Money, micros int64) routing.Owner {
 	owner := money.Owner(t, 0)
 	money.Usage.Trial(t, owner.Attribution.OrganizationID, micros)
@@ -115,8 +116,9 @@ func TestAnUncappedResponseOfAnotherProviderIsReservedAsBefore(t *testing.T) {
 	require.ErrorIs(t, err, policy.ErrNoCredits, "a second 4,096 tokens held does not fit beside the first")
 }
 
-// Claude may write the whole prompt to its cache, at the write rate, though the input rate here
-// is zero: 10,000 tokens written cost 10,000 micros, more than the 5,000 of trial credit.
+// Claude may write the whole prompt to its cache, at the write rate, even though the input rate
+// here is zero. 10,000 tokens written cost 10,000 micros, which is more than the 5,000 micros of
+// trial credit.
 func TestAPromptClaudeMayWriteToItsCacheIsReservedAtTheWriteRate(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 5_000)
@@ -128,4 +130,49 @@ func TestAPromptClaudeMayWriteToItsCacheIsReservedAtTheWriteRate(t *testing.T) {
 
 	require.ErrorIs(t, err, policy.ErrNoCredits)
 	require.Empty(t, server.sentCaps(), "Claude is never asked")
+}
+
+// A prompt is reserved for a provider that does not know the most it may bill too: 10,000 prompt
+// tokens at $1 a million cost 10,000 micros, more than 5,000 micros of trial credit.
+func TestThePromptOfAnotherProvidersResponseIsReserved(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 5_000)
+	provider := newStubLLM()
+	session := pricedSession(t, money, owner, provider, routing.Price{PerMillionInputTokens: 1})
+
+	_, err := session.Create(context.Background(), llm.ResponseParams{
+		ID: "r1", Input: []llm.Message{{Role: llm.User, Content: strings.Repeat("abcd", 10_000)}}, MaxOutputTokens: 16,
+	})
+
+	require.ErrorIs(t, err, policy.ErrNoCredits)
+	require.Empty(t, provider.asked)
+}
+
+// An organization with paid credit is reserved as on main: an uncapped Claude response holds 4,096
+// output tokens, not the 64,000 Claude is sent, so a tier's $1 per-request cap still admits it at
+// $25 a million output tokens.
+func TestAFundedOrganizationsUncappedClaudeResponseIsReservedAsBefore(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := money.Owner(t, 10_000_000)
+	organization := owner.Attribution.OrganizationID
+	tier := "capped-" + organization
+	money.Usage.SetTier(t, usage.Tier{Name: tier, FailMode: usage.FailClosed, Limits: usage.Limits{MaxRequestCostMicros: new(int64(1_000_000))}})
+	_, err := money.Store.Organizations.SetTier(t.Context(), organization, tier)
+	require.NoError(t, err)
+	money.Enforcer.DropTier(organization, tier)
+	require.Eventually(t, func() bool {
+		admission, err := money.Enforcer.Admit(t.Context(), owner)
+		return err == nil && admission.Limits != nil && admission.Limits.MaxRequestCostMicros != nil &&
+			*admission.Limits.MaxRequestCostMicros == 1_000_000
+	}, 5*time.Second, 10*time.Millisecond, "the tier's cap is read")
+	server := newClaudeServer(t)
+	session := pricedSession(t, money, owner, claude(t, server), routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 25})
+
+	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+	require.NoError(t, err, "64,000 tokens would cost more than the cap")
+	// main holds 102,405 micros here: 4,096 output tokens at $25 and the prompt at $5.
+	require.EqualValues(t, 102_405, money.Enforcer.Held(organization).BalanceMicros)
+	require.Equal(t, "hi", drain(stream).OutputText)
+	require.Equal(t, []float64{64_000}, server.sentCaps())
 }

@@ -43,12 +43,11 @@ type statRecorder interface {
 	Release(uuid.UUID)
 }
 
-// holdOutputTokens is what a response is reserved for generating when neither its request nor
-// its provider caps the output.
+// holdOutputTokens is what a response that sets no cap is reserved for generating.
 const holdOutputTokens = 4_096
 
 // billedAtMost is a provider that knows the most one response may bill, as it sends the request
-// (anthropic.LLM, openaicompat.LLM). OutputTokens is absent when the request goes out uncapped.
+// (anthropic.LLM).
 type billedAtMost interface {
 	MostBilled(llm.ResponseParams) pricing.Quantities
 }
@@ -124,10 +123,12 @@ func (s *Session) keep(ctx context.Context, held *reservation) func() {
 }
 
 // reserve sets aside what the response may cost, on its prompt and on the most it may
-// generate, before the provider is asked; ctx carries what was reserved to the row.
-func (s *Session) reserve(ctx context.Context, params llm.ResponseParams) (context.Context, error) {
+// generate, before the provider is asked; ctx carries what was reserved to the row. For an
+// unfunded organization it sets aside the most the provider may bill, when the provider knows it,
+// because the reservation is what keeps such an organization within its balance.
+func (s *Session) reserve(ctx context.Context, params llm.ResponseParams, unfunded bool) (context.Context, error) {
 	estimate := pricing.Quantities{pricing.InputTokens: llm.Compose(params).Total(), pricing.OutputTokens: int64(params.MaxOutputTokens)}
-	if bounded, ok := unwrapped(s.provider).(billedAtMost); ok {
+	if bounded, ok := unwrapped(s.provider).(billedAtMost); ok && unfunded {
 		estimate = bounded.MostBilled(params)
 	}
 	if estimate[pricing.OutputTokens] <= 0 {
@@ -665,7 +666,7 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 		}
 		// Admitted, the response's money is set aside before the provider is asked, so the
 		// other routers count it while it is generated.
-		if ctx, err = s.reserve(ctx, params); err != nil {
+		if ctx, err = s.reserve(ctx, params, admission.Unfunded); err != nil {
 			return nil, stack.Wrap(err)
 		}
 	}

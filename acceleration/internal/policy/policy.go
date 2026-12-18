@@ -333,7 +333,7 @@ func (e *Enforcer) admit(ctx context.Context, owner routing.Owner, spent bool) (
 	defer span.End()
 	decided := e.decide(ctx, customerID)
 	refusal, spend, grants := e.spendable(ctx, owner, decided, spent)
-	limits, tier := e.money.inForce(decided.organization)
+	limits, tier, unfunded := e.money.inForce(decided.organization)
 	models := decided.models
 	if limits != nil && len(limits.AllowedModels) > 0 {
 		var policyModels *[]string
@@ -345,7 +345,7 @@ func (e *Enforcer) admit(ctx context.Context, owner routing.Owner, spent bool) (
 	}
 	return routing.Admission{
 		DataPolicy: decided.floor, Models: models, Tags: decided.tags, OrganizationID: decided.organization,
-		Spend: spend, Grants: grants, Limits: limits, LimitsTier: tier,
+		Spend: spend, Grants: grants, Limits: limits, LimitsTier: tier, Unfunded: unfunded,
 	}, stack.Wrap(refusal)
 }
 
