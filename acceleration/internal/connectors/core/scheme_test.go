@@ -181,6 +181,7 @@ func (s *CredentialsShareTokenSuite) TestDifferentOrEmptySchemesNeverShareTokens
 	schemes := map[string]Scheme{schemeA: stubScheme{name: schemeA}, schemeB: stubScheme{name: schemeB}}
 
 	s.False(CredentialsShareToken(schemes, StoredCredentials{Version: 1, Payload: payload}, StoredCredentials{Scheme: schemeA, Version: 1, Payload: payload}))
+	s.False(CredentialsShareToken(schemes, StoredCredentials{Version: 1, Payload: payload}, StoredCredentials{Version: 1, Payload: payload}))
 	s.False(CredentialsShareToken(schemes, StoredCredentials{Scheme: schemeA, Version: 1, Payload: payload}, StoredCredentials{Scheme: schemeB, Version: 1, Payload: payload}))
 }
 
