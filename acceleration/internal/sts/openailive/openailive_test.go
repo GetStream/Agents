@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
@@ -546,22 +549,32 @@ func (s *OpenAILiveSuite) TestWorkHandedOverBeforeTheModelSpeaksOpensItsReply() 
 func (s *OpenAILiveSuite) TestBackendProgressKeepsAPendingDelegatedReplyFromSettlingEmpty() {
 	// A delegation that finishes close to ReplyGap must not settle empty before the live
 	// model speaks its first chunk.
-	provider := s.newProviderWithGap(120 * time.Millisecond)
-	provider.handleMessage(s.frame(delegated))
-	time.Sleep(70 * time.Millisecond)
-	provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"b1"}}}`))
-	time.Sleep(70 * time.Millisecond)
-	provider.handleMessage(s.frame(spoke(240)))
+	synctest.Test(s.T(), func(t *testing.T) {
+		const gap = 800 * time.Millisecond
+		provider, err := New(Options{APIKey: "test-key", ReplyGap: gap, Logger: slog.New(slog.DiscardHandler)})
+		require.NoError(t, err)
+		defer func() { _ = provider.Close() }()
 
-	events := s.settled(provider)
-	s.Len(startedReplies(events), 1, "backend progress keeps the same reply open until audio arrives")
-	var chunks int
-	for _, event := range events {
-		if _, ok := event.(sts.AudioChunk); ok {
-			chunks++
+		provider.handleMessage(s.frame(delegated))
+		time.Sleep(500 * time.Millisecond)
+		provider.handleMessage(s.frame(`{"type":"response.event","delegation_id":"d1","event":{"type":"response.completed","response":{"id":"b1"}}}`))
+		time.Sleep(500 * time.Millisecond)
+		provider.handleMessage(s.frame(spoke(240)))
+
+		time.Sleep(gap)
+		synctest.Wait()
+
+		events := s.drain(provider)
+		assert.Len(t, startedReplies(events), 1, "backend progress keeps the same reply open until audio arrives")
+		assert.Len(t, completes(events), 1, "the reply settles once after audio stops")
+		var chunks int
+		for _, event := range events {
+			if _, ok := event.(sts.AudioChunk); ok {
+				chunks++
+			}
 		}
-	}
-	s.Equal(1, chunks, "the settled reply carries the audio spoken after backend completion")
+		assert.Equal(t, 1, chunks, "the settled reply carries the audio spoken after backend completion")
+	})
 }
 
 func (s *OpenAILiveSuite) TestACallOfWorkHandedOverUnseenTakesTheReplyInFlight() {
