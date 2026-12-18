@@ -366,14 +366,16 @@ func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther
 }
 
 // First calls of new organizations keep arriving while every slot is busy. They wait for the next
-// free slot, never behind batches gathered before them, so none waits past FirstRead.
+// free slot, never behind batches gathered before them, so none waits past FirstRead. The money
+// loop's own read is held up, so only the first standings can land in time.
 func (s *PolicySuite) TestASteadyStreamOfFirstCallsIsAdmittedWhileEverySlotIsBusy() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.holdMoneyLoop(enforcer, hold)
 	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
-	apps := s.fundedOnClosedTier(40)
+	apps := s.fundedOnClosedTier(60)
 
-	s.Zero(s.refusedFirstCalls(enforcer, apps, 20*time.Millisecond), "every funded first call is admitted")
+	s.Zero(s.refusedFirstCalls(enforcer, apps, 10*time.Millisecond), "every funded first call is admitted")
 }
 
 // fundedOnClosedTier is that many apps, each of an organization of its own with credit, on the
@@ -530,6 +532,16 @@ func (s *PolicySuite) hung(change ...func(*Settings)) (*reading, *tierHold) {
 	return enforcer, hold
 }
 
+// holdMoneyLoop holds up the money loop's read in the tier read of an organization it is asked to
+// read, so it lands no standing until the test ends.
+func (s *PolicySuite) holdMoneyLoop(enforcer *reading, hold *tierHold) {
+	held := hold.holding.Load()
+	stuck := "hung-org-" + uuid.NewString()
+	s.joinTier(unjoined{}, "", stuck, closedTier)
+	enforcer.money.want(stuck)
+	s.eventually(func() bool { return hold.holding.Load() > held }, 5*time.Second, 5*time.Millisecond, "the money loop's read is held")
+}
+
 // fillStandingSlots takes every slot of first standings with a batch whose tier read hangs.
 func (s *PolicySuite) fillStandingSlots(enforcer *reading) {
 	for range firstBatches {
@@ -589,10 +601,7 @@ func (s *PolicySuite) TestAFirstCallWaitingForASlotAnswersOnceTheEnforcerCloses(
 // money loop's own read is held up first, so every call the front counts is a batch's.
 func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
 	enforcer, hold := s.hung(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
-	stuck := "hung-org-" + uuid.NewString()
-	s.joinTier(unjoined{}, "", stuck, closedTier)
-	enforcer.money.want(stuck)
-	s.eventually(func() bool { return hold.holding.Load() > 0 }, 5*time.Second, 5*time.Millisecond, "the money loop's read is held")
+	s.holdMoneyLoop(enforcer, hold)
 	orgs := make([]string, 3)
 	for i := range orgs {
 		orgs[i] = "window-org-" + uuid.NewString()
