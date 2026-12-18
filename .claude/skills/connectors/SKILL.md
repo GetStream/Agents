@@ -341,7 +341,11 @@ does not) or is held. A `tool_patterns` entry with no `*`, `?`, `[` or `\` match
 is judged as that tool granted by name: a folder sync sends an agent.yaml's `tools:` list this way. A pattern with
 `*`, `?` or `\` needs a `require_approval` entry such as `*` that matches it as written
 (`connectors/sensitive`, `ConfigComplaint`; across a parent and its child agents, `GraphComplaint`). A pattern with `[`
-is never held: grant its tools by name or as plain names. In agent.yaml it is `require_approval:` on
+is never held: grant its tools by name or as plain names. An empty `tool_patterns` list, which only an
+import can store, is judged as `*`, since a session offers every tool for it. A binding is judged at its
+connector's latest revision and at the revision its connection is on, since a session opens the binding at
+that revision. A config write knows the connection of a fixed binding only; a session binding is judged
+at its connection's revision when its session opens. In agent.yaml it is `require_approval:` on
 the connector entry. Tools a caller declares at createSession are not checked. The caller runs
 them, or a person's device does (`executor: client`). The router sends a client tool's
 arguments to the caller on the events socket (`api/sessionws.go`). Every channel member can
