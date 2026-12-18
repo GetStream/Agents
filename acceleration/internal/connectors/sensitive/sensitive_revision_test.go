@@ -87,7 +87,7 @@ func crmPinned(id string, manifest core.Manifest) store.ConnectorBinding {
 		}
 	}
 	return store.ConnectorBinding{Name: "crm", ConnectorID: "crm", Tools: []store.ToolGrant{{Name: "echo", SchemaDigest: digest}},
-		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: id}}
+		Connection: store.ConnectionBinding{Type: store.ConnectionFixed, ConnectionID: id}}
 }
 
 func onRevision(connector string, revision int) store.ConnectorConnection {
