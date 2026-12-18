@@ -258,16 +258,7 @@ func (s *PolicySuite) TestAFirstCallWhoseTierCannotBeReadIsAdmittedWhenItsReadDo
 // A default row that fails open applies to an organization with no tier and to a tier with no row.
 // A tier with its own row keeps its own fail mode.
 func (s *PolicySuite) TestAnOpenDefaultRowAdmitsAFirstCallWithNoTierOrATierWithNoRow() {
-	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_tiers_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen})
-	service.SetTier(s.T(), usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
-	enforcer := s.billedThrough(s.front(service), service, s.store, func(settings *Settings) {
-		settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond
-	})
-	s.tiersRead(enforcer)
+	_, enforcer := s.ownDefaultRow(usage.FailOpen, usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
 
 	s.NoError(s.coldFirstCall(enforcer, ""), "no tier")
 	s.NoError(s.coldFirstCall(enforcer, rowlessTier), "a tier with no row")
@@ -302,7 +293,7 @@ func (s *PolicySuite) TestATierReadThatIsNeverAnsweredIsGivenUpAndReadAgain() {
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
-		return enforcer.money.defaultFailMode != ""
+		return enforcer.money.tiersListed
 	}, 10*time.Second, 10*time.Millisecond, "a later tick reads the tiers")
 }
 
@@ -426,6 +417,62 @@ func (s *PolicySuite) TestATierDeletedAfterAStandingNamedItFollowsTheDefaultTier
 	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
 }
 
+// An organization with no tier follows the default tier. A standing of the default tier that lands
+// after the tier list was read counts for it, as for an organization on the default tier.
+func (s *PolicySuite) TestADefaultTierStandingThatLandsAfterTheTiersWereReadCountsForNoTier() {
+	service, enforcer := s.ownDefaultRow(usage.FailOpen)
+
+	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
+	s.learnTier(enforcer, usage.DefaultTier, usage.FailClosed)
+
+	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits, "no tier")
+	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
+}
+
+// A standing of the default tier that lands while the tier list is read is newer than the list, so
+// it counts for an organization with no tier too.
+func (s *PolicySuite) TestADefaultTierStandingThatLandsWhileTheTiersAreReadCountsForNoTier() {
+	service, enforcer := s.ownDefaultRow(usage.FailOpen)
+	land := s.readTiersHeld(enforcer)
+
+	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
+	s.learnTier(enforcer, usage.DefaultTier, usage.FailClosed)
+	land()
+
+	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits, "no tier")
+	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
+}
+
+// A tier list read after a standing of the default tier landed is the newer, so its default row
+// counts for an organization with no tier and for one on the default tier.
+func (s *PolicySuite) TestTheTiersReadAfterADefaultTierStandingLandedCountForNoTier() {
+	service, enforcer := s.ownDefaultRow(usage.FailOpen)
+	s.learnTierOnce(enforcer, usage.DefaultTier, usage.FailOpen)
+
+	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
+	enforcer.money.tiersPass(s.ctx)
+
+	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits, "no tier")
+	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
+}
+
+// ownDefaultRow is a usage service of the test's own, whose default row fails as mode, beside the
+// other tiers given, and an enforcer that has read its tier list.
+func (s *PolicySuite) ownDefaultRow(mode usage.FailMode, tiers ...usage.Tier) (*usagetest.Service, *reading) {
+	service := usagetest.Start(s.T(), usagetest.Options{
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_tiers_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	for _, tier := range append([]usage.Tier{{Name: usage.DefaultTier, FailMode: mode}}, tiers...) {
+		service.SetTier(s.T(), tier)
+	}
+	enforcer := s.billedThrough(s.front(service), service, s.store, func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
+	})
+	s.tiersRead(enforcer)
+	return service, enforcer
+}
+
 // learnTierOnce makes the enforcer learn the fail mode of a tier from one standing, and holds every
 // standings call after it, so no standing of the tier lands later. It waits for the standing
 // itself, since the tier list may already give the same fail mode.
@@ -491,7 +538,7 @@ func (s *PolicySuite) tiersRead(enforcer *reading) {
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
-		return enforcer.money.defaultFailMode != ""
+		return enforcer.money.tiersListed
 	}, 5*time.Second, 5*time.Millisecond, "the tiers are read")
 }
 

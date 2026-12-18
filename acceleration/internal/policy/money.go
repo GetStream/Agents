@@ -219,9 +219,9 @@ type money struct {
 	// failModeAt is when a standing last wrote each tier's fail mode, so a tier list read before
 	// that does not overwrite the newer mode.
 	failModeAt map[string]time.Time
-	// defaultFailMode is the fail mode of a tier with no row, from the last tier list. It is empty
-	// until a list is read, so until then an unknown tier waits for MaxStale.
-	defaultFailMode usage.FailMode
+	// tiersListed is whether a tier list was read. Until then a tier with no mode in failModes is
+	// unknown and waits for MaxStale; after, it follows the default tier's mode in failModes.
+	tiersListed bool
 	// shippedAt is when the limits loop last asked the shard which held rows it shipped.
 	shippedAt time.Time
 
@@ -454,13 +454,9 @@ func (m *money) tiersPass(ctx context.Context) {
 		m.failedRead("could not read the tiers, answering with the fail modes last read", err)
 		return
 	}
-	modes := make(map[string]usage.FailMode, len(tiers))
-	fallback := usage.BuiltInDefaultTier().FailMode
+	modes := map[string]usage.FailMode{usage.DefaultTier: usage.BuiltInDefaultTier().FailMode}
 	for _, tier := range tiers {
 		modes[tier.Name] = tier.FailMode
-		if tier.Name == usage.DefaultTier {
-			fallback = tier.FailMode
-		}
 	}
 	m.mu.Lock()
 	// A standing that landed while the list was read is newer, as when an operator changed the
@@ -470,7 +466,7 @@ func (m *money) tiersPass(ctx context.Context) {
 			modes[tier] = m.failModes[tier]
 		}
 	}
-	m.failModes, m.defaultFailMode = modes, fallback
+	m.failModes, m.tiersListed = modes, true
 	m.mu.Unlock()
 }
 
@@ -1306,7 +1302,9 @@ func (m *money) tierFailMode(organization string) (usage.FailMode, bool) {
 	if mode, ok := m.failModes[tier]; ok {
 		return mode, true
 	}
-	return m.defaultFailMode, m.defaultFailMode != ""
+	// This is the mode an organization on the default tier reads too, so a standing of that tier
+	// that landed after the list counts for both.
+	return m.failModes[usage.DefaultTier], m.tiersListed
 }
 
 // overHardLimit is the refusal for an organization with no room left under its spend hard limit
