@@ -340,7 +340,7 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 	apps := s.fundedOnClosedTier(60)
 	before := enforcer.front.standings.Load()
 
-	s.Zero(s.unansweredFirstCalls(enforcer, apps, 0), "every funded first call is admitted on its standing")
+	s.Zero(s.unansweredFirstCalls(enforcer, apps, 0), allAnswered)
 	s.LessOrEqual(enforcer.front.standings.Load()-before, int64(20), "the standings are read in batches")
 }
 
@@ -365,7 +365,7 @@ func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther
 	unanswered.Add(s.unansweredFirstCalls(enforcer, burst, 0))
 	wg.Wait()
 
-	s.Zero(unanswered.Load(), "every funded first call is admitted on its standing")
+	s.Zero(unanswered.Load(), allAnswered)
 }
 
 // Eight batches of first standings are read at once: with seven hung, the next first call still
@@ -394,7 +394,7 @@ func (s *PolicySuite) TestASteadyStreamOfFirstCallsIsAdmittedWhileEverySlotIsBus
 	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
 	apps := s.fundedOnClosedTier(120)
 
-	s.Zero(s.unansweredFirstCalls(enforcer, apps, 10*time.Millisecond), "every funded first call is admitted on its standing")
+	s.Zero(s.unansweredFirstCalls(enforcer, apps, 10*time.Millisecond), allAnswered)
 }
 
 // fundedOnClosedTier is that many apps, each of an organization of its own with credit, on the
@@ -518,6 +518,13 @@ func (s *PolicySuite) TestAnAccountAlreadyReadIsAdmittedWithNoReadOfItsOwn() {
 	s.Equal(read, enforcer.front.standings.Load())
 }
 
+const (
+	// hungOrg starts the id of an organization whose reads a tierHold holds.
+	hungOrg = "hung-org-"
+	// allAnswered is what a test of many first calls expects of every one.
+	allAnswered = "every funded first call is admitted on its standing"
+)
+
 // tierHold is a query hook that holds each read naming an organization whose id has prefix until
 // the read's context ends, as a store read that hangs. holding counts the reads it held.
 type tierHold struct {
@@ -545,7 +552,7 @@ func (s *PolicySuite) hung(change ...func(*Settings)) (*reading, *tierHold) {
 	own, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
-	hold := &tierHold{prefix: "hung-org-", release: make(chan struct{})}
+	hold := &tierHold{prefix: hungOrg, release: make(chan struct{})}
 	own.GlobalDB().AddQueryHook(hold)
 	enforcer := s.billedOn(own, change...)
 	// Registered after the enforcer, so it runs before the enforcer closes.
@@ -557,7 +564,7 @@ func (s *PolicySuite) hung(change ...func(*Settings)) (*reading, *tierHold) {
 // read, so it lands no standing until the test ends.
 func (s *PolicySuite) holdMoneyLoop(enforcer *reading, hold *tierHold) {
 	held := hold.holding.Load()
-	stuck := "hung-org-" + uuid.NewString()
+	stuck := hungOrg + uuid.NewString()
 	s.joinTier(unjoined{}, "", stuck, closedTier)
 	enforcer.money.want(stuck)
 	s.eventually(func() bool { return hold.holding.Load() > held }, 5*time.Second, 5*time.Millisecond, "the money loop's read is held")
@@ -566,7 +573,7 @@ func (s *PolicySuite) holdMoneyLoop(enforcer *reading, hold *tierHold) {
 // hangStandingSlots takes that many slots of first standings with a batch whose tier read hangs.
 func (s *PolicySuite) hangStandingSlots(enforcer *reading, slots int) {
 	for range slots {
-		org := "hung-org-" + uuid.NewString()
+		org := hungOrg + uuid.NewString()
 		s.joinTier(unjoined{}, "", org, closedTier)
 		enforcer.money.askStanding(org)
 		// Each in a batch of its own.
@@ -653,11 +660,10 @@ func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
 func (s *PolicySuite) TestNoOrganizationCountsAsUnfundedWithNoUsageService() {
 	enforcer := s.newEnforcer(s.store, nil)
 	s.joinTier(enforcer, s.app, s.org, openTier)
-	var admitted routing.Admission
-	s.eventually(func() bool {
-		admitted = s.admit(enforcer, s.app)
-		return admitted.Limits != nil
-	}, 5*time.Second, 5*time.Millisecond, "the account is read")
+	s.read(enforcer, s.org)
 
+	admitted := s.admit(enforcer, s.app)
+
+	s.Require().NotNil(admitted.Limits, "the standing is read")
 	s.False(admitted.Unfunded)
 }
