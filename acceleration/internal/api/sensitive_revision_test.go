@@ -522,3 +522,49 @@ func (s *ConfigsSuite) TestAConnectionsToolIsReadOnlyExactlyWhereTheRuleLetsAFix
 		})
 	}
 }
+
+// TestAConnectionsToolIsReadOnlyAtItsOwnRevisionWhenThatRevisionHasAnHTTPSource: revision 2 has
+// echo as a read-only http GET and an mcp source that may send. Revision 3 differs only in that
+// source's outbound or read_only_tools, so it reads as the same connection, which stays on
+// revision 2. The rule judges crm at revision 3 alone and allows it. The tools list judges an
+// http revision at its own manifest, so echo is not read-only there, as before.
+func (s *ConfigsSuite) TestAConnectionsToolIsReadOnlyAtItsOwnRevisionWhenThatRevisionHasAnHTTPSource() {
+	for _, field := range []string{"outbound", "read_only_tools"} {
+		s.Run(field, func() {
+			s.useInternalApp()
+			tool := echoTool(true)
+			id, connection, digest := s.httpConnector("", tool, "")
+			s.setConnection(connection, "status", store.ConnectionConnected)
+			mcpSource := core.SourceRule{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP}
+			for _, source := range []core.SourceRule{mcpSource, readOnlyBy(mcpSource, field)} {
+				manifest := httpManifest(id, tool)
+				manifest.Endpoints[core.SourceKindMCP] = "https://8.8.8.8/mcp"
+				manifest.ToolSources = append(manifest.ToolSources, source)
+				_, err := s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
+				s.Require().NoError(err)
+			}
+			s.setConnection(connection, "definition_revision", 2)
+			s.Require().NoError(s.store.ConnectorConnections.SetTools(s.T().Context(), s.customerID(), connection,
+				[]store.ConnectorTool{{Name: "echo", InputSchema: map[string]any{"type": "object"}, SchemaDigest: digest}}, "digest", time.Now()))
+
+			readOnly := s.readOnlyTools(connection)
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+				"name": "triage-" + s.utils.uuid(), "connectors": []map[string]any{sessionInternal("customers"),
+					echoBinding("crm", id, store.ConnectionFixed, connection, digest)}})
+
+			s.Equal(map[string]bool{"echo": false}, readOnly)
+			s.Equal(http.StatusCreated, status, failure)
+		})
+	}
+}
+
+// readOnlyBy is source with its tools marked read-only by field: outbound false, or echo in
+// read_only_tools.
+func readOnlyBy(source core.SourceRule, field string) core.SourceRule {
+	if field == "outbound" {
+		source.Outbound = new(false)
+	} else {
+		source.ReadOnlyTools = []string{"echo"}
+	}
+	return source
+}
