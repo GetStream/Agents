@@ -38,7 +38,10 @@ jobs:
               pull_number: pr.number,
               per_page: 100,
             });
-            const touched = files.map((f) => f.filename).filter((f) => surfaces.some((r) => r.test(f)));
+            const isTest = (f) => /_test\.go$/.test(f) || /(^|\/)testdata\//.test(f) || /(^|\/)(AGENTS|CLAUDE)\.md$/.test(f);
+            const touched = files
+              .map((f) => f.filename)
+              .filter((f) => !isTest(f) && surfaces.some((r) => r.test(f)));
             if (touched.length === 0) {
               core.info("No public surface changed; no Docs line needed.");
               return;
