@@ -676,6 +676,26 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndAN
 	s.Equal(movedEndpoint, s.storedEndpoint(id))
 }
 
+// TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateAtTheSameEndpointIsStored: the new connector
+// has the endpoint the update kept, so the update does what the caller meant and is stored on it.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateAtTheSameEndpointIsStored() {
+	id := s.connector(countedEndpoint)
+	deleted, created := new(int), new(int)
+	s.between(id, func() {
+		*deleted = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+id+"?force=true", nil, nil)
+		*created = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, countedEndpoint), nil)
+	})
+
+	var updated Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.describedWithoutEndpoint(id), &updated))
+
+	s.Equal(http.StatusNoContent, *deleted)
+	s.Equal(http.StatusOK, *created)
+	s.Equal(2, updated.Revision)
+	s.Equal(newDescription, updated.Description)
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
 // TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored is the control for the
 // conflicts above: an update that sends its endpoint is stored as on main, so the last write wins.
 func (s *ConnectorEndpointSuite) TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored() {
