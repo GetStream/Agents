@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -287,16 +288,20 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns500StillConnects()
 	srv := s.newProxyingRevokeServer(func(string, *http.Request) (int, bool) {
 		return http.StatusInternalServerError, false
 	})
-	id := s.revokingConnection(srv.URL+"/revoke", optInRevoke)
+	id := s.revokingConnection(srv.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)
 
 	s.connect(id)
 	secondStored, secondManifest := s.held(id)
 
+	s.assertRevoke500Logged(id)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+func (s *AuthorizationsSuite) assertRevoke500Logged(id string) {
 	line := s.logged.line(s.T(), revokeFailed, id)
 	s.Contains(line, "HTTP 500")
 	s.Contains(line, "after=reconnect")
-	s.NoError(s.renew(secondStored, secondManifest))
 }
 
 // Reconnect revocation writes no grant_revoked audit row because the two grant_created rows
@@ -355,34 +360,43 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseUpdateRetriesAfterOwnerMismatch
 // A reconnect resolves endpoints.revoke from the replaced grant's captured metadata so removing
 // that capture rule on a later revision still revokes the previous grant.
 func (s *AuthorizationsSuite) TestAReconnectRevokesAtTheReplacedGrantsMetadataEndpoint() {
-	var paths sync.Map
-	srv := s.newProxyingRevokeServer(func(token string, r *http.Request) (int, bool) {
-		paths.Store(token, r.URL.Path)
-		return 0, true
-	})
-	id := s.revokingConnection(srv.URL+"/revoke", optInRevoke)
-	connector := s.get(id).ConnectorID
-	s.revise(connector, func(m *core.Manifest) {
-		m.Capture = append(m.Capture, core.CaptureRule{Name: "app_id", From: "token_response", Path: "$.app_id"})
-		m.Endpoints["revoke"] = srv.URL + "/revoke-{metadata.app_id}"
-	})
-	s.connect(id)
+	id, paths := s.revokingConnectionWithCapturedMetadata()
 	firstStored, firstManifest := s.held(id)
-	s.revise(connector, func(m *core.Manifest) {
-		m.Capture = m.Capture[:2]
-		m.Endpoints["revoke"] = srv.URL + "/wrong"
-	})
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	s.connect(id)
 	secondStored, secondManifest := s.held(id)
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertCapturedRevokePath(paths)
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+func (s *AuthorizationsSuite) revokingConnectionWithCapturedMetadata() (string, *sync.Map) {
+	var paths sync.Map
+	srv := s.newProxyingRevokeServer(func(token string, r *http.Request) (int, bool) {
+		paths.Store(token, r.URL.Path)
+		return 0, true
+	})
+	id := s.revokingConnection(srv.URL+fakeprovider.PathRevoke, optInRevoke)
+	connector := s.get(id).ConnectorID
+	s.revise(connector, func(m *core.Manifest) {
+		m.Capture = append(m.Capture, core.CaptureRule{Name: "app_id", From: "token_response", Path: "$.app_id"})
+		m.Endpoints["revoke"] = srv.URL + "/revoke-{metadata.app_id}"
+	})
+	s.connect(id)
+	s.revise(connector, func(m *core.Manifest) {
+		m.Capture = m.Capture[:2]
+		m.Endpoints["revoke"] = srv.URL + "/wrong"
+	})
+	return id, &paths
+}
+
+func (s *AuthorizationsSuite) assertCapturedRevokePath(paths *sync.Map) {
 	var gotPath string
 	paths.Range(func(_, v any) bool { gotPath = v.(string); return false })
 	s.Equal("/revoke-A0000APP", gotPath)
-	s.assertRefusedAtTheProvider(firstStored, firstManifest)
-	s.NoError(s.renew(secondStored, secondManifest))
 }
 
 // Reconnecting when the provider reuses the same refresh token skips revocation so the
@@ -468,6 +482,259 @@ func (s *AuthorizationsSuite) TestAReconnectWithDistinctAccessTokensAndNoRefresh
 	s.Equal([]string{oauth2code.SuppliedAccessToken}, s.provider.Revoked()[revoked:])
 	s.Equal(http.StatusUnauthorized, s.mcpStatus(firstStored, firstManifest))
 	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Replacing an oauth2_code grant through PUT /v1/agents/connections/{id}/credentials on a
+// revoke_on_delete connector revokes the replaced grant at the provider and keeps the new grant
+// stored and working with no extra grant_revoked audit row.
+func (s *AuthorizationsSuite) TestPuttingCredentialsReplacesAndRevokesThePreviousOAuthGrant() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{oauth2code.SuppliedRefreshToken}, s.provider.Revoked()[revoked:])
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+	rows := s.connectorAudit(id)
+	s.Require().Len(rows, 2)
+	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[0].Action)
+	s.Equal(store.AuditReasonCredentials, rows[0].Reason)
+	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[1].Action)
+}
+
+// Putting credentials on a pending connection sends no revoke request even when revoke_on_delete
+// is set because no previous grant exists.
+func (s *AuthorizationsSuite) TestPuttingCredentialsFirstTimeRevokesNothing() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	access, refresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, 1, access, refresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	stored, manifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(stored, manifest))
+	s.Equal(http.StatusOK, s.mcpStatus(stored, manifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// As a control without revoke_on_delete, replacing credentials through PUT .../credentials sends
+// no revoke request and leaves the replaced grant renewable.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWithoutOptInLeavesTheReplacedGrantAtTheProvider() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(firstStored, firstManifest))
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// Moving the connector from revoke_on_delete: true to false after connect still revokes the
+// replaced grant on PUT .../credentials because oauth2_code reads the previous grant's revision.
+func (s *AuthorizationsSuite) TestPuttingCredentialsFromARevokingRevisionWhenLatestDropsItStillRevokes() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	s.revise(s.get(id).ConnectorID, func(m *core.Manifest) { m.RevokeOnDelete = false })
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{oauth2code.SuppliedRefreshToken}, s.provider.Revoked()[revoked:])
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// Replacing credentials through PUT .../credentials resolves endpoints.revoke from the replaced
+// grant's captured metadata even when a later revision drops that capture rule.
+func (s *AuthorizationsSuite) TestPuttingCredentialsRevokesAtTheReplacedGrantsMetadataEndpoint() {
+	id, paths := s.revokingConnectionWithCapturedMetadata()
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertCapturedRevokePath(paths)
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// Replacing credentials through PUT .../credentials with the same refresh token skips
+// revocation so the stored grant stays renewable at the provider.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWithReusedRefreshTokenSkipsRevokeAndKeepsGrantActive() {
+	var firstRefresh string
+	id := s.revokingConnectionWithTokenRewrite(func(_ int, token map[string]any) {
+		firstRefresh, _ = token[oauth2code.SuppliedRefreshToken].(string)
+	})
+	s.connect(id)
+	secondAccess, _ := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, firstRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Replacing credentials through PUT .../credentials without refresh tokens when the access
+// token is reused skips revocation so the access token still reaches the provider.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWithReusedAccessTokenAndNoRefreshTokenSkipsRevokeAndKeepsGrantActive() {
+	var firstAccess string
+	id := s.revokingConnectionWithTokenRewrite(func(_ int, token map[string]any) {
+		delete(token, oauth2code.SuppliedRefreshToken)
+		firstAccess, _ = token[oauth2code.SuppliedAccessToken].(string)
+	})
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, firstAccess, "")
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Replacing credentials through PUT .../credentials with the same access token and a new
+// refresh token skips revocation so access-token revocation cannot invalidate the new grant.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWithReusedAccessTokenAndNewRefreshTokenSkipsRevokeAndKeepsGrantActive() {
+	var firstAccess string
+	id := s.revokingConnectionWithTokenRewrite(func(_ int, token map[string]any) {
+		firstAccess, _ = token[oauth2code.SuppliedAccessToken].(string)
+	})
+	s.connect(id)
+	_, secondRefresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, firstAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// Replacing credentials without refresh tokens when the access token differs revokes the
+// replaced access token while keeping the new grant active.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWithDistinctAccessTokensAndNoRefreshTokenRevokesTheOldGrant() {
+	id := s.revokingConnectionWithTokenRewrite(func(_ int, token map[string]any) {
+		delete(token, oauth2code.SuppliedRefreshToken)
+	})
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, _ := s.issueOAuthPair()
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, "")
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{oauth2code.SuppliedAccessToken}, s.provider.Revoked()[revoked:])
+	s.Equal(http.StatusUnauthorized, s.mcpStatus(firstStored, firstManifest))
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+// When the provider returns 500 during PUT .../credentials revocation, the router logs the
+// failure and still returns 200 with the new grant stored and working.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseRevokeReturns500StillConnects() {
+	srv := s.newProxyingRevokeServer(func(string, *http.Request) (int, bool) {
+		return http.StatusInternalServerError, false
+	})
+	id := s.revokingConnection(srv.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.assertRevoke500Logged(id)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// When the credential store returns an error after the update runs, PUT .../credentials returns
+// 500 and sends no revoke request so the replaced grant stays usable.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseUpdateFailsRevokesNothing() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(id)
+
+	status, _ := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(firstStored, firstManifest))
+}
+
+// A credentials write whose update closure retries after a stale attempt still connects when
+// the real store matches expected_revision.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseUpdateRetriesAfterStaleRevisionConnects() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	rev := s.get(id).Revision
+	s.retryUpdateAfter(id, core.CredentialState{Revision: rev + 99})
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, body := s.putOAuthCredentials(id, rev, secondAccess, secondRefresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// A credentials write whose update closure retries after a matching attempt and then sees a
+// stale real revision returns 409 and sends no revoke request.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseUpdateRetriesAfterMatchingAttemptThenConflictRevokesNothing() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	rev := s.get(id).Revision
+	s.retryUpdateAfter(id, core.CredentialState{Revision: rev - 1, Credentials: firstStored})
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	status, _ := s.putOAuthCredentials(id, rev-1, secondAccess, secondRefresh)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(firstStored, firstManifest))
 }
 
 // TestRemovingTheAppsClientEndsTheGrantsIssuedToItFirst (AI-1648): the revoke needs the
@@ -805,4 +1072,32 @@ func (s *AuthorizationsSuite) mcpStatus(stored core.StoredCredentials, manifest 
 	s.Require().NoError(err)
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// issueOAuthPair obtains a fresh access and refresh token pair from the fake provider via a
+// temporary connection consent, so tests can pass real provider tokens to PUT .../credentials.
+func (s *AuthorizationsSuite) issueOAuthPair() (access, refresh string) {
+	id := s.revokingConnectionWithTokenRewrite(func(_ int, token map[string]any) {
+		access, _ = token[oauth2code.SuppliedAccessToken].(string)
+		refresh, _ = token[oauth2code.SuppliedRefreshToken].(string)
+	})
+	s.connect(id)
+	s.Require().NotEmpty(access)
+	s.Require().NotEmpty(refresh)
+	return access, refresh
+}
+
+func (s *AuthorizationsSuite) putOAuthCredentials(id string, expectedRevision int, access, refresh string) (int, []byte) {
+	values := map[string]string{
+		oauth2code.SuppliedAccessToken: access,
+		oauth2code.SuppliedExpiresAt:   time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+		oauth2code.SuppliedScope:       "chat:write",
+	}
+	if refresh != "" {
+		values[oauth2code.SuppliedRefreshToken] = refresh
+	}
+	return s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", map[string]any{
+		"expected_revision": expectedRevision,
+		"values":            values,
+	})
 }
