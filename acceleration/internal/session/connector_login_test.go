@@ -494,12 +494,25 @@ func (s *ConnectorLoginSuite) TestABeginConsentReaskingSameConnectionKeepsConnec
 	s.Require().NoError(err)
 	s.Contains(asked, `"status":"authorization_required"`)
 
-	s.setState(mine, func(state *core.CredentialState) { state.ConnectedAt = t1 })
 	showing = false
 	s.begun.AuthorizationID = "attempt-2"
 	again, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().NoError(err)
 	s.Contains(again, `"status":"authorization_required"`)
+
+	s.setState(mine, func(state *core.CredentialState) { state.Status = store.ConnectionConnected })
+	still, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(still, `"status":"authorization_required"`, "re-asking must not clear connectedBefore to nil")
+
+	s.setState(mine, func(state *core.CredentialState) {
+		state.Status = store.ConnectionNeedsReauthorization
+		state.ConnectedAt = t1
+	})
+	s.begun.AuthorizationID = "attempt-3"
+	reasked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(reasked, `"status":"authorization_required"`)
 
 	s.setState(mine, func(state *core.CredentialState) { state.Status = store.ConnectionConnected })
 	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
