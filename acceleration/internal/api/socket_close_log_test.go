@@ -428,6 +428,8 @@ func (s *SocketCloseLogSuite) TestAVoiceSocketWithAnUnlistedReturnURLIsARefusal(
 
 // Catches the failure of the app policy read logged with no app, since the line has no context.
 func (s *SocketCloseLogSuite) TestAFailedReadOfTheAppPolicyOnTheVoiceSocketIsLoggedWithTheApp() {
+	// An app of its own, since a policy that an earlier test read is cached and the failure would not reach it.
+	s.useApp(s.data.createApp())
 	id := rand.Text()
 	connection := s.client.withRequestID(id).opens("/v1/agents/socket")
 	s.failQueries(`WHERE (scope = 'app')`)
