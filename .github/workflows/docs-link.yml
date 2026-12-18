@@ -1,0 +1,68 @@
+name: Docs link
+
+# A pull request that changes what a developer sees says where its docs are: one line of its
+# description starts with "Docs:" (the Docs section of .claude/skills/pr/SKILL.md). This job fails
+# when such a pull request has no valid line. It reads the description from the event, runs no code
+# of the pull request and has no secrets, so it is safe on a fork.
+on:
+  pull_request:
+    types: [ opened, edited, synchronize, reopened, ready_for_review ]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: docs-link-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  docs-link:
+    name: Docs link
+    runs-on: { group: stream-public-amd64, labels: public-amd64-small }
+    timeout-minutes: 5
+    steps:
+      - name: Check the Docs line
+        uses: actions/github-script@v8
+        with:
+          script: |
+            // What a developer sees: the API, its error codes, and the built-in connectors.
+            const surfaces = [
+              /^acceleration\/api\/openapi\.yaml$/,
+              /^acceleration\/internal\/connectors\/providers\//,
+            ];
+            const pr = context.payload.pull_request;
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const touched = files.map((f) => f.filename).filter((f) => surfaces.some((r) => r.test(f)));
+            if (touched.length === 0) {
+              core.info("No public surface changed; no Docs line needed.");
+              return;
+            }
+            const line = (pr.body || "")
+              .replace(/\r/g, "")
+              .split("\n")
+              .map((l) => l.trim())
+              .find((l) => /^Docs:/i.test(l));
+            const valid =
+              line !== undefined &&
+              (/GetStream\/getstream\.io(#|\/pull\/)\d+/.test(line) ||
+                /^Docs:\s*[A-Z]+-\d+\s+\S.{9,}/.test(line) ||
+                /^Docs:\s*not needed[,:]\s*\S.{9,}/i.test(line));
+            if (valid) {
+              core.info(`Found: ${line}`);
+              return;
+            }
+            core.setFailed(
+              [
+                `This pull request changes ${touched.join(", ")}, so its description needs a Docs line:`,
+                "  Docs: GetStream/getstream.io#1234          the paired docs pull request",
+                "  Docs: AI-1234 <why the docs come later>    a docs ticket and the reason",
+                "  Docs: not needed, <why no page changes>",
+                line === undefined ? "There is no line that starts with Docs:." : `This line is not valid: ${line}`,
+              ].join("\n"),
+            );

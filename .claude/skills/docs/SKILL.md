@@ -65,3 +65,5 @@ Leave out:
 
 - `npm run dev` in getstream.io (Node 24), then open `http://localhost:3000/agents/docs/<framework>/`. Don't run builds or checks unless asked
 - Commit content on a getstream.io branch, never `main`, and open an ordinary PR. It deploys when merged
+- A docs PR for a code change opens with the code PR and links to it (the Docs section of the `pr` skill). It merges once the release is out and its snippets ran against it
+- Before it merges, run getstream.io's `docs-quality` skill on it. It scores each changed page and writes the result into the PR description. A page merges only with a pass, and a CI check holds the PR until every changed page has one
