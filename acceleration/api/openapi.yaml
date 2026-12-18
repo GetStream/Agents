@@ -5044,7 +5044,7 @@ components:
           maxLength: 1000
           type: string
         endpoint:
-          description: The URL of the MCP server, over Streamable HTTP. It must be a public https URL with no userinfo, query or fragment. You cannot set both endpoint and http.
+          description: The URL of the MCP server, over Streamable HTTP. It must be a public https URL with no userinfo, query or fragment. You must set it for a new MCP connector. If you do not set it in an update of an MCP connector, the stored URL does not change. The router does not show it after it stores it. You cannot set both endpoint and http.
           maxLength: 2048
           type: string
         http:

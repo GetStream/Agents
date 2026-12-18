@@ -274,7 +274,7 @@ type CustomConnectorRequest struct {
 	Name        string           `json:"name" minLength:"1"`
 	Category    string           `json:"category,omitempty"`
 	Description string           `json:"description,omitempty"`
-	Endpoint    string           `json:"endpoint,omitempty" doc:"The URL of the MCP server, over Streamable HTTP. It must be a public https URL with no userinfo, query or fragment. You cannot set both endpoint and http."`
+	Endpoint    string           `json:"endpoint,omitempty" doc:"The URL of the MCP server, over Streamable HTTP. It must be a public https URL with no userinfo, query or fragment. You must set it for a new MCP connector. If you do not set it in an update of an MCP connector, the stored URL does not change. The router does not show it after it stores it. You cannot set both endpoint and http."`
 	HTTP        *CustomHTTPAPI   `json:"http,omitempty" doc:"An HTTP API and its tools, in place of an MCP server. You cannot set both endpoint and http."`
 	Schemes     []string         `json:"schemes" minItems:"1" doc:"The auth schemes that a connection can use. Each scheme must be available on this deployment. The schemes must be unique. A custom connector cannot use oauth2_client_credentials. An http custom connector cannot use oauth2_code. If you set oauth2_code, client.registration must not be empty."`
 	Scopes      []string         `json:"scopes,omitempty" uniqueItems:"true" doc:"The scopes that a consent requests."`
@@ -587,7 +587,16 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 	if s.store == nil {
 		return nil, errNoConnectors
 	}
-	manifest, err := s.customManifest(ctx, request.Body)
+	sent := request.Body
+	if sent.Endpoint == "" && sent.HTTP == nil {
+		// The router never shows the endpoint, so an update that leaves it out keeps the stored one.
+		latest, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, sent.ID)
+		if err != nil && !errors.Is(err, store.ErrNoConnectorDefinition) {
+			return nil, err
+		}
+		sent.Endpoint = latest.Manifest.Endpoints[core.SourceKindMCP]
+	}
+	manifest, err := s.customManifest(ctx, sent)
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
