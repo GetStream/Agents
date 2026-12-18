@@ -132,6 +132,7 @@ func newMessages(options Options) (*LLM, error) {
 		if keys.Len() == 0 {
 			return nil, stack.Wrap(errors.New("anthropic: api key is required"))
 		}
+		keys.RestOnAnthropicCredit()
 		clientOptions = []option.RequestOption{
 			// The client reads ANTHROPIC_* itself unless told not to, which would let a stray
 			// ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL override what was configured here.

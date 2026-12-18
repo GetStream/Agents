@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -202,6 +203,8 @@ type ring struct {
 	// source is the variable Env read the keys from, "" for keys it never read: unlike
 	// keyVar, a customer's own key passed to FromEnv beside the router's variable has none.
 	source string
+	// restOnCredit is set by RestOnAnthropicCredit.
+	restOnCredit bool
 }
 
 type pin struct {
@@ -374,7 +377,8 @@ func (p *Pool) InvalidKey(ctx context.Context) {
 
 // OutOfFunds counts as refused, under the status "402", a key a provider accepted at the
 // websocket handshake and then refused in a frame for want of funds: the status the handshake
-// gives the same refusal. It leaves the key in turn. ctx is the socket's, as for QuotaExceeded.
+// gives the same refusal. Like a 402 there it leaves the key in turn. ctx is the socket's, as
+// for QuotaExceeded.
 func (p *Pool) OutOfFunds(ctx context.Context) {
 	p.countRefused(ctx, outOfFundsStatus)
 }
@@ -451,32 +455,57 @@ func (p *Pool) retryAfter(response *http.Response) time.Duration {
 	return DefaultCooldown
 }
 
-// refused reports whether a response says its key cannot be used for now, and for how long
-// the key should rest. That is a 429, for as long as Retry-After asks. It is also a key whose
-// account is out of credit or quota, which no retry soon will change: any 402, a 401 whose body
-// says the quota is spent, and Anthropic's 400 for a credit balance too low. The body is read
-// only far enough to tell, and is left for the caller to read whole.
+// refused reports whether a response says its key cannot be used for now, and for how long the
+// key rests. A 429 rests the key for as long as Retry-After asks. A key whose quota or credit is
+// spent rests for MaxCooldown, because a retry soon will not change it: a 401 or 402 whose body
+// says the quota is spent, and, on a pool that asked for it (RestOnAnthropicCredit), Anthropic's
+// 400 for a credit balance too low. The body is read only far enough to tell, and the caller can
+// still read it whole.
 func (p *Pool) refused(response *http.Response) (time.Duration, bool) {
 	switch response.StatusCode {
 	case http.StatusTooManyRequests:
 		return p.retryAfter(response), true
-	case http.StatusPaymentRequired:
-		return MaxCooldown, true
-	case http.StatusUnauthorized:
+	case http.StatusUnauthorized, http.StatusPaymentRequired:
 		if bytes.Contains(peek(response), []byte("quota_exceeded")) {
 			return MaxCooldown, true
 		}
 	case http.StatusBadRequest:
-		if bytes.Contains(peek(response), lowCreditMarker) {
+		if p.anthropicCredit() && creditTooLow(peek(response)) {
 			return MaxCooldown, true
 		}
 	}
 	return 0, false
 }
 
-// lowCreditMarker is what Anthropic's 400 says when the account behind the key has no credit
-// left. A request with any key of that account fails the same way until someone adds credit.
-var lowCreditMarker = []byte("credit balance is too low")
+// RestOnAnthropicCredit makes the pool rest a key for MaxCooldown when Anthropic refuses it for a
+// credit balance too low. Only Anthropic's pool asks for it, because another vendor's 400 may
+// quote a caller's text, and a pool of the router's keys serves every organization.
+func (p *Pool) RestOnAnthropicCredit() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.restOnCredit = true
+}
+
+func (r *ring) anthropicCredit() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.restOnCredit
+}
+
+// creditTooLow reports whether body is Anthropic's refusal of an account with no credit left. A
+// request with any key of that account fails the same way until someone adds credit. Anthropic
+// sends it as a 400 invalid_request_error, so only the message tells it from a bad request.
+func creditTooLow(body []byte) bool {
+	var refusal struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &refusal) == nil && refusal.Type == "error" &&
+		refusal.Error.Type == "invalid_request_error" && strings.HasPrefix(refusal.Error.Message, "Your credit balance is too low")
+}
 
 // badKeyMarker is what a provider that answers a key it does not know with a 400 or 403, not
 // a 401, says in the body, as each answered a made-up key on 2026-10-27. It counts only on its
