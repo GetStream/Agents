@@ -19,6 +19,9 @@ type opened struct {
 	older                        map[int]core.Manifest
 	connections                  map[string]store.ConnectorConnection
 	connectionErr, definitionErr error
+	// opensErr fails the read that tells whether a session opens a connection. closed says it does not.
+	opensErr error
+	closed   bool
 }
 
 func (o opened) Get(_ context.Context, _, id string, revision int) (store.ConnectorDefinition, error) {
@@ -38,6 +41,10 @@ func (o opened) BindingConnection(_ context.Context, _ string, _ store.AgentConf
 	}
 	connection, ok := o.connections[binding.Connection.ConnectionID]
 	return connection, ok, nil
+}
+
+func (o opened) Opens(context.Context, store.AgentConfig, store.ConnectorBinding, store.ConnectorConnection, store.ConnectorDefinition) (bool, error) {
+	return !o.closed, o.opensErr
 }
 
 var (
@@ -144,6 +151,22 @@ func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	}
 }
 
+// A connection the session does not open on its older revision (the session reader says so for a
+// revision marked broken) is weighed at the latest revision only.
+func (s *SensitiveSuite) TestAConnectionASessionDoesNotOpenIsWeighedAtTheLatestRevision() {
+	for name, closed := range map[string]bool{"opened": false, "not opened": true} {
+		s.Run(name, func() {
+			definitions := opened{manifests: manifests{"vault": vault, "crm": quiet}, older: map[int]core.Manifest{1: posting}, closed: closed,
+				connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", 1)}}
+
+			_, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer", configOf("support", customers(), crmOn("c1")))
+
+			s.Require().NoError(err)
+			s.Equal(closed, ok)
+		})
+	}
+}
+
 // Control: a binding whose connection is gone is weighed at the latest revision only. So is a
 // session binding, which has no connection before a session picks one.
 func (s *SensitiveSuite) TestABindingWithNoKnownConnectionIsWeighedAtTheLatestRevision() {
@@ -212,6 +235,7 @@ func (s *SensitiveSuite) TestAFailedReadOfAnOpenedRevisionIsReturned() {
 	for name, definitions := range map[string]opened{
 		"connection": {connectionErr: failed},
 		"definition": {definitionErr: failed, connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", 1)}},
+		"opens":      {opensErr: failed, connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", 1)}},
 	} {
 		s.Run(name, func() {
 			definitions.manifests = manifests{"vault": vault, "crm": quiet}
@@ -236,6 +260,9 @@ func (s *SensitiveSuite) TestNothingMoreIsReadWithoutASensitiveConnectorOrAnOlde
 			configOf("support", crmOn("c1"))},
 		"a connection on the latest revision": {opened{manifests: manifests{"vault": vault, "crm": quiet}, definitionErr: failed,
 			connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", latestRevision)}},
+			configOf("support", customers(), crmOn("c1"))},
+		"a connection on the latest revision, whose opening cannot be read": {opened{manifests: manifests{"vault": vault, "crm": quiet},
+			opensErr: failed, connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", latestRevision)}},
 			configOf("support", customers(), crmOn("c1"))},
 		"a binding that sends out at the latest revision": {opened{manifests: manifests{"vault": vault, "crm": posting},
 			connectionErr: failed}, configOf("support", customers(), crmOn("c1"))},

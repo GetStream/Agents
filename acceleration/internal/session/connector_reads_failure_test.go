@@ -82,6 +82,29 @@ func (s *ConnectorLoginSuite) TestADelegationWhoseBrokenRevisionsCannotBeReadFai
 	s.Error(err)
 }
 
+// TestADelegationWhoseConnectionIsOnTheLatestRevisionReadsNoBrokenRevisions: the child's crm is on
+// the only revision, which is the latest. The delegation asks no question about older revisions,
+// so a failed read of the broken revisions does not fail it.
+func (s *ConnectorLoginSuite) TestADelegationWhoseConnectionIsOnTheLatestRevisionReadsNoBrokenRevisions() {
+	s.customerID, s.connectorID, s.revision = "connectors-"+uuid.NewString(), "crm"+strings.ReplaceAll(uuid.NewString(), "-", ""), 1
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx,
+		fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(s.quietCRM(s.connectorID, 1))}}))
+	app := s.connection("", "primary")
+	s.revise(s.vaultManifest())
+	child, parent := s.config(vaultBinding(), s.fixed("crm", app, "whoami")), s.config(vaultBinding())
+	spec := s.spec(parent, "alice", nil)
+	spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
+	d, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	runner := s.runnerOf(spec, d)
+	s.failNextRead("connector_broken_revisions")
+
+	_, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})
+
+	s.Require().NoError(err)
+	s.True(ok)
+}
+
 // TestADelegationWeighsAChildsBindingOnAUsersConnectionAtTheLatestRevision: the child binds crm
 // on a connected connection of alice's, on revision 1, whose mcp source may send. A fixed binding
 // opens no user's connection, so the child's session would not open it, and the delegation

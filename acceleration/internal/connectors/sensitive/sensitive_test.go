@@ -196,6 +196,10 @@ func (m manifests) Get(context.Context, string, string, int) (store.ConnectorDef
 	return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
 }
 
+func (m manifests) Opens(context.Context, store.AgentConfig, store.ConnectorBinding, store.ConnectorConnection, store.ConnectorDefinition) (bool, error) {
+	return true, nil
+}
+
 func (m manifests) BindingConnection(context.Context, string, store.AgentConfig, store.ConnectorBinding) (store.ConnectorConnection, bool, error) {
 	return store.ConnectorConnection{}, false, nil
 }

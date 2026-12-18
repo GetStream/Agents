@@ -39,8 +39,8 @@ func (m *Manager) connectorReads(spec Spec, definitions store.Definitions, lates
 		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}}
 }
 
-// Get returns the definition of a revision. BindingConnection has already left out a connection
-// on a revision marked broken, which is the only connection whose revision the sensitive rule asks for.
+// Get returns the definition of a revision. Opens has already left out a connection on a revision
+// marked broken, which is the only connection whose revision the sensitive rule asks for.
 func (r *connectorReads) Get(ctx context.Context, customerID, id string, revision int) (store.ConnectorDefinition, error) {
 	return r.manager.options.Store.ConnectorDefinitions.Get(ctx, customerID, id, revision)
 }
@@ -70,14 +70,26 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 	if err != nil {
 		return store.ConnectorConnection{}, false, err
 	}
-	if config.ID == r.spec.ConfigID && id == r.held[binding.Name] {
+	if r.holds(config, binding, id) {
 		return connection, true, nil
 	}
-	if !mayUse(r.spec, binding, connection) || connection.Status != store.ConnectionConnected {
-		return connection, false, nil
+	return connection, mayUse(r.spec, binding, connection) && connection.Status == store.ConnectionConnected, nil
+}
+
+// Opens reports whether openBinding opens binding on connection, which is on an older revision
+// than latest: a revision marked broken is not opened, unless spec's own binding holds it.
+func (r *connectorReads) Opens(ctx context.Context, config store.AgentConfig, binding store.ConnectorBinding,
+	connection store.ConnectorConnection, _ store.ConnectorDefinition) (bool, error) {
+	if r.holds(config, binding, connection.ID) {
+		return true, nil
 	}
 	_, broken, err := r.manager.options.Store.ConnectorBrokenRevisions.Get(ctx, connection.ConnectorID, connection.DefinitionRevision)
-	return connection, !broken, err
+	return !broken, err
+}
+
+// holds reports whether spec's own binding is open on the connection with id.
+func (r *connectorReads) holds(config store.AgentConfig, binding store.ConnectorBinding, id string) bool {
+	return config.ID == r.spec.ConfigID && id == r.held[binding.Name]
 }
 
 // selection returns the connection a session binding of config uses. For spec's own config that

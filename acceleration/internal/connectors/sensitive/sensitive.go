@@ -224,6 +224,10 @@ func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, 
 	if err != nil || !found || connection.ConnectorID != binding.ConnectorID || connection.DefinitionRevision == latest.Revision {
 		return store.ConnectorDefinition{}, false, err
 	}
+	opens, err := definitions.Opens(ctx, config, binding, connection, latest)
+	if err != nil || !opens {
+		return store.ConnectorDefinition{}, false, err
+	}
 	definition, err := definitions.Get(ctx, customerID, binding.ConnectorID, connection.DefinitionRevision)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return store.ConnectorDefinition{}, false, nil
