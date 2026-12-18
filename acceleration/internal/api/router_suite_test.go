@@ -2481,10 +2481,10 @@ func (s *RouterSuite) policies(logger *slog.Logger) *policy.Enforcer {
 	return enforcer
 }
 
-// credited adds micros of credit to the app's organization, and waits until the suite's policies
-// admit billed work on a balance they read, which is what opening a session asks. An admission
-// alone is no sign of it: an account the policies have not read yet admits everything
-// (policy.money.refusal), and the read under way may have been asked before the credit.
+// credited adds micros of credit to the app's organization. It returns when the suite's policies
+// admit billed work on a balance they have read, which is what opening a session asks. An
+// admission alone does not show this, because the read under way may have been asked before the
+// credit landed.
 func (s *RouterSuite) credited(micros int64) {
 	organization := s.app.organization.ID
 	s.usage.Credit(s.T(), organization, micros)
@@ -3404,4 +3404,15 @@ func (s *RouterSuite) agentLog(db *store.Store, logger *slog.Logger) func(*sessi
 	agentLog.Start()
 	s.T().Cleanup(agentLog.Close)
 	return agentLog.For
+}
+
+// revise stores the next revision of the app's own connector, changed by change.
+func (s *RouterSuite) revise(connector string, change func(*core.Manifest)) {
+	latest, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), connector)
+	s.Require().NoError(err)
+	manifest := latest.Manifest
+	change(&manifest)
+	revised, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.Require().Equal(latest.Revision+1, revised.Revision)
 }
