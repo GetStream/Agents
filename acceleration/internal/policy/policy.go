@@ -117,6 +117,15 @@ type Settings struct {
 	// limit or its own spend limits, and in shadow of every one that would have been, on the
 	// admission's goroutine: it must not block. Nil tells nobody.
 	LimitHits publish.Publisher[LimitHit]
+	// UnfundedHourlyLimitMicros caps aggregate billable spend across all unfunded organizations
+	// (usage.Standing.Funded == false) in a UTC hour; 0 disables the hourly cap.
+	UnfundedHourlyLimitMicros int64
+	// UnfundedDailyLimitMicros caps aggregate billable spend across all unfunded organizations
+	// (usage.Standing.Funded == false) in a UTC day; 0 disables the daily cap.
+	UnfundedDailyLimitMicros int64
+	// UnfundedKeyPrefix namespaces the shared Redis keys of the unfunded spend circuit breaker.
+	// Empty uses "unfunded"; tests set a unique prefix to isolate parallel suites on Redis DB 0.
+	UnfundedKeyPrefix string
 }
 
 // LimitHit is an organization refused at a money limit, or one that would have been in shadow.
@@ -324,8 +333,17 @@ func (e *Enforcer) admit(ctx context.Context, owner routing.Owner, spent bool) (
 	decided := e.decide(ctx, customerID)
 	refusal, spend, grants := e.spendable(ctx, owner, decided, spent)
 	limits, tier := e.money.inForce(decided.organization)
+	models := decided.models
+	if limits != nil && len(limits.AllowedModels) > 0 {
+		var policyModels *[]string
+		if models != nil {
+			policyModels = &models
+		}
+		tierModels := limits.AllowedModels
+		models = allowedByBoth(&tierModels, policyModels)
+	}
 	return routing.Admission{
-		DataPolicy: decided.floor, Models: decided.models, Tags: decided.tags, OrganizationID: decided.organization,
+		DataPolicy: decided.floor, Models: models, Tags: decided.tags, OrganizationID: decided.organization,
 		Spend: spend, Grants: grants, Limits: limits, LimitsTier: tier,
 	}, stack.Wrap(refusal)
 }
