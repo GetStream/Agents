@@ -247,6 +247,20 @@ func (s *SessionConnectorsSuite) TestASessionOpensTheConnectionItsCheckRead() {
 	s.Equal(config, value(opened.ConfigId))
 }
 
+// TestASessionOpensTheImpliedConnectionItsCheckRead: the open takes the connection the check
+// implied. So when a second look-up of the caller's connections fails, the session still opens.
+func (s *SessionConnectorsSuite) TestASessionOpensTheImpliedConnectionItsCheckRead() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector("", echoTool(true), s.client.userID)
+	s.setConnection(connection, "status", store.ConnectionConnected)
+	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "session", "", digest))
+	s.failQueriesAfter("owner_id = '"+s.client.userID+"'", 2, 1)
+
+	status, body := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusCreated, status, string(body))
+}
+
 // TestABindingWithAnEmptyToolPatternsListOpensNoSessionBesideASensitiveConnector: a session offers
 // every tool for an empty list, a POST among them.
 func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoSessionBesideASensitiveConnector() {
