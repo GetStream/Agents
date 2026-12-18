@@ -42,19 +42,22 @@ func (s *AnthropicSuite) TestACappedResponseMayBillItsOwnCap() {
 	s.Equal(pricing.Quantities{pricing.OutputTokens: 1000, pricing.CacheWriteInputTokens: 300}, most)
 }
 
-// The tools, the instructions and a system turn that opens the input all go out as the system
+// The tools, the instructions and the system turns that open the input all go out as the system
 // prompt, which an hour-long TTL keeps for an hour.
 func (s *AnthropicSuite) TestAnHourLongTTLWritesTheToolsAndTheSystemPromptAtTheHourRate() {
 	params := billedPrompt()
 	params.PromptCacheOptions.TTL = time.Hour
 	params.Tools = []llm.Tool{{Name: "look", Description: strings.Repeat("d", 40), Parameters: map[string]any{"type": "object"}}}
-	params.Input = append([]llm.Message{{Role: llm.System, Content: strings.Repeat("s", 40)}}, params.Input...)
+	params.Input = append([]llm.Message{
+		{Role: llm.System, Content: strings.Repeat("s", 40)},
+		{Role: llm.System, Content: strings.Repeat("t", 80)},
+	}, params.Input...)
 
 	most, _ := s.mostBilled(params)
 
-	s.Len(s.sent()[0].body["system"], 2, "the system turn joined the system prompt")
+	s.Len(s.sent()[0].body["system"], 3, "both system turns joined the system prompt")
 	s.Equal(pricing.Quantities{
-		pricing.OutputTokens: 64000, pricing.CacheWrite1hInputTokens: 100 + 16 + 10, pricing.CacheWriteInputTokens: 200,
+		pricing.OutputTokens: 64000, pricing.CacheWrite1hInputTokens: 100 + 16 + 10 + 20, pricing.CacheWriteInputTokens: 200,
 	}, most)
 }
 
