@@ -5,6 +5,7 @@ package policy
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -495,14 +496,16 @@ func (s *PolicySuite) TestAnAccountAlreadyReadIsAdmittedWithNoReadOfItsOwn() {
 }
 
 // tierHold is a query hook that holds each read naming an organization whose id has prefix until
-// the read's context ends, as a store read that hangs.
+// the read's context ends, as a store read that hangs. holding counts the reads it held.
 type tierHold struct {
 	prefix  string
 	release chan struct{}
+	holding atomic.Int64
 }
 
 func (h *tierHold) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	if strings.Contains(event.Query, `"organizations"`) && strings.Contains(event.Query, h.prefix) {
+		h.holding.Add(1)
 		select {
 		case <-ctx.Done():
 		case <-h.release:
@@ -513,25 +516,37 @@ func (h *tierHold) BeforeQuery(ctx context.Context, event *bun.QueryEvent) conte
 
 func (*tierHold) AfterQuery(context.Context, *bun.QueryEvent) {}
 
-// A batch of first standings whose read of an organization's tier hangs gives its slot back
-// after readTimeout, so the first calls after it still have their standings read.
-func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
+// hung is a billed enforcer whose store holds each read of an organization named "hung-org-..."
+// until the read's context ends.
+func (s *PolicySuite) hung(change ...func(*Settings)) (*reading, *tierHold) {
 	own, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
 	hold := &tierHold{prefix: "hung-org-", release: make(chan struct{})}
 	own.GlobalDB().AddQueryHook(hold)
-	enforcer := s.billedOn(own, func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
+	enforcer := s.billedOn(own, change...)
 	// Registered after the enforcer, so it runs before the enforcer closes.
 	s.T().Cleanup(func() { close(hold.release) })
-	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	return enforcer, hold
+}
+
+// fillStandingSlots takes every slot of first standings with a batch whose tier read hangs.
+func (s *PolicySuite) fillStandingSlots(enforcer *reading) {
 	for range firstBatches {
 		org := "hung-org-" + uuid.NewString()
 		s.joinTier(unjoined{}, "", org, closedTier)
 		enforcer.money.askStanding(org)
-		// Each in a batch of its own, so every slot holds a hung read.
+		// Each in a batch of its own.
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// A batch of first standings whose read of an organization's tier hangs gives its slot back
+// after readTimeout, so the first calls after it still have their standings read.
+func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
+	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	s.fillStandingSlots(enforcer)
 	s.usage().Credit(s.T(), s.org, 10_000_000)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
@@ -540,6 +555,67 @@ func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
 
 	s.NoError(spend, "the standing is read once a slot is given back")
 	s.Less(time.Since(started), 2*readTimeout)
+}
+
+// A first call waiting for a slot when the router stops answers at once rather than at the end
+// of FirstRead.
+func (s *PolicySuite) TestAFirstCallWaitingForASlotAnswersOnceTheEnforcerCloses() {
+	enforcer, _ := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
+	s.fillStandingSlots(enforcer)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+	answered := make(chan time.Time, 1)
+	go func() {
+		_, _ = enforcer.Admit(s.ctx, ownerOf(s.app))
+		answered <- time.Now()
+	}()
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return slices.Contains(enforcer.money.standingQueue, s.org)
+	}, 5*time.Second, 5*time.Millisecond, "the first call waits for a slot")
+
+	closed := time.Now()
+	enforcer.Close()
+
+	select {
+	case at := <-answered:
+		s.Less(at.Sub(closed), readTimeout)
+	case <-time.After(3 * readTimeout):
+		s.FailNow("the first call never answered")
+	}
+}
+
+// First standings asked within firstWindow of each other are read in one standings call. The
+// money loop's own read is held up first, so every call the front counts is a batch's.
+func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
+	enforcer, hold := s.hung(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
+	stuck := "hung-org-" + uuid.NewString()
+	s.joinTier(unjoined{}, "", stuck, closedTier)
+	enforcer.money.want(stuck)
+	s.eventually(func() bool { return hold.holding.Load() > 0 }, 5*time.Second, 5*time.Millisecond, "the money loop's read is held")
+	orgs := make([]string, 3)
+	for i := range orgs {
+		orgs[i] = "window-org-" + uuid.NewString()
+		s.joinTier(unjoined{}, "", orgs[i], closedTier)
+	}
+	before := enforcer.front.standings.Load()
+
+	var asked []chan struct{}
+	for i, org := range orgs {
+		if i > 0 {
+			time.Sleep(time.Millisecond)
+		}
+		asked = append(asked, enforcer.money.askStanding(org))
+	}
+	for _, reading := range asked {
+		select {
+		case <-reading:
+		case <-time.After(readTimeout):
+			s.FailNow("a first standing was never read")
+		}
+	}
+
+	s.Equal(int64(1), enforcer.front.standings.Load()-before)
 }
 
 // With no usage service there is no paid credit to read, so no organization counts as unfunded
