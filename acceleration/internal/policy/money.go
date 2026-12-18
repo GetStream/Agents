@@ -213,11 +213,14 @@ type money struct {
 	// holdOf is the account each hold is kept under, by usage id, so an ack naming another
 	// organization still finds it.
 	holdOf map[uuid.UUID]string
-	// failModes is each tier's fail mode, from the last tier list or the last standing that named
-	// the tier, for an organization not read yet.
+	// failModes holds each tier's fail mode, from the last tier list or the last standing that
+	// named the tier. It answers for an organization whose balance has not been read yet.
 	failModes map[string]usage.FailMode
-	// defaultFailMode is the fail mode of a tier string with no row, from the last tier list. It is
-	// empty until a list lands, so until then a tier that no standing named waits for MaxStale.
+	// failModeAt is when a standing last wrote each tier's fail mode, so a tier list read before
+	// that does not overwrite the newer mode.
+	failModeAt map[string]time.Time
+	// defaultFailMode is the fail mode of a tier with no row, from the last tier list. It is empty
+	// until a list is read, so until then an unknown tier waits for MaxStale.
 	defaultFailMode usage.FailMode
 	// shippedAt is when the limits loop last asked the shard which held rows it shipped.
 	shippedAt time.Time
@@ -398,6 +401,7 @@ func (s *subjectSpend) spentIn(interval usage.Interval, start time.Time) int64 {
 func (m *money) start(e *Enforcer) {
 	m.enforcer, m.settings = e, e.settings
 	m.accounts, m.holdOf, m.failModes = map[string]*account{}, map[uuid.UUID]string{}, map[string]usage.FailMode{}
+	m.failModeAt = map[string]time.Time{}
 	m.instance = uuid.NewString()
 	m.unfunded.init(m.settings, e.logger)
 	if m.settings.Mode == config.LimitsOff {
@@ -442,6 +446,7 @@ func (m *money) start(e *Enforcer) {
 
 // tiersPass reads every tier's fail mode. A failed read keeps the fail modes known so far.
 func (m *money) tiersPass(ctx context.Context) {
+	started := time.Now()
 	call, cancel := context.WithTimeout(ctx, readTimeout)
 	tiers, err := m.settings.Usage.Tiers(call)
 	cancel()
@@ -458,6 +463,13 @@ func (m *money) tiersPass(ctx context.Context) {
 		}
 	}
 	m.mu.Lock()
+	// A standing that landed while the list was read is newer, as when an operator changed the
+	// tier meanwhile, so its fail mode stays until the next list.
+	for tier, at := range m.failModeAt {
+		if at.After(started) {
+			modes[tier] = m.failModes[tier]
+		}
+	}
 	m.failModes, m.defaultFailMode = modes, fallback
 	m.mu.Unlock()
 }
@@ -620,6 +632,7 @@ func (m *money) landed(keys []string, standings map[string]usage.Standing, lande
 			acct.standing, acct.read = standing, landed[key]
 			if standing.OrganizationTier != "" && standing.Tier.FailMode != "" {
 				m.failModes[standing.OrganizationTier] = standing.Tier.FailMode
+				m.failModeAt[standing.OrganizationTier] = now
 			}
 		}
 		if unread[key] {

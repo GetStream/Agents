@@ -182,11 +182,7 @@ func (s *PolicySuite) TestAFirstCallOfAKnownOpenTierIsAdmittedWhenItsReadDoesNot
 // The router reads every tier's fail mode when it starts. A first call whose read does not land in
 // time then follows its tier at once, as for a tier a standing already told the router about.
 func (s *PolicySuite) TestAFirstCallOfAClosedTierIsRefusedAtOnceRightAfterStart() {
-	// Fresh is a minute so the test passes only on the read made at start, not on a later tick.
-	enforcer := s.billed(func(settings *Settings) {
-		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
-	})
-	s.tiersRead(enforcer)
+	enforcer := s.listedOnce()
 
 	spend := s.coldFirstCall(enforcer, closedTier)
 
@@ -315,15 +311,14 @@ func (s *PolicySuite) TestATierReadThatIsNeverAnsweredIsGivenUpAndReadAgain() {
 
 // A tier changed after the router started has the fail mode of the newest read.
 func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
-	tier := "tier-" + s.org
-	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailClosed})
+	tier := s.ownTier(usage.FailClosed)
 	enforcer := s.billed(func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
 	})
 	s.tiersRead(enforcer)
 	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
 
-	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailOpen})
+	s.ownTier(usage.FailOpen)
 
 	s.eventually(func() bool { return s.coldFirstCall(enforcer, tier) == nil }, 5*time.Second, 20*time.Millisecond,
 		"admitted once a later read finds the tier open")
@@ -332,8 +327,7 @@ func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
 // A tier deleted after the router started follows the default tier, which fails closed in these
 // tests.
 func (s *PolicySuite) TestATierDeletedAfterStartFollowsTheDefaultTier() {
-	tier := "tier-" + s.org
-	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailOpen})
+	tier := s.ownTier(usage.FailOpen)
 	enforcer := s.billed(func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
 	})
@@ -346,6 +340,125 @@ func (s *PolicySuite) TestATierDeletedAfterStartFollowsTheDefaultTier() {
 
 	s.eventually(func() bool { return errors.Is(s.coldFirstCall(enforcer, tier), ErrNoCredits) }, 5*time.Second, 20*time.Millisecond,
 		"refused once a later read finds no row for the tier")
+}
+
+// A standing that lands after the tier list was read overrides the list's fail mode for its tier.
+func (s *PolicySuite) TestAStandingThatLandsAfterTheTiersWereReadOverridesThem() {
+	tier := s.ownTier(usage.FailOpen)
+	enforcer := s.listedOnce()
+
+	s.ownTier(usage.FailClosed)
+	s.learnTier(enforcer, tier, usage.FailClosed)
+
+	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
+}
+
+// A standing that lands while the tier list is being read is newer than the list, as when an
+// operator closes the tier meanwhile. Its fail mode stays when the list lands.
+func (s *PolicySuite) TestAStandingThatLandsWhileTheTiersAreReadKeepsItsFailMode() {
+	tier := s.ownTier(usage.FailOpen)
+	enforcer := s.listedOnce()
+	land := s.readTiersHeld(enforcer)
+
+	s.ownTier(usage.FailClosed)
+	s.learnTier(enforcer, tier, usage.FailClosed)
+	land()
+
+	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
+}
+
+// A standing asked for before the tier list was read, but answered after it, is newer than the
+// list too: what counts is when the standing landed.
+func (s *PolicySuite) TestAStandingAnsweredAfterTheTiersWereReadKeepsItsFailMode() {
+	tier := s.ownTier(usage.FailOpen)
+	enforcer := s.listedOnce()
+	gate := newStandingsGate(1)
+	gate.openRest()
+	enforcer.front.standingsGate.Store(gate)
+	defer gate.openFirst()
+	org := "learn-org-" + uuid.NewString()
+	s.joinTier(unjoined{}, "", org, tier)
+	enforcer.money.want(org)
+	s.eventually(func() bool { return gate.holdingFirst.Load() == 1 }, 5*time.Second, time.Millisecond, "the standing is asked for")
+	land := s.readTiersHeld(enforcer)
+
+	s.ownTier(usage.FailClosed)
+	gate.openFirst()
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.failModes[tier] == usage.FailClosed
+	}, 5*time.Second, 5*time.Millisecond, "the standing lands")
+	land()
+
+	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
+}
+
+// A tier list read after a standing landed is the newer, so it replaces the standing's fail mode.
+func (s *PolicySuite) TestTheTiersReadAfterAStandingLandedReplaceItsFailMode() {
+	tier := s.ownTier(usage.FailClosed)
+	enforcer := s.listedOnce()
+	s.learnTier(enforcer, tier, usage.FailClosed)
+
+	s.ownTier(usage.FailOpen)
+	enforcer.money.tiersPass(s.ctx)
+
+	s.NoError(s.coldFirstCall(enforcer, tier))
+}
+
+// A tier deleted after a standing named it follows the default tier once the tiers are read
+// again, which fails closed in these tests.
+func (s *PolicySuite) TestATierDeletedAfterAStandingNamedItFollowsTheDefaultTier() {
+	tier := s.ownTier(usage.FailOpen)
+	enforcer := s.listedOnce()
+	s.learnTier(enforcer, tier, usage.FailOpen)
+
+	s.Equal(http.StatusNoContent, s.usage().Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
+	enforcer.money.tiersPass(s.ctx)
+
+	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
+}
+
+// listedOnce is a billed enforcer that has read the tier list. Fresh is one minute so only the
+// read made at start can answer, not a later tick.
+func (s *PolicySuite) listedOnce() *reading {
+	enforcer := s.billed(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
+	})
+	s.tiersRead(enforcer)
+	return enforcer
+}
+
+// ownTier sets a tier of the test's own to mode and returns its name.
+func (s *PolicySuite) ownTier(mode usage.FailMode) string {
+	tier := "tier-" + s.org
+	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: mode})
+	return tier
+}
+
+// readTiersHeld starts a read of the tier list whose answer, read from the service at once, is
+// held until land is called. land returns once the read is applied.
+func (s *PolicySuite) readTiersHeld(enforcer *reading) (land func()) {
+	hold := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	s.T().Cleanup(release)
+	held := enforcer.front.tiersHeld.Load()
+	enforcer.front.tiersHold.Store(&hold)
+	applied := make(chan struct{})
+	go func() {
+		defer close(applied)
+		enforcer.money.tiersPass(s.ctx)
+	}()
+	s.eventually(func() bool { return enforcer.front.tiersHeld.Load() > held }, 5*time.Second, time.Millisecond, "the tier list is read")
+	return func() {
+		release()
+		select {
+		case <-applied:
+		case <-time.After(2 * readTimeout):
+			s.FailNow("the tier list read never returned")
+		}
+	}
 }
 
 // tiersRead waits for the enforcer to read the tier list.
