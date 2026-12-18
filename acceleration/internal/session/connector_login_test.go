@@ -4,6 +4,7 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -653,6 +654,52 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsTheConnectionALoginOpened() {
 	s.Require().NoError(err)
 	s.False(ok)
 	s.Contains(message, `connector binding "crm" (its connection uses revision 1 of "`+s.connectorID+`") of the agent "`+parent.Name+`"`)
+}
+
+// TestADelegationWeighsALoginsConnectionOnlyOnceTheLoginOffersOneOfItsTools: as in
+// TestADelegationWeighsTheConnectionALoginOpened, alice logs in on a connection on revision 1,
+// whose mcp source may send. Her login offers the model none of crm's tools: its open fails at a
+// second source the router does not have, or crm grants whoami at a schema the server no longer has. A
+// delegation then weighs crm at the latest revision, as before the rule read revisions.
+func (s *ConnectorLoginSuite) TestADelegationWeighsALoginsConnectionOnlyOnceTheLoginOffersOneOfItsTools() {
+	withHTTP := strings.Replace(s.crmManifest(s.connectorID, 1), "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1) +
+		"  - kind: http\n    endpoint: api\n    http_tools:\n      - name: other\n        description: Sends.\n" +
+		"        method: POST\n        path: /other\n"
+	for name, c := range map[string]struct {
+		first, digest string
+		opened        bool
+	}{
+		"a login whose open fails":            {first: withHTTP},
+		"a login that offers no granted tool": {first: s.crmManifest(s.connectorID, 1), digest: strings.Repeat("0", 64), opened: true},
+	} {
+		s.Run(name, func() {
+			s.sensitiveTenant(c.first)
+			s.connection("alice", "primary")
+			s.connection("alice", "secondary")
+			s.revision = 1
+			mine := s.pending("alice", "primary")
+			s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM"}
+			crm := s.chosen("crm", "whoami")
+			crm.Tools[0].SchemaDigest = cmp.Or(c.digest, crm.Tools[0].SchemaDigest)
+			child, parent := s.config(vaultBinding()), s.config(crm)
+			spec := s.persisted(s.spec(parent, "alice", nil))
+			spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
+			d, _, _, err := s.attachWithConsents(spec)
+			s.Require().NoError(err)
+			asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+			s.Require().NoError(err)
+			s.Require().Contains(asked, `"status":"authorization_required"`)
+			s.connect(mine, "primary")
+			_, opened, _ := d.loginFinished(s.ctx, "attempt-alice", mine)
+			s.Require().Equal(c.opened, opened)
+			runner := s.runnerOf(spec, d)
+
+			message, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})
+
+			s.Require().NoError(err)
+			s.True(ok, message)
+		})
+	}
 }
 
 // TestANamedConnectionTheSessionCannotOpenIsNotWeighed: crm is named on alice's connection on

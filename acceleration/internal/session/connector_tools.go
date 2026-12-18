@@ -499,7 +499,6 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 			return unavailableOpenFailed, nil
 		}
 		d.toolsets = append(d.toolsets, toolset)
-		d.held.hold(binding.Name, connection.ID)
 		offered := false
 		for _, tool := range toolset.Tools() {
 			name, found := strings.CutPrefix(tool.Name, binding.Name+mcp.Separator)
@@ -511,6 +510,9 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 				limit: manifest.RateLimitKey(connection.CustomerID, resolved.Connection), maxInFlight: manifest.RateLimit.MaxConcurrentCalls}
 			d.tools = append(d.tools, harness.Tool{Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters})
 			offered = true
+		}
+		if offered {
+			d.held.hold(binding.Name, connection.ID)
 		}
 		// A built-in's tools are described well enough to use without, and a server whose tools the
 		// model is not offered has nothing to advise on.

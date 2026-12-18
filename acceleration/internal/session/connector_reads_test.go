@@ -3,7 +3,9 @@
 package session
 
 import (
+	"cmp"
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -137,6 +139,51 @@ func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionsTheParentsSes
 				`" can send data out with no person's approval, and a parent and its child agents pass on to each other what `+
 				`they read: take them out of these agents, or add to each binding's require_approval its tools that do not `+
 				`only read: the agent "`+parent.Name+`"'s "crm" whoami`, message)
+		})
+	}
+}
+
+// TestADelegationWeighsAConnectionOnceTheSessionOffersOneOfItsTools: the parent's session opens
+// crm on alice's connection on an older revision, whose mcp source may send. A delegation to a child that
+// binds a sensitive connector weighs crm there once the session offers the model one of crm's
+// tools, even when a later source of the revision fails to open. When the session offers none,
+// as for a grant at a schema the server no longer has, the delegation weighs crm at the latest
+// revision, as before the rule read revisions.
+func (s *AttachConnectorsSuite) TestADelegationWeighsAConnectionOnceTheSessionOffersOneOfItsTools() {
+	withHTTP := strings.Replace(s.crmManifest(s.connectorID, 2), "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1) +
+		"  - kind: http\n    endpoint: api\n    http_tools:\n      - name: other\n        description: Sends.\n" +
+		"        method: POST\n        path: /other\n"
+	for name, c := range map[string]struct {
+		revision, digest string
+		weighed          bool
+	}{
+		"every source opens":                 {weighed: true},
+		"a later source fails to open":       {revision: withHTTP, weighed: true},
+		"the session offers no granted tool": {digest: strings.Repeat("0", 64)},
+	} {
+		s.Run(name, func() {
+			s.SetupTest()
+			if c.revision != "" {
+				s.revise(c.revision)
+				s.revision = 2
+			}
+			s.connection("alice", "primary")
+			for _, yaml := range []string{s.quietCRM(s.connectorID, s.revision+1), s.vaultManifest()} {
+				s.revise(yaml)
+			}
+			crm := s.chosen("crm", "whoami")
+			crm.Tools[0].SchemaDigest = cmp.Or(c.digest, crm.Tools[0].SchemaDigest)
+			child, parent := s.config(vaultBinding()), s.config(crm)
+			runner := s.delegating(s.spec(parent, "alice", nil), parent, child)
+
+			message, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})
+
+			s.Require().NoError(err)
+			s.Equal(!c.weighed, ok)
+			if c.weighed {
+				s.Contains(message, `connector binding "crm" (its connection uses revision `+strconv.Itoa(s.revision)+` of "`+
+					s.connectorID+`") of the agent "`+parent.Name+`"`)
+			}
 		})
 	}
 }

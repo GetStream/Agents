@@ -78,14 +78,14 @@ type dispatcher struct {
 	// instructions are what the servers of the custom bindings opened said about using
 	// their tools (said).
 	instructions []serverSaid
-	// held are the connections the session's bindings are open on, shared with each login's
-	// dispatcher (openLogin).
+	// held are the connections the session's bindings are open on. A login's dispatcher has its
+	// own, which openLogin copies here once the login opens its binding.
 	held *heldConnections
 }
 
-// heldConnections are the connections a session's bindings are open on, by alias: each one the
-// session's open or a later login opened a toolset on. A delegation weighs the parent's bindings
-// there (childRunner.sensitiveComplaint).
+// heldConnections are the connections a session's bindings are open on, by alias: each one on
+// which the session's open or a later login offered the model at least one tool. A delegation
+// weighs the parent's bindings there (childRunner.sensitiveComplaint).
 type heldConnections struct {
 	mu      sync.Mutex
 	byAlias map[string]string
