@@ -519,7 +519,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostIs
 		s.Equal(http.StatusBadRequest, status, endpoint)
 		s.Equal(ErrorDetail{Message: `the stored endpoint of the connector with ID "` + id + `" has no public address now: ` +
 			"send a new endpoint", Type: ErrorTypeInvalidRequest, Code: "invalid_request",
-			DocURL: "https://getstream.io/agents/docs/api/errors/#invalid_request",
+			DocURL:          "https://getstream.io/agents/docs/api/errors/#invalid_request",
 			ExceptionFields: map[string]string{"endpoint": answered.Message}}, answered, endpoint)
 		s.Equal(endpoint, s.storedEndpoint(id))
 	}

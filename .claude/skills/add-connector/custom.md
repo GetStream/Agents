@@ -9,8 +9,9 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
 
 - The id starts with `custom_`, for example `custom_crm`. Built-ins never use that prefix.
 - `endpoint` is the MCP server's https URL. An update of an MCP connector can leave it out to
-  keep the stored one. If another request changes or deletes the connector during that update,
-  the update is refused with a 409 `conflict`: get the connector and send the update again.
+  keep the stored one. If another request changes the connector to another definition, or deletes it,
+  during that update, the update is refused with a 409 `conflict`: get the connector and send the
+  update again.
 - `http` is an HTTP API in place of an MCP server: `base_url` and `tools`, each tool with
   `name`, `description`, `method`, `path`, `parameters` and `read_only` (only on a GET or a
   HEAD). Send `endpoint` or `http`, not both. `base_url` must be a public https URL, and it is

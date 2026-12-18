@@ -479,8 +479,8 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"If the server does not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 " +
 			"or 504, the response is a 503 unavailable. The same request can succeed later.\n\n" +
 			"An update that leaves out endpoint keeps the stored one, and the router does not try it again. If " +
-			"another request changes or deletes the connector after the router reads the stored endpoint, the " +
-			"response is a 409 conflict, and the router stores nothing. Get the connector and send the update again.\n\n" +
+			"another request changes the connector to another definition, or deletes it, after the router reads the " +
+			"stored endpoint, the response is a 409 conflict, and the router stores nothing. Get the connector and send the update again.\n\n" +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The stored connector"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict,
