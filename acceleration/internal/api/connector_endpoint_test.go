@@ -688,8 +688,9 @@ func (s *ConnectorEndpointSuite) describedWithoutEndpoint(id string) map[string]
 	return sent
 }
 
-// storedAt stores a connector at endpoint straight in the store, as one whose server or host
-// changed after the router took it. It returns its ID.
+// storedAt stores a connector at endpoint directly in the store, so the router neither checks nor
+// tries the endpoint. It stands for a server or host that changed after the router stored it.
+// It returns the connector's ID.
 func (s *ConnectorEndpointSuite) storedAt(endpoint string) string {
 	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	manifest, err := core.CustomManifest(core.CustomConnector{ID: id, Name: "Our CRM", Endpoint: endpoint, Schemes: []string{bearer.Name}})
@@ -699,15 +700,15 @@ func (s *ConnectorEndpointSuite) storedAt(endpoint string) string {
 	return id
 }
 
-// between runs write, another request, while an update of id waits between its read of the
-// stored endpoint and its write: just before the second query that names id.
+// between runs write, which stands for another request, while an update of id waits between its
+// read of the stored endpoint and its write. The hook runs it just before the second query that names id.
 func (s *ConnectorEndpointSuite) between(id string, write func()) {
 	s.hangUpOnQuery(id, write)
 	s.failQueriesAfter(id, 1, 1)
 }
 
-// writesBetween is between for another create or update of id that sends body. It returns where
-// the status of that request is set.
+// writesBetween runs another create or update of id with body, at the same point as between.
+// It returns a pointer to the status of that request.
 func (s *ConnectorEndpointSuite) writesBetween(id string, body map[string]any) *int {
 	status := new(int)
 	s.between(id, func() { *status = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", body, nil) })

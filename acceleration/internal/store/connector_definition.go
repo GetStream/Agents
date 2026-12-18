@@ -56,9 +56,9 @@ var ErrNoConnectorDefinition = errors.New("store: no such connector definition")
 // as a dashboard edit, and saying something else, so storing the sync would write over it.
 var ErrChangedOutsideSync = errors.New("store: the connector was changed outside a sync")
 
-// ErrKeptRevisionMoved says a write that kept the MCP endpoint of a revision found another
-// revision latest, or none, so storing it would bring back an endpoint that another write
-// changed or deleted.
+// ErrKeptRevisionMoved says that the latest revision is no longer the one whose MCP endpoint a
+// write kept, or that the connector is gone. Storing the write would bring back an endpoint that
+// another write changed or deleted.
 var ErrKeptRevisionMoved = errors.New("store: the connector changed after the revision its endpoint was kept from")
 
 // Get is one revision of a connector's manifest. Built-ins are stored under
@@ -323,8 +323,8 @@ func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID stri
 		latest, err := latestDefinition(ctx, tx, ownedBy(customerID), manifest.ID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
-			// Asked under the lock, so a delete that came after the read of the kept endpoint
-			// is not undone.
+			// The check runs under the lock, so a delete that came after the read of the kept
+			// endpoint is not undone.
 			if keptFrom > 0 {
 				return ErrKeptRevisionMoved
 			}
