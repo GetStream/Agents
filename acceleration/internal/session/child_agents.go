@@ -201,7 +201,7 @@ func (r *childRunner) policyGeography(ctx context.Context) (string, error) {
 // having been saved before the rule held across agents or changed since, as a child can be.
 func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.AgentConfig) (string, bool, error) {
 	configs := []store.AgentConfig{{
-		Name: r.spec.AgentName, Connectors: r.spec.ConnectorBindings,
+		ID: r.spec.ConfigID, Name: r.spec.AgentName, Connectors: r.spec.ConnectorBindings,
 		Sandbox: store.AgentSandbox{Provider: r.spec.Sandbox, Options: r.spec.SandboxOptions},
 	}, called}
 	read := map[string]bool{called.Name: true}
@@ -220,7 +220,12 @@ func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.Agent
 		}
 		configs = append(configs, config)
 	}
-	return sensitive.GraphComplaint(ctx, r.manager.options.Store.ConnectorDefinitions, r.spec.CustomerID, configs)
+	selected := map[string]string{}
+	for _, selection := range r.spec.ConnectorSelections {
+		selected[selection.Name] = selection.ConnectionID
+	}
+	reads := r.manager.connectorReads(r.spec, r.manager.options.Store.ConnectorDefinitions, nil, selected)
+	return sensitive.GraphComplaint(ctx, reads, r.spec.CustomerID, configs)
 }
 
 // childEnded is a child given up on before it answered.

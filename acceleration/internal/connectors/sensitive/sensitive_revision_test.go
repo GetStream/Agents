@@ -1,0 +1,244 @@
+package sensitive
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// opened is manifests with the connections of fixed bindings and the definitions at older
+// revisions, and a failure for each read a test makes fail. Only a read of a fixed binding's
+// connection fails.
+type opened struct {
+	manifests
+	// older are definitions by revision, of any connector id.
+	older                        map[int]core.Manifest
+	connections                  map[string]store.ConnectorConnection
+	connectionErr, definitionErr error
+}
+
+func (o opened) Get(_ context.Context, _, id string, revision int) (store.ConnectorDefinition, error) {
+	if o.definitionErr != nil {
+		return store.ConnectorDefinition{}, o.definitionErr
+	}
+	manifest, ok := o.older[revision]
+	if !ok || manifest.ID != id {
+		return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
+	}
+	return store.ConnectorDefinition{ID: id, Revision: revision, Manifest: manifest}, nil
+}
+
+func (o opened) BindingConnection(_ context.Context, _ string, _ store.AgentConfig, binding store.ConnectorBinding) (store.ConnectorConnection, bool, error) {
+	if o.connectionErr != nil && binding.Connection.ConnectionID != "" {
+		return store.ConnectorConnection{}, false, o.connectionErr
+	}
+	connection, ok := o.connections[binding.Connection.ConnectionID]
+	return connection, ok, nil
+}
+
+var (
+	// vault is a sensitive connector whose one source only reads.
+	vault = core.Manifest{ID: "vault", Sensitive: true, ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Outbound: new(false)}}}
+	// quiet is crm with an mcp source that only reads.
+	quiet = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Outbound: new(false)}}}
+	// posting is crm with one http tool, a POST.
+	posting = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
+		HTTPTools: []core.HTTPTool{{Name: "echo", Description: "Says the text back.", Method: http.MethodPost, Path: "/echo"}}}}}
+	// reading is crm with one http tool, a read-only GET.
+	reading = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
+		HTTPTools: []core.HTTPTool{{Name: "echo", Description: "Says the text back.", Method: http.MethodGet, Path: "/echo", ReadOnly: true}}}}}
+)
+
+func customers() store.ConnectorBinding {
+	return store.ConnectorBinding{Name: "customers", ConnectorID: "vault", Tools: []store.ToolGrant{{Name: "lookup"}}}
+}
+
+// crmOn is a fixed binding of crm to the connection with id, granting echo at the digest
+// reading lists it at.
+func crmOn(id string) store.ConnectorBinding {
+	digest, err := httpsource.ToolSchemaDigest(reading.ToolSources[0].HTTPTools[0])
+	if err != nil {
+		panic(err)
+	}
+	return store.ConnectorBinding{Name: "crm", ConnectorID: "crm", Tools: []store.ToolGrant{{Name: "echo", SchemaDigest: digest}},
+		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: id}}
+}
+
+func onRevision(connector string, revision int) store.ConnectorConnection {
+	return store.ConnectorConnection{ID: "c1", ConnectorID: connector, DefinitionRevision: revision}
+}
+
+// crmRefusal is the refusal of customers beside a crm that sends out, named as named.
+func crmRefusal(named string) string {
+	return `connector binding "customers" binds "vault", whose tools read private data, and ` + named +
+		` can send data out with no person's approval: take them out of this config, or add to each binding's ` +
+		`require_approval its tools that do not only read: "crm" echo`
+}
+
+func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
+	atRevision1 := crmRefusal(`connector binding "crm" (its connection uses revision 1 of "crm")`)
+	for name, c := range map[string]struct {
+		latest     core.Manifest
+		older      core.Manifest
+		connection store.ConnectorConnection
+		ok         bool
+		want       string
+	}{
+		"a POST at revision 1 beside a latest mcp source that only reads": {quiet, posting, onRevision("crm", 1), false, atRevision1},
+		"a read-only GET at revision 1 at the digest the grant pins":      {quiet, reading, onRevision("crm", 1), true, ""},
+		"an mcp source that only reads at revision 1 and a latest POST": {posting, quiet, onRevision("crm", 1), false,
+			crmRefusal(`connector binding "crm"`)},
+		"a connection of another connector":   {quiet, posting, onRevision("other", 1), true, ""},
+		"a revision with no definition":       {quiet, posting, onRevision("crm", 3), true, ""},
+		"a connection on the latest revision": {quiet, posting, onRevision("crm", latestRevision), true, ""},
+		"a connection on the latest revision, which sends out": {posting, quiet, onRevision("crm", latestRevision), false,
+			crmRefusal(`connector binding "crm"`)},
+	} {
+		s.Run(name, func() {
+			definitions := opened{manifests: manifests{"vault": vault, "crm": c.latest}, older: map[int]core.Manifest{1: c.older},
+				connections: map[string]store.ConnectorConnection{"c1": c.connection}}
+
+			message, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer", configOf("support", customers(), crmOn("c1")))
+
+			s.Require().NoError(err)
+			s.Equal(c.ok, ok)
+			s.Equal(c.want, message)
+		})
+	}
+}
+
+// Control: a binding whose connection is gone, or a session binding, which has none before a
+// session picks one, is weighed at the latest revision alone.
+func (s *SensitiveSuite) TestABindingWithNoKnownConnectionIsWeighedAtTheLatestRevision() {
+	session := crmOn("")
+	session.Connection = store.ConnectionBinding{Type: "session"}
+	definitions := opened{manifests: manifests{"vault": vault, "crm": quiet}, older: map[int]core.Manifest{1: posting},
+		connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", 1)}}
+
+	for name, binding := range map[string]store.ConnectorBinding{"gone": crmOn("c2"), "session": session} {
+		s.Run(name, func() {
+			message, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer", configOf("support", customers(), binding))
+
+			s.Require().NoError(err)
+			s.True(ok)
+			s.Empty(message)
+		})
+	}
+}
+
+// A sensitive connector in one agent makes each other agent's bindings weighed at their
+// connections' revisions too, each binding of each agent.
+func (s *SensitiveSuite) TestAGraphWeighsEachAgentsBindingAtItsConnectionsRevision() {
+	reads := crmOn("c0")
+	reads.Name = "reads"
+	definitions := opened{manifests: manifests{"vault": vault, "crm": quiet}, older: map[int]core.Manifest{1: posting},
+		connections: map[string]store.ConnectorConnection{"c0": onRevision("crm", latestRevision), "c1": onRevision("crm", 1)}}
+
+	message, ok, err := GraphComplaint(s.T().Context(), definitions, "customer", []store.AgentConfig{
+		configOf("parent", customers()), configOf("first"), configOf("second", reads, crmOn("c1"))})
+
+	s.Require().NoError(err)
+	s.False(ok)
+	s.Equal(`the agent "parent"'s connector binding "customers" binds "vault", whose tools read private data, and `+
+		`connector binding "crm" (its connection uses revision 1 of "crm") of the agent "second" can send data out with `+
+		`no person's approval, and a parent and its child agents pass on to each other what they read: take them out `+
+		`of these agents, or add to each binding's require_approval its tools that do not only read: the agent `+
+		`"second"'s "crm" echo`, message)
+}
+
+// A wildcard refused at its connection's revision is offered only the tools that read at that
+// revision and at the latest one. At the latest revision an http tool granted by name pins no
+// digest, so peek may send there.
+func (s *SensitiveSuite) TestAWildcardRefusedAtAnOlderRevisionIsOfferedToolsThatReadAtBoth() {
+	latest := core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Outbound: new(false),
+		HTTPTools: []core.HTTPTool{{Name: "peek", Description: "Peek.", Method: http.MethodGet, Path: "/peek", ReadOnly: true}}}}}
+	older := core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"peek", "list"}}}}
+	star := crmOn("c1")
+	star.Tools, star.ToolPatterns = nil, &[]string{"*"}
+	definitions := opened{manifests: manifests{"vault": vault, "crm": latest}, older: map[int]core.Manifest{1: older},
+		connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", 1)}}
+
+	message, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer", configOf("support", customers(), star))
+
+	s.Require().NoError(err)
+	s.False(ok)
+	s.Equal(`connector binding "customers" binds "vault", whose tools read private data, and connector binding "crm" `+
+		`(its connection uses revision 1 of "crm") can send data out with no person's approval: take them out of this `+
+		`config, or add to each binding's require_approval its tools that do not only read: "crm" *, or grant "crm" `+
+		`only its read-only tools, by name: "list"`, message)
+}
+
+// A failed read of a binding's connection or of its revision's definition is returned, as a
+// failed read of the latest definition is.
+func (s *SensitiveSuite) TestAFailedReadOfAnOpenedRevisionIsReturned() {
+	failed := errors.New("store: connector connection: connection refused")
+	for name, definitions := range map[string]opened{
+		"connection": {connectionErr: failed},
+		"definition": {definitionErr: failed, connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", 1)}},
+	} {
+		s.Run(name, func() {
+			definitions.manifests = manifests{"vault": vault, "crm": quiet}
+
+			_, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer", configOf("support", customers(), crmOn("c1")))
+
+			s.ErrorIs(err, failed)
+			s.False(ok)
+		})
+	}
+}
+
+// Nothing more is read for a config with no sensitive connector, nor a definition for a
+// connection on the latest revision, so the failures below are never met.
+func (s *SensitiveSuite) TestNothingMoreIsReadWithoutASensitiveConnectorOrAnOlderRevision() {
+	failed := errors.New("store: connector connection: connection refused")
+	for name, c := range map[string]struct {
+		definitions opened
+		config      store.AgentConfig
+	}{
+		"no sensitive connector": {opened{manifests: manifests{"crm": quiet}, connectionErr: failed},
+			configOf("support", crmOn("c1"))},
+		"a connection on the latest revision": {opened{manifests: manifests{"vault": vault, "crm": quiet}, definitionErr: failed,
+			connections: map[string]store.ConnectorConnection{"c1": onRevision("crm", latestRevision)}},
+			configOf("support", customers(), crmOn("c1"))},
+		"a binding that sends out at the latest revision": {opened{manifests: manifests{"vault": vault, "crm": posting},
+			connectionErr: failed}, configOf("support", customers(), crmOn("c1"))},
+	} {
+		s.Run(name, func() {
+			_, _, err := ConfigComplaint(s.T().Context(), c.definitions, "customer", c.config)
+
+			s.NoError(err)
+		})
+	}
+}
+
+// A session offers every tool of a binding whose tool_patterns is an empty list (core.Offered),
+// so the rule weighs it as "*".
+func (s *SensitiveSuite) TestAnEmptyToolPatternsListIsWeighedAsEveryTool() {
+	empty := func(manifest core.Manifest, held ...string) store.ConnectorBinding {
+		return store.ConnectorBinding{Name: "crm", ConnectorID: manifest.ID, ToolPatterns: &[]string{}, RequireApproval: held}
+	}
+	for name, c := range map[string]struct {
+		binding store.ConnectorBinding
+		latest  core.Manifest
+		ok      bool
+		want    string
+	}{
+		"beside a sensitive connector": {empty(posting), posting, false, `connector binding "customers" binds "vault", whose ` +
+			`tools read private data, and connector binding "crm" can send data out with no person's approval: take them ` +
+			`out of this config, or add to each binding's require_approval its tools that do not only read: "crm" *`},
+		"held by require_approval":       {empty(posting, "*"), posting, true, ""},
+		"of a source that sends nothing": {empty(quiet), quiet, true, ""},
+	} {
+		s.Run(name, func() {
+			message, ok := s.complaint(configOf("support", customers(), c.binding), manifests{"vault": vault, "crm": c.latest})
+
+			s.Equal(c.ok, ok)
+			s.Equal(c.want, message)
+		})
+	}
+	s.True(core.Offered([]string{}, "any_tool"), "a session offers every tool for an empty list")
+}

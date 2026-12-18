@@ -26,8 +26,12 @@ import (
 //
 // Only a binding's require_approval asks a person before a call is sent; the others ask
 // nobody. It reads the config as it is about to be stored.
-func ConfigComplaint(ctx context.Context, definitions store.Definitions, customerID string, config store.AgentConfig) (string, bool, error) {
-	found, err := exposureOf(ctx, definitions, customerID, config)
+func ConfigComplaint(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig) (string, bool, error) {
+	latest, err := latestOf(ctx, definitions, customerID, config)
+	if err != nil {
+		return "", false, err
+	}
+	found, err := exposureOf(ctx, definitions, customerID, config, latest, latest.sensitive != nil)
 	if err != nil {
 		return "", false, err
 	}
@@ -47,12 +51,21 @@ func ConfigComplaint(ctx context.Context, definitions store.Definitions, custome
 // GraphComplaint is ConfigComplaint over a parent and its child agents taken as one config: a
 // parent hands its input to each child and reads each child's answer, so what one of them
 // reads may reach any other, a sibling's tools included, through the parent.
-func GraphComplaint(ctx context.Context, definitions store.Definitions, customerID string, configs []store.AgentConfig) (string, bool, error) {
+func GraphComplaint(ctx context.Context, definitions store.OpenedDefinitions, customerID string, configs []store.AgentConfig) (string, bool, error) {
+	latest := make([]latestDefinitions, len(configs))
+	anySensitive := false
+	for i, config := range configs {
+		var err error
+		if latest[i], err = latestOf(ctx, definitions, customerID, config); err != nil {
+			return "", false, err
+		}
+		anySensitive = anySensitive || latest[i].sensitive != nil
+	}
 	var sensitive *store.ConnectorBinding
 	var holder string
 	var outbound, unheld, readOnly []string
-	for _, config := range configs {
-		found, err := exposureOf(ctx, definitions, customerID, config)
+	for i, config := range configs {
+		found, err := exposureOf(ctx, definitions, customerID, config, latest[i], anySensitive)
 		if err != nil {
 			return "", false, err
 		}
@@ -106,8 +119,15 @@ type exposure struct {
 	readOnly  []string
 }
 
-func exposureOf(ctx context.Context, definitions store.Definitions, customerID string, config store.AgentConfig) (exposure, error) {
-	var found exposure
+// latestDefinitions are the latest definitions of one config's bindings, in the order of its
+// bindings, nil for a binding whose connector has none, and its sensitive binding.
+type latestDefinitions struct {
+	definitions []*store.ConnectorDefinition
+	sensitive   *store.ConnectorBinding
+}
+
+func latestOf(ctx context.Context, definitions store.Definitions, customerID string, config store.AgentConfig) (latestDefinitions, error) {
+	latest := latestDefinitions{definitions: make([]*store.ConnectorDefinition, len(config.Connectors))}
 	for i, binding := range config.Connectors {
 		definition, err := definitions.Latest(ctx, customerID, binding.ConnectorID)
 		// A forced connector delete leaves its bindings behind (store.refuseUndefined), and
@@ -116,26 +136,77 @@ func exposureOf(ctx context.Context, definitions store.Definitions, customerID s
 			continue
 		}
 		if err != nil {
-			return exposure{}, err
+			return latestDefinitions{}, err
 		}
+		latest.definitions[i] = &definition
 		if definition.Manifest.Sensitive {
-			found.sensitive = &config.Connectors[i]
+			latest.sensitive = &config.Connectors[i]
 		}
-		if tools, sends := bindingSendsOut(binding, definition.Manifest); sends {
-			found.outbound = append(found.outbound, fmt.Sprintf("connector binding %q", binding.Name))
-			if len(tools) > 0 {
-				found.unheld = append(found.unheld, fmt.Sprintf("%q %s", binding.Name, strings.Join(tools, ", ")))
+	}
+	return latest, nil
+}
+
+// exposureOf weighs each binding at its connector's latest revision. With opened set, a binding
+// that sends nothing out there is weighed again at the revision its connection is on, since a
+// session opens it at that revision.
+func exposureOf(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
+	latest latestDefinitions, opened bool) (exposure, error) {
+	found := exposure{sensitive: latest.sensitive}
+	for i, binding := range config.Connectors {
+		definition := latest.definitions[i]
+		if definition == nil {
+			continue
+		}
+		name := fmt.Sprintf("connector binding %q", binding.Name)
+		manifests := []core.Manifest{definition.Manifest}
+		tools, sends := bindingSendsOut(binding, definition.Manifest)
+		if !sends && opened {
+			older, ok, err := openedDefinition(ctx, definitions, customerID, config, binding, *definition)
+			if err != nil {
+				return exposure{}, err
 			}
-			if names := readOnlyInstead(binding, definition.Manifest, tools); len(names) > 0 {
-				found.readOnly = append(found.readOnly, fmt.Sprintf("%q only its read-only tools, by name: %s",
-					binding.Name, quoteAll(names)))
+			if ok {
+				name = fmt.Sprintf("connector binding %q (its connection uses revision %d of %q)", binding.Name,
+					older.Revision, binding.ConnectorID)
+				manifests = []core.Manifest{older.Manifest, definition.Manifest}
+				tools, sends = bindingSendsOut(binding, older.Manifest)
 			}
+		}
+		if !sends {
+			continue
+		}
+		found.outbound = append(found.outbound, name)
+		if len(tools) > 0 {
+			found.unheld = append(found.unheld, fmt.Sprintf("%q %s", binding.Name, strings.Join(tools, ", ")))
+		}
+		if names := readOnlyInstead(binding, tools, manifests...); len(names) > 0 {
+			found.readOnly = append(found.readOnly, fmt.Sprintf("%q only its read-only tools, by name: %s",
+				binding.Name, quoteAll(names)))
 		}
 	}
 	if config.Sandbox.Provider != "" && !config.Sandbox.Options.Isolated() {
 		found.outbound = append(found.outbound, "the sandbox's network access")
 	}
 	return found, nil
+}
+
+// openedDefinition is the definition a binding's connection is on, when that is not latest. A
+// binding with no known connection, a connection of another connector or a revision with no
+// definition has none, as a session opens none of them.
+func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
+	binding store.ConnectorBinding, latest store.ConnectorDefinition) (store.ConnectorDefinition, bool, error) {
+	connection, found, err := definitions.BindingConnection(ctx, customerID, config, binding)
+	if err != nil || !found || connection.ConnectorID != binding.ConnectorID || connection.DefinitionRevision == latest.Revision {
+		return store.ConnectorDefinition{}, false, err
+	}
+	definition, err := definitions.Get(ctx, customerID, binding.ConnectorID, connection.DefinitionRevision)
+	if errors.Is(err, store.ErrNoConnectorDefinition) {
+		return store.ConnectorDefinition{}, false, nil
+	}
+	if err != nil {
+		return store.ConnectorDefinition{}, false, err
+	}
+	return definition, true, nil
 }
 
 // bindingSendsOut reports whether a binding grants a tool that may send data out with no approval,
@@ -153,7 +224,7 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 		if !slices.ContainsFunc(manifest.ToolSources, core.SourceRule.SendsOut) {
 			return nil, false
 		}
-		for _, pattern := range *binding.ToolPatterns {
+		for _, pattern := range grantedPatterns(binding) {
 			sends := !holdsPattern(binding, pattern)
 			if !hasWildcard(pattern) {
 				sends = grantSendsOutUnheld(binding, manifest, store.ToolGrant{Name: pattern})
@@ -174,20 +245,32 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 
 // readOnlyInstead lists, in manifest order, the read-only tools a binding with a wildcard could grant
 // by name instead, or none when the binding has no wildcard. The CLI syncs an agent.yaml entry
-// with no tools list as "*", a wildcard.
-func readOnlyInstead(binding store.ConnectorBinding, manifest core.Manifest, unheld []string) []string {
+// with no tools list as "*", a wildcard. The tools come from the first manifest, and each one
+// sends nothing out at every manifest given.
+func readOnlyInstead(binding store.ConnectorBinding, unheld []string, manifests ...core.Manifest) []string {
 	if binding.ToolPatterns == nil || !slices.ContainsFunc(unheld, hasWildcard) {
 		return nil
 	}
 	var names []string
-	for _, source := range manifest.ToolSources {
+	for _, source := range manifests[0].ToolSources {
 		for _, name := range source.ReadOnlyTools {
-			if !hasWildcard(name) && !slices.Contains(names, name) && !GrantSendsOut(manifest, store.ToolGrant{Name: name}) {
+			if !hasWildcard(name) && !slices.Contains(names, name) && !slices.ContainsFunc(manifests, func(manifest core.Manifest) bool {
+				return GrantSendsOut(manifest, store.ToolGrant{Name: name})
+			}) {
 				names = append(names, name)
 			}
 		}
 	}
 	return names
+}
+
+// grantedPatterns are the tool patterns a pattern binding grants. An empty list is "*", since a
+// session offers every tool for it (core.Offered).
+func grantedPatterns(binding store.ConnectorBinding) []string {
+	if len(*binding.ToolPatterns) == 0 {
+		return []string{"*"}
+	}
+	return *binding.ToolPatterns
 }
 
 // quoteAll writes each name in quotes, so a name with a comma in it is not read as two.

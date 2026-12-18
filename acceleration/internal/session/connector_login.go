@@ -100,7 +100,7 @@ type logins struct {
 	ended func(callID, status string) bool
 	waits func(callID string) bool
 	// open is Manager.openBinding, which opens a binding once its connection is usable.
-	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, latest latestDefinitions, d *dispatcher) (string, error)
+	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, reads *connectorReads, d *dispatcher) (string, error)
 	// implied is Manager.impliedSelection: the caller's one connected connection, which a login
 	// with none chosen opens on once the person has connected one outside the conversation.
 	implied func(ctx context.Context, spec Spec, binding store.ConnectorBinding) (string, error)
