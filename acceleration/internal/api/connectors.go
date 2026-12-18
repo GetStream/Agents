@@ -274,7 +274,7 @@ type CustomConnectorRequest struct {
 	Name        string           `json:"name" minLength:"1"`
 	Category    string           `json:"category,omitempty"`
 	Description string           `json:"description,omitempty"`
-	Endpoint    string           `json:"endpoint,omitempty" doc:"The URL of the MCP server, over Streamable HTTP. It must be a public https URL with no userinfo, query or fragment. You must set it for a new MCP connector. If you do not set it in an update of an MCP connector, the stored URL does not change. The router does not show it after it stores it. You cannot set both endpoint and http."`
+	Endpoint    string           `json:"endpoint,omitempty" doc:"The URL of the MCP server, over Streamable HTTP. It must be a public https URL with no userinfo, query or fragment. You must set it for a new MCP connector. If you set neither endpoint nor http in an update of an MCP connector, the stored URL does not change. The router does not show it after it stores it. You cannot set both endpoint and http."`
 	HTTP        *CustomHTTPAPI   `json:"http,omitempty" doc:"An HTTP API and its tools, in place of an MCP server. You cannot set both endpoint and http."`
 	Schemes     []string         `json:"schemes" minItems:"1" doc:"The auth schemes that a connection can use. Each scheme must be available on this deployment. The schemes must be unique. A custom connector cannot use oauth2_client_credentials. An http custom connector cannot use oauth2_code. If you set oauth2_code, client.registration must not be empty."`
 	Scopes      []string         `json:"scopes,omitempty" uniqueItems:"true" doc:"The scopes that a consent requests."`
@@ -478,7 +478,7 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"response is a 400, and the router stores nothing. The router accepts a server that answers 401 or 403. " +
 			"If the server does not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 " +
 			"or 504, the response is a 503 unavailable. The same request can succeed later.\n\n" +
-			"An update that leaves out endpoint keeps the stored one, and the router does not try it again. If " +
+			"An update of an MCP connector that sets neither endpoint nor http keeps the stored endpoint, and the router does not try it again. If " +
 			"another request changes the connector to another definition, or deletes it, after the router reads the " +
 			"stored endpoint, the response is a 409 conflict, and the router stores nothing. Get the connector and send the update again.\n\n" +
 			"A client device cannot call it.",
