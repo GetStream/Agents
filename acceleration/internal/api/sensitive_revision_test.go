@@ -18,8 +18,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// The sensitive-connector rule weighs a binding at its connector's latest revision and at the
-// revision its connection is on, which is the one a session opens it at.
+// The sensitive-connector rule weighs a binding at its connector's latest revision and at its
+// connection's revision, since a session opens the binding at the connection's revision.
 
 // echoTool is an http tool that sends its text to the API, read-only when asked.
 func echoTool(readOnly bool) core.HTTPTool {
@@ -30,9 +30,9 @@ func echoTool(readOnly bool) core.HTTPTool {
 	return tool
 }
 
-// httpConnector stores a custom connector whose revision 1 has tool as its one http tool, and a
-// connection to it, the app's when user is empty and that user's otherwise. It returns the
-// connector, the connection and the digest of tool. The connector is id, or a new one for "".
+// httpConnector stores a custom connector whose revision 1 has tool as its only http tool, and a
+// connection to it: the app's when user is empty, else that user's. It returns the connector, the
+// connection and the digest of tool. An empty id creates a new connector.
 func (r *RouterSuite) httpConnector(id string, tool core.HTTPTool, user string) (string, string, string) {
 	if id == "" {
 		id = "custom_r" + strings.ReplaceAll(r.utils.uuid(), "-", "")
@@ -79,7 +79,7 @@ func (r *RouterSuite) setConnection(id, column string, value any) {
 	r.Require().NoError(err)
 }
 
-// storedEcho is echoBinding as a config row holds it, optional.
+// storedEcho is echoBinding as a config row holds it. The binding is optional.
 func storedEcho(alias, connector, selection, connection, digest string) store.ConnectorBinding {
 	return store.ConnectorBinding{Name: alias, ConnectorID: connector,
 		Connection: store.ConnectionBinding{Type: selection, ConnectionID: connection},
@@ -92,17 +92,18 @@ func storedInternal(alias string) store.ConnectorBinding {
 		Tools: []store.ToolGrant{{Name: "lookup"}}}
 }
 
-// atRevision1Refusal is the refusal of "customers" beside "crm", whose connection is on revision 1 of connector.
+// atRevision1Refusal is the message that refuses "customers" beside "crm", when the connection of
+// crm is on revision 1 of connector.
 func atRevision1Refusal(connector string) string {
 	return `connector binding "customers" binds "` + internaltest.ID + `", whose tools read private data, and connector ` +
 		`binding "crm" (its connection uses revision 1 of "` + connector + `") can send data out with no person's ` +
 		`approval: take them out of this config, or add to each binding's require_approval its tools that do not only read: "crm" echo`
 }
 
-// TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn: revision 1 of crm has a POST, the
-// latest an mcp source that only reads, and the fixed connection stays on revision 1. A config
-// create and an update are refused, and a config stored past them opens no session, each with the
-// status and code of a refusal at the latest revision.
+// TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn: revision 1 of crm has a POST, and the
+// latest revision has an mcp source that only reads. The fixed connection stays on revision 1. A
+// config create and an update are refused, and a config stored anyway opens no session. Each
+// answers with the status and code of a refusal at the latest revision.
 func (s *SessionConnectorsSuite) TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
@@ -139,8 +140,9 @@ func (s *SessionConnectorsSuite) TestAFixedBindingIsWeighedAtTheRevisionItsConne
 }
 
 // TestASessionBindingIsWeighedAtTheRevisionOfTheConnectionTheSessionOpens: a config write knows no
-// connection for a session binding, so it is stored. A session opens it on the caller's
-// connection on revision 1, named or implied, and so is refused.
+// connection for a session binding, so it stores the config. The session then opens the binding
+// on the caller's connection on revision 1, whether the session names it or implies it, and
+// refuses it.
 func (s *SessionConnectorsSuite) TestASessionBindingIsWeighedAtTheRevisionOfTheConnectionTheSessionOpens() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), s.client.userID)
@@ -186,8 +188,8 @@ func (s *SessionConnectorsSuite) TestARevisionThatReadsAsTheLatestIsWeighedAtThe
 	}
 }
 
-// TestABindingThatOnlyReadsAtItsConnectionsRevisionIsAccepted: revision 1's GET only reads at the
-// digest the grant pins, so the config is stored and its session opens.
+// TestABindingThatOnlyReadsAtItsConnectionsRevisionIsAccepted: the grant pins a digest, and
+// revision 1's GET only reads at that digest, so the config is stored and its session opens.
 func (s *SessionConnectorsSuite) TestABindingThatOnlyReadsAtItsConnectionsRevisionIsAccepted() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(true), "")
@@ -199,8 +201,8 @@ func (s *SessionConnectorsSuite) TestABindingThatOnlyReadsAtItsConnectionsRevisi
 	s.Equal(config, value(opened.ConfigId))
 }
 
-// TestAFailedReadOfTheConnectionAtTheSensitiveCheckRefusesTheSession: the check reads the connection
-// first. A check that went on without it would leave the open to read it again.
+// TestAFailedReadOfTheConnectionAtTheSensitiveCheckRefusesTheSession: the check reads the
+// connection first. If the check went on without that read, the open would read the connection again.
 func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveCheckRefusesTheSession() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
@@ -228,9 +230,9 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheBrokenRevisionsAtTheSensiti
 	s.Equal(http.StatusInternalServerError, status)
 }
 
-// TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession: the check looks up the
-// connection a session binding implies first. A check that went on without it would leave the open
-// to look it up again.
+// TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession: the check first looks
+// up the connection that a session binding implies. If the check went on without it, the open would
+// look it up again.
 func (s *SessionConnectorsSuite) TestAFailedReadOfTheCallersConnectionsAtTheSensitiveCheckRefusesTheSession() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), s.client.userID)
@@ -282,9 +284,9 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveChe
 	s.Equal(http.StatusInternalServerError, status)
 }
 
-// TestASessionOpensTheConnectionItsCheckRead: the open takes the connection the check read, so a
-// failed second read of it leaves the session open, without the binding whose connection is not
-// connected.
+// TestASessionOpensTheConnectionItsCheckRead: the open takes the connection the check read. So when
+// a second read of that connection fails, the session still opens, without the binding whose
+// connection is not connected.
 func (s *SessionConnectorsSuite) TestASessionOpensTheConnectionItsCheckRead() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(true), "")
@@ -329,9 +331,9 @@ func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoS
 		`binding's require_approval its tools that do not only read: "crm" *`, detail.Message)
 }
 
-// An import weighs a fixed binding at the revision of a connection the app already holds, as a
-// page of changes can name one. A connection the app does not hold is not weighed. Nor is the
-// connection_id of a session binding, since a session never opens it.
+// An import weighs a fixed binding at the revision of a connection the app already holds, since a
+// page of changes can name one. It does not weigh a connection the app does not hold. It does not
+// weigh the connection_id of a session binding either, since a session never opens it.
 func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
 	// Another app's connection to a connector of the same id, on revision 1.
@@ -377,9 +379,9 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 	}
 }
 
-// An import stores a binding with an empty tool_patterns list, which a session offers every tool
-// for: beside a sensitive connector it is refused unless require_approval holds every tool, or
-// its connector's source sends nothing out.
+// An empty tool_patterns list offers every tool to a session. An import that stores such a binding
+// beside a sensitive connector is refused, unless require_approval holds every tool or the
+// connector's source sends nothing out.
 func (s *DataMoveSuite) TestAnImportedEmptyToolPatternsListIsWeighedAsEveryTool() {
 	template := s.agentTemplate()
 	quietID := "custom_q" + store.NewID()
@@ -418,7 +420,7 @@ func (s *DataMoveSuite) TestAnImportedEmptyToolPatternsListIsWeighedAsEveryTool(
 				return
 			}
 			s.Equal(http.StatusBadRequest, status)
-			// What follows is github.yaml's list of read-only tools, offered as a way out of the wildcard.
+			// This is github.yaml's list of read-only tools, which the refusal offers in place of the wildcard.
 			s.True(strings.HasPrefix(failure, `the agent config with ID "`+id+`" cannot be imported: connector binding "customers" `+
 				`binds "`+internaltest.ID+`", whose tools read private data, and connector binding "code" can send data out with `+
 				`no person's approval: take them out of this config, or add to each binding's require_approval its tools `+
@@ -429,8 +431,8 @@ func (s *DataMoveSuite) TestAnImportedEmptyToolPatternsListIsWeighedAsEveryTool(
 }
 
 // TestAChildsBindingIsWeighedAtTheRevisionItsConnectionIsOn: the child's crm connection is on
-// revision 1, whose POST sends out what the sensitive parent reads. A save of the parent naming the
-// child is refused, and a parent stored past it has each delegation refused.
+// revision 1, whose POST sends out what the sensitive parent reads. Saving the parent with that
+// child is refused, and for a parent stored anyway each delegation is refused.
 func (s *ChildAgentsSuite) TestAChildsBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")

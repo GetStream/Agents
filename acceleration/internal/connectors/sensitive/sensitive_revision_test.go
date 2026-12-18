@@ -10,12 +10,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// opened is manifests with the connections of fixed bindings and the definitions at older
-// revisions, and a failure for each read a test makes fail. Only a read of a fixed binding's
-// connection fails.
+// opened is manifests plus the connections of fixed bindings and the definitions at older
+// revisions. A test sets a failure for each read that should fail. Only a read of a fixed
+// binding's connection fails.
 type opened struct {
 	manifests
-	// older are definitions by revision, of any connector id.
+	// older maps a revision to its definition, whatever the connector id.
 	older                        map[int]core.Manifest
 	connections                  map[string]store.ConnectorConnection
 	connectionErr, definitionErr error
@@ -70,14 +70,14 @@ func customers() store.ConnectorBinding {
 	return store.ConnectorBinding{Name: "customers", ConnectorID: "vault", Tools: []store.ToolGrant{{Name: "lookup"}}}
 }
 
-// crmOn is a fixed binding of crm to the connection with id, granting echo at the digest
-// posting lists it at.
+// crmOn is a fixed binding of crm to the connection with id. It grants echo at the digest that
+// posting lists for echo.
 func crmOn(id string) store.ConnectorBinding {
 	return crmPinned(id, posting)
 }
 
-// crmPinned is crmOn granting echo at the digest manifest lists it at, or by name for a manifest
-// with no source.
+// crmPinned is crmOn with echo granted at the digest manifest lists for it. When manifest has no
+// source, it grants echo by name.
 func crmPinned(id string, manifest core.Manifest) store.ConnectorBinding {
 	var digest string
 	if len(manifest.ToolSources) > 0 {
@@ -94,7 +94,8 @@ func onRevision(connector string, revision int) store.ConnectorConnection {
 	return store.ConnectorConnection{ID: "c1", ConnectorID: connector, DefinitionRevision: revision}
 }
 
-// crmRefusal is the refusal of customers beside a crm that sends out, with crm named as named.
+// crmRefusal is the message that refuses customers beside a crm that sends out. named is how the
+// message names crm.
 func crmRefusal(named string) string {
 	return `connector binding "customers" binds "vault", whose tools read private data, and ` + named +
 		` can send data out with no person's approval: take them out of this config, or add to each binding's ` +
@@ -143,8 +144,8 @@ func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	}
 }
 
-// Control: a binding whose connection is gone, or a session binding, which has none before a
-// session picks one, is weighed at the latest revision alone.
+// Control: a binding whose connection is gone is weighed at the latest revision only. So is a
+// session binding, which has no connection before a session picks one.
 func (s *SensitiveSuite) TestABindingWithNoKnownConnectionIsWeighedAtTheLatestRevision() {
 	session := crmOn("")
 	session.Connection = store.ConnectionBinding{Type: "session"}
@@ -162,8 +163,8 @@ func (s *SensitiveSuite) TestABindingWithNoKnownConnectionIsWeighedAtTheLatestRe
 	}
 }
 
-// A sensitive connector in one agent makes each other agent's bindings weighed at their
-// connections' revisions too, each binding of each agent.
+// A sensitive connector in one agent makes the rule weigh every binding of every other agent at
+// its connection's revision too.
 func (s *SensitiveSuite) TestAGraphWeighsEachAgentsBindingAtItsConnectionsRevision() {
 	reads := crmOn("c0")
 	reads.Name = "reads"
@@ -182,8 +183,8 @@ func (s *SensitiveSuite) TestAGraphWeighsEachAgentsBindingAtItsConnectionsRevisi
 		`"second"'s "crm" echo`, message)
 }
 
-// A wildcard refused at its connection's revision is offered only the tools that read at that
-// revision and at the latest one. At the latest revision an http tool granted by name pins no
+// A refusal of a wildcard at its connection's revision offers only the tools that read at that
+// revision and at the latest one. At the latest revision, an http tool granted by name pins no
 // digest, so peek may send there.
 func (s *SensitiveSuite) TestAWildcardRefusedAtAnOlderRevisionIsOfferedToolsThatReadAtBoth() {
 	latest := core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Outbound: new(false),
@@ -223,8 +224,8 @@ func (s *SensitiveSuite) TestAFailedReadOfAnOpenedRevisionIsReturned() {
 	}
 }
 
-// Nothing more is read for a config with no sensitive connector, nor a definition for a
-// connection on the latest revision, so the failures below are never met.
+// A config with no sensitive connector reads nothing more, and a connection on the latest
+// revision needs no extra definition, so the failures set below never happen.
 func (s *SensitiveSuite) TestNothingMoreIsReadWithoutASensitiveConnectorOrAnOlderRevision() {
 	failed := errors.New("store: connector connection: connection refused")
 	for name, c := range map[string]struct {

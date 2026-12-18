@@ -10,9 +10,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// connectorReads is what the sensitive check of a session reads: the latest definitions, and the
-// connection each binding opens. It keeps each connection it read, so the open that follows
-// opens the connection the check weighed and reads it only once.
+// connectorReads holds what a session's sensitive check reads: the latest definitions and the
+// connection each binding opens. It keeps each connection it reads, so the open that follows opens
+// the same connection and reads it only once.
 type connectorReads struct {
 	store.Definitions
 	manager *Manager
@@ -130,10 +130,10 @@ func (s Spec) connectorConfig() store.AgentConfig {
 		Sandbox: store.AgentSandbox{Provider: s.Sandbox, Options: s.SandboxOptions}}
 }
 
-// loginReads judges spec's config again before a login opens binding on connectionID, since
-// the check when the session opened did not know that connection. The config's other bindings
-// use the connections the session named. It returns the reads the open goes on with, or the
-// rule's refusal, which leaves the login waiting as a connection the session cannot use does.
+// loginReads judges spec's config again before a login opens binding on connectionID, since the
+// check at session start did not know that connection. The other bindings use the connections the
+// session named. It returns the reads the open goes on with. If the rule refuses, it returns that
+// refusal and the login keeps waiting, as it does for a connection the session cannot use.
 func (m *Manager) loginReads(ctx context.Context, spec Spec, latest latestDefinitions, binding store.ConnectorBinding,
 	connectionID string) (*connectorReads, error) {
 	selected := map[string]string{}

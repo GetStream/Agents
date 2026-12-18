@@ -119,8 +119,8 @@ type exposure struct {
 	readOnly  []string
 }
 
-// latestDefinitions are the latest definitions of one config's bindings, in the order of its
-// bindings, nil for a binding whose connector has none, and its sensitive binding.
+// latestDefinitions holds the latest definition of each binding of one config, in binding order
+// (nil when the connector has none), and the config's sensitive binding.
 type latestDefinitions struct {
 	definitions []*store.ConnectorDefinition
 	sensitive   *store.ConnectorBinding
@@ -146,9 +146,9 @@ func latestOf(ctx context.Context, definitions store.Definitions, customerID str
 	return latest, nil
 }
 
-// exposureOf weighs each binding at its connector's latest revision. With opened set, a binding
-// that sends nothing out there is weighed again at the revision its connection is on, since a
-// session opens it at that revision.
+// exposureOf weighs each binding at its connector's latest revision. When opened is set, it weighs
+// a binding that sends nothing out there again at its connection's revision, since a session opens
+// the binding at that revision.
 func exposureOf(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
 	latest latestDefinitions, opened bool) (exposure, error) {
 	found := exposure{sensitive: latest.sensitive}
@@ -214,7 +214,8 @@ func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.Conn
 
 // openedDefinition returns the definition of the revision a binding's connection is on, when that
 // revision does not read as the latest (core.Manifest.ReadsAsConnection). One that does differs
-// only in fields the rule reads from the latest revision, such as outbound and read_only_tools.
+// only in fields no connection reads from its own revision, such as outbound and read_only_tools,
+// which the rule reads from the latest revision.
 // It returns none when no connection is known, when the connection belongs to another connector,
 // or when that revision has no definition, since a session opens none of these.
 func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
@@ -267,10 +268,10 @@ func bindingSendsOut(binding store.ConnectorBinding, manifest core.Manifest) ([]
 	return unheld, len(unheld) > 0
 }
 
-// readOnlyInstead lists, in manifest order, the read-only tools a binding with a wildcard could grant
-// by name instead, or none when the binding has no wildcard. The CLI syncs an agent.yaml entry
-// with no tools list as "*", a wildcard. The tools come from the first manifest, and each one
-// sends nothing out at every manifest given.
+// readOnlyInstead lists, in manifest order, the read-only tools that a binding with a wildcard could
+// grant by name instead. It lists none when the binding has no wildcard. The CLI syncs an agent.yaml
+// entry with no tools list as "*", which is a wildcard. The names come from the first manifest, and
+// a name is listed only if it sends nothing out at every manifest given.
 func readOnlyInstead(binding store.ConnectorBinding, unheld []string, manifests ...core.Manifest) []string {
 	if binding.ToolPatterns == nil || !slices.ContainsFunc(unheld, hasWildcard) {
 		return nil

@@ -504,9 +504,9 @@ func (s *ConnectorLoginSuite) TestAConnectionOnAnOutdatedRevisionStillOpens() {
 }
 
 // TestALoginIsJudgedAtTheRevisionOfTheConnectionItOpens: the session opened before alice had a
-// crm connection, so the sensitive rule weighed crm at its latest revision, which sends nothing
-// out. She then connects one on revision 1, whose mcp source may send. The login does not open
-// crm on it, as for any connection the session cannot use, and the call is not run.
+// crm connection, so the rule weighed crm at its latest revision, which sends nothing out. She
+// then connects one on revision 1, whose mcp source may send. The login does not open crm on that
+// connection, as for any connection the session cannot use, and the call does not run.
 func (s *ConnectorLoginSuite) TestALoginIsJudgedAtTheRevisionOfTheConnectionItOpens() {
 	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
 	d, logged := s.openBesideVault(nil)
@@ -521,8 +521,8 @@ func (s *ConnectorLoginSuite) TestALoginIsJudgedAtTheRevisionOfTheConnectionItOp
 }
 
 // TestAConsentOnAConnectionWhoseRevisionSendsOutDoesNotOpenTheLogin: alice has two connected
-// crm connections, so the session implied neither, and she consents on a third, on revision 1.
-// The hand-back judges that connection, not one the session would imply.
+// crm connections, so the session implied neither. She consents on a third, on revision 1. The
+// login judges that third connection, not one the session would imply.
 func (s *ConnectorLoginSuite) TestAConsentOnAConnectionWhoseRevisionSendsOutDoesNotOpenTheLogin() {
 	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
 	s.connection("alice", "primary")
@@ -570,7 +570,7 @@ func (s *ConnectorLoginSuite) TestALoginWhoseConnectionCannotBeReadLogsWhy() {
 }
 
 // TestALoginOnTheLatestRevisionBesideASensitiveConnectorOpens: a connection on the latest
-// revision, which sends nothing out, opens as it did before the rule read revisions.
+// revision sends nothing out, so the login opens.
 func (s *ConnectorLoginSuite) TestALoginOnTheLatestRevisionBesideASensitiveConnectorOpens() {
 	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
 	d, _ := s.openBesideVault(nil)
@@ -597,10 +597,10 @@ func (s *ConnectorLoginSuite) TestALoginOnAnOlderRevisionThatOnlyReadsOpens() {
 	s.Equal("primary", said)
 }
 
-// TestALoginWeighsTheOtherBindingsOnTheConnectionsTheSessionNamed: notes is on the connection
-// the session named, on its latest revision. That one then needs reauthorization, so alice's
-// only connected notes connection is one on revision 1, which may send. The login weighs notes
-// on the named one, as the session did, and opens crm.
+// TestALoginWeighsTheOtherBindingsOnTheConnectionsTheSessionNamed: notes is on the connection the
+// session named, on its latest revision. That connection then needs reauthorization, so alice's
+// only connected notes connection is on revision 1, which may send. The login weighs notes on the
+// named connection, as the session did, and opens crm.
 func (s *ConnectorLoginSuite) TestALoginWeighsTheOtherBindingsOnTheConnectionsTheSessionNamed() {
 	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
 	crm := s.connectorID
@@ -687,8 +687,8 @@ func (s *ConnectorLoginSuite) TestANamedConnectionTheSessionCannotOpenIsNotWeigh
 	}
 }
 
-// sensitiveTenant moves the test to a new tenant, whose crm connector's revision 1 is first and
-// whose latest revision 2 has an mcp source that sends nothing out, beside vaultConnector.
+// sensitiveTenant moves the test to a new tenant. There crm has first as revision 1, and its
+// latest revision 2 has an mcp source that sends nothing out. vaultConnector sits beside it.
 func (s *ConnectorLoginSuite) sensitiveTenant(first string) {
 	s.customerID = "connectors-" + uuid.NewString()
 	for _, yaml := range []string{first, s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
@@ -696,8 +696,9 @@ func (s *ConnectorLoginSuite) sensitiveTenant(first string) {
 	}
 }
 
-// openBesideVault opens alice's session of crm, waiting for her login, a binding of the vault
-// and more, choosing chosen. It returns the session and its log.
+// openBesideVault opens alice's session of crm, which waits for her login, beside a binding of the
+// vault and the bindings in more. chosen are the connections the session names, by alias. It
+// returns the session and its log.
 func (s *ConnectorLoginSuite) openBesideVault(chosen map[string]string, more ...store.ConnectorBinding) (*dispatcher, *bytes.Buffer) {
 	if s.begun.AuthorizationID == "" {
 		s.begun = Consent{ConnectionID: "unused", AuthorizationID: "attempt-alice", Name: "CRM"}

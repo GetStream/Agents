@@ -13,8 +13,8 @@ import (
 )
 
 // TestTheSensitiveCheckReadsTheConnectionEachBindingOpens: the check is given the connection
-// openBinding would open. The parent's own session binding uses the connection the session
-// named, a child's the caller's only connected one, as the child's own session implies it.
+// openBinding would open now. The parent's own session binding uses the connection the session
+// named. A child's uses the caller's only connected one, since the child's session implies it.
 func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindingOpens() {
 	only, named := s.connection("alice", "primary"), s.connection("alice", "secondary")
 	s.setState(named, func(state *core.CredentialState) { state.Status = store.ConnectionPending })
