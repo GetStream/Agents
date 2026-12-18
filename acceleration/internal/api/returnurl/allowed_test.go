@@ -178,6 +178,6 @@ func (s *AllowedSuite) TestAnEntryOfOneByteOverTheLimitIsRefused() {
 // A host the sender writes with a letter that folds to an ASCII one only under Unicode rules is
 // another host (U+017F is the long s).
 func (s *AllowedSuite) TestAnAppSchemeHostThatOnlyUnicodeCaseFoldingEqualsIsAnotherHost() {
-	s.assertMatch("com.example.app://sign-in.example/x", "com.example.app://SIGN-IN.example/x")
-	s.assertNoMatch([]string{"com.example.app://sign-in.example/x"}, "com.example.app://\u017fign-in.example/x")
+	s.assertMatch("com.example.app://azones.example/x", "com.example.app://AZONES.example/x")
+	s.assertNoMatch([]string{"com.example.app://azones.example/x"}, "com.example.app://azone\u017f.example/x")
 }
