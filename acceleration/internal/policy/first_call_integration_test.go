@@ -4,6 +4,8 @@ package policy
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -146,4 +148,32 @@ func (s *PolicySuite) TestAReservationOnAnAccountUnreadForMaxStaleFollowsTheTier
 
 	s.Require().ErrorIs(err, ErrNoCredits)
 	s.Equal(errUnreadable.Error(), err.Error())
+}
+
+// First calls that arrive together share one wait: none of them waits past FirstRead.
+func (s *PolicySuite) TestFirstCallsThatArriveTogetherShareOneWait() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	const calls = 8
+	spends := make(chan error, calls)
+	started := time.Now()
+	var wg sync.WaitGroup
+	for range calls {
+		wg.Go(func() {
+			admitted, err := enforcer.Admit(s.ctx, ownerOf(s.app))
+			spends <- errors.Join(err, admitted.Spend)
+		})
+	}
+	wg.Wait()
+	close(spends)
+
+	s.Less(time.Since(started), defaultFirstRead+300*time.Millisecond)
+	for spend := range spends {
+		s.Require().ErrorIs(spend, ErrNoCredits)
+		s.Equal(errUnreadable.Error(), spend.Error())
+	}
+	s.LessOrEqual(enforcer.front.standings.Load(), int64(2), "the money loop's read and one live read, not one each")
 }
