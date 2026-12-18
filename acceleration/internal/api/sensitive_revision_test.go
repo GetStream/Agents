@@ -347,6 +347,22 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveChe
 	s.Equal(http.StatusInternalServerError, status)
 }
 
+// TestAFailedReadOfTheLatestRevisionAfterTheConnectionFailsAConfigWrite: the config write's check
+// reads the latest definition again to see which owner it takes, once it has read the fixed
+// connection. A failed read fails the write, and the earlier reads of it pass.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheLatestRevisionAfterTheConnectionFailsAConfigWrite() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	s.setConnection(connection, "status", store.ConnectionConnected)
+	s.failQueriesAfter(`FROM "connector_definitions" AS "cd"`, 5, 1)
+
+	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
+			sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
 // TestAFailedReadOfTheBrokenRevisionsAtTheSensitiveCheckFailsAConfigWrite: the config write's
 // check reads whether the connection's revision is marked broken, and a failed read fails the
 // write.
