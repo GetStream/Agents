@@ -394,7 +394,7 @@ func (s *RefusedAttemptsSuite) TestTooLowACreditBalanceOnTheLastKeyIsHandedBackW
 	s.Equal(map[string]float64{"400": 2}, s.counted(p.keyVars[0]))
 }
 
-// A 400 for the request itself says nothing of the key, which stays in turn.
+// A 400 about the request itself says nothing about the key, so the key stays in turn.
 func (s *RefusedAttemptsSuite) TestAnotherBadRequestIsHandedBackAtOnceAndCountsNoRefusal() {
 	p := s.pool("badrequest")
 	s.answerWith(http.StatusBadRequest, anthropicBadRequestBody, p.keys[0])
@@ -408,8 +408,8 @@ func (s *RefusedAttemptsSuite) TestAnotherBadRequestIsHandedBackAtOnceAndCountsN
 	s.Empty(s.counted(p.keyVars[0]))
 }
 
-// The body of a 401 or 403 that says the credit is too low is no Anthropic refusal, and leaves
-// the key in turn.
+// Anthropic sends its low-credit text only with a 400. A 401 or 403 with the same text leaves the
+// key in turn.
 func (s *RefusedAttemptsSuite) TestTheLowCreditTextOnAnotherStatusDoesNotRestTheKey() {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		s.Run(strconv.Itoa(status), func() {

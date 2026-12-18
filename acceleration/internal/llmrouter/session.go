@@ -317,7 +317,8 @@ func vendorHost(provider Provider) string {
 	return ""
 }
 
-// unwrapped is the provider the router's Started wrapped, which is the one that says what it can.
+// unwrapped is the provider inside the router's Started wrapper. Only that provider has the
+// optional methods, such as Host.
 func unwrapped(provider Provider) any {
 	if wrapped, ok := provider.(started); ok {
 		return wrapped.LLM

@@ -119,7 +119,7 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAdmissionMissedIt() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
 	enforcer.front.stalled.Store(true)
-	// A stalled call ends only when the front lets it go, so the front can close.
+	// The front cannot close while a call is stalled, so the test releases it.
 	defer enforcer.front.stalled.Store(false)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 

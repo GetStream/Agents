@@ -764,7 +764,7 @@ func (m *money) keepStanding(key string, standing usage.Standing, readFrom, land
 // work for lack of credit, so a grant or top-up that landed since the last pass admits at once.
 // Only a read asked at or after since, when the admission began, can have seen credit that
 // landed before it: a read asked earlier is waited out and the next one asked. Concurrent
-// admissions share a read, and a stalled usage service costs at most one wait of wait.
+// admissions share a read, and a stalled usage service costs at most one such wait.
 func (m *money) recheckBalance(ctx context.Context, key string, since time.Time, wait time.Duration) bool {
 	if m.settings.Usage == nil || !billed(key) || m.ctx == nil {
 		return false
