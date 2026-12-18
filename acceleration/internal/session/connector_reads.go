@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -74,12 +76,8 @@ func (r *connectorReads) selection(ctx context.Context, config store.AgentConfig
 	return id, err
 }
 
-// connection is the live connection with id, read once for the check and the open. A login opens
-// a binding with no check, so it has no reads and reads the connection each time.
+// connection is the live connection with id, read once for the check and the open.
 func (r *connectorReads) connection(ctx context.Context, connections *store.ConnectorConnections, customerID, id string) (store.ConnectorConnection, error) {
-	if r == nil {
-		return connections.Get(ctx, customerID, id)
-	}
 	if connection, kept := r.connections[id]; kept {
 		return connection, nil
 	}
@@ -92,8 +90,33 @@ func (r *connectorReads) connection(ctx context.Context, connections *store.Conn
 
 // latestManifest is the latest manifest of a connector the session binds.
 func (r *connectorReads) latestManifest(connectorID string) core.Manifest {
-	if r == nil {
-		return core.Manifest{}
-	}
 	return r.latest[connectorID].Manifest
+}
+
+// connectorConfig is the part of spec's agent config that the sensitive rule judges.
+func (s Spec) connectorConfig() store.AgentConfig {
+	return store.AgentConfig{ID: s.ConfigID, Connectors: s.ConnectorBindings,
+		Sandbox: store.AgentSandbox{Provider: s.Sandbox, Options: s.SandboxOptions}}
+}
+
+// loginReads judges spec's config again before a login opens binding on connectionID, since
+// the check when the session opened did not know that connection. The config's other bindings
+// use the connections the session named. It returns the reads the open goes on with, or the
+// rule's refusal, which leaves the login waiting as a connection the session cannot use does.
+func (m *Manager) loginReads(ctx context.Context, spec Spec, latest latestDefinitions, binding store.ConnectorBinding,
+	connectionID string) (*connectorReads, error) {
+	selected := map[string]string{}
+	for _, selection := range spec.ConnectorSelections {
+		selected[selection.Name] = selection.ConnectionID
+	}
+	selected[binding.Name] = connectionID
+	reads := m.connectorReads(spec, latest, latest, selected)
+	message, ok, err := sensitive.ConfigComplaint(ctx, reads, spec.CustomerID, spec.connectorConfig())
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, stack.Wrap(connectorSetup(errors.New(message)))
+	}
+	return reads, nil
 }

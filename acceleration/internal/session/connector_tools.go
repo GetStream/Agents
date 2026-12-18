@@ -187,8 +187,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	config := store.AgentConfig{ID: spec.ConfigID, Connectors: spec.ConnectorBindings,
-		Sandbox: store.AgentSandbox{Provider: spec.Sandbox, Options: spec.SandboxOptions}}
+	config := spec.connectorConfig()
 	reads := m.connectorReads(*spec, latest, latest, selected)
 	if message, ok, err := sensitive.ConfigComplaint(ctx, reads, spec.CustomerID, config); err != nil {
 		return nil, nil, nil, err
@@ -231,7 +230,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		}
 		m.logger.Warn("opening the session without a connector", "connector", binding.Name, "reason", reason)
 		unavailable = append(unavailable, ConnectorUnavailable{Name: binding.Name, ConnectorID: binding.ConnectorID, Reason: reason})
-		if !m.offerLogin(ctx, *spec, binding, reason, selection, d) {
+		if !m.offerLogin(ctx, *spec, binding, reason, selection, latest, d) {
 			continue
 		}
 		if err := m.lateGrant(opening, *spec, binding, d); err != nil {

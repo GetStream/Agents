@@ -101,6 +101,9 @@ type logins struct {
 	waits func(callID string) bool
 	// open is Manager.openBinding, which opens a binding once its connection is usable.
 	open func(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string, reads *connectorReads, d *dispatcher) (string, error)
+	// check is Manager.loginReads, which judges the config with the login's connection before
+	// open opens it.
+	check func(ctx context.Context, spec Spec, binding store.ConnectorBinding, connectionID string) (*connectorReads, error)
 	// implied is Manager.impliedSelection: the caller's one connected connection, which a login
 	// with none chosen opens on once the person has connected one outside the conversation.
 	implied func(ctx context.Context, spec Spec, binding store.ConnectorBinding) (string, error)
@@ -178,7 +181,8 @@ func (w *logins) waiting(alias string) (*login, bool) {
 // offerLogin makes binding a login of d when reason is one a login fixes, the binding is the
 // caller's to choose, it is optional, and the session has a conversation to ask in. It
 // reports whether it did. selection is the connection chosen, empty for none.
-func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.ConnectorBinding, reason, selection string, d *dispatcher) bool {
+func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.ConnectorBinding, reason, selection string,
+	latest latestDefinitions, d *dispatcher) bool {
 	if m.options.Connectors.Consents == nil || m.options.Connectors.Transports == nil || !spec.PersistConversation ||
 		binding.Required || binding.Connection.Type != selectionSession || !slices.Contains(loginReasons, reason) {
 		return false
@@ -187,6 +191,9 @@ func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.Conne
 		watching, stop := context.WithCancel(context.WithoutCancel(ctx))
 		d.logins = &logins{byAlias: map[string]*login{}, consents: m.options.Connectors.Consents,
 			open: m.openBinding, implied: m.impliedSelection, finished: m.ConnectorConsentFinished,
+			check: func(ctx context.Context, spec Spec, binding store.ConnectorBinding, connectionID string) (*connectorReads, error) {
+				return m.loginReads(ctx, spec, latest, binding, connectionID)
+			},
 			watching: watching, stopWatching: stop, poll: m.options.Connectors.LoginPoll, logger: m.logger}
 	}
 	d.logins.byAlias[binding.Name] = &login{binding: binding, connectionID: selection,
@@ -409,7 +416,12 @@ func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID strin
 	// while the tools are listed names this session, whether the turn or the consent's
 	// callback asked for it.
 	// A login opens a session binding, and the session's open already checked its owner.
-	reason, err := d.logins.open(d.correlated(ctx), d.spec, l.binding, connectionID, nil, opened)
+	ctx = d.correlated(ctx)
+	reason := ""
+	reads, err := d.logins.check(ctx, d.spec, l.binding, connectionID)
+	if err == nil {
+		reason, err = d.logins.open(ctx, d.spec, l.binding, connectionID, reads, opened)
+	}
 	// A granted tool whose schema changed is left out, and the binding opens with the rest, as
 	// it does when the session opens: no login brings that tool back, so asking again would
 	// only loop until the consent expires.

@@ -503,6 +503,141 @@ func (s *ConnectorLoginSuite) TestAConnectionOnAnOutdatedRevisionStillOpens() {
 	s.Empty(unavailable)
 }
 
+// TestALoginIsJudgedAtTheRevisionOfTheConnectionItOpens: the session opened before alice had a
+// crm connection, so the sensitive rule weighed crm at its latest revision, which sends nothing
+// out. She then connects one on revision 1, whose mcp source may send. The login does not open
+// crm on it, as for any connection the session cannot use, and the call is not run.
+func (s *ConnectorLoginSuite) TestALoginIsJudgedAtTheRevisionOfTheConnectionItOpens() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+	d, logged := s.openBesideVault(nil)
+
+	s.revision = 1
+	s.connection("alice", "primary")
+	told, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Contains(told, `"status":"authorization_required"`)
+	s.Contains(logged.String(), `connector binding \"crm\" (its connection uses revision 1 of \"custom_crm\")`)
+}
+
+// TestAConsentOnAConnectionWhoseRevisionSendsOutDoesNotOpenTheLogin: alice has two connected
+// crm connections, so the session implied neither, and she consents on a third, on revision 1.
+// The hand-back judges that connection, not one the session would imply.
+func (s *ConnectorLoginSuite) TestAConsentOnAConnectionWhoseRevisionSendsOutDoesNotOpenTheLogin() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+	s.connection("alice", "primary")
+	s.connection("alice", "secondary")
+	s.revision = 1
+	mine := s.pending("alice", "primary")
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, _ := s.openBesideVault(nil)
+	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Require().Contains(asked, `"status":"authorization_required"`)
+
+	s.connect(mine, "primary")
+	_, opened, _ := d.loginFinished(s.ctx, "attempt-alice", mine)
+
+	s.False(opened)
+}
+
+// TestALoginOnTheLatestRevisionBesideASensitiveConnectorOpens: a connection on the latest
+// revision, which sends nothing out, opens as it did before the rule read revisions.
+func (s *ConnectorLoginSuite) TestALoginOnTheLatestRevisionBesideASensitiveConnectorOpens() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+	d, _ := s.openBesideVault(nil)
+
+	s.revision = 2
+	s.connection("alice", "primary")
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Equal("primary", said)
+}
+
+// TestALoginOnAnOlderRevisionThatOnlyReadsOpens: revision 1 lists whoami in read_only_tools, so
+// a connection on it sends nothing out either, and the login opens.
+func (s *ConnectorLoginSuite) TestALoginOnAnOlderRevisionThatOnlyReadsOpens() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1) + "    read_only_tools: [whoami]\n")
+	d, _ := s.openBesideVault(nil)
+
+	s.revision = 1
+	s.connection("alice", "primary")
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Equal("primary", said)
+}
+
+// TestALoginWeighsTheOtherBindingsOnTheConnectionsTheSessionNamed: notes is on the connection
+// the session named, on its latest revision. That one then needs reauthorization, so alice's
+// only connected notes connection is one on revision 1, which may send. The login weighs notes
+// on the named one, as the session did, and opens crm.
+func (s *ConnectorLoginSuite) TestALoginWeighsTheOtherBindingsOnTheConnectionsTheSessionNamed() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+	crm := s.connectorID
+	s.connectorID = "custom_notes"
+	for _, yaml := range []string{s.crmManifest(s.connectorID, 1), s.quietCRM(s.connectorID, 2)} {
+		s.revise(yaml)
+	}
+	s.revision = 1
+	s.connection("alice", "secondary")
+	s.revision = 2
+	named := s.connection("alice", "primary")
+	notes := s.chosen("notes", "whoami")
+	s.connectorID = crm
+	d, _ := s.openBesideVault(map[string]string{"notes": named}, notes)
+	s.setState(named, func(state *core.CredentialState) { state.Status = store.ConnectionNeedsReauthorization })
+
+	s.connection("alice", "primary")
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Equal("primary", said)
+}
+
+// sensitiveTenant moves the test to a new tenant, whose crm connector's revision 1 is first and
+// whose latest revision 2 has an mcp source that sends nothing out. Its custom_vault connector
+// is sensitive.
+func (s *ConnectorLoginSuite) sensitiveTenant(first string) {
+	s.customerID = "connectors-" + uuid.NewString()
+	vault := strings.Replace(s.quietCRM("custom_vault", 1), "name: CRM", "name: Vault\nsensitive: true", 1)
+	for _, yaml := range []string{first, s.quietCRM(s.connectorID, 2), vault} {
+		s.revise(yaml)
+	}
+}
+
+// openBesideVault opens alice's session of crm, waiting for her login, a binding of the vault
+// and more, choosing chosen. It returns the session and its log.
+func (s *ConnectorLoginSuite) openBesideVault(chosen map[string]string, more ...store.ConnectorBinding) (*dispatcher, *bytes.Buffer) {
+	if s.begun.AuthorizationID == "" {
+		s.begun = Consent{ConnectionID: "unused", AuthorizationID: "attempt-alice", Name: "CRM"}
+	}
+	vault := store.ConnectorBinding{Name: "customers", ConnectorID: "custom_vault",
+		Connection: store.ConnectionBinding{Type: selectionSession}, Tools: grants("whoami")}
+	manager := s.managerWith(fixtureRequestTimeout)
+	var logged bytes.Buffer
+	manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	config := s.config(append([]store.ConnectorBinding{s.chosen("crm", "whoami"), vault}, more...)...)
+	d, tools, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(config, "alice", chosen)))
+	s.Require().NoError(err)
+	s.Require().Contains(names(tools), "crm__call_tool", "crm waits for a login")
+	return d, &logged
+}
+
+// quietCRM is crmManifest whose mcp source sends nothing out.
+func (s *ConnectorLoginSuite) quietCRM(id string, revision int) string {
+	return strings.Replace(s.crmManifest(id, revision), "    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", 1)
+}
+
+// revise stores yaml as a revision of a connector of the test's tenant.
+func (s *ConnectorLoginSuite) revise(yaml string) {
+	manifest, err := core.ParseManifest([]byte(yaml))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+	s.Require().NoError(err)
+}
+
 // seedCRM seeds the test's connector as a built-in at revision, with more manifest YAML in
 // extra, as a router start with that file does.
 func (s *ConnectorLoginSuite) seedCRM(revision int, extra string) {
