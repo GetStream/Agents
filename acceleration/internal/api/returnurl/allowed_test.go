@@ -40,7 +40,8 @@ func (s *AllowedSuite) assertNoMatch(entries []string, sent ...string) {
 
 func (s *AllowedSuite) TestAnHTTPSURLMatchesWhateverTheCaseOfItsHostItsDefaultPortOrItsQuery() {
 	s.assertMatch("https://app.example/connected",
-		"https://app.example/connected", "https://APP.example:443/connected?x=1", "https://app.example/connected?")
+		"https://app.example/connected", "https://APP.example:443/connected?x=1", "https://app.example/connected?",
+		"https://app.example/connected?next=%2Fhome")
 	s.assertMatch("https://app.example:443/connected", "https://app.example/connected")
 }
 
@@ -114,7 +115,8 @@ func (s *AllowedSuite) TestEntriesThatAReturnURLMayBeAreAccepted() {
 		"https://app.example/connected", "https://app.example:8443/connected", "https://app.example/app/*",
 		"https://app.example/*", "https://app.example", "http://localhost/callback", "http://127.0.0.1:8080/callback",
 		"http://[::1]/callback", "com.example.app:/connected", "com.example.app://sign-in", "com.example.app:connected",
-		"com.example.app:/connectors/*", "https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/*")) + "/*",
+		"com.example.app:/connectors/*", "https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/*")-1) + "/*",
+		"https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/")),
 	} {
 		s.NoError(CheckEntry(entry), entry)
 	}
@@ -161,4 +163,21 @@ func (s *AllowedSuite) TestAnEntryThatNoReturnURLMayBeIsRefusedWithTheReasonOfCh
 		s.EqualError(CheckEntry(entry), reason.Error(), entry)
 	}
 	s.EqualError(CheckEntry("https://app.example/"+strings.Repeat("a", MaxBytes)+"/*"), Check("https://app.example/"+strings.Repeat("a", MaxBytes)+"/").Error())
+}
+
+func (s *AllowedSuite) TestAnEntryOfOneByteOverTheLimitIsRefused() {
+	for _, entry := range []string{
+		"https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/*")) + "/*",
+		"https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/")+1),
+	} {
+		s.Require().Len(entry, MaxBytes+1)
+		s.EqualError(CheckEntry(entry), "must have 2048 bytes or fewer")
+	}
+}
+
+// A host the sender writes with a letter that folds to an ASCII one only under Unicode rules is
+// another host (U+017F is the long s).
+func (s *AllowedSuite) TestAnAppSchemeHostThatOnlyUnicodeCaseFoldingEqualsIsAnotherHost() {
+	s.assertMatch("com.example.app://sign-in.example/x", "com.example.app://SIGN-IN.example/x")
+	s.assertNoMatch([]string{"com.example.app://sign-in.example/x"}, "com.example.app://\u017fign-in.example/x")
 }

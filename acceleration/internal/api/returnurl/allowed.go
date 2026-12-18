@@ -16,6 +16,9 @@ func CheckEntry(entry string) error {
 	if strings.Contains(base, "*") {
 		return errors.New("must not have * except in a final /*")
 	}
+	if len(entry) > MaxBytes {
+		return errTooLong()
+	}
 	if err := Check(base); err != nil {
 		return err
 	}
@@ -57,7 +60,7 @@ func Allowed(entries []string, raw string) bool {
 func matches(entry string, sent *url.URL) bool {
 	base, prefix := splitEntry(entry)
 	listed, err := url.Parse(base)
-	if err != nil || listed.Scheme != sent.Scheme || !strings.EqualFold(listed.Hostname(), sent.Hostname()) ||
+	if err != nil || listed.Scheme != sent.Scheme || asciiLower(listed.Hostname()) != asciiLower(sent.Hostname()) ||
 		!samePort(listed, sent) {
 		return false
 	}
@@ -65,6 +68,17 @@ func matches(entry string, sent *url.URL) bool {
 		return strings.HasPrefix(escapedPathOf(sent), escapedPathOf(listed))
 	}
 	return escapedPathOf(sent) == escapedPathOf(listed)
+}
+
+// asciiLower lowers only A to Z: a host name is the same whatever its ASCII case, and a letter
+// outside ASCII is never the same as an ASCII one.
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // samePort reports whether two URLs of one scheme name the same port.
