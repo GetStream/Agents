@@ -496,6 +496,128 @@ func (s *ConnectorEndpointSuite) TestAFailedReadOfTheStoredEndpointIsAFailureAnd
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
+// TestAnUpdateWithoutTheEndpointTriesNoServerWhenAnotherWriteMovesTheEndpoint: the kept endpoint is
+// the stored one, so the router never tries it. Had it tried the old URL after another write moved
+// the endpoint, its refusal would have shown that URL to a caller that never sent it.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointTriesNoServerWhenAnotherWriteMovesTheEndpoint() {
+	id := s.storedAt("https://8.8.8.8/dead/tok_hidden")
+	moved := s.writesBetween(id, s.body(id, "https://8.8.8.8/mcp"))
+	sent := s.withoutEndpoint(id)
+	sent["description"] = "Looks up our customers."
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", sent)
+
+	s.Equal(http.StatusOK, *moved)
+	s.Equal(http.StatusConflict, status, string(payload))
+	s.NotContains(string(payload), "tok_hidden")
+	s.Equal("https://8.8.8.8/mcp", s.storedEndpoint(id))
+}
+
+// TestAnUpdateWithoutTheEndpointAfterAnotherWriteMovedItIsAConflict: storing the update would move
+// the endpoint back to the URL the update read, which the other write replaced.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWriteMovedItIsAConflict() {
+	id := s.connector(countedEndpoint)
+	moved := s.writesBetween(id, s.body(id, "https://8.8.8.8/moved"))
+
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
+
+	s.Equal(http.StatusOK, *moved)
+	s.Equal(http.StatusConflict, status)
+	s.Equal(changedDuringUpdate(id), answered)
+	s.Equal(2, s.revision(id))
+	s.Equal("https://8.8.8.8/moved", s.storedEndpoint(id))
+}
+
+// TestAnUpdateWithoutTheEndpointAfterAnotherWriteChangedTheDescriptionIsAConflict: the update was
+// made from a revision that is no longer the latest, so it is refused even though the endpoint is
+// the same.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWriteChangedTheDescriptionIsAConflict() {
+	id := s.connector(countedEndpoint)
+	other := s.body(id, countedEndpoint)
+	other["description"] = "Finds our customers."
+	described := s.writesBetween(id, other)
+
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
+
+	s.Equal(http.StatusOK, *described)
+	s.Equal(http.StatusConflict, status)
+	s.Equal(changedDuringUpdate(id), answered)
+	var stored Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, &stored))
+	s.Equal(2, stored.Revision)
+	s.Equal("Finds our customers.", stored.Description)
+}
+
+// TestAnUpdateWithoutTheEndpointAfterASyncOfTheSameDefinitionIsStored: a sync that changes nothing
+// stores no revision, so the revision the update read is still the latest.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterASyncOfTheSameDefinitionIsStored() {
+	id := s.connector(countedEndpoint)
+	synced := s.body(id, countedEndpoint)
+	synced["sync_hash"] = "sha256:abc"
+	sync := s.writesBetween(id, synced)
+
+	var updated Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.describedWithoutEndpoint(id), &updated))
+
+	s.Equal(http.StatusOK, *sync)
+	s.Equal(2, updated.Revision)
+	s.Equal("Looks up our customers.", updated.Description)
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
+// TestAnUpdateWithoutTheEndpointAfterADeleteIsAConflictAndTheConnectorStaysDeleted: storing the
+// update would bring back a connector, and its URL, that another request deleted.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteIsAConflictAndTheConnectorStaysDeleted() {
+	id := s.connector(countedEndpoint)
+	deleted := new(int)
+	s.between(id, func() {
+		*deleted = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+id+"?force=true", nil, nil)
+	})
+
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
+
+	s.Equal(http.StatusNoContent, *deleted)
+	s.Equal(http.StatusConflict, status)
+	s.Equal(changedDuringUpdate(id), answered)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil))
+}
+
+// TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateIsAConflict: a connector created again
+// starts at revision 1, as the deleted one did. Its new endpoint still tells it apart.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateIsAConflict() {
+	id := s.connector(countedEndpoint)
+	deleted, created := new(int), new(int)
+	s.between(id, func() {
+		*deleted = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+id+"?force=true", nil, nil)
+		*created = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/moved"), nil)
+	})
+
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
+
+	s.Equal(http.StatusNoContent, *deleted)
+	s.Equal(http.StatusOK, *created)
+	s.Equal(http.StatusConflict, status)
+	s.Equal(changedDuringUpdate(id), answered)
+	s.Equal(1, s.revision(id))
+	s.Equal("https://8.8.8.8/moved", s.storedEndpoint(id))
+}
+
+// TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored is the control for the
+// conflicts above: an update that sends its endpoint is stored as on main, so the last write wins.
+func (s *ConnectorEndpointSuite) TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored() {
+	id := s.connector(countedEndpoint)
+	moved := s.writesBetween(id, s.body(id, "https://8.8.8.8/moved"))
+	sent := s.body(id, countedEndpoint)
+	sent["description"] = "Looks up our customers."
+
+	var updated Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &updated))
+
+	s.Equal(http.StatusOK, *moved)
+	s.Equal(3, updated.Revision)
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
 // updatedBoth stores two connectors at countedEndpoint and updates each with change: the first
 // with the endpoint sent again, the second without it. It returns both answers.
 func (s *ConnectorEndpointSuite) updatedBoth(change func(sent map[string]any)) (resent, left Connector) {
@@ -505,6 +627,48 @@ func (s *ConnectorEndpointSuite) updatedBoth(change func(sent map[string]any)) (
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", withEndpoint, &resent))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", withoutEndpoint, &left))
 	return resent, left
+}
+
+// changedDuringUpdate is the answer to an update without the endpoint of id when another write
+// changed or deleted the connector after the update read it.
+func changedDuringUpdate(id string) ErrorDetail {
+	return ErrorDetail{Message: `the connector with ID "` + id + `" changed during this update: ` +
+		"get the connector and send the update again", Type: ErrorTypeConflict, Code: "conflict",
+		DocURL: "https://getstream.io/agents/docs/api/errors/#conflict"}
+}
+
+// describedWithoutEndpoint is the body of an update of id that changes the description and
+// leaves the endpoint out.
+func (s *ConnectorEndpointSuite) describedWithoutEndpoint(id string) map[string]any {
+	sent := s.withoutEndpoint(id)
+	sent["description"] = "Looks up our customers."
+	return sent
+}
+
+// storedAt stores a connector at endpoint straight in the store, as one whose server or host
+// changed after the router took it. It returns its ID.
+func (s *ConnectorEndpointSuite) storedAt(endpoint string) string {
+	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.CustomManifest(core.CustomConnector{ID: id, Name: "Our CRM", Endpoint: endpoint, Schemes: []string{bearer.Name}})
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return id
+}
+
+// between runs write, another request, while an update of id waits between its read of the
+// stored endpoint and its write: just before the second query that names id.
+func (s *ConnectorEndpointSuite) between(id string, write func()) {
+	s.hangUpOnQuery(id, write)
+	s.failQueriesAfter(id, 1, 1)
+}
+
+// writesBetween is between for another create or update of id that sends body. It returns where
+// the status of that request is set.
+func (s *ConnectorEndpointSuite) writesBetween(id string, body map[string]any) *int {
+	status := new(int)
+	s.between(id, func() { *status = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", body, nil) })
+	return status
 }
 
 // neitherEndpointNorHTTP is the answer to a new custom connector that sets neither endpoint nor http.
