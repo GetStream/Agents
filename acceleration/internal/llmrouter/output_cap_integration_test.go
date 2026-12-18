@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
@@ -256,6 +257,20 @@ func TestACustomersOwnModelIsSentItsDefaultOutputCap(t *testing.T) {
 	session := newSession(claude(t, server), config, owner, money.Recorder(routing.LLM, prices), nil)
 	session.admit = money.Enforcer.Admit
 	t.Cleanup(func() { _ = session.Close() })
+
+	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+	require.NoError(t, err)
+	require.Equal(t, "hi", drain(stream).OutputText)
+	require.Equal(t, []float64{64_000}, server.sentCaps())
+}
+
+// With limits off no tier is read, so Claude is sent its default output cap.
+func TestAnUncappedClaudeResponseIsSentItsDefaultCapWithLimitsOff(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed", func(settings *policy.Settings) { settings.Mode = config.LimitsOff })
+	owner := money.Owner(t, 10_000_000)
+	server := newClaudeServer(t)
+	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
 	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 
