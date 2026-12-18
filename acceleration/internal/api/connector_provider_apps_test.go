@@ -805,11 +805,17 @@ func builtinNotFound(connector string) ErrorDetail {
 }
 
 // internalBuiltin seeds slack_bot under a new id as an internal built-in, which only an app with
-// internal_connectors sees.
+// internal_connectors sees. The test removes it at its end, so a later suite that lists every
+// built-in an internal app sees does not find it.
 func (s *ConnectorProviderAppsSuite) internalBuiltin() string {
 	id := "internal_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	shipped, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
 	seedSlackAs(s.T(), s.store, string(shipped)+internalLine, id, 1, "")
+	s.T().Cleanup(func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"DELETE FROM "+definitionsTable+" WHERE customer_id = '' AND id = ?", id)
+		s.NoError(err)
+	})
 	return id
 }
