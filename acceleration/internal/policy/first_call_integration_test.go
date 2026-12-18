@@ -346,23 +346,39 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 
 // More first calls than one standings call asks about arrive while every batch is being read.
 // The next batch reads one call's worth and leaves the rest to batches of their own, read beside
-// it, so the last standing lands as soon as the first. The money loop's own read is held up, so
-// only the first standings can land in time.
+// it: with the burst gathered behind busy slots, one standings call per chunk is held by the
+// service at the same time. The money loop's own read is held up, so only first standings are
+// read. No wait here is a duration the machine's load can stretch: each step waits for a state.
 func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther() {
-	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Minute })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	s.holdMoneyLoop(enforcer, hold)
-	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
-	slots := cap(enforcer.money.standingSlots)
-	early := s.fundedOnClosedTier(slots)
+	early, burstGate := newStandingsGate(), newStandingsGate()
+	enforcer.front.standingsGate.Store(early)
+	defer early.open()
+	defer burstGate.open()
 	burst := s.fundedOnClosedTier(3*standingsChunk + standingsChunk/2)
 
+	// Each early organization asks once the one before it holds its slot, so every slot is busy.
+	slots := cap(enforcer.money.standingSlots)
+	for i, org := range s.windowOrgs(slots) {
+		enforcer.money.askStanding(org)
+		s.eventually(func() bool { return early.holding.Load() == int64(i+1) }, 10*time.Second, time.Millisecond, "batch %d holds its slot", i)
+	}
 	var unanswered atomic.Int64
 	var wg sync.WaitGroup
-	wg.Go(func() { unanswered.Add(s.unansweredFirstCalls(enforcer, early, 30*time.Millisecond)) })
-	// Every slot is taken by the early calls' batches by then, so the burst gathers in one queue.
-	time.Sleep(time.Duration(slots) * 30 * time.Millisecond)
-	unanswered.Add(s.unansweredFirstCalls(enforcer, burst, 0))
+	wg.Go(func() { unanswered.Add(s.unansweredFirstCalls(enforcer, burst, 0)) })
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return len(enforcer.money.standingQueue) >= len(burst)
+	}, 10*time.Second, time.Millisecond, "the burst gathers in one queue")
+
+	// The early batches end, and the burst's chunks are read: the service holds all four at once.
+	enforcer.front.standingsGate.Store(burstGate)
+	early.open()
+	s.eventually(func() bool { return burstGate.holding.Load() == 4 }, 10*time.Second, time.Millisecond, "the four chunks of the burst are read at the same time")
+	burstGate.open()
 	wg.Wait()
 
 	s.Zero(unanswered.Load(), allAnswered)

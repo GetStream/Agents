@@ -72,7 +72,22 @@ type front struct {
 	stalled   atomic.Bool
 	standings atomic.Int64
 	windows   atomic.Int64
+	// standingsGate, when set, holds each standings call that reaches the service until the gate
+	// opens, and counts the calls it holds.
+	standingsGate atomic.Pointer[standingsGate]
 }
+
+// standingsGate holds standings calls until it is opened.
+type standingsGate struct {
+	opening sync.Once
+	opened  chan struct{}
+	holding atomic.Int64
+}
+
+func newStandingsGate() *standingsGate { return &standingsGate{opened: make(chan struct{})} }
+
+// open lets the held calls and every later one through. It can be called again.
+func (g *standingsGate) open() { g.opening.Do(func() { close(g.opened) }) }
 
 func (s *PolicySuite) front(service *usagetest.Service) *front {
 	target, err := url.Parse(service.URL)
@@ -84,6 +99,14 @@ func (s *PolicySuite) front(service *usagetest.Service) *front {
 			time.Sleep(time.Millisecond)
 		}
 		if r.URL.Path == usage.PathStandings {
+			if gate := f.standingsGate.Load(); gate != nil {
+				gate.holding.Add(1)
+				select {
+				case <-gate.opened:
+				case <-r.Context().Done():
+				}
+				gate.holding.Add(-1)
+			}
 			time.Sleep(time.Duration(f.standingsAfter.Load()))
 		}
 		if f.down.Load() || (f.windowsDown.Load() && r.URL.Path == usage.PathWindows) {
