@@ -3544,6 +3544,7 @@ sts:
       description: "A native voice model that listens while it speaks."
       require_terms: [full_duplex]
       require_realtime: true
+      prefer: openai/gpt-live-1.2
 
     # A conversation the model can watch as well as hear. Pinned to GPT-Realtime-2.1.
     sts-vision:

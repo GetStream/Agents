@@ -178,8 +178,9 @@ type appendEvent struct {
 	Content      string  `json:"content"`
 }
 
-// sessionConfig is the session.start configuration, and the part of it session.update can
-// change. The API rejects unknown fields, so nothing here is speculative.
+// sessionConfig is the session.start configuration; session.update only sends Delegation,
+// because the remaining fields are startup-only. The API rejects unknown fields, so nothing
+// here is speculative.
 type sessionConfig struct {
 	Model           string       `json:"model,omitempty"`
 	Instructions    string       `json:"instructions,omitempty"`
@@ -208,7 +209,7 @@ type delegation struct {
 }
 
 // backend is the Responses configuration delegated work runs under. session.update replaces
-// it whole, so it is always sent complete.
+// its mutable fields whole and leaves out startup-only fields such as include_input_audio.
 type backend struct {
 	Model             string `json:"model"`
 	Instructions      string `json:"instructions,omitempty"`
