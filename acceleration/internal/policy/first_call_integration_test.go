@@ -648,25 +648,20 @@ func (s *PolicySuite) TestAFirstCallWaitingForASlotAnswersOnceTheEnforcerCloses(
 	}
 }
 
-// First standings asked within firstWindow of each other are read in one standings call. The
-// money loop's own read is held up first, so every call the front counts is a batch's.
-func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
-	enforcer, hold := s.hung(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
-	s.holdMoneyLoop(enforcer, hold)
-	orgs := make([]string, 3)
+// windowOrgs is that many organizations on the closed tier, each of which a first standing can be
+// asked for.
+func (s *PolicySuite) windowOrgs(n int) []string {
+	orgs := make([]string, n)
 	for i := range orgs {
 		orgs[i] = "window-org-" + uuid.NewString()
 		s.joinTier(unjoined{}, "", orgs[i], closedTier)
 	}
-	before := enforcer.front.standings.Load()
+	return orgs
+}
 
-	var asked []chan struct{}
-	for i, org := range orgs {
-		if i > 0 {
-			time.Sleep(time.Millisecond)
-		}
-		asked = append(asked, enforcer.money.askStanding(org))
-	}
+// allRead waits until every first standing asked for has been read.
+func (s *PolicySuite) allRead(asked []chan struct{}) {
+	s.T().Helper()
 	for _, reading := range asked {
 		select {
 		case <-reading:
@@ -674,8 +669,34 @@ func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
 			s.FailNow("a first standing was never read")
 		}
 	}
+}
 
-	s.Equal(int64(1), enforcer.front.standings.Load()-before)
+// First standings asked within firstWindow of each other are read in one standings call. The
+// money loop's own read is held up first, so every call the front counts is a batch's. A run
+// whose asks the scheduler spread over more than half the window says nothing, so it is tried
+// again with new organizations.
+func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
+	enforcer, hold := s.hung(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
+	s.holdMoneyLoop(enforcer, hold)
+	for range 5 {
+		orgs := s.windowOrgs(3)
+		before := enforcer.front.standings.Load()
+		started := time.Now()
+		var asked []chan struct{}
+		for i, org := range orgs {
+			if i > 0 {
+				time.Sleep(time.Millisecond)
+			}
+			asked = append(asked, enforcer.money.askStanding(org))
+		}
+		spread := time.Since(started)
+		s.allRead(asked)
+		if spread < firstWindow/2 {
+			s.Equal(int64(1), enforcer.front.standings.Load()-before)
+			return
+		}
+	}
+	s.FailNow("the asks never fit in the window")
 }
 
 // With no usage service there is no paid credit to read, so no organization counts as unfunded
