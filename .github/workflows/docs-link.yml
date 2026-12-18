@@ -26,10 +26,12 @@ jobs:
         uses: actions/github-script@v8
         with:
           script: |
-            // What a developer sees: the API, its error codes, and the built-in connectors.
+            // What a developer sees: the API, its error codes, the built-in connectors,
+            // and the providers and models an agent can pick.
             const surfaces = [
               /^acceleration\/api\/openapi\.yaml$/,
               /^acceleration\/internal\/connectors\/providers\//,
+              /^acceleration\/internal\/routing\/router\.yaml$/,
             ];
             const pr = context.payload.pull_request;
             const files = await github.paginate(github.rest.pulls.listFiles, {
@@ -40,7 +42,8 @@ jobs:
             });
             const isTest = (f) => /_test\.go$/.test(f) || /(^|\/)testdata\//.test(f) || /(^|\/)(AGENTS|CLAUDE)\.md$/.test(f);
             const touched = files
-              .map((f) => f.filename)
+              // A rename counts by its old path too: moving a file out is a change.
+              .flatMap((f) => [f.filename, f.previous_filename].filter(Boolean))
               .filter((f) => !isTest(f) && surfaces.some((r) => r.test(f)));
             if (touched.length === 0) {
               core.info("No public surface changed; no Docs line needed.");
@@ -53,7 +56,7 @@ jobs:
               .find((l) => /^Docs:/i.test(l));
             const valid =
               line !== undefined &&
-              (/GetStream\/getstream\.io(#|\/pull\/)\d+/.test(line) ||
+              (/^Docs:\s*(https:\/\/github\.com\/)?GetStream\/getstream\.io(#|\/pull\/)\d+/i.test(line) ||
                 /^Docs:\s*[A-Z]+-\d+\s+\S.{9,}/.test(line) ||
                 /^Docs:\s*not needed[,:]\s*\S.{9,}/i.test(line));
             if (valid) {

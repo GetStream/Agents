@@ -14,7 +14,7 @@ description: Create a draft pull request for the Vision-Agents repo using gh CLI
 
 ## Docs
 
-A PR that changes what a developer sees ships its docs. Here that means `acceleration/api/openapi.yaml` (an operation, a field, an error code) or a built-in connector in `acceleration/internal/connectors/providers/`. Tests and test data do not count. The CLI and the SDKs live in their own repos; the CLI has the same rule and check.
+A PR that changes what a developer sees ships its docs. Here that means `acceleration/api/openapi.yaml` (an operation, a field, an error code), a built-in connector in `acceleration/internal/connectors/providers/`, or a provider or model in `acceleration/internal/routing/router.yaml`. Tests and test data do not count. The CLI and the SDKs live in their own repos; the CLI has the same rule and check (in review there).
 
 - Write the docs change in getstream.io with the `docs` skill and open it as its own PR, at the same time as this one. Its description links back to this PR.
 - The docs PR merges only once the release that carries this change is out, its snippets ran against that release, and it passed getstream.io's `docs-quality` skill.

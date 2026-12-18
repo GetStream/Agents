@@ -45,7 +45,7 @@ Leave out:
 - Content: `getstream.io/content/docs`, a plain directory of the getstream.io repo (it was GetStream/docs-content). Its authoring conventions are in `content/docs/AGENTS.md`
 - Pages: `agents/**/*.md`. Agents is one doc set for every SDK, served at `/agents/docs/<slug>/`; each SDK has its own page (`agents/go.md`, `agents/swift.md`)
 - Sidebar: `_sidebars/[agents][default].json`, groups of `children` with `{ title, slug, markdown, metaTitle, metaDescription }`. The URL comes from `slug`, not from the file path. `metaTitle` and `metaDescription` are the page's search title and description
-- Code in several languages shows as tabs on the same page (`codeTabs: "all"`); SDK-specific prose is marked with `side` ("SDK-specific content (Agents)" in `content/docs/AGENTS.md`)
+- A page holds every SDK's samples; the reader picks a client and a server SDK in the docs header and sees only theirs. Mark SDK-specific samples and prose with `<Tabs side="client">`, `side="server"` or `side="either"` ("SDK-specific content (Agents)" in `content/docs/AGENTS.md`); anything unmarked shows to every reader
 
 ## Writing
 
