@@ -879,7 +879,10 @@ organization and then in the app, the key, the user), 402 `spend_limit_reached`,
 still served past every one of them but a suspension. An organization's first call waits at
 most 250 ms for its balance, so its balance and its tier's limits apply to that call too. When
 the read does not land in time, a tier this router knows to fail closed refuses work that costs
-money at once, and any other tier is admitted. Later calls do not wait for that read again.
+money at once, and any other tier is admitted. The router reads every tier's fail mode from the
+usage service when it starts and every 5 s after, so it knows each tier from the first call.
+While it cannot read them, it knows only the tiers of the balances it has read. Later calls do
+not wait for that read again.
 Once an organization has gone a minute without a read, its tier's `fail_mode` decides: a
 closed tier refuses work that costs money until the balance can be read, an open one is
 admitted on the last read. The customer's limits are read before the first admission that
@@ -2812,7 +2815,8 @@ router's `getAccount`, `listCredits`, `listTeams` and `listUsageEvents` read the
 token and write nothing. They list every organization's usage and credit per UTC day by cursor,
 and the router's `GET /v1/manage/usage` and `GET /v1/manage/credits` read them. The ingest token
 opens every route but the health check and `/v1/manage`: `/v1/events`, `/v1/windows`, `/v1/standings`, the four
-`/v1/accounts/{organization_id}` routes above and these two reports.
+`/v1/accounts/{organization_id}` routes above, these two reports and `GET /v1/tiers`, the tier list a router reads
+to know each tier's fail mode.
 
 **Replaying lost rows.** The `lost` alert means rows were logged as `usage row lost` and not
 written. `router usage replay --from <log>` writes them from the log, once each. Each line

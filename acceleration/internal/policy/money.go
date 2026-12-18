@@ -213,9 +213,12 @@ type money struct {
 	// holdOf is the account each hold is kept under, by usage id, so an ack naming another
 	// organization still finds it.
 	holdOf map[uuid.UUID]string
-	// failModes is what each tier string's row said at the last standing that named it, for an
-	// organization not read yet.
+	// failModes is each tier's fail mode, from the last tier list or the last standing that named
+	// the tier, for an organization not read yet.
 	failModes map[string]usage.FailMode
+	// defaultFailMode is the fail mode of a tier string with no row, from the last tier list. It is
+	// empty until a list lands, so a router that cannot read one keeps to MaxStale.
+	defaultFailMode usage.FailMode
 	// shippedAt is when the limits loop last asked the shard which held rows it shipped.
 	shippedAt time.Time
 
@@ -427,6 +430,36 @@ func (m *money) start(e *Enforcer) {
 		reconcile(ctx)
 		m.every(ctx, reconcileEvery, nil, reconcile)
 	}()
+	if m.settings.Usage != nil {
+		// The tiers are read at start too, so the first calls already know their tier's fail mode.
+		m.loops.Add(1)
+		go func() {
+			m.tiersPass(ctx)
+			m.every(ctx, m.settings.Fresh, nil, m.tiersPass)
+		}()
+	}
+}
+
+// tiersPass reads every tier's fail mode. A failed read keeps the fail modes known so far.
+func (m *money) tiersPass(ctx context.Context) {
+	call, cancel := context.WithTimeout(ctx, readTimeout)
+	tiers, err := m.settings.Usage.Tiers(call)
+	cancel()
+	if err != nil {
+		m.failedRead("could not read the tiers, answering with the fail modes last read", err)
+		return
+	}
+	modes := make(map[string]usage.FailMode, len(tiers))
+	fallback := usage.BuiltInDefaultTier().FailMode
+	for _, tier := range tiers {
+		modes[tier.Name] = tier.FailMode
+		if tier.Name == usage.DefaultTier {
+			fallback = tier.FailMode
+		}
+	}
+	m.mu.Lock()
+	m.failModes, m.defaultFailMode = modes, fallback
+	m.mu.Unlock()
 }
 
 // stop ends the loops and waits for their passes to finish.
@@ -1231,21 +1264,30 @@ func (m *money) see(acct *account, refs []usage.SubjectRef, now time.Time) {
 }
 
 // failsClosed reports, under m.mu, whether the account's tier refuses billable work it cannot
-// check: as its standing says once one landed, else as the last standing of the tier the
-// organization was last seen on said. An account with neither, as an app in no organization,
-// follows the default tier, which fails closed.
+// check: as its standing says once one landed, else as the tier the organization was last seen
+// on says. An account with neither, as an app in no organization, fails closed.
 func (m *money) failsClosed(acct *account, organization string) bool {
 	if !acct.read.IsZero() && acct.standing.Tier.FailMode != "" {
 		return acct.standing.Tier.FailMode != usage.FailOpen
 	}
-	return m.failModes[m.enforcer.knownTier(organization)] != usage.FailOpen
+	mode, _ := m.tierFailMode(organization)
+	return mode != usage.FailOpen
 }
 
-// failModeKnown reports, under m.mu, whether a standing of the organization's tier has told this
-// process its fail mode.
+// failModeKnown reports, under m.mu, whether this process knows the fail mode of the
+// organization's tier.
 func (m *money) failModeKnown(organization string) bool {
-	_, known := m.failModes[m.enforcer.knownTier(organization)]
+	_, known := m.tierFailMode(organization)
 	return known
+}
+
+// tierFailMode is, under m.mu, the fail mode of the tier the organization was last seen on, and
+// whether this process knows it. A tier with no row, or no tier at all, has the default tier's.
+func (m *money) tierFailMode(organization string) (usage.FailMode, bool) {
+	if mode, ok := m.failModes[m.enforcer.knownTier(organization)]; ok {
+		return mode, true
+	}
+	return m.defaultFailMode, m.defaultFailMode != ""
 }
 
 // overHardLimit is the refusal for an organization with no room left under its spend hard limit

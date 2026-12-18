@@ -64,6 +64,8 @@ type front struct {
 	down   atomic.Bool
 	// windowsDown drops the reads of usage windows alone.
 	windowsDown atomic.Bool
+	// tiersGone answers the tier list with a 404, as a usage service that does not serve it yet.
+	tiersGone atomic.Bool
 	// standingsAfter delays each standings call by that many nanoseconds, so the limits of an
 	// account land before its standing does.
 	standingsAfter atomic.Int64
@@ -138,6 +140,10 @@ func (s *PolicySuite) front(service *usagetest.Service) *front {
 			// The connection drops, as it does when the service is gone.
 			panic(http.ErrAbortHandler)
 		}
+		if f.tiersGone.Load() && r.URL.Path == usage.PathTiers {
+			http.NotFound(w, r)
+			return
+		}
 		proxy.ServeHTTP(w, r)
 	}))
 	s.T().Cleanup(f.server.Close)
@@ -195,7 +201,20 @@ func (s *PolicySuite) billed(change ...func(*Settings)) *reading {
 // billedOn is billed, reading its policies and the shard through configs.
 func (s *PolicySuite) billedOn(configs *store.Store, change ...func(*Settings)) *reading {
 	service := s.usage()
+	return s.billedThrough(s.front(service), service, configs, change...)
+}
+
+// untiered is billed, with a usage service that cannot list the tiers until the test clears
+// front.tiersGone.
+func (s *PolicySuite) untiered(change ...func(*Settings)) *reading {
+	service := s.usage()
 	f := s.front(service)
+	f.tiersGone.Store(true)
+	return s.billedThrough(f, service, s.store, change...)
+}
+
+// billedThrough is an enforcer reading service through f.
+func (s *PolicySuite) billedThrough(f *front, service *usagetest.Service, configs *store.Store, change ...func(*Settings)) *reading {
 	client := f.client(s, service)
 	written := &logs{}
 	logger := slog.New(slog.NewTextHandler(written, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -1585,7 +1604,7 @@ func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 
 	// Unread for a second before the default fails closed, so its first admission comes before
 	// that however slow the machine.
-	unknown := s.billed(func(settings *Settings) { settings.MaxStale = time.Second })
+	unknown := s.untiered(func(settings *Settings) { settings.MaxStale = time.Second })
 	unknown.front.down.Store(true)
 	s.joinTier(unknown.Enforcer, s.app, s.org, openTier)
 	s.NoError(s.admit(unknown.Enforcer, s.app).Spend, "admitted until the first read is due")

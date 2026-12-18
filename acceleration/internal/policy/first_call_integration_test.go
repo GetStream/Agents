@@ -5,6 +5,8 @@ package policy
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
 )
 
 // unjoined writes an organization's tier without telling the enforcer, so the first admission
@@ -141,16 +144,16 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 		"admitted once the standing lands")
 }
 
-// Right after a router starts, it knows no tier's fail mode. A first call whose read does not
-// land in time is then admitted until MaxStale, as before the first read was waited for. It is
-// not refused, because the tier may fail open.
+// A router that cannot read the tier list knows no tier's fail mode until a standing tells it. A
+// first call whose read does not land in time is then admitted until MaxStale, as before the
+// first read was waited for. It is not refused, because the tier may fail open.
 func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetIsAdmittedWhenItsReadDoesNotLand() {
 	for _, tier := range []string{closedTier, openTier} {
 		s.Run(tier, func() {
 			stamp := uuid.NewString()
 			app, org := "cold-app-"+stamp, "cold-org-"+stamp
 			s.registerApp(s.store, app, org)
-			enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+			enforcer := s.untiered(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
 			enforcer.front.stalled.Store(true)
 			defer enforcer.front.stalled.Store(false)
 			s.joinTier(unjoined{}, app, org, tier)
@@ -175,10 +178,121 @@ func (s *PolicySuite) TestAFirstCallOfAKnownOpenTierIsAdmittedWhenItsReadDoesNot
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute))
 }
 
+// The router reads every tier's fail mode when it starts. A first call whose read does not land in
+// time then follows its tier at once, as for a tier a standing already told the router about.
+func (s *PolicySuite) TestAFirstCallOfAClosedTierIsRefusedAtOnceRightAfterStart() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.tiersRead(enforcer)
+
+	spend := s.coldFirstCall(enforcer, closedTier)
+
+	s.Require().ErrorIs(spend, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), spend.Error())
+}
+
+func (s *PolicySuite) TestAFirstCallOfAnOpenTierIsAdmittedRightAfterStart() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.tiersRead(enforcer)
+
+	s.NoError(s.coldFirstCall(enforcer, openTier))
+}
+
+// An organization with no tier never names one in a standing, so only the tier list teaches the
+// router its fail mode: the default tier's, which fails closed when it has no row.
+func (s *PolicySuite) TestAFirstCallWithNoTierFollowsTheDefaultTierRightAfterStart() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.tiersRead(enforcer)
+
+	spend := s.coldFirstCall(enforcer, "")
+
+	s.Require().ErrorIs(spend, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), spend.Error())
+}
+
+func (s *PolicySuite) TestAFirstCallOfATierWithNoRowFollowsTheDefaultTierRightAfterStart() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.tiersRead(enforcer)
+
+	spend := s.coldFirstCall(enforcer, rowlessTier)
+
+	s.Require().ErrorIs(spend, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), spend.Error())
+}
+
+// A default row that fails open answers for an organization with no tier and for a tier with no
+// row, while a tier with a row keeps its own fail mode.
+func (s *PolicySuite) TestAnOpenDefaultRowAdmitsAFirstCallWithNoTierOrATierWithNoRow() {
+	service := usagetest.Start(s.T(), usagetest.Options{
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_tiers_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen})
+	service.SetTier(s.T(), usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
+	enforcer := s.billedThrough(s.front(service), service, s.store, func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond
+	})
+	s.tiersRead(enforcer)
+
+	s.NoError(s.coldFirstCall(enforcer, ""), "no tier")
+	s.NoError(s.coldFirstCall(enforcer, rowlessTier), "a tier with no row")
+	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits, "a closed tier with a row of its own")
+}
+
+// A router whose first read of the tiers fails reads them again on a later tick.
+func (s *PolicySuite) TestTheTiersAreReadAgainAfterAFailedRead() {
+	enforcer := s.untiered(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
+	})
+	s.eventually(func() bool { return strings.Contains(enforcer.logs.String(), "could not read the tiers") },
+		5*time.Second, 5*time.Millisecond, "the first read fails")
+	s.NoError(s.coldFirstCall(enforcer, closedTier), "as on base while no tier is known")
+
+	enforcer.front.tiersGone.Store(false)
+
+	s.tiersRead(enforcer)
+	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits)
+}
+
+// A tier changed after the router started has the fail mode of the newest read.
+func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
+	tier := "tier-" + s.org
+	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailClosed})
+	enforcer := s.billed(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
+	})
+	s.tiersRead(enforcer)
+	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
+
+	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailOpen})
+
+	s.eventually(func() bool { return s.coldFirstCall(enforcer, tier) == nil }, 5*time.Second, 20*time.Millisecond,
+		"admitted once a later read finds the tier open")
+}
+
+// tiersRead waits for the enforcer to read the tier list.
+func (s *PolicySuite) tiersRead(enforcer *reading) {
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.defaultFailMode != ""
+	}, 5*time.Second, 5*time.Millisecond, "the tiers are read")
+}
+
+// coldFirstCall is the spend of the first call of a new organization on tier, or on no tier when
+// tier is empty, while the usage service answers nothing.
+func (s *PolicySuite) coldFirstCall(enforcer *reading, tier string) error {
+	stamp := uuid.NewString()
+	app, org := "cold-app-"+stamp, "cold-org-"+stamp
+	s.joinTier(unjoined{}, app, org, tier)
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	return s.admit(enforcer.Enforcer, app).Spend
+}
+
 // A cold organization on a tier not learned yet is refused once it has gone unread for MaxStale:
 // the default tier answers because no tier row is known.
 func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetFollowsTheDefaultOnceUnreadForMaxStale() {
-	enforcer := s.billed(func(settings *Settings) {
+	enforcer := s.untiered(func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead = 300*time.Millisecond, 50*time.Millisecond
 	})
 	enforcer.front.stalled.Store(true)
