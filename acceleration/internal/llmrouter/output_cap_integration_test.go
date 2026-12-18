@@ -44,38 +44,38 @@ func longPrompt() []llm.Message {
 	return []llm.Message{{Role: llm.User, Content: strings.Repeat("abcd", 1_000)}}
 }
 
-// A per-request cap of 1,000,005 micros pays for exactly 40,000 output tokens after the 5 micros
+// A per-request cap of 800,005 micros pays for exactly 32,000 output tokens after the 5 micros
 // prompt, so Claude is sent that instead of its default 64,000, and that is what is held.
 func TestAnUncappedClaudeResponseIsSentTheOutputThePerRequestCapAffords(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 50_000_000)
-	capRequests(t, money, owner, 1_000_005)
+	capRequests(t, money, owner, 800_005)
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
 	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 
 	require.NoError(t, err)
-	require.EqualValues(t, 1_000_005, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
+	require.EqualValues(t, 800_005, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
 	require.Equal(t, "hi", drain(stream).OutputText)
-	require.Equal(t, []float64{40_000}, server.sentCaps())
+	require.Equal(t, []float64{32_000}, server.sentCaps())
 }
 
-// An organization with paid credit gets a cap too: 1,000,000 micros pay for 39,999 output tokens
-// after the prompt, 999,980 micros in all.
+// An organization with paid credit gets a cap too: 800,000 micros pay for 31,999 output tokens
+// after the prompt, 799,980 micros in all.
 func TestAFundedOrganizationsUncappedClaudeResponseIsSentTheOutputThePerRequestCapAffords(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := money.Owner(t, 10_000_000)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
 	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 
 	require.NoError(t, err)
-	require.EqualValues(t, 999_980, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
+	require.EqualValues(t, 799_980, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
 	require.Equal(t, "hi", drain(stream).OutputText)
-	require.Equal(t, []float64{39_999}, server.sentCaps())
+	require.Equal(t, []float64{31_999}, server.sentCaps())
 }
 
 // A cap that pays for more than Claude's default 64,000 output tokens leaves the default as it is.
@@ -114,7 +114,7 @@ func TestAPromptThatCostsMoreThanThePerRequestCapIsRefused(t *testing.T) {
 func TestACallersOwnOutputCapIsNeverLowered(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 50_000_000)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
@@ -151,11 +151,11 @@ func TestAnUncappedClaudeResponseWithNoPerRequestCapIsReservedAsBefore(t *testin
 // An unfunded organization's balance lowers the cap too, after what its other responses hold:
 // 600,010 micros of trial credit less 100,005 held for a response capped at 4,000 output tokens
 // pay for exactly 20,000 output tokens after the prompt, under a per-request cap that pays for
-// 39,999.
+// 31,999.
 func TestAnUnfundedOrganizationsUncappedClaudeResponseIsSentTheOutputItsBalanceAffords(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 600_010)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 	first, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt(), MaxOutputTokens: 4_000})
@@ -175,7 +175,7 @@ func TestAnUnfundedOrganizationsUncappedClaudeResponseIsSentTheOutputItsBalanceA
 func TestAFundedOrganizationsBalanceDoesNotLowerTheOutputItIsSent(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := money.Owner(t, 500_000)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
@@ -183,32 +183,32 @@ func TestAFundedOrganizationsBalanceDoesNotLowerTheOutputItIsSent(t *testing.T) 
 
 	require.NoError(t, err)
 	require.Equal(t, "hi", drain(stream).OutputText)
-	require.Equal(t, []float64{39_999}, server.sentCaps())
+	require.Equal(t, []float64{31_999}, server.sentCaps())
 }
 
 // The output an unfunded organization is sent leaves room for its whole prompt to be written to
 // Claude's cache, at the write rate: the 1,000 prompt tokens cost 10,000 micros that way, which
-// leaves exactly 39,600 output tokens under the cap. A funded organization's prompt is counted at
-// the input rate, 5,000 micros, which leaves 39,800.
+// leaves exactly 31,600 output tokens under the cap. A funded organization's prompt is counted at
+// the input rate, 5,000 micros, which leaves 31,800.
 func TestTheOutputClaudeIsSentLeavesRoomForThePromptAsItIsReserved(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	trial := trialOwner(t, money, 50_000_000)
 	funded := money.Owner(t, 10_000_000)
-	capRequests(t, money, trial, 1_000_000)
-	capRequests(t, money, funded, 1_000_000)
+	capRequests(t, money, trial, 800_000)
+	capRequests(t, money, funded, 800_000)
 	server := newClaudeServer(t)
 	price := routing.Price{PerMillionInputTokens: 5, PerMillionCacheWriteInputTokens: 10, PerMillionOutputTokens: 25}
 
 	stream, err := pricedSession(t, money, trial, claude(t, server), price).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: longPrompt()})
 	require.NoError(t, err)
-	require.EqualValues(t, 1_000_000, money.Enforcer.Held(trial.Attribution.OrganizationID).BalanceMicros)
+	require.EqualValues(t, 800_000, money.Enforcer.Held(trial.Attribution.OrganizationID).BalanceMicros)
 	require.Equal(t, "hi", drain(stream).OutputText)
 
 	stream, err = pricedSession(t, money, funded, claude(t, server), price).Create(context.Background(), llm.ResponseParams{ID: "r2", Input: longPrompt()})
 	require.NoError(t, err)
-	require.EqualValues(t, 1_000_000, money.Enforcer.Held(funded.Attribution.OrganizationID).BalanceMicros)
+	require.EqualValues(t, 800_000, money.Enforcer.Held(funded.Attribution.OrganizationID).BalanceMicros)
 	require.Equal(t, "hi", drain(stream).OutputText)
-	require.Equal(t, []float64{39_600, 39_800}, server.sentCaps())
+	require.Equal(t, []float64{31_600, 31_800}, server.sentCaps())
 }
 
 // A prompt that costs more than an unfunded organization's balance, and less than the
@@ -216,7 +216,7 @@ func TestTheOutputClaudeIsSentLeavesRoomForThePromptAsItIsReserved(t *testing.T)
 func TestAPromptAnUnfundedOrganizationsBalanceDoesNotCoverIsRefusedForCredit(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 1_000)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	server := newClaudeServer(t)
 	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
@@ -232,7 +232,7 @@ func TestAPromptAnUnfundedOrganizationsBalanceDoesNotCoverIsRefusedForCredit(t *
 func TestAProviderSentNoOutputCapIsSentNoneUnderAPerRequestCap(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 50_000_000)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	provider := newStubLLM()
 	session := pricedSession(t, money, owner, provider, opusPrice)
 
@@ -249,7 +249,7 @@ func TestAProviderSentNoOutputCapIsSentNoneUnderAPerRequestCap(t *testing.T) {
 func TestACustomersOwnModelIsSentItsDefaultOutputCap(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := trialOwner(t, money, 50_000_000)
-	capRequests(t, money, owner, 1_000_000)
+	capRequests(t, money, owner, 800_000)
 	server := newClaudeServer(t)
 	config := routing.ProviderConfig{Provider: routing.CustomProvider, Model: "reserved", Price: opusPrice}
 	prices, err := routing.Prices(routing.Config{routing.LLM: {Providers: []routing.ProviderConfig{config}}}, slog.New(slog.DiscardHandler))
