@@ -152,7 +152,14 @@ func (s *AttachConnectorsSuite) delegating(spec Spec, parent, child store.AgentC
 	spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
 	d, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
-	return &childRunner{manager: s.manager, spec: spec, children: map[string]store.ChildAgent{"ask": spec.Agents[0]}, held: d.held}
+	return s.runnerOf(spec, d)
+}
+
+// runnerOf is the runner of the child agents spec names, in a text session whose bindings d opened.
+func (s *connectorFixture) runnerOf(spec Spec, d *dispatcher) *childRunner {
+	spec.Text = true
+	_, runner := s.manager.childAgents(spec, &Session{connectors: d}, nil, nil)
+	return runner.(*childRunner)
 }
 
 // TestAGrantAnotherSourceOffersIsWeighedAtTheConnectionsRevision: revision 2 of crm has an mcp

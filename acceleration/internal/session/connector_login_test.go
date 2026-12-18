@@ -646,7 +646,7 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsTheConnectionALoginOpened() {
 	s.connect(mine, "primary")
 	_, opened, _ := d.loginFinished(s.ctx, "attempt-alice", mine)
 	s.Require().True(opened)
-	runner := &childRunner{manager: s.manager, spec: spec, children: map[string]store.ChildAgent{"ask": spec.Agents[0]}, held: d.held}
+	runner := s.runnerOf(spec, d)
 
 	message, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})
 
