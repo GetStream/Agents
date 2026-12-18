@@ -57,6 +57,10 @@ var (
 	sending = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP}}}
 	listing = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"echo"}}}}
 	renamed = core.Manifest{ID: "crm", Name: "Old CRM", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP}}}
+	// postingBesideMCP is posting with an mcp source that may send too, and postingBesideQuiet
+	// with one that sends nothing out.
+	postingBesideMCP   = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{posting.ToolSources[0], {Kind: core.SourceKindMCP}}}
+	postingBesideQuiet = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{posting.ToolSources[0], quiet.ToolSources[0]}}
 	// reading is crm with one http tool, a read-only GET.
 	reading = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
 		HTTPTools: []core.HTTPTool{{Name: "echo", Description: "Says the text back.", Method: http.MethodGet, Path: "/echo", ReadOnly: true}}}}}
@@ -111,6 +115,8 @@ func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 		"a read-only GET at revision 1 at the digest the grant pins":      {quiet, reading, reading, onRevision("crm", 1), true, ""},
 		"a POST at revision 1 at another digest than the grant pins":      {quiet, posting, reading, onRevision("crm", 1), true, ""},
 		"a POST at revision 1 granted by name":                            {quiet, posting, core.Manifest{}, onRevision("crm", 1), false, atRevision1},
+		"a POST at another digest beside an mcp source that may send":     {quiet, postingBesideMCP, reading, onRevision("crm", 1), false, atRevision1},
+		"a POST at another digest beside an mcp source that only reads":   {quiet, postingBesideQuiet, reading, onRevision("crm", 1), true, ""},
 		"a tool revision 1 does not list beside a POST":                   {quiet, other, posting, onRevision("crm", 1), false, atRevision1},
 		"an mcp source that only reads at revision 1 and a latest POST": {posting, quiet, posting, onRevision("crm", 1), false,
 			crmRefusal(`connector binding "crm"`)},

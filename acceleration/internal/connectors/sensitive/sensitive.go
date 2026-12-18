@@ -190,8 +190,10 @@ func exposureOf(ctx context.Context, definitions store.OpenedDefinitions, custom
 	return found, nil
 }
 
-// openedAt drops from binding the http tools it pins at a digest that manifest does not list,
-// since a session that opens the binding at manifest's revision does not offer them (httpsource.Source.Open).
+// openedAt drops the http tools that binding pins at a digest manifest does not list, since a
+// session that opens the binding at manifest's revision does not offer them (httpsource.Source.Open).
+// It keeps one that another source of that revision may send, since that source may offer a
+// tool of the same name.
 func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.ConnectorBinding {
 	source := core.HTTPSource(manifest.ToolSources)
 	if source == nil {
@@ -203,7 +205,9 @@ func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.Conn
 			return false
 		}
 		digest, err := httpsource.ToolSchemaDigest(source.HTTPTools[index])
-		return err == nil && digest != grant.SchemaDigest
+		return err == nil && digest != grant.SchemaDigest && !slices.ContainsFunc(manifest.ToolSources, func(other core.SourceRule) bool {
+			return other.Kind != core.SourceKindHTTP && other.SendsOutTool(grant.Name)
+		})
 	})
 	return binding
 }
