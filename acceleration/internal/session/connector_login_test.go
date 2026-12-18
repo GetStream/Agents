@@ -1365,7 +1365,8 @@ func (s *ConnectorLoginSuite) sensitiveTenant(first string) {
 // returns the session and its log.
 func (s *ConnectorLoginSuite) openBesideVault(chosen map[string]string, more ...store.ConnectorBinding) (*dispatcher, *bytes.Buffer) {
 	if s.begun.AuthorizationID == "" {
-		s.begun = Consent{ConnectionID: "unused", AuthorizationID: "attempt-alice", Name: "CRM"}
+		// The chat reads the connection a consent is for before it shows the consent, so it must exist.
+		s.begun = Consent{ConnectionID: s.pending("alice", "consenting"), AuthorizationID: "attempt-alice", Name: "CRM"}
 	}
 	manager := s.managerWith(fixtureRequestTimeout)
 	var logged bytes.Buffer
