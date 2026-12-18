@@ -1614,6 +1614,92 @@ func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 	s.ErrorContains(spend, "cannot read the balance", "past MaxStale with no row ever read, the default fails closed")
 }
 
+// The sandbox of an organization never read follows its tier's fail mode from the tier list once
+// it has gone unread for MaxStale. With no tier list the tier's fail mode is unknown, and the
+// sandbox is refused as before the list was read.
+func (s *PolicySuite) TestASandboxOfAnAccountNeverReadFollowsTheTierList() {
+	refusal := "the router cannot read the sandbox limits of the organization: try again later"
+	for name, row := range map[string]struct {
+		listed  bool
+		tier    string
+		refusal string
+	}{
+		"open tier":    {listed: true, tier: openTier},
+		"closed tier":  {listed: true, tier: closedTier, refusal: refusal},
+		"no tier list": {tier: openTier, refusal: refusal},
+	} {
+		s.Run(name, func() {
+			s.SetupTest()
+			enforcer := s.neverRead(row.listed, row.tier, func(settings *Settings) { settings.MaxStale = 300 * time.Millisecond })
+			s.eventually(func() bool {
+				enforcer.money.mu.Lock()
+				defer enforcer.money.mu.Unlock()
+				return time.Since(enforcer.money.accounts[s.org].wanted) > enforcer.money.settings.MaxStale
+			}, 5*time.Second, 10*time.Millisecond, "the account has gone unread for MaxStale")
+
+			err := s.sandboxAllowed(enforcer.Enforcer, SandboxAsk{})
+
+			if row.refusal == "" {
+				s.NoError(err)
+				return
+			}
+			s.ErrorIs(err, ErrSandboxLimit)
+			s.EqualError(err, row.refusal)
+		})
+	}
+}
+
+// The limits of an organization never read follow its tier's fail mode from the tier list while
+// the spend they bound cannot be read. With no tier list the tier's fail mode is unknown, and the
+// organization is refused as before the list was read.
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadFollowTheTierList() {
+	for name, row := range map[string]struct {
+		listed  bool
+		tier    string
+		refusal string
+	}{
+		"open tier":    {listed: true, tier: openTier},
+		"closed tier":  {listed: true, tier: closedTier, refusal: "the router cannot read the balance of the organization: try again later"},
+		"no tier list": {tier: openTier, refusal: "the router cannot read the spend limits of the organization: try again later"},
+	} {
+		s.Run(name, func() {
+			s.SetupTest()
+			s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
+			enforcer := s.neverRead(row.listed, row.tier, func(settings *Settings) { settings.MaxStale = time.Minute })
+			s.eventually(func() bool {
+				enforcer.money.mu.Lock()
+				defer enforcer.money.mu.Unlock()
+				return enforcer.money.accounts[s.org].limited
+			}, 5*time.Second, 5*time.Millisecond, "the limits are read; the standing and the app's spend cannot be")
+
+			spend := s.admit(enforcer.Enforcer, s.app).Spend
+
+			if row.refusal == "" {
+				s.NoError(spend)
+				return
+			}
+			s.EqualError(spend, row.refusal)
+		})
+	}
+}
+
+// neverRead is a billed enforcer whose usage service is down, with the organization under test on
+// tier and its tier read from Postgres. listed says whether the enforcer read the tier list first.
+func (s *PolicySuite) neverRead(listed bool, tier string, change func(*Settings)) *reading {
+	enforcer := s.untiered(change)
+	if listed {
+		enforcer.front.tiersGone.Store(false)
+		s.tiersRead(enforcer)
+	}
+	enforcer.front.down.Store(true)
+	s.joinTier(enforcer, s.app, s.org, tier)
+	s.eventually(func() bool {
+		_, read := enforcer.knownTier(s.org)
+		return read
+	}, 5*time.Second, 5*time.Millisecond, "the organization's tier is read")
+	return enforcer
+}
+
 func (s *PolicySuite) TestWithNoUsageServiceLimitsAreReadFromPostgres() {
 	s.limit(store.Limit{Subject: usage.SubjectOrganization, Level: store.LevelOrganization, OrganizationID: s.org, LimitMicros: 1_000_000})
 	s.never(func() bool { return s.admit(s.enforcer, s.app).Spend != nil }, 200*time.Millisecond, 10*time.Millisecond,
