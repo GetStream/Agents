@@ -412,7 +412,8 @@ func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoS
 
 // An import weighs a fixed binding at the revision of a connection the app already holds, since a
 // page of changes can name one. It does not weigh a connection the app does not hold. It does not
-// weigh the connection_id of a session binding either, since a session never opens it.
+// weigh the connection_id of a session binding either, since a session never opens it. A user's
+// connection is not one a fixed binding opens, so it is not weighed.
 func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
 	// Another app's connection to a connector of the same id, on revision 1.
@@ -421,10 +422,11 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 	for name, c := range map[string]struct {
 		selection, connection string
 		deleted, refused      bool
-		status                string
+		status, user          string
 	}{
 		"a fixed binding":                         {selection: "fixed", refused: true},
 		"a fixed binding to a pending connection": {selection: "fixed", status: store.ConnectionPending},
+		"a fixed binding to a user's connection":  {selection: "fixed", user: "someone"},
 		"a session binding naming the connection": {selection: "session"},
 		"a fixed binding to a missing connection": {selection: "fixed", connection: store.NewID()},
 		"a fixed binding to another app's":        {selection: "fixed", connection: elsewhere},
@@ -432,7 +434,7 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 	} {
 		s.Run(name, func() {
 			s.useInternalApp()
-			connector, connection, digest := s.switchedConnector(shared, echoTool(false), "")
+			connector, connection, digest := s.switchedConnector(shared, echoTool(false), c.user)
 			s.setConnection(connection, "status", cmp.Or(c.status, store.ConnectionConnected))
 			if c.connection != "" {
 				connection = c.connection

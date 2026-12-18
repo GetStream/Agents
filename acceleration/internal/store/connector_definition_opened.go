@@ -40,9 +40,9 @@ func (d definitionsOn) Get(ctx context.Context, customerID, id string, revision 
 	return connectorDefinition(ctx, d.db, customerID, id, revision)
 }
 
-// BindingConnection reads a fixed binding's live connection on d.db, and only a connected one,
-// since a session opens no other. A session binding has no connection here, since the session
-// picks it.
+// BindingConnection reads a fixed binding's live connection on d.db, and only a connected one
+// that belongs to the app, since a session opens no other. A session binding has no connection
+// here, since the session picks it.
 func (d definitionsOn) BindingConnection(ctx context.Context, customerID string, _ AgentConfig, binding ConnectorBinding) (ConnectorConnection, bool, error) {
 	if binding.Connection.Type != ConnectionFixed {
 		return ConnectorConnection{}, false, nil
@@ -51,14 +51,14 @@ func (d definitionsOn) BindingConnection(ctx context.Context, customerID string,
 	if err != nil {
 		return ConnectorConnection{}, false, stack.Wrap(fmt.Errorf("store: connector connection of a binding: %w", err))
 	}
-	return connection, found && connection.Status == ConnectionConnected, nil
+	return connection, found && connection.Status == ConnectionConnected && connection.OwnerType == OwnerApp, nil
 }
 
-// liveConnection reads the connector, the revision, the status and the id of the customer's
+// liveConnection reads the connector, the revision, the status, the owner type and the id of the customer's
 // connection with id, and false when no live connection has it.
 func liveConnection(ctx context.Context, db bun.IDB, customerID, id string) (ConnectorConnection, bool, error) {
 	var connection ConnectorConnection
-	err := db.NewSelect().Model(&connection).Column("id", "connector_id", "definition_revision", "status").
+	err := db.NewSelect().Model(&connection).Column("id", "connector_id", "definition_revision", "status", "owner_type").
 		Where("customer_id = ?", customerID).
 		Where("id = ?", id).
 		Where("deleted_at IS NULL").
