@@ -793,6 +793,33 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsAChildsBindingOnAHeldConnecti
 	s.True(ok, message)
 }
 
+// TestADelegationWeighsAChildsBindingOnARevisionMarkedBrokenAsTheChildWouldOpenIt: as above, but
+// the connection stays connected and revision 1 is marked broken. The parent keeps its tools on
+// that revision, and the child's session would not open its binding on it, so the delegation
+// weighs the child's crm at the latest revision, which sends nothing out.
+func (s *ConnectorLoginSuite) TestADelegationWeighsAChildsBindingOnARevisionMarkedBrokenAsTheChildWouldOpenIt() {
+	s.customerID, s.connectorID, s.revision = "connectors-"+uuid.NewString(), "crm"+strings.ReplaceAll(uuid.NewString(), "-", ""), 1
+	s.seedCRM(1, "")
+	app := s.connection("", "primary")
+	s.revise(s.vaultManifest())
+	approved := s.fixed("crm", app, "whoami")
+	approved.RequireApproval = []string{"whoami"}
+	child, parent := s.config(vaultBinding(), s.fixed("crm", app, "whoami")), s.config(approved)
+	spec := s.spec(parent, "alice", nil)
+	spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
+	d, tools, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.Require().Contains(names(tools), "crm__whoami")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx,
+		fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(s.quietCRM(s.connectorID, 2) + brokenRevision1)}}))
+	runner := s.runnerOf(spec, d)
+
+	message, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})
+
+	s.Require().NoError(err)
+	s.True(ok, message)
+}
+
 // loginChildCases names the two sessions the login tests run: one offers a child agent, one none.
 var loginChildCases = map[string]bool{"a child that binds a sensitive connector": true, "no child agents": false}
 

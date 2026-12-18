@@ -26,39 +26,22 @@ type connectorReads struct {
 	implied     map[bindingOf]string
 	connections map[string]store.ConnectorConnection
 	// held are the connections spec's own bindings are open on, by alias, set for a delegation.
-	// One is weighed at its revision whatever its status or broken mark now, since the session
+	// One is weighed at its revision whatever its status, owner or broken mark now, since the session
 	// keeps its tools and calls them again once it is connected.
 	held map[string]string
-	// heldRevisions are the revisions of the held connections the reads returned.
-	heldRevisions map[revisionOf]bool
 }
 
 // bindingOf names one binding of one config.
 type bindingOf struct{ config, alias string }
 
-// revisionOf names one revision of one connector.
-type revisionOf struct {
-	connector string
-	revision  int
-}
-
 func (m *Manager) connectorReads(spec Spec, definitions store.Definitions, latest latestDefinitions, selected map[string]string) *connectorReads {
 	return &connectorReads{Definitions: definitions, manager: m, spec: spec, latest: latest, selected: selected,
-		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}, heldRevisions: map[revisionOf]bool{}}
+		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}}
 }
 
-// Get returns no definition for a revision marked broken, since openBinding opens no connection
-// on it. A held connection's revision has its definition all the same.
+// Get returns the definition of a revision. BindingConnection has already left out a connection
+// on a revision marked broken, which is the only connection whose revision the sensitive rule asks for.
 func (r *connectorReads) Get(ctx context.Context, customerID, id string, revision int) (store.ConnectorDefinition, error) {
-	if !r.heldRevisions[revisionOf{id, revision}] {
-		_, broken, err := r.manager.options.Store.ConnectorBrokenRevisions.Get(ctx, id, revision)
-		if err != nil {
-			return store.ConnectorDefinition{}, err
-		}
-		if broken {
-			return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
-		}
-	}
 	return r.manager.options.Store.ConnectorDefinitions.Get(ctx, customerID, id, revision)
 }
 
@@ -88,10 +71,13 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 		return store.ConnectorConnection{}, false, err
 	}
 	if config.ID == r.spec.ConfigID && id == r.held[binding.Name] {
-		r.heldRevisions[revisionOf{connection.ConnectorID, connection.DefinitionRevision}] = true
 		return connection, true, nil
 	}
-	return connection, mayUse(r.spec, binding, connection) && connection.Status == store.ConnectionConnected, nil
+	if !mayUse(r.spec, binding, connection) || connection.Status != store.ConnectionConnected {
+		return connection, false, nil
+	}
+	_, broken, err := r.manager.options.Store.ConnectorBrokenRevisions.Get(ctx, connection.ConnectorID, connection.DefinitionRevision)
+	return connection, !broken, err
 }
 
 // selection returns the connection a session binding of config uses. For spec's own config that
