@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -68,7 +69,6 @@ const SampleRate = 24_000
 // MaxDuration is how long Meta lets one session run before it closes the socket with 1008.
 const MaxDuration = 60 * time.Minute
 
-// apiKeyEnvVar holds the credentials when Options does not.
 const apiKeyEnvVar = "META_API_KEY"
 
 // The session is fed silence whenever the caller's audio has stopped for fillAfter and the
@@ -212,10 +212,7 @@ type audioFormat struct {
 	Rate int    `json:"rate"`
 }
 
-// serverFrame is the envelope of every server event.
 type serverFrame struct {
-	EventID string      `json:"event_id"`
-	Type    string      `json:"type"`
 	Message serverEvent `json:"message"`
 }
 
@@ -236,7 +233,6 @@ type serverEvent struct {
 
 // sessionState is what session.created reports of the settings in effect.
 type sessionState struct {
-	ID    string `json:"id"`
 	Audio struct {
 		Output struct {
 			Voice string `json:"voice"`
@@ -251,9 +247,7 @@ type response struct {
 }
 
 type statusDetails struct {
-	Type   string    `json:"type"`
-	Reason string    `json:"reason"`
-	Error  *apiError `json:"error"`
+	Error *apiError `json:"error"`
 }
 
 type apiError struct {
@@ -261,7 +255,6 @@ type apiError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Param   string `json:"param"`
-	EventID string `json:"event_id"`
 }
 
 func (e *apiError) Error() string {
@@ -275,7 +268,6 @@ func (e *apiError) Error() string {
 	}
 }
 
-// lifecycle is the state of the session's connection.
 type lifecycle uint8
 
 const (
@@ -293,21 +285,25 @@ type STS struct {
 	emitter *sts.Emitter
 
 	// writeMu serialises writes, since a websocket connection allows one writer, and guards
-	// the audio clock: clockStart is when the session opened, sent the samples written since,
-	// and lastCaller when the caller's own audio last went up.
+	// the audio clock and event sequence: clockStart is when the session opened, sent the
+	// samples written since, and lastCaller when the caller's own audio last went up.
 	writeMu    sync.Mutex
 	clockStart time.Time
 	sent       int64
 	lastCaller time.Time
+	eventSeq   uint64
 
 	// stopFill stops the silence filler, and filling is what Close waits for so no silence
 	// is written after it.
-	stopFill chan struct{}
-	filling  sync.WaitGroup
+	stopFill     chan struct{}
+	stopFillOnce sync.Once
+	filling      sync.WaitGroup
 
-	mu    sync.Mutex
-	state lifecycle
-	conn  *websocket.Conn
+	mu              sync.Mutex
+	state           lifecycle
+	conn            *websocket.Conn
+	readDone        chan struct{}
+	cancelHandshake context.CancelFunc
 	// call is the context Start got, without its cancel, which the events that settle the
 	// session are sent under once it closes.
 	call context.Context
@@ -382,6 +378,9 @@ func CapabilitiesFor(string) sts.Capabilities {
 // Start dials the socket and sends the handshake. It returns once the server has answered it
 // with session.created, since audio sent before that is refused.
 func (s *STS) Start(ctx context.Context) error {
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	defer cancelDial()
+
 	s.mu.Lock()
 	switch s.state {
 	case closed:
@@ -392,6 +391,7 @@ func (s *STS) Start(ctx context.Context) error {
 		return stack.Wrap(errors.New("muse: already started"))
 	}
 	s.state = dialing
+	s.cancelHandshake = cancelDial
 	s.mu.Unlock()
 
 	rollback := func(err error) error {
@@ -399,25 +399,34 @@ func (s *STS) Start(ctx context.Context) error {
 		if s.state == dialing {
 			s.state = unstarted
 		}
+		s.cancelHandshake = nil
 		s.mu.Unlock()
 		return err
 	}
 
 	sessionID := uuid.NewString()
 	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
-	conn, response, err := dialer.DialContext(ctx, s.endpoint(sessionID), nil)
+	conn, response, key, err := s.keys.Dial(dialCtx, dialer, func(string) (string, http.Header) {
+		return s.endpoint(sessionID), nil
+	})
 	if err != nil {
 		if response != nil {
+			if response.Body != nil {
+				// The body is unread; only the status code is surfaced in the error.
+				_ = response.Body.Close()
+			}
 			return rollback(stack.Wrap(fmt.Errorf("muse: dial: %w (http %d)", err, response.StatusCode)))
 		}
 		return rollback(stack.Wrap(fmt.Errorf("muse: dial: %w", err)))
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	voice, err := s.handshake(ctx, conn)
+	// Interrupt an in-flight handshake read immediately if ctx or Close cancels dialCtx.
+	stop := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
+	voice, err := s.handshake(dialCtx, conn, key)
 	if !stop() && err == nil {
-		err = stack.Wrap(fmt.Errorf("muse: handshake cancelled: %w", ctx.Err()))
+		err = stack.Wrap(fmt.Errorf("muse: handshake cancelled: %w", dialCtx.Err()))
 	}
 	if err != nil {
+		// Teardown after a failed handshake; the handshake error is what the caller needs.
 		_ = conn.Close()
 		return rollback(err)
 	}
@@ -425,11 +434,15 @@ func (s *STS) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.state != dialing {
 		s.mu.Unlock()
+		// Close won the race while the handshake was in flight; drop the unused socket.
 		_ = conn.Close()
 		return stack.Wrap(errors.New("muse: session closed"))
 	}
 	now := time.Now()
+	readDone := make(chan struct{})
 	s.conn = conn
+	s.readDone = readDone
+	s.cancelHandshake = nil
 	s.state = running
 	s.call = context.WithoutCancel(ctx)
 	s.openedAt = now
@@ -443,9 +456,12 @@ func (s *STS) Start(ctx context.Context) error {
 	s.clockStart, s.lastCaller = now, now
 	s.writeMu.Unlock()
 
-	s.logger.Debug("session opened", "session_id", sessionID)
+	s.logger.Debug("session opened", "muse_session", sessionID)
 	s.emitter.Send(sts.Connected{Provider: ProviderName, Model: s.options.Model, At: now})
-	goroutine.Go(ctx, func() { s.readLoop(conn) })
+	goroutine.Go(ctx, func() {
+		defer close(readDone)
+		s.readLoop(conn)
+	})
 	goroutine.Go(ctx, func() { s.fillSilence(conn) })
 	return nil
 }
@@ -462,10 +478,10 @@ func (s *STS) endpoint(sessionID string) string {
 
 // handshake sends the configuration and waits for session.created, returning the voice it
 // reports. A refused handshake is an error event, after which the server closes with 1008.
-func (s *STS) handshake(ctx context.Context, conn *websocket.Conn) (string, error) {
+func (s *STS) handshake(ctx context.Context, conn *websocket.Conn, key string) (string, error) {
 	frame := handshake{
 		Model:         s.options.Model,
-		Authorization: authorization{AccessToken: s.keys.Next()},
+		Authorization: authorization{AccessToken: key},
 		Session: sessionConfig{
 			Instructions: s.options.Instructions,
 			Audio: audioConfig{
@@ -481,13 +497,14 @@ func (s *STS) handshake(ctx context.Context, conn *websocket.Conn) (string, erro
 		},
 	}
 	if err := s.writeJSON(conn, frame); err != nil {
-		return "", stack.Wrap(fmt.Errorf("muse: send handshake: %w", err))
+		return "", fmt.Errorf("muse: send handshake: %w", err)
 	}
 
 	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return "", stack.Wrap(fmt.Errorf("muse: read handshake: %w", err))
 	}
-	defer conn.SetReadDeadline(time.Time{})
+	// gorilla's SetReadDeadline only stores the time and always returns nil.
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return "", stack.Wrap(fmt.Errorf("muse: read handshake: %w", err))
@@ -523,17 +540,19 @@ func (s *STS) ProcessAudio(pcm sts.PcmData, participant sts.Participant) error {
 	if err := pcm.Validate(sts.InputSampleRate); err != nil {
 		return stack.Wrap(fmt.Errorf("muse: %w", err))
 	}
-	conn, err := s.running()
+	samples := audio.Resample(pcm, SampleRate, 1).Bytes()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	conn, err := s.runningLocked()
+	if err == nil {
+		s.participant = participant
+	}
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.participant = participant
-	s.mu.Unlock()
-
-	samples := audio.Resample(pcm, SampleRate, 1).Bytes()
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.lastCaller = time.Now()
 	return s.writeAudio(conn, samples)
 }
@@ -592,17 +611,21 @@ func (s *STS) Close() error {
 	s.mu.Lock()
 	previous := s.state
 	s.state = closed
-	conn, call := s.conn, s.call
+	conn, call, readDone, cancelHandshake := s.conn, s.call, s.readDone, s.cancelHandshake
+	s.cancelHandshake = nil
 	s.mu.Unlock()
 	if previous == closed {
 		return nil
+	}
+	if cancelHandshake != nil {
+		cancelHandshake()
 	}
 	if previous != running {
 		s.emitter.Close()
 		return nil
 	}
 
-	close(s.stopFill)
+	s.stopFiller()
 	s.filling.Wait()
 	s.writeMu.Lock()
 	// A peer that no longer reads cannot hold Close up for longer than closeGrace. The close
@@ -611,14 +634,16 @@ func (s *STS) Close() error {
 	_ = conn.WriteControl(websocket.CloseMessage,
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, clientCloseReason), time.Now().Add(closeGrace))
 	s.writeMu.Unlock()
+	// Closing the socket unblocks readLoop immediately; any transport close error is irrelevant during teardown.
 	_ = conn.Close()
 
-	// The settling events go out in the background so that Close does not wait on a consumer
-	// that is behind, and that consumer still gets them.
+	// Wait for readLoop to exit before emitting final events so nothing from the socket can
+	// arrive after the closing ResponseComplete or final SessionUsage, without holding up Close.
 	deadline := time.Now().Add(closeGrace)
 	goroutine.Go(call, func() {
+		<-readDone
 		defer s.emitter.Close()
-		s.settle(true, deadline)
+		s.settle(deadline)
 		s.billed(true, deadline)
 	})
 	return nil
@@ -643,10 +668,11 @@ func (s *STS) SampleRate() int { return SampleRate }
 // Capabilities implements sts.STS.
 func (s *STS) Capabilities() sts.Capabilities { return CapabilitiesFor(s.options.Model) }
 
-// running returns the connection of a session that is open.
-func (s *STS) running() (*websocket.Conn, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *STS) stopFiller() {
+	s.stopFillOnce.Do(func() { close(s.stopFill) })
+}
+
+func (s *STS) runningLocked() (*websocket.Conn, error) {
 	switch s.state {
 	case running:
 		return s.conn, nil
@@ -657,20 +683,22 @@ func (s *STS) running() (*websocket.Conn, error) {
 	}
 }
 
-// send writes one client event.
 func (s *STS) send(message clientMessage) error {
-	conn, err := s.running()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.mu.Lock()
+	conn, err := s.runningLocked()
+	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.writeEvent(conn, message)
 }
 
 // writeEvent wraps a message in its envelope and writes it. The caller holds writeMu.
 func (s *STS) writeEvent(conn *websocket.Conn, message clientMessage) error {
-	return s.writeJSON(conn, clientFrame{EventID: eventIDPrefix + uuid.NewString(), Type: message.Type, Message: message})
+	s.eventSeq++
+	return s.writeJSON(conn, clientFrame{EventID: fmt.Sprintf("%s%d", eventIDPrefix, s.eventSeq), Type: message.Type, Message: message})
 }
 
 func (s *STS) writeJSON(conn *websocket.Conn, frame any) error {
@@ -732,7 +760,6 @@ func (s *STS) fillGap(conn *websocket.Conn) error {
 	return s.writeAudio(conn, make([]byte, 2*int(int64(behind)*SampleRate/int64(time.Second))))
 }
 
-// readLoop translates server frames into events until the connection ends.
 func (s *STS) readLoop(conn *websocket.Conn) {
 	for {
 		_, raw, err := conn.ReadMessage()
@@ -758,7 +785,8 @@ func (s *STS) handleReadError(err error) {
 		return
 	}
 
-	s.settle(true, time.Time{})
+	s.stopFiller()
+	s.settle(time.Time{})
 	s.billed(true, time.Time{})
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		s.emitter.Send(sts.Disconnected{Provider: ProviderName, Model: s.options.Model, Clean: true, At: time.Now()})
@@ -786,7 +814,7 @@ func (s *STS) handleMessage(event serverEvent) {
 	case eventSpeechStopped:
 		now := time.Now()
 		s.mu.Lock()
-		if s.turn != nil {
+		if s.turn != nil && !s.cancelled && s.turn.SentMs() == 0 {
 			s.turn.HeardAt(now)
 		} else {
 			s.heardAt = now
@@ -832,7 +860,7 @@ func (s *STS) handleMessage(event serverEvent) {
 		if event.Delta == "" {
 			return
 		}
-		turn := s.current()
+		turn := s.activeTurn(event.ResponseID)
 		if turn == nil {
 			return
 		}
@@ -848,7 +876,7 @@ func (s *STS) handleMessage(event serverEvent) {
 
 	case eventTranscriptDone:
 		text := strings.TrimSpace(event.Transcript)
-		turn := s.current()
+		turn := s.activeTurn(event.ResponseID)
 		if text == "" || turn == nil {
 			return
 		}
@@ -866,11 +894,15 @@ func (s *STS) handleMessage(event serverEvent) {
 		s.finishTurn(event.Response)
 
 	case eventSafetyViolation:
+		responseID := ""
+		if turn := s.activeTurn(""); turn != nil {
+			responseID = turn.ID
+		}
 		s.emitter.Send(sts.Error{
 			Provider:   ProviderName,
 			Model:      s.options.Model,
-			ResponseID: s.currentID(),
-			Err:        fmt.Errorf("muse: safety checks blocked the %s", strings.ToLower(cmp.Or(event.ViolationType, "content"))),
+			ResponseID: responseID,
+			Err:        providerfailure.Wrap(stack.Wrap(fmt.Errorf("muse: safety checks blocked the %s", strings.ToLower(cmp.Or(event.ViolationType, "content"))))),
 			Context:    eventSafetyViolation,
 		})
 
@@ -883,20 +915,18 @@ func (s *STS) handleMessage(event serverEvent) {
 		s.emitter.Send(sts.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
-			Err:      providerfailure.Wrap(event.Error),
+			Err:      providerfailure.Wrap(stack.Wrap(event.Error)),
 			Context:  "server",
 		})
 
 	default:
-		if s.logger.Enabled(context.Background(), slog.LevelDebug) {
-			s.logger.Debug("unhandled frame", "type", event.Type)
-		}
+		s.logger.Debug("unhandled frame", "type", event.Type)
 	}
 }
 
 // startTurn opens the bookkeeping for a reply. One still open is settled first as cut off,
 // since the server opens a reply only once the last is done.
-func (s *STS) startTurn(id string) {
+func (s *STS) startTurn(id string) *sts.Turn {
 	s.mu.Lock()
 	earlier := s.turn
 	s.generation++
@@ -909,9 +939,11 @@ func (s *STS) startTurn(id string) {
 		s.emitter.Send(earlier.Complete(ProviderName, s.options.Model, true, sts.Usage{}))
 	}
 	s.emitter.Send(sts.ResponseStarted{ResponseID: turn.ID, Generation: turn.Generation, At: time.Now()})
+	return turn
 }
 
-// speak forwards a piece of the reply's audio, unless Interrupt cut the reply.
+// speak forwards a piece of the reply's audio, unless Interrupt cut the reply or the piece
+// belongs to an earlier response.
 func (s *STS) speak(event serverEvent) {
 	raw, err := base64.StdEncoding.DecodeString(event.Delta)
 	if err != nil {
@@ -924,11 +956,13 @@ func (s *STS) speak(event serverEvent) {
 	if cancelled {
 		return
 	}
+	if turn != nil && event.ResponseID != "" && event.ResponseID != turn.ID {
+		return
+	}
 	if turn == nil {
 		// Audio without a response.created before it: the server skipped the opening frame,
 		// which is not a reason to drop what the model said.
-		s.startTurn(event.ResponseID)
-		turn = s.current()
+		turn = s.startTurn(event.ResponseID)
 	}
 	s.emitter.Send(turn.Chunk(audio.FromBytes(raw, SampleRate, 1)))
 }
@@ -956,7 +990,7 @@ func (s *STS) finishTurn(done *response) {
 			Provider:   ProviderName,
 			Model:      s.options.Model,
 			ResponseID: turn.ID,
-			Err:        providerfailure.Wrap(failure),
+			Err:        providerfailure.Wrap(stack.Wrap(failure)),
 			Context:    "response",
 		})
 	}
@@ -966,7 +1000,7 @@ func (s *STS) finishTurn(done *response) {
 
 // settle reports the reply in flight as cut off, for a session that is ending. A deadline
 // that is not zero is when the consumer must have taken the event by.
-func (s *STS) settle(interrupted bool, deadline time.Time) {
+func (s *STS) settle(deadline time.Time) {
 	s.mu.Lock()
 	turn := s.turn
 	s.turn, s.cancelled = nil, false
@@ -974,7 +1008,7 @@ func (s *STS) settle(interrupted bool, deadline time.Time) {
 	if turn == nil {
 		return
 	}
-	s.deliver(turn.Complete(ProviderName, s.options.Model, interrupted, sts.Usage{}), deadline,
+	s.deliver(turn.Complete(ProviderName, s.options.Model, true, sts.Usage{}), deadline,
 		"the reply open at close was not settled: its events were not read")
 }
 
@@ -998,7 +1032,6 @@ func (s *STS) billed(final bool, deadline time.Time) {
 		"the session's last seconds were not reported: its events were not read")
 }
 
-// deliver sends an event, within the deadline when there is one.
 func (s *STS) deliver(event sts.Event, deadline time.Time, undelivered string) {
 	if deadline.IsZero() {
 		s.emitter.Send(event)
@@ -1009,17 +1042,14 @@ func (s *STS) deliver(event sts.Event, deadline time.Time, undelivered string) {
 	}
 }
 
-func (s *STS) current() *sts.Turn {
+// activeTurn returns the reply in flight when it has not been cut and matches responseID.
+func (s *STS) activeTurn(responseID string) *sts.Turn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.turn
-}
-
-func (s *STS) currentID() string {
-	if turn := s.current(); turn != nil {
-		return turn.ID
+	if s.turn == nil || s.cancelled || (responseID != "" && responseID != s.turn.ID) {
+		return nil
 	}
-	return ""
+	return s.turn
 }
 
 func (s *STS) speaker() sts.Participant {

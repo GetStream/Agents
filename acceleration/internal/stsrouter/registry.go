@@ -85,6 +85,9 @@ func DefaultRegistry() *Registry {
 	})
 
 	registry.Register(muse.ProviderName, func(spec routing.Spec) (sts.STS, error) {
+		if err := spec.Settings(&struct{}{}); err != nil {
+			return nil, err
+		}
 		return muse.New(muse.Options{
 			Model:        spec.Model,
 			Voice:        spec.Voice,

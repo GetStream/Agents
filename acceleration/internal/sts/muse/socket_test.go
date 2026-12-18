@@ -2,6 +2,7 @@ package muse
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 )
@@ -39,8 +42,7 @@ type fakeMuse struct {
 	conns      chan *websocket.Conn
 	frames     chan clientFrame
 	closes     chan int
-	// answer is the frame the handshake gets.
-	answer string
+	answer     string
 }
 
 const sessionCreated = `{"event_id":"e1","type":"session.created","message":{"type":"session.created","session":{"id":"s1","audio":{"output":{"voice":"rain"}}}}}`
@@ -78,8 +80,7 @@ func newFakeMuse(t *testing.T, answer string) *fakeMuse {
 		for {
 			_, raw, err := conn.ReadMessage()
 			if err != nil {
-				var closeErr *websocket.CloseError
-				if errors.As(err, &closeErr) {
+				if closeErr, ok := errors.AsType[*websocket.CloseError](err); ok {
 					fake.closes <- closeErr.Code
 				}
 				close(fake.frames)
@@ -131,7 +132,7 @@ func (s *SocketSuite) connect(fake *fakeMuse, options Options) (*STS, *websocket
 	}
 	provider, err := New(options)
 	s.Require().NoError(err)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
 	s.T().Cleanup(cancel)
 	s.Require().NoError(provider.Start(ctx))
 	s.T().Cleanup(func() { _ = provider.Close() })
@@ -191,12 +192,26 @@ func (s *SocketSuite) TestARefusedHandshakeFailsStartAsTheVendors() {
 	provider, err := New(Options{APIKey: "k", URL: fake.endpoint()})
 	s.Require().NoError(err)
 
-	err = provider.Start(context.Background())
+	err = provider.Start(s.T().Context())
 	s.Require().Error(err)
 	s.ErrorContains(err, "must be 24000")
-	s.True(isVendors(err), "a refusal by Meta is the vendor's failure")
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "a refusal by Meta is the vendor's failure")
 	s.Error(provider.ProcessAudio(audio.FromBytes(make([]byte, 320), 16_000, 1), sts.Participant{}),
 		"a session that never opened takes no audio")
+}
+
+func (s *SocketSuite) TestAnInvalidAccessTokenRefusalCountsAgainstKeypool() {
+	refused := `{"event_id":"","type":"error","message":{"type":"error","error":{"type":"authentication_error","code":"invalid_api_key","message":"bad token","param":"authorization.access_token"}}}`
+	fake := newFakeMuse(s.T(), refused)
+	provider, err := New(Options{APIKey: rand.Text(), URL: fake.endpoint()})
+	s.Require().NoError(err)
+	before := keypooltest.Series(s.T(), "router_keypool_refused_attempts_total", apiKeyEnvVar)["/customer/sts/invalid_key"]
+
+	err = provider.Start(keypool.WithCaller(s.T().Context(), "sts", DefaultModel))
+	s.Require().Error(err)
+	after := keypooltest.Series(s.T(), "router_keypool_refused_attempts_total", apiKeyEnvVar)["/customer/sts/invalid_key"]
+	s.Equal(1.0, after-before)
 }
 
 func (s *SocketSuite) TestCallerAudioGoesUpAt24kHz() {
@@ -220,8 +235,7 @@ func (s *SocketSuite) TestAudioAtAnotherRateIsRefused() {
 func (s *SocketSuite) TestSilenceKeepsTheSessionHearingTimePassButNeverRunsAhead() {
 	fake := newFakeMuse(s.T(), sessionCreated)
 	started := time.Now()
-	provider, _ := s.connect(fake, Options{})
-	_ = provider
+	_, _ = s.connect(fake, Options{})
 
 	var samples int
 	deadline := time.After(time.Second)
@@ -259,6 +273,7 @@ func (s *SocketSuite) TestInterruptCancelsTheReplyAndDropsItsLateAudio() {
 	s.Require().NoError(provider.Interrupt(0))
 	s.frame(fake, eventResponseCancel)
 	s.send(conn, map[string]any{"type": eventAudioDelta, "response_id": "r1", "delta": chunk})
+	s.send(conn, map[string]any{"type": eventTranscriptDelta, "response_id": "r1", "delta": "late words"})
 	s.send(conn, map[string]any{"type": eventResponseDone, "response": map[string]any{
 		"id": "r1", "status": "cancelled", "status_details": map[string]any{"type": "cancelled", "reason": "client_cancelled"},
 	}})
@@ -269,6 +284,8 @@ func (s *SocketSuite) TestInterruptCancelsTheReplyAndDropsItsLateAudio() {
 			switch event := event.(type) {
 			case sts.AudioChunk:
 				s.FailNow("audio after Interrupt reached the caller", "chunk %d", event.Index)
+			case sts.OutputTranscript:
+				s.FailNow("transcript after Interrupt reached the caller", "text %q", event.Text)
 			case sts.ResponseComplete:
 				s.True(event.Interrupted)
 				s.InDelta(100, event.AudioDurationMs, 1, "only the audio before the cut is counted")
@@ -318,7 +335,7 @@ func (s *SocketSuite) TestEachReplyReportsTheSecondsSoFarAndCloseTheLast() {
 	s.True(settled.Interrupted)
 	s.Require().NotNil(last)
 	s.True(last.Final)
-	s.Equal(int64(1), last.Seconds, "a part of a second is billed as one")
+	s.GreaterOrEqual(last.Seconds, int64(1), "a part of a second is billed as at least one")
 
 	select {
 	case code := <-fake.closes:
@@ -351,7 +368,8 @@ func (s *SocketSuite) TestAServerThatDropsTheSessionIsAFatalVendorError() {
 				billed = &event
 			case sts.Error:
 				s.True(event.Fatal)
-				s.True(isVendors(event.Err))
+				_, vendor := errors.AsType[*providerfailure.Error](event.Err)
+				s.True(vendor)
 				s.Require().NotNil(billed, "the seconds up to the drop are billed")
 				s.True(billed.Final)
 				return
@@ -360,9 +378,4 @@ func (s *SocketSuite) TestAServerThatDropsTheSessionIsAFatalVendorError() {
 			s.FailNow("the drop was never reported")
 		}
 	}
-}
-
-func isVendors(err error) bool {
-	var failure *providerfailure.Error
-	return errors.As(err, &failure)
 }

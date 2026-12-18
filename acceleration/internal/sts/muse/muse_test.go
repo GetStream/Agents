@@ -3,27 +3,37 @@ package muse
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
-func newUnstarted(t *testing.T) *STS {
+type MuseSuite struct {
+	suite.Suite
+}
+
+func TestMuseSuite(t *testing.T) {
+	suite.Run(t, new(MuseSuite))
+}
+
+func (s *MuseSuite) newUnstarted() *STS {
 	provider, err := New(Options{APIKey: "k"})
-	require.NoError(t, err)
+	s.Require().NoError(err)
 	return provider
 }
 
 // feed decodes each frame as it arrives on the wire and handles it.
-func feed(t *testing.T, provider *STS, frames ...string) {
+func (s *MuseSuite) feed(provider *STS, frames ...string) {
 	for _, raw := range frames {
 		var frame serverFrame
-		require.NoError(t, json.Unmarshal([]byte(raw), &frame))
+		s.Require().NoError(json.Unmarshal([]byte(raw), &frame))
 		provider.handleMessage(frame.Message)
 	}
 }
@@ -71,124 +81,175 @@ var aTurn = []string{
 	`{"event_id":"e","type":"response.done","message":{"type":"response.done","response":{"id":"r1","status":"completed","usage":{"total_tokens":412}}}}`,
 }
 
-func TestATurnIsHeardTranscribedAndAnswered(t *testing.T) {
-	provider := newUnstarted(t)
-	feed(t, provider, aTurn[:4]...)
+func (s *MuseSuite) TestATurnIsHeardTranscribedAndAnswered() {
+	provider := s.newUnstarted()
+	s.feed(provider, aTurn[:4]...)
 	time.Sleep(5 * time.Millisecond)
-	feed(t, provider, aTurn[4:]...)
+	s.feed(provider, aTurn[4:]...)
 	events := drain(provider)
 
 	heard := only[sts.InputTranscript](events)
-	require.Len(t, heard, 3)
-	require.Equal(t, stt.ModeDelta, heard[0].Mode)
-	require.Equal(t, sts.FinalityProvisional, heard[0].ProviderFinality)
+	s.Require().Len(heard, 3)
+	s.Equal(stt.ModeDelta, heard[0].Mode)
+	s.Equal(sts.FinalityProvisional, heard[0].ProviderFinality)
 	final := heard[2]
-	require.Equal(t, stt.ModeFinal, final.Mode)
-	require.Equal(t, "What's the weather like?", final.Text)
-	require.True(t, final.GroupClosed)
-	require.Equal(t, "i1", final.SegmentID)
+	s.Equal(stt.ModeFinal, final.Mode)
+	s.Equal("What's the weather like?", final.Text)
+	s.True(final.GroupClosed)
+	s.Equal("i1", final.SegmentID)
 
 	said := only[sts.OutputTranscript](events)
-	require.Len(t, said, 2, "an empty delta is not a transcript")
-	require.Equal(t, "I can't check", said[0].Text)
-	require.Equal(t, "I can't check the weather.", said[1].Text)
-	require.Equal(t, stt.ModeFinal, said[1].Mode)
+	s.Require().Len(said, 2, "an empty delta is not a transcript")
+	s.Equal("I can't check", said[0].Text)
+	s.Equal("I can't check the weather.", said[1].Text)
+	s.Equal(stt.ModeFinal, said[1].Mode)
 
 	chunks := only[sts.AudioChunk](events)
-	require.Len(t, chunks, 2)
+	s.Require().Len(chunks, 2)
 	for _, chunk := range chunks {
-		require.Equal(t, "r1", chunk.ResponseID)
-		require.Equal(t, SampleRate, chunk.Audio.SampleRate)
+		s.Equal("r1", chunk.ResponseID)
+		s.Equal(SampleRate, chunk.Audio.SampleRate)
 	}
 
 	done := only[sts.ResponseComplete](events)
-	require.Len(t, done, 1)
-	require.Equal(t, "r1", done[0].ResponseID)
-	require.False(t, done[0].Interrupted)
+	s.Require().Len(done, 1)
+	s.Equal("r1", done[0].ResponseID)
+	s.False(done[0].Interrupted)
 	// 12288 + 22528 bytes of 16-bit audio at 24 kHz.
-	require.InDelta(t, 725.3, done[0].AudioDurationMs, 0.1)
-	require.GreaterOrEqual(t, done[0].TimeToFirstByteMs, 5.0, "the reply is timed from when the caller stopped")
+	s.InDelta(725.3, done[0].AudioDurationMs, 0.1)
+	s.GreaterOrEqual(done[0].TimeToFirstByteMs, 5.0, "the reply is timed from when the caller stopped")
 }
 
-func TestAReplyTheCallerSpokeOverCompletesInterrupted(t *testing.T) {
-	provider := newUnstarted(t)
-	feed(t, provider,
+func (s *MuseSuite) TestAReplyTheCallerSpokeOverCompletesInterrupted() {
+	provider := s.newUnstarted()
+	s.feed(provider,
 		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r1"}}}`,
 		audioFrame("r1", 4800),
 		`{"event_id":"e","type":"response.done","message":{"type":"response.done","response":{"id":"r1","status":"cancelled","status_details":{"type":"cancelled","reason":"turn_detected"}}}}`,
 	)
 	done := only[sts.ResponseComplete](drain(provider))
-	require.Len(t, done, 1)
-	require.True(t, done[0].Interrupted)
+	s.Require().Len(done, 1)
+	s.True(done[0].Interrupted)
 }
 
-func TestADoneForAnotherReplySettlesNothing(t *testing.T) {
-	provider := newUnstarted(t)
-	feed(t, provider,
+func (s *MuseSuite) TestADoneForAnotherReplySettlesNothing() {
+	provider := s.newUnstarted()
+	s.feed(provider,
 		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r2"}}}`,
 		`{"event_id":"e","type":"response.done","message":{"type":"response.done","response":{"id":"r1","status":"completed"}}}`,
 	)
-	require.Empty(t, only[sts.ResponseComplete](drain(provider)))
-	require.Equal(t, "r2", provider.currentID())
+	s.Empty(only[sts.ResponseComplete](drain(provider)))
+	turn := provider.activeTurn("")
+	s.Require().NotNil(turn)
+	s.Equal("r2", turn.ID)
 }
 
-func TestAFailedReplyReportsItsErrorAndCompletes(t *testing.T) {
-	provider := newUnstarted(t)
-	feed(t, provider,
+func (s *MuseSuite) TestStaleAudioAndTranscriptsAreDropped() {
+	provider := s.newUnstarted()
+	s.feed(provider,
+		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r2"}}}`,
+		audioFrame("r1", 4800),
+		`{"event_id":"e","type":"response.output_audio_transcript.delta","message":{"type":"response.output_audio_transcript.delta","response_id":"r1","delta":"stale"}}`,
+		`{"event_id":"e","type":"response.output_audio_transcript.done","message":{"type":"response.output_audio_transcript.done","response_id":"r1","transcript":"stale"}}`,
+	)
+	events := drain(provider)
+	s.Empty(only[sts.AudioChunk](events), "audio for an earlier response must not attach to the active turn")
+	s.Empty(only[sts.OutputTranscript](events), "transcripts for an earlier response must be dropped")
+}
+
+func (s *MuseSuite) TestNewReplySupersedesUnclosedReplyAsInterrupted() {
+	provider := s.newUnstarted()
+	s.feed(provider,
+		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r1"}}}`,
+		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r2"}}}`,
+	)
+	done := only[sts.ResponseComplete](drain(provider))
+	s.Require().Len(done, 1)
+	s.Equal("r1", done[0].ResponseID)
+	s.True(done[0].Interrupted)
+}
+
+func (s *MuseSuite) TestAFailedReplyReportsItsErrorAndCompletes() {
+	provider := s.newUnstarted()
+	s.feed(provider,
 		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r1"}}}`,
 		`{"event_id":"e","type":"response.done","message":{"type":"response.done","response":{"id":"r1","status":"failed","status_details":{"type":"failed","error":{"type":"server_error","message":"upstream"}}}}}`,
 	)
 	events := drain(provider)
 	failures := only[sts.Error](events)
-	require.Len(t, failures, 1)
-	require.Equal(t, "r1", failures[0].ResponseID)
-	require.False(t, failures[0].Fatal)
-	require.ErrorContains(t, failures[0].Err, "upstream")
-	require.Len(t, only[sts.ResponseComplete](events), 1)
+	s.Require().Len(failures, 1)
+	s.Equal("r1", failures[0].ResponseID)
+	s.False(failures[0].Fatal)
+	s.ErrorContains(failures[0].Err, "upstream")
+	_, vendor := errors.AsType[*providerfailure.Error](failures[0].Err)
+	s.True(vendor)
+	s.Len(only[sts.ResponseComplete](events), 1)
 }
 
-func TestARejectedEventIsAnErrorThatKeepsTheSession(t *testing.T) {
-	provider := newUnstarted(t)
-	feed(t, provider, `{"event_id":"","type":"error","message":{"type":"error","error":{"type":"invalid_request_error","message":"conversation.item.create doesn't accept role 'user' with type 'message'"}}}`)
+func (s *MuseSuite) TestSafetyViolationReportsVendorError() {
+	provider := s.newUnstarted()
+	s.feed(provider,
+		`{"event_id":"e","type":"response.created","message":{"type":"response.created","response":{"id":"r1"}}}`,
+		`{"event_id":"e","type":"safety_violation","message":{"type":"safety_violation","violation_type":"OUTPUT"}}`,
+		`{"event_id":"e","type":"safety_violation","message":{"type":"safety_violation"}}`,
+	)
 	failures := only[sts.Error](drain(provider))
-	require.Len(t, failures, 1)
-	require.False(t, failures[0].Fatal)
-	require.ErrorContains(t, failures[0].Err, "doesn't accept role 'user'")
+	s.Require().Len(failures, 2)
+	s.Equal("r1", failures[0].ResponseID)
+	s.ErrorContains(failures[0].Err, "blocked the output")
+	s.ErrorContains(failures[1].Err, "blocked the content")
+	for _, failure := range failures {
+		s.False(failure.Fatal)
+		_, vendor := errors.AsType[*providerfailure.Error](failure.Err)
+		s.True(vendor, "a safety refusal from Meta is the vendor's failure")
+	}
 }
 
-func TestAudioBeforeItsReplyOpensStillReachesTheCaller(t *testing.T) {
-	provider := newUnstarted(t)
-	feed(t, provider, audioFrame("r9", 4800))
+func (s *MuseSuite) TestARejectedEventIsAnErrorThatKeepsTheSession() {
+	provider := s.newUnstarted()
+	s.feed(provider, `{"event_id":"","type":"error","message":{"type":"error","error":{"type":"invalid_request_error","message":"conversation.item.create doesn't accept role 'user' with type 'message'"}}}`)
+	failures := only[sts.Error](drain(provider))
+	s.Require().Len(failures, 1)
+	s.False(failures[0].Fatal)
+	s.ErrorContains(failures[0].Err, "doesn't accept role 'user'")
+}
+
+func (s *MuseSuite) TestAudioBeforeItsReplyOpensStillReachesTheCaller() {
+	provider := s.newUnstarted()
+	s.feed(provider, audioFrame("r9", 4800))
 	events := drain(provider)
-	require.Len(t, only[sts.ResponseStarted](events), 1)
+	s.Len(only[sts.ResponseStarted](events), 1)
 	chunks := only[sts.AudioChunk](events)
-	require.Len(t, chunks, 1)
-	require.Equal(t, "r9", chunks[0].ResponseID)
+	s.Require().Len(chunks, 1)
+	s.Equal("r9", chunks[0].ResponseID)
 }
 
-func TestWhatTheModelCannotDoIsRefused(t *testing.T) {
-	provider := newUnstarted(t)
-	require.ErrorIs(t, provider.SendText("hi", sts.Participant{}), sts.ErrNoText)
-	require.ErrorIs(t, provider.SetInstructions("be terse"), sts.ErrInstructionsFixed)
-	require.ErrorIs(t, provider.SetTools([]llm.Tool{{Name: "lookup"}}), sts.ErrNoTools)
-	require.ErrorIs(t, provider.Answer("c1", "{}", nil), sts.ErrNoTools)
-	require.ErrorIs(t, provider.SendFrame(llm.ImagePart{}), sts.ErrNoImages)
+func (s *MuseSuite) TestWhatTheModelCannotDoIsRefused() {
+	provider := s.newUnstarted()
+	s.ErrorIs(provider.SendText("hi", sts.Participant{}), sts.ErrNoText)
+	s.ErrorIs(provider.SetInstructions("be terse"), sts.ErrInstructionsFixed)
+	s.ErrorIs(provider.SetTools([]llm.Tool{{Name: "lookup"}}), sts.ErrNoTools)
+	s.ErrorIs(provider.Answer("c1", "{}", nil), sts.ErrNoTools)
+	s.ErrorIs(provider.SendFrame(llm.ImagePart{}), sts.ErrNoImages)
 }
 
-func TestTheKeyIsRequired(t *testing.T) {
-	t.Setenv(apiKeyEnvVar, "")
+func (s *MuseSuite) TestValidationRejectsMissingKeyAndBadURL() {
+	s.T().Setenv(apiKeyEnvVar, "")
 	_, err := New(Options{})
-	require.Error(t, err)
+	s.Error(err)
+
+	_, err = New(Options{APIKey: "k", URL: "https://api.meta.ai/v1/voice/realtime"})
+	s.Error(err)
 }
 
-func TestCloseBeforeStartEndsTheEvents(t *testing.T) {
-	provider := newUnstarted(t)
-	require.NoError(t, provider.Close())
+func (s *MuseSuite) TestCloseBeforeStartEndsTheEvents() {
+	provider := s.newUnstarted()
+	s.Require().NoError(provider.Close())
 	select {
 	case _, open := <-provider.Events():
-		require.False(t, open)
+		s.False(open)
 	case <-time.After(time.Second):
-		t.Fatal("the events never closed")
+		s.FailNow("the events never closed")
 	}
-	require.Error(t, provider.Start(t.Context()), "a closed session does not open")
+	s.Error(provider.Start(s.T().Context()), "a closed session does not open")
 }

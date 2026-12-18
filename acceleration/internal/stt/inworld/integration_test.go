@@ -23,7 +23,7 @@ type InworldIntegrationSuite struct {
 // TestInworldIntegrationSuite runs once per model router.yaml routes to, since both take the
 // same session config and a field one of them stopped reading would only show on its own run.
 func TestInworldIntegrationSuite(t *testing.T) {
-	for _, model := range []string{"inworld-stt-1.5", "inworld-stt-1"} {
+	for _, model := range []string{DefaultModel, "inworld-stt-1"} {
 		t.Run(model, func(t *testing.T) {
 			suite.Run(t, &InworldIntegrationSuite{model: model, Suite: sttsuite.Suite{
 				New: func() stt.STT {
