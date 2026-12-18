@@ -53,8 +53,8 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
    Without it, any token shows as connected.
 4. **What a person sees.** The dashboard and the CLI draw a connector from the catalog, so
    these fields replace UI code:
-   - `setup`: the provider page and every step taken there, admin steps included. A new
-     manifest that lists `customer` in `client.registration` has one. No test checks it, and
+   - `setup`: the provider page and every step taken there, admin steps included. Give one
+     to a new manifest that lists `customer` in `client.registration`. No test checks it, and
      some older manifests (`slack.yaml`, `salesforce.yaml`) have none.
    - each input's `label` and `description`.
    - for a channel that reads events from the customer's own app

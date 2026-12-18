@@ -11,12 +11,13 @@ Each answer has a source:
   or a secret.
 
 A question you cannot answer is `unverified`, with the reason (for example "the docs page
-answers 403 to our fetcher"). Sections 1 and 2 are the main path (`SKILL.md`): an
-`unverified` answer there blocks the decision record. Probe it live first.
+answers 403 to our fetcher"). A question marked *(main path)* asks for a fact on the main
+path (`SKILL.md`): an `unverified` answer to it blocks the decision record. Probe it live
+first.
 
-## 1. Who registers the app (main path)
+## 1. Who registers the app
 
-- Can one app that Stream registers serve the users of many customers? What does the provider
+- *(main path)* Can one app that Stream registers serve the users of many customers? What does the provider
   ask for that: a marketplace listing, an app review, a verification, a security assessment?
   What does an app that is not listed get: an install limit, a warning screen, its own
   workspace only?
@@ -29,16 +30,18 @@ answers 403 to our fetcher"). Sections 1 and 2 are the main path (`SKILL.md`): a
 - How does an install bind to one customer at the provider: to a workspace, an org, a team or
   a phone number?
 
-## 2. Who the agent acts as (main path)
+## 2. Who the agent acts as
 
 - Can the agent act as the app, a bot or a service account? As one person, with that
   person's rights? Both?
-- Which credentials does the provider's **MCP server** take? Probe it: get a token from each
+- *(main path)* Which credentials does the provider's **MCP server** take? Probe it: get a token from each
   sign-in method, then call `initialize` and `tools/list` with it. A token the token endpoint
   issues is not proof. (Salesforce's MCP server refuses a client credentials token.)
-- What does the token answer look like? Record the keys of a live answer, not the example in
+- *(main path)* What does the token answer look like? Record the keys of a live answer, not the example in
   the docs. Each `capture` rule of the manifest, which copies a value out of that answer, must
   name one of those keys.
+- *(main path)* Which endpoints does the manifest name: the MCP server, the authorize and
+  token URLs, the token host of each scheme? Probe each one.
 - How do refresh, rotation, expiry and revoke work? Does the provider send an event when a
   person revokes the app or a workspace uninstalls it?
 - Does the server refuse a bad token on `tools/list`? (Instacart's does not.)

@@ -1,15 +1,15 @@
 # Check it live
 
 Unit tests and the consent test run against `fakeprovider`. They prove the router reads the
-manifest. They do not prove the provider works as the manifest says. The wrong vendor facts
-in `lessons.md` were found by live runs and audits, not by tests or review.
+manifest. They do not prove the provider works as the manifest says. Several lessons in
+`lessons.md` (#822, #980, #987) were found in a live run after the merge.
 
 Run the rows below on staging. On prod, with the test app, run V14. For a change to a built-in
 that exists, run only the rows the change can affect, and say in the ticket which ones and
 why. Record each row in the ticket: `pass`, `fail`, `n/a` with the reason, or `unverified`
 with the reason. A mock result never counts as a live one. A row you could not run (no
-account, no access) stays `unverified`. The ticket closes as done only when that row is not
-on the main path and the router owners accepted it.
+account, no access) stays `unverified`. The ticket closes as done only when that row checks
+no fact on the main path and the router owners accepted it.
 
 Evidence for a row: the command or the dashboard steps, the UTC time, the session or
 connection id, and what you saw. No token, secret or handoff URL.

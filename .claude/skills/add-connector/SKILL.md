@@ -48,7 +48,7 @@ name test accounts.
 
 ## 1. Research the provider
 
-Answer the questions in `discovery.md` in the ticket. Each answer cites a vendor page with the
+Answer the questions of `discovery.md` in the ticket. Each answer cites a vendor page with the
 date you opened it, or a live probe with its UTC time. Do not reuse the answers of a
 connector that looks the same. Answer the questions for this provider.
 
@@ -71,10 +71,10 @@ first. Do not add a field for one connector. Only Slack uses `scopes.narrowable`
 
 ## 4. Review
 
-Every connector PR gets a main reviewer and a security reviewer, including a revision that
+Open the PR as a draft on the `main` branch. Every connector PR gets a main reviewer and a security reviewer, including a revision that
 changes only the manifest. The reviewer compares the manifest with the research in the ticket,
-not only with the code. The wrong vendor facts in `lessons.md` were found by live runs and
-audits, not by review.
+not only with the code. Several lessons in `lessons.md` (#822, #980, #987) were found in a
+live run after the merge.
 
 The PR body lists the sources, every `# unverified` value, and what the change reaches:
 connections and configs on staging and prod (`manifest.md`, «Change a built-in»).
@@ -95,7 +95,7 @@ in the dashboard. The docs merge only after the live checks, and show only what 
 - The research and the decision record are in the ticket.
 - The router PR is merged after both reviews and is deployed to staging.
 - The live checks passed on staging and on prod. A check left `unverified` is in the ticket
-  with its reason, is not on the main path, and the router owners accepted it.
+  with its reason. It checks no fact on the main path, and the router owners accepted it.
 - A person can set the connector up through the CLI and through the dashboard. A difference
   between the two is written down with its reason.
 - The docs are published.
@@ -110,5 +110,5 @@ in the dashboard. The docs merge only after the live checks, and show only what 
 |---|---|
 | Which scheme? | What the provider supports for an agent acting for someone: OAuth with PKCE (`oauth2_code`) when it has it, otherwise a token (`bearer`, `api_key`). Machine-to-machine OAuth is `oauth2_client_credentials`, but only when the provider's MCP server takes its token. Salesforce's refuses it, so `salesforce.yaml` takes only `oauth2_code` since revision 5. Probe each scheme before you list it |
 | Who registers the OAuth client? | The customer (`customer`), or the provider on the fly (`dcr`, `cimd`). Stream's own app (`operator`) only when the research shows the provider lets it serve every customer (`decisions.md`). `managed` is a provider app the router creates, which only `slack_bot` uses |
-| Do I need Go code? | Usually not. When a connector needs a new field or a hook, talk to the router owners first, and make it general (step 3) |
+| Do I need Go code? | Usually not. When a connector needs a new field or a hook, talk to the router owners first, and do not add a field for one connector (step 3) |
 | Where does the redirect URI come from? | `<ROUTER_PUBLIC_URL>/v1/agents/connectors/oauth/callback`. Register it at the provider for each environment |
