@@ -25,6 +25,9 @@ import (
 // definitionsTable is where connector definitions are stored, for a test that makes reading them fail.
 const definitionsTable = "connector_definitions"
 
+// internalLine marks a connector's manifest internal, so only an app with internal_connectors sees it.
+const internalLine = "internal: true\n"
+
 // ownerRefusal is the answer to a new connection whose owner type the connector does not take.
 func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, DocURL: "https://getstream.io/agents/docs/api/errors/#validation_failed",
@@ -38,6 +41,17 @@ func ownerRefusal(connector, allowed string) ErrorDetail {
 func ownerConflict(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, DocURL: "https://getstream.io/agents/docs/api/errors/#conflict", Message: `the connector with ID "` + connector +
 		`" takes only connections with owner.type "` + allowed + `": delete the connection and create one with owner.type "` + allowed + `"`}
+}
+
+// connectorNotFound is the answer to a request for a connector the app cannot see, as for one nobody defined.
+func connectorNotFound(connector string) ErrorDetail {
+	return ErrorDetail{Type: ErrorTypeNotFound, Code: errcode.NotFound, DocURL: "https://getstream.io/agents/docs/api/errors/#not_found",
+		Message: `the connector with ID "` + connector + `" does not exist`}
+}
+
+// nobodysConnector is a new connector ID that nobody defined.
+func (s *RouterSuite) nobodysConnector() string {
+	return "custom_nobody_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 }
 
 // internalFailure is the answer to a request whose connector cannot be read.
@@ -190,7 +204,7 @@ func (s *ConnectionsSuite) newToken() map[string]string {
 func (s *ConnectionsSuite) connectionMadeBefore(connector string, revision int, owner, scheme string) store.ConnectorConnection {
 	shipped, err := fs.ReadFile(providers.FS, connector+".yaml")
 	s.Require().NoError(err)
-	seedSlackAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), connector, revision, "")
+	seedBuiltInAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), connector, revision, "")
 	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connector, DefinitionRevision: revision,
 		OwnerType: owner, AuthScheme: scheme}
 	if owner == store.OwnerUser {
@@ -244,22 +258,33 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 	s.Zero(s.attempts())
 }
 
-// A consent on a connection whose internal connector the app no longer sees answers as it did
-// before the owner rule: a 500, and no attempt is stored.
-func (s *AuthorizationsSuite) TestAConsentOnAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+// A consent on a connection whose connector the app cannot see answers 404, as for an unknown
+// connector. No attempt is stored.
+func (s *AuthorizationsSuite) TestAConsentOnAConnectionToAConnectorTheAppNoLongerSeesIsNotFound() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	connector := s.withFakeClient(s.connectorRegistering("customer", "internal: true\n"))
+	connector := s.withFakeClient(s.connectorRegistering("customer", internalLine))
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
-	id := created.ID
 	s.dropInternalConnectors()
 
-	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/authorizations", nil)
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
 
-	s.Equal(http.StatusInternalServerError, status, string(payload))
-	var answered ErrorResponse
-	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-	s.Equal(internalFailure, answered.Error)
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(connectorNotFound(connector), failure)
+	s.Zero(s.attempts())
+}
+
+// The control: when the store fails to read the connector, the consent still answers 500.
+func (s *AuthorizationsSuite) TestAConsentWhoseConnectorCannotBeReadAnswersInternalError() {
+	connector := s.withFakeClient(s.connectorRegistering("customer", ""))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.failFirstQueries(definitionsTable, 1)
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
 	s.Zero(s.attempts())
 }
 
@@ -269,7 +294,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakes
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 	shipped, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
-	seedSlackAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), "slack_bot", 6, "")
+	seedBuiltInAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), "slack_bot", 6, "")
 	s.putClient("slack_bot", s.provider.ClientSecret)
 	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack_bot", DefinitionRevision: 6,
 		OwnerType: store.OwnerUser, OwnerID: s.client.userID, AuthScheme: oauth2code.Name}
@@ -294,7 +319,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAnAppConnectionToSlackIsRefused() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 	shipped, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)
-	seedSlackAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), "slack", 10, "")
+	seedBuiltInAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), "slack", 10, "")
 	s.putClient("slack", s.provider.ClientSecret)
 	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack", DefinitionRevision: 10,
 		OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
