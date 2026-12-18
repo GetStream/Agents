@@ -541,6 +541,34 @@ func (s *ConnectorLoginSuite) TestAConsentOnAConnectionWhoseRevisionSendsOutDoes
 	s.False(opened)
 }
 
+// TestALoginWhoseConnectionCannotBeReadLogsWhy: the check's read of the consented connection
+// fails, here on a cancelled context. The login stays waiting and logs that failure.
+func (s *ConnectorLoginSuite) TestALoginWhoseConnectionCannotBeReadLogsWhy() {
+	s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+	s.revision = 1
+	mine := s.pending("alice", "primary")
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, logged := s.openBesideVault(nil)
+	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Require().Contains(asked, `"status":"authorization_required"`)
+	s.connect(mine, "primary")
+	cancelled, cancel := context.WithCancel(s.ctx)
+	cancel()
+
+	_, opened, _ := d.loginFinished(cancelled, "attempt-alice", mine)
+
+	s.False(opened)
+	var lines []string
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, `msg="a login in the conversation is on a connection the session cannot use"`) {
+			lines = append(lines, line)
+		}
+	}
+	s.Require().Len(lines, 1, logged.String())
+	s.Contains(lines[0], "context canceled")
+}
+
 // TestALoginOnTheLatestRevisionBesideASensitiveConnectorOpens: a connection on the latest
 // revision, which sends nothing out, opens as it did before the rule read revisions.
 func (s *ConnectorLoginSuite) TestALoginOnTheLatestRevisionBesideASensitiveConnectorOpens() {
