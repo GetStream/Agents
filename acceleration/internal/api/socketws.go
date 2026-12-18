@@ -178,6 +178,16 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		Kind:           KindFrom(ctx),
 		ServerSide:     ServerSideFrom(ctx),
 	}
+	if failure := controller.RefuseReturnURL(ctx, s.store, identity, sessionReq.ReturnUrl); failure != nil {
+		answer, answered := errors.AsType[APIError](failure)
+		if !answered {
+			s.logger.Error("could not read the app policy of a socket session", "error", failure)
+			refuse(failed, internalError())
+			return
+		}
+		refuse(refusal, answer)
+		return
+	}
 	spec := controller.NewSessionSpec(sessionReq, identity, config, controller.WithAudioEdge(edge))
 	// The route checked session.voice before the upgrade, so it is not counted twice in shadow mode.
 	spec.CheckedBefore(permission.Operations[permission.OpenSocketSession])
