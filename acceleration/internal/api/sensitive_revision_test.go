@@ -204,23 +204,46 @@ func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoS
 }
 
 // An import weighs a fixed binding at the revision of a connection the app already holds, as a
-// page of changes can name one.
+// page of changes can name one. A connection the app does not hold, and the connection_id of a
+// session binding, which a session never opens, are not weighed.
 func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
-	connector, connection, digest := s.switchedConnector(echoTool(false), "")
-	agent := s.textAgent(map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
-	changed := s.with(s.exportedAgent(agent.Id), map[string]any{
-		"connectors": []map[string]any{sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
-	line := dataLine{Change: &store.DataChange{Table: "agent_configs", Op: store.ChangeUpdate,
-		Key: json.RawMessage(`{"id":"` + agent.Id + `"}`), Payload: changed}}
+	_, elsewhere, _ := s.switchedConnector(echoTool(false), "")
+	for name, c := range map[string]struct {
+		selection, connection string
+		refused               bool
+	}{
+		"a fixed binding":                         {selection: "fixed", refused: true},
+		"a session binding naming the connection": {selection: "session"},
+		"a fixed binding to a missing connection": {selection: "fixed", connection: store.NewID()},
+		"a fixed binding to another app's":        {selection: "fixed", connection: elsewhere},
+	} {
+		s.Run(name, func() {
+			s.useInternalApp()
+			connector, connection, digest := s.switchedConnector(echoTool(false), "")
+			if c.connection != "" {
+				connection = c.connection
+			}
+			agent := s.textAgent(map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
+			changed := s.with(s.exportedAgent(agent.Id), map[string]any{
+				"connectors": []map[string]any{sessionInternal("customers"), echoBinding("crm", connector, c.selection, connection, digest)}})
+			line := dataLine{Change: &store.DataChange{Table: "agent_configs", Op: store.ChangeUpdate,
+				Key: json.RawMessage(`{"id":"` + agent.Id + `"}`), Payload: changed}}
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
 
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`the agent config with ID "`+agent.Id+`" cannot be imported: `+atRevision1Refusal(connector), failure)
-	var stored AgentConfig
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+agent.Id, nil, &stored))
-	s.Len(*stored.Connectors, 1, "the refused change is not written")
+			var stored AgentConfig
+			s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+agent.Id, nil, &stored))
+			if !c.refused {
+				s.Equal(http.StatusOK, status, failure)
+				s.Len(*stored.Connectors, 2)
+				return
+			}
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal(`the agent config with ID "`+agent.Id+`" cannot be imported: `+atRevision1Refusal(connector), failure)
+			s.Len(*stored.Connectors, 1, "the refused change is not written")
+		})
+	}
 }
 
 // An import stores a binding with an empty tool_patterns list, which a session offers every tool

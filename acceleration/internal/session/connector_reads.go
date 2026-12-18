@@ -45,7 +45,7 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 			return store.ConnectorConnection{}, false, err
 		}
 	}
-	if id == "" || r.manager.options.Connectors.Transports == nil {
+	if id == "" {
 		return store.ConnectorConnection{}, false, nil
 	}
 	connection, err := r.connection(ctx, r.manager.options.Store.ConnectorConnections, r.spec.CustomerID, id)

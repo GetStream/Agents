@@ -30,7 +30,7 @@ func (d definitionsOn) Get(ctx context.Context, customerID, id string, revision 
 // BindingConnection reads a fixed binding's live connection on d.db. A session binding has no
 // connection here, since the session picks it.
 func (d definitionsOn) BindingConnection(ctx context.Context, customerID string, _ AgentConfig, binding ConnectorBinding) (ConnectorConnection, bool, error) {
-	if binding.Connection.Type != "fixed" || binding.Connection.ConnectionID == "" {
+	if binding.Connection.Type != "fixed" {
 		return ConnectorConnection{}, false, nil
 	}
 	var connection ConnectorConnection

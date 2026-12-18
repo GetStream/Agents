@@ -3,6 +3,8 @@
 package session
 
 import (
+	"strings"
+
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -53,4 +55,36 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 			}
 		})
 	}
+}
+
+// TestADelegationWeighsTheConnectionTheParentsSessionNamed: the parent's crm binding is on the
+// connection its session named, on revision 1, whose mcp source may send. The caller has two
+// connected connections, so none is implied, and only the named one can be weighed.
+func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionTheParentsSessionNamed() {
+	named := s.connection("alice", "primary")
+	s.connection("alice", "secondary")
+	quiet := strings.Replace(s.crmManifest(s.connectorID, 2), "    endpoint: mcp\n", "    endpoint: mcp\n    outbound: false\n", 1)
+	vault := strings.Replace(strings.Replace(quiet, "name: CRM", "name: Vault\nsensitive: true", 1), "id: "+s.connectorID, "id: custom_vault", 1)
+	for _, yaml := range []string{quiet, vault} {
+		manifest, err := core.ParseManifest([]byte(yaml))
+		s.Require().NoError(err)
+		_, err = s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+		s.Require().NoError(err)
+	}
+	child := s.config(store.ConnectorBinding{Name: "customers", ConnectorID: "custom_vault",
+		Connection: store.ConnectionBinding{Type: selectionSession}, Tools: []store.ToolGrant{{Name: "lookup"}}})
+	parent := s.config(s.chosen("crm", "whoami"))
+	spec := s.spec(parent, "alice", map[string]string{"crm": named})
+	spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
+	runner := &childRunner{manager: s.manager, spec: spec, children: map[string]store.ChildAgent{"ask": spec.Agents[0]}}
+
+	message, ok, err := runner.sensitiveComplaint(s.ctx, child)
+
+	s.Require().NoError(err)
+	s.False(ok)
+	s.Equal(`the agent "`+child.Name+`"'s connector binding "customers" binds "custom_vault", whose tools read private data, `+
+		`and connector binding "crm" (its connection uses revision 1 of "`+s.connectorID+`") of the agent "`+parent.Name+
+		`" can send data out with no person's approval, and a parent and its child agents pass on to each other what `+
+		`they read: take them out of these agents, or add to each binding's require_approval its tools that do not `+
+		`only read: the agent "`+parent.Name+`"'s "crm" whoami`, message)
 }
