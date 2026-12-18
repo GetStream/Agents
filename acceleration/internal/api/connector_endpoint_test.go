@@ -154,7 +154,7 @@ func (s *ConnectorEndpointSuite) TestANewEndpointThatIsNoMCPServerIsRefusedAndTh
 func (s *ConnectorEndpointSuite) TestANewEndpointThatIsAnMCPServerIsStored() {
 	id := s.connector("https://8.8.8.8/mcp")
 
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/moved"), nil))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, movedEndpoint), nil))
 
 	s.Equal(2, s.revision(id))
 }
@@ -344,13 +344,13 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointThatChangesTheDes
 	connection := s.connectionTo(id)
 	reached := s.counted.Load()
 	sent := s.withoutEndpoint(id)
-	sent["description"] = "Looks up our customers."
+	sent["description"] = newDescription
 
 	var updated Connector
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &updated))
 
 	s.Equal(2, updated.Revision)
-	s.Equal("Looks up our customers.", updated.Description)
+	s.Equal(newDescription, updated.Description)
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
 	s.Equal(reached, s.counted.Load(), "the endpoint did not change, so no server is tried")
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), s.definitionStatus(connection))
@@ -400,7 +400,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointCanMarkSomeToolsR
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointIsRefusedAChangeOutsideASyncAsOneWithItIs() {
 	resent, left := s.connector(countedEndpoint), s.connector(countedEndpoint)
 	changed := func(sent map[string]any) map[string]any {
-		sent["description"], sent["check_changes"], sent["sync_hash"] = "Looks up our customers.", true, "sha256:abc"
+		sent["description"], sent["check_changes"], sent["sync_hash"] = newDescription, true, fileHash
 		return sent
 	}
 
@@ -415,10 +415,10 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointIsRefusedAChangeO
 
 // A sync of the same definition stores its hash on the latest revision, with or without the endpoint in the update.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointStoresTheSyncHashAsOneWithItDoes() {
-	resent, left := s.updatedBoth(func(sent map[string]any) { sent["sync_hash"] = "sha256:abc" })
+	resent, left := s.updatedBoth(func(sent map[string]any) { sent["sync_hash"] = fileHash })
 
 	s.Equal(1, left.Revision)
-	s.Equal("sha256:abc", left.SyncHash)
+	s.Equal(fileHash, left.SyncHash)
 	s.Equal(resent.Revision, left.Revision)
 	s.Equal(resent.SyncHash, left.SyncHash)
 	s.Equal(countedEndpoint, s.storedEndpoint(left.ID))
@@ -483,7 +483,7 @@ func (s *ConnectorEndpointSuite) TestAnotherAppsConnectorIDWithoutAnEndpointIsRe
 func (s *ConnectorEndpointSuite) TestAFailedReadOfTheStoredEndpointIsAFailureAndStoresNothing() {
 	id := s.connector(countedEndpoint)
 	sent := s.withoutEndpoint(id)
-	sent["description"] = "Looks up our customers."
+	sent["description"] = newDescription
 	s.failFirstQueries(id, 1)
 
 	status, answered := s.refused(sent)
@@ -511,7 +511,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithAnEmptyEndpointKeepsTheStoredOn
 // TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost: the caller did not
 // send the stored URL and cannot read it, so the refusal names no part of it.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost() {
-	for _, endpoint := range []string{"https://localhost/mcp/tok_hidden", "https://127.0.0.1/mcp/tok_hidden"} {
+	for _, endpoint := range []string{"https://localhost/mcp/" + hiddenPath, "https://127.0.0.1/mcp/" + hiddenPath} {
 		id := s.storedAt(endpoint)
 
 		status, answered := s.refused(s.withoutEndpoint(id))
@@ -528,24 +528,24 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostIs
 // the stored one, so the router never tries it. Had it tried the old URL after another write moved
 // the endpoint, its refusal would have shown that URL to a caller that never sent it.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointTriesNoServerWhenAnotherWriteMovesTheEndpoint() {
-	id := s.storedAt("https://8.8.8.8/dead/tok_hidden")
-	moved := s.writesBetween(id, s.body(id, "https://8.8.8.8/mcp"))
+	id := s.storedAt("https://8.8.8.8/dead/" + hiddenPath)
+	moved := s.writesBetween(id, s.body(id, countedEndpoint))
 	sent := s.withoutEndpoint(id)
-	sent["description"] = "Looks up our customers."
+	sent["description"] = newDescription
 
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", sent)
 
 	s.Equal(http.StatusOK, *moved)
 	s.Equal(http.StatusConflict, status, string(payload))
-	s.NotContains(string(payload), "tok_hidden")
-	s.Equal("https://8.8.8.8/mcp", s.storedEndpoint(id))
+	s.NotContains(string(payload), hiddenPath)
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
 // TestAnUpdateWithoutTheEndpointAfterAnotherWriteMovedItIsAConflict: storing the update would move
 // the endpoint back to the URL the update read, which the other write replaced.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWriteMovedItIsAConflict() {
 	id := s.connector(countedEndpoint)
-	moved := s.writesBetween(id, s.body(id, "https://8.8.8.8/moved"))
+	moved := s.writesBetween(id, s.body(id, movedEndpoint))
 
 	status, answered := s.refused(s.describedWithoutEndpoint(id))
 
@@ -553,7 +553,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWrite
 	s.Equal(http.StatusConflict, status)
 	s.Equal(changedDuringUpdate(id), answered)
 	s.Equal(2, s.revision(id))
-	s.Equal("https://8.8.8.8/moved", s.storedEndpoint(id))
+	s.Equal(movedEndpoint, s.storedEndpoint(id))
 }
 
 // TestAnUpdateWithoutTheEndpointAfterAnotherWriteChangedTheDescriptionIsAConflict: the update was
@@ -562,7 +562,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWrite
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWriteChangedTheDescriptionIsAConflict() {
 	id := s.connector(countedEndpoint)
 	other := s.body(id, countedEndpoint)
-	other["description"] = "Finds our customers."
+	other["description"] = otherDescription
 	described := s.writesBetween(id, other)
 
 	status, answered := s.refused(s.describedWithoutEndpoint(id))
@@ -573,7 +573,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWrite
 	var stored Connector
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, &stored))
 	s.Equal(2, stored.Revision)
-	s.Equal("Finds our customers.", stored.Description)
+	s.Equal(otherDescription, stored.Description)
 }
 
 // TestAnUpdateWithoutTheEndpointAfterASyncOfTheSameDefinitionIsStored: a sync that changes nothing
@@ -581,7 +581,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterAnotherWrite
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterASyncOfTheSameDefinitionIsStored() {
 	id := s.connector(countedEndpoint)
 	synced := s.body(id, countedEndpoint)
-	synced["sync_hash"] = "sha256:abc"
+	synced["sync_hash"] = fileHash
 	sync := s.writesBetween(id, synced)
 
 	var updated Connector
@@ -589,7 +589,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterASyncOfTheSa
 
 	s.Equal(http.StatusOK, *sync)
 	s.Equal(2, updated.Revision)
-	s.Equal("Looks up our customers.", updated.Description)
+	s.Equal(newDescription, updated.Description)
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
@@ -599,7 +599,7 @@ func (s *ConnectorEndpointSuite) TestASecondUpdateWithoutTheEndpointKeepsItToo()
 	id := s.connector(countedEndpoint)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.describedWithoutEndpoint(id), nil))
 	sent := s.withoutEndpoint(id)
-	sent["description"] = "Finds our customers."
+	sent["description"] = otherDescription
 
 	var updated Connector
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &updated))
@@ -632,7 +632,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndAN
 	deleted, created := new(int), new(int)
 	s.between(id, func() {
 		*deleted = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+id+"?force=true", nil, nil)
-		*created = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/moved"), nil)
+		*created = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, movedEndpoint), nil)
 	})
 
 	status, answered := s.refused(s.describedWithoutEndpoint(id))
@@ -642,16 +642,16 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndAN
 	s.Equal(http.StatusConflict, status)
 	s.Equal(changedDuringUpdate(id), answered)
 	s.Equal(1, s.revision(id))
-	s.Equal("https://8.8.8.8/moved", s.storedEndpoint(id))
+	s.Equal(movedEndpoint, s.storedEndpoint(id))
 }
 
 // TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored is the control for the
 // conflicts above: an update that sends its endpoint is stored as on main, so the last write wins.
 func (s *ConnectorEndpointSuite) TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored() {
 	id := s.connector(countedEndpoint)
-	moved := s.writesBetween(id, s.body(id, "https://8.8.8.8/moved"))
+	moved := s.writesBetween(id, s.body(id, movedEndpoint))
 	sent := s.body(id, countedEndpoint)
-	sent["description"] = "Looks up our customers."
+	sent["description"] = newDescription
 
 	var updated Connector
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &updated))
@@ -684,7 +684,7 @@ func changedDuringUpdate(id string) ErrorDetail {
 // leaves the endpoint out.
 func (s *ConnectorEndpointSuite) describedWithoutEndpoint(id string) map[string]any {
 	sent := s.withoutEndpoint(id)
-	sent["description"] = "Looks up our customers."
+	sent["description"] = newDescription
 	return sent
 }
 
@@ -720,6 +720,17 @@ var neitherEndpointNorHTTP = ErrorDetail{Message: "you must set exactly one of e
 
 // countedEndpoint is the suite's MCP server that counts the requests it gets.
 const countedEndpoint = "https://8.8.8.8/counted"
+
+// The values the tests below send and then look for in what the router stored or answered.
+const (
+	// movedEndpoint is the suite's MCP server at another path, where another write moves a connector.
+	movedEndpoint = "https://8.8.8.8/moved"
+	// hiddenPath is the part of a stored URL that no answer may show.
+	hiddenPath       = "tok_hidden"
+	newDescription   = "Looks up our customers."
+	otherDescription = "Finds our customers."
+	fileHash         = "sha256:abc"
+)
 
 // withoutEndpoint is the body of an update of id that leaves the endpoint out.
 func (s *ConnectorEndpointSuite) withoutEndpoint(id string) map[string]any {
