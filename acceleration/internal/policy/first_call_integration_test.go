@@ -584,6 +584,26 @@ func (s *PolicySuite) hangStandingSlots(enforcer *reading, hold *tierHold, slots
 	}
 }
 
+// No more than eight batches of first standings are read at once: with eight hung, the next first
+// standing waits for a slot.
+func (s *PolicySuite) TestANinthBatchOfFirstStandingsWaitsForASlot() {
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale = time.Minute })
+	s.hangStandingSlots(enforcer, hold, 8)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	reading := enforcer.money.askStanding(s.org)
+	s.Require().NotNil(reading)
+
+	s.never(func() bool {
+		select {
+		case <-reading:
+			return true
+		default:
+			return false
+		}
+	}, 500*time.Millisecond, 5*time.Millisecond, "a ninth batch is read while eight hold every slot")
+}
+
 // A batch of first standings whose read of an organization's tier hangs gives its slot back
 // after readTimeout, so the first calls after it still have their standings read.
 func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
