@@ -191,8 +191,7 @@ func (s *PolicySuite) TestAFirstCallOfAClosedTierIsRefusedAtOnceRightAfterStart(
 }
 
 func (s *PolicySuite) TestAFirstCallOfAnOpenTierIsAdmittedRightAfterStart() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
-	s.tiersRead(enforcer)
+	enforcer := s.listedOnce()
 
 	s.NoError(s.coldFirstCall(enforcer, openTier))
 }
@@ -200,8 +199,7 @@ func (s *PolicySuite) TestAFirstCallOfAnOpenTierIsAdmittedRightAfterStart() {
 // A standing never names a tier for an organization with no tier, so only the tier list gives its
 // fail mode. That is the default tier's, and it fails closed when there is no default row.
 func (s *PolicySuite) TestAFirstCallWithNoTierFollowsTheDefaultTierRightAfterStart() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
-	s.tiersRead(enforcer)
+	enforcer := s.listedOnce()
 
 	spend := s.coldFirstCall(enforcer, "")
 
@@ -210,8 +208,7 @@ func (s *PolicySuite) TestAFirstCallWithNoTierFollowsTheDefaultTierRightAfterSta
 }
 
 func (s *PolicySuite) TestAFirstCallOfATierWithNoRowFollowsTheDefaultTierRightAfterStart() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
-	s.tiersRead(enforcer)
+	enforcer := s.listedOnce()
 
 	spend := s.coldFirstCall(enforcer, rowlessTier)
 
@@ -307,6 +304,15 @@ func (s *PolicySuite) TestATierReadThatIsNeverAnsweredIsGivenUpAndReadAgain() {
 		defer enforcer.money.mu.Unlock()
 		return enforcer.money.defaultFailMode != ""
 	}, 10*time.Second, 10*time.Millisecond, "a later tick reads the tiers")
+}
+
+// The tier list is read again every Fresh, not at some multiple of it: Fresh is 50 ms, so a second
+// of reading makes many more than a read every 500 ms would.
+func (s *PolicySuite) TestTheTiersAreReadAgainEveryFresh() {
+	enforcer := s.billed(func(settings *Settings) { settings.Fresh = 50 * time.Millisecond })
+
+	s.eventually(func() bool { return enforcer.front.tiers.Load() >= 6 }, 1200*time.Millisecond, 5*time.Millisecond,
+		"six reads of the tier list within 1.2 s")
 }
 
 // A tier changed after the router started has the fail mode of the newest read.
