@@ -120,6 +120,37 @@ func (s *ConnectorProviderAppsSuite) TestAConnectorThatCannotBeReadAnswersIntern
 	s.Equal(before, len(s.slack.SlackApps()), "nothing created at Slack")
 }
 
+// providerAppSave is what the store's save of a provider app record says in a query, for
+// failFirstQueries.
+const providerAppSave = `INSERT INTO "connector_oauth_clients"`
+
+// The control: a store failure when the record is saved is a 500, not the 404 of a connector the
+// app cannot see, and the app Slack made is deleted.
+func (s *ConnectorProviderAppsSuite) TestAProviderAppRecordThatCannotBeSavedAnswersInternalErrorAndDeletesTheApp() {
+	before := len(s.slack.SlackApps())
+	s.failFirstQueries(providerAppSave, 1)
+
+	status, failure := s.serverClient.failureDetail(http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"))
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
+	all := s.slack.SlackApps()
+	s.Require().Len(all, before+1)
+	s.True(all[before].Deleted, "the app Slack made is deleted")
+}
+
+// The control for the staff PUT: the same store failure is a 500, not a 404.
+func (s *ConnectorProviderAppsSuite) TestStaffSettingStreamsAppWhoseRecordCannotBeSavedAnswersInternalError() {
+	s.failFirstQueries(providerAppSave, 1)
+
+	status, failure := s.staff.failureDetail(http.MethodPut, operatorAppPath(s.customerID()), nil)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
+	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+}
+
 // dropOnCreate passes each request on to base, and calls drop once Slack has answered the request
 // that creates an app.
 type dropOnCreate struct {
@@ -138,7 +169,7 @@ func (d dropOnCreate) RoundTrip(r *http.Request) (*http.Response, error) {
 // A PUT whose app loses internal_connectors while Slack creates the app answers 404, as for an
 // unknown connector. The app Slack made is deleted.
 func (s *ConnectorProviderAppsSuite) TestAPutWhoseAppLosesTheConnectorDuringTheCreateIsNotFoundAndDeletesTheApp() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.internalBuiltin()
 	client := *s.slack.Client()
 	client.Transport = dropOnCreate{base: client.Transport, drop: s.dropInternalConnectors}
@@ -559,7 +590,7 @@ func (s *ConnectorProviderAppsSuite) TestStaffSettingStreamsAppForAnInternalConn
 	status, failure := s.staff.failureDetail(http.MethodPut, operatorAppPathFor(s.customerID(), nobody), nil)
 	s.Equal(http.StatusNotFound, status)
 	s.Equal(builtinNotFound(nobody), failure)
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 
 	var set ConnectorProviderApp
 	s.Equal(http.StatusCreated, s.staff.do(http.MethodPut, operatorAppPathFor(s.customerID(), connector), nil, &set))
