@@ -3,6 +3,7 @@
 package session
 
 import (
+	"context"
 	"strings"
 
 	"github.com/google/uuid"
@@ -22,8 +23,10 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 	parent := s.config(s.chosen("crm", "whoami"))
 	child := store.AgentConfig{ID: uuid.NewString(), Connectors: []store.ConnectorBinding{s.chosen("crm", "whoami")}}
 	spec := s.spec(parent, "alice", map[string]string{"crm": named})
-	shared := spec
+	shared := s.spec(parent, "alice", map[string]string{"crm": only})
 	shared.Thread = true
+	membersShared := s.spec(parent, "alice", map[string]string{"crm": only})
+	membersShared.MembersShared = true
 	unverified := spec
 	unverified.Caller.UserID = ""
 
@@ -41,6 +44,7 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 		"a fixed binding's missing connection": {spec, parent, s.fixed("crm", uuid.NewString()), ""},
 		"another user's connection, named":     {s.spec(parent, "alice", map[string]string{"crm": bobs}), parent, s.chosen("crm"), ""},
 		"a shared conversation":                {shared, parent, s.chosen("crm"), ""},
+		"a conversation open to its members":   {membersShared, parent, s.chosen("crm"), ""},
 		"an unverified caller":                 {unverified, parent, s.chosen("crm"), ""},
 	} {
 		s.Run(name, func() {
@@ -57,6 +61,50 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 			}
 		})
 	}
+}
+
+// TestASharedConversationOpensNoSessionBindingBesideASensitiveConnector: a thread, or a
+// conversation open to its members, names alice's connection on revision 1, whose mcp source may
+// send. The session opens no session binding there, so the check does not weigh that connection.
+func (s *AttachConnectorsSuite) TestASharedConversationOpensNoSessionBindingBesideASensitiveConnector() {
+	named := s.connection("alice", "primary")
+	for _, yaml := range []string{s.quietCRM(s.connectorID, 2), s.vaultManifest()} {
+		s.revise(yaml)
+	}
+	for name, share := range map[string]func(*Spec){
+		"a thread":                           func(spec *Spec) { spec.Thread = true },
+		"a conversation open to its members": func(spec *Spec) { spec.MembersShared = true },
+	} {
+		s.Run(name, func() {
+			spec := s.spec(s.config(vaultBinding(), s.chosen("crm", "whoami")), "alice", map[string]string{"crm": named})
+			share(&spec)
+
+			_, tools, unavailable, err := s.attach(spec)
+
+			s.Require().NoError(err)
+			s.Empty(tools)
+			s.Equal([]ConnectorUnavailable{{Name: "customers", ConnectorID: vaultConnector, Reason: "shared_session"},
+				{Name: "crm", ConnectorID: s.connectorID, Reason: "shared_session"}}, unavailable)
+		})
+	}
+}
+
+// TestTheSensitiveCheckReadsNoConnectionForAGuest: a guest names alice's connected connection.
+// The session opens no session binding for a guest, so the check reads nothing, and a read made on
+// a context that has ended would fail.
+func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsNoConnectionForAGuest() {
+	spec := s.spec(s.config(s.chosen("crm")), "alice", map[string]string{"crm": s.connection("alice", "primary")})
+	spec.Caller.Guest = true
+	selected, _, err := selections(spec)
+	s.Require().NoError(err)
+	ended, end := context.WithCancel(s.ctx)
+	end()
+
+	_, found, err := s.manager.connectorReads(spec, s.store.ConnectorDefinitions, nil, selected).
+		BindingConnection(ended, s.customerID, store.AgentConfig{ID: spec.ConfigID}, s.chosen("crm"))
+
+	s.Require().NoError(err)
+	s.False(found)
 }
 
 // TestADelegationWeighsTheConnectionsTheParentsSessionIsOpenOn: the parent's session opens crm
