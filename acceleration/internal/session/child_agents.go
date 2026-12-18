@@ -220,8 +220,12 @@ func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.Agent
 
 // loginComplaint refuses a login that would open the parent's binding alias on connectionID
 // when the parent and every child it offers would then break the sensitive rule, since a child's
-// answer may already be in the conversation.
+// answer may already be in the conversation. A graph that breaks the rule with the binding at
+// the latest revision is refused at each delegation, so the login, which changes nothing there, opens.
 func (r *childRunner) loginComplaint(ctx context.Context, alias, connectionID string) error {
+	if _, ok, _, err := r.graphComplaint(ctx, nil, nil); err != nil || !ok {
+		return err
+	}
 	message, ok, _, err := r.graphComplaint(ctx, nil, map[string]string{alias: connectionID})
 	if err != nil {
 		return err
