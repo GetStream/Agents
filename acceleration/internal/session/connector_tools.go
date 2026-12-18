@@ -53,7 +53,7 @@ const defaultConnectorTimeout = 5 * time.Second
 // The two ways a binding picks its connection, as store.ConnectionBinding.Type holds them
 // (api.AgentConnectorSelectionType).
 const (
-	selectionFixed   = "fixed"
+	selectionFixed   = store.ConnectionFixed
 	selectionSession = "session"
 )
 
