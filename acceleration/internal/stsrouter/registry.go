@@ -5,6 +5,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/geminilive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/muse"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openailive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 )
@@ -83,6 +84,15 @@ func DefaultRegistry() *Registry {
 		})
 	})
 
+	registry.Register(muse.ProviderName, func(spec routing.Spec) (sts.STS, error) {
+		return muse.New(muse.Options{
+			Model:        spec.Model,
+			Voice:        spec.Voice,
+			Instructions: spec.STS.Instructions,
+			Logger:       spec.Logger,
+		})
+	})
+
 	return registry
 }
 
@@ -130,6 +140,8 @@ func capabilitiesFor(provider, model string) (sts.Capabilities, bool) {
 		return openairealtime.CapabilitiesFor(openairealtime.Qwen, model), true
 	case openairealtime.Fish.Provider:
 		return openairealtime.CapabilitiesFor(openairealtime.Fish, model), true
+	case muse.ProviderName:
+		return muse.CapabilitiesFor(model), true
 	case gemini.ProviderName:
 		if geminilive.Serves(model) {
 			return geminilive.CapabilitiesFor(model), true
