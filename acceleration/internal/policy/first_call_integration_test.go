@@ -86,6 +86,7 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
 	s.Equal(defaultFirstRead, enforcer.settings.FirstRead, "the test runs on the default bound")
 	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
 	started := time.Now()
@@ -105,4 +106,22 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 	enforcer.front.stalled.Store(false)
 	s.eventually(func() bool { return s.admit(enforcer.Enforcer, s.app).Spend == nil }, 5*time.Second, 10*time.Millisecond,
 		"admitted once the standing lands")
+}
+
+// Work reserved with no admission before it, as a booking's is after its own read, keeps to
+// MaxStale. Once an admission waited for the first standing in vain, a reservation follows the
+// tier at once too.
+func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAdmissionMissedIt() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer.front.stalled.Store(true)
+	// A stalled call ends only when the front lets it go, so the front can close.
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute), "unread for less than MaxStale")
+	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits)
+	err := enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute)
+
+	s.Require().ErrorIs(err, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), err.Error())
 }

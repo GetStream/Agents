@@ -303,6 +303,8 @@ type account struct {
 	rechecking  chan struct{}
 	recheckFrom time.Time
 	recheckLate bool
+	// firstMissed says an admission waited for the first standing and none landed in time.
+	firstMissed bool
 	// read is when the standing last landed, zero until the first. standingFrom is when the
 	// last standing that landed was asked for, spentFrom when the last read of every limited
 	// subject's spend that landed was, and throughFrom when the last of those that read the
@@ -731,9 +733,15 @@ func (m *money) firstStanding(ctx context.Context, key string, deadline time.Tim
 		wanted = acct.wanted
 	}
 	m.mu.Unlock()
-	if unread {
-		m.recheckBalance(ctx, key, wanted, time.Until(deadline))
+	if !unread {
+		return
 	}
+	m.recheckBalance(ctx, key, wanted, time.Until(deadline))
+	m.mu.Lock()
+	if acct := m.accounts[key]; acct != nil && acct.read.IsZero() {
+		acct.firstMissed = true
+	}
+	m.mu.Unlock()
 }
 
 // keepStanding keeps a standing read outside the money loop, for one organization already in
@@ -935,10 +943,12 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {
-		// No standing read yet, after the admission waited for one (firstStanding): the tier the
-		// organization was last seen on, or failing that the default, answers. The customer's
-		// limits are read apart, and apply once they land.
-		if billing && m.failsClosed(acct, decided.organization) {
+		// No standing read yet: the balance and the spend hard limit admit until an admission
+		// waited for one in vain, or it has gone unread for MaxStale. Then the tier it was last
+		// seen on, or failing that the default, answers. The customer's limits are read apart,
+		// and apply once they land.
+		if billing && (acct.firstMissed || now.Sub(acct.wanted) > m.settings.MaxStale) &&
+			m.failsClosed(acct, decided.organization) {
 			return nil, errUnreadable, reasonUnreadable, nil
 		}
 	} else {
