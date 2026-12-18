@@ -1,0 +1,319 @@
+//go:build integration
+
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// The sensitive-connector rule weighs a binding at its connector's latest revision and at the
+// revision its connection is on, which is the one a session opens it at.
+
+// echoTool is an http tool that sends its text to the API, read-only when asked.
+func echoTool(readOnly bool) core.HTTPTool {
+	tool := core.HTTPTool{Name: "echo", Description: "Says the text back.", Method: http.MethodPost, Path: "/echo"}
+	if readOnly {
+		tool.Method, tool.ReadOnly = http.MethodGet, true
+	}
+	return tool
+}
+
+// httpConnector stores a custom connector whose revision 1 has tool as its one http tool, and a
+// connection to it, the app's when user is empty and that user's otherwise. It returns the
+// connector, the connection and the digest of tool.
+func (r *RouterSuite) httpConnector(tool core.HTTPTool, user string) (string, string, string) {
+	id := "custom_r" + strings.ReplaceAll(r.utils.uuid(), "-", "")
+	_, err := r.store.ConnectorDefinitions.Revise(r.T().Context(), r.customerID(), core.Manifest{ID: id, Name: "CRM",
+		Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindHTTP: "https://8.8.8.8/api"},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}})
+	r.Require().NoError(err)
+	digest, err := httpsource.ToolSchemaDigest(tool)
+	r.Require().NoError(err)
+	return id, r.storedConnection(id, apikey.Name, user), digest
+}
+
+// switchedConnector is httpConnector with a revision 2 whose one source is mcp and only reads,
+// so the connection stays on revision 1.
+func (r *RouterSuite) switchedConnector(first core.HTTPTool, user string) (string, string, string) {
+	id, connection, digest := r.httpConnector(first, user)
+	_, err := r.store.ConnectorDefinitions.Revise(r.T().Context(), r.customerID(), core.Manifest{ID: id, Name: "CRM",
+		Schemes: []string{apikey.Name}, Endpoints: map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}})
+	r.Require().NoError(err)
+	return id, connection, digest
+}
+
+// echoBinding is a binding of alias to connector granting echo at digest, through connection
+// when it is fixed.
+func echoBinding(alias, connector, selection, connection, digest string) map[string]any {
+	chosen := map[string]any{"type": selection}
+	if connection != "" {
+		chosen["connection_id"] = connection
+	}
+	return map[string]any{"name": alias, "connector_id": connector, "connection": chosen,
+		"tools": []map[string]any{{"name": "echo", "schema_digest": digest}}}
+}
+
+// storedEcho is echoBinding as a config row holds it, optional.
+func storedEcho(alias, connector, selection, connection, digest string) store.ConnectorBinding {
+	return store.ConnectorBinding{Name: alias, ConnectorID: connector,
+		Connection: store.ConnectionBinding{Type: selection, ConnectionID: connection},
+		Tools:      []store.ToolGrant{{Name: "echo", SchemaDigest: digest}}}
+}
+
+// storedInternal is sessionInternal as a config row holds it.
+func storedInternal(alias string) store.ConnectorBinding {
+	return store.ConnectorBinding{Name: alias, ConnectorID: internaltest.ID, Connection: store.ConnectionBinding{Type: "session"},
+		Tools: []store.ToolGrant{{Name: "lookup"}}}
+}
+
+// atRevision1Refusal is the refusal of "customers" beside "crm", whose connection is on revision 1 of connector.
+func atRevision1Refusal(connector string) string {
+	return `connector binding "customers" binds "` + internaltest.ID + `", whose tools read private data, and connector ` +
+		`binding "crm" (its connection uses revision 1 of "` + connector + `") can send data out with no person's ` +
+		`approval: take them out of this config, or add to each binding's require_approval its tools that do not only read: "crm" echo`
+}
+
+// TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn: revision 1 of crm has a POST, the
+// latest an mcp source that only reads, and the fixed connection stays on revision 1. A config
+// create and an update are refused, and a config stored past them opens no session, each with the
+// status and code of a refusal at the latest revision.
+func (s *SessionConnectorsSuite) TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	crm := echoBinding("crm", connector, "fixed", connection, digest)
+	latest, latestConnection, latestDigest := s.httpConnector(echoTool(false), "")
+	control, controlDetail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "latest-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
+			sessionInternal("customers"), echoBinding("crm", latest, "fixed", latestConnection, latestDigest)}})
+	s.Require().Equal(http.StatusBadRequest, control, controlDetail.Message)
+	s.Require().Equal(`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector `+
+		`binding "crm" can send data out with no person's approval: take them out of this config, or add to each binding's `+
+		`require_approval its tools that do not only read: "crm" echo`, controlDetail.Message, "a POST at the latest revision is refused as before")
+
+	created, createdDetail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{sessionInternal("customers"), crm}})
+	config := s.config(sessionInternal("customers"))
+	updated, updatedDetail := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+config, map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{sessionInternal("customers"), crm}})
+	s.storeBindings(config, storedInternal("customers"), storedEcho("crm", connector, "fixed", connection, digest))
+	opened, openedDetail := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	for name, answer := range map[string]struct {
+		status int
+		detail ErrorDetail
+	}{"create": {created, createdDetail}, "update": {updated, updatedDetail}} {
+		s.Equal(control, answer.status, name)
+		s.Equal(controlDetail.Code, answer.detail.Code, name)
+		s.Equal(atRevision1Refusal(connector), answer.detail.Message, name)
+	}
+	s.Equal(http.StatusBadRequest, opened)
+	s.Equal("invalid_request", openedDetail.Code)
+	s.Equal(atRevision1Refusal(connector), openedDetail.Message)
+}
+
+// TestASessionBindingIsWeighedAtTheRevisionOfTheConnectionTheSessionOpens: a config write knows no
+// connection for a session binding, so it is stored. A session opens it on the caller's
+// connection on revision 1, named or implied, and so is refused.
+func (s *SessionConnectorsSuite) TestASessionBindingIsWeighedAtTheRevisionOfTheConnectionTheSessionOpens() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector(echoTool(false), s.client.userID)
+	// Only a connected connection is implied.
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).Set("status = ?", store.ConnectionConnected).
+		Where("id = ?", connection).Exec(s.T().Context())
+	s.Require().NoError(err)
+
+	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "session", "", digest))
+
+	for name, chosen := range map[string]map[string]string{"named": {"crm": connection}, "implied": nil} {
+		status, detail := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, chosen))
+
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Equal("invalid_request", detail.Code, name)
+		s.Equal(atRevision1Refusal(connector), detail.Message, name)
+	}
+}
+
+// TestABindingThatOnlyReadsAtItsConnectionsRevisionIsAccepted: revision 1's GET only reads at the
+// digest the grant pins, so the config is stored and its session opens.
+func (s *SessionConnectorsSuite) TestABindingThatOnlyReadsAtItsConnectionsRevisionIsAccepted() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector(echoTool(true), "")
+
+	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest))
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
+// TestAFailedReadOfTheConnectionAtTheSensitiveCheckRefusesTheSession: the check reads the connection
+// first. A check that went on without it would leave the open to read it again.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveCheckRefusesTheSession() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	config := s.config(sessionInternal("customers"))
+	s.storeBindings(config, storedInternal("customers"), storedEcho("crm", connector, "fixed", connection, digest))
+	s.failQueriesAfter("id = '"+connection+"'", 0, 1)
+
+	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
+// TestASessionOpensTheConnectionItsCheckRead: the open takes the connection the check read, so a
+// failed second read of it leaves the session open, without the binding whose connection is not
+// connected.
+func (s *SessionConnectorsSuite) TestASessionOpensTheConnectionItsCheckRead() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector(echoTool(true), "")
+	config := s.config(sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest))
+	s.failQueriesAfter("id = '"+connection+"'", 1, 1)
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
+// TestABindingWithAnEmptyToolPatternsListOpensNoSessionBesideASensitiveConnector: a session offers
+// every tool for an empty list, a POST among them.
+func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoSessionBesideASensitiveConnector() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.customConnector(s.provider)
+	empty := storedEcho("crm", connector, "fixed", s.storedConnection(connector, "bearer", ""), "")
+	empty.Tools, empty.ToolPatterns = nil, &[]string{}
+	config := s.config(sessionInternal("customers"))
+	s.storeBindings(config, storedInternal("customers"), empty)
+
+	status, detail := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector `+
+		`binding "crm" can send data out with no person's approval: take them out of this config, or add to each `+
+		`binding's require_approval its tools that do not only read: "crm" *`, detail.Message)
+}
+
+// An import weighs a fixed binding at the revision of a connection the app already holds, as a
+// page of changes can name one.
+func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn() {
+	s.useInternalApp()
+	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	agent := s.textAgent(map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
+	changed := s.with(s.exportedAgent(agent.Id), map[string]any{
+		"connectors": []map[string]any{sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
+	line := dataLine{Change: &store.DataChange{Table: "agent_configs", Op: store.ChangeUpdate,
+		Key: json.RawMessage(`{"id":"` + agent.Id + `"}`), Payload: changed}}
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`the agent config with ID "`+agent.Id+`" cannot be imported: `+atRevision1Refusal(connector), failure)
+	var stored AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+agent.Id, nil, &stored))
+	s.Len(*stored.Connectors, 1, "the refused change is not written")
+}
+
+// An import stores a binding with an empty tool_patterns list, which a session offers every tool
+// for: beside a sensitive connector it is refused unless require_approval holds every tool, or
+// its connector's source sends nothing out.
+func (s *DataMoveSuite) TestAnImportedEmptyToolPatternsListIsWeighedAsEveryTool() {
+	template := s.agentTemplate()
+	quietID := "custom_q" + store.NewID()
+	quiet := dataLine{Table: "connector_definitions", Row: json.RawMessage(`{"id": "` + quietID + `", "revision": 1,
+		"name": "Acme", "category": "", "description": "", "created_at": "2026-11-01T00:00:00Z", "manifest": {"id": "` + quietID +
+		`", "revision": 1, "name": "Acme", "schemes": ["api_key"], "endpoints": {"mcp": "https://8.8.8.8/mcp"},
+		"sources": [{"kind": "mcp", "endpoint": "mcp", "outbound": false}]}}`)}
+	for name, c := range map[string]struct {
+		held    []string
+		quiet   bool
+		written bool
+	}{
+		"beside a sensitive connector":   {},
+		"held by require_approval":       {held: []string{"*"}, written: true},
+		"of a source that sends nothing": {quiet: true, written: true},
+	} {
+		s.Run(name, func() {
+			s.useInternalApp()
+			lines := []dataLine{}
+			binding := sessionGitHub("code", false)
+			binding["tool_patterns"], binding["tools"] = []string{}, []map[string]any{}
+			if c.held != nil {
+				binding["require_approval"] = c.held
+			}
+			if c.quiet {
+				lines = append(lines, quiet)
+				binding["connector_id"] = quietID
+			}
+			agent, id := s.importedAgent(template, map[string]any{"connectors": []map[string]any{sessionInternal("customers"), binding}})
+
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson(append([]dataLine{agent}, lines...)))
+
+			if c.written {
+				s.Equal(http.StatusOK, status, failure)
+				s.True(s.holds(id))
+				return
+			}
+			s.Equal(http.StatusBadRequest, status)
+			// What follows is github.yaml's list of read-only tools, offered as a way out of the wildcard.
+			s.True(strings.HasPrefix(failure, `the agent config with ID "`+id+`" cannot be imported: connector binding "customers" `+
+				`binds "`+internaltest.ID+`", whose tools read private data, and connector binding "code" can send data out with `+
+				`no person's approval: take them out of this config, or add to each binding's require_approval its tools `+
+				`that do not only read: "code" *, or grant "code" only its read-only tools, by name: "get_me", `), failure)
+			s.False(s.holds(id))
+		})
+	}
+}
+
+// TestAChildsBindingIsWeighedAtTheRevisionItsConnectionIsOn: the child's crm connection is on
+// revision 1, whose POST sends out what the sensitive parent reads. A save of the parent naming the
+// child is refused, and a parent stored past it has each delegation refused.
+func (s *ChildAgentsSuite) TestAChildsBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
+	s.useInternalApp()
+	connector, connection, digest := s.switchedConnector(echoTool(false), "")
+	child := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{
+		echoBinding("crm", connector, "fixed", connection, digest)}})
+	parent := s.agentWith("fanning/fanning-model", map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "agent-" + s.utils.uuid(), "mode": "text", "llm": "fanning/fanning-model", "instructions": "be brief",
+		"connectors": []map[string]any{sessionInternal("customers")},
+		"agents":     []map[string]any{{"config": child.Name, "tool": "ask_a"}}})
+	s.delegate(parent, map[string]AgentConfig{"ask_a": child})
+	run := s.run(CreateRunRequest{ConfigId: parent.Id, Input: "review this"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, `'s connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and `+
+		`connector binding "crm" (its connection uses revision 1 of "`+connector+`") of the agent `+strconv.Quote(child.Name)+
+		` can send data out with no person's approval`)
+	s.refusedAll(run)
+	s.Contains(s.refusals(parent), strconv.Quote(parent.Name)+`'s connector binding "customers" binds "`+internaltest.ID+
+		`", whose tools read private data, and connector binding "crm" (its connection uses revision 1 of "`+connector+
+		`") of the agent `+strconv.Quote(child.Name)+" can send data out")
+}
+
+// A child's binding with an empty tool_patterns list offers every tool, so its delegation beside a
+// sensitive parent is refused.
+func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenAChildGrantsEveryToolByAnEmptyList() {
+	s.useInternalApp()
+	parent := s.agentWith("fanning/fanning-model", map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
+	writer := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{sessionGitHubGranting("code", "list_issues")}})
+	s.change(writer.Id, func(config *store.AgentConfig) {
+		config.Connectors[0].Tools, config.Connectors[0].ToolPatterns = nil, &[]string{}
+	})
+	s.delegate(parent, map[string]AgentConfig{"ask_a": writer})
+
+	run := s.run(CreateRunRequest{ConfigId: parent.Id, Input: "review this"})
+
+	s.refusedAll(run)
+	s.Contains(s.refusals(parent), `and connector binding "code" of the agent `+strconv.Quote(writer.Name)+" can send data out")
+}
