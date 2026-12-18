@@ -53,18 +53,12 @@ go run ./backend
 It listens on `:8098`, beside the demo's on `:8099`.
 
 Each app names its own scheme as the `return_url` of a conversation, so a sign-in comes back to
-it (see [Gmail and Linear](#gmail-and-linear)). The router takes a `return_url` from a phone only
-when the app policy lists it, so list it once from the backend side:
-
-```bash
-curl -X PUT http://localhost:8080/v1/policies/app \
-  -H 'X-Customer-Id: examples' -H 'Content-Type: application/json' \
-  -d '{"allowed_return_urls": ["com.example.app:/connected"]}'
-```
-
-Put the scheme and path that your app sends in place of `com.example.app:/connected`, one entry for
-each app. This request replaces the whole app policy. Without the entry, the router refuses each
-new conversation of the app with a 400 `validation_failed` on `return_url`.
+it (see [Gmail and Linear](#gmail-and-linear)). The router accepts a `return_url` from a phone only
+when the app policy lists it. List it once from the backend, before the first conversation: call
+updateAppPolicy (`PUT /v1/policies/app`) as a server-side caller, with the scheme and path your app
+sends in `allowed_return_urls`, for example `com.example.app:/connected`. Add one entry for each
+app. This call replaces the whole app policy. Without the entry, the router refuses each new
+conversation of the app with a 400 `validation_failed` on `return_url`.
 
 Then run one of the apps, as its README says.
 
