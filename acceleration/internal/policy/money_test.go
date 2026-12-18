@@ -1701,6 +1701,26 @@ func (s *PolicySuite) TestCreditGrantedRightAfterARecheckOfZeroIsAdmitted() {
 	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "a check of zero made before the credit landed does not refuse an admission after it")
 }
 
+// A live check before a refusal for no credit waits up to recheckTimeout, longer than FirstRead,
+// so credit that a slow usage service reports still admits.
+func (s *PolicySuite) TestARecheckOfZeroWaitsPastFirstReadForASlowStanding() {
+	enforcer := s.billed(func(settings *Settings) {
+		settings.Fresh = time.Hour
+		settings.MaxStale = 2 * time.Hour
+	})
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "the initial pass reads zero")
+	s.usage().Credit(s.T(), s.org, 5_000_000)
+	enforcer.front.standingsAfter.Store(int64(600 * time.Millisecond))
+
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "the live check waits past FirstRead for the credit")
+}
+
 func (s *PolicySuite) TestAnOlderStandingReadDoesNotOverwriteANewerOne() {
 	enforcer := s.billed(func(settings *Settings) {
 		settings.Fresh = time.Hour

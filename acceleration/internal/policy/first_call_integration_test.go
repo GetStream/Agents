@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -96,7 +97,9 @@ func (s *PolicySuite) TestAFundedAccountsFirstCallIsAdmittedOnTheStandingItWaite
 	enforcer := s.patient()
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
+	started := time.Now()
 	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	s.Less(time.Since(started), readTimeout/2, "the wait ends when the standing lands, not at FirstRead")
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute))
 	s.EqualValues(8_000_000, available(enforcer.Enforcer, s.org), "the standing landed before the admission answered")
 }
@@ -266,5 +269,124 @@ func (s *PolicySuite) TestFirstCallsThatArriveTogetherShareOneWait() {
 		s.Require().ErrorIs(spend, ErrNoCredits)
 		s.Equal(errUnreadable.Error(), spend.Error())
 	}
-	s.LessOrEqual(enforcer.front.standings.Load()-learned, int64(2), "the money loop's read and one live read, not one each")
+	s.LessOrEqual(enforcer.front.standings.Load()-learned, int64(2), "the money loop's read and one batch, not one read each")
+}
+
+// After a router starts, the first calls of many organizations arrive together. Their first
+// standings are read in one batch, so a healthy usage service answers all of them in time, even
+// on a tier known to fail closed.
+func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStandingsTakeTime() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	enforcer.front.standingsAfter.Store(int64(150 * time.Millisecond))
+	const organizations = 60
+	apps := make([]string, organizations)
+	for i := range organizations {
+		stamp := uuid.NewString()
+		apps[i] = "burst-app-" + stamp
+		org := "burst-org-" + stamp
+		s.usage().Credit(s.T(), org, 10_000_000)
+		s.joinTier(unjoined{}, apps[i], org, closedTier)
+	}
+
+	var refused atomic.Int64
+	var wg sync.WaitGroup
+	for _, app := range apps {
+		wg.Go(func() {
+			admitted, err := enforcer.Admit(s.ctx, ownerOf(app))
+			if err != nil || admitted.Spend != nil {
+				refused.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+
+	s.Zero(refused.Load(), "every funded first call is admitted")
+}
+
+// During an outage, a first call that waited in vain for its standing costs that wait once.
+// Later calls do not wait again, also after the read they could have joined has ended.
+func (s *PolicySuite) TestAFirstStandingThatDidNotLandIsNotWaitedForAgain() {
+	const firstRead = 200 * time.Millisecond
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, firstRead })
+	s.learnTier(enforcer, openTier, usage.FailOpen)
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, openTier)
+
+	started := time.Now()
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	s.GreaterOrEqual(time.Since(started), firstRead, "the first call waits")
+
+	// The read under way fails, and the service hangs again.
+	enforcer.front.down.Store(true)
+	enforcer.front.stalled.Store(false)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.accounts[s.org].standingReading == nil
+	}, 5*time.Second, 5*time.Millisecond, "the first read ends")
+	enforcer.front.stalled.Store(true)
+	enforcer.front.down.Store(false)
+
+	for range 3 {
+		started = time.Now()
+		s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+		s.Less(time.Since(started), 50*time.Millisecond, "a later call does not wait")
+	}
+}
+
+// A usage service that fails at once is a first standing that did not land: on a tier known to
+// fail closed, the first call is refused at once.
+func (s *PolicySuite) TestAFirstStandingThatFailsAtOnceRefusesAFirstCallOfAClosedTier() {
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, readTimeout })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	enforcer.front.down.Store(true)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	started := time.Now()
+	spend := s.admit(enforcer.Enforcer, s.app).Spend
+
+	s.Less(time.Since(started), readTimeout/2, "it does not wait for FirstRead")
+	s.Require().ErrorIs(spend, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), spend.Error())
+}
+
+// A caller that hangs up during the wait for the first standing did not wait in vain. A
+// reservation right after it, with the read still under way, keeps to MaxStale.
+func (s *PolicySuite) TestACallerThatHangsUpDuringTheFirstWaitDoesNotMarkItMissed() {
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	enforcer.front.standingsAfter.Store(int64(200 * time.Millisecond))
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Millisecond)
+	defer cancel()
+	_, _ = enforcer.Admit(ctx, ownerOf(s.app))
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute))
+}
+
+// An account whose standing has landed is never read again before an admission: the money loop
+// keeps it.
+func (s *PolicySuite) TestAnAccountAlreadyReadIsAdmittedWithNoReadOfItsOwn() {
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	enforcer := s.billed(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "the money loop reads the account")
+	read := enforcer.front.standings.Load()
+
+	for range 3 {
+		s.NoError(s.admit(enforcer.Enforcer, s.app).Spend)
+	}
+
+	s.Equal(read, enforcer.front.standings.Load())
 }
