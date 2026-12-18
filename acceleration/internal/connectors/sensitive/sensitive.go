@@ -190,8 +190,8 @@ func exposureOf(ctx context.Context, definitions store.OpenedDefinitions, custom
 	return found, nil
 }
 
-// openedAt is binding without the http tools it grants at a digest manifest does not list them
-// at, since a session opening it at manifest's revision offers none of them (httpsource.Source.Open).
+// openedAt drops from binding the http tools it pins at a digest that manifest does not list,
+// since a session that opens the binding at manifest's revision does not offer them (httpsource.Source.Open).
 func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.ConnectorBinding {
 	source := core.HTTPSource(manifest.ToolSources)
 	if source == nil {
@@ -210,7 +210,7 @@ func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.Conn
 
 // openedDefinition is the definition a binding's connection is on, when that is not latest. A
 // binding with no known connection, a connection of another connector or a revision with no
-// definition has none, as a session opens none of them.
+// definition has none, since a session opens none of them.
 func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
 	binding store.ConnectorBinding, latest store.ConnectorDefinition) (store.ConnectorDefinition, bool, error) {
 	connection, found, err := definitions.BindingConnection(ctx, customerID, config, binding)

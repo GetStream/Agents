@@ -10,7 +10,7 @@ import (
 )
 
 // OpenedDefinitions reads the connector definitions a binding can open: the latest one, and the
-// one its connection is on, which is the revision a session opens the binding at.
+// one its connection is on. A session opens the binding at that second revision.
 type OpenedDefinitions interface {
 	Definitions
 	// Get returns one revision of a definition the customer can see (ConnectorDefinitions.Get).

@@ -15,7 +15,7 @@ type connectorReads struct {
 	store.Definitions
 	manager *Manager
 	spec    Spec
-	// latest is what readLatest read, and nil for a check no open follows.
+	// latest is what readLatest read. It is nil when no open follows the check.
 	latest latestDefinitions
 	// selected are the connections of spec's own session bindings by alias, as the session named
 	// or implied them.
@@ -32,8 +32,8 @@ func (r *connectorReads) Get(ctx context.Context, customerID, id string, revisio
 	return r.manager.options.Store.ConnectorDefinitions.Get(ctx, customerID, id, revision)
 }
 
-// BindingConnection is the connection openBinding would open for binding. None is known for a
-// session binding that the session cannot give a connection of the caller's own.
+// BindingConnection is the connection openBinding would open for binding. It knows none for a
+// session binding when the session cannot use a connection of the caller's own.
 func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config store.AgentConfig, binding store.ConnectorBinding) (store.ConnectorConnection, bool, error) {
 	id := binding.Connection.ConnectionID
 	if binding.Connection.Type == selectionSession {
@@ -59,9 +59,9 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 }
 
 // selection is the connection a session binding of config uses. A binding of spec's own config
-// uses the one the session named, else the caller's only connected one. A child agent's
-// session names none, so its binding uses the implied one, which the child's spec, copied from
-// its parent's caller and conversation, implies the same way.
+// uses the one the session named, else the caller's only connected one. A child agent's session
+// names none, so its binding uses the implied one. The child's spec copies its parent's caller
+// and conversation, so it implies the same connection.
 func (r *connectorReads) selection(ctx context.Context, config store.AgentConfig, binding store.ConnectorBinding) (string, error) {
 	own := config.ID == r.spec.ConfigID
 	if id, found := r.selected[binding.Name]; own && found {
@@ -74,8 +74,8 @@ func (r *connectorReads) selection(ctx context.Context, config store.AgentConfig
 	return id, err
 }
 
-// connection is the live connection with id, read once for the check and the open. A login,
-// which opens with no check, has no reads and reads it each time.
+// connection is the live connection with id, read once for the check and the open. A login opens
+// a binding with no check, so it has no reads and reads the connection each time.
 func (r *connectorReads) connection(ctx context.Context, connections *store.ConnectorConnections, customerID, id string) (store.ConnectorConnection, error) {
 	if r == nil {
 		return connections.Get(ctx, customerID, id)

@@ -84,7 +84,7 @@ func onRevision(connector string, revision int) store.ConnectorConnection {
 	return store.ConnectorConnection{ID: "c1", ConnectorID: connector, DefinitionRevision: revision}
 }
 
-// crmRefusal is the refusal of customers beside a crm that sends out, named as named.
+// crmRefusal is the refusal of customers beside a crm that sends out, with crm named as named.
 func crmRefusal(named string) string {
 	return `connector binding "customers" binds "vault", whose tools read private data, and ` + named +
 		` can send data out with no person's approval: take them out of this config, or add to each binding's ` +

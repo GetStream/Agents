@@ -223,8 +223,8 @@ func (s *SessionConnectorsSuite) TestABindingWithAnEmptyToolPatternsListOpensNoS
 }
 
 // An import weighs a fixed binding at the revision of a connection the app already holds, as a
-// page of changes can name one. A connection the app does not hold, and the connection_id of a
-// session binding, which a session never opens, are not weighed.
+// page of changes can name one. A connection the app does not hold is not weighed. Nor is the
+// connection_id of a session binding, since a session never opens it.
 func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
 	// Another app's connection to a connector of the same id, on revision 1.
