@@ -304,6 +304,82 @@ func (s *ConnectorLoginSuite) TestAChatConsentRefusedWithAReasonLogsTheReasonNot
 	s.NotContains(logged.String(), "secret-from-the-provider")
 }
 
+// TestABeginConsentRetriesWithoutConnectionIDWhenSchemeWasDropped checks that beginConsent retries
+// once with no connection ID and refreshes connectedBefore from the replacement connection.
+func (s *ConnectorLoginSuite) TestABeginConsentRetriesWithoutConnectionIDWhenSchemeWasDropped() {
+	old := s.pending("alice", "primary")
+	other := s.connection("alice", "secondary")
+	// Set ConnectedAt on other so refreshing connectedBefore when switching from old is tested.
+	s.setState(other, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC() })
+	// A second connected account keeps impliedSelection from opening crm before the login runs.
+	s.connection("alice", "third")
+	var requested []string
+	dropOld := false
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
+		requested = append(requested, req.ConnectionID)
+		if !dropOld {
+			return Consent{ConnectionID: old, AuthorizationID: "attempt-old", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+		}
+		if req.ConnectionID == old {
+			return Consent{}, ErrAuthSchemeRemoved
+		}
+		return Consent{ConnectionID: other, AuthorizationID: "attempt-other", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+	}
+
+	_, err = s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	d.loginEndedWithout("attempt-old", old, persistent.AuthorizationFailed)
+	dropOld = true
+
+	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	still, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.setState(other, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC().Add(time.Second) })
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"", old, "", other}, requested)
+	s.Contains(asked, `"status":"authorization_required"`)
+	s.Contains(still, `"status":"authorization_required"`, "a replacement connected earlier must still be reconnected")
+	s.Equal("secondary", said)
+	s.Equal(other, d.logins.byAlias["crm"].connectionID)
+}
+
+// TestABeginConsentDoesNotRetryOtherErrorsOrEmptyConnectionID checks that only ErrAuthSchemeRemoved
+// on a saved connection ID triggers a retry.
+func (s *ConnectorLoginSuite) TestABeginConsentDoesNotRetryOtherErrorsOrEmptyConnectionID() {
+	old := s.connection("alice", "primary")
+	s.setState(old, func(state *core.CredentialState) { state.Status = store.ConnectionNeedsReauthorization })
+	var requested []string
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", map[string]string{"crm": old})))
+	s.Require().NoError(err)
+	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
+		requested = append(requested, req.ConnectionID)
+		return Consent{}, errors.New("other failure")
+	}
+
+	told, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(told, `"status":"unavailable"`)
+	s.Equal([]string{old}, requested)
+
+	requested = nil
+	d, _, _, err = s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
+		requested = append(requested, req.ConnectionID)
+		return Consent{}, ErrAuthSchemeRemoved
+	}
+
+	told, err = s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(told, `"status":"unavailable"`)
+	s.Equal([]string{""}, requested)
+}
+
 // TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts: with two connected, which one
 // the session uses is the person's to say, so the login asks rather than picks.
 func (s *ConnectorLoginSuite) TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts() {

@@ -1083,8 +1083,39 @@ func (s *AuthorizationsSuite) TestAChatConsentOnARevisionThatDroppedTheConnectio
 
 	refusal, refused := errors.AsType[APIError](err)
 	s.Require().True(refused, "%v", err)
+	s.ErrorIs(err, session.ErrAuthSchemeRemoved)
 	s.Equal(codeAuthSchemeRemoved, refusal.Code)
 	s.Equal(schemeRemovedRefusal(connector, created.ID), refusal.Message)
+}
+
+// TestAChatConsentWithoutAConnectionAnswersNotFoundWhenTheConnectorIsMissing checks that a missing
+// connector returns a 404 APIError instead of store.ErrNoConnectorDefinition.
+func (s *AuthorizationsSuite) TestAChatConsentWithoutAConnectionAnswersNotFoundWhenTheConnectorIsMissing() {
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: "missing_" + s.utils.uuid(), UserID: s.data.createUser().userID})
+
+	refusal, refused := errors.AsType[APIError](err)
+	s.Require().True(refused, "%v", err)
+	s.Equal(ErrorTypeNotFound, refusal.Type)
+	s.Equal("not_found", refusal.Code)
+}
+
+// TestAChatConsentKeepsExistingOwnerConflictWhenSchemeIsStillAllowed checks that an existing
+// connection with a valid scheme still gets a 409 conflict when the connector drops user owners.
+func (s *AuthorizationsSuite) TestAChatConsentKeepsExistingOwnerConflictWhenSchemeIsStillAllowed() {
+	connector := s.connector("")
+	alice := s.data.createUser()
+	s.ownersConnection(connector, alice)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Owners = []string{store.OwnerApp} })
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+
+	refusal, refused := errors.AsType[APIError](err)
+	s.Require().True(refused, "%v", err)
+	s.NotErrorIs(err, session.ErrAuthSchemeRemoved)
+	s.Equal(ErrorTypeConflict, refusal.Type)
+	s.Equal("conflict", refusal.Code)
 }
 
 // TestAReconnectThatDoesNotConnectKeepsTheRevision: the old grant, kept after a consent for
