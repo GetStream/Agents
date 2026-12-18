@@ -69,12 +69,12 @@ func (s *ConnectionProxySuite) TestADirectCallOfAConnectionTheConnectorNoLongerT
 	s.Equal(ownerConflict(connector, store.OwnerUser), failure)
 }
 
-// A call whose connector cannot be read for the owner check sends nothing and says only that
-// something went wrong.
-func (s *ConnectionProxySuite) TestADirectCallWhoseOwnerCheckCannotReadTheConnectorIsNotSent() {
+// A call whose pinned revision cannot be read sends nothing and says only that something went
+// wrong.
+func (s *ConnectionProxySuite) TestADirectCallWhosePinnedRevisionCannotBeReadIsNotSent() {
 	id := s.connected(s.connector(""), bearer.Name)
 	before := s.hits.Load()
-	// The handler reads the connection's own revision first and the latest revision second.
+	// The handler reads the latest revision first and the connection's own revision second.
 	s.failQueriesAfter(definitionsTable, 1, 1)
 
 	status, failure := s.refusedCall(s.serverClient, id)
@@ -105,7 +105,7 @@ func (s *ConnectionProxySuite) refusedCall(as *testClient, id string) (int, Erro
 // A call on a connection whose connector the app cannot see answers 404, as for an unknown
 // connector. The call is not sent.
 func (s *ConnectionProxySuite) TestADirectCallOfAConnectionToAConnectorTheAppNoLongerSeesIsNotFoundAndNotSent() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.connector(internalLine)
 	id := s.connected(connector, bearer.Name)
 	s.dropInternalConnectors()
@@ -121,7 +121,7 @@ func (s *ConnectionProxySuite) TestADirectCallOfAConnectionToAConnectorTheAppNoL
 // A call right after one that cached the credential reads the connector too, so it answers 404 and
 // is not sent.
 func (s *ConnectionProxySuite) TestADirectCallWithACachedCredentialOfAConnectionToAConnectorTheAppNoLongerSeesIsNotFoundAndNotSent() {
-	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	s.useInternalApp()
 	connector := s.connector(internalLine)
 	id := s.connected(connector, bearer.Name)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, proxy(id, "ping"), nil, nil))
