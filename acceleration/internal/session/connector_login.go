@@ -539,7 +539,9 @@ func (d *dispatcher) watchConsent(ctx context.Context, l *login, consent Consent
 			}
 			if errors.Is(open, store.ErrNoAuthorizationAttempt) {
 				l.mu.Lock()
-				l.endedWithout = true
+				if l.connectionID == consent.ConnectionID {
+					l.endedWithout = true
+				}
 				l.mu.Unlock()
 			}
 		}

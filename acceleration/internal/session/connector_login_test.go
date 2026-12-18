@@ -574,6 +574,110 @@ func (s *ConnectorLoginSuite) TestABeginConsentSwitchClearsEarlierAttempts() {
 	s.Equal([]string{"attempt-other"}, marked)
 }
 
+// watchAttemptPollHook signals done after two authorization-attempt reads complete once armed.
+type watchAttemptPollHook struct {
+	armed  atomic.Bool
+	count  atomic.Int64
+	once   sync.Once
+	done   chan struct{}
+}
+
+func (*watchAttemptPollHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h *watchAttemptPollHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if !h.armed.Load() || !strings.Contains(event.Query, "connector_authorization_attempts") || !strings.Contains(event.Query, "SELECT") {
+		return
+	}
+	if h.count.Add(1) >= 2 {
+		h.once.Do(func() { close(h.done) })
+	}
+}
+
+// TestAWatchConsentDoesNotFlipEndedWithoutAfterSwitchingConnections checks that a stale
+// watchConsent poll for an abandoned connection does not set endedWithout after a switch.
+func (s *ConnectorLoginSuite) TestAWatchConsentDoesNotFlipEndedWithoutAfterSwitchingConnections() {
+	own, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	hook := &watchAttemptPollHook{done: make(chan struct{})}
+	own.GlobalDB().AddQueryHook(hook)
+
+	old := s.pending("alice", "primary")
+	other := s.pending("alice", "secondary")
+	attemptOld := "attempt-old-" + uuid.NewString()
+	s.Require().NoError(own.ConnectorAuthorizationAttempts.Insert(s.ctx, &store.ConnectorAuthorizationAttempt{
+		ID: attemptOld, CustomerID: s.customerID, ConnectionID: old, Kind: store.AttemptConsent,
+		StateHash: store.AuthorizationStateHash(attemptOld), AttemptSealed: []byte("sealed"), KEKVersion: 1,
+		ExpiresAt: time.Now().Add(time.Minute),
+	}))
+
+	manager := s.managerWith(fixtureRequestTimeout)
+	manager.options.Store = own
+	manager.options.Connectors.LoginPoll = 10 * time.Millisecond
+	d, _, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+
+	oldExited := make(chan struct{})
+	var closeExit sync.Once
+	d.logins.finished = func(_ context.Context, _, connectionID, _ string) {
+		if connectionID == old {
+			closeExit.Do(func() { close(oldExited) })
+		}
+	}
+	phase := "old"
+	var againBegun atomic.Int64
+	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
+		switch phase {
+		case "old":
+			return Consent{ConnectionID: old, AuthorizationID: attemptOld, ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+		case "switch":
+			if req.ConnectionID == old {
+				return Consent{}, ErrAuthSchemeRemoved
+			}
+			return Consent{ConnectionID: other, AuthorizationID: "attempt-other", ExpiresAt: time.Now().Add(-time.Second), Name: "CRM"}, nil
+		default:
+			againBegun.Add(1)
+			return Consent{ConnectionID: other, AuthorizationID: "attempt-other-2", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+		}
+	}
+
+	l := d.logins.byAlias["crm"]
+	d.offerConsent(s.ctx, l)
+
+	phase = "switch"
+	d.logins.shows = func(string) bool { return false }
+	_, err = s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+
+	_, err = own.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOld)
+	s.Require().NoError(err)
+	hook.armed.Store(true)
+	select {
+	case <-hook.done:
+	case <-time.After(5 * time.Second):
+		s.Require().FailNow("timed out waiting for stale watchConsent poll")
+	}
+
+	l.mu.Lock()
+	ended := l.endedWithout
+	l.mu.Unlock()
+	s.False(ended)
+
+	phase = "again"
+	d.logins.ask = func(string, persistent.ConnectorAuthorization) bool { return false }
+	d.offerConsent(s.ctx, l)
+	s.Equal(int64(1), againBegun.Load(), "stale watchConsent must not block offering consent for replacement")
+
+	s.connect(old, "primary")
+	select {
+	case <-oldExited:
+	case <-time.After(5 * time.Second):
+		s.Require().FailNow("timed out waiting for watchConsent exit")
+	}
+}
+
 // TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts: with two connected, which one
 // the session uses is the person's to say, so the login asks rather than picks.
 func (s *ConnectorLoginSuite) TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts() {
