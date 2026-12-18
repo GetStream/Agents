@@ -64,6 +64,9 @@ type front struct {
 	down   atomic.Bool
 	// windowsDown drops the reads of usage windows alone.
 	windowsDown atomic.Bool
+	// standingsAfter delays each standings call by that many nanoseconds, so the limits of an
+	// account land before its standing does.
+	standingsAfter atomic.Int64
 	// stalled holds every call until it is cleared or its caller gives up, as a service that
 	// accepts connections and never answers.
 	stalled   atomic.Bool
@@ -79,6 +82,9 @@ func (s *PolicySuite) front(service *usagetest.Service) *front {
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for f.stalled.Load() && r.Context().Err() == nil {
 			time.Sleep(time.Millisecond)
+		}
+		if r.URL.Path == usage.PathStandings {
+			time.Sleep(time.Duration(f.standingsAfter.Load()))
 		}
 		if f.down.Load() || (f.windowsDown.Load() && r.URL.Path == usage.PathWindows) {
 			// The connection drops, as it does when the service is gone.

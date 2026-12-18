@@ -17,9 +17,12 @@ type unjoined struct{}
 func (unjoined) Join(context.Context, string, string) {}
 
 // patient is a billed enforcer whose first admission waits as long as a loaded machine needs for
-// the first standing to land.
+// the first standing to land. The standing lands well after the limits, so only a wait for the
+// standing itself finds it.
 func (s *PolicySuite) patient() *reading {
-	return s.billed(func(settings *Settings) { settings.FirstRead = readTimeout })
+	enforcer := s.billed(func(settings *Settings) { settings.FirstRead = readTimeout })
+	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
+	return enforcer
 }
 
 func (s *PolicySuite) TestAnUnfundedAccountsFirstCallCannotReservePastItsBalance() {
