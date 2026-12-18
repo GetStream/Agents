@@ -141,6 +141,21 @@ func (s *InworldSocketSuite) TestTheSessionIsConfiguredByTheOpeningFrame() {
 	s.Equal(480, held.InworldSttV1Config.MinEndOfTurnSilenceWhenConfident)
 }
 
+// TestAPinnedModelIsTheOneOpened covers a config that still names STT-1 after the default
+// moved on: the session has to open on the model it named, which is also the one it is
+// priced as.
+func (s *InworldSocketSuite) TestAPinnedModelIsTheOneOpened() {
+	fake := newFakeSTT()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Model: "inworld-stt-1"})
+	defer func() { _ = provider.Close() }()
+
+	held := s.nextFrame(conn).TranscribeConfig
+	s.Require().NotNil(held)
+	s.Equal("inworld/inworld-stt-1", held.ModelID)
+	s.Equal("inworld-stt-1", provider.Model())
+}
+
 func (s *InworldSocketSuite) TestTurnDetectionIsLeftToTheServerWhenNobodyAsked() {
 	fake := newFakeSTT()
 	defer fake.close()

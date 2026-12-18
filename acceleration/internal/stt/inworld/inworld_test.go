@@ -108,7 +108,8 @@ func (s *InworldSuite) TestProviderAndModelAreReported() {
 func (s *InworldSuite) TestAModelThatNamesItsOwnVendorIsLeftAlone() {
 	// The gateway fronts other vendors too, and one reached deliberately already names
 	// itself the way the gateway does.
-	s.Equal("inworld/inworld-stt-1", modelID(DefaultModel))
+	s.Equal("inworld/inworld-stt-1.5", modelID("inworld-stt-1.5"))
+	s.Equal("inworld/inworld-stt-1", modelID("inworld-stt-1"))
 	s.Equal("deepgram/flux-general-en", modelID("deepgram/flux-general-en"))
 }
 

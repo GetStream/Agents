@@ -1,5 +1,5 @@
-// Package inworld implements the stt.STT contract on top of Inworld's STT-1 over their
-// bidirectional streaming socket.
+// Package inworld implements the stt.STT contract on top of Inworld's own STT models over
+// their bidirectional streaming socket.
 //
 // Inworld's endpoint is a gateway in front of several vendors as well as their own model,
 // and which one a session opens on is the modelId. Only the first-party model is
@@ -42,8 +42,9 @@ import (
 // ProviderName is the stable name used in routing config and stats.
 const ProviderName = "inworld"
 
-// DefaultModel is Inworld's own model, which is the one this provider serves.
-const DefaultModel = "inworld-stt-1"
+// DefaultModel is Inworld's latest own model. inworld-stt-1 takes the same session config
+// and stays available, so a config that pins it keeps working.
+const DefaultModel = "inworld-stt-1.5"
 
 // modelVendor qualifies the model on the wire. The gateway fronts several vendors and
 // names each model by the one that serves it, while routing here names the provider
@@ -182,7 +183,7 @@ type serverError struct {
 	Message string `json:"message"`
 }
 
-// STT is one Inworld STT-1 session.
+// STT is one Inworld STT session.
 type STT struct {
 	options Options
 	keys    *keypool.Pool

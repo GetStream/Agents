@@ -600,6 +600,61 @@ stt:
         trains_on_data: unknown
         retention: unspecified
 
+    # Inworld's Realtime STT-1.5, launched 2026-12-17
+    # (https://docs.inworld.ai/release-notes/stt, read 2026-12-17). The same socket, session
+    # config and 30 languages as inworld-stt-1, with SAVA as its turn detector: a live probe
+    # on 2026-12-17 opened it with endOfTurnConfidenceThreshold and inworldSttV1Config, which
+    # it range-checks, and settled the turn on the 480 ms of silence asked for.
+    #
+    # $0.10 an audio hour on every plan, which is the rate below. Speaker diarization and
+    # Voice Profile are billed per second on top, and this provider turns neither on.
+    # Artificial Analysis has not measured it yet, so it has no benchmark line.
+    - provider: inworld
+      model: inworld-stt-1.5
+      description: "Inworld's newest streaming transcriber, with SAVA turn detection, at $0.10 an audio hour."
+      languages:
+        [
+          ar,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          fa,
+          fi,
+          fil,
+          fr,
+          hi,
+          hu,
+          id,
+          it,
+          ja,
+          ko,
+          mk,
+          ms,
+          nl,
+          pl,
+          pt,
+          ro,
+          ru,
+          sv,
+          th,
+          tr,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # The same two fields inworld-stt-1 is reached through: prompts for keyterms, and
+      # minEndOfTurnSilenceWhenConfident for the silence a caller asking for endpointing means.
+      supports: [keyterms, endpointing]
+      # Inworld's account, so the same answer as inworld-stt-1 above.
+      data_policy:
+        trains_on_data: unknown
+        retention: unspecified
+
     # Scribe v2 Realtime, the streaming half of Scribe. The batch model below the fold in
     # the recording path is the more capable one - it diarises up to 32 speakers, tags
     # audio events and covers more languages - and this one is built for the 150ms a live
@@ -1482,9 +1537,10 @@ stt:
     # Deepgram; then AssemblyAI's 3.7 Realtime-Agent, built for voice agents and more
     # accurate than Flux on the Artificial Analysis streaming board (3.2% against 5.9% word
     # error rate, 101 ms to a final transcript); then Ink 2, whose migration guide is written
-    # from that exact model, then Inworld, then Nemotron on Together, the cheapest of them by
-    # a factor of six. Health orders the members behind the pin, which is what naming a
-    # group means.
+    # from that exact model, then Inworld's STT-1.5, which replaced STT-1 here on 2026-12-17
+    # as the more accurate of the two, then Nemotron on Together, the cheapest of
+    # them by a factor of six. Health orders the members behind the pin, which is what naming
+    # a group means.
     stt-fast:
       title: Speed
       description: "Stream's pick for a live call: Deepgram Flux first, then AssemblyAI 3.7, Ink 2, Inworld and Nemotron as failover."
@@ -1496,7 +1552,7 @@ stt:
         - deepgram/flux-general-multi
         - assemblyai/assemblyai-stt-3-7-realtime-agent
         - cartesia/ink-2
-        - inworld/inworld-stt-1
+        - inworld/inworld-stt-1.5
         - together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b
 
     # Accurate: the same live path, ordered by how well it hears rather than how quickly.
