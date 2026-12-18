@@ -882,3 +882,27 @@ func (s *STSRouterSuite) TestGeminiLive1AndDuplexTargetsRouteWithoutHijackingSho
 	s.T().Cleanup(func() { _ = defaultDuplex.Close() })
 	s.Equal("openai/gpt-live-1", defaultDuplex.Provider()+"/"+defaultDuplex.Model())
 }
+
+func (s *STSRouterSuite) TestMuseRegistryBuildsAndRejectsOverwrites() {
+	s.T().Setenv("META_API_KEY", "test-key")
+	registry := DefaultRegistry()
+
+	built, err := registry.Build("muse", routing.Spec{
+		Model: "muse-realtime-voice-1.0",
+		Voice: "rain",
+	})
+	s.Require().NoError(err)
+	s.Equal("muse", built.Provider())
+	s.Equal("muse-realtime-voice-1.0", built.Model())
+	s.True(built.Capabilities().InputTranscript)
+	s.True(built.Capabilities().OutputTranscript)
+	s.True(built.Capabilities().SessionBilled)
+	s.False(built.Capabilities().Tools)
+	s.False(built.Capabilities().Text)
+
+	_, err = registry.Build("muse", routing.Spec{
+		Model:      "muse-realtime-voice-1.0",
+		Overwrites: json.RawMessage(`{"unknown":true}`),
+	})
+	s.Require().Error(err, "unknown muse overwrites must be rejected")
+}

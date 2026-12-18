@@ -95,6 +95,7 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 		"parakeet/parakeet-tdt-0.6b-v3",
 		"cartesia/ink-2",
 		"inworld/inworld-stt-1",
+		"inworld/inworld-stt-1.5",
 		"elevenlabs/scribe_v2_realtime",
 		"elevenlabs/scribe_v3_live",
 		"assemblyai/universal-3-6-pro",

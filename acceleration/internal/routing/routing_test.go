@@ -362,7 +362,7 @@ func (s *RoutingSuite) TestABaseGroupResolvesToTheModelsVisionAgentsPicked() {
 		"deepgram/flux-general-multi",
 		"assemblyai/assemblyai-stt-3-7-realtime-agent",
 		"cartesia/ink-2",
-		"inworld/inworld-stt-1",
+		"inworld/inworld-stt-1.5",
 		"together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b",
 	}, names(usCandidates),
 		"a group is the list it names and nothing else, so a model joining the router does not join it")
