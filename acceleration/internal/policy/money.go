@@ -135,10 +135,11 @@ const (
 	// firstBatches how many batches are read at once.
 	firstWindow  = 15 * time.Millisecond
 	firstBatches = 4
+	// standingBatches is how many batches of first standings are read at once. A stream starts
+	// a batch every firstWindow, so 8 slots keep a read of up to 8 x 15 ms from making a call wait.
+	standingBatches = 8
 	// recheckTimeout bounds the wait for live standing reads before refusing with no credit,
-	// and recheckConcurrency bounds how many run at once: rechecks, and batches of first
-	// standings apart. A steady stream of first calls starts a small batch every window, so too
-	// few slots make the next call wait a whole read for one.
+	// and recheckConcurrency bounds how many run at once.
 	recheckTimeout     = time.Second
 	recheckConcurrency = 8
 	// passTimeout bounds one pass of any loop.
@@ -405,7 +406,7 @@ func (m *money) start(e *Enforcer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx, m.cancel = ctx, cancel
 	m.firstSlots = make(chan struct{}, firstBatches)
-	m.standingSlots = make(chan struct{}, recheckConcurrency)
+	m.standingSlots = make(chan struct{}, standingBatches)
 	m.recheckSlots = make(chan struct{}, recheckConcurrency)
 	enforcers.Store(e, struct{}{})
 	m.loops.Add(5)
