@@ -662,9 +662,7 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsTheConnectionALoginOpened() {
 // second source the router does not have, or crm grants whoami at a schema the server no longer has. A
 // delegation then weighs crm at the latest revision, as before the rule read revisions.
 func (s *ConnectorLoginSuite) TestADelegationWeighsALoginsConnectionOnlyOnceTheLoginOffersOneOfItsTools() {
-	withHTTP := strings.Replace(s.crmManifest(s.connectorID, 1), "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1) +
-		"  - kind: http\n    endpoint: api\n    http_tools:\n      - name: other\n        description: Sends.\n" +
-		"        method: POST\n        path: /other\n"
+	withHTTP := withPostingHTTP(s.crmManifest(s.connectorID, 1))
 	for name, c := range map[string]struct {
 		first, digest string
 		opened        bool

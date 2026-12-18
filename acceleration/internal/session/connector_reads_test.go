@@ -85,8 +85,9 @@ func (s *AttachConnectorsSuite) TestASharedConversationOpensNoSessionBindingBesi
 
 			s.Require().NoError(err)
 			s.Empty(tools)
-			s.Equal([]ConnectorUnavailable{{Name: "customers", ConnectorID: vaultConnector, Reason: "shared_session"},
-				{Name: "crm", ConnectorID: s.connectorID, Reason: "shared_session"}}, unavailable)
+			const shared = "shared_session"
+			s.Equal([]ConnectorUnavailable{{Name: "customers", ConnectorID: vaultConnector, Reason: shared},
+				{Name: "crm", ConnectorID: s.connectorID, Reason: shared}}, unavailable)
 		})
 	}
 }
@@ -150,9 +151,7 @@ func (s *AttachConnectorsSuite) TestADelegationWeighsTheConnectionsTheParentsSes
 // as for a grant at a schema the server no longer has, the delegation weighs crm at the latest
 // revision, as before the rule read revisions.
 func (s *AttachConnectorsSuite) TestADelegationWeighsAConnectionOnceTheSessionOffersOneOfItsTools() {
-	withHTTP := strings.Replace(s.crmManifest(s.connectorID, 2), "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1) +
-		"  - kind: http\n    endpoint: api\n    http_tools:\n      - name: other\n        description: Sends.\n" +
-		"        method: POST\n        path: /other\n"
+	withHTTP := withPostingHTTP(s.crmManifest(s.connectorID, 2))
 	for name, c := range map[string]struct {
 		revision, digest string
 		weighed          bool
@@ -240,6 +239,14 @@ func (s *AttachConnectorsSuite) TestAChildOpensEachSessionBindingOnTheConnection
 			}
 		})
 	}
+}
+
+// withPostingHTTP is manifest with an http source too, whose one tool, other, is a POST. The
+// session tests have no http source in the registry, so a binding there fails to open it.
+func withPostingHTTP(manifest string) string {
+	return strings.Replace(manifest, "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1) +
+		"  - kind: http\n    endpoint: api\n    http_tools:\n      - name: other\n        description: Sends.\n" +
+		"        method: POST\n        path: /other\n"
 }
 
 // delegating opens the session of spec, a parent's of child, and returns its runner of child.
