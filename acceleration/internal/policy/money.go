@@ -1263,9 +1263,9 @@ func (m *money) see(acct *account, refs []usage.SubjectRef, now time.Time) {
 	}
 }
 
-// failsClosed reports, under m.mu, whether the account's tier refuses billable work it cannot
-// check: as its standing says once one landed, else as the tier the organization was last seen
-// on says. It fails closed while this process does not know that tier's fail mode.
+// failsClosed reports whether the tier refuses billable work it cannot check. It uses the standing
+// once one landed, else the tier the organization was last seen on, and an unknown fail mode
+// counts as closed. The caller holds m.mu.
 func (m *money) failsClosed(acct *account, organization string) bool {
 	if !acct.read.IsZero() && acct.standing.Tier.FailMode != "" {
 		return acct.standing.Tier.FailMode != usage.FailOpen
@@ -1281,10 +1281,16 @@ func (m *money) failModeKnown(organization string) bool {
 	return known
 }
 
-// tierFailMode is, under m.mu, the fail mode of the tier the organization was last seen on, and
-// whether this process knows it. A tier with no row, or no tier at all, has the default tier's.
+// tierFailMode returns the fail mode of the tier the organization was last seen on, and whether
+// it is known. A tier with no row, or no tier, gets the default tier's. The fail mode is not known
+// while this process has not read the organization's tier, since its tier may have a row of its
+// own. The caller holds m.mu.
 func (m *money) tierFailMode(organization string) (usage.FailMode, bool) {
-	if mode, ok := m.failModes[m.enforcer.knownTier(organization)]; ok {
+	tier, read := m.enforcer.knownTier(organization)
+	if !read {
+		return "", false
+	}
+	if mode, ok := m.failModes[tier]; ok {
 		return mode, true
 	}
 	return m.defaultFailMode, m.defaultFailMode != ""
@@ -1368,11 +1374,13 @@ func who(key string) []any {
 	return []any{"organization", key}
 }
 
-// knownTier is the tier this process last knew the organization by, without reading anything.
-func (e *Enforcer) knownTier(organizationID string) string {
+// knownTier is the tier this process last knew the organization by, without reading anything,
+// and whether this process has read it.
+func (e *Enforcer) knownTier(organizationID string) (string, bool) {
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
-	return e.tiers[organizationID].tier
+	seen := e.tiers[organizationID]
+	return seen.tier, seen.read
 }
 
 func mapsKeys[V any](m map[string]V) func(func(string) bool) {

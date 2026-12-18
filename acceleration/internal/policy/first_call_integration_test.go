@@ -145,9 +145,9 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 		"admitted once the standing lands")
 }
 
-// A router that cannot read the tier list knows no tier's fail mode until a standing tells it. A
-// first call whose read does not land in time is then admitted until MaxStale, as before the
-// first read was waited for. It is not refused, because the tier may fail open.
+// Until a standing names a tier, a router that cannot read the tier list does not know that tier's
+// fail mode. A first call whose read misses the wait is then admitted for up to MaxStale, because
+// the tier may fail open.
 func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetIsAdmittedWhenItsReadDoesNotLand() {
 	for _, tier := range []string{closedTier, openTier} {
 		s.Run(tier, func() {
@@ -221,6 +221,45 @@ func (s *PolicySuite) TestAFirstCallOfATierWithNoRowFollowsTheDefaultTierRightAf
 
 	s.Require().ErrorIs(spend, ErrNoCredits)
 	s.Equal(errUnreadable.Error(), spend.Error())
+}
+
+// A router that has read the tier list but not yet the organization's own tier does not know which
+// row answers for it. A first call whose read misses the wait is then admitted for up to MaxStale,
+// as on a router with no tier list, since its tier may fail open. Here every slot of first
+// standings is busy, so nothing reads the organization's tier.
+func (s *PolicySuite) TestAFirstCallWhoseTierIsNotReadYetIsAdmittedWhenEverySlotIsBusy() {
+	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.tiersRead(enforcer)
+	s.hangStandingSlots(enforcer, hold, cap(enforcer.money.standingSlots))
+	s.joinTier(unjoined{}, s.app, s.org, openTier)
+
+	spend := s.admit(enforcer.Enforcer, s.app).Spend
+
+	_, read := enforcer.knownTier(s.org)
+	s.Require().False(read, "the organization's tier is not read yet")
+	s.NoError(spend)
+}
+
+// A first call whose read of the organization's tier fails is admitted for up to MaxStale too: a
+// tier that could not be read is not the same as no tier.
+func (s *PolicySuite) TestAFirstCallWhoseTierCannotBeReadIsAdmittedWhenItsReadDoesNotLand() {
+	own, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	failing := &tierFail{prefix: unreadableOrg}
+	own.GlobalDB().AddQueryHook(failing)
+	enforcer := s.billedOn(own, func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	s.tiersRead(enforcer)
+	stamp := uuid.NewString()
+	app, org := "unreadable-app-"+stamp, unreadableOrg+stamp
+	s.joinTier(unjoined{}, app, org, openTier)
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+
+	spend := s.admit(enforcer.Enforcer, app).Spend
+
+	s.Require().Positive(failing.failed.Load(), "the organization's tier read failed")
+	s.NoError(spend)
 }
 
 // A default row that fails open answers for an organization with no tier and for a tier with no
@@ -667,9 +706,30 @@ func (s *PolicySuite) TestAnAccountAlreadyReadIsAdmittedWithNoReadOfItsOwn() {
 const (
 	// hungOrg starts the id of an organization whose reads a tierHold holds.
 	hungOrg = "hung-org-"
+	// unreadableOrg starts the id of an organization whose tier reads a tierFail fails.
+	unreadableOrg = "unreadable-org-"
 	// allAnswered is what a test of many first calls expects of every one.
 	allAnswered = "every funded first call is admitted on its standing"
 )
+
+// tierFail is a query hook that fails each read of the tier of an organization whose id has
+// prefix, as a Postgres blip would. failed counts the reads it failed.
+type tierFail struct {
+	prefix string
+	failed atomic.Int64
+}
+
+func (h *tierFail) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	if strings.Contains(event.Query, `"tier"`) && strings.Contains(event.Query, h.prefix) {
+		h.failed.Add(1)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		return cancelled
+	}
+	return ctx
+}
+
+func (*tierFail) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 // tierHold is a query hook that holds each read naming an organization whose id has prefix until
 // the read's context ends, as a store read that hangs. holding counts the reads it held.
