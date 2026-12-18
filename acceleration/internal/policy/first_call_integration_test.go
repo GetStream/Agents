@@ -699,6 +699,24 @@ func (s *PolicySuite) TestFirstStandingsAskedWithinTheWindowAreReadInOneCall() {
 	s.FailNow("the asks never fit in the window")
 }
 
+// First standings asked over several windows are read in one call per window, not one per
+// organization. The money loop's own read is held up first, as above.
+func (s *PolicySuite) TestAStreamOfFirstStandingsIsReadInOneCallPerWindow() {
+	enforcer, hold := s.hung(func(settings *Settings) { settings.Fresh, settings.MaxStale = time.Hour, 2*time.Hour })
+	s.holdMoneyLoop(enforcer, hold)
+	orgs := s.windowOrgs(40)
+	before := enforcer.front.standings.Load()
+
+	var asked []chan struct{}
+	for _, org := range orgs {
+		asked = append(asked, enforcer.money.askStanding(org))
+		time.Sleep(2 * time.Millisecond)
+	}
+	s.allRead(asked)
+
+	s.LessOrEqual(enforcer.front.standings.Load()-before, int64(len(orgs)/4), "one call per firstWindow, not one per organization")
+}
+
 // With no usage service there is no paid credit to read, so no organization counts as unfunded
 // and its work is reserved as on main.
 func (s *PolicySuite) TestNoOrganizationCountsAsUnfundedWithNoUsageService() {
