@@ -889,8 +889,9 @@ admitted on the last read. The customer's limits are read before the first admis
 needs them: an organization's the first time this router sees it, and what a subject with a
 limit spent the first time it sees the subject, waiting at most 250 ms. A read that does not
 land by then, or limits and spend last read over a minute ago, are the tier's `fail_mode` to
-answer as well (an organization with no tier, or no usage service, follows the default tier,
-which fails closed). The metrics are `router_admission_refresh_errors_total`,
+answer as well (an organization with no tier follows the `default` row, which fails closed when
+there is none; with no usage service there is no tier, and limits that cannot be read admit). The
+metrics are `router_admission_refresh_errors_total`,
 `router_admission_oldest_read_seconds` and, in `shadow`, `router_admission_would_refuse_total`
 by reason.
 
