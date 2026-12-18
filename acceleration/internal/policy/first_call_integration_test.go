@@ -327,13 +327,54 @@ func (s *PolicySuite) TestAnAccountDroppedAfterItsIdleTimeIsReadAgainBeforeItsNe
 }
 
 // After a router starts, the first calls of many organizations arrive together. Their first
-// standings are read in one batch, so a healthy usage service answers all of them in time, even
-// on a tier known to fail closed.
+// standings are read in a few batches, so a healthy usage service answers all of them in time,
+// even on a tier known to fail closed, and with far fewer calls than one per organization.
 func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStandingsTakeTime() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
-	enforcer.front.standingsAfter.Store(int64(150 * time.Millisecond))
-	const organizations = 60
+	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
+	apps := s.fundedOnClosedTier(60)
+	before := enforcer.front.standings.Load()
+
+	s.Zero(s.refusedFirstCalls(enforcer, apps, 0), "every funded first call is admitted")
+	s.LessOrEqual(enforcer.front.standings.Load()-before, int64(20), "the standings are read in batches")
+}
+
+// More first calls than one standings call asks about arrive while every batch is being read.
+// The next batch reads one call's worth and leaves the rest to batches of their own, read beside
+// it, so the last standing lands as soon as the first.
+func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
+	early := s.fundedOnClosedTier(firstBatches)
+	burst := s.fundedOnClosedTier(3*standingsChunk + standingsChunk/2)
+
+	var refused atomic.Int64
+	var wg sync.WaitGroup
+	wg.Go(func() { refused.Add(s.refusedFirstCalls(enforcer, early, 50*time.Millisecond)) })
+	// Every slot is taken by the early calls' batches by then, so the burst gathers in one queue.
+	time.Sleep(time.Duration(firstBatches) * 50 * time.Millisecond)
+	refused.Add(s.refusedFirstCalls(enforcer, burst, 0))
+	wg.Wait()
+
+	s.Zero(refused.Load(), "every funded first call is admitted")
+}
+
+// First calls of new organizations keep arriving while every slot is busy. They wait for the next
+// free slot, never behind batches gathered before them, so none waits past FirstRead.
+func (s *PolicySuite) TestASteadyStreamOfFirstCallsIsAdmittedWhileEverySlotIsBusy() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, time.Second })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	enforcer.front.standingsAfter.Store(int64(300 * time.Millisecond))
+	apps := s.fundedOnClosedTier(40)
+
+	s.Zero(s.refusedFirstCalls(enforcer, apps, 20*time.Millisecond), "every funded first call is admitted")
+}
+
+// fundedOnClosedTier is that many apps, each of an organization of its own with credit, on the
+// closed tier, that the enforcer has not heard of.
+func (s *PolicySuite) fundedOnClosedTier(organizations int) []string {
 	apps := make([]string, organizations)
 	for i := range organizations {
 		stamp := uuid.NewString()
@@ -342,7 +383,12 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 		s.usage().Credit(s.T(), org, 10_000_000)
 		s.joinTier(unjoined{}, apps[i], org, closedTier)
 	}
+	return apps
+}
 
+// refusedFirstCalls admits each app once, starting one call every gap, and returns how many
+// calls had their billed work refused.
+func (s *PolicySuite) refusedFirstCalls(enforcer *reading, apps []string, gap time.Duration) int64 {
 	var refused atomic.Int64
 	var wg sync.WaitGroup
 	for _, app := range apps {
@@ -352,10 +398,10 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 				refused.Add(1)
 			}
 		})
+		time.Sleep(gap)
 	}
 	wg.Wait()
-
-	s.Zero(refused.Load(), "every funded first call is admitted")
+	return refused.Load()
 }
 
 // During an outage, a first call that waited in vain for its standing costs that wait once.

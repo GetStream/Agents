@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -234,9 +235,10 @@ type money struct {
 	firstQueue     map[string]bool
 	firstGathering bool
 	firstSlots     chan struct{}
-	// standingQueue is the accounts the batch of first standings gathering now will read, and
-	// standingGathering whether one is; standingSlots bounds the batches read at once.
-	standingQueue     map[string]bool
+	// standingQueue is the accounts the batch of first standings gathering now will read, in the
+	// order they were asked, and standingGathering whether one is; standingSlots bounds the
+	// batches read at once.
+	standingQueue     []string
 	standingGathering bool
 	standingSlots     chan struct{}
 	// recheckSlots bounds the live balance rechecks running at once.
@@ -750,10 +752,7 @@ func (m *money) askStanding(key string) chan struct{} {
 	}
 	if acct.standingReading == nil {
 		acct.standingReading = make(chan struct{})
-		if m.standingQueue == nil {
-			m.standingQueue = map[string]bool{}
-		}
-		m.standingQueue[key] = true
+		m.standingQueue = append(m.standingQueue, key)
 		if !m.standingGathering {
 			m.standingGathering = true
 			m.reads.Add(1)
@@ -764,25 +763,26 @@ func (m *money) askStanding(key string) chan struct{} {
 }
 
 // readStandings reads one batch of first standings, and closes what each account's admissions
-// wait on once it is done.
+// wait on once it is done. The batch takes its accounts only once it holds a slot, and at most
+// one standings call of them, so accounts asked while every slot is busy wait for the next free
+// slot rather than for the batches queued before them.
 func (m *money) readStandings() {
 	defer m.reads.Done()
 	select {
 	case <-time.After(firstWindow):
 	case <-m.ctx.Done():
 	}
-	m.mu.Lock()
-	keys := slices.Sorted(mapsKeys(m.standingQueue))
-	m.standingQueue, m.standingGathering = nil, false
-	m.mu.Unlock()
+	var keys []string
 	var due []BalanceWarning
 	select {
 	case m.standingSlots <- struct{}{}:
+		keys = m.takeStandings(standingsChunk)
 		readFrom := time.Now()
 		standings, landed, unread := m.standings(m.ctx, keys)
 		<-m.standingSlots
 		due = m.landed(keys, standings, landed, unread, readFrom)
 	case <-m.ctx.Done():
+		keys = m.takeStandings(math.MaxInt)
 	}
 	m.mu.Lock()
 	for _, key := range keys {
@@ -793,6 +793,23 @@ func (m *money) readStandings() {
 	}
 	m.mu.Unlock()
 	m.appendNotices(due)
+}
+
+// takeStandings takes up to most accounts from the queue of first standings, and starts the
+// next batch for the rest.
+func (m *money) takeStandings(most int) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := min(most, len(m.standingQueue))
+	keys := m.standingQueue[:n:n]
+	m.standingQueue = m.standingQueue[n:]
+	if len(m.standingQueue) == 0 {
+		m.standingQueue, m.standingGathering = nil, false
+	} else {
+		m.reads.Add(1)
+		go m.readStandings()
+	}
+	return keys
 }
 
 // firstStanding waits until deadline for the first standing askStanding asked for. The first
