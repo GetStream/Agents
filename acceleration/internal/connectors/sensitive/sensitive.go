@@ -169,7 +169,7 @@ func exposureOf(ctx context.Context, definitions store.OpenedDefinitions, custom
 				name = fmt.Sprintf("connector binding %q (its connection uses revision %d of %q)", binding.Name,
 					older.Revision, binding.ConnectorID)
 				manifests = []core.Manifest{older.Manifest, definition.Manifest}
-				tools, sends = bindingSendsOut(binding, older.Manifest)
+				tools, sends = bindingSendsOut(openedAt(binding, older.Manifest), older.Manifest)
 			}
 		}
 		if !sends {
@@ -188,6 +188,24 @@ func exposureOf(ctx context.Context, definitions store.OpenedDefinitions, custom
 		found.outbound = append(found.outbound, "the sandbox's network access")
 	}
 	return found, nil
+}
+
+// openedAt is binding without the http tools it grants at a digest manifest does not list them
+// at, since a session opening it at manifest's revision offers none of them (httpsource.Source.Open).
+func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.ConnectorBinding {
+	source := core.HTTPSource(manifest.ToolSources)
+	if source == nil {
+		return binding
+	}
+	binding.Tools = slices.DeleteFunc(slices.Clone(binding.Tools), func(grant store.ToolGrant) bool {
+		index := slices.IndexFunc(source.HTTPTools, func(tool core.HTTPTool) bool { return tool.Name == grant.Name })
+		if grant.SchemaDigest == "" || index < 0 {
+			return false
+		}
+		digest, err := httpsource.ToolSchemaDigest(source.HTTPTools[index])
+		return err == nil && digest != grant.SchemaDigest
+	})
+	return binding
 }
 
 // openedDefinition is the definition a binding's connection is on, when that is not latest. A

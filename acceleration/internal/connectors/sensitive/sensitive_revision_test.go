@@ -48,6 +48,9 @@ var (
 	// posting is crm with one http tool, a POST.
 	posting = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
 		HTTPTools: []core.HTTPTool{{Name: "echo", Description: "Says the text back.", Method: http.MethodPost, Path: "/echo"}}}}}
+	// other is crm with one http tool, a POST of another name than echo.
+	other = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
+		HTTPTools: []core.HTTPTool{{Name: "other", Description: "Sends the text.", Method: http.MethodPost, Path: "/other"}}}}}
 	// reading is crm with one http tool, a read-only GET.
 	reading = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
 		HTTPTools: []core.HTTPTool{{Name: "echo", Description: "Says the text back.", Method: http.MethodGet, Path: "/echo", ReadOnly: true}}}}}
@@ -58,11 +61,20 @@ func customers() store.ConnectorBinding {
 }
 
 // crmOn is a fixed binding of crm to the connection with id, granting echo at the digest
-// reading lists it at.
+// posting lists it at.
 func crmOn(id string) store.ConnectorBinding {
-	digest, err := httpsource.ToolSchemaDigest(reading.ToolSources[0].HTTPTools[0])
-	if err != nil {
-		panic(err)
+	return crmPinned(id, posting)
+}
+
+// crmPinned is crmOn granting echo at the digest manifest lists it at, or by name for a manifest
+// with no source.
+func crmPinned(id string, manifest core.Manifest) store.ConnectorBinding {
+	var digest string
+	if len(manifest.ToolSources) > 0 {
+		var err error
+		if digest, err = httpsource.ToolSchemaDigest(manifest.ToolSources[0].HTTPTools[0]); err != nil {
+			panic(err)
+		}
 	}
 	return store.ConnectorBinding{Name: "crm", ConnectorID: "crm", Tools: []store.ToolGrant{{Name: "echo", SchemaDigest: digest}},
 		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: id}}
@@ -84,25 +96,30 @@ func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	for name, c := range map[string]struct {
 		latest     core.Manifest
 		older      core.Manifest
+		pinned     core.Manifest
 		connection store.ConnectorConnection
 		ok         bool
 		want       string
 	}{
-		"a POST at revision 1 beside a latest mcp source that only reads": {quiet, posting, onRevision("crm", 1), false, atRevision1},
-		"a read-only GET at revision 1 at the digest the grant pins":      {quiet, reading, onRevision("crm", 1), true, ""},
-		"an mcp source that only reads at revision 1 and a latest POST": {posting, quiet, onRevision("crm", 1), false,
+		"a POST at revision 1 beside a latest mcp source that only reads": {quiet, posting, posting, onRevision("crm", 1), false, atRevision1},
+		"a read-only GET at revision 1 at the digest the grant pins":      {quiet, reading, reading, onRevision("crm", 1), true, ""},
+		"a POST at revision 1 at another digest than the grant pins":      {quiet, posting, reading, onRevision("crm", 1), true, ""},
+		"a POST at revision 1 granted by name":                            {quiet, posting, core.Manifest{}, onRevision("crm", 1), false, atRevision1},
+		"a tool revision 1 does not list beside a POST":                   {quiet, other, posting, onRevision("crm", 1), false, atRevision1},
+		"an mcp source that only reads at revision 1 and a latest POST": {posting, quiet, posting, onRevision("crm", 1), false,
 			crmRefusal(`connector binding "crm"`)},
-		"a connection of another connector":   {quiet, posting, onRevision("other", 1), true, ""},
-		"a revision with no definition":       {quiet, posting, onRevision("crm", 3), true, ""},
-		"a connection on the latest revision": {quiet, posting, onRevision("crm", latestRevision), true, ""},
-		"a connection on the latest revision, which sends out": {posting, quiet, onRevision("crm", latestRevision), false,
+		"a connection of another connector":   {quiet, posting, posting, onRevision("other", 1), true, ""},
+		"a revision with no definition":       {quiet, posting, posting, onRevision("crm", 3), true, ""},
+		"a connection on the latest revision": {quiet, posting, posting, onRevision("crm", latestRevision), true, ""},
+		"a connection on the latest revision, which sends out": {posting, quiet, posting, onRevision("crm", latestRevision), false,
 			crmRefusal(`connector binding "crm"`)},
 	} {
 		s.Run(name, func() {
 			definitions := opened{manifests: manifests{"vault": vault, "crm": c.latest}, older: map[int]core.Manifest{1: c.older},
 				connections: map[string]store.ConnectorConnection{"c1": c.connection}}
 
-			message, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer", configOf("support", customers(), crmOn("c1")))
+			message, ok, err := ConfigComplaint(s.T().Context(), definitions, "customer",
+				configOf("support", customers(), crmPinned("c1", c.pinned)))
 
 			s.Require().NoError(err)
 			s.Equal(c.ok, ok)
