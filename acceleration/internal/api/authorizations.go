@@ -1121,8 +1121,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// The tokens a reconnect replaces, and those the consent got.
 	change := core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, credentials)}
 	err = s.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
-		// We clear previous on entry so a retry of this closure starts from no saved grant.
+		// We clear the previous grant and refusal flags on entry because a retry of this closure must start empty.
 		previous = core.CredentialState{}
+		notOwner, switched = false, false
 		if state.AccountID == "" && refusal != "" {
 			notOwner = true
 			return false, nil

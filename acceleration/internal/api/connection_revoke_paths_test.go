@@ -327,6 +327,26 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseUpdateFailsRevokesNothing() {
 	s.NoError(s.renew(firstStored, firstManifest))
 }
 
+// A consent whose update closure retries after seeing another account still connects when the
+// real store holds the expected account.
+func (s *AuthorizationsSuite) TestAConsentWhoseUpdateRetriesAfterAccountSwitchConnects() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.retryUpdateAfter(id, core.CredentialState{AccountID: "other-" + s.utils.uuid()})
+
+	s.connect(id)
+}
+
+// A reconnect whose update closure retries after seeing an empty first-connect state with an
+// email mismatch still connects when the real store already holds the owner's account.
+func (s *AuthorizationsSuite) TestAReconnectWhoseUpdateRetriesAfterOwnerMismatchConnects() {
+	alice := s.data.createUser()
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"+optInRevoke), alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, s.provider.Email()))
+	s.retryUpdateAfter(id, core.CredentialState{})
+
+	s.Equal(s.landing(id, consentConnected), s.finishAsWithEmail(alice, id, "other@fake.example"))
+}
+
 // TestRemovingTheAppsClientEndsTheGrantsIssuedToItFirst (AI-1648): the revoke needs the
 // client's secret, so it runs before the client goes. The connection stays, and needs a
 // reconnect: it says so at once, and its export answers that rather than the revoked access
@@ -561,5 +581,31 @@ func (f failingAfterTheRead) Update(ctx context.Context, ref core.ConnectionRef,
 func (s *AuthorizationsSuite) failAfterTheRead(ids ...string) {
 	credentials := s.router.credentials
 	s.router.credentials = failingAfterTheRead{CredentialStore: credentials, ids: ids}
+	s.T().Cleanup(func() { s.router.credentials = credentials })
+}
+
+// retryingUpdateAfterFirstAttempt runs fn once against a throwaway copy of initial before
+// calling the real store, simulating an optimistic-concurrency retry.
+type retryingUpdateAfterFirstAttempt struct {
+	core.CredentialStore
+	id      string
+	initial core.CredentialState
+	retried atomic.Bool
+}
+
+func (r *retryingUpdateAfterFirstAttempt) Update(ctx context.Context, ref core.ConnectionRef,
+	fn func(*core.CredentialState, func() error) (bool, error)) error {
+	if ref.ConnectionID == r.id && !r.retried.Swap(true) {
+		attempt := r.initial
+		_, _ = fn(&attempt, func() error { return nil })
+	}
+	return r.CredentialStore.Update(ctx, ref, fn)
+}
+
+// retryUpdateAfter makes the next Update of id invoke fn once with initial before running
+// against the real store.
+func (s *AuthorizationsSuite) retryUpdateAfter(id string, initial core.CredentialState) {
+	credentials := s.router.credentials
+	s.router.credentials = &retryingUpdateAfterFirstAttempt{CredentialStore: credentials, id: id, initial: initial}
 	s.T().Cleanup(func() { s.router.credentials = credentials })
 }
