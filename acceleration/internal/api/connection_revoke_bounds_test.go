@@ -95,6 +95,11 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWhenCallerCancelsWhi
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var deleteQueries atomic.Int32
+	s.onQueryRead(`DELETE FROM "connector_oauth_clients"`, func(qCtx context.Context) context.Context {
+		deleteQueries.Add(1)
+		return qCtx
+	})
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client") }()
 
@@ -110,6 +115,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWhenCallerCancelsWhi
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Zero(deleteQueries.Load())
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	s.Empty(s.giveUpLines(connector))
@@ -291,6 +297,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 	giveUp := s.giveUpLines(connector)
 	s.Require().Len(giveUp, 1)
 	s.Contains(giveUp[0], "app_id="+s.customerID())
+	logs := s.logged.String()
+	s.Contains(logs, "read the tokens of connection "+ids[1])
+	s.Contains(logs, "stop reading grants before connection "+ids[2]+" (1 remaining)")
 }
 
 // TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads verifies that
@@ -331,10 +340,10 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 	s.Contains(answer.Body.String(), `"code":"internal_error"`)
 	mu.Lock()
 	gotListOK, gotReadsOK := listOK, readsOK
-	drift := readsDeadline.Sub(listDeadline)
+	gotListDeadline, gotReadsDeadline := listDeadline, readsDeadline
 	mu.Unlock()
 	s.Require().True(gotListOK && gotReadsOK)
-	s.Less(drift, 10*time.Millisecond)
+	s.Equal(gotListDeadline, gotReadsDeadline)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	s.Len(s.giveUpLines(connector), 1)
 }
