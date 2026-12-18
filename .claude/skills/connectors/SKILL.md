@@ -347,7 +347,7 @@ connector's latest revision. It is judged again at the revision its connection i
 the binding at that revision, unless that revision reads as the latest: it differs only in fields such
 as `outbound`, `read_only_tools` and `read_only`, which come from the latest revision. A config write knows the connection of a fixed binding only. A session
 judges each binding at the connection it opens, and a login in the session judges the connection the person
-connected. A delegation judges the parent's bindings at the connections its session holds, and the child's
+connected, with the child agents the session offers. A delegation judges the parent's bindings at the connections its session holds, and the child's
 session opens each binding on the connection the check judged. In agent.yaml it is `require_approval:` on
 the connector entry. Tools a caller declares at createSession are not checked. The caller runs
 them, or a person's device does (`executor: client`). The router sends a client tool's
