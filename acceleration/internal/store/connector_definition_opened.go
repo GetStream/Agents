@@ -16,21 +16,33 @@ import (
 type OpenedDefinitions interface {
 	Definitions
 	// Get returns one revision of a definition the customer can see (ConnectorDefinitions.Get).
+	// It returns no definition for a revision marked broken, since a session opens no connection on it.
 	Get(ctx context.Context, customerID, id string, revision int) (ConnectorDefinition, error)
 	// BindingConnection returns the connection that binding of config opens, and false when no
-	// connection is known yet, as for a session binding before a session picks one.
+	// connection is known yet, as for a session binding before a session picks one. It also
+	// returns false for a connection that a session would not open now.
 	BindingConnection(ctx context.Context, customerID string, config AgentConfig, binding ConnectorBinding) (ConnectorConnection, bool, error)
 }
 
 // OpenedDefinitions reads the connector definitions and connections of the store.
 func (s *Store) OpenedDefinitions() OpenedDefinitions { return definitionsOn{s.global} }
 
+// Get returns no definition for a revision marked broken, since a session opens no connection
+// on it.
 func (d definitionsOn) Get(ctx context.Context, customerID, id string, revision int) (ConnectorDefinition, error) {
+	_, broken, err := brokenRevision(ctx, d.db, id, revision)
+	if err != nil {
+		return ConnectorDefinition{}, err
+	}
+	if broken {
+		return ConnectorDefinition{}, ErrNoConnectorDefinition
+	}
 	return connectorDefinition(ctx, d.db, customerID, id, revision)
 }
 
-// BindingConnection reads a fixed binding's live connection on d.db. A session binding has no
-// connection here, since the session picks it.
+// BindingConnection reads a fixed binding's live connection on d.db, and only a connected one,
+// since a session opens no other. A session binding has no connection here, since the session
+// picks it.
 func (d definitionsOn) BindingConnection(ctx context.Context, customerID string, _ AgentConfig, binding ConnectorBinding) (ConnectorConnection, bool, error) {
 	if binding.Connection.Type != ConnectionFixed {
 		return ConnectorConnection{}, false, nil
@@ -39,14 +51,14 @@ func (d definitionsOn) BindingConnection(ctx context.Context, customerID string,
 	if err != nil {
 		return ConnectorConnection{}, false, stack.Wrap(fmt.Errorf("store: connector connection of a binding: %w", err))
 	}
-	return connection, found, nil
+	return connection, found && connection.Status == ConnectionConnected, nil
 }
 
-// liveConnection reads the connector, the revision and the id of the customer's connection with
-// id, and false when no live connection has it.
+// liveConnection reads the connector, the revision, the status and the id of the customer's
+// connection with id, and false when no live connection has it.
 func liveConnection(ctx context.Context, db bun.IDB, customerID, id string) (ConnectorConnection, bool, error) {
 	var connection ConnectorConnection
-	err := db.NewSelect().Model(&connection).Column("id", "connector_id", "definition_revision").
+	err := db.NewSelect().Model(&connection).Column("id", "connector_id", "definition_revision", "status").
 		Where("customer_id = ?", customerID).
 		Where("id = ?", id).
 		Where("deleted_at IS NULL").

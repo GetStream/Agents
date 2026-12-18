@@ -3,13 +3,16 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
+	"testing/fstest"
 	"time"
 
 	"github.com/uptrace/bun"
+	"gopkg.in/yaml.v3"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
@@ -59,6 +62,33 @@ func (r *RouterSuite) switchedConnector(id string, first core.HTTPTool, user str
 		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}})
 	r.Require().NoError(err)
 	return id, connection, digest
+}
+
+// switchedBuiltin is switchedConnector as a built-in connector, whose revision 2 marks revision
+// 1 broken when broken is true.
+func (r *RouterSuite) switchedBuiltin(broken bool) (string, string, string) {
+	id := "crm" + strings.ReplaceAll(r.utils.uuid(), "-", "")
+	first := httpManifest(id, echoTool(false))
+	first.Revision = 1
+	r.seedBuiltin(first)
+	connection := r.storedConnection(id, apikey.Name, "")
+	later := core.Manifest{ID: id, Revision: 2, Name: "CRM", Schemes: []string{apikey.Name},
+		Endpoints:   map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}}
+	if broken {
+		later.BrokenRevisions = []core.BrokenRevisions{{Revisions: []int{1}, Reason: "reads the wrong path"}}
+	}
+	r.seedBuiltin(later)
+	digest, err := httpsource.ToolSchemaDigest(echoTool(false))
+	r.Require().NoError(err)
+	return id, connection, digest
+}
+
+// seedBuiltin stores manifest as a built-in connector, as the seeder does.
+func (r *RouterSuite) seedBuiltin(manifest core.Manifest) {
+	raw, err := yaml.Marshal(manifest)
+	r.Require().NoError(err)
+	r.Require().NoError(r.store.ConnectorDefinitions.Seed(r.T().Context(), fstest.MapFS{manifest.ID + ".yaml": {Data: raw}}))
 }
 
 // echoBinding is a binding of alias to connector granting echo at digest, through connection
@@ -269,13 +299,62 @@ func (s *SessionConnectorsSuite) TestAConfigWriteWeighsAnOlderRevisionThatOnlyRe
 		`require_approval its tools that do not only read: "crm" echo`, detail.Message)
 }
 
+// TestAConfigWriteWeighsOnlyAConnectionASessionWouldOpen: revision 1 of crm has a POST, and
+// revision 2 only reads. A session opens only a connected connection on a revision that is not
+// marked broken, so a config write weighs any other connection at the latest revision, as before.
+func (s *SessionConnectorsSuite) TestAConfigWriteWeighsOnlyAConnectionASessionWouldOpen() {
+	for name, c := range map[string]struct {
+		status          string
+		broken, refused bool
+	}{
+		"pending":               {status: store.ConnectionPending},
+		"needs reauthorization": {status: store.ConnectionNeedsReauthorization},
+		"disconnected":          {status: store.ConnectionDisconnected},
+		"on a broken revision":  {status: store.ConnectionConnected, broken: true},
+		"connected":             {status: store.ConnectionConnected, refused: true},
+	} {
+		s.Run(name, func() {
+			s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+			connector, connection, digest := s.switchedBuiltin(c.broken)
+			s.setConnection(connection, "status", c.status)
+
+			status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+				"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
+					sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
+
+			if !c.refused {
+				s.Equal(http.StatusCreated, status, detail.Message)
+				return
+			}
+			s.Equal(http.StatusBadRequest, status)
+			s.Equal(atRevision1Refusal(connector), detail.Message)
+		})
+	}
+}
+
 // TestAFailedReadOfTheConnectionAtTheSensitiveCheckFailsAConfigWrite: the config write's check
 // reads the fixed connection, and a failed read fails the write, as a failed read of the latest
 // definition does.
 func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveCheckFailsAConfigWrite() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
-	s.failQueriesAfter(`definition_revision" FROM`, 0, 1)
+	s.failQueriesAfter(`definition_revision", "cc"."status" FROM`, 0, 1)
+
+	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
+			sessionInternal("customers"), echoBinding("crm", connector, "fixed", connection, digest)}})
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
+// TestAFailedReadOfTheBrokenRevisionsAtTheSensitiveCheckFailsAConfigWrite: the config write's
+// check reads whether the connection's revision is marked broken, and a failed read fails the
+// write.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheBrokenRevisionsAtTheSensitiveCheckFailsAConfigWrite() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	s.setConnection(connection, "status", store.ConnectionConnected)
+	s.failQueriesAfter("connector_broken_revisions", 0, 1)
 
 	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
@@ -338,11 +417,14 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 	s.useInternalApp()
 	// Another app's connection to a connector of the same id, on revision 1.
 	shared, elsewhere, _ := s.switchedConnector("", echoTool(false), "")
+	s.setConnection(elsewhere, "status", store.ConnectionConnected)
 	for name, c := range map[string]struct {
 		selection, connection string
 		deleted, refused      bool
+		status                string
 	}{
 		"a fixed binding":                         {selection: "fixed", refused: true},
+		"a fixed binding to a pending connection": {selection: "fixed", status: store.ConnectionPending},
 		"a session binding naming the connection": {selection: "session"},
 		"a fixed binding to a missing connection": {selection: "fixed", connection: store.NewID()},
 		"a fixed binding to another app's":        {selection: "fixed", connection: elsewhere},
@@ -351,6 +433,7 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 		s.Run(name, func() {
 			s.useInternalApp()
 			connector, connection, digest := s.switchedConnector(shared, echoTool(false), "")
+			s.setConnection(connection, "status", cmp.Or(c.status, store.ConnectionConnected))
 			if c.connection != "" {
 				connection = c.connection
 			}
@@ -458,6 +541,23 @@ func (s *ChildAgentsSuite) TestAChildsBindingIsWeighedAtTheRevisionItsConnection
 		`") of the agent `+strconv.Quote(child.Name)+" can send data out")
 }
 
+// TestAChildsBindingOnAConnectionThatIsNotConnectedIsWeighedAtTheLatestRevision: no session opens
+// the child's pending connection, so saving the parent weighs crm at its latest revision, which
+// only reads, and stores the parent, as before.
+func (s *ChildAgentsSuite) TestAChildsBindingOnAConnectionThatIsNotConnectedIsWeighedAtTheLatestRevision() {
+	s.useInternalApp()
+	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	child := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{
+		echoBinding("crm", connector, "fixed", connection, digest)}})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "agent-" + s.utils.uuid(), "mode": "text", "llm": "fanning/fanning-model", "instructions": "be brief",
+		"connectors": []map[string]any{sessionInternal("customers")},
+		"agents":     []map[string]any{{"config": child.Name, "tool": "ask_a"}}})
+
+	s.Equal(http.StatusCreated, status, failure)
+}
+
 // A child's binding with an empty tool_patterns list offers every tool, so its delegation beside a
 // sensitive parent is refused.
 func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenAChildGrantsEveryToolByAnEmptyList() {
@@ -499,6 +599,7 @@ func (s *ConfigsSuite) TestAConnectionsToolIsReadOnlyExactlyWhereTheRuleLetsAFix
 			_, err := s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
 			s.Require().NoError(err)
 			connection := s.connectionTo(manifest.ID, "")
+			s.setConnection(connection, "status", store.ConnectionConnected)
 			s.Require().NoError(s.store.ConnectorConnections.SetTools(s.T().Context(), s.customerID(), connection,
 				[]store.ConnectorTool{{Name: "lookup", InputSchema: map[string]any{"type": "object"}, SchemaDigest: digest}}, "digest", time.Now()))
 			manifest.Endpoints = map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"}
