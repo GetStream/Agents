@@ -334,7 +334,7 @@ func (s *ServerSuite) TestARouterListsTheTiersWithTheIngestToken() {
 	s.Equal(file.Tiers, tiers)
 }
 
-// The manage key opens no operation of the ingest token, the tier list included.
+// The tier list takes the ingest token only. The manage key does not open it.
 func (s *ServerSuite) TestTheTierListTakesNoOtherCredential() {
 	s.seedDevTiers()
 	for name, header := range map[string][2]string{

@@ -217,7 +217,7 @@ type money struct {
 	// the tier, for an organization not read yet.
 	failModes map[string]usage.FailMode
 	// defaultFailMode is the fail mode of a tier string with no row, from the last tier list. It is
-	// empty until a list lands, so a router that cannot read one keeps to MaxStale.
+	// empty until a list lands, so until then a tier that no standing named waits for MaxStale.
 	defaultFailMode usage.FailMode
 	// shippedAt is when the limits loop last asked the shard which held rows it shipped.
 	shippedAt time.Time
@@ -1265,7 +1265,7 @@ func (m *money) see(acct *account, refs []usage.SubjectRef, now time.Time) {
 
 // failsClosed reports, under m.mu, whether the account's tier refuses billable work it cannot
 // check: as its standing says once one landed, else as the tier the organization was last seen
-// on says. An account with neither, as an app in no organization, fails closed.
+// on says. It fails closed while this process does not know that tier's fail mode.
 func (m *money) failsClosed(acct *account, organization string) bool {
 	if !acct.read.IsZero() && acct.standing.Tier.FailMode != "" {
 		return acct.standing.Tier.FailMode != usage.FailOpen

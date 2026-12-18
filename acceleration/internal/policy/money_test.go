@@ -62,7 +62,8 @@ func (s *PolicySuite) usage() *usagetest.Service { return s.service }
 type front struct {
 	server *httptest.Server
 	down   atomic.Bool
-	// windowsDown drops the reads of usage windows alone, and standingsDown those of standings.
+	// windowsDown drops the reads of usage windows alone. standingsDown drops the reads of
+	// standings alone.
 	windowsDown, standingsDown atomic.Bool
 	// tiersGone answers the tier list with a 404, as a usage service that does not serve it yet.
 	tiersGone atomic.Bool

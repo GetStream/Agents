@@ -201,8 +201,8 @@ func (s *PolicySuite) TestAFirstCallOfAnOpenTierIsAdmittedRightAfterStart() {
 	s.NoError(s.coldFirstCall(enforcer, openTier))
 }
 
-// An organization with no tier never names one in a standing, so only the tier list teaches the
-// router its fail mode: the default tier's, which fails closed when it has no row.
+// An organization with no tier never names one in a standing, so only the tier list tells the
+// router its fail mode. It has the default tier's, which fails closed when there is no default row.
 func (s *PolicySuite) TestAFirstCallWithNoTierFollowsTheDefaultTierRightAfterStart() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
 	s.tiersRead(enforcer)
@@ -273,7 +273,8 @@ func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
 		"admitted once a later read finds the tier open")
 }
 
-// A tier deleted after the router started follows the default tier, which fails closed here.
+// A tier deleted after the router started follows the default tier, which fails closed in these
+// tests.
 func (s *PolicySuite) TestATierDeletedAfterStartFollowsTheDefaultTier() {
 	tier := "tier-" + s.org
 	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailOpen})
