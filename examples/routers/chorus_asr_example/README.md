@@ -24,10 +24,8 @@ agents with it and without it at once:
 ```yaml
 floor_control:            # leave it out for the router's default; {model: flow-controller} keeps the flow controller
   model: stream/chorus-asr
-  max_wait_ms: 1100       # optional: how long a caller may wait once they stop
+  max_wait_ms: 1100       # optional p90 wait budget, not a silence timer
 ```
-
-A router without `ROUTER_CHORUS_ASR_URL` refuses the sync of an agent that names it, saying so.
 
 Then point the SDK at the router and run the example:
 
@@ -45,5 +43,6 @@ it, then the conversation.
 the answer. It chooses the measured point with the fewest cut-ins that answers within it at
 p90; naming none (as `clinic-front-desk` does) takes the server's default point. A wait under
 the quickest point's p90 is refused, and one whose point fails the dictation guard is kept with
-a warning saying what it does to callers reading out numbers. The trade-off each point makes is in
-[acceleration/deploy/chorus-asr](../../../acceleration/deploy/chorus-asr/README.md#how-long-a-caller-waits-max_wait_ms).
+a warning saying what it does to callers reading out numbers. It is a budget, not a silence
+timer: the [floor control guide](../../../docs/floor-control.md#how-max_wait_ms-works) explains
+how it picks a point, and lists the points of the current release.
