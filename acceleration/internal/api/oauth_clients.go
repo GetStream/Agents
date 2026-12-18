@@ -359,7 +359,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 		// We detach after starting revokes so a caller disconnect cannot leave the client row behind.
 		deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
 		defer cancel()
-		// Conditional delete leaves a replacement client installed after caller disconnect intact.
+		// A conditional delete leaves a replacement client installed after caller disconnect intact.
 		_, err = s.store.ConnectorOAuthClients.DeleteIfUnchanged(deleteCtx, customerID, request.ID,
 			core.ClientCustomer, record.ClientID, record.UpdatedAt)
 		return nil, err

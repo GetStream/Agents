@@ -262,8 +262,8 @@ func (r *ConnectorOAuthClients) Delete(ctx context.Context, customerID, connecto
 }
 
 // DeleteIfUnchanged removes the customer's client of that registration for the connector only when
-// its client_id and updated_at still match what the caller read, leaving a concurrent replacement
-// or prior delete alone and returning false.
+// its client_id and updated_at still match what the caller read. It returns false without modifying
+// a replacement client or a row that was already deleted.
 func (r *ConnectorOAuthClients) DeleteIfUnchanged(ctx context.Context, customerID, connectorID string,
 	registration core.ClientRegistrationMethod, clientID string, updatedAt time.Time) (bool, error) {
 	return r.delete(ctx, customerID, connectorID, registration, func(query *bun.DeleteQuery) *bun.DeleteQuery {
