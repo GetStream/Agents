@@ -609,7 +609,7 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 	var unread []error
 	for i, connection := range connections {
 		// We stop once ctx ends so the remaining connections do not run expired queries against Postgres.
-		if err := ctx.Err(); err != nil {
+		if err := contextEnded(ctx); err != nil {
 			unread = append(unread, stack.Wrap(fmt.Errorf("api: stop reading grants before connection %s (%d remaining): %w",
 				connection.ID, len(connections)-i, err)))
 			break
@@ -645,6 +645,18 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 		held[connection.ID] = state
 	}
 	return held, errors.Join(unread...)
+}
+
+// contextEnded checks the clock after ctx.Err because pgdriver cuts the socket at the deadline
+// before Go's timer flips ctx.Err.
+func contextEnded(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // revokeGrants revokes each grant in held concurrently (up to revokeConcurrency) under one
