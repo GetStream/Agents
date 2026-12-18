@@ -488,6 +488,21 @@ func (s *AuthorizationsSuite) TestAForcedDeleteBlockedByTokensThatCannotBeOpened
 	s.assertConnectorDeleted(connector, ids)
 }
 
+// TestAForcedDeleteUsesDefaultForcedDeleteBudgetWhenZero verifies that a zero forcedDeleteWait
+// falls back to the default budget rather than timing out grant reads immediately.
+func (s *AuthorizationsSuite) TestAForcedDeleteUsesDefaultForcedDeleteBudgetWhenZero() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 1)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.boundForcedDelete(0)
+
+	answer := s.forcedDeleteWithin(connector, 5*time.Second)
+
+	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertConnectorDeleted(connector, ids)
+}
+
 // A forced delete whose credential store fails after it read the tokens of one of two
 // connections refuses before it revokes anything, as for tokens it could not read at all.
 func (s *AuthorizationsSuite) TestAForcedDeleteWhoseStoreFailsAfterATokenReadChangesNothing() {

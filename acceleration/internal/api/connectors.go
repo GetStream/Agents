@@ -787,7 +787,7 @@ func (s *Server) forcedDeleteRanOut(ctx, reads context.Context, connector string
 		return false
 	}
 	s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
-		"connector", connector, "wait", s.forcedDeleteWait)
+		"connector", connector, "wait", s.forcedDeleteBudget())
 	return true
 }
 
@@ -813,7 +813,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	var held map[string]core.CredentialState
 	if request.Force {
 		detached := context.WithoutCancel(ctx)
-		reads, cancel := context.WithTimeout(detached, s.forcedDeleteWait)
+		reads, cancel := context.WithTimeout(detached, s.forcedDeleteBudget())
 		defer cancel()
 		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(reads, customerID, request.ID)
 		if err != nil {
