@@ -43,7 +43,7 @@ func (s *PolicySuite) patient() *reading {
 // the enforcer already knows.
 func (s *PolicySuite) learnTier(enforcer *reading, tier string, mode usage.FailMode) {
 	stamp := uuid.NewString()
-	app, org := "learn-app-"+stamp, "learn-org-"+stamp
+	app, org := "learn-app-"+stamp, learnOrg+stamp
 	s.registerApp(s.store, app, org)
 	s.joinTier(enforcer, app, org, tier)
 	s.eventually(func() bool {
@@ -376,7 +376,7 @@ func (s *PolicySuite) TestAStandingAnsweredAfterTheTiersWereReadKeepsItsFailMode
 	gate.openRest()
 	enforcer.front.standingsGate.Store(gate)
 	defer gate.openFirst()
-	org := "learn-org-" + uuid.NewString()
+	org := learnOrg + uuid.NewString()
 	s.joinTier(unjoined{}, "", org, tier)
 	enforcer.money.want(org)
 	s.eventually(func() bool { return gate.holdingFirst.Load() == 1 }, 5*time.Second, time.Millisecond, "the standing is asked for")
@@ -839,6 +839,8 @@ func (s *PolicySuite) TestAnAccountAlreadyReadIsAdmittedWithNoReadOfItsOwn() {
 const (
 	// hungOrg starts the id of an organization whose reads a tierHold holds.
 	hungOrg = "hung-org-"
+	// learnOrg starts the id of an organization whose standing teaches the enforcer a tier.
+	learnOrg = "learn-org-"
 	// unreadableOrg starts the id of an organization whose tier reads a tierFail fails.
 	unreadableOrg = "unreadable-org-"
 	// allAnswered is what a test of many first calls expects of every one.
