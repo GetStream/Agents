@@ -535,10 +535,10 @@ func (s *Server) readHeldCredentials(ctx context.Context, connection store.Conne
 	return held, err
 }
 
-// revokeTimeout bounds a revoke after a delete: one revoke POST, which the scheme's egress
-// client caps at connectorHTTPTimeout (10 s, cmd/router/main.go), with room for the
-// definition and client secret reads before it. The resolver's retrieveTimeout
-// (resolver.go), which covers two such requests. Unverified, not measured.
+// revokeTimeout bounds a single revoke in revokeAtProvider or an entire batch in revokeGrants.
+// The scheme's egress client caps each revoke POST at connectorHTTPTimeout (10 s,
+// cmd/router/main.go), so 30 s leaves room for definition and client secret reads across up to
+// revokeConcurrency concurrent revokes.
 const revokeTimeout = 30 * time.Second
 
 // revokeConcurrency caps parallel grant revocations during a delete. This lets a batch finish
@@ -657,7 +657,7 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 		group.Go(func() error {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					s.logger.Error("a grant revoke panicked", "after", after, "connection", connection.ID,
+					s.logger.ErrorContext(batchCtx, "a grant revoke panicked", "after", after, "connection", connection.ID,
 						"connector", connection.ConnectorID, "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
 				}
 			}()
