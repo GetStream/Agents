@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"sync"
@@ -38,6 +39,11 @@ func (l *lockedUnitLog) String() string {
 	return l.buf.String()
 }
 
+const (
+	resolverPanicMessage   = "boom in resolver.Revoke"
+	concurrentPanicMessage = "concurrent boom in resolver.Revoke"
+)
+
 type panickingMarkResolver struct {
 	panicID string
 	mu      sync.Mutex
@@ -54,7 +60,7 @@ func (r *panickingMarkResolver) Invalidate(context.Context, core.ConnectionRef, 
 
 func (r *panickingMarkResolver) Revoke(_ context.Context, ref core.ConnectionRef, _ core.SignalKind, _ time.Time) error {
 	if ref.ConnectionID == r.panicID {
-		panic("boom in resolver.Revoke")
+		panic(resolverPanicMessage)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -90,6 +96,7 @@ func TestMarkRevokedRecoversFromPanickingResolverAndMarksRemaining(t *testing.T)
 	require.Contains(t, logged, "a grant mark panicked")
 	require.Contains(t, logged, "level=ERROR")
 	require.Contains(t, logged, "stack=")
+	require.Contains(t, logged, "oauth_clients.go")
 	require.Contains(t, logged, "app_id=app-panic")
 	require.Contains(t, logged, "connection=conn-panic")
 
@@ -97,7 +104,94 @@ func TestMarkRevokedRecoversFromPanickingResolverAndMarksRemaining(t *testing.T)
 	events := transport.Events()
 	require.Len(t, events, 1)
 	require.Equal(t, sentry.LevelFatal, events[0].Level)
-	require.Equal(t, "boom in resolver.Revoke", events[0].Message)
+	require.Equal(t, resolverPanicMessage, events[0].Message)
+}
+
+func TestMarkRevokedReportsPanicToCurrentHubWhenContextHasNoHub(t *testing.T) {
+	transport := &sentry.MockTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Transport:  transport,
+		BeforeSend: store.RedactSentryEvent,
+	})
+	require.NoError(t, err)
+	hub := sentry.CurrentHub()
+	previous := hub.Client()
+	hub.BindClient(client)
+	t.Cleanup(func() { hub.BindClient(previous) })
+
+	const panicID = "conn-nil-hub-panic"
+	const okID = "conn-nil-hub-ok"
+	const appID = "app-nil-hub"
+	resolver := &panickingMarkResolver{panicID: panicID}
+	srv := &Server{
+		connectorResolver: resolver,
+		logger:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	conns := []store.ConnectorConnection{
+		{CustomerID: appID, ConnectorID: "github", ID: panicID},
+		{CustomerID: appID, ConnectorID: "github", ID: okID},
+	}
+
+	srv.markRevoked(context.Background(), conns, nil)
+
+	require.Equal(t, []string{okID}, resolver.marked)
+	require.True(t, hub.Flush(5*time.Second))
+	events := transport.Events()
+	require.Len(t, events, 1)
+	require.Equal(t, sentry.LevelFatal, events[0].Level)
+	require.Equal(t, resolverPanicMessage, events[0].Message)
+}
+
+type concurrentPanickingMarkResolver struct {
+	*panickingMarkResolver
+	ready     chan struct{}
+	arrivals  atomic.Int32
+	closeOnce sync.Once
+}
+
+func (r *concurrentPanickingMarkResolver) Revoke(ctx context.Context, _ core.ConnectionRef, _ core.SignalKind, _ time.Time) error {
+	if r.arrivals.Add(1) >= 2 {
+		r.closeOnce.Do(func() { close(r.ready) })
+	}
+	select {
+	case <-r.ready:
+		panic(concurrentPanicMessage)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestMarkRevokedClonesHubAcrossConcurrentPanickingWorkers(t *testing.T) {
+	transport := &sentry.MockTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Transport:  transport,
+		BeforeSend: store.RedactSentryEvent,
+	})
+	require.NoError(t, err)
+	hub := sentry.NewHub(client, sentry.NewScope())
+
+	resolver := &concurrentPanickingMarkResolver{ready: make(chan struct{})}
+	srv := &Server{
+		connectorResolver: resolver,
+		logger:            slog.New(slog.DiscardHandler),
+	}
+	ctx := sentry.SetHubOnContext(context.Background(), hub)
+	const appID = "app-concurrent-panic"
+	const connectorID = "github"
+	conns := []store.ConnectorConnection{
+		{CustomerID: appID, ConnectorID: connectorID, ID: "conn-concurrent-1"},
+		{CustomerID: appID, ConnectorID: connectorID, ID: "conn-concurrent-2"},
+	}
+
+	srv.markRevoked(ctx, conns, nil)
+
+	require.True(t, hub.Flush(5*time.Second))
+	events := transport.Events()
+	require.Len(t, events, 2)
+	for _, event := range events {
+		require.Equal(t, sentry.LevelFatal, event.Level)
+		require.Equal(t, concurrentPanicMessage, event.Message)
+	}
 }
 
 type countingMarkResolver struct {
