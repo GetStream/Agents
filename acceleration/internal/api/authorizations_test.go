@@ -1084,6 +1084,7 @@ func (s *AuthorizationsSuite) TestAChatConsentOnARevisionThatDroppedTheConnectio
 	refusal, refused := errors.AsType[APIError](err)
 	s.Require().True(refused, "%v", err)
 	s.ErrorIs(err, session.ErrAuthSchemeRemoved)
+	s.NotErrorIs(err, store.ErrNoConnectorDefinition)
 	s.Equal(codeAuthSchemeRemoved, refusal.Code)
 	s.Equal(schemeRemovedRefusal(connector, created.ID), refusal.Message)
 }
@@ -1098,6 +1099,22 @@ func (s *AuthorizationsSuite) TestAChatConsentWithoutAConnectionAnswersNotFoundW
 	s.Require().True(refused, "%v", err)
 	s.Equal(ErrorTypeNotFound, refusal.Type)
 	s.Equal("not_found", refusal.Code)
+}
+
+// TestAChatConsentReturnsDatabaseFailureWhenReadingConnectorDefinitionFails checks that a database
+// error from reading the latest connector definition is returned unchanged rather than mapped to 404.
+func (s *AuthorizationsSuite) TestAChatConsentReturnsDatabaseFailureWhenReadingConnectorDefinitionFails() {
+	connector := s.connector("")
+	alice := s.data.createUser()
+	s.failFirstQueries(definitionsTable, 1)
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), session.ConsentRequest{
+		CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+
+	s.Require().Error(err)
+	_, refused := errors.AsType[APIError](err)
+	s.False(refused, "%v", err)
+	s.ErrorIs(err, context.DeadlineExceeded)
 }
 
 // TestAChatConsentKeepsExistingOwnerConflictWhenSchemeIsStillAllowed checks that an existing

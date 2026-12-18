@@ -360,6 +360,22 @@ func (s *ChatLoginsSuite) TestAChatLoginReusesAConnectionWhoseSchemeIsStillInLat
 	s.Equal(1, s.connectionsOf(s.client, connector))
 }
 
+// TestAChatLoginReusesAConnectionWhoseSchemeIsNotTheFirstInLatest checks that a chat login reuses
+// an existing connection whose scheme appears after the first entry in latest.Manifest.Schemes.
+func (s *ChatLoginsSuite) TestAChatLoginReusesAConnectionWhoseSchemeIsNotTheFirstInLatest() {
+	s.enableClientCredentials()
+	connector, grant := s.connectorOf(oauth2cc.Name+", "+oauth2code.Name, "scopes:\n  list: [chat:write]\n")
+	kept := s.userConnection(s.client, connector, oauth2code.Name)
+	opened := s.client.createSession(s.session(s.config(connector, grant), nil))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+
+	s.Equal(kept, asked["connection_id"])
+	s.Equal(1, s.connectionsOf(s.client, connector))
+}
+
 // TestAChatLoginPicksAnOlderConnectionWhoseSchemeIsStillAllowed checks that skipping a newer
 // connection with a dropped scheme still selects an older connection with a valid scheme.
 func (s *ChatLoginsSuite) TestAChatLoginPicksAnOlderConnectionWhoseSchemeIsStillAllowed() {
@@ -392,7 +408,7 @@ func (s *ChatLoginsSuite) TestAChatLoginRetriesWithoutASelectedConnectionWhoseSc
 		"UPDATE connector_connections SET status = ? WHERE id = ?", store.ConnectionNeedsReauthorization, old)
 	s.Require().NoError(err)
 	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2code.Name} })
-	opened := s.client.createSession(s.session(s.config(connector, grant), map[string]string{"crm": old}))
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), map[string]string{"crm": old}), appReturnURL))
 	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
 
 	s.ask(opened.Id)
@@ -403,7 +419,7 @@ func (s *ChatLoginsSuite) TestAChatLoginRetriesWithoutASelectedConnectionWhoseSc
 	s.Equal(oauth2code.Name, s.connectionOf(s.client, created).AuthScheme)
 	s.Zero(s.attemptsOn(old))
 	b := newBrowser(&s.RouterSuite, s.provider)
-	s.Equal(s.landing(created), b.finish(s.consent(b.handOff(s.started(asked)))).Header.Get("Location"))
+	s.Equal(s.backAtTheApp(created), b.finish(s.consent(b.handOff(s.started(asked)))).Header.Get("Location"))
 	s.Equal(connectorEchoText, s.carryOn(events).ran["result"])
 	s.Eventually(func() bool {
 		var stored string
