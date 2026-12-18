@@ -75,9 +75,9 @@ Linear call waits for you to sign in. Its step in the reply asks you to connect 
 Connect and Not now.
 
 Connect opens the router's sign-in page, with the handoff token in its fragment. You sign in at
-Linear, the router stores the grant, and it hands the sign-in back to the app's own scheme, which
-every new conversation names as its session's `return_url`. The router takes one only in reverse
-domain form (RFC 8252 section 7.1), and only when the app policy lists it (see [Run it](#run-it)). The call that waited then carries on in the same reply, on
+Linear, the router stores the grant, and it hands the sign-in back to the app's own scheme. Every
+new conversation names that scheme as its session's `return_url`. The router takes one only in
+reverse domain form (RFC 8252 section 7.1), and only when the app policy lists it (see [Run it](#run-it)). The call that waited then carries on in the same reply, on
 your own account, and the agent answers with the list. Later conversations use the account with
 no sign-in.
 

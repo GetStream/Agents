@@ -8088,7 +8088,7 @@ components:
             type: string
           type: array
         allowed_return_urls:
-          description: The return URLs that the client devices of the app can set in return_url when they create a session. A return_url from a client device must match one entry. If there is no entry, a client device cannot set return_url. A return_url from your backend needs no entry. An entry matches a URL with the same scheme, host, port and path. The router does not compare the query of the URL. An entry that ends in /* matches each path under it, for example https://app.example/connected/*. An http loopback entry with no port matches each port. An entry must not have a query. You can set it only in the app policy.
+          description: The return URLs that a client device of the app can send as return_url when it creates a session. A return_url from a client device must match one entry, so with no entry a device cannot set one. A return_url from your backend needs no entry. An entry matches a URL with the same scheme, host, port and path, and the router ignores the query of the URL. An entry that ends in /* also matches each path under it, for example https://app.example/connected/*. An http loopback entry with no port matches each port. An entry must not have a query. Set this list only in the app policy.
           example:
             - https://app.example/connected
             - com.example.app:/connected
@@ -27191,7 +27191,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       summary: Get the app policy
     put:
-      description: Replaces the policy of the calling app. If you do not set a field, the app policy has no value for it, and the value of the organization policy applies. A client device cannot call it.
+      description: 'Replaces the policy of the calling app. If you do not set a field, the app policy has no value for it, and the value of the organization policy applies. The exception is allowed_return_urls: the organization policy has none, so with no entry here a client device cannot set return_url. A client device cannot call it.'
       operationId: updateAppPolicy
       requestBody:
         content:

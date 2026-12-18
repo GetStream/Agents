@@ -13,7 +13,7 @@ import (
 
 // unlistedReturnURL refuses a return_url from a client device that the app policy does not list.
 var unlistedReturnURL = field.Invalid("return_url",
-	"must match an entry in allowed_return_urls of the app policy: add it there from your backend", nil)
+	"must match an entry in allowed_return_urls of the app policy: add this return_url to that list from your backend", nil)
 
 // errUnlistedReturnURL answers a client device whose return_url matches no entry of the app policy.
 var errUnlistedReturnURL = apierr.ValidationFailed(field.List(unlistedReturnURL).Prefix("body").Error()).

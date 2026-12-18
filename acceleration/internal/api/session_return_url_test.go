@@ -298,12 +298,12 @@ func (s *AllowedReturnURLsSuite) SetupTest() {
 
 // unlistedReturnURL is the answer to a client device whose return_url matches no entry.
 var unlistedReturnURL = ErrorDetail{
-	Message: "validation failed: must match an entry in allowed_return_urls of the app policy: add it there " +
-		"from your backend (body.return_url)",
+	Message: "validation failed: must match an entry in allowed_return_urls of the app policy: add this return_url " +
+		"to that list from your backend (body.return_url)",
 	Type: ErrorTypeInvalidRequest, Code: "validation_failed",
 	DocURL: "https://getstream.io/agents/docs/api/errors/#validation_failed",
 	ExceptionFields: map[string]string{
-		"return_url": "must match an entry in allowed_return_urls of the app policy: add it there from your backend",
+		"return_url": "must match an entry in allowed_return_urls of the app policy: add this return_url to that list from your backend",
 	},
 }
 
@@ -363,7 +363,7 @@ func (s *AllowedReturnURLsSuite) TestAReturnURLFromADeviceIsRefusedUntilTheAppLi
 	s.assertKept(s.client, "https://app.example/connected")
 }
 
-// Base 141e13718 answered this request with a 201 and stored the return_url (author-1.md).
+// A backend's return_url that no entry lists is accepted and stored.
 func (s *AllowedReturnURLsSuite) TestAReturnURLFromABackendNeedsNoEntry() {
 	s.allowReturnURLs("https://app.example/connected")
 
@@ -371,7 +371,7 @@ func (s *AllowedReturnURLsSuite) TestAReturnURLFromABackendNeedsNoEntry() {
 	s.assertKept(s.serverClient.actingFor(s.client), "com.example.unlisted:/connected")
 }
 
-// Base 141e13718 answered both requests with a 201 (author-1.md).
+// A device session with no return_url, or an empty one, needs no entry.
 func (s *AllowedReturnURLsSuite) TestADeviceSessionWithNoReturnURLNeedsNoEntry() {
 	for _, returnURL := range []*string{nil, pointerTo("")} {
 		request := textSession(nil)
@@ -381,7 +381,7 @@ func (s *AllowedReturnURLsSuite) TestADeviceSessionWithNoReturnURLNeedsNoEntry()
 	}
 }
 
-// Base 141e13718 answered this request with this envelope (author-1.md): the shape is checked first.
+// A return_url of a wrong shape gets the shape refusal and not the unlisted one: the shape is checked first.
 func (s *AllowedReturnURLsSuite) TestAReturnURLFromADeviceWithAWrongShapeGetsTheShapeRefusal() {
 	id := s.utils.uuid()
 

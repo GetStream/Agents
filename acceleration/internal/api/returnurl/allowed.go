@@ -9,8 +9,8 @@ import (
 // prefixSuffix ends an entry that matches every path under its own.
 const prefixSuffix = "/*"
 
-// CheckEntry is why entry cannot be one of an app's allowed return URLs, or nil. An entry
-// follows Check, and it may end in /* to match every path under it.
+// CheckEntry returns the reason an entry cannot be an allowed return URL of an app, or nil if it
+// can. An entry follows the rules of Check and may end in /* to match each path under it.
 func CheckEntry(entry string) error {
 	base, _ := splitEntry(entry)
 	if strings.Contains(base, "*") {
@@ -96,8 +96,8 @@ func splitEntry(entry string) (string, bool) {
 	return entry, false
 }
 
-// unsafePath reports whether the path of raw has a part a browser or a server may read as
-// another path: a dot segment, an encoded dot, slash or backslash, or a backslash.
+// unsafePath reports whether raw, up to its query, has %2e, %2f, %5c or a backslash, or its path
+// has a dot segment. A browser or a server can read each of them as another path.
 func unsafePath(raw string, parsed *url.URL) bool {
 	beforeQuery, _, _ := strings.Cut(strings.ToLower(raw), "?")
 	for _, encoded := range []string{"%2e", "%2f", "%5c", `\`} {

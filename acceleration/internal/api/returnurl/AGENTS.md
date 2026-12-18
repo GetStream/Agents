@@ -9,7 +9,7 @@ Every command below runs from `acceleration/`.
 ## Rules
 
 - **This package imports only the standard library.** Check it with `go list -f '{{join .Imports "\n"}}' ./internal/api/returnurl | grep '\.'`, which must print nothing.
-- **A consent and a session take the same URLs.** Both call `Check`; never add a rule to `Check` for one of them only. The list is the one rule on top, and it applies to a device's session only.
+- **A consent and a session take the same URLs.** Both call `Check`; never add a rule to `Check` for one of them only. The `allowed_return_urls` list is a separate rule, and only a device's session meets it.
 - **An entry is compared on its escaped form.** A `return_url` with a `.` or `..` segment, `%2e`, `%2f`, `%5c` or `\` in its path matches no entry, and `CheckEntry` refuses an entry with one.
 
 ## Tests
