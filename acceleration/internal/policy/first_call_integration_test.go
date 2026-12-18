@@ -197,8 +197,8 @@ func (s *PolicySuite) TestAFirstCallOfAnOpenTierIsAdmittedRightAfterStart() {
 	s.NoError(s.coldFirstCall(enforcer, openTier))
 }
 
-// An organization with no tier never names one in a standing, so only the tier list tells the
-// router its fail mode. It has the default tier's, which fails closed when there is no default row.
+// A standing never names a tier for an organization with no tier, so only the tier list gives its
+// fail mode. That is the default tier's, and it fails closed when there is no default row.
 func (s *PolicySuite) TestAFirstCallWithNoTierFollowsTheDefaultTierRightAfterStart() {
 	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
 	s.tiersRead(enforcer)
@@ -258,8 +258,8 @@ func (s *PolicySuite) TestAFirstCallWhoseTierCannotBeReadIsAdmittedWhenItsReadDo
 	s.NoError(spend)
 }
 
-// A default row that fails open answers for an organization with no tier and for a tier with no
-// row, while a tier with a row keeps its own fail mode.
+// A default row that fails open applies to an organization with no tier and to a tier with no row.
+// A tier with its own row keeps its own fail mode.
 func (s *PolicySuite) TestAnOpenDefaultRowAdmitsAFirstCallWithNoTierOrATierWithNoRow() {
 	service := usagetest.Start(s.T(), usagetest.Options{
 		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_tiers_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
@@ -470,8 +470,8 @@ func (s *PolicySuite) tiersRead(enforcer *reading) {
 	}, 5*time.Second, 5*time.Millisecond, "the tiers are read")
 }
 
-// coldFirstCall is the spend of the first call of a new organization on tier, or on no tier when
-// tier is empty, while the usage service answers nothing.
+// coldFirstCall returns the spend result of the first call of a new organization while the usage
+// service answers nothing. The organization is on tier, or on no tier when tier is empty.
 func (s *PolicySuite) coldFirstCall(enforcer *reading, tier string) error {
 	stamp := uuid.NewString()
 	app, org := "cold-app-"+stamp, "cold-org-"+stamp

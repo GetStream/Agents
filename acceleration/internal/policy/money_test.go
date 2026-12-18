@@ -227,7 +227,7 @@ func (s *PolicySuite) billedOn(configs *store.Store, change ...func(*Settings)) 
 	return s.billedThrough(s.front(service), service, configs, change...)
 }
 
-// untiered is billed, with a usage service that cannot list the tiers until the test clears
+// untiered is a billed enforcer whose usage service cannot list the tiers until the test clears
 // front.tiersGone.
 func (s *PolicySuite) untiered(change ...func(*Settings)) *reading {
 	service := s.usage()
