@@ -895,7 +895,7 @@ Billable work is reserved before it starts, through the metering layer, so a new
 it without writing it: `routing.Call` reserves `Meter.Estimate` (a search request, the images
 asked for, a text's segments), an LLM response its prompt and `max_output_tokens` (4,096 when
 unset; for an organization with no paid credit, a Claude response the cap it is sent, 64,000
-when unset, with the part of its prompt Claude may write to its cache at the cache-write rate), renewed every minute while it streams, a TTS utterance its characters, raised as more
+when unset, with the part of its prompt Claude may write to its cache at the cache-write rate; on a tier with a per-request cost limit, Claude is sent, and the reservation holds, the output the rest of that limit pays for after the prompt, never more than 64,000, and for an organization with no paid credit also no more than its balance), renewed every minute while it streams, a TTS utterance its characters, raised as more
 text follows (what it already holds counts toward the room that text needs; text refused is not
 sent, what was sent before it is spoken and billed, and money that could not be checked lets an
 utterance already speaking finish), and a stream

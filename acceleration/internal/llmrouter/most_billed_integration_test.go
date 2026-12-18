@@ -171,7 +171,7 @@ func TestAnUncappedClaudeResponseIsReservedAsBeforeWithNoUsageService(t *testing
 		return err == nil && admission.Limits != nil
 	}, 5*time.Second, 10*time.Millisecond, "the account is read")
 	server := newClaudeServer(t)
-	session := pricedSession(t, money, owner, claude(t, server), routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 25})
+	session := pricedSession(t, money, owner, claude(t, server), opusPrice)
 
 	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 	require.NoError(t, err)
