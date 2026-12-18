@@ -6,11 +6,13 @@ write code.
 
 | Decision | Default | Take another value only when |
 |---|---|---|
-| `client.registration` | `customer`: each customer's own app. `dcr` or `cimd` when the provider registers clients on the fly and has no low client limit | `operator` (Stream's app) only when the research shows the provider lets Stream's app serve every customer. The app then lives in a company account, with one client for each environment. `github` and `slack_bot` are the two built-ins that list it (`manifest.md`) |
+| `client.registration` | `customer`: each customer's own app. Put `cimd` ahead of `dcr` (`[cimd, dcr]`, as in `calcom.yaml`) when the server advertises `client_id_metadata_document_supported: true`; use `dcr` alone only when it does not and has no low client limit | `operator` (Stream's app) only when the research shows the provider lets Stream's app serve every customer. The app then lives in a company account, with one client for each environment. `github` and `slack_bot` are the two built-ins that list it (`manifest.md`) |
 | `schemes` | Only the schemes whose token the provider's MCP server took in a live probe | — |
 | `owners` | `[user]` for a token that is one person's. `[app]` for a channel, since the bridge delivers a message only to an app connection | Both, when the provider has both an app token and a person's token for the same tools |
-| `sensitive` | `true` when the tools read private data: one person's messages, a company's CRM records | Write the reason either way |
+| `sensitive` | `true` when the tools read private data: one person's messages or email, CRM or customer records, internal company documents, code, tickets, or queryable data stores | Write the reason either way. Turning it on later breaks existing configs that grant write tools without `require_approval` |
 | `scopes.list` | The scopes the offered tools need (their `needs_scopes`). Add the scope that gives a refresh token when the provider asks for one, such as `offline_access` | A restricted scope needs a written reason |
+| `identity` and `rate_limit` | Capture a stable account or org id from the token response whenever it is there | If the provider gives no id in the token response, note that `identity` stays unset and `rate_limit.per: user` or `tenant` falls back to one connection |
+| `revoke_on_delete` | Unset on built-ins for now (`TestNoBuiltInRevokesItsGrantWhenAConnectionIsDeleted`) | Enable only with router-owner approval once built-in revocation rolls out |
 | Read or write | The read-only server or toolset, when the provider offers one | Write tools only for a use case that needs them |
 | `read_only_tools` | Only tools the provider documents as having no side effect, including a side effect through a call to another service | — |
 | A router change | Use the manifest fields that exist | A new field must work for any connector. Ask the router owners first, and change every place that reads the old behaviour |
@@ -40,6 +42,14 @@ The router has no way yet to say these:
   A provider that needs it is a router change too.
 - **One sign-in that gives both a bot token and a person's token.** They are two connectors,
   as `slack_bot` and `slack` are.
+- **A profile call to learn the account id.** Token exchange reads only the token response,
+  never a `/user` or GraphQL `viewer` query.
+- **Different OAuth endpoints for different registration methods.** Discovery runs before
+  client selection, so a DCR MCP server and a customer OAuth app with different issuers are
+  two connectors, as `linear` and `linear_app` are.
+- **Different scope separators in the authorize request and the token response.** A manifest
+  has one `scopes.separator`, so a mismatch leaves `granted_scopes` unsplit (`github.yaml`,
+  `linear_app.yaml`).
 
 If the research shows that the provider needs one of these, the router must change first. That
 change is for any connector, and it gets its own ticket before the connector. Do not make the

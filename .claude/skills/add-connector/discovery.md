@@ -24,9 +24,13 @@ first.
 - Must each customer register an app of their own? Which steps does that take at the
   provider, and which of them need an admin there (Gong's tech admin adds the MCP client
   first)?
-- Does the provider register a client on the fly (`dcr`, `cimd`)? Does it limit how many
-  clients one server may register?
-- Which account plan has the feature?
+- Does the provider register a client on the fly (`cimd`, `dcr`)? Check whether
+  `/.well-known/oauth-authorization-server` sets `client_id_metadata_document_supported: true`
+  (`cimd`). For `dcr`, check whether the provider limits how many clients one server may
+  register: the router registers a new DCR client on every consent (`calcom.yaml` hit that cap
+  in #3438).
+- Which account plan has the feature, and does the provider list any sunset or deprecation
+  date for the auth method (such as Salesforce's External Client App cutoff)?
 - How does an install bind to one customer at the provider: to a workspace, an org, a team or
   a phone number?
 
@@ -39,7 +43,10 @@ first.
   issues is not proof. (Salesforce's MCP server refuses a client credentials token.)
 - *(main path)* What does the token answer look like? Record the keys of a live answer, not the example in
   the docs. Each `capture` rule of the manifest, which copies a value out of that answer, must
-  name one of those keys.
+  name one of those keys. Note whether the answer carries a stable account or org id for
+  `identity`: the router cannot make a separate profile or userinfo call after the token
+  exchange (`decisions.md`), so without `identity`, reconnects cannot catch an account switch
+  and `rate_limit.per: user` or `tenant` pauses only the connection that got the 429.
 - *(main path)* Which endpoints does the manifest name: the MCP server, the authorize and
   token URLs, the token host of each scheme? Probe each one.
 - How do refresh, rotation, expiry and revoke work? Does the provider send an event when a
@@ -52,13 +59,19 @@ first.
   API reference.
 - Which scopes does the provider call restricted or sensitive? Which broader scope covers a
   narrower one?
+- Do the authorize request and the token response use the same scope separator (space or
+  comma)? The manifest has one `scopes.separator`, so a mismatch leaves `granted_scopes`
+  unsplit (`github.yaml`, `linear_app.yaml`).
 
 ## 4. The MCP server and its tools
 
 - Is there an official MCP server? Which other servers exist, and who runs them?
-- List its tools live (`tools/list`), with their descriptions. Which only read? Does the
-  provider offer a read-only server or toolset?
-- Do the tool descriptions tell the model what to do in a way our agents should not follow?
+- List its tools live (`tools/list`), with their descriptions, and record
+  `InitializeResult.instructions` from `initialize`. The router appends server instructions
+  to the model's system prompt without a digest pin, so check what the server sends.
+- Which tools only read? Does the provider offer a read-only server or toolset?
+- Do the tool descriptions or server instructions tell the model what to do in a way our
+  agents should not follow?
 - Which of our use cases do the tools not cover? Check whether one of these covers them: an
   HTTP tool source (the «Manifest» section of `acceleration/internal/connectors/core/AGENTS.md`),
   an `api_base` for direct calls from the app's backend, or a `sandbox` grant for code in a
