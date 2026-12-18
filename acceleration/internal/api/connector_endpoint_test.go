@@ -496,6 +496,22 @@ func (s *ConnectorEndpointSuite) TestAFailedReadOfTheStoredEndpointIsAFailureAnd
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
+// TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost: the caller did not
+// send the stored URL and cannot read it, so the refusal names no part of it.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost() {
+	for _, endpoint := range []string{"https://localhost/mcp/tok_hidden", "https://127.0.0.1/mcp/tok_hidden"} {
+		id := s.storedAt(endpoint)
+
+		status, answered := s.refused(s.withoutEndpoint(id))
+
+		s.Equal(http.StatusBadRequest, status, endpoint)
+		s.Equal(ErrorDetail{Message: `the stored endpoint of the connector with ID "` + id + `" has no public address now: ` +
+			"send a new endpoint", Type: ErrorTypeInvalidRequest, Code: "invalid_request",
+			DocURL: "https://getstream.io/agents/docs/api/errors/#invalid_request"}, answered, endpoint)
+		s.Equal(endpoint, s.storedEndpoint(id))
+	}
+}
+
 // TestAnUpdateWithoutTheEndpointTriesNoServerWhenAnotherWriteMovesTheEndpoint: the kept endpoint is
 // the stored one, so the router never tries it. Had it tried the old URL after another write moved
 // the endpoint, its refusal would have shown that URL to a caller that never sent it.

@@ -603,7 +603,7 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 		sent.Endpoint = latest.Manifest.Endpoints[core.SourceKindMCP]
 		kept = latest.Revision
 	}
-	manifest, err := s.customManifest(ctx, sent)
+	manifest, err := s.customManifest(ctx, sent, kept > 0)
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
@@ -919,7 +919,9 @@ func namedFew(names []string) string {
 }
 
 // customManifest is the manifest a custom MCP or http definition is stored as, or why it cannot be.
-func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest) (core.Manifest, error) {
+// kept says the endpoint is the stored one. The caller did not send it and cannot read it, so its
+// refusal names no host.
+func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest, kept bool) (core.Manifest, error) {
 	if (sent.Endpoint == "") == (sent.HTTP == nil) {
 		return core.Manifest{}, stack.Wrap(errors.New("you must set exactly one of endpoint and http"))
 	}
@@ -948,6 +950,10 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 	}
 	// Last, since it resolves the host: the checks above cost nothing.
 	if err := core.CheckPublicURL(ctx, "endpoint", sent.Endpoint); err != nil {
+		if kept {
+			return core.Manifest{}, stack.Wrap(fmt.Errorf("the stored endpoint of the connector with ID %q has no "+
+				"public address now: send a new endpoint", quote.Value(sent.ID)))
+		}
 		return core.Manifest{}, err
 	}
 	return manifest, nil
