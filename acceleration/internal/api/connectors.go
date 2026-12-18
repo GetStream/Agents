@@ -301,7 +301,7 @@ func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Sch
 	properties["name"].MaxLength = new(core.CustomNameMaxLength)
 	properties["category"].MaxLength = new(core.CustomCategoryMaxLength)
 	properties["description"].MaxLength = new(core.CustomDescriptionMaxLength)
-	properties["endpoint"].MaxLength = new(core.CustomEndpointMaxLength)
+	properties[endpointField].MaxLength = new(core.CustomEndpointMaxLength)
 	properties["scopes"].MaxItems = new(core.CustomScopesMaxItems)
 	properties["scopes"].Items.Pattern, properties["scopes"].Items.PatternDescription = core.ScopeTokenPattern, core.ScopeTokenDescription
 	properties["sync_hash"].MaxLength = new(store.SyncHashMaxLength)
@@ -606,7 +606,7 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 	manifest, err := s.customManifest(ctx, sent, kept > 0)
 	var storedRefused storedEndpointRefused
 	if errors.As(err, &storedRefused) {
-		return nil, invalidRequest(err.Error()).WithExceptionFields(map[string]string{"endpoint": err.Error()})
+		return nil, invalidRequest(err.Error()).WithExceptionFields(map[string]string{endpointField: err.Error()})
 	}
 	if err != nil {
 		return nil, invalidRequest(err.Error())
@@ -962,7 +962,7 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 		return manifest, nil
 	}
 	// Last, since it resolves the host: the checks above cost nothing.
-	if err := core.CheckPublicURL(ctx, "endpoint", sent.Endpoint); err != nil {
+	if err := core.CheckPublicURL(ctx, endpointField, sent.Endpoint); err != nil {
 		if kept {
 			return core.Manifest{}, stack.Wrap(storedEndpointRefused{fmt.Sprintf("the stored endpoint of the connector with ID %q has no "+
 				"public address now: send a new endpoint", quote.Value(sent.ID))})
@@ -971,6 +971,9 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 	}
 	return manifest, nil
 }
+
+// endpointField is the name of the endpoint in a request body.
+const endpointField = "endpoint"
 
 // storedEndpointRefused is the refusal of an endpoint the update kept, not one the caller sent.
 type storedEndpointRefused struct{ message string }
