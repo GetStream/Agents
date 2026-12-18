@@ -338,7 +338,7 @@ func (s *SessionConnectorsSuite) TestAConfigWriteWeighsOnlyAConnectionASessionWo
 func (s *SessionConnectorsSuite) TestAFailedReadOfTheConnectionAtTheSensitiveCheckFailsAConfigWrite() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
-	s.failQueriesAfter(`definition_revision", "cc"."status" FROM`, 0, 1)
+	s.failQueriesAfter(`definition_revision", "cc"."status", "cc"."owner_type" FROM`, 0, 1)
 
 	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": []map[string]any{
