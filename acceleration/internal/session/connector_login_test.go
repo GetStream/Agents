@@ -701,21 +701,32 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsALoginsConnectionOnlyOnceTheL
 }
 
 // TestADelegationWeighsAHeldConnectionWhateverItsStatusNow: the parent's session opens crm on
-// alice's connection on revision 1, whose mcp source may send. Then that connection needs
-// reauthorization, or revision 1 is marked broken, and the latest revision sends nothing out. The
-// session keeps crm's tools and calls them again once the connection is usable, so a delegation to
-// a child that binds a sensitive connector is still refused.
+// a connection on revision 1, whose mcp source may send. Then that connection needs
+// reauthorization, or revision 1 is marked broken, or the latest revision takes only the other
+// owner, and the latest revision sends nothing out. The session keeps crm's tools and calls them
+// again once the connection is usable, so a delegation to a child that binds a sensitive
+// connector is still refused.
 func (s *ConnectorLoginSuite) TestADelegationWeighsAHeldConnectionWhateverItsStatusNow() {
-	for name, c := range map[string]struct{ status, broken string }{
+	for name, c := range map[string]struct {
+		status, broken, owners string
+		app                    bool
+	}{
 		"needs reauthorization":       {status: store.ConnectionNeedsReauthorization},
 		"on a revision marked broken": {status: store.ConnectionConnected, broken: brokenRevision1},
+		"a user's connection, and a latest revision that takes only apps": {status: store.ConnectionConnected, owners: "owners: [app]\n"},
+		"an app's connection, and a latest revision that takes only users": {status: store.ConnectionConnected, owners: "owners: [user]\n",
+			app: true},
 	} {
 		s.Run(name, func() {
 			s.customerID, s.connectorID, s.revision = "connectors-"+uuid.NewString(), "crm"+strings.ReplaceAll(uuid.NewString(), "-", ""), 1
 			s.seedCRM(1, "")
-			held := s.connection("alice", "primary")
+			held, binding := s.connection("alice", "primary"), s.chosen("crm", "whoami")
+			if c.app {
+				held = s.connection("", "primary")
+				binding = s.fixed("crm", held, "whoami")
+			}
 			s.revise(s.vaultManifest())
-			child, parent := s.config(vaultBinding()), s.config(s.chosen("crm", "whoami"))
+			child, parent := s.config(vaultBinding()), s.config(binding)
 			spec := s.spec(parent, "alice", nil)
 			spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
 			d, tools, _, err := s.attach(spec)
@@ -723,7 +734,7 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsAHeldConnectionWhateverItsSta
 			s.Require().Contains(names(tools), "crm__whoami")
 			s.setState(held, func(state *core.CredentialState) { state.Status = c.status })
 			s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx,
-				fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(s.quietCRM(s.connectorID, 2) + c.broken)}}))
+				fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(s.quietCRM(s.connectorID, 2) + c.owners + c.broken)}}))
 			runner := s.runnerOf(spec, d)
 
 			message, ok, err := runner.sensitiveComplaint(s.ctx, child, &Spec{})

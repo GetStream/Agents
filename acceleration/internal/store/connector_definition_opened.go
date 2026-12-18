@@ -41,8 +41,9 @@ func (d definitionsOn) Get(ctx context.Context, customerID, id string, revision 
 }
 
 // BindingConnection reads a fixed binding's live connection on d.db, and only a connected one
-// that belongs to the app, since a session opens no other. A session binding has no connection
-// here, since the session picks it.
+// that belongs to the app, since a session opens no other. It returns none too when the binding
+// connector's latest revision takes no app connection, which the session refuses. A session
+// binding has no connection here, since the session picks it.
 func (d definitionsOn) BindingConnection(ctx context.Context, customerID string, _ AgentConfig, binding ConnectorBinding) (ConnectorConnection, bool, error) {
 	if binding.Connection.Type != ConnectionFixed {
 		return ConnectorConnection{}, false, nil
@@ -51,7 +52,14 @@ func (d definitionsOn) BindingConnection(ctx context.Context, customerID string,
 	if err != nil {
 		return ConnectorConnection{}, false, stack.Wrap(fmt.Errorf("store: connector connection of a binding: %w", err))
 	}
-	return connection, found && connection.Status == ConnectionConnected && connection.OwnerType == OwnerApp, nil
+	if !found || connection.Status != ConnectionConnected || connection.OwnerType != OwnerApp {
+		return connection, false, nil
+	}
+	latest, err := latestVisibleDefinition(ctx, d.db, customerID, binding.ConnectorID)
+	if err != nil {
+		return ConnectorConnection{}, false, err
+	}
+	return connection, latest.Manifest.AllowsOwner(connection.OwnerType), nil
 }
 
 // liveConnection reads the connector, the revision, the status, the owner type and the id of the customer's
