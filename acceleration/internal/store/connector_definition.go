@@ -155,8 +155,9 @@ func (r *ConnectorDefinitions) Revise(ctx context.Context, customerID string, ma
 // which the revision it returns then carries: empty for a write that is not a sync. With
 // checkChanges, a manifest other than the newest revision's is refused with
 // ErrChangedOutsideSync when that revision carries no hash. keptFrom is the revision whose MCP
-// endpoint the manifest kept, or 0. When it is set, the write is refused with
-// ErrKeptRevisionMoved unless that revision is still the latest and still has that endpoint.
+// endpoint the manifest kept, or 0. When it is set and the latest revision is another one, or
+// has another endpoint, the write is refused with ErrKeptRevisionMoved, unless the manifest
+// equals the latest, which moves nothing.
 func (r *ConnectorDefinitions) ReviseSynced(ctx context.Context, customerID string, manifest core.Manifest, syncHash string, checkChanges bool, keptFrom int) (ConnectorDefinition, error) {
 	if customerID == BuiltinCustomer {
 		return ConnectorDefinition{}, stack.Wrap(errCustomerRequired)
@@ -336,8 +337,8 @@ func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID stri
 			if err != nil {
 				return err
 			}
-			// A write of the definition the connector already has moves nothing, so it is answered
-			// as on main even when the latest revision is not the one that was read.
+			// A write of the definition the connector already has moves nothing, so it is not refused
+			// even when the latest revision is not the one that was read.
 			// The endpoint is compared too, since a connector deleted and created again starts
 			// at revision 1 once more.
 			moved := latest.Revision != keptFrom || latest.Manifest.Endpoints[core.SourceKindMCP] != manifest.Endpoints[core.SourceKindMCP]
