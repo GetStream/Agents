@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -181,7 +182,10 @@ func (s *PolicySuite) TestAFirstCallOfAKnownOpenTierIsAdmittedWhenItsReadDoesNot
 // The router reads every tier's fail mode when it starts. A first call whose read does not land in
 // time then follows its tier at once, as for a tier a standing already told the router about.
 func (s *PolicySuite) TestAFirstCallOfAClosedTierIsRefusedAtOnceRightAfterStart() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
+	// Fresh is a minute so the test passes only on the read made at start, not on a later tick.
+	enforcer := s.billed(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
+	})
 	s.tiersRead(enforcer)
 
 	spend := s.coldFirstCall(enforcer, closedTier)
@@ -267,6 +271,24 @@ func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
 
 	s.eventually(func() bool { return s.coldFirstCall(enforcer, tier) == nil }, 5*time.Second, 20*time.Millisecond,
 		"admitted once a later read finds the tier open")
+}
+
+// A tier deleted after the router started follows the default tier, which fails closed here.
+func (s *PolicySuite) TestATierDeletedAfterStartFollowsTheDefaultTier() {
+	tier := "tier-" + s.org
+	s.usage().SetTier(s.T(), usage.Tier{Name: tier, FailMode: usage.FailOpen})
+	enforcer := s.billed(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
+	})
+	// No standing lands, so only the tier list can tell the router that the tier is gone.
+	enforcer.front.standingsDown.Store(true)
+	s.tiersRead(enforcer)
+	s.NoError(s.coldFirstCall(enforcer, tier))
+
+	s.Equal(http.StatusNoContent, s.usage().Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
+
+	s.eventually(func() bool { return errors.Is(s.coldFirstCall(enforcer, tier), ErrNoCredits) }, 5*time.Second, 20*time.Millisecond,
+		"refused once a later read finds no row for the tier")
 }
 
 // tiersRead waits for the enforcer to read the tier list.

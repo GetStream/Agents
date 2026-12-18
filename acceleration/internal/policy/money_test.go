@@ -62,8 +62,8 @@ func (s *PolicySuite) usage() *usagetest.Service { return s.service }
 type front struct {
 	server *httptest.Server
 	down   atomic.Bool
-	// windowsDown drops the reads of usage windows alone.
-	windowsDown atomic.Bool
+	// windowsDown drops the reads of usage windows alone, and standingsDown those of standings.
+	windowsDown, standingsDown atomic.Bool
 	// tiersGone answers the tier list with a 404, as a usage service that does not serve it yet.
 	tiersGone atomic.Bool
 	// standingsAfter delays each standings call by that many nanoseconds, so the limits of an
@@ -136,7 +136,8 @@ func (s *PolicySuite) front(service *usagetest.Service) *front {
 			}
 			time.Sleep(time.Duration(f.standingsAfter.Load()))
 		}
-		if f.down.Load() || (f.windowsDown.Load() && r.URL.Path == usage.PathWindows) {
+		if f.down.Load() || (f.windowsDown.Load() && r.URL.Path == usage.PathWindows) ||
+			(f.standingsDown.Load() && r.URL.Path == usage.PathStandings) {
 			// The connection drops, as it does when the service is gone.
 			panic(http.ErrAbortHandler)
 		}
