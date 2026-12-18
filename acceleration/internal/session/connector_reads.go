@@ -30,12 +30,22 @@ func (m *Manager) connectorReads(spec Spec, definitions store.Definitions, lates
 		connections: map[string]store.ConnectorConnection{}}
 }
 
+// Get returns no definition for a revision marked broken, since openBinding opens no connection
+// on it.
 func (r *connectorReads) Get(ctx context.Context, customerID, id string, revision int) (store.ConnectorDefinition, error) {
+	_, broken, err := r.manager.options.Store.ConnectorBrokenRevisions.Get(ctx, id, revision)
+	if err != nil {
+		return store.ConnectorDefinition{}, err
+	}
+	if broken {
+		return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
+	}
 	return r.manager.options.Store.ConnectorDefinitions.Get(ctx, customerID, id, revision)
 }
 
-// BindingConnection is the connection openBinding would open for binding. It knows none for a
-// session binding when the session cannot use a connection of the caller's own.
+// BindingConnection returns the connection openBinding would open for binding now. It returns
+// none for a connection that is not connected, and for a session binding when the session
+// cannot use a connection of the caller's own.
 func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config store.AgentConfig, binding store.ConnectorBinding) (store.ConnectorConnection, bool, error) {
 	id := binding.Connection.ConnectionID
 	if binding.Connection.Type == selectionSession {
@@ -57,7 +67,7 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 	if err != nil {
 		return store.ConnectorConnection{}, false, err
 	}
-	return connection, mayUse(r.spec, binding, connection), nil
+	return connection, mayUse(r.spec, binding, connection) && connection.Status == store.ConnectionConnected, nil
 }
 
 // selection is the connection a session binding of config uses. A binding of spec's own config

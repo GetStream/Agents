@@ -624,6 +624,38 @@ func (s *ConnectorLoginSuite) TestALoginWeighsTheOtherBindingsOnTheConnectionsTh
 	s.Equal("primary", said)
 }
 
+// TestANamedConnectionTheSessionCannotOpenIsNotWeighed: crm is named on alice's connection on
+// revision 1, whose mcp source may send, and the latest revision sends nothing out. The session
+// cannot open that connection, so it opens without crm, as it did before the rule read
+// revisions. A login weighs the connection it opens (TestALoginIsJudgedAtTheRevisionOfTheConnectionItOpens).
+func (s *ConnectorLoginSuite) TestANamedConnectionTheSessionCannotOpenIsNotWeighed() {
+	for name, c := range map[string]struct {
+		status, broken, reason string
+	}{
+		"needs reauthorization": {status: store.ConnectionNeedsReauthorization, reason: unavailableReauthorize},
+		"pending":               {status: store.ConnectionPending, reason: unavailableNotConnected},
+		"on a revision marked broken": {status: store.ConnectionConnected, reason: unavailableReauthorize,
+			broken: "broken_revisions:\n  - revisions: [1]\n    reason: reads the wrong path\n"},
+	} {
+		s.Run(name, func() {
+			s.customerID, s.connectorID, s.revision = "connectors-"+uuid.NewString(), "crm"+strings.ReplaceAll(uuid.NewString(), "-", ""), 1
+			s.seedCRM(1, "")
+			named := s.connection("alice", "primary")
+			s.setState(named, func(state *core.CredentialState) { state.Status = c.status })
+			s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx,
+				fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(s.quietCRM(s.connectorID, 2) + c.broken)}}))
+			s.revise(s.vaultManifest())
+
+			_, tools, unavailable, err := s.attach(s.spec(s.config(vaultBinding(), s.chosen("crm", "whoami")), "alice", map[string]string{"crm": named}))
+
+			s.Require().NoError(err)
+			s.Empty(tools)
+			s.Equal([]ConnectorUnavailable{{Name: "customers", ConnectorID: vaultConnector, Reason: unavailableNoSelection},
+				{Name: "crm", ConnectorID: s.connectorID, Reason: c.reason}}, unavailable)
+		})
+	}
+}
+
 // sensitiveTenant moves the test to a new tenant, whose crm connector's revision 1 is first and
 // whose latest revision 2 has an mcp source that sends nothing out, beside vaultConnector.
 func (s *ConnectorLoginSuite) sensitiveTenant(first string) {

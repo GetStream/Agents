@@ -106,6 +106,7 @@ func atRevision1Refusal(connector string) string {
 func (s *SessionConnectorsSuite) TestAFixedBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	s.setConnection(connection, "status", store.ConnectionConnected)
 	crm := echoBinding("crm", connector, "fixed", connection, digest)
 	latest, latestConnection, latestDigest := s.httpConnector("", echoTool(false), "")
 	control, controlDetail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
@@ -369,6 +370,7 @@ func (s *DataMoveSuite) TestAnImportedEmptyToolPatternsListIsWeighedAsEveryTool(
 func (s *ChildAgentsSuite) TestAChildsBindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 	s.useInternalApp()
 	connector, connection, digest := s.switchedConnector("", echoTool(false), "")
+	s.setConnection(connection, "status", store.ConnectionConnected)
 	child := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{
 		echoBinding("crm", connector, "fixed", connection, digest)}})
 	parent := s.agentWith("fanning/fanning-model", map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})

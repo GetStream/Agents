@@ -33,7 +33,8 @@ func (s *AttachConnectorsSuite) TestTheSensitiveCheckReadsTheConnectionEachBindi
 		binding store.ConnectorBinding
 		want    string
 	}{
-		"the parent's named connection":        {spec, parent, s.chosen("crm"), named},
+		"the parent's named connection":        {s.spec(parent, "alice", map[string]string{"crm": only}), parent, s.chosen("crm"), only},
+		"a named connection, not connected":    {spec, parent, s.chosen("crm"), ""},
 		"a child's implied connection":         {spec, child, s.chosen("crm"), only},
 		"the parent's implied connection":      {s.spec(parent, "alice", nil), parent, s.chosen("crm"), only},
 		"a fixed binding's connection":         {spec, parent, s.fixed("crm", app), app},
