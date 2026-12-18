@@ -426,6 +426,57 @@ func (s *SocketSessionSuite) TestASocketSessionWithAReturnURLTheAppDoesNotListIs
 	s.Equal(unlistedReturnURL, created)
 }
 
+func (s *SocketSessionSuite) TestARefusedStartFrameOpensNoSession() {
+	s.useApp(s.data.createApp())
+	sent := map[string]any{"config_id": s.greets("hello"), "return_url": "https://app.example/connected"}
+
+	s.startRefused(s.client, sent)
+
+	s.Never(func() bool { return s.sessionsOfTheApp() > 0 }, dropped, 10*time.Millisecond, "the refused start frame opened a session")
+}
+
+// sessionsOfTheApp is the number of session rows of the suite's app.
+func (s *RouterSuite) sessionsOfTheApp() int {
+	var count int
+	err := s.store.ShardDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM agent_sessions WHERE customer_id = ?", s.customerID()).Scan(&count)
+	s.Require().NoError(err)
+	return count
+}
+
+// A start frame that names a config the app does not have, with a return_url it does not list,
+// is refused for the return_url, as POST /v1/agents/sessions refuses it.
+func (s *SocketSessionSuite) TestAStartFrameWithAnUnlistedReturnURLAndAnUnknownConfigIsRefusedForTheReturnURL() {
+	s.useApp(s.data.createApp())
+	sent := map[string]any{"config_id": s.utils.uuid(), "return_url": "https://app.example/connected"}
+
+	refused := s.startRefused(s.client, sent)
+
+	status, created := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", sent)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unlistedReturnURL, created)
+	s.Equal(map[string]any{
+		"type": "error", "error": unlistedReturnURL.Message, "code": unlistedReturnURL.Code,
+		"error_type": string(unlistedReturnURL.Type), "doc_url": unlistedReturnURL.DocURL,
+	}, refused)
+}
+
+// A backend's start frame needs no entry for its return_url, and the session keeps it.
+func (s *SocketSessionSuite) TestAReturnURLFromABackendNeedsNoEntryOnTheSocket() {
+	s.useApp(s.data.createApp())
+	s.allowReturnURLs("https://app.example/connected")
+
+	connection := s.serverClient.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{
+		"config_id": s.greets("hello"), "return_url": "https://unlisted.example/connected",
+	}}))
+	answered := s.readFrame(connection)
+
+	s.Require().Equal("session", answered["type"], "the socket answered %v", answered)
+	id := answered["session"].(map[string]any)["id"].(string)
+	s.Eventually(func() bool { return s.storedReturnURL(id) == "https://unlisted.example/connected" }, settleFor, 20*time.Millisecond)
+}
+
 func (s *SocketSessionSuite) TestASocketSessionWithAReturnURLTheAppListsOpens() {
 	s.useApp(s.data.createApp())
 	s.allowReturnURLs("https://app.example/connected")
@@ -448,7 +499,11 @@ func (s *SocketSessionSuite) TestASocketSessionIsRefusedAsAnInternalErrorWhenThe
 
 	refused := s.startRefused(s.client, map[string]any{"config_id": config, "return_url": "https://app.example/connected"})
 
-	s.Equal("internal_error", refused["code"])
+	internal := internalError()
+	s.Equal(map[string]any{
+		"type": "error", "error": "something went wrong", "code": "internal_error",
+		"error_type": string(internal.Type), "doc_url": internal.DocURL(),
+	}, refused)
 }
 
 // startRefused sends a start frame with session as client, and returns the error frame the

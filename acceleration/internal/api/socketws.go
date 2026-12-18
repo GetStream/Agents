@@ -137,6 +137,23 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		refuse(refusal, sessionFailure)
 		return
 	}
+	identity := reqctx.Identity{
+		OrganizationID: OrganizationFrom(ctx),
+		AppID:          customerID,
+		Caller:         CallerFrom(ctx),
+		Kind:           KindFrom(ctx),
+		ServerSide:     ServerSideFrom(ctx),
+	}
+	if failure := controller.RefuseReturnURL(ctx, s.store, identity, sessionReq.ReturnUrl); failure != nil {
+		answer, answered := errors.AsType[APIError](failure)
+		if !answered {
+			s.logger.ErrorContext(ctx, "could not read the app policy of a socket session", "error", failure)
+			refuse(failed, internalError())
+			return
+		}
+		refuse(refusal, answer)
+		return
+	}
 
 	edge, err := socketedge.New(socketedge.Options{
 		SampleRate: start.SampleRate,
@@ -169,23 +186,6 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if failure, refused := s.sessionFloorRefusal(ctx, sessionReq); refused {
 		refuse(refusal, failure)
-		return
-	}
-	identity := reqctx.Identity{
-		OrganizationID: OrganizationFrom(ctx),
-		AppID:          customerID,
-		Caller:         CallerFrom(ctx),
-		Kind:           KindFrom(ctx),
-		ServerSide:     ServerSideFrom(ctx),
-	}
-	if failure := controller.RefuseReturnURL(ctx, s.store, identity, sessionReq.ReturnUrl); failure != nil {
-		answer, answered := errors.AsType[APIError](failure)
-		if !answered {
-			s.logger.Error("could not read the app policy of a socket session", "error", failure)
-			refuse(failed, internalError())
-			return
-		}
-		refuse(refusal, answer)
 		return
 	}
 	spec := controller.NewSessionSpec(sessionReq, identity, config, controller.WithAudioEdge(edge))
