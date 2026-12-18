@@ -332,15 +332,17 @@ func (r *ConnectorDefinitions) saveRevision(ctx context.Context, customerID stri
 		case err != nil:
 			return err
 		default:
-			// The endpoint is compared too, since a connector deleted and created again starts
-			// at revision 1 once more.
-			moved := latest.Revision != keptFrom || latest.Manifest.Endpoints[core.SourceKindMCP] != manifest.Endpoints[core.SourceKindMCP]
-			if keptFrom > 0 && moved {
-				return ErrKeptRevisionMoved
-			}
 			same, err := sameManifest(latest.Manifest, manifest)
 			if err != nil {
 				return err
+			}
+			// A write of the definition the connector already has moves nothing, so it is answered
+			// as on main even when the latest revision is not the one that was read.
+			// The endpoint is compared too, since a connector deleted and created again starts
+			// at revision 1 once more.
+			moved := latest.Revision != keptFrom || latest.Manifest.Endpoints[core.SourceKindMCP] != manifest.Endpoints[core.SourceKindMCP]
+			if keptFrom > 0 && moved && !same {
+				return ErrKeptRevisionMoved
 			}
 			if same {
 				saved = latest

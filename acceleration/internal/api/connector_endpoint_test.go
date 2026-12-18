@@ -182,7 +182,7 @@ func (s *ConnectorEndpointSuite) TestANewEndpointThatAnswersInitializeAsAnMCPSer
 // TestANewConnectorWhoseEndpointIsNoMCPServerIsRefusedAndNotStored: a first revision is tried
 // as a moved endpoint is, so a URL that answers initialize with 405 leaves no connector behind.
 func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointIsNoMCPServerIsRefusedAndNotStored() {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/not-mcp"))
 
@@ -215,7 +215,7 @@ func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointAnswersInitialize
 // answer as an MCP server later, so the refusal says to retry rather than to check the URL, and
 // nothing is stored.
 func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointAnswers503IsToldToTryAgain() {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 
 	status, answered := s.refused(s.body(id, "https://8.8.8.8/busy"))
 
@@ -240,7 +240,7 @@ func (s *ConnectorEndpointSuite) TestAMovedEndpointThatAnswers429IsToldToTryAgai
 // TestANewConnectorWhoseEndpointHangsUpIsToldToTryAgain: a connection closed before any answer
 // is a server that may be restarting.
 func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpIsToldToTryAgain() {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 
 	status, answered := s.refused(s.body(id, "https://8.8.8.8/hangs-up"))
 
@@ -254,7 +254,7 @@ func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpIsToldToTr
 // TestANewConnectorWhoseEndpointHangsUpAfterARefusalIsToldToTryAgain: the last thing the server
 // did decides, so a hang-up after an earlier 405 is still a hang-up.
 func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpAfterARefusalIsToldToTryAgain() {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 
 	status, answered := s.refused(s.body(id, "https://8.8.8.8/refuses-then-hangs-up"))
 
@@ -267,7 +267,7 @@ func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpAfterARefu
 // TestANewConnectorWhoseEndpointNeverAnswersIsToldToTryAgain: the source's startup timeout (10 s)
 // cuts the try, which says the server did not answer in time. It waits for that timeout.
 func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointNeverAnswersIsToldToTryAgain() {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 
 	status, answered := s.refused(s.body(id, "https://8.8.8.8/never-answers"))
 
@@ -288,7 +288,7 @@ func (s *ConnectorEndpointSuite) refused(body map[string]any) (int, ErrorDetail)
 
 // connector stores a custom MCP connector of the test's app at endpoint, as revision 1.
 func (s *ConnectorEndpointSuite) connector(endpoint string) string {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, endpoint), nil))
 	s.Require().Equal(1, s.revision(id))
 	return id
@@ -427,7 +427,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointStoresTheSyncHash
 // TestAnUpdateOfAnHTTPConnectorWithoutHTTPIsRefused: only an MCP connector keeps a URL that the
 // update leaves out, so an http connector still needs http.
 func (s *ConnectorEndpointSuite) TestAnUpdateOfAnHTTPConnectorWithoutHTTPIsRefused() {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.httpBody(id), nil))
 
 	status, answered := s.refused(s.withoutEndpoint(id))
@@ -519,9 +519,40 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostIs
 		s.Equal(http.StatusBadRequest, status, endpoint)
 		s.Equal(ErrorDetail{Message: `the stored endpoint of the connector with ID "` + id + `" has no public address now: ` +
 			"send a new endpoint", Type: ErrorTypeInvalidRequest, Code: "invalid_request",
-			DocURL: "https://getstream.io/agents/docs/api/errors/#invalid_request"}, answered, endpoint)
+			DocURL: "https://getstream.io/agents/docs/api/errors/#invalid_request",
+			ExceptionFields: map[string]string{"endpoint": answered.Message}}, answered, endpoint)
 		s.Equal(endpoint, s.storedEndpoint(id))
 	}
+}
+
+// TestAFailedWriteOfAnUpdateWithoutTheEndpointIsAFailureAndStoresNothing: a store failure at the
+// write is not a conflict, so the caller is not told to send the update again.
+func (s *ConnectorEndpointSuite) TestAFailedWriteOfAnUpdateWithoutTheEndpointIsAFailureAndStoresNothing() {
+	id := s.connector(countedEndpoint)
+	s.failQueriesAfter(id, 1, 1)
+
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("something went wrong", answered.Message)
+	s.Equal(1, s.revision(id))
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
+// TestAnUpdateWithoutTheEndpointSentTwiceIsStoredOnce: the second request reads the connector
+// before the first one is stored and writes after it. It says what the connector already says, so
+// it is answered as on main.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointSentTwiceIsStoredOnce() {
+	id := s.connector(countedEndpoint)
+	first := s.writesBetween(id, s.describedWithoutEndpoint(id))
+
+	var second Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.describedWithoutEndpoint(id), &second))
+
+	s.Equal(http.StatusOK, *first)
+	s.Equal(2, second.Revision)
+	s.Equal(2, s.revision(id))
+	s.Equal(countedEndpoint, s.storedEndpoint(id))
 }
 
 // TestAnUpdateWithoutTheEndpointTriesNoServerWhenAnotherWriteMovesTheEndpoint: the kept endpoint is
@@ -680,6 +711,11 @@ func changedDuringUpdate(id string) ErrorDetail {
 		DocURL: "https://getstream.io/agents/docs/api/errors/#conflict"}
 }
 
+// newID is an ID no other test of the suite uses.
+func (s *ConnectorEndpointSuite) newID() string {
+	return "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+}
+
 // describedWithoutEndpoint is the body of an update of id that changes the description and
 // leaves the endpoint out.
 func (s *ConnectorEndpointSuite) describedWithoutEndpoint(id string) map[string]any {
@@ -692,7 +728,7 @@ func (s *ConnectorEndpointSuite) describedWithoutEndpoint(id string) map[string]
 // tries the endpoint. It stands for a server or host that changed after the router stored it.
 // It returns the connector's ID.
 func (s *ConnectorEndpointSuite) storedAt(endpoint string) string {
-	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	id := s.newID()
 	manifest, err := core.CustomManifest(core.CustomConnector{ID: id, Name: "Our CRM", Endpoint: endpoint, Schemes: []string{bearer.Name}})
 	s.Require().NoError(err)
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)

@@ -604,6 +604,10 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 		kept = latest.Revision
 	}
 	manifest, err := s.customManifest(ctx, sent, kept > 0)
+	var storedRefused storedEndpointRefused
+	if errors.As(err, &storedRefused) {
+		return nil, invalidRequest(err.Error()).WithExceptionFields(map[string]string{"endpoint": err.Error()})
+	}
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
@@ -951,13 +955,18 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 	// Last, since it resolves the host: the checks above cost nothing.
 	if err := core.CheckPublicURL(ctx, "endpoint", sent.Endpoint); err != nil {
 		if kept {
-			return core.Manifest{}, stack.Wrap(fmt.Errorf("the stored endpoint of the connector with ID %q has no "+
-				"public address now: send a new endpoint", quote.Value(sent.ID)))
+			return core.Manifest{}, stack.Wrap(storedEndpointRefused{fmt.Sprintf("the stored endpoint of the connector with ID %q has no "+
+				"public address now: send a new endpoint", quote.Value(sent.ID))})
 		}
 		return core.Manifest{}, err
 	}
 	return manifest, nil
 }
+
+// storedEndpointRefused is the refusal of an endpoint the update kept, not one the caller sent.
+type storedEndpointRefused struct{ message string }
+
+func (e storedEndpointRefused) Error() string { return e.message }
 
 // httpTools is sent as core's tools, field by field.
 func httpTools(sent []CustomHTTPTool) []core.HTTPTool {
