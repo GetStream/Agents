@@ -766,6 +766,44 @@ func (s *ConnectorLoginSuite) TestADelegationWeighsAChildsBindingOnAHeldConnecti
 	s.True(ok, message)
 }
 
+// TestALoginWeighsTheChildAgentsTheSessionOffers: alice has two connected crm connections, so the
+// parent's session implies neither and crm waits for her login. She consents on a third, on
+// revision 1, whose mcp source may send. When the session offers a child that binds a sensitive
+// connector, the login does not open crm, since the child's answer may already be in the
+// conversation. With no child agents, the login opens crm as before.
+func (s *ConnectorLoginSuite) TestALoginWeighsTheChildAgentsTheSessionOffers() {
+	for name, offersChild := range map[string]bool{"a child that binds a sensitive connector": true, "no child agents": false} {
+		s.Run(name, func() {
+			s.sensitiveTenant(s.crmManifest(s.connectorID, 1))
+			s.connection("alice", "primary")
+			s.connection("alice", "secondary")
+			s.revision = 1
+			mine := s.pending("alice", "primary")
+			s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM"}
+			child, parent := s.config(vaultBinding()), s.config(s.chosen("crm", "whoami"))
+			spec := s.persisted(s.spec(parent, "alice", nil))
+			if offersChild {
+				spec.AgentName, spec.Agents = parent.Name, []store.ChildAgent{{Config: child.Name, Tool: "ask"}}
+			}
+			d, _, _, err := s.attachWithConsents(spec)
+			s.Require().NoError(err)
+			if offersChild {
+				_, ok, err := s.runnerOf(spec, d).sensitiveComplaint(s.ctx, child, &Spec{})
+				s.Require().NoError(err)
+				s.Require().True(ok)
+			}
+			asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+			s.Require().NoError(err)
+			s.Require().Contains(asked, `"status":"authorization_required"`)
+			s.connect(mine, "primary")
+
+			_, opened, _ := d.loginFinished(s.ctx, "attempt-alice", mine)
+
+			s.Equal(!offersChild, opened)
+		})
+	}
+}
+
 // TestANamedConnectionTheSessionCannotOpenIsNotWeighed: crm is named on alice's connection on
 // revision 1, whose mcp source may send, and the latest revision sends nothing out. The session
 // cannot open that connection, so it opens without crm, as it did before the rule read

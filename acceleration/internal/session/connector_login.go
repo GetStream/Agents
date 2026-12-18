@@ -104,6 +104,9 @@ type logins struct {
 	// check is Manager.loginReads, which judges the config with the login's connection before
 	// open opens it.
 	check func(ctx context.Context, spec Spec, binding store.ConnectorBinding, connectionID string) (*connectorReads, error)
+	// graph is childRunner.loginComplaint when the session offers child agents: it judges the
+	// parent with each child it offers before check and open run.
+	graph func(ctx context.Context, alias, connectionID string) error
 	// implied is Manager.impliedSelection: the caller's one connected connection, which a login
 	// with none chosen opens on once the person has connected one outside the conversation.
 	implied func(ctx context.Context, spec Spec, binding store.ConnectorBinding) (string, error)
@@ -419,7 +422,14 @@ func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID strin
 	// A login opens a session binding, and the session's open already checked its owner.
 	ctx = d.correlated(ctx)
 	reason := ""
-	reads, err := d.logins.check(ctx, d.spec, l.binding, connectionID)
+	var reads *connectorReads
+	var err error
+	if d.logins.graph != nil {
+		err = d.logins.graph(ctx, l.binding.Name, connectionID)
+	}
+	if err == nil {
+		reads, err = d.logins.check(ctx, d.spec, l.binding, connectionID)
+	}
 	if err == nil {
 		reason, err = d.logins.open(ctx, d.spec, l.binding, connectionID, reads, opened)
 	}
