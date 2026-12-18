@@ -57,6 +57,9 @@ var (
 	sending = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP}}}
 	listing = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"echo"}}}}
 	renamed = core.Manifest{ID: "crm", Name: "Old CRM", ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP}}}
+	// quietForUsers and quietForApps are quiet with a connector that takes only one owner.
+	quietForUsers = core.Manifest{ID: "crm", Owners: []string{core.OwnerUser}, ToolSources: quiet.ToolSources}
+	quietForApps  = core.Manifest{ID: "crm", Owners: []string{core.OwnerApp}, ToolSources: quiet.ToolSources}
 	// postingBesideMCP is posting with an mcp source that may send too, and postingBesideQuiet
 	// with one that sends nothing out.
 	postingBesideMCP   = core.Manifest{ID: "crm", ToolSources: []core.SourceRule{posting.ToolSources[0], {Kind: core.SourceKindMCP}}}
@@ -90,8 +93,13 @@ func crmPinned(id string, manifest core.Manifest) store.ConnectorBinding {
 		Connection: store.ConnectionBinding{Type: store.ConnectionFixed, ConnectionID: id}}
 }
 
+func ownedBy(connection store.ConnectorConnection, owner string) store.ConnectorConnection {
+	connection.OwnerType = owner
+	return connection
+}
+
 func onRevision(connector string, revision int) store.ConnectorConnection {
-	return store.ConnectorConnection{ID: "c1", ConnectorID: connector, DefinitionRevision: revision}
+	return store.ConnectorConnection{ID: "c1", ConnectorID: connector, DefinitionRevision: revision, OwnerType: store.OwnerApp}
 }
 
 // crmRefusal is the message that refuses customers beside a crm that sends out. named is how the
@@ -121,12 +129,16 @@ func (s *SensitiveSuite) TestABindingIsWeighedAtTheRevisionItsConnectionIsOn() {
 		"a tool revision 1 does not list beside a POST":                   {quiet, other, posting, onRevision("crm", 1), false, atRevision1},
 		"an mcp source that only reads at revision 1 and a latest POST": {posting, quiet, posting, onRevision("crm", 1), false,
 			crmRefusal(`connector binding "crm"`)},
-		"an older revision that differs only in outbound":        {quiet, sending, core.Manifest{}, onRevision("crm", 1), true, ""},
-		"an older revision that differs only in read_only_tools": {listing, sending, core.Manifest{}, onRevision("crm", 1), true, ""},
-		"an older revision that differs in its name too":         {quiet, renamed, core.Manifest{}, onRevision("crm", 1), false, atRevision1},
-		"a connection of another connector":                      {quiet, posting, posting, onRevision("other", 1), true, ""},
-		"a revision with no definition":                          {quiet, posting, posting, onRevision("crm", 3), true, ""},
-		"a connection on the latest revision":                    {quiet, posting, posting, onRevision("crm", latestRevision), true, ""},
+		"an older revision that differs only in outbound":                  {quiet, sending, core.Manifest{}, onRevision("crm", 1), true, ""},
+		"an older revision that differs only in read_only_tools":           {listing, sending, core.Manifest{}, onRevision("crm", 1), true, ""},
+		"an older revision that differs in its name too":                   {quiet, renamed, core.Manifest{}, onRevision("crm", 1), false, atRevision1},
+		"an app connection, and a latest revision that takes only apps":    {quietForApps, posting, posting, onRevision("crm", 1), false, atRevision1},
+		"an app connection, and a latest revision that takes only users":   {quietForUsers, posting, posting, onRevision("crm", 1), true, ""},
+		"a user's connection, and a latest revision that takes only users": {quietForUsers, posting, posting, ownedBy(onRevision("crm", 1), store.OwnerUser), false, atRevision1},
+		"a user's connection, and a latest revision that takes only apps":  {quietForApps, posting, posting, ownedBy(onRevision("crm", 1), store.OwnerUser), true, ""},
+		"a connection of another connector":                                {quiet, posting, posting, onRevision("other", 1), true, ""},
+		"a revision with no definition":                                    {quiet, posting, posting, onRevision("crm", 3), true, ""},
+		"a connection on the latest revision":                              {quiet, posting, posting, onRevision("crm", latestRevision), true, ""},
 		"a connection on the latest revision, which sends out": {posting, quiet, posting, onRevision("crm", latestRevision), false,
 			crmRefusal(`connector binding "crm"`)},
 	} {

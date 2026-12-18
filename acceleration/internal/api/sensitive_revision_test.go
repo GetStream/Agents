@@ -423,19 +423,28 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 		selection, connection string
 		deleted, refused      bool
 		status, user          string
+		owners                []string
 	}{
-		"a fixed binding":                         {selection: "fixed", refused: true},
-		"a fixed binding to a pending connection": {selection: "fixed", status: store.ConnectionPending},
-		"a fixed binding to a user's connection":  {selection: "fixed", user: "someone"},
-		"a session binding naming the connection": {selection: "session"},
-		"a fixed binding to a missing connection": {selection: "fixed", connection: store.NewID()},
-		"a fixed binding to another app's":        {selection: "fixed", connection: elsewhere},
-		"a fixed binding to a deleted connection": {selection: "fixed", deleted: true},
+		"a fixed binding": {selection: "fixed", refused: true},
+		"a fixed binding, a latest revision that takes only apps":  {selection: "fixed", owners: []string{core.OwnerApp}, refused: true},
+		"a fixed binding, a latest revision that takes only users": {selection: "fixed", owners: []string{core.OwnerUser}},
+		"a fixed binding to a pending connection":                  {selection: "fixed", status: store.ConnectionPending},
+		"a fixed binding to a user's connection":                   {selection: "fixed", user: "someone"},
+		"a session binding naming the connection":                  {selection: "session"},
+		"a fixed binding to a missing connection":                  {selection: "fixed", connection: store.NewID()},
+		"a fixed binding to another app's":                         {selection: "fixed", connection: elsewhere},
+		"a fixed binding to a deleted connection":                  {selection: "fixed", deleted: true},
 	} {
 		s.Run(name, func() {
 			s.useInternalApp()
 			connector, connection, digest := s.switchedConnector(shared, echoTool(false), c.user)
 			s.setConnection(connection, "status", cmp.Or(c.status, store.ConnectionConnected))
+			if c.owners != nil {
+				_, err := s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), core.Manifest{ID: connector, Name: "CRM",
+					Schemes: []string{apikey.Name}, Owners: c.owners, Endpoints: map[string]string{core.SourceKindMCP: "https://8.8.8.8/mcp"},
+					ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: core.SourceKindMCP, Outbound: new(false)}}})
+				s.Require().NoError(err)
+			}
 			if c.connection != "" {
 				connection = c.connection
 			}

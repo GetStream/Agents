@@ -217,11 +217,13 @@ func openedAt(binding store.ConnectorBinding, manifest core.Manifest) store.Conn
 // only in fields no connection reads from its own revision, such as outbound and read_only_tools,
 // which the rule reads from the latest revision.
 // It returns none when no connection is known, when the connection belongs to another connector,
-// or when that revision has no definition, since a session opens none of these.
+// when the latest revision takes no connection of its owner, or when that revision has no
+// definition, since a session opens none of these.
 func openedDefinition(ctx context.Context, definitions store.OpenedDefinitions, customerID string, config store.AgentConfig,
 	binding store.ConnectorBinding, latest store.ConnectorDefinition) (store.ConnectorDefinition, bool, error) {
 	connection, found, err := definitions.BindingConnection(ctx, customerID, config, binding)
-	if err != nil || !found || connection.ConnectorID != binding.ConnectorID || connection.DefinitionRevision == latest.Revision {
+	if err != nil || !found || connection.ConnectorID != binding.ConnectorID ||
+		connection.DefinitionRevision == latest.Revision || !latest.Manifest.AllowsOwner(connection.OwnerType) {
 		return store.ConnectorDefinition{}, false, err
 	}
 	definition, err := definitions.Get(ctx, customerID, binding.ConnectorID, connection.DefinitionRevision)
