@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"os"
@@ -83,6 +84,49 @@ func (s *ConsentSuite) TestCalcomDiscoversItsServerFromTheMCPEndpointAndAsksForN
 	s.Require().NoError(err)
 	s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
 	s.Empty(account.AccountID)
+}
+
+func (s *ConsentSuite) TestCalcomSignsInWithTheRoutersClientMetadataDocumentAndRegistersNothing() {
+	srv := fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
+	clientID := s.serveClientMetadata(srv)
+	resolved := s.atFake(srv, s.resolve("calcom", nil))
+	scheme := s.schemeWithMetadataURL(srv, clientID)
+
+	out := s.begin(scheme, resolved)
+	s.Equal(clientID, s.query(out.AuthorizeURL).Get("client_id"))
+	s.Equal(0, srv.Hits(fakeprovider.PathRegister), "the server takes a client metadata document, so nothing is registered")
+
+	stored, _, err := s.complete(srv, scheme, resolved, out)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
+	s.Equal(0, srv.Hits(fakeprovider.PathRegister))
+}
+
+// Where there is no CIMD client_id to send, calcom registers a client as it did before it listed cimd.
+func (s *ConsentSuite) TestCalcomRegistersWhereTheRouterOrTheServerHasNoClientMetadataDocument() {
+	for name, tc := range map[string]struct {
+		personalities []fakeprovider.Personality
+		metadataURL   string
+	}{
+		"the server does not take one": {nil, "https://router.example/oauth/client-metadata.json"},
+		"the router has no https URL":  {[]fakeprovider.Personality{fakeprovider.ClientMetadataDocuments}, ""},
+	} {
+		s.Run(name, func() {
+			srv := fakeprovider.New(s.T(), tc.personalities...)
+			resolved := s.atFake(srv, s.resolve("calcom", nil))
+			scheme := s.schemeWithMetadataURL(srv, tc.metadataURL)
+
+			out := s.begin(scheme, resolved)
+			s.Equal(1, srv.Hits(fakeprovider.PathRegister))
+			clientID := s.query(out.AuthorizeURL).Get("client_id")
+			s.NotEmpty(clientID)
+			s.False(strings.HasPrefix(clientID, "https://"), "the registered client's id, not a URL")
+
+			stored, _, err := s.complete(srv, scheme, resolved, out)
+			s.Require().NoError(err)
+			s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
+		})
+	}
 }
 
 func (s *ConsentSuite) TestGitHubConnectsWithThePreregisteredClientAndRegistersNone() {
@@ -830,6 +874,27 @@ func (s *ConsentSuite) answering(source core.ClientRegistrationMethod, client oa
 		}
 		return client, true, nil
 	}
+}
+
+// schemeWithMetadataURL is the scheme of a router whose client metadata document is at metadataURL.
+func (s *ConsentSuite) schemeWithMetadataURL(srv *fakeprovider.Server, metadataURL string) *oauth2code.Scheme {
+	scheme, err := oauth2code.New(oauth2code.Config{HTTP: srv.Client(), PublicEndpoint: loopbackOrPublic, ClientMetadataURL: metadataURL})
+	s.Require().NoError(err)
+	return scheme
+}
+
+// serveClientMetadata serves the router's client metadata document over https for srv to fetch,
+// and returns its URL, which is the client_id.
+func (s *ConsentSuite) serveClientMetadata(srv *fakeprovider.Server) string {
+	var clientID string
+	document := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(oauth2code.ClientMetadataDocument(clientID, []string{fakeprovider.RedirectURI}))
+	}))
+	s.T().Cleanup(document.Close)
+	clientID = document.URL + "/oauth/client-metadata.json"
+	srv.FetchClientMetadataWith(document.Client())
+	return clientID
 }
 
 func (s *ConsentSuite) scheme(srv *fakeprovider.Server, clients oauth2code.ClientLookup) *oauth2code.Scheme {
