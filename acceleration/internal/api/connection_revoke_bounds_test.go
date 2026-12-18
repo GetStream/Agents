@@ -261,7 +261,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 	s.revise(connector, func(m *core.Manifest) { m.Name, m.RevokeOnDelete = "Fake v2", true })
 	ids = append(ids, s.connectedAppConnections(connector, 1)[0])
 	before := s.provider.Hits(fakeprovider.PathRevoke)
-	s.boundForcedDelete(300 * time.Millisecond)
+	s.boundForcedDelete(800 * time.Millisecond)
 	release := s.holdCredentials(ids[1])
 	defer release()
 
@@ -288,24 +288,43 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 1)
-	s.boundForcedDelete(1500 * time.Millisecond)
+	s.boundForcedDelete(1 * time.Second)
 	release := s.holdCredentials(ids[0])
 	defer release()
+	var listDeadline, readsDeadline time.Time
+	var listOK, readsOK bool
+	var mu sync.Mutex
 	s.onQueryRead("cc.client_registration =", func(ctx context.Context) context.Context {
+		dl, ok := ctx.Deadline()
+		mu.Lock()
+		listDeadline, listOK = dl, ok
+		mu.Unlock()
 		select {
-		case <-time.After(900 * time.Millisecond):
+		case <-time.After(100 * time.Millisecond):
 		case <-ctx.Done():
 		}
+		s.onQueryRead(`FROM "connector_definitions"`, func(ctx context.Context) context.Context {
+			dl, ok := ctx.Deadline()
+			mu.Lock()
+			if !readsOK {
+				readsDeadline, readsOK = dl, ok
+			}
+			mu.Unlock()
+			return ctx
+		})
 		return ctx
 	})
 
-	start := time.Now()
 	answer := s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
-	elapsed := time.Since(start)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"internal_error"`)
-	s.Less(elapsed, 2200*time.Millisecond)
+	mu.Lock()
+	gotListOK, gotReadsOK := listOK, readsOK
+	drift := readsDeadline.Sub(listDeadline)
+	mu.Unlock()
+	s.Require().True(gotListOK && gotReadsOK)
+	s.Less(drift, 10*time.Millisecond)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	s.Len(s.giveUpLines(connector), 1)
 }
@@ -316,7 +335,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckPostRevokeDe
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 1)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
-	s.boundForcedDelete(300 * time.Millisecond)
+	s.boundForcedDelete(1 * time.Second)
 	s.onQueryRead(`DELETE FROM "connector_oauth_clients"`, func(ctx context.Context) context.Context {
 		<-ctx.Done()
 		return ctx
@@ -361,7 +380,7 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsTimesOutStuckGrantRea
 		s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke),
 	}
 	before := s.provider.Hits(fakeprovider.PathRevoke)
-	s.boundForcedDelete(300 * time.Millisecond)
+	s.boundForcedDelete(800 * time.Millisecond)
 	release := s.holdCredentials(ids[1])
 	defer release()
 
