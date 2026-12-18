@@ -1,17 +1,102 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/getsentry/sentry-go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
+
+type lockedUnitLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedUnitLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedUnitLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+type panickingMarkResolver struct {
+	panicID string
+	mu      sync.Mutex
+	marked  []string
+}
+
+func (r *panickingMarkResolver) Resolve(context.Context, core.ConnectionRef, core.CredentialRequest) (core.AccessCredential, error) {
+	panic("unexpected Resolve call")
+}
+
+func (r *panickingMarkResolver) Invalidate(context.Context, core.ConnectionRef, core.AccessCredential, core.Outcome) error {
+	panic("unexpected Invalidate call")
+}
+
+func (r *panickingMarkResolver) Revoke(_ context.Context, ref core.ConnectionRef, _ core.SignalKind, _ time.Time) error {
+	if ref.ConnectionID == r.panicID {
+		panic("boom in resolver.Revoke")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.marked = append(r.marked, ref.ConnectionID)
+	return nil
+}
+
+func TestMarkRevokedRecoversFromPanickingResolverAndMarksRemaining(t *testing.T) {
+	transport := &sentry.MockTransport{}
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Transport:  transport,
+		BeforeSend: store.RedactSentryEvent,
+	})
+	require.NoError(t, err)
+	hub := sentry.NewHub(client, sentry.NewScope())
+
+	logs := &lockedUnitLog{}
+	logger := slog.New(NewLogHandler(slog.NewTextHandler(logs, nil)))
+	resolver := &panickingMarkResolver{panicID: "conn-panic"}
+	srv := &Server{connectorResolver: resolver, logger: logger}
+
+	ctx := WithLoggedApp(sentry.SetHubOnContext(context.Background(), hub), "app-panic", "key-panic")
+	conns := []store.ConnectorConnection{
+		{CustomerID: "app-panic", ConnectorID: "github", ID: "conn-panic"},
+		{CustomerID: "app-panic", ConnectorID: "github", ID: "conn-1"},
+		{CustomerID: "app-panic", ConnectorID: "github", ID: "conn-2"},
+	}
+
+	srv.markRevoked(ctx, conns, nil)
+
+	require.ElementsMatch(t, []string{"conn-1", "conn-2"}, resolver.marked)
+	logged := logs.String()
+	require.Contains(t, logged, "a grant mark panicked")
+	require.Contains(t, logged, "level=ERROR")
+	require.Contains(t, logged, "stack=")
+	require.Contains(t, logged, "app_id=app-panic")
+	require.Contains(t, logged, "connection=conn-panic")
+
+	require.True(t, hub.Flush(5*time.Second))
+	events := transport.Events()
+	require.Len(t, events, 1)
+	require.Equal(t, sentry.LevelFatal, events[0].Level)
+	require.Equal(t, "boom in resolver.Revoke", events[0].Message)
+}
 
 func TestHasRevocableGrantChecksEveryEntryForNonEmptyScheme(t *testing.T) {
 	require.False(t, hasRevocableGrant(nil))

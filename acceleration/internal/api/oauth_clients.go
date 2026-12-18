@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/getsentry/sentry-go"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
@@ -436,6 +438,19 @@ func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorC
 	group.SetLimit(revokeConcurrency)
 	for _, connection := range connections {
 		group.Go(func() error {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					s.logger.ErrorContext(markCtx, "a grant mark panicked", "connection", connection.ID,
+						"connector", connection.ConnectorID, "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+					// Each worker clones the hub before reporting since multiple workers share markCtx and
+					// could panic concurrently.
+					hub := sentry.GetHubFromContext(markCtx)
+					if hub == nil {
+						hub = sentry.CurrentHub()
+					}
+					hub.Clone().RecoverWithContext(markCtx, recovered)
+				}
+			}()
 			ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 			// Revoke keeps a grant connected more than a second after endedAt, so we subtract a
 			// second to preserve any grant connected after the read.
