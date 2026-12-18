@@ -194,6 +194,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutOptInStopsBeforeRe
 	defer cancel()
 	s.beforeQueryOnce(`FROM "connector_definitions"`, cancel)
 
+	// We seed a stale count so this check fails if during stops resetting expired.
+	s.definitionReads.expired.Store(1)
 	var answer *httptest.ResponseRecorder
 	reads := s.definitionReads.during(connector, func() {
 		answer = s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
