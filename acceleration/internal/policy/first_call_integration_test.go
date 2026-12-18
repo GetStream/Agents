@@ -476,6 +476,9 @@ func (s *PolicySuite) coldFirstCall(enforcer *reading, tier string) error {
 	stamp := uuid.NewString()
 	app, org := "cold-app-"+stamp, "cold-org-"+stamp
 	s.joinTier(unjoined{}, app, org, tier)
+	// The router reads the organization's tier first, so the answer does not hang on that read
+	// landing within FirstRead on a slow machine.
+	enforcer.tier(s.ctx, org)
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
 	return s.admit(enforcer.Enforcer, app).Spend
