@@ -178,6 +178,155 @@ func (s *AuthorizationsSuite) TestAReconnectForAnotherAccountEndsOnlyTheTokensIt
 	s.NoError(s.renew(stored, manifest))
 }
 
+// Reconnecting a connection on a revoke_on_delete connector revokes the replaced grant and keeps
+// the new grant active.
+func (s *AuthorizationsSuite) TestAReconnectEndsTheReplacedGrantAtTheProvider() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// A first connect replaces no grant, so it sends no revoke request even when revoke_on_delete is
+// set.
+func (s *AuthorizationsSuite) TestAFirstConnectRevokesNothing() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	stored, manifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(stored, manifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// Control: without revoke_on_delete, a reconnect sends no revoke request and leaves the replaced
+// grant working.
+func (s *AuthorizationsSuite) TestAReconnectWithoutTheOptInLeavesTheReplacedGrantAtTheProvider() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(firstStored, firstManifest))
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// The opt-in is read from the replaced grant's revision, so moving from a revoking revision to
+// one without revoke_on_delete still revokes the old grant.
+func (s *AuthorizationsSuite) TestAReconnectFromARevokingRevisionToOneWithoutEndsTheOldGrant() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	s.revise(s.get(id).ConnectorID, func(m *core.Manifest) { m.RevokeOnDelete = false })
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// The opt-in is read from the replaced grant's revision, so moving from a revision without
+// revoke_on_delete to one with it leaves the old grant working.
+func (s *AuthorizationsSuite) TestAReconnectFromANonRevokingRevisionToOneWithOptInLeavesTheOldGrant() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	s.revise(s.get(id).ConnectorID, func(m *core.Manifest) { m.RevokeOnDelete = true })
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(firstStored, firstManifest))
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// A 404 from the revoke endpoint during reconnect is logged, and the consent still finishes
+// connected with the new grant working.
+func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns404StillConnects() {
+	id := s.revokingConnection(s.provider.URL+"/no-revoke-here", optInRevoke)
+	s.connect(id)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "HTTP 404")
+	s.Contains(line, "after=reconnect")
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// A 500 from the revoke endpoint during reconnect is logged, and the consent still finishes
+// connected with the new grant working.
+func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns500StillConnects() {
+	srv := s.newProxyingRevokeServer(func(string, *http.Request) (int, bool) {
+		return http.StatusInternalServerError, false
+	})
+	id := s.revokingConnection(srv.URL+"/revoke", optInRevoke)
+	s.connect(id)
+
+	s.connect(id)
+	secondStored, secondManifest := s.held(id)
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "HTTP 500")
+	s.Contains(line, "after=reconnect")
+	s.NoError(s.renew(secondStored, secondManifest))
+}
+
+// Reconnect revocation records no extra grant_revoked audit row, so the connection keeps only the
+// two grant_created rows from its consents.
+func (s *AuthorizationsSuite) TestAReconnectThatRevokesWritesNoGrantRevokedAuditRow() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.connect(id)
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	rows := s.connectorAudit(id)
+	s.Require().Len(rows, 2)
+	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[0].Action)
+	s.Equal(ConnectorAuditAction(store.AuditGrantCreated), rows[1].Action)
+}
+
+// A reconnect whose credential store update fails must not revoke the existing grant because that
+// grant is still stored.
+func (s *AuthorizationsSuite) TestAReconnectWhoseUpdateFailsRevokesNothing() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(id)
+
+	alice := s.browser()
+	finished := alice.finish(s.consent(alice.handOff(s.start(id))))
+
+	s.Equal(s.landing(id, consentFailed), finished.Header.Get("Location"))
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.NoError(s.renew(firstStored, firstManifest))
+}
+
 // TestRemovingTheAppsClientEndsTheGrantsIssuedToItFirst (AI-1648): the revoke needs the
 // client's secret, so it runs before the client goes. The connection stays, and needs a
 // reconnect: it says so at once, and its export answers that rather than the revoked access

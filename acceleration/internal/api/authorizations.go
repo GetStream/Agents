@@ -1117,9 +1117,12 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 
 	switched, notOwner := false, false
 	var committed *core.CredentialState
+	var previous core.CredentialState
 	// The tokens a reconnect replaces, and those the consent got.
 	change := core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, credentials)}
 	err = s.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		// We clear previous on entry so a retry of this closure starts from no saved grant.
+		previous = core.CredentialState{}
 		if state.AccountID == "" && refusal != "" {
 			notOwner = true
 			return false, nil
@@ -1131,6 +1134,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		}
 		// The credential store leaves the revision it committed here (core.CredentialStore).
 		committed = state
+		previous = *state
 		change.Previous = core.FingerprintsOf(s.connectors.Schemes, state.Credentials)
 		state.Credentials = credentials
 		state.Status = store.ConnectionConnected
@@ -1183,6 +1187,10 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		} else if err != nil {
 			s.logger.Error("could not subscribe a reconnected connection's MCP events", "connection", row.ConnectionID, "error", err)
 		}
+	}
+	if previous.Credentials.Scheme != "" {
+		// The update replaced the previous grant, so nothing else can revoke it later.
+		s.revokeAtProvider(ctx, connection, previous, "reconnect")
 	}
 	return consentConnected
 }
