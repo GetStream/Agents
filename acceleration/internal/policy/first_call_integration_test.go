@@ -84,10 +84,11 @@ func (s *PolicySuite) TestAFundedAccountsFirstCallIsAdmittedOnTheStandingItWaite
 
 // A usage service that takes connections and never answers costs the first call FirstRead, once:
 // the next call answers at once, and once the service answers again, the standing admits.
+// FirstRead bounds the wait for the limits and the standing together.
 func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotLand() {
+	const firstRead = time.Second
 	s.usage().Credit(s.T(), s.org, 10_000_000)
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
-	s.Equal(defaultFirstRead, enforcer.settings.FirstRead, "the test runs on the default bound")
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, firstRead })
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
@@ -96,15 +97,15 @@ func (s *PolicySuite) TestAFirstCallWaitsAtMostFirstReadForAStandingThatDoesNotL
 	spend := s.admit(enforcer.Enforcer, s.app).Spend
 	waited := time.Since(started)
 
-	s.GreaterOrEqual(waited, defaultFirstRead, "it waited for the first read")
-	s.Less(waited, 4*defaultFirstRead, "for FirstRead in all, not for the read")
+	s.GreaterOrEqual(waited, firstRead, "it waited for the first read")
+	s.Less(waited, 2*firstRead, "for FirstRead in all, not for the read")
 	s.Require().ErrorIs(spend, ErrNoCredits)
 	s.Equal(errUnreadable.Error(), spend.Error(), "a closed tier refuses at once, not after MaxStale")
 	s.True(Transient(spend), "it passes once the standing can be read")
 
 	started = time.Now()
 	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits)
-	s.Less(time.Since(started), defaultFirstRead, "the next does not wait on the read under way")
+	s.Less(time.Since(started), firstRead, "the next does not wait on the read under way")
 
 	enforcer.front.stalled.Store(false)
 	s.eventually(func() bool { return s.admit(enforcer.Enforcer, s.app).Spend == nil }, 5*time.Second, 10*time.Millisecond,
@@ -124,6 +125,23 @@ func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAd
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute), "unread for less than MaxStale")
 	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits)
 	err := enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute)
+
+	s.Require().ErrorIs(err, ErrNoCredits)
+	s.Equal(errUnreadable.Error(), err.Error())
+}
+
+func (s *PolicySuite) TestAReservationOnAnAccountUnreadForMaxStaleFollowsTheTier() {
+	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = 500 * time.Millisecond })
+	enforcer.front.stalled.Store(true)
+	defer enforcer.front.stalled.Store(false)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute), "unread for less than MaxStale")
+	var err error
+	s.eventually(func() bool {
+		err = enforcer.Reserve(s.owner(), newID(), 1_000_000, time.Minute)
+		return err != nil
+	}, 5*time.Second, 20*time.Millisecond, "refused once unread for MaxStale")
 
 	s.Require().ErrorIs(err, ErrNoCredits)
 	s.Equal(errUnreadable.Error(), err.Error())

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
@@ -332,8 +333,18 @@ func (s *RefusedAttemptsSuite) TestAWrongKeyIsCountedAndHandedBack() {
 	s.Equal(map[string]float64{"401": 1}, s.counted(p.keyVars[0]))
 }
 
+// restsForMaxCooldown checks that the pool's first key rests for MaxCooldown from now, and no
+// longer.
+func (s *RefusedAttemptsSuite) restsForMaxCooldown(p pooled, now *time.Time) {
+	*now = now.Add(MaxCooldown - time.Second)
+	s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()}, "the key rests for as long as a key can")
+	*now = now.Add(time.Second)
+	s.Equal([]string{p.keys[0], p.keys[1]}, []string{p.Next(), p.Next()}, "and is back in turn after")
+}
+
 func (s *RefusedAttemptsSuite) TestAnOutOfCreditKeyRestsAndTheRequestGoesToTheNextKey() {
 	p := s.pool("credit")
+	now := clock(p.Pool)
 	s.answerWith(http.StatusPaymentRequired, outOfCreditBody, p.keys[0])
 
 	status, body := s.postAs(p.Pool, "Bearer placeholder")
@@ -341,8 +352,8 @@ func (s *RefusedAttemptsSuite) TestAnOutOfCreditKeyRestsAndTheRequestGoesToTheNe
 	s.Equal(http.StatusOK, status)
 	s.Equal("answered", body)
 	s.Equal(p.keys, s.keysSeen())
-	s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()}, "the key out of credit rests")
 	s.Equal(map[string]float64{"402": 1}, s.counted(p.keyVars[0]))
+	s.restsForMaxCooldown(p, now)
 }
 
 func (s *RefusedAttemptsSuite) TestARefusalForWantOfCreditOnTheLastKeyIsHandedBackWhole() {
@@ -359,6 +370,7 @@ func (s *RefusedAttemptsSuite) TestARefusalForWantOfCreditOnTheLastKeyIsHandedBa
 
 func (s *RefusedAttemptsSuite) TestAnAnthropicKeyWithTooLowACreditBalanceRestsAndTheRequestGoesToTheNextKey() {
 	p := s.pool("lowcredit")
+	now := clock(p.Pool)
 	s.answerWith(http.StatusBadRequest, anthropicLowCreditBody, p.keys[0])
 
 	status, body := s.postAs(p.Pool, "Bearer placeholder")
@@ -366,8 +378,8 @@ func (s *RefusedAttemptsSuite) TestAnAnthropicKeyWithTooLowACreditBalanceRestsAn
 	s.Equal(http.StatusOK, status)
 	s.Equal("answered", body)
 	s.Equal(p.keys, s.keysSeen())
-	s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()}, "the key with too low a balance rests")
 	s.Equal(map[string]float64{"400": 1}, s.counted(p.keyVars[0]))
+	s.restsForMaxCooldown(p, now)
 }
 
 func (s *RefusedAttemptsSuite) TestTooLowACreditBalanceOnTheLastKeyIsHandedBackWhole() {
