@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
@@ -63,6 +66,13 @@ func echoBinding(alias, connector, selection, connection, digest string) map[str
 	}
 	return map[string]any{"name": alias, "connector_id": connector, "connection": chosen,
 		"tools": []map[string]any{{"name": "echo", "schema_digest": digest}}}
+}
+
+// setConnection sets column of the connection with id to value.
+func (r *RouterSuite) setConnection(id, column string, value any) {
+	_, err := r.store.GlobalDB().NewUpdate().Model((*store.ConnectorConnection)(nil)).Set("? = ?", bun.Ident(column), value).
+		Where("id = ?", id).Exec(r.T().Context())
+	r.Require().NoError(err)
 }
 
 // storedEcho is echoBinding as a config row holds it, optional.
@@ -231,18 +241,22 @@ func (s *DataMoveSuite) TestAChangedAgentIsWeighedAtTheRevisionItsConnectionIsOn
 	shared, elsewhere, _ := s.switchedConnector("", echoTool(false), "")
 	for name, c := range map[string]struct {
 		selection, connection string
-		refused               bool
+		deleted, refused      bool
 	}{
 		"a fixed binding":                         {selection: "fixed", refused: true},
 		"a session binding naming the connection": {selection: "session"},
 		"a fixed binding to a missing connection": {selection: "fixed", connection: store.NewID()},
 		"a fixed binding to another app's":        {selection: "fixed", connection: elsewhere},
+		"a fixed binding to a deleted connection": {selection: "fixed", deleted: true},
 	} {
 		s.Run(name, func() {
 			s.useInternalApp()
 			connector, connection, digest := s.switchedConnector(shared, echoTool(false), "")
 			if c.connection != "" {
 				connection = c.connection
+			}
+			if c.deleted {
+				s.setConnection(connection, "deleted_at", time.Now())
 			}
 			agent := s.textAgent(map[string]any{"connectors": []map[string]any{sessionInternal("customers")}})
 			changed := s.with(s.exportedAgent(agent.Id), map[string]any{
