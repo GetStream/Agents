@@ -1068,8 +1068,9 @@ func (s *Server) listConnectionTools(ctx context.Context, request *connectionReq
 	if err != nil {
 		return nil, err
 	}
-	// We check HTTP digests on the connection's revision because it still runs those tools,
-	// while still requiring the latest revision to mark the tool read_only.
+	// The connection's revision is checked when it has an HTTP source or does not read as the
+	// latest (an MCP one too), because it still runs those tools. The latest revision must
+	// also mark the tool read_only.
 	// A connector the app can no longer see has no definition: a save skips such a binding, so
 	// no tool of it is a read (read_only false) and the tools are still listed.
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
