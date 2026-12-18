@@ -565,7 +565,8 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 		d.logins.logger.Warn("could not begin a consent in the conversation", "connector", l.binding.Name, "error", core.LoggedError(err))
 		return Consent{}, false
 	}
-	needConnectedBefore := !l.asked || l.connectionID != consent.ConnectionID
+	switching := l.connectionID != consent.ConnectionID
+	needConnectedBefore := !l.asked || switching
 	var connectedBefore *time.Time
 	if needConnectedBefore {
 		connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, consent.ConnectionID)
@@ -586,6 +587,9 @@ func (d *dispatcher) beginConsent(ctx context.Context, l *login) (Consent, bool)
 	if needConnectedBefore {
 		l.asked = true
 		l.connectedBefore = connectedBefore
+	}
+	if switching {
+		l.begun = nil
 	}
 	l.connectionID, l.name, l.last = consent.ConnectionID, consent.Name, consent
 	l.begun = append(l.begun, consent.AuthorizationID)

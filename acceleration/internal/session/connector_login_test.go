@@ -535,6 +535,45 @@ func (s *ConnectorLoginSuite) TestABeginConsentPreselectedConnectionCapturesConn
 	s.Equal("primary", said)
 }
 
+// TestABeginConsentSwitchClearsEarlierAttempts checks that switching to a replacement connection
+// clears earlier attempts so unconnected old cards are not marked connected when the replacement connects.
+func (s *ConnectorLoginSuite) TestABeginConsentSwitchClearsEarlierAttempts() {
+	old := s.pending("alice", "primary")
+	other := s.pending("alice", "secondary")
+	var marked []string
+	dropOld := false
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.connected = func(id string) bool {
+		marked = append(marked, id)
+		return true
+	}
+	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
+		if !dropOld {
+			return Consent{ConnectionID: old, AuthorizationID: "attempt-old", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+		}
+		if req.ConnectionID == old {
+			return Consent{}, ErrAuthSchemeRemoved
+		}
+		return Consent{ConnectionID: other, AuthorizationID: "attempt-other", ExpiresAt: time.Now().Add(time.Minute), Name: "CRM"}, nil
+	}
+
+	_, err = s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	d.loginEndedWithout("attempt-old", old, persistent.AuthorizationFailed)
+	dropOld = true
+
+	asked, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Contains(asked, `"status":"authorization_required"`)
+
+	s.connect(other, "secondary")
+	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().NoError(err)
+	s.Equal("secondary", said)
+	s.Equal([]string{"attempt-other"}, marked)
+}
+
 // TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts: with two connected, which one
 // the session uses is the person's to say, so the login asks rather than picks.
 func (s *ConnectorLoginSuite) TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts() {
