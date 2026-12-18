@@ -508,21 +508,29 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithAnEmptyEndpointKeepsTheStoredOn
 	s.Equal(reached, s.counted.Load(), "the endpoint did not change, so no server is tried")
 }
 
-// TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost: the caller did not
+// TestAnUpdateWithoutTheEndpointWhoseStoredHostNameIsNoLongerPublicNamesNoHost: the caller did not
 // send the stored URL and cannot read it, so the refusal names no part of it.
-func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostIsNoLongerPublicNamesNoHost() {
-	for _, endpoint := range []string{"https://localhost/mcp/" + hiddenPath, "https://127.0.0.1/mcp/" + hiddenPath} {
-		id := s.storedAt(endpoint)
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredHostNameIsNoLongerPublicNamesNoHost() {
+	s.refusesAStoredEndpointWithoutNamingIt("https://localhost/mcp/" + hiddenPath)
+}
 
-		status, answered := s.refused(s.withoutEndpoint(id))
+// TestAnUpdateWithoutTheEndpointWhoseStoredAddressIsNoLongerPublicNamesNoHost is the same for an
+// IP address, which CheckPublicURL judges on another branch than a host name.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointWhoseStoredAddressIsNoLongerPublicNamesNoHost() {
+	s.refusesAStoredEndpointWithoutNamingIt("https://127.0.0.1/mcp/" + hiddenPath)
+}
 
-		s.Equal(http.StatusBadRequest, status, endpoint)
-		s.Equal(ErrorDetail{Message: `the stored endpoint of the connector with ID "` + id + `" has no public address now: ` +
-			"send a new endpoint", Type: ErrorTypeInvalidRequest, Code: "invalid_request",
-			DocURL:          "https://getstream.io/agents/docs/api/errors/#invalid_request",
-			ExceptionFields: map[string]string{"endpoint": answered.Message}}, answered, endpoint)
-		s.Equal(endpoint, s.storedEndpoint(id))
-	}
+func (s *ConnectorEndpointSuite) refusesAStoredEndpointWithoutNamingIt(endpoint string) {
+	id := s.storedAt(endpoint)
+
+	status, answered := s.refused(s.withoutEndpoint(id))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Message: `the stored endpoint of the connector with ID "` + id + `" has no public address now: ` +
+		"send a new endpoint", Type: ErrorTypeInvalidRequest, Code: "invalid_request",
+		DocURL:          "https://getstream.io/agents/docs/api/errors/#invalid_request",
+		ExceptionFields: map[string]string{"endpoint": answered.Message}}, answered)
+	s.Equal(endpoint, s.storedEndpoint(id))
 }
 
 // TestAFailedWriteOfAnUpdateWithoutTheEndpointIsAFailureAndStoresNothing: a store failure at the
