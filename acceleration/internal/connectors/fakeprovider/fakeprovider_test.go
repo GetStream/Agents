@@ -603,7 +603,15 @@ func (s *FakeProviderSuite) TestSlackUserTokenRevokeAcceptsLiveAccessTokenAndRej
 }
 
 func (s *FakeProviderSuite) TestCommaScopesAloneKeepsRFC7009RevokeBehavior() {
-	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes)
+	s.assertRFC7009RevokeBehavior(fakeprovider.CommaScopes)
+}
+
+func (s *FakeProviderSuite) TestSlackUserTokenAloneKeepsRFC7009RevokeBehavior() {
+	s.assertRFC7009RevokeBehavior(fakeprovider.SlackUserToken)
+}
+
+func (s *FakeProviderSuite) assertRFC7009RevokeBehavior(personalities ...fakeprovider.Personality) {
+	srv := fakeprovider.New(s.T(), personalities...)
 	issued := s.connect(srv, url.Values{"scope": {"chat:write"}})
 	access := issued["access_token"].(string)
 	refresh := issued["refresh_token"].(string)
