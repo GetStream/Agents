@@ -5,13 +5,16 @@ package policy
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -489,4 +492,52 @@ func (s *PolicySuite) TestAnAccountAlreadyReadIsAdmittedWithNoReadOfItsOwn() {
 	}
 
 	s.Equal(read, enforcer.front.standings.Load())
+}
+
+// tierHold is a query hook that holds each read naming an organization whose id has prefix until
+// the read's context ends, as a store read that hangs.
+type tierHold struct {
+	prefix  string
+	release chan struct{}
+}
+
+func (h *tierHold) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	if strings.Contains(event.Query, `"organizations"`) && strings.Contains(event.Query, h.prefix) {
+		select {
+		case <-ctx.Done():
+		case <-h.release:
+		}
+	}
+	return ctx
+}
+
+func (*tierHold) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// A batch of first standings whose read of an organization's tier hangs gives its slot back
+// after readTimeout, so the first calls after it still have their standings read.
+func (s *PolicySuite) TestABatchWhoseTierReadHangsGivesItsSlotBack() {
+	own, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	hold := &tierHold{prefix: "hung-org-", release: make(chan struct{})}
+	own.GlobalDB().AddQueryHook(hold)
+	enforcer := s.billedOn(own, func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 2*readTimeout })
+	// Registered after the enforcer, so it runs before the enforcer closes.
+	s.T().Cleanup(func() { close(hold.release) })
+	s.learnTier(enforcer, closedTier, usage.FailClosed)
+	for range firstBatches {
+		org := "hung-org-" + uuid.NewString()
+		s.joinTier(unjoined{}, "", org, closedTier)
+		enforcer.money.askStanding(org)
+		// Each in a batch of its own, so every slot holds a hung read.
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.usage().Credit(s.T(), s.org, 10_000_000)
+	s.joinTier(unjoined{}, s.app, s.org, closedTier)
+
+	started := time.Now()
+	spend := s.admit(enforcer.Enforcer, s.app).Spend
+
+	s.NoError(spend, "the standing is read once a slot is given back")
+	s.Less(time.Since(started), 2*readTimeout)
 }

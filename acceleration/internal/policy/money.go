@@ -777,8 +777,10 @@ func (m *money) readStandings() {
 	select {
 	case m.standingSlots <- struct{}{}:
 		keys = m.takeStandings(standingsChunk)
+		ctx, cancel := context.WithTimeout(m.ctx, readTimeout)
 		readFrom := time.Now()
-		standings, landed, unread := m.standings(m.ctx, keys)
+		standings, landed, unread := m.standings(ctx, keys)
+		cancel()
 		<-m.standingSlots
 		due = m.landed(keys, standings, landed, unread, readFrom)
 	case <-m.ctx.Done():
