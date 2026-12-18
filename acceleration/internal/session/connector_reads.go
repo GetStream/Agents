@@ -25,32 +25,47 @@ type connectorReads struct {
 	// implied are the connections the reads implied for the session bindings of other configs.
 	implied     map[bindingOf]string
 	connections map[string]store.ConnectorConnection
+	// held are the connections spec's own bindings are open on, by alias, set for a delegation.
+	// One is weighed at its revision whatever its status or broken mark now, since the session
+	// keeps its tools and calls them again once it is connected.
+	held map[string]string
+	// heldRevisions are the revisions of the held connections the reads returned.
+	heldRevisions map[revisionOf]bool
 }
 
 // bindingOf names one binding of one config.
 type bindingOf struct{ config, alias string }
 
+// revisionOf names one revision of one connector.
+type revisionOf struct {
+	connector string
+	revision  int
+}
+
 func (m *Manager) connectorReads(spec Spec, definitions store.Definitions, latest latestDefinitions, selected map[string]string) *connectorReads {
 	return &connectorReads{Definitions: definitions, manager: m, spec: spec, latest: latest, selected: selected,
-		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}}
+		implied: map[bindingOf]string{}, connections: map[string]store.ConnectorConnection{}, heldRevisions: map[revisionOf]bool{}}
 }
 
 // Get returns no definition for a revision marked broken, since openBinding opens no connection
-// on it.
+// on it. A held connection's revision has its definition all the same.
 func (r *connectorReads) Get(ctx context.Context, customerID, id string, revision int) (store.ConnectorDefinition, error) {
-	_, broken, err := r.manager.options.Store.ConnectorBrokenRevisions.Get(ctx, id, revision)
-	if err != nil {
-		return store.ConnectorDefinition{}, err
-	}
-	if broken {
-		return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
+	if !r.heldRevisions[revisionOf{id, revision}] {
+		_, broken, err := r.manager.options.Store.ConnectorBrokenRevisions.Get(ctx, id, revision)
+		if err != nil {
+			return store.ConnectorDefinition{}, err
+		}
+		if broken {
+			return store.ConnectorDefinition{}, store.ErrNoConnectorDefinition
+		}
 	}
 	return r.manager.options.Store.ConnectorDefinitions.Get(ctx, customerID, id, revision)
 }
 
 // BindingConnection returns the connection openBinding would open for binding now. It returns
 // none for a connection that is not connected, and for a session binding when the session
-// cannot use a connection of the caller's own.
+// cannot use a connection of the caller's own. A connection spec's own binding holds is returned
+// whatever its status.
 func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config store.AgentConfig, binding store.ConnectorBinding) (store.ConnectorConnection, bool, error) {
 	id := binding.Connection.ConnectionID
 	if binding.Connection.Type == selectionSession {
@@ -71,6 +86,10 @@ func (r *connectorReads) BindingConnection(ctx context.Context, _ string, config
 	}
 	if err != nil {
 		return store.ConnectorConnection{}, false, err
+	}
+	if config.ID == r.spec.ConfigID && id == r.held[binding.Name] {
+		r.heldRevisions[revisionOf{connection.ConnectorID, connection.DefinitionRevision}] = true
+		return connection, true, nil
 	}
 	return connection, mayUse(r.spec, binding, connection) && connection.Status == store.ConnectionConnected, nil
 }

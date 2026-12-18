@@ -226,7 +226,9 @@ func (r *childRunner) sensitiveComplaint(ctx context.Context, called store.Agent
 		}
 		configs = append(configs, config)
 	}
-	reads := r.manager.connectorReads(r.spec, r.manager.options.Store.ConnectorDefinitions, nil, r.held.of(r.spec.ConnectorBindings))
+	held := r.held.of(r.spec.ConnectorBindings)
+	reads := r.manager.connectorReads(r.spec, r.manager.options.Store.ConnectorDefinitions, nil, maps.Clone(held))
+	reads.held = held
 	message, ok, err := sensitive.GraphComplaint(ctx, reads, r.spec.CustomerID, configs)
 	opens.weighed = reads.impliedFor(called)
 	return message, ok, err
