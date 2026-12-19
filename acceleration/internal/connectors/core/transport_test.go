@@ -685,7 +685,7 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfADoubleEncodedPathJSONSecr
 	secret := "a b/c&d"
 	s.resolver.renew(secret)
 	s.provider.accept(secret)
-	before := strings.Repeat("b", 1014)
+	before := strings.Repeat("b", 1009)
 	s.provider.answer(http.StatusBadRequest, nil, before+`a%2520b%252fc\u0026d tail`)
 	ctx, exchange := core.WithExchange(context.Background())
 
