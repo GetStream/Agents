@@ -968,7 +968,14 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtFor
 	s.useConnectorDataKeys(keys)
 	s.boundForcedDelete(providerAppBudgetTestWait)
 	logged := len(linesWith(s.logged, configTokenLost))
-	var rotateDone atomic.Pointer[time.Time]
+	var rotateDone, sealDone atomic.Pointer[time.Time]
+	s.logged.whenWritten(func(line string) {
+		if strings.Contains(line, configTokenLost) {
+			now := time.Now()
+			sealDone.CompareAndSwap(nil, &now)
+		}
+	})
+	s.T().Cleanup(func() { s.logged.whenWritten(nil) })
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
 			resp, err := base.RoundTrip(r)
@@ -982,9 +989,10 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtFor
 	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	done := rotateDone.Load()
-	s.Require().NotNil(done)
-	sealTook := time.Since(*done)
+	start, end := rotateDone.Load(), sealDone.Load()
+	s.Require().NotNil(start)
+	s.Require().NotNil(end)
+	sealTook := end.Sub(*start)
 	s.GreaterOrEqual(sealTook, providerAppBudgetTestWait)
 	s.Less(sealTook, 2*providerAppBudgetTestWait)
 	s.assertLostConfigTokenLogged(logged, 0)
