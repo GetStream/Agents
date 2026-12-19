@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // backendReturnURL is a return_url that no entry matches, as a backend may set. otherReturnURL is
@@ -209,6 +211,20 @@ func (s *AllowedReturnURLsSuite) assertStoredKindIsChecked(kind string) {
 
 		s.Empty(carryOns[way](opened), way)
 	}
+}
+
+// A running session was checked when it opened, so a continue of it reads no policy and keeps its
+// return_url. The policy is written straight to the store, which leaves the cache cold.
+func (s *AllowedReturnURLsSuite) TestAContinueOfARunningSessionKeepsItsReturnURLWithoutReadingTheAppPolicy() {
+	s.allowReturnURLs(listedReturnURL)
+	opened := s.openedWith(s.client, listedReturnURL)
+	s.Require().NoError(s.store.Policies.Upsert(context.Background(), &store.Policy{
+		Scope: store.ScopeApp, ScopeID: s.customerID(),
+		Document: store.PolicyDocument{AllowedReturnURLs: []string{otherReturnURL}},
+	}))
+	s.failQueries(`WHERE (scope = 'app')`)
+
+	s.Equal(listedReturnURL, s.resumed(s.client, opened))
 }
 
 func (s *AllowedReturnURLsSuite) TestAFailedReadOfTheAppPolicyFailsAContinueAsAnInternalError() {
