@@ -404,7 +404,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 			return nil, endErr
 		}
 		if s.forcedDeleteRanOut(ctx, lockCtx, request.ID) {
-			s.logger.WarnContext(ctx, oauthClientLockTimeoutLog, "connector", request.ID, "error", err)
+			s.logger.WarnContext(ctx, oauthClientLockTimeoutLog, "connector", quote.Value(request.ID), "error", err)
 			return nil, errForcedDeleteWait(request.ID)
 		}
 		return nil, err
@@ -452,7 +452,7 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 			return store.ConnectorOAuthClient{}, nil, nil, false, endErr
 		}
 		if s.forcedDeleteRanOut(ctx, listCtx, connectorID) {
-			s.logger.WarnContext(ctx, oauthClientListTimeoutLog, "connector", connectorID, "error", err)
+			s.logger.WarnContext(ctx, oauthClientListTimeoutLog, "connector", quote.Value(connectorID), "error", err)
 			return store.ConnectorOAuthClient{}, nil, nil, false, errForcedDeleteWait(connectorID)
 		}
 		return store.ConnectorOAuthClient{}, nil, nil, false, err

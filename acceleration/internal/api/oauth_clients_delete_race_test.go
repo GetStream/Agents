@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -1219,6 +1220,35 @@ func (s *AuthorizationsSuite) TestAForcedDeleteOfABuiltinReturns404WhileOAuthCli
 	s.Equal(http.StatusNotFound, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"not_found"`)
 	s.Contains(answer.Body.String(), `"the custom connector with ID \"slack\" does not exist"`)
+}
+
+func (s *AuthorizationsSuite) assertDeleteTimeoutTruncatesLongID(longID, path string) {
+	truncated := quote.Value(longID)
+	s.Require().Less(len(truncated), len(longID))
+	s.boundForcedDelete(150 * time.Millisecond)
+	release := s.holdOAuthClientLock(longID)
+	defer release()
+
+	answer := s.deleteWithin(context.Background(), path, 2*time.Second)
+
+	s.Equal(http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+truncated+`\" in time: try again"`)
+	s.NotContains(answer.Body.String(), longID)
+	giveUp := s.giveUpLines(truncated)
+	s.Require().Len(giveUp, 1)
+	s.NotContains(giveUp[0], longID)
+	s.assertForcedDeleteWarnLine(oauthClientLockTimeoutLog, truncated)
+}
+
+func (s *AuthorizationsSuite) TestForcedConnectorDeleteTruncatesLongIDInTimeoutResponseAndLogs() {
+	longID := store.CustomPrefix + strings.Repeat("a", 250)
+	s.assertDeleteTimeoutTruncatesLongID(longID, s.forcedConnectorPath(longID))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientTruncatesLongIDInTimeoutResponseAndLogs() {
+	longID := store.CustomPrefix + strings.Repeat("b", 250)
+	s.assertDeleteTimeoutTruncatesLongID(longID, oauthClientPath(longID))
 }
 
 func (s *AuthorizationsSuite) TestForcedConnectorDeleteWaitsForInFlightConsentWithZeroGrantsAndRevokesIt() {

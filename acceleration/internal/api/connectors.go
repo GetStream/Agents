@@ -814,14 +814,14 @@ func (s *Server) forcedDeleteRanOut(ctx, reads context.Context, connector string
 		return false
 	}
 	s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
-		"connector", connector, "wait", s.forcedDeleteBudget())
+		"connector", quote.Value(connector), "wait", s.forcedDeleteBudget())
 	return true
 }
 
 // errForcedDeleteWait is the answer to a forced delete whose reads ran out of time, before it
 // changed anything.
 func errForcedDeleteWait(connector string) APIError {
-	return unavailable(fmt.Sprintf("the router could not read all connections of the connector with ID %q in time: try again", connector))
+	return unavailable(fmt.Sprintf("the router could not read all connections of the connector with ID %q in time: try again", quote.Value(connector)))
 }
 
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
@@ -895,7 +895,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 				return nil, endErr
 			}
 			if s.forcedDeleteRanOut(ctx, lockCtx, request.ID) {
-				s.logger.WarnContext(ctx, oauthClientLockTimeoutLog, "connector", request.ID, "error", err)
+				s.logger.WarnContext(ctx, oauthClientLockTimeoutLog, "connector", quote.Value(request.ID), "error", err)
 				return nil, errForcedDeleteWait(request.ID)
 			}
 			return nil, err
