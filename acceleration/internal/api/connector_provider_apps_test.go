@@ -634,16 +634,19 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCaller
 	defer cancel()
 	wasKeys := s.router.connectorDataKeys
 	s.T().Cleanup(func() { s.router.connectorDataKeys = wasKeys })
+	ready := make(chan struct{})
+	var readyOnce sync.Once
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		resp, err := base.RoundTrip(r)
 		if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
 			s.router.connectorDataKeys = keys
 			cancel()
+			readyOnce.Do(func() { close(ready) })
 		}
 		return resp, err
 	})
 
-	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), release)
+	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), ready, release)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
@@ -897,14 +900,20 @@ func (s *ConnectorProviderAppsSuite) TestRotatingTheConfigTokenFinishesWhenCalle
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var rotate deadlineProbe
+	ready := make(chan struct{})
+	var readyOnce sync.Once
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
 			rotate.check(r.Context(), cancel, false)
 		}
-		return base.RoundTrip(r)
+		resp, err := base.RoundTrip(r)
+		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
+			readyOnce.Do(func() { close(ready) })
+		}
+		return resp, err
 	})
 
-	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, release)
+	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, ready, release)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireDetached(&rotate)
@@ -1092,7 +1101,7 @@ func (s *ConnectorProviderAppsSuite) useConnectorDataKeys(keys *appkeys.Keys) {
 	s.T().Cleanup(func() { s.router.connectorDataKeys = was })
 }
 
-func (s *ConnectorProviderAppsSuite) serveWhileHeld(ctx context.Context, method, path string, body any, release func()) *httptest.ResponseRecorder {
+func (s *ConnectorProviderAppsSuite) serveWhileHeld(ctx context.Context, method, path string, body any, ready <-chan struct{}, release func()) *httptest.ResponseRecorder {
 	request := s.newProviderAppRequest(ctx, method, path, body)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1104,10 +1113,25 @@ func (s *ConnectorProviderAppsSuite) serveWhileHeld(ctx context.Context, method,
 	case answer := <-answered:
 		s.FailNow(method+" "+path+" ended before KMS was released", answer.Body.String())
 		return nil
-	case <-time.After(100 * time.Millisecond):
+	case <-ready:
+	case <-time.After(providerAppWaitCap):
+		s.FailNow(method + " " + path + " did not reach KMS hold within " + providerAppWaitCap.String())
+		return nil
+	}
+	select {
+	case answer := <-answered:
+		s.FailNow(method+" "+path+" ended before KMS was released", answer.Body.String())
+		return nil
+	case <-time.After(50 * time.Millisecond):
 	}
 	release()
-	return <-answered
+	select {
+	case answer := <-answered:
+		return answer
+	case <-time.After(providerAppWaitCap):
+		s.FailNow(method + " " + path + " did not answer after KMS release within " + providerAppWaitCap.String())
+		return nil
+	}
 }
 
 func (s *ConnectorProviderAppsSuite) serveProviderAppWithin(ctx context.Context, method, path string, body any, limit time.Duration) (*httptest.ResponseRecorder, time.Duration) {
