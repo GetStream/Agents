@@ -132,7 +132,7 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	spec.ReturnURL, err = controller.CarriedReturnURL(ctx, s.store, customerID, parent.ServerOpened(), spec.ReturnURL)
+	spec.ReturnURL, err = controller.CarriedReturnURL(ctx, s.store, customerID, parent.ServerOpened() && KindFrom(ctx).IsServer(), spec.ReturnURL)
 	if err != nil {
 		return nil, err
 	}

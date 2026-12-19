@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"time"
 )
@@ -21,7 +22,13 @@ const (
 // carryOns are the ways that caller continues or forks a session. Each one returns the return_url
 // of the session that results.
 func (s *AllowedReturnURLsSuite) carryOns(caller *testClient) map[string]func(id string) string {
-	config := s.config("echo/local-model")
+	ways := s.continues(caller)
+	maps.Copy(ways, s.forks(caller))
+	return ways
+}
+
+// continues are the ways caller continues a session that is not running.
+func (s *AllowedReturnURLsSuite) continues(caller *testClient) map[string]func(id string) string {
 	return map[string]func(id string) string{
 		"continued after it ended here": func(id string) string {
 			s.endHere(id)
@@ -31,6 +38,13 @@ func (s *AllowedReturnURLsSuite) carryOns(caller *testClient) map[string]func(id
 			s.stopped(id)
 			return s.resumed(caller, id)
 		},
+	}
+}
+
+// forks are the ways caller forks a session.
+func (s *AllowedReturnURLsSuite) forks(caller *testClient) map[string]func(id string) string {
+	config := s.config("echo/local-model")
+	return map[string]func(id string) string{
 		"forked while it runs": func(id string) string { return s.forked(caller, id, nil) },
 		"forked after it stopped": func(id string) string {
 			s.stopped(id)
@@ -92,12 +106,50 @@ func (s *AllowedReturnURLsSuite) TestABackendCarryingOnADevicesSessionKeepsItsRe
 }
 
 // A backend chose this return_url, so it is kept without an entry.
-func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURLWhenItsDeviceCarriesItOn() {
+func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURLWhenItsDeviceContinuesIt() {
 	s.allowReturnURLs(listedReturnURL)
-	for way, carryOn := range s.carryOns(s.client) {
+	for way, carryOn := range s.continues(s.client) {
 		opened := s.openedWith(s.serverClient.actingFor(s.client), backendReturnURL)
 
 		s.Equal(backendReturnURL, carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestABackendsForkOfABackendsSessionKeepsItsReturnURL() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.forks(s.serverClient.actingFor(s.client)) {
+		opened := s.openedWith(s.serverClient.actingFor(s.client), backendReturnURL)
+
+		s.Equal(backendReturnURL, carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionStartsWithoutAnUnlistedReturnURL() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.forks(s.client) {
+		opened := s.openedWith(s.serverClient.actingFor(s.client), backendReturnURL)
+
+		s.Empty(carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionKeepsAListedReturnURL() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.forks(s.client) {
+		opened := s.openedWith(s.serverClient.actingFor(s.client), listedReturnURL)
+
+		s.Equal(listedReturnURL, carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsForkStartsWithoutAReturnURLTheAppRemoved() {
+	for way, carryOn := range s.forks(s.client) {
+		s.allowReturnURLs(listedReturnURL)
+		opened := s.openedWith(s.client, listedReturnURL)
+		backendsFork := s.forkedFrom(s.serverClient.actingFor(s.client), opened)
+		s.allowReturnURLs(otherReturnURL)
+
+		s.Empty(carryOn(backendsFork), way)
 	}
 }
 
@@ -117,17 +169,26 @@ func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsRetur
 	}
 }
 
-// A device's fork of a backend's session keeps the backend's return_url at the fork. The device
-// opened the fork, so a later continue needs an entry that matches it.
-func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAnUnlistedReturnURLWhenItIsContinuedLater() {
+// A device opened its fork, so each continue of it needs an entry that matches the return_url.
+func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAReturnURLTheAppRemovedWhenItIsContinuedLater() {
 	for end, ends := range s.endings() {
 		s.allowReturnURLs(listedReturnURL)
-		opened := s.openedWith(s.serverClient.actingFor(s.client), backendReturnURL)
+		opened := s.openedWith(s.serverClient.actingFor(s.client), listedReturnURL)
 		fork := s.forkedFrom(s.client, opened)
-		s.Equal(backendReturnURL, s.heldSession(fork).Spec().ReturnURL, end)
+		s.Equal(listedReturnURL, s.heldSession(fork).Spec().ReturnURL, end)
+		s.allowReturnURLs(otherReturnURL)
 		ends(fork)
 
 		s.Empty(s.resumed(s.client, fork), end)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestASessionWithNoReturnURLHasNoneWhenCarriedOn() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.carryOns(s.client) {
+		opened := s.openedWith(s.client, "")
+
+		s.Empty(carryOn(opened), way)
 	}
 }
 
@@ -147,15 +208,6 @@ func (s *AllowedReturnURLsSuite) assertStoredKindIsChecked(kind string) {
 		opened := s.storedAs(kind, backendReturnURL)
 
 		s.Empty(carryOns[way](opened), way)
-	}
-}
-
-func (s *AllowedReturnURLsSuite) TestASessionWithNoReturnURLHasNoneWhenCarriedOn() {
-	s.allowReturnURLs(listedReturnURL)
-	for way, carryOn := range s.carryOns(s.client) {
-		opened := s.openedWith(s.client, "")
-
-		s.Empty(carryOn(opened), way)
 	}
 }
 
