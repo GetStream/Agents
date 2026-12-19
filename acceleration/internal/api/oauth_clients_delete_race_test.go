@@ -121,11 +121,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightConsentWi
 	defer unblock()
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent did not reach recordClient")
-	}
+	awaitWithin(s, entered, "consent did not reach recordClient")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -167,11 +163,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentConsentMi
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
 	}()
-	select {
-	case <-revokeEntered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, revokeEntered, "delete did not enter revoke")
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
 	s.awaitOAuthClientWaiter(connector)
@@ -199,11 +191,7 @@ func (s *AuthorizationsSuite) holdOAuthClientLock(connector string) func() {
 		})
 		s.NoError(err)
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("could not acquire OAuth client lock")
-	}
+	awaitWithin(s, entered, "could not acquire OAuth client lock")
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -242,13 +230,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerCan
 	s.awaitOAuthClientWaiter(connector)
 	s.False(s.hasOAuthClientWaiter(connector + "-other"))
 	cancel()
-	select {
-	case answer := <-answered:
-		s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-		s.Contains(answer.Body.String(), `"code":"internal_error"`)
-	case <-time.After(5 * time.Second):
-		s.FailNow("DELETE did not stop after caller canceled waiting for OAuth client lock")
-	}
+	answer := awaitWithin(s, answered, "DELETE did not stop after caller canceled waiting for OAuth client lock")
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
 	s.Empty(s.giveUpLines(connector))
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
@@ -265,12 +249,8 @@ func (s *AuthorizationsSuite) TestOperatorConsentDoesNotTakeOAuthClientLock() {
 
 	done := make(chan string, 1)
 	go func() { done <- b.finish(callback).Header.Get("Location") }()
-	select {
-	case location := <-done:
-		s.Equal(s.landing(id, consentConnected), location)
-	case <-time.After(5 * time.Second):
-		s.FailNow("operator consent unexpectedly waited for OAuth client lock")
-	}
+	location := awaitWithin(s, done, "operator consent unexpectedly waited for OAuth client lock")
+	s.Equal(s.landing(id, consentConnected), location)
 }
 
 func (s *AuthorizationsSuite) TestCustomerConsentFailsWithoutExchangingWhenCanceledWaitingForLock() {
@@ -295,13 +275,9 @@ func (s *AuthorizationsSuite) TestCustomerConsentFailsWithoutExchangingWhenCance
 
 	s.awaitOAuthClientWaiter(connector)
 	cancel()
-	select {
-	case rec := <-answered:
-		s.Equal(http.StatusFound, rec.Code)
-		s.Equal(s.landing(id, consentFailed), rec.Header().Get("Location"))
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent did not fail after caller canceled waiting for OAuth client lock")
-	}
+	rec := awaitWithin(s, answered, "consent did not fail after caller canceled waiting for OAuth client lock")
+	s.Equal(http.StatusFound, rec.Code)
+	s.Equal(s.landing(id, consentFailed), rec.Header().Get("Location"))
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
 	s.Empty(s.logged.lines(consentClientLockLog, id))
@@ -342,13 +318,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerDea
 func (s *AuthorizationsSuite) finishCallbackWithin(b *browser, callback *url.URL) string {
 	done := make(chan string, 1)
 	go func() { done <- b.finish(callback).Header.Get("Location") }()
-	select {
-	case location := <-done:
-		return location
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent callback did not finish within 5s")
-		return ""
-	}
+	return awaitWithin(s, done, "consent callback did not finish within 5s")
 }
 
 func (s *AuthorizationsSuite) TestCustomerConsentErrorCallbackDoesNotTakeOAuthClientLock() {
@@ -473,21 +443,13 @@ func (s *AuthorizationsSuite) TestReconnectRestoresMCPEventSubscriptionsBeforePr
 	b, callback := s.startedCallback(id)
 	done := make(chan string, 1)
 	go func() { done <- b.finish(callback).Header.Get("Location") }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("reconnect did not enter revokeAtProvider")
-	}
+	awaitWithin(s, entered, "reconnect did not enter revokeAtProvider")
 
 	s.Equal(1, s.mcpEventSubscriptionCount(id))
 
 	unblock()
-	select {
-	case location := <-done:
-		s.Equal(s.landing(id, consentConnected), location)
-	case <-time.After(5 * time.Second):
-		s.FailNow("reconnect did not finish after releasing revoke")
-	}
+	location := awaitWithin(s, done, "reconnect did not finish after releasing revoke")
+	s.Equal(s.landing(id, consentConnected), location)
 }
 
 func (s *AuthorizationsSuite) assertForcedDeleteWarnLine(message, connector string) {
@@ -504,11 +466,7 @@ func (s *AuthorizationsSuite) assertForcedDeleteWarnLine(message, connector stri
 }
 
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANonCustomerReconnectAfterItsRevoke() {
-	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifestYAML := strings.Replace(s.fakeManifest(connector, 1, "operator, customer", "revoke_on_delete: true\n"),
-		"endpoints:\n", "endpoints:\n  revoke: "+s.provider.URL+fakeprovider.PathRevoke+"\n", 1)
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
-		fstest.MapFS{connector + ".yaml": {Data: []byte(manifestYAML)}}))
+	connector := s.operatorCustomerRevokingConnector()
 
 	ids := []string{s.appConnection(connector), s.appConnection(connector)}
 	// Start an operator consent before installing the customer client so this attempt skips lock 846.
@@ -534,21 +492,12 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANonCustomerReco
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
 	}()
-	select {
-	case <-revokeEntered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, revokeEntered, "delete did not enter revoke")
 
 	s.Equal(s.landing(ids[0], consentConnected), s.finishCallbackWithin(staleBrowser, staleCallback))
 	unblock()
 
-	var answer *httptest.ResponseRecorder
-	select {
-	case answer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not return after releasing revoke")
-	}
+	answer := awaitWithin(s, deleted, "delete did not return after releasing revoke")
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
@@ -564,22 +513,14 @@ func (s *AuthorizationsSuite) TestConcurrentCustomerConsentsDoNotBlockEachOther(
 
 	firstDone := make(chan string, 1)
 	go func() { firstDone <- b1.finish(cb1).Header.Get("Location") }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("first consent did not reach recordClient")
-	}
+	awaitWithin(s, entered, "first consent did not reach recordClient")
 
 	s.Equal(s.landing(second, consentConnected), s.finishCallbackWithin(b2, cb2))
 	s.False(s.hasOAuthClientWaiter(connector))
 	unblock()
 
-	select {
-	case location := <-firstDone:
-		s.Equal(s.landing(first, consentConnected), location)
-	case <-time.After(5 * time.Second):
-		s.FailNow("first consent did not finish after release")
-	}
+	location := awaitWithin(s, firstDone, "first consent did not finish after release")
+	s.Equal(s.landing(first, consentConnected), location)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(first).Status)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(second).Status)
 }
@@ -612,24 +553,13 @@ func (s *AuthorizationsSuite) TestCustomerConsentReleasesOAuthClientLockBeforeRe
 	b, callback := s.startedCallback(id)
 	done := make(chan string, 1)
 	go func() { done <- b.finish(callback).Header.Get("Location") }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("reconnect did not enter revokeAtProvider")
-	}
+	awaitWithin(s, entered, "reconnect did not enter revokeAtProvider")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
-		"lock 846 must already be released before reconnect revokeAtProvider")
+	s.assertOAuthClientLockReleased(connector, "lock 846 must already be released before reconnect revokeAtProvider")
 	unblock()
 
-	select {
-	case location := <-done:
-		s.Equal(s.landing(id, consentConnected), location)
-	case <-time.After(5 * time.Second):
-		s.FailNow("reconnect did not finish after releasing revoke")
-	}
+	location := awaitWithin(s, done, "reconnect did not finish after releasing revoke")
+	s.Equal(s.landing(id, consentConnected), location)
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
 
@@ -644,30 +574,18 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientReleasesOAuthClientLockBe
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, entered, "delete did not enter revoke")
 	// Hold credential lock 839 after readRevocableGrants finished so markRevokedOfClient blocks on 839.
 	releaseCreds := s.holdCredentials(id)
 	defer releaseCreds()
 	unblock()
 	s.awaitCredentialWaiter()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
-		"lock 846 must already be released before markRevokedOfClient")
+	s.assertOAuthClientLockReleased(connector, "lock 846 must already be released before markRevokedOfClient")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	releaseCreds()
 
-	var answer *httptest.ResponseRecorder
-	select {
-	case answer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not finish after releasing credential lock")
-	}
+	answer := awaitWithin(s, deleted, "delete did not finish after releasing credential lock")
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
@@ -685,11 +603,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksANewerCustomerGrantO
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, entered, "delete did not enter revoke")
 
 	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: ids[0]}
 	s.Require().NoError(s.router.credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
@@ -698,12 +612,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksANewerCustomerGrantO
 	}))
 	unblock()
 
-	var answer *httptest.ResponseRecorder
-	select {
-	case answer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not finish after releasing revoke")
-	}
+	answer := awaitWithin(s, deleted, "delete did not finish after releasing revoke")
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
@@ -727,12 +636,7 @@ func (s *AuthorizationsSuite) TestCustomerConsentWaitsPastForcedDeleteBudgetAndS
 	time.Sleep(1300 * time.Millisecond)
 	release()
 
-	var location string
-	select {
-	case location = <-locationCh:
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent did not finish after releasing OAuth client lock")
-	}
+	location := awaitWithin(s, locationCh, "consent did not finish after releasing OAuth client lock")
 	s.Equal(s.landing(id, consentConnected), location)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
 	s.Empty(s.logged.lines(consentClientLockLog, id))
@@ -751,11 +655,7 @@ func (s *AuthorizationsSuite) TestCustomerConsentWaitsForSlowDeletePastForcedDel
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, entered, "delete did not enter revoke")
 
 	locationCh := make(chan string, 1)
 	go func() { locationCh <- b.finish(callback).Header.Get("Location") }()
@@ -763,20 +663,10 @@ func (s *AuthorizationsSuite) TestCustomerConsentWaitsForSlowDeletePastForcedDel
 	time.Sleep(450 * time.Millisecond)
 	unblock()
 
-	var answer *httptest.ResponseRecorder
-	select {
-	case answer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not finish after releasing revoke")
-	}
+	answer := awaitWithin(s, deleted, "delete did not finish after releasing revoke")
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 
-	var location string
-	select {
-	case location = <-locationCh:
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent did not finish after delete released lock 846")
-	}
+	location := awaitWithin(s, locationCh, "consent did not finish after delete released lock 846")
 	s.Equal(s.landing(pending, consentFailed), location)
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(pending).Status)
 	s.Empty(s.logged.lines(consentClientLockLog, pending),
@@ -830,11 +720,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightCredentia
 	go func() {
 		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not reach recordClient")
-	}
+	awaitWithin(s, entered, "PUT credentials did not reach recordClient")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -846,16 +732,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightCredentia
 	unblock()
 
 	var putAnswer, delAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not finish after release")
-	}
-	select {
-	case delAnswer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("DELETE did not finish after release")
-	}
+	putAnswer = awaitWithin(s, putDone, "PUT credentials did not finish after release")
+	delAnswer = awaitWithin(s, deleted, "DELETE did not finish after release")
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
@@ -874,11 +752,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentCredentia
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, entered, "delete did not enter revoke")
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -888,16 +762,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentCredentia
 	unblock()
 
 	var delAnswer, putAnswer *httptest.ResponseRecorder
-	select {
-	case delAnswer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not finish after releasing revoke")
-	}
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not finish after delete released lock 846")
-	}
+	delAnswer = awaitWithin(s, deleted, "delete did not finish after releasing revoke")
+	putAnswer = awaitWithin(s, putDone, "PUT credentials did not finish after delete released lock 846")
 	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
 	s.Equal(http.StatusBadRequest, putAnswer.Code, putAnswer.Body.String())
 	s.Contains(putAnswer.Body.String(), oauth2code.ErrNoClient.Error())
@@ -917,24 +783,12 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportReleasesOAuthClientLo
 	go func() {
 		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 2, fakeCustomScope)
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not enter revokeAtProvider")
-	}
+	awaitWithin(s, entered, "PUT credentials did not enter revokeAtProvider")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
-		"lock 846 must already be released before PUT credentials revokeAtProvider")
+	s.assertOAuthClientLockReleased(connector, "lock 846 must already be released before PUT credentials revokeAtProvider")
 	unblock()
 
-	var putAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not finish after releasing revoke")
-	}
+	putAnswer := awaitWithin(s, putDone, "PUT credentials did not finish after releasing revoke")
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
@@ -955,12 +809,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportWaitsPastForcedDelete
 	time.Sleep(1300 * time.Millisecond)
 	release()
 
-	var putAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not finish after releasing OAuth client lock")
-	}
+	putAnswer := awaitWithin(s, putDone, "PUT credentials did not finish after releasing OAuth client lock")
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
 }
@@ -978,12 +827,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportTimesOutWaitingForOAu
 		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	}()
 
-	var putAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not time out waiting for OAuth client lock")
-	}
+	putAnswer := awaitWithin(s, putDone, "PUT credentials did not time out waiting for OAuth client lock")
 	s.Equal(http.StatusServiceUnavailable, putAnswer.Code, putAnswer.Body.String())
 	s.Contains(putAnswer.Body.String(), `"code":"unavailable"`)
 	s.Contains(putAnswer.Body.String(), `"the OAuth client of the connector with ID \"`+connector+`\" is busy: try again"`)
@@ -1007,12 +851,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportStopsWith500WhenCance
 	s.awaitOAuthClientWaiter(connector)
 	cancel()
 
-	var putAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("PUT credentials did not stop after caller canceled waiting for OAuth client lock")
-	}
+	putAnswer := awaitWithin(s, putDone, "PUT credentials did not stop after caller canceled waiting for OAuth client lock")
 	s.Equal(http.StatusInternalServerError, putAnswer.Code, putAnswer.Body.String())
 	s.Contains(putAnswer.Body.String(), `"code":"internal_error"`)
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
@@ -1030,12 +869,7 @@ func (s *AuthorizationsSuite) TestOperatorCredentialsImportDoesNotTakeOAuthClien
 	go func() {
 		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "chat:write")
 	}()
-	var putAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("operator PUT credentials unexpectedly waited for OAuth client lock")
-	}
+	putAnswer := awaitWithin(s, putDone, "operator PUT credentials unexpectedly waited for OAuth client lock")
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
 }
@@ -1077,12 +911,7 @@ func (s *AuthorizationsSuite) TestBearerCredentialsImportOnCustomerClientConnect
 		s.server.Config.Handler.ServeHTTP(rec, req)
 		putDone <- rec
 	}()
-	var putAnswer *httptest.ResponseRecorder
-	select {
-	case putAnswer = <-putDone:
-	case <-time.After(5 * time.Second):
-		s.FailNow("bearer PUT credentials unexpectedly waited for OAuth client lock")
-	}
+	putAnswer := awaitWithin(s, putDone, "bearer PUT credentials unexpectedly waited for OAuth client lock")
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(created.ID).Status)
 }
@@ -1109,24 +938,13 @@ func (s *AuthorizationsSuite) TestCustomerConsentReleasesOAuthClientLockBeforeMC
 	b, callback := s.startedCallback(id)
 	done := make(chan string, 1)
 	go func() { done <- b.finish(callback).Header.Get("Location") }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent did not enter reconcileMCPEvents")
-	}
+	awaitWithin(s, entered, "consent did not enter reconcileMCPEvents")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
-		"lock 846 must already be released before reconcileMCPEvents")
+	s.assertOAuthClientLockReleased(connector, "lock 846 must already be released before reconcileMCPEvents")
 	unblock()
 
-	select {
-	case location := <-done:
-		s.Equal(s.landing(id, consentConnected), location)
-	case <-time.After(5 * time.Second):
-		s.FailNow("consent did not finish after releasing reconcileMCPEvents")
-	}
+	location := awaitWithin(s, done, "consent did not finish after releasing reconcileMCPEvents")
+	s.Equal(s.landing(id, consentConnected), location)
 	s.Equal(1, s.mcpEventSubscriptionCount(id))
 }
 
@@ -1140,11 +958,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANewerGrantWhenS
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not enter revoke")
-	}
+	awaitWithin(s, entered, "delete did not enter revoke")
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
 		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: "rotated-" + s.utils.uuid()}, nil))
@@ -1155,12 +969,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANewerGrantWhenS
 	}))
 	unblock()
 
-	var answer *httptest.ResponseRecorder
-	select {
-	case answer = <-deleted:
-	case <-time.After(5 * time.Second):
-		s.FailNow("delete did not finish after releasing revoke")
-	}
+	answer := awaitWithin(s, deleted, "delete did not finish after releasing revoke")
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
@@ -1186,7 +995,7 @@ func (s *AuthorizationsSuite) forcedConnectorPath(connector string) string {
 
 func (s *AuthorizationsSuite) operatorCustomerRevokingConnector() string {
 	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifestYAML := strings.Replace(s.fakeManifest(connector, 1, "operator, customer", "revoke_on_delete: true\n"),
+	manifestYAML := strings.Replace(s.fakeManifest(connector, 1, "operator, customer", optInRevoke),
 		"endpoints:\n", "endpoints:\n  revoke: "+s.provider.URL+fakeprovider.PathRevoke+"\n", 1)
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
 		fstest.MapFS{connector + ".yaml": {Data: []byte(manifestYAML)}}))
