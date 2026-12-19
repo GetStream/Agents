@@ -261,7 +261,7 @@ func (s *PricesSuite) TestEveryVendorEntryDeclaresAKnownRegion() {
 	s.Require().NoError(json.Unmarshal(vendorJSON, &raw))
 
 	s.NotEmpty(raw.Entries)
-	knownRegions := []string{pricing.RegionUS, pricing.RegionEU}
+	knownRegions := []string{pricing.RegionUS, pricing.RegionEU, pricing.RegionIN}
 	regions := map[string]int{}
 	for _, entry := range raw.Entries {
 		s.Require().NotNil(entry.Region, entry.Model)

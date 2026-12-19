@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
@@ -15,6 +16,7 @@ var configuration = map[string]string{
 	"CARTESIA_API_KEY":   "key",
 	"ELEVENLABS_API_KEY": "key",
 	"FISH_API_KEY":       "key",
+	"GNANI_API_KEY":      "key",
 	"GOOGLE_API_KEY":     "key",
 	"INWORLD_API_KEY":    "key",
 	"SPEECHIFY_API_KEY":  "key",
@@ -76,6 +78,21 @@ func (s *TTSRouterSuite) TestAVoiceWithoutItsEndpointIsListedUnavailableAndRefus
 
 	_, err = router.Start(s.ctx, Request{CustomerID: "acme", Target: "breeze/breeze-tts-2"})
 	s.ErrorContains(err, "breeze: websocket url is required (set BREEZE_WS_URL)")
+}
+
+func (s *TTSRouterSuite) TestTimbreRoutesInIndiaAndRefusesAnUnsupportedSpeed() {
+	s.T().Setenv("GNANI_API_KEY", "test-key")
+	router := s.newRouter()
+	request := Request{CustomerID: "acme", Region: pricing.RegionIN, Target: "gnani/timbre-v3.0", Voice: "Avinash", LanguageHints: []string{"hi"}}
+	session, err := router.Start(s.ctx, request)
+	s.Require().NoError(err)
+	s.Equal("Avinash", session.Voice())
+	s.Equal(pricing.RegionIN, session.Config().Region)
+	s.NoError(session.Close())
+
+	request.Options = options.TTS{Speed: new(1.1)}
+	_, err = router.Start(s.ctx, request)
+	s.ErrorIs(err, routing.ErrRequest)
 }
 
 func (s *TTSRouterSuite) TestARecordingVoiceWithoutItsKeyIsNotReady() {
