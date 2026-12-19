@@ -94,6 +94,36 @@ func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURL
 	}
 }
 
+// The opener of the session that holds the value decides, and a fork is opened by whoever forks.
+// A backend's fork of a device's session keeps the return_url it was made with, since the check
+// ran when the fork was made.
+func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsReturnURLWhenItIsContinuedLater() {
+	for end, ends := range s.endings() {
+		s.allowReturnURLs(listedReturnURL)
+		opened := s.openedWith(s.client, listedReturnURL)
+		fork := s.forkedFrom(s.serverClient.actingFor(s.client), opened)
+		s.Equal(listedReturnURL, s.heldSession(fork).Spec().ReturnURL, end)
+		s.allowReturnURLs("https://app.example/elsewhere")
+		ends(fork)
+
+		s.Equal(listedReturnURL, s.resumed(s.client, fork), end)
+	}
+}
+
+// A device's fork of a backend's session keeps the backend's return_url at the fork. The device
+// opened the fork, so a later continue needs an entry that matches it.
+func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAnUnlistedReturnURLWhenItIsContinuedLater() {
+	for end, ends := range s.endings() {
+		s.allowReturnURLs(listedReturnURL)
+		opened := s.openedWith(s.serverClient.actingFor(s.client), "https://unlisted.example/connected")
+		fork := s.forkedFrom(s.client, opened)
+		s.Equal("https://unlisted.example/connected", s.heldSession(fork).Spec().ReturnURL, end)
+		ends(fork)
+
+		s.Empty(s.resumed(s.client, fork), end)
+	}
+}
+
 func (s *AllowedReturnURLsSuite) TestASessionWithNoReturnURLHasNoneWhenCarriedOn() {
 	s.allowReturnURLs(listedReturnURL)
 	for way, carryOn := range s.carryOns(s.client) {
@@ -163,8 +193,26 @@ func (s *AllowedReturnURLsSuite) resumed(caller *testClient, id string) string {
 
 // forked is the return_url of the fork that caller makes of session id, with config when it is not nil.
 func (s *AllowedReturnURLsSuite) forked(caller *testClient, id string, config *string) string {
+	return s.heldSession(s.forkedWith(caller, id, config)).Spec().ReturnURL
+}
+
+// forkedFrom is the id of the fork that caller makes of session id.
+func (s *AllowedReturnURLsSuite) forkedFrom(caller *testClient, id string) string {
+	return s.forkedWith(caller, id, nil)
+}
+
+func (s *AllowedReturnURLsSuite) forkedWith(caller *testClient, id string, config *string) string {
 	var fork Session
 	s.Require().Equal(http.StatusCreated, caller.do(http.MethodPost, "/v1/agents/sessions/"+id+"/fork",
 		ForkSessionRequest{Messages: pointerTo(false), ConfigId: config}, &fork))
-	return s.heldSession(fork.Id).Spec().ReturnURL
+	return fork.Id
+}
+
+// endings are the ways a session ends before it is continued: stopped, so it is continued from its
+// row, or ended here, so it is from the spec it ran on.
+func (s *AllowedReturnURLsSuite) endings() map[string]func(id string) {
+	return map[string]func(id string){
+		"continued from its row":        s.stopped,
+		"continued after it ended here": s.endHere,
+	}
 }
