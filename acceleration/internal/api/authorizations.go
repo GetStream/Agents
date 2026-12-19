@@ -1074,6 +1074,31 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
+	var outcome string
+	// Only customer-client consents take the lock, so deleting that client cannot miss a new grant.
+	if sealed.Scheme == oauth2code.Name && oauth2code.UsesCustomerClient(sealed.State) {
+		err := s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, row.CustomerID, connection.ConnectorID, func() error {
+			outcome = s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
+			return nil
+		})
+		if err != nil {
+			s.logger.Error("could not lock the connector's OAuth client for a consent",
+				"connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
+			return consentFailed
+		}
+	} else {
+		outcome = s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
+	}
+	if outcome == consentConnected {
+		// Reconciling runs after unlocking because external MCP calls do not touch the OAuth client row.
+		s.reconcileMCPEvents(ctx, row.CustomerID, row.ConnectionID, sealed.ConnectorID)
+	}
+	return outcome
+}
+
+func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt,
+	query url.Values, connection store.ConnectorConnection, latest store.ConnectorDefinition,
+	manifest core.ResolvedManifest, scheme core.Scheme, ref core.ConnectionRef) string {
 	credentials, account, err := scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
 	var refused *oauth2code.AuthorizationError
 	if errors.As(err, &refused) && refused.Code == "access_denied" {
@@ -1174,21 +1199,6 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonConsent, committed.Revision, row.ID, change)
 	s.recordClient(ctx, connection.CustomerID, connection.ID, credentials)
-	// A reconnect brings back the MCP event subscriptions its bindings declare, as a validate
-	// does: one a disconnect or a long wait dropped is made again. The consent itself is done,
-	// so a failure here is logged and the next validate tries again.
-	if s.mcpEvents != nil {
-		connected, err := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
-		if err == nil {
-			err = s.mcpEvents.Reconcile(ctx, connected)
-		}
-		if errors.Is(err, store.ErrNoConnectorConnection) {
-			s.logger.Info("a connection was deleted while its consent finished, so its MCP events were not subscribed", "connection", row.ConnectionID,
-				"connector", sealed.ConnectorID)
-		} else if err != nil {
-			s.logger.Error("could not subscribe a reconnected connection's MCP events", "connection", row.ConnectionID, "error", err)
-		}
-	}
 	if previous.Credentials.Scheme != "" &&
 		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
 		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
@@ -1196,6 +1206,24 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.revokeAtProvider(ctx, connection, previous, "reconnect")
 	}
 	return consentConnected
+}
+
+// reconcileMCPEvents restores event subscriptions declared by a reconnected connection's bindings.
+// The consent itself is already committed, so a failure here is logged and the next validate retries.
+func (s *Server) reconcileMCPEvents(ctx context.Context, customerID, connectionID, connectorID string) {
+	if s.mcpEvents == nil {
+		return
+	}
+	connected, err := s.store.ConnectorConnections.Get(ctx, customerID, connectionID)
+	if err == nil {
+		err = s.mcpEvents.Reconcile(ctx, connected)
+	}
+	if errors.Is(err, store.ErrNoConnectorConnection) {
+		s.logger.Info("a connection was deleted while its consent finished, so its MCP events were not subscribed", "connection", connectionID,
+			"connector", connectorID)
+	} else if err != nil {
+		s.logger.Error("could not subscribe a reconnected connection's MCP events", "connection", connectionID, "error", err)
+	}
 }
 
 // ownerEmailRefusal is why a consent may not give a user-owned connection its first account

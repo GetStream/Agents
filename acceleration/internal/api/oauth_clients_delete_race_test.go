@@ -1,0 +1,303 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+func (s *AuthorizationsSuite) assertNonCustomerClientDeleteReturns404(registration core.ClientRegistrationMethod, providerAppID string) {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.connectedAppConnections(connector, 1)[0]
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		`UPDATE connector_oauth_clients SET registration = ?, provider_app_id = ? WHERE customer_id = ? AND connector_id = ?`,
+		registration, providerAppID, s.customerID(), connector)
+	s.Require().NoError(err)
+	var listQueries atomic.Int32
+	s.onQueryRead("cc.client_registration =", func(ctx context.Context) context.Context {
+		listQueries.Add(1)
+		return ctx
+	})
+
+	answer := s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+
+	s.Equal(http.StatusNotFound, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"not_found"`)
+	s.Contains(answer.Body.String(), `"no OAuth client is set for the connector with ID \"`+connector+`\""`)
+	s.Zero(listQueries.Load())
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+	var got StoredConnectorOAuthClient
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
+	s.Equal(ConnectorClientRegistrationMethod(registration), got.Registration)
+}
+
+func (s *AuthorizationsSuite) TestRemovingAManagedClientWithMatchingClientIDReturns404WithoutRevoking() {
+	s.assertNonCustomerClientDeleteReturns404(core.ClientManaged, "app-"+s.utils.uuid())
+}
+
+func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDReturns404WithoutRevoking() {
+	s.assertNonCustomerClientDeleteReturns404(core.ClientOperator, "")
+}
+
+// awaitOAuthClientWaiter waits until another session is retrying advisory lock 846.
+func (s *AuthorizationsSuite) awaitOAuthClientWaiter() {
+	s.Require().Eventually(func() bool {
+		var waiting bool
+		err := s.store.GlobalDB().QueryRowContext(context.Background(), `SELECT EXISTS (
+			SELECT 1 FROM pg_locks h JOIN pg_stat_activity a ON a.datname = current_database() AND a.pid <> h.pid
+			WHERE h.locktype = 'advisory' AND h.granted AND h.classid = 846 AND h.objsubid = 2
+				AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+				AND a.query = format('SELECT pg_try_advisory_lock((846)::integer, (%s)::integer)',
+					h.objid::bigint - CASE WHEN h.objid::bigint >= 2147483648 THEN 4294967296 ELSE 0 END))`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+func (s *AuthorizationsSuite) startedCallback(id string) (*browser, *url.URL) {
+	b := s.browser()
+	return b, s.consent(b.handOff(s.start(id)))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightConsentWithZeroGrantsAndRevokesIt() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	s.onQueryRead(`SET client_registration =`, func(ctx context.Context) context.Context {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+		return ctx
+	})
+	consentDone := make(chan string, 1)
+	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent did not reach recordClient")
+	}
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	s.awaitOAuthClientWaiter()
+	s.Empty(deleted)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	unblock()
+
+	s.Equal(s.landing(id, consentConnected), <-consentDone)
+	answer := <-deleted
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentConsentMidRevoke() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 1)
+	pending := s.appConnection(connector)
+	b, callback := s.startedCallback(pending)
+	beforeRevoke, beforeToken := s.provider.Hits(fakeprovider.PathRevoke), s.provider.Hits(fakeprovider.PathToken)
+	revokeEntered, releaseRevoke := make(chan struct{}), make(chan struct{})
+	var once, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(releaseRevoke) }) }
+	defer unblock()
+	s.provider.BeforeRevoke(func() {
+		once.Do(func() {
+			close(revokeEntered)
+			<-releaseRevoke
+		})
+	})
+	defer s.provider.BeforeRevoke(nil)
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	select {
+	case <-revokeEntered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+	consentDone := make(chan string, 1)
+	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
+	s.awaitOAuthClientWaiter()
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	unblock()
+
+	answer := <-deleted
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(s.landing(pending, consentFailed), <-consentDone)
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(pending).Status)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}
+
+func (s *AuthorizationsSuite) holdOAuthClientLock(connector string) func() {
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		err := s.store.ConnectorOAuthClients.WithOAuthClientLock(context.Background(), s.customerID(), connector, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+		s.NoError(err)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("could not acquire OAuth client lock")
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(release)
+			<-done
+		})
+	}
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientReturns503WhenOAuthClientLockTimesOut() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	s.boundForcedDelete(300 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	answer := s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+
+	s.Equal(http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
+	s.Len(s.giveUpLines(connector), 1)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerCancelsWaitingForOAuthClientLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	s.boundForcedDelete(time.Minute)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client") }()
+
+	s.awaitOAuthClientWaiter()
+	cancel()
+	select {
+	case answer := <-answered:
+		s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+		s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	case <-time.After(5 * time.Second):
+		s.FailNow("DELETE did not stop after caller canceled waiting for OAuth client lock")
+	}
+	s.Empty(s.giveUpLines(connector))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}
+
+// Control test: a non-customer (operator) consent completes without taking advisory lock 846.
+func (s *AuthorizationsSuite) TestOperatorConsentDoesNotTakeOAuthClientLock() {
+	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, "")
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	select {
+	case location := <-done:
+		s.Equal(s.landing(id, consentConnected), location)
+	case <-time.After(5 * time.Second):
+		s.FailNow("operator consent unexpectedly waited for OAuth client lock")
+	}
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentFailsWithoutExchangingWhenCanceledWaitingForLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	beforeToken := s.provider.Hits(fakeprovider.PathToken)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, callback.String(), nil)
+	for _, cookie := range b.jar.Cookies(callback) {
+		req.AddCookie(cookie)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.server.Config.Handler.ServeHTTP(rec, req)
+		answered <- rec
+	}()
+
+	s.awaitOAuthClientWaiter()
+	cancel()
+	select {
+	case rec := <-answered:
+		s.Equal(http.StatusFound, rec.Code)
+		s.Equal(s.landing(id, consentFailed), rec.Header().Get("Location"))
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent did not fail after caller canceled waiting for OAuth client lock")
+	}
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerDeadlineExpiresWaitingForLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	s.boundForcedDelete(time.Minute)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	answer := s.deleteWithin(ctx, "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Empty(s.giveUpLines(connector))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerDeadlineExpiresListingGrants() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	s.connectedAppConnections(connector, 1)
+	s.boundForcedDelete(time.Minute)
+	s.onQueryRead("cc.client_registration =", func(ctx context.Context) context.Context {
+		<-ctx.Done()
+		return ctx
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	answer := s.deleteWithin(ctx, "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Empty(s.giveUpLines(connector))
+	s.onQueryRead("", nil)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}

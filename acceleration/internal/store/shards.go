@@ -69,7 +69,11 @@ func OpenShards(options Options) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	s := &Store{global: db, shard: db, locks: locks,
+	clientLocks, err := connect(options.DSN, locksConns)
+	if err != nil {
+		return nil, errors.Join(err, locks.Close(), db.Close())
+	}
+	s := &Store{global: db, shard: db, locks: locks, clientLocks: clientLocks,
 		globalDSN: cmp.Or(options.MigrateDSN, options.DSN), shardDSN: cmp.Or(options.MigrateDSN, options.DSN),
 		retries: make(chan struct{}, forgetSlots), lost: make(chan struct{}, forgetSlots), polls: make(chan struct{}, pollSlots), writeTimeout: cmp.Or(options.writeTimeout, writeTimeout)}
 	s.closing, s.stop = context.WithCancel(context.Background())

@@ -765,3 +765,49 @@ func (s *StoreSuite) TestALockCutByItsDeadlineBeforeTheContextSaysSoFailsWithThe
 	s.ErrorIs(locked(warm), context.DeadlineExceeded, "a pg_try_advisory_lock cut by the deadline")
 	s.assertNothingIsHeld(warm)
 }
+
+func (s *StoreSuite) TestFourOAuthClientLocksAcquiringCredentialLocksDoNotDeadlock() {
+	router := s.router()
+	ready := make(chan struct{}, lockConnsPerCustomer)
+	release := make(chan struct{})
+	done := make(chan error, lockConnsPerCustomer)
+	for i := range lockConnsPerCustomer {
+		conn := s.connection("acme-app", nil)
+		connector := "conn-" + string(rune('a'+i))
+		go func() {
+			done <- router.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", connector, func() error {
+				ready <- struct{}{}
+				<-release
+				return router.ConnectorConnections.WithLocked(s.ctx, "acme-app", conn.ID,
+					func(*ConnectorConnection, func() error) (bool, error) { return false, nil })
+			})
+		}()
+	}
+	for range lockConnsPerCustomer {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			s.FailNow("four OAuth client locks did not enter concurrently")
+		}
+	}
+	s.Equal(lockConnsPerCustomer, router.clientLocks.Stats().InUse)
+	s.Zero(router.locks.Stats().InUse)
+	close(release)
+	for range lockConnsPerCustomer {
+		select {
+		case err := <-done:
+			s.Require().NoError(err)
+		case <-time.After(5 * time.Second):
+			s.FailNow("OAuth client locks deadlocked acquiring credential locks")
+		}
+	}
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
+	s.Zero(router.lockSlots.callersOf("acme-app"))
+	s.Zero(router.clientLocks.Stats().InUse)
+	s.Zero(router.locks.Stats().InUse)
+}
+
+func (s *StoreSuite) TestOAuthClientLockRequiresCustomerAndConnector() {
+	s.Error(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "", "github", func() error { return nil }))
+	s.Error(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "", func() error { return nil }))
+}

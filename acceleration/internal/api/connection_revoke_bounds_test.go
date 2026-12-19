@@ -328,8 +328,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 		answer = s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
 	})
 
-	s.Require().Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Require().Equal(http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.Equal(int64(1), reads, "only revision 1 should query connector_definitions before the timeout stops the loop")
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	for _, id := range ids {
@@ -378,8 +379,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 
 	answer := s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
 
-	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	mu.Lock()
 	gotListOK, gotReadsOK := listOK, readsOK
 	gotListDeadline, gotReadsDeadline := listDeadline, readsDeadline
@@ -425,8 +427,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantListing
 
 	answer := s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
 
-	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.onQueryRead("", nil)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }

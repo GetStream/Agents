@@ -87,10 +87,32 @@ type ConnectorOAuthClient struct {
 	UpdatedAt                   time.Time `bun:"updated_at,notnull"`
 }
 
+// oauthClientLockNamespace is the first key of the two-integer advisory lock that serializes
+// customer OAuth client deletes with concurrent consents for the same customer and connector.
+// Its value differs from credentialLockNamespace (839), providerAppLockNamespace (872), and
+// settleLockNamespace (3659), and the change feed reaches it only past 846 << 32 changes.
+const oauthClientLockNamespace int32 = 846
+
 // ConnectorOAuthClients are the OAuth clients customers registered in advance, one per
 // customer and connector.
 type ConnectorOAuthClients struct {
 	store *Store
+}
+
+// WithOAuthClientLock runs fn while this router holds the session-level advisory lock on the
+// customer's OAuth client for the connector, so a delete cannot miss a concurrent consent.
+// It uses clientLocks because fn may acquire credential locks, and fn must not take this lock again.
+func (r *ConnectorOAuthClients) WithOAuthClientLock(ctx context.Context, customerID, connectorID string, fn func() error) error {
+	if customerID == "" || connectorID == "" {
+		return stack.Wrap(errors.New("store: a customer and a connector id are required"))
+	}
+	_, unlock, err := r.store.acquireAdvisoryLock(ctx, r.store.clientLocks, &r.store.clientLockSlots,
+		customerID, oauthClientLockNamespace, credentialLockKey(customerID, connectorID))
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	defer unlock()
+	return fn()
 }
 
 // Upsert stores the customer's client for the connector, replacing the one

@@ -145,7 +145,11 @@ func (s *Store) withCredentialLock(ctx context.Context, customerID, id string, f
 // the slot back. namespace is the first key of the two (credentialLockNamespace,
 // providerAppLockNamespace).
 func (s *Store) acquireCredentialLock(ctx context.Context, customerID string, namespace, key int32) (bun.Conn, func(), error) {
-	leave, err := s.lockSlots.take(ctx, customerID)
+	return s.acquireAdvisoryLock(ctx, s.locks, &s.lockSlots, customerID, namespace, key)
+}
+
+func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *lockSlots, customerID string, namespace, key int32) (bun.Conn, func(), error) {
+	leave, err := slots.take(ctx, customerID)
 	if err != nil {
 		return bun.Conn{}, nil, fmt.Errorf("store: wait for a customer's credential lock slot: %w", err)
 	}
@@ -155,7 +159,7 @@ func (s *Store) acquireCredentialLock(ctx context.Context, customerID string, na
 			leave()
 		}
 	}()
-	conn, err := s.tryCredentialLock(ctx, namespace, key)
+	conn, err := s.tryCredentialLock(ctx, locks, namespace, key)
 	if err != nil {
 		return bun.Conn{}, nil, err
 	}
@@ -178,10 +182,10 @@ func (s *Store) acquireCredentialLock(ctx context.Context, customerID string, na
 // of the connection only at the next interaction with the socket"
 // (https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL),
 // so the wait would stay queued. The cost is that waiters are not served in order.
-func (s *Store) tryCredentialLock(ctx context.Context, namespace, key int32) (bun.Conn, error) {
+func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace, key int32) (bun.Conn, error) {
 	pause := credentialRetryFirst
 	for {
-		conn, err := s.locks.Conn(ctx)
+		conn, err := locks.Conn(ctx)
 		if err != nil {
 			return bun.Conn{}, fmt.Errorf("store: credential lock connection: %w", err)
 		}
