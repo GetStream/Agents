@@ -334,19 +334,24 @@ func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenWhoseEverySaveFailsI
 	s.Less(took, 2*time.Second, "the saves wait for nothing beside the two pauses")
 	s.Equal(http.StatusInternalServerError, status)
 	s.Equal("something went wrong", failure)
+	s.assertLostConfigTokenLogged(logged, 3)
+	s.False(strings.Contains(s.logged.String(), given), "nor the refresh token the call sent")
+}
+
+func (s *ConnectorProviderAppsSuite) assertLostConfigTokenLogged(loggedBefore, attempts int) {
+	s.T().Helper()
 	lost := linesWith(s.logged, configTokenLost)
-	s.Require().Len(lost, logged+1, "one error for the pair, not one for each save")
+	s.Require().Len(lost, loggedBefore+1, "one error for the pair, not one for each save")
 	line := lost[len(lost)-1]
 	s.Contains(line, "level=ERROR")
 	s.Contains(line, s.customerID())
 	s.Contains(line, "slack_bot")
-	s.Contains(line, "attempts=3")
+	s.Contains(line, fmt.Sprintf("attempts=%d", attempts))
 	s.Equal([]string{"time", "level", "msg", "app_id", "connector", "attempts", "error"}, logAttributes(line),
 		"no field beside these, so none can hold the sealed pair or a token")
 	// The router's logger masks a Slack token as [redacted], so a token the line held would show as that.
 	s.NotContains(line, "[redacted]", "neither the configuration token nor its refresh token is logged")
 	s.False(strings.Contains(s.logged.String(), "xoxe"), "nor in the clear")
-	s.False(strings.Contains(s.logged.String(), given), "nor the refresh token the call sent")
 }
 
 func (s *ConnectorProviderAppsSuite) TestARotatedConfigTokenThatPostgresRefusesIsNotSavedAgain() {
@@ -876,33 +881,71 @@ func (s *ConnectorProviderAppsSuite) TestRotatingTheConfigTokenTimesOutAtForcedD
 	s.ErrorIs(err, store.ErrNoConnectorConfigToken)
 }
 
-func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenSharesAndHonorsForcedDeleteWait() {
+func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenGivesSealingItsOwnBudgetAfterSlowRotation() {
 	s.create("Acme")
 	s.expireConfigToken()
-	keys, _ := s.holdUnwrap(s.customerID())
+	rotations := s.slack.ConfigTokenRotations()
+	keys, release := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
 	s.boundProviderAppWait(providerAppTestWait)
 	var rotate deadlineProbe
-	var rotateDone atomic.Int64
+	var releaseOnce sync.Once
+	released := make(chan struct{})
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
 			rotate.check(r.Context(), nil, false)
-			time.Sleep(providerAppTestWait / 2)
+			time.Sleep(providerAppTestWait * 3 / 4)
 			resp, err := base.RoundTrip(r)
-			rotateDone.Store(time.Now().UnixNano())
+			releaseOnce.Do(func() {
+				go func() {
+					defer close(released)
+					time.Sleep(providerAppTestWait / 2)
+					release()
+				}()
+			})
 			return resp, err
 		}
 		return base.RoundTrip(r)
 	})
 
-	answer, took := s.serveProviderAppWithin(context.Background(), http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, providerAppWaitCap)
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, providerAppWaitCap)
+	select {
+	case <-released:
+	case <-time.After(providerAppWaitCap):
+		s.FailNow("sealing release did not finish")
+	}
+
+	s.Equal(http.StatusOK, answer.Code, answer.Body.String())
+	s.requireDetached(&rotate)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, nil))
+	s.Equal(rotations+1, s.slack.ConfigTokenRotations(), "the rotated token was saved after a slow rotation")
+}
+
+func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtForcedDeleteWaitAndLogsLostToken() {
+	s.create("Acme")
+	s.expireConfigToken()
+	keys, _ := s.holdUnwrap(s.customerID())
+	s.useConnectorDataKeys(keys)
+	s.boundProviderAppWait(providerAppTestWait)
+	logged := len(linesWith(s.logged, configTokenLost))
+	var rotateDone atomic.Pointer[time.Time]
+	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
+			resp, err := base.RoundTrip(r)
+			done := time.Now()
+			rotateDone.Store(&done)
+			return resp, err
+		}
+		return base.RoundTrip(r)
+	})
+
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	s.requireDetached(&rotate)
-	s.GreaterOrEqual(took, providerAppTestWait)
-	s.Require().NotZero(rotateDone.Load())
-	sealWait := time.Since(time.Unix(0, rotateDone.Load()))
-	s.Less(sealWait, providerAppTestWait-50*time.Millisecond, "seal shares the deadline left after rotation")
+	done := rotateDone.Load()
+	s.Require().NotNil(done)
+	s.GreaterOrEqual(time.Since(*done), providerAppTestWait)
+	s.assertLostConfigTokenLogged(logged, 0)
 }
 
 type deadlineProbe struct {

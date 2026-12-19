@@ -589,9 +589,9 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 		}
 		refresh = opened.RefreshToken
 	}
-	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
-	defer cancel()
-	rotated, err := s.slackApps.Rotate(detached, refresh)
+	rotateCtx, cancelRotate := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+	defer cancelRotate()
+	rotated, err := s.slackApps.Rotate(rotateCtx, refresh)
 	if errors.Is(err, slackapps.ErrInvalidRefreshToken) {
 		if sent != "" {
 			return "", invalidRequest("Slack refused config_refresh_token: set the refresh token of an app configuration token from the app settings of Slack")
@@ -605,15 +605,17 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 	if err != nil {
 		return "", stack.Wrap(err)
 	}
-	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(detached, s.connectorSecrets, s.connectorDataKeys,
+	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+	defer cancelSave()
+	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(saveCtx, s.connectorSecrets, s.connectorDataKeys,
 		newConfigTokenRecord(customerID, connectorID), string(blob), configTokenAAD(customerID, connectorID))
-	if err != nil {
-		return "", err
+	attempts := 0
+	if err == nil {
+		attempts, err = s.saveConfigToken(saveCtx, &store.ConnectorConfigToken{
+			CustomerID: customerID, ConnectorID: connectorID,
+			TokensSealed: sealed, KEKVersion: kekVersion, TokensDataKeyVersion: dataKeyVersion, ExpiresAt: rotated.ExpiresAt,
+		})
 	}
-	attempts, err := s.saveConfigToken(detached, &store.ConnectorConfigToken{
-		CustomerID: customerID, ConnectorID: connectorID,
-		TokensSealed: sealed, KEKVersion: kekVersion, TokensDataKeyVersion: dataKeyVersion, ExpiresAt: rotated.ExpiresAt,
-	})
 	if err != nil {
 		s.logger.Error("could not save a rotated app configuration token; its customer must send a new config_refresh_token",
 			"app_id", customerID, "connector", connectorID, "attempts", attempts, "error", err)
