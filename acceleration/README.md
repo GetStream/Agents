@@ -881,8 +881,9 @@ most 250 ms for its balance, so its balance and its tier's limits apply to that 
 the read does not land in time, a tier this router knows to fail closed refuses work that costs
 money at once, and any other tier is admitted. The router reads every tier's fail mode from the
 usage service when it starts and every 5 s after, so it knows each tier from the first call.
-While it cannot read them, it knows only the tiers of the balances it has read. Later calls do
-not wait for that read again.
+While it cannot read them, it knows only the tiers that have a row of their own and whose
+balances it has read. An organization with no tier, or on a tier with no row, then counts as on
+a tier that fails closed. Later calls do not wait for that read again.
 Once an organization has gone a minute without a read, its tier's `fail_mode` decides: a
 closed tier refuses work that costs money until the balance can be read, an open one is
 admitted on the last read. The customer's limits are read before the first admission that

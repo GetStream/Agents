@@ -213,8 +213,9 @@ type money struct {
 	// holdOf is the account each hold is kept under, by usage id, so an ack naming another
 	// organization still finds it.
 	holdOf map[uuid.UUID]string
-	// failModes holds each tier's fail mode, from the last tier list or the last standing that
-	// named the tier. It answers for an organization whose balance has not been read yet.
+	// failModes holds each tier's fail mode, from the last tier list or a standing that landed
+	// after it. A standing of a tier with no row writes the default tier's entry and removes the
+	// tier's own. It answers for an organization whose balance has not been read yet.
 	failModes map[string]usage.FailMode
 	// failModeAt is when a standing last wrote each tier's fail mode, so a tier list read before
 	// that does not overwrite the newer mode.
