@@ -532,6 +532,18 @@ func (s *ConnectorProviderAppsSuite) TestDeletingWithoutClientOrConfigTokenIsNot
 	s.Equal(managedAppNotFoundDetail("slack_bot"), failure)
 }
 
+func (s *ConnectorProviderAppsSuite) TestDeletingWhenOAuthClientLookupFailsReturnsInternalErrorAndKeepsConfigToken() {
+	s.seedConfigToken()
+	s.failFirstQueries(providerAppGetClient, 1)
+
+	status, failure := s.serverClient.failureDetail(http.MethodDelete, providerAppPath("slack_bot"), nil)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalFailure, failure)
+	_, err := s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
+	s.NoError(err)
+}
+
 func (s *ConnectorProviderAppsSuite) TestFailedOrphanDeleteOnConflictReturnsConflictAndLogsError() {
 	before := len(s.slack.SlackApps())
 	given := s.slack.NewConfigToken()
@@ -923,6 +935,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBu
 }
 
 const (
+	providerAppGetClient    = `SELECT "coc"."customer_id"`
 	providerAppDeleteClient = `DELETE FROM "connector_oauth_clients"`
 	providerAppDeleteToken  = `DELETE FROM "connector_config_tokens"`
 )
