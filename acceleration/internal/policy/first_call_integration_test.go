@@ -426,8 +426,7 @@ func (s *PolicySuite) TestADefaultTierStandingThatLandsAfterTheTiersWereReadCoun
 	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
 	s.learnTier(enforcer, usage.DefaultTier, usage.FailClosed)
 
-	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits, "no tier")
-	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
+	s.refusedWithNoTierAndOnTheDefaultTier(enforcer)
 }
 
 // A standing of the default tier that lands while the tier list is read is newer than the list, so
@@ -440,8 +439,7 @@ func (s *PolicySuite) TestADefaultTierStandingThatLandsWhileTheTiersAreReadCount
 	s.learnTier(enforcer, usage.DefaultTier, usage.FailClosed)
 	land()
 
-	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits, "no tier")
-	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
+	s.refusedWithNoTierAndOnTheDefaultTier(enforcer)
 }
 
 // A tier list read after a standing of the default tier landed is the newer, so its default row
@@ -453,6 +451,12 @@ func (s *PolicySuite) TestTheTiersReadAfterADefaultTierStandingLandedCountForNoT
 	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
 	enforcer.money.tiersPass(s.ctx)
 
+	s.refusedWithNoTierAndOnTheDefaultTier(enforcer)
+}
+
+// refusedWithNoTierAndOnTheDefaultTier checks that a cold first call is refused at once both for an
+// organization with no tier and for one on the default tier.
+func (s *PolicySuite) refusedWithNoTierAndOnTheDefaultTier(enforcer *reading) {
 	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits, "no tier")
 	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
 }
