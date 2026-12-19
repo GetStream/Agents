@@ -74,8 +74,8 @@ func LoggedBody(body string) string {
 	return quote.CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
 }
 
-// anyURL matches a scheme:// URL (RFC 3986 section 3.1) until whitespace or an unescaped quote,
-// because a quoted URL error escapes internal quotes as \" and backslashes as \\.
+// anyURL matches a scheme:// URL up to whitespace or an unescaped quote, because quoted
+// error strings escape inner quotes as \" and backslashes as \\.
 var anyURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://(?:\\[^\s]|[^\s"\\])+`)
 
 // KeepHosts is text with every scheme:// URL in it kept to its scheme and host, since a URL's
