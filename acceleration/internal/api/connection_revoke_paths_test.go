@@ -218,8 +218,8 @@ func (s *AuthorizationsSuite) TestAFirstConnectRevokesNothing() {
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
-// As a control without revoke_on_delete, a reconnect sends no revoke request, skips the extra
-// definition read inside revokeAtProvider, and leaves the replaced grant working.
+// A reconnect without revoke_on_delete skips revokeAtProvider to avoid an extra definition read.
+// The replaced grant stays valid without a revoke request.
 func (s *AuthorizationsSuite) TestAReconnectWithoutTheOptInLeavesTheReplacedGrantAtTheProvider() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.connect(id)
@@ -563,9 +563,8 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsFirstTimeRevokesNothing() {
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
-// As a control without revoke_on_delete, replacing credentials through PUT .../credentials sends
-// no revoke request, skips the extra definition read inside revokeAtProvider, and leaves the
-// replaced grant renewable.
+// PUT .../credentials without revoke_on_delete skips revokeAtProvider to avoid an extra
+// definition read. The replaced grant stays valid without a revoke request.
 func (s *AuthorizationsSuite) TestPuttingCredentialsWithoutOptInLeavesTheReplacedGrantAtTheProvider() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.connect(id)
@@ -1165,8 +1164,8 @@ func (s *AuthorizationsSuite) issueOAuthPair() (access, refresh string) {
 	return access, refresh
 }
 
-// When a slow revoke runs past the caller's request deadline during PUT .../credentials, the
-// router still returns 200 with the updated connection and revokes the previous grant.
+// Reading the connection before revoking lets PUT .../credentials return 200 even if a slow revoke
+// outlasts the request deadline. The detached revoke still ends the replaced grant.
 func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseSlowRevokeOutlastsDeadlineReturns200() {
 	reached := make(chan struct{})
 	callerDone := make(chan struct{})
@@ -1228,8 +1227,8 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseSlowRevokeOutlastsDeadl
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
-// When reading the updated connection fails after PUT .../credentials committed, the router
-// returns 500 and still revokes the replaced grant.
+// If reading the updated connection fails after PUT .../credentials commits, the router returns 500.
+// The router still revokes the replaced grant because the new credentials are already saved.
 func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseGetConnectionFailsStillRevokesPreviousGrant() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)

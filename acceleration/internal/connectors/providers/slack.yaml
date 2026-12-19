@@ -65,9 +65,8 @@ endpoints:
   # [mcp]; [proto]:10-11
   authorize: https://slack.com/oauth/v2_user/authorize
   token: https://slack.com/api/oauth.v2.user.access
-  # [revoke] lists auth.revoke as GET; a live POST form probe (2026-12-18T21:32:55Z) got HTTP 200
-  # {"ok":false,"error":"invalid_auth"}. We have not checked live rotating user access tokens
-  # (xoxe.xoxp-...) or whether Slack emits tokens_revoked for that call. # unverified
+  # Slack's doc ([revoke]) lists GET, though a 2026-12-18 POST probe got HTTP 200 invalid_auth.
+  # Live rotating user tokens (xoxe.xoxp-...) and tokens_revoked emission remain # unverified.
   revoke: https://slack.com/api/auth.revoke
   # [mcp]; [proto]:6
   mcp: https://mcp.slack.com/mcp
