@@ -31,6 +31,18 @@ var ErrRateLimited = errors.New("decisionmodel: the provider is rate limiting")
 // moving a model, or not reached at all.
 var ErrUnavailable = errors.New("decisionmodel: the provider is unavailable")
 
+// StatusOf is the HTTP status a provider's API refused a request with, 0 for an error that
+// carries none.
+func StatusOf(err error) int {
+	if refused, ok := errors.AsType[interface {
+		error
+		HTTPStatus() int
+	}](err); ok {
+		return refused.HTTPStatus()
+	}
+	return 0
+}
+
 // QuestionType is the shape of the answer a question asks for.
 type QuestionType string
 

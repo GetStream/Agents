@@ -62,6 +62,9 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s: the API returned %d: %s", e.Provider, e.StatusCode, e.Body)
 }
 
+// HTTPStatus is the status the API answered with, for decisionmodel.StatusOf.
+func (e *StatusError) HTTPStatus() int { return e.StatusCode }
+
 // Unwrap says which of decisionmodel's failures this is, so a caller can back off without
 // knowing a vendor's status codes. A status that is neither is the request's own fault.
 func (e *StatusError) Unwrap() error {

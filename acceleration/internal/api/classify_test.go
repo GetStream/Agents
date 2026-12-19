@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,10 +21,17 @@ import (
 // back, which classifier answers, and what a question nothing can answer is refused with.
 type ClassifySuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestClassifySuite(t *testing.T) {
 	runSuite(t, new(ClassifySuite))
+}
+
+func (s *ClassifySuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ClassifySuite) SetupTest() {
@@ -160,6 +168,23 @@ func (s *ClassifySuite) TestAFailedJudgementIsAnErrorRatherThanAnEmptyAnswer() {
 
 	s.Equal(http.StatusInternalServerError, status)
 	s.Equal(internalError().Message, failure)
+}
+
+// The answer is the same internal error, so the log is where support finds which vendor said no.
+func (s *ClassifySuite) TestAClassifierThatRefusesIsLoggedWithWhoRefusedAndWhy() {
+	status, _ := s.refused(s.allThree("bad request"))
+	s.Require().Equal(http.StatusInternalServerError, status)
+
+	var failed string
+	for _, line := range strings.Split(s.logged.String(), "\n") {
+		if strings.Contains(line, "a classifier failed") && strings.Contains(line, "vendor_status=400") {
+			failed = line
+		}
+	}
+	s.Require().NotEmpty(failed, s.logged.String())
+	s.Contains(failed, "provider=quick")
+	s.Contains(failed, "model=judge")
+	s.Contains(failed, "the prompt is too long")
 }
 
 func (s *ClassifySuite) TestAClassifierAskedTooOftenSaysToComeBack() {
