@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -178,6 +179,44 @@ func (s *LoggedDescriptionSuite) TestADescriptionOf256BytesIsKeptWhole() {
 
 func (s *LoggedDescriptionSuite) TestACompleteTextEndingWithASecretPrefixIsKept() {
 	s.Equal("prefix abcd", core.LoggedDescription("prefix abcd", "abcd/ef"))
+}
+
+func (s *LoggedDescriptionSuite) TestLoggedDescriptionSkipsOversizedSecretsWithLowAllocations() {
+	slash100K := strings.Repeat("/", 100_000)
+
+	emptyAllocs := testing.AllocsPerRun(10, func() {
+		s.Empty(core.LoggedDescription("", slash100K))
+	})
+	s.Zero(emptyAllocs)
+
+	deniedAllocs := testing.AllocsPerRun(10, func() {
+		s.Equal("denied", core.LoggedDescription("denied", slash100K))
+	})
+	s.Less(deniedAllocs, float64(10))
+
+	longText := strings.Repeat("a", 100_000)
+	slash40K := strings.Repeat("/", 40_000)
+	// When the secret fits in text (40 KB <= 100 KB) but its URL-escaped form does not
+	// (120 KB > 100 KB), skip double-escaping so allocations stay well below 10 MB.
+	bytes40K := measureAllocBytes(func() {
+		_ = core.LoggedDescription(longText, slash40K)
+	})
+	s.Less(bytes40K, uint64(2<<20))
+
+	slash20K := strings.Repeat("/", 20_000)
+	bytes20K := measureAllocBytes(func() {
+		_ = core.LoggedDescription(longText, slash20K)
+	})
+	s.Less(bytes20K, uint64(3<<20))
+}
+
+func measureAllocBytes(fn func()) uint64 {
+	fn()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
 }
 
 // LoggedMessageSuite is what a log line says of the error a call returned (LoggedMessage,

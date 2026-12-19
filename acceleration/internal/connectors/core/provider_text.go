@@ -23,7 +23,10 @@ const DescriptionBytes = 256
 // Example: "refresh token rt-1 revoked, see https://idp.example/e?t=rt-1" with secret rt-1 is
 // "refresh token [redacted] revoked, see https://idp.example".
 func LoggedDescription(text string, secrets ...string) string {
-	return quote.CutAtRune(KeepHosts(redactionFrom(secrets).apply(text, true)), DescriptionBytes)
+	if text == "" {
+		return ""
+	}
+	return quote.CutAtRune(KeepHosts(redactionFromMax(secrets, len(text)).apply(text, true)), DescriptionBytes)
 }
 
 // MessageBytes bounds provider_message on a log line (LoggedMessage): 1 KiB, the ticket's choice
