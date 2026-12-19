@@ -1078,3 +1078,41 @@ func (s *AuthorizationsSuite) TestCustomerConsentReleasesOAuthClientLockBeforeMC
 	}
 	s.Equal(1, s.mcpEventSubscriptionCount(id))
 }
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANewerGrantWhenSameIDClientWasRotated() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstRevoke()
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
+		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: "rotated-" + s.utils.uuid()}, nil))
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: ids[0]}
+	s.Require().NoError(s.router.credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		state.ConnectedAt = time.Now().UTC().Add(time.Minute)
+		return true, nil
+	}))
+	unblock()
+
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not finish after releasing revoke")
+	}
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
+}
