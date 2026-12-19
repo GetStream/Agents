@@ -177,8 +177,8 @@ Before judging a change, read the skill for the area it touches: the `go` skill
   empty database. Flag a lock or rewrite of a large table and a down migration that loses data.
 - **Plugins.** A `plugins/*/pyproject.toml` must keep `packages = ["vision_agents"]` and
   `readme = "README.md"`.
-- **Docs.** A PR that changes `acceleration/api/openapi.yaml`, a built-in connector in
-  `acceleration/internal/connectors/providers/` or a model in `acceleration/internal/routing/router.yaml`
+- **Docs.** A PR that changes `acceleration/api/openapi.yaml`, a built-in connector manifest in
+  `acceleration/internal/connectors/providers/*.yaml` or a model in `acceleration/internal/routing/router.yaml`
   needs a `Docs:` line in its description (the Docs section of `.claude/skills/pr/SKILL.md`). A
   missing line is a finding even before the `Docs link` check has run. So is a `Docs: not needed`
   whose reason does not hold: an operation, a field, a connector or a model a page documents
