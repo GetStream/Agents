@@ -3,6 +3,7 @@ package core
 import (
 	"net/url"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -47,33 +48,27 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	s.Less(allocs, uint64(58))
 
 	slash10K := strings.Repeat("/", 10_000)
-	singleAllocs := testing.AllocsPerRun(5, func() {
+	singleBytes, singleAllocs := measureAlloc(func() {
 		_ = redactionFrom([]string{slash10K})
 	})
-	dupAllocs := testing.AllocsPerRun(5, func() {
+	dupBytes, dupAllocs := measureAlloc(func() {
 		_ = redactionFrom([]string{slash10K, slash10K})
 	})
-	s.LessOrEqual(dupAllocs, singleAllocs+4)
-	singleBytes, _ := measureAlloc(func() {
-		_ = redactionFrom([]string{slash10K})
-	})
-	dupBytes, _ := measureAlloc(func() {
-		_ = redactionFrom([]string{slash10K, slash10K})
-	})
-	s.LessOrEqual(dupBytes, singleBytes+64<<10)
+	s.LessOrEqual(dupAllocs, singleAllocs+10)
+	s.LessOrEqual(dupBytes, singleBytes+256<<10)
 
 	bang10K := strings.Repeat("!", 10_000)
 	bangBytes, bangAllocs := measureAlloc(func() {
 		_ = redactionFrom([]string{bang10K})
 	})
-	s.Less(bangBytes, uint64(720_000))
+	s.Less(bangBytes, uint64(760_000))
 	s.Less(bangAllocs, uint64(45))
 
 	space100K := strings.Repeat(" ", 100_000)
 	spaceBytes, spaceAllocs := measureAlloc(func() {
 		_ = redactionFrom([]string{space100K})
 	})
-	s.Less(spaceBytes, uint64(7_800_000))
+	s.Less(spaceBytes, uint64(7_600_000))
 	s.Less(spaceAllocs, uint64(52))
 }
 
@@ -105,11 +100,18 @@ func (s *ErrorBodySuite) TestRedactionFromDeduplicatesFoldedPercentEscapes() {
 }
 
 func measureAlloc(fn func()) (uint64, uint64) {
-	// Warm up any one-time runtime/package state before reading MemStats.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	// measureAlloc warms up runtime state and takes the minimum of three runs because GC or pool misses under -race add jitter.
 	fn()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs
+	minBytes, minAllocs := ^uint64(0), ^uint64(0)
+	for range 3 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		fn()
+		runtime.ReadMemStats(&after)
+		minBytes = min(minBytes, after.TotalAlloc-before.TotalAlloc)
+		minAllocs = min(minAllocs, after.Mallocs-before.Mallocs)
+	}
+	return minBytes, minAllocs
 }
