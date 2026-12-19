@@ -55,9 +55,11 @@ const (
 // (72 total); idle ones close after 5 minutes (connect). A choice, not measured.
 const lockConns = 16
 
-// lockConnsPerCustomer is how many lock pool connections one customer's locks, credential and
-// provider app ones together, hold at once; one more of that customer's waits, holding no
-// connection, until one of them is given back or its own context ends. A customer decides
+// lockConnsPerCustomer is how many lock pool connections one customer's locks hold at once in
+// each pool: Store.lockSlots caps credential and provider app locks together on Store.locks,
+// and Store.clientLockSlots applies the same cap of 4 independently to OAuth client locks on
+// Store.clientLocks. One more of that customer's waits, holding no connection, until one of
+// them is given back or its own context ends. A customer decides
 // how long its refreshes take: a custom connector names its own token endpoint
 // (oauth2code/discovery.go), which may answer each token request just inside
 // connectorHTTPTimeout (10 s, cmd/router/main.go) for as long as retrieveTimeout (30 s,
