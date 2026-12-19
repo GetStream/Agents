@@ -592,8 +592,8 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 		return nil, errNoConnectors
 	}
 	sent := request.Body
-	// kept is the revision whose endpoint the update keeps, 0 when the caller sent one.
-	kept := 0
+	// kept is the row whose endpoint the update keeps, the zero value when the caller sent one.
+	var kept store.KeptRevision
 	if sent.Endpoint == "" && sent.HTTP == nil {
 		// The router never shows the endpoint, so an update that leaves it out keeps the stored one.
 		latest, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, sent.ID)
@@ -601,9 +601,9 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 			return nil, err
 		}
 		sent.Endpoint = latest.Manifest.Endpoints[core.SourceKindMCP]
-		kept = latest.Revision
+		kept = store.KeptRevision{Revision: latest.Revision, CreatedAt: latest.CreatedAt}
 	}
-	manifest, err := s.customManifest(ctx, sent, kept > 0)
+	manifest, err := s.customManifest(ctx, sent, kept.Revision > 0)
 	var storedRefused storedEndpointRefused
 	if errors.As(err, &storedRefused) {
 		return nil, invalidRequest(err.Error()).WithExceptionFields(map[string]string{endpointField: err.Error()})
@@ -615,7 +615,7 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 		return nil, invalidRequest(fmt.Sprintf("the ID %q is reserved", store.StreamSource))
 	}
 	// A kept endpoint is the stored one, so there is no new endpoint to try.
-	if kept == 0 {
+	if kept.Revision == 0 {
 		if err := s.tryNewEndpoint(ctx, customerID, manifest); err != nil {
 			return nil, err
 		}

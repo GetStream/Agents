@@ -665,7 +665,7 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteIsACo
 }
 
 // TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateIsAConflict: a connector created again
-// starts at revision 1, as the deleted one did. Its new endpoint still tells it apart.
+// starts at revision 1, as the deleted one did. Its other endpoint tells it apart as well.
 func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateIsAConflict() {
 	id := s.connector(countedEndpoint)
 	deleted, created := new(int), new(int)
@@ -684,9 +684,9 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndAN
 	s.Equal(movedEndpoint, s.storedEndpoint(id))
 }
 
-// TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateAtTheSameEndpointIsStored: the new connector
-// has the endpoint the update kept, so the update does what the caller meant and is stored on it.
-func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateAtTheSameEndpointIsStored() {
+// TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateAtTheSameEndpointIsAConflict: the new
+// connector is not the one the update read, even at the same URL and at the same revision number.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndANewCreateAtTheSameEndpointIsAConflict() {
 	id := s.connector(countedEndpoint)
 	deleted, created := new(int), new(int)
 	s.between(id, func() {
@@ -694,14 +694,42 @@ func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndAN
 		*created = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, countedEndpoint), nil)
 	})
 
-	var updated Connector
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.describedWithoutEndpoint(id), &updated))
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
 
 	s.Equal(http.StatusNoContent, *deleted)
 	s.Equal(http.StatusOK, *created)
-	s.Equal(2, updated.Revision)
-	s.Equal(newDescription, updated.Description)
+	s.Equal(http.StatusConflict, status)
+	s.Equal(changedDuringUpdate(id), answered)
+	s.Equal(1, s.revision(id))
 	s.Equal(countedEndpoint, s.storedEndpoint(id))
+}
+
+// TestAnUpdateWithoutTheEndpointAfterADeleteAndTwoNewWritesAtTheSameEndpointIsAConflict: the update
+// read revision 2, and another connector of the same ID has reached revision 2 at the same URL
+// since, so neither the number nor the endpoint tells the two apart.
+func (s *ConnectorEndpointSuite) TestAnUpdateWithoutTheEndpointAfterADeleteAndTwoNewWritesAtTheSameEndpointIsAConflict() {
+	id := s.connector(countedEndpoint)
+	again := s.body(id, countedEndpoint)
+	again["description"] = otherDescription
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", again, nil))
+	deleted, created, updated := new(int), new(int), new(int)
+	s.between(id, func() {
+		*deleted = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+id+"?force=true", nil, nil)
+		*created = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", s.body(id, countedEndpoint), nil)
+		*updated = s.serverClient.do(http.MethodPost, "/v1/agents/connectors", again, nil)
+	})
+
+	status, answered := s.refused(s.describedWithoutEndpoint(id))
+
+	s.Equal(http.StatusNoContent, *deleted)
+	s.Equal(http.StatusOK, *created)
+	s.Equal(http.StatusOK, *updated)
+	s.Equal(http.StatusConflict, status)
+	s.Equal(changedDuringUpdate(id), answered)
+	s.Equal(2, s.revision(id))
+	var stored Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, &stored))
+	s.Equal(otherDescription, stored.Description)
 }
 
 // TestAnUpdateThatSendsTheEndpointAfterAnotherWriteMovedItIsStored is the control for the
