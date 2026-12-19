@@ -11,10 +11,10 @@ an entry. A `return_url` from a backend needs no entry, and `createAuthorization
 A session that a client device opened carries its `return_url` on to a continue or a fork only
 while an entry matches it. When the app removes the entry, the next continue or fork drops the
 `return_url`, and the consents of that session go back to the dashboard. The continue or fork does
-not fail. A session that a backend opened keeps its `return_url`. A fork counts as opened by the
-caller who forks it: a backend's fork of a device's session is checked once, at the fork, and its
-later continues keep the `return_url`. A device's fork of a backend's session keeps the backend's
-`return_url` at the fork and is checked when it is continued later.
+not fail. A session that a backend opened keeps its `return_url`, unless a device forks it. A fork
+counts as opened by whoever makes the fork. When a backend forks a device's session, the fork's
+`return_url` is checked once, at the fork, and later continues of the fork keep it. When a device
+forks any session, the fork's `return_url` is checked at the fork and at each later continue.
 
 - Server SDKs (Python, JavaScript, Go, .NET, Ruby, Rust, PHP): regenerate, so `Policy` has
   `allowed_return_urls`. No new operation.
