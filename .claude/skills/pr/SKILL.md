@@ -21,7 +21,7 @@ A PR that changes what a developer sees ships its docs. Here that means `acceler
 - Put one line in this PR's description, outside `## Why`:
   - `Docs: GetStream/getstream.io#1234`: the paired docs PR.
   - `Docs: AI-1234 <why the docs come later>`: a docs ticket, when the page waits on something else.
-  - `Docs: not needed, <why>`: no page shows what changed, such as a reworded description or an error code no page quotes. `content/docs/agents/api/errors.md` is generated from each release's spec, so a new error code does not need a hand-written page.
+  - `Docs: not needed, <why>`, with a reason of at least 10 characters: no page shows what changed, such as a reworded description or an error code no page quotes. `content/docs/agents/api/errors.md` is generated from each release's spec, so a new error code does not need a hand-written page.
 - This repo is public: the line carries the PR number or the ticket id, never a Linear URL or internal detail.
 - The `Docs link` check fails a PR that changes those files and has no valid line.
 

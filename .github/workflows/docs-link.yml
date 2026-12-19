@@ -69,6 +69,7 @@ jobs:
                 "  Docs: GetStream/getstream.io#1234          the paired docs pull request",
                 "  Docs: AI-1234 <why the docs come later>    a docs ticket and the reason",
                 "  Docs: not needed, <why no page changes>",
+                "A reason is at least 10 characters.",
                 line === undefined ? "There is no line that starts with Docs:." : `This line is not valid: ${line}`,
               ].join("\n"),
             );
