@@ -69,15 +69,20 @@ func TestAnImportedHTTPToolKeepsTheFieldsTheAPITakes(t *testing.T) {
 	require.Equal(t, setFields(httpTools(sent)), setFields(core.HTTPSource(imported.ToolSources).HTTPTools))
 }
 
-// The router accepts read_only and read_only_tools on an MCP update without endpoint, so we pin
-// both descriptions and api/openapi.yaml against drift.
-func TestCustomConnectorReadOnlyDescriptionsMatchCommittedSpec(t *testing.T) {
+// api/openapi.yaml is what every client generator reads, so we pin it against Spec() here
+// because PostureSuite only runs with the integration tag.
+func TestTheCommittedSpecIsRenderedFromTheOperations(t *testing.T) {
 	committed, err := os.ReadFile("../../api/openapi.yaml")
 	require.NoError(t, err)
 	rendered, err := Spec()
 	require.NoError(t, err)
-	require.Equal(t, string(rendered), string(committed), "run go run ./cmd/openapi in acceleration/")
 
+	require.Equal(t, string(rendered), string(committed), "run go run ./cmd/openapi in acceleration/")
+}
+
+// The router accepts read_only and read_only_tools on an MCP update without endpoint, so we pin
+// both field descriptions on CustomConnectorRequest against drift.
+func TestCustomConnectorReadOnlyDescriptions(t *testing.T) {
 	props := (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Components.Schemas.Map()["CustomConnectorRequest"].Properties
 	require.Equal(t,
 		"If true, each tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, "+
