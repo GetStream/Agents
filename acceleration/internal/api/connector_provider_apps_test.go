@@ -160,33 +160,18 @@ func (s *ConnectorProviderAppsSuite) TestStaffSettingStreamsAppWhoseRecordCannot
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
-// dropOnCreate passes each request on to base, and calls drop once Slack has answered the request
-// that creates an app.
-type dropOnCreate struct {
-	base http.RoundTripper
-	drop func()
-}
-
-func (d dropOnCreate) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := d.base.RoundTrip(r)
-	if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
-		d.drop()
-	}
-	return resp, err
-}
-
 // A PUT whose app loses internal_connectors while Slack creates the app answers 404, as for an
 // unknown connector. The app Slack made is deleted.
 func (s *ConnectorProviderAppsSuite) TestAPutWhoseAppLosesTheConnectorDuringTheCreateIsNotFoundAndDeletesTheApp() {
 	s.useInternalApp()
 	connector := s.internalBuiltin()
-	client := *s.slack.Client()
-	client.Transport = dropOnCreate{base: client.Transport, drop: s.dropInternalConnectors}
-	apps, err := slackapps.New(slackapps.Config{HTTP: &client, BaseURL: s.slack.URL + fakeprovider.PathSlackAPI})
-	s.Require().NoError(err)
-	was := s.router.slackApps
-	s.router.slackApps = apps
-	s.T().Cleanup(func() { s.router.slackApps = was })
+	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(r)
+		if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
+			s.dropInternalConnectors()
+		}
+		return resp, err
+	})
 	before := len(s.slack.SlackApps())
 
 	status, failure := s.serverClient.failureDetail(http.MethodPut, providerAppPath(connector), s.withToken("Acme"))
