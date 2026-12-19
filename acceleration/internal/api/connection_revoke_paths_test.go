@@ -727,12 +727,22 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseUpdateRetriesAfterMatch
 	firstStored, firstManifest := s.held(id)
 	secondAccess, secondRefresh := s.issueOAuthPair()
 	rev := s.get(id).Revision
-	s.retryUpdateAfter(id, core.CredentialState{Revision: rev - 1, Credentials: firstStored})
+	realCredentials := s.router.credentials
+	attempts := s.retryUpdateAfterThen(id, core.CredentialState{Revision: rev, Credentials: firstStored},
+		func(ctx context.Context, ref core.ConnectionRef) error {
+			return realCredentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+				state.Credentials.Version++
+				return true, nil
+			})
+		})
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	status, _ := s.putOAuthCredentials(id, rev-1, secondAccess, secondRefresh)
+	status, body := s.putOAuthCredentials(id, rev, secondAccess, secondRefresh)
 
-	s.Equal(http.StatusConflict, status)
+	s.Equal(http.StatusConflict, status, string(body))
+	s.Contains(string(body), "the revision of the connection is different from expected_revision")
+	s.Equal(int32(2), attempts.Load())
+	s.Equal(rev+1, s.get(id).Revision)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.NoError(s.renew(firstStored, firstManifest))
 }
@@ -978,16 +988,28 @@ func (s *AuthorizationsSuite) failAfterTheRead(ids ...string) {
 // calling the real store, simulating an optimistic-concurrency retry.
 type retryingUpdateAfterFirstAttempt struct {
 	core.CredentialStore
-	id      string
-	initial core.CredentialState
-	retried atomic.Bool
+	id         string
+	initial    core.CredentialState
+	afterFirst func(context.Context, core.ConnectionRef) error
+	retried    atomic.Bool
+	attempts   atomic.Int32
 }
 
 func (r *retryingUpdateAfterFirstAttempt) Update(ctx context.Context, ref core.ConnectionRef,
 	fn func(*core.CredentialState, func() error) (bool, error)) error {
 	if ref.ConnectionID == r.id && !r.retried.Swap(true) {
 		attempt := r.initial
+		r.attempts.Add(1)
 		_, _ = fn(&attempt, func() error { return nil })
+		if r.afterFirst != nil {
+			if err := r.afterFirst(ctx, ref); err != nil {
+				return err
+			}
+		}
+		return r.CredentialStore.Update(ctx, ref, func(state *core.CredentialState, checkpoint func() error) (bool, error) {
+			r.attempts.Add(1)
+			return fn(state, checkpoint)
+		})
 	}
 	return r.CredentialStore.Update(ctx, ref, fn)
 }
@@ -995,9 +1017,23 @@ func (r *retryingUpdateAfterFirstAttempt) Update(ctx context.Context, ref core.C
 // retryUpdateAfter makes the next Update of id invoke fn once with initial before running
 // against the real store.
 func (s *AuthorizationsSuite) retryUpdateAfter(id string, initial core.CredentialState) {
+	s.retryUpdateAfterThen(id, initial, nil)
+}
+
+// retryUpdateAfterThen makes the next Update of id invoke fn once with initial, run afterFirst
+// before retrying against the real store, and return the count of fn attempts.
+func (s *AuthorizationsSuite) retryUpdateAfterThen(id string, initial core.CredentialState,
+	afterFirst func(context.Context, core.ConnectionRef) error) *atomic.Int32 {
 	credentials := s.router.credentials
-	s.router.credentials = &retryingUpdateAfterFirstAttempt{CredentialStore: credentials, id: id, initial: initial}
+	wrapper := &retryingUpdateAfterFirstAttempt{
+		CredentialStore: credentials,
+		id:              id,
+		initial:         initial,
+		afterFirst:      afterFirst,
+	}
+	s.router.credentials = wrapper
 	s.T().Cleanup(func() { s.router.credentials = credentials })
+	return &wrapper.attempts
 }
 
 // revokingConnectionWithTokenRewrite creates a pending connection whose token endpoint
