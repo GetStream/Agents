@@ -302,12 +302,16 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 		}
 		// Slack has already created the app. Sealing its secrets can now ask KMS, and a caller
 		// that goes away must not fail that, because the router would then delete the new app.
-		record, err := s.managedRecord(context.WithoutCancel(ctx), customerID, manifest.ID, pin, created)
+		recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+		defer cancelRecord()
+		record, err := s.managedRecord(recordCtx, customerID, manifest.ID, pin, created)
 		if err != nil {
 			return s.deleteOrphan(ctx, token, created.AppID, err)
 		}
 
-		_, err = s.store.ConnectorOAuthClients.Upsert(context.WithoutCancel(ctx), record)
+		upsertCtx, cancelUpsert := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+		defer cancelUpsert()
+		_, err = s.store.ConnectorOAuthClients.Upsert(upsertCtx, record)
 		if err != nil {
 			return s.deleteOrphan(ctx, token, created.AppID,
 				providerAppPutFailure(err, apierr.ConnectorNotFound(quote.Value(manifest.ID))))
@@ -355,7 +359,8 @@ func (s *Server) deleteConnectorProviderApp(ctx context.Context, request *delete
 			return slackFailure(err)
 		}
 
-		detached := context.WithoutCancel(ctx)
+		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+		defer cancel()
 		if err := s.store.ConnectorOAuthClients.Delete(detached, customerID, request.ID, core.ClientManaged); err != nil {
 			return err
 		}
@@ -529,7 +534,9 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 // delete that fails too is joined to it, with the app id, for whoever has to delete the app
 // by hand.
 func (s *Server) deleteOrphan(ctx context.Context, token, appID string, why error) error {
-	if err := s.slackApps.Delete(context.WithoutCancel(ctx), token, appID); err != nil {
+	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+	defer cancel()
+	if err := s.slackApps.Delete(detached, token, appID); err != nil {
 		return errors.Join(why, stack.Wrap(fmt.Errorf("api: Slack app %s was created but not recorded, and could not be deleted: %w", appID, err)))
 	}
 	return why
@@ -580,7 +587,8 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 		}
 		refresh = opened.RefreshToken
 	}
-	detached := context.WithoutCancel(ctx)
+	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+	defer cancel()
 	rotated, err := s.slackApps.Rotate(detached, refresh)
 	if errors.Is(err, slackapps.ErrInvalidRefreshToken) {
 		if sent != "" {
