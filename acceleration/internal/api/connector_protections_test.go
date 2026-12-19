@@ -340,8 +340,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesM
 	}
 }
 
-// If a grant is committed after readRevocableGrants (for example, by an older pod without lock 846)
-// while a forced delete waits on the store, markRevoked leaves that connection connected.
+// This test updates ConnectedAt directly because the OAuth client lock blocks a consent here.
+// markRevoked leaves that newer grant connected because the forced delete did not revoke that grant.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsLeavesAConnectionReconnectedAfterItsRevokeConnected() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
@@ -680,8 +680,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteGoesOnWhenAConnectionIsDeletedWhi
 	s.assertConnectorDeleted(connector, ids)
 }
 
-// A second forced delete waits on lock 846 behind the first, then answers not found without
-// revoking any grant a second time.
+// The second forced delete returns not found without revoking grants again because the OAuth client
+// lock waits for the first delete to finish.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatLosesToAnotherForcedDeleteAnswersNotFound() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)

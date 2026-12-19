@@ -1332,7 +1332,8 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteReleasesOAuthClientLockBe
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() { deleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
 	awaitWithin(s, entered, "forced delete did not enter revoke")
-	// Hold credential lock 839 after readRevocableGrants finished so markRevoked blocks on 839.
+	// We hold the credential lock after readRevocableGrants so markRevoked blocks while we verify
+	// the OAuth client lock is released.
 	releaseCreds := s.holdCredentials(id)
 	defer releaseCreds()
 	unblock()

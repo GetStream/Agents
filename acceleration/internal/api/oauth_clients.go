@@ -348,8 +348,8 @@ func (s *Server) getConnectorOAuthClient(ctx context.Context, request *getOAuthC
 	}}, nil
 }
 
-// oauthClientLockWait bounds shared lock 846 waits, since deleteConnectorOAuthClient and forced
-// deleteConnector hold exclusive lock 846 across reads, revokes, and their delete.
+// oauthClientLockWait bounds shared OAuth client lock waits, since deleteConnectorOAuthClient
+// and forced deleteConnector hold the exclusive lock to read and revoke grants before deleting.
 func (s *Server) oauthClientLockWait() time.Duration {
 	return 2*s.forcedDeleteBudget() + s.revokeBudget()
 }
@@ -483,8 +483,8 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if unread != nil {
 		s.logger.WarnContext(ctx, unreadGrantLog, "error", unread)
 	}
-	// An older pod or a non-customer consent can reconnect a connection between listing and reading
-	// credentials, so we drop any grant that no longer belongs to this customer client.
+	// An older pod or another client's consent can replace a grant between listing and reading.
+	// We skip any grant that no longer belongs to this customer client.
 	for id, state := range held {
 		client, ok := core.ClientOf(s.connectors.Schemes, state.Credentials)
 		if !ok || client.Registration != core.ClientCustomer || client.ID != record.ClientID {

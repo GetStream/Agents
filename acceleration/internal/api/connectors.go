@@ -841,13 +841,15 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	var held map[string]core.CredentialState
 	var err error
 	if request.Force && strings.HasPrefix(request.ID, store.CustomPrefix) {
-		// Lock wait, grant listing, and grant reads share one forcedDeleteBudget deadline.
+		// The lock wait and grant reads share one deadline so all pre-revoke work stays within
+		// forcedDeleteBudget.
 		deadline := time.Now().Add(s.forcedDeleteBudget())
 		lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
 		defer cancelLock()
 		var innerErr error
-		// We take exclusive lock 846 so active shared consents and imports finish and new ones wait
-		// until the definition and client rows are gone.
+		// We hold the exclusive OAuth client lock so active customer-client consents and imports
+		// finish first. New customer-client consents and imports wait until the definition and
+		// client rows are gone.
 		err = s.store.ConnectorOAuthClients.WithOAuthClientLock(lockCtx, customerID, request.ID, func() error {
 			detached := context.WithoutCancel(ctx)
 			reads, cancelReads := context.WithDeadline(detached, deadline)
@@ -866,8 +868,8 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 			// With no grant to revoke, the delete stays on the caller's context, so a caller who
 			// hangs up still stops it.
 			if len(granted) > 0 {
-				// We detach once grants are found so a caller hang-up cannot leave grants live or the
-				// definition undeleted.
+				// We detach from request cancellation once grants are found so a caller disconnect cannot
+				// leave grants live or the definition undeleted.
 				ctx = detached
 				var unread error
 				held, unread = s.readRevocableGrants(reads, granted)
