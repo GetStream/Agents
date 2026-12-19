@@ -162,10 +162,10 @@ func secretValues(scheme Scheme, credential AccessCredential) []string {
 	return secretStrings(credential)
 }
 
-// redactionFrom builds plain, URL-escaped, and JSON-escaped forms of values over one byte,
-// since providers may echo any form. It marks valid %XX escapes on each form so matching
-// folds hex case only inside those escapes, and sorts longest-first to redact nested values
-// whole.
+// redactionFrom builds plain, single- and double-URL-escaped, and JSON-escaped forms of values
+// over one byte, since providers may echo any form (including PathEscape's & as \u0026). It
+// marks valid %XX escapes to fold hex case only inside them, and sorts longest-first so nested
+// values are redacted whole.
 func redactionFrom(found []string) redaction {
 	var r redaction
 	for _, s := range found {
@@ -174,7 +174,21 @@ func redactionFrom(found []string) redaction {
 		if len(s) <= 1 {
 			continue
 		}
-		forms := append([]string{s, url.QueryEscape(s), url.PathEscape(s)}, jsonEscaped(s)...)
+		q := url.QueryEscape(s)
+		p := url.PathEscape(s)
+		qLow := newRedactionForm(q).text
+		pLow := newRedactionForm(p).text
+		pp := url.PathEscape(p)
+		ppLow := url.PathEscape(pLow)
+		forms := []string{
+			s, q, p,
+			url.QueryEscape(q), url.PathEscape(q), url.QueryEscape(p),
+			url.QueryEscape(qLow), url.PathEscape(qLow), url.QueryEscape(pLow),
+		}
+		forms = append(forms, jsonEscaped(s)...)
+		forms = append(forms, jsonEscaped(p)...)
+		forms = append(forms, jsonEscaped(pp)...)
+		forms = append(forms, jsonEscaped(ppLow)...)
 		for _, raw := range forms {
 			form := newRedactionForm(raw)
 			if !slices.ContainsFunc(r, func(existing redactionForm) bool { return existing.text == form.text }) {

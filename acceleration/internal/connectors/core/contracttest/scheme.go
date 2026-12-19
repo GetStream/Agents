@@ -558,11 +558,11 @@ func same(a, b core.StoredCredentials) bool {
 
 // forms are the texts secret is written as: itself; percent-encoded as net/url writes it in a
 // query value (QueryEscape, which url.Values.Encode uses), a path segment (PathEscape), and a
-// URL's path, fragment and userinfo (what URL.String writes for each), plus lowercase-hex %xx
-// variants of those forms; and escaped as slog writes a string value, with strconv.Quote in the
-// text handler and JSON string escapes without HTML escaping in the JSON one (log/slog
-// handler.go:572-577 and json_handler.go:181-185, go1.27). Texts are not decoded instead, since
-// a log line can hold a URL and cannot be decoded as a whole.
+// URL's path, fragment and userinfo (what URL.String writes for each); and escaped as slog
+// writes a string value, with strconv.Quote in the text handler and JSON string escapes without
+// HTML escaping in the JSON one (log/slog handler.go:572-577 and json_handler.go:181-185,
+// go1.27); plus lowercase-hex %xx variants of all of those forms. Texts are not decoded
+// instead, since a log line can hold a URL and cannot be decoded as a whole.
 func forms(secret string) []string {
 	u := url.URL{Path: secret, Fragment: secret, User: url.User(secret)}
 	quoted := strconv.Quote(secret)
@@ -571,7 +571,9 @@ func forms(secret string) []string {
 	encoder.SetEscapeHTML(false)
 	_ = encoder.Encode(secret)
 	jsoned := strings.TrimSuffix(escaped.String(), "\n")
-	urlForms := []string{
+	rawForms := []string{
+		quoted[1 : len(quoted)-1],
+		jsoned[1 : len(jsoned)-1],
 		secret,
 		url.QueryEscape(secret),
 		url.PathEscape(secret),
@@ -579,11 +581,8 @@ func forms(secret string) []string {
 		u.EscapedFragment(),
 		u.User.String(),
 	}
-	all := []string{
-		quoted[1 : len(quoted)-1],
-		jsoned[1 : len(jsoned)-1],
-	}
-	for _, f := range urlForms {
+	all := make([]string, 0, len(rawForms)*2)
+	for _, f := range rawForms {
 		all = append(all, f, lowerPercentEscapes(f))
 	}
 	slices.Sort(all)

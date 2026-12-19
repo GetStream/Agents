@@ -127,6 +127,20 @@ func (s *LoggedDescriptionSuite) TestAJSONEscapedEchoOfASecretIsRedacted() {
 	s.Equal("go [redacted], php [redacted], plain [redacted], plain php [redacted]", core.LoggedDescription(text, secret))
 }
 
+func (s *LoggedDescriptionSuite) TestADoubleURLEscapedEchoOfASecretIsRedacted() {
+	secret := "a b/c&d"
+	text := "qq a%2Bb%252Fc%2526d, qq-l a%2bb%252fc%2526d, pq a+b%252Fc%2526d, pq-l a+b%252fc%2526d, qp a%2520b%252Fc%26d, qp-l a%2520b%252fc%26d, pp a%2520b%252Fc&d, pp-l a%2520b%252fc&d"
+
+	s.Equal("qq [redacted], qq-l [redacted], pq [redacted], pq-l [redacted], qp [redacted], qp-l [redacted], pp [redacted], pp-l [redacted]", core.LoggedDescription(text, secret))
+}
+
+func (s *LoggedDescriptionSuite) TestAPathEscapedJSONHTMLEscapedEchoOfASecretIsRedacted() {
+	secret := "a b/c&d"
+	text := `p a%20b%2Fc\u0026d, p-l a%20b%2fc\u0026d, pp a%2520b%252Fc\u0026d, pp-l a%2520b%252fc\u0026d`
+
+	s.Equal("p [redacted], p-l [redacted], pp [redacted], pp-l [redacted]", core.LoggedDescription(text, secret))
+}
+
 // TestASecretHoldingAnotherIsTakenOutWhole (AI-3675 S1.2): api_key's key may hold its header
 // name, and taking the name out first would leave the rest of the key.
 func (s *LoggedDescriptionSuite) TestASecretHoldingAnotherIsTakenOutWhole() {
@@ -238,6 +252,50 @@ func (s *LoggedMessageSuite) TestAnUppercaseSchemeKeepsOnlyItsHost() {
 	err := errors.New(`Get "HTTPS://crm.example/mcp?access_token=` + queryToken + `": EOF`)
 
 	s.Equal(`Get "https://crm.example": EOF`, core.LoggedMessage(err, nil))
+}
+
+func (s *LoggedMessageSuite) TestKeepHostsHandlesEscapedQuotesAndBackslashes() {
+	s.Equal(`Post "https://evil.example": redirect refused`,
+		core.KeepHosts(`Post "https://evil.example/cb?a=\"b&secret=1": redirect refused`))
+	s.Equal(`Post "https://evil.example": redirect refused`,
+		core.KeepHosts(`Post "https://evil.example/cb?a=1\\": redirect refused`))
+	s.Equal(`Post "https://evil.example": redirect refused`,
+		core.KeepHosts(`Post "https://evil.example/cb?a=\\\"b&secret=1": redirect refused`))
+	s.Equal(`Post "https://evil.example": redirect refused`,
+		core.KeepHosts(`Post "https://evil.example/cb?a=1\nb&secret=1": redirect refused`))
+	s.Equal(`Post "https://evil.example": redirect refused`,
+		core.KeepHosts(`Post "https://evil.example/cb?a=1\"": redirect refused`))
+	s.Equal(`Post "<url>": redirect refused`,
+		core.KeepHosts(`Post "https://evil.example\\?secret=1": redirect refused`))
+	s.Equal(`see https://evil.example\ next`,
+		core.KeepHosts(`see https://evil.example/path\ next`))
+	s.Equal(`plain prose with "quotes" and \\ backslashes`,
+		core.KeepHosts(`plain prose with "quotes" and \\ backslashes`))
+}
+
+func (s *LoggedMessageSuite) TestKeepHostsRedactsNonHTTPSchemesAndRespectsBoundaries() {
+	s.Equal(`Post "ftp://evil.example": refused`,
+		core.KeepHosts(`Post "ftp://user:pass@evil.example/path?k=v": refused`))
+	s.Equal(`Post "ftp://evil.example": refused`,
+		core.KeepHosts(`Post "FTP://user:pass@evil.example/path?k=v": refused`))
+	s.Equal(`Post "<url>": refused`,
+		core.KeepHosts(`Post "file:///etc/passwd?k=v": refused`))
+	s.Equal(`Post "gopher://evil.example": refused`,
+		core.KeepHosts(`Post "gopher://evil.example/1/secret?k=v": refused`))
+	s.Equal(`Post "custom+scheme://evil.example": refused`,
+		core.KeepHosts(`Post "custom+scheme://user:pass@evil.example/p?k=v": refused`))
+	s.Equal(`Post "foo+https://evil.example": refused`,
+		core.KeepHosts(`Post "foo+https://evil.example/p?k=v": refused`))
+	s.Equal(`bad(https://evil.example 123https://evil.example 1.https://evil.example 1+https://evil.example`,
+		core.KeepHosts(`bad(https://evil.example/p?k=v) 123https://evil.example/p?k=v 1.https://evil.example/p?k=v 1+https://evil.example/p?k=v`))
+	s.Equal(`Post "https://a.example": Get "ftp://b.example": refused`,
+		core.KeepHosts(`Post "https://a.example/p?x=1": Get "ftp://user:pass@b.example/q?s=2": refused`))
+	s.Equal(`the separator is :// and scheme ftp:// or a+b:// has no path`,
+		core.KeepHosts(`the separator is :// and scheme ftp:// or a+b:// has no path`))
+	s.Equal("see path\\to\\file and ctrl\x01://evil.example/p?k=v",
+		core.KeepHosts("see path\\to\\file and ctrl\x01://evil.example/p?k=v"))
+	s.Equal("Post \"<url>\": refused",
+		core.KeepHosts("Post \"https://evil.example/\x00?s=1\": refused"))
 }
 
 // The one KiB is 1024 bytes, not whatever core.MessageBytes holds.
