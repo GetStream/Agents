@@ -782,6 +782,8 @@ func (s *AuthorizationsSuite) TestCustomerConsentWaitsForSlowDeletePastForcedDel
 		"consent waited for the slow delete to finish rather than timing out on lock 846")
 }
 
+const fakeCustomScope = "mcp"
+
 func (s *AuthorizationsSuite) servePutFreshOAuthCredentials(ctx context.Context, id string, revision int, scope string) *httptest.ResponseRecorder {
 	values := oauthCredentialValues("imported-access-"+s.utils.uuid(), "imported-refresh-"+s.utils.uuid())
 	values[oauth2code.SuppliedScope] = scope
@@ -801,7 +803,7 @@ func (s *AuthorizationsSuite) TestImportedCustomerGrantRecordsClientAndIsRevoked
 	id := s.appConnection(connector)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	put := s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+	put := s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	s.Require().Equal(http.StatusOK, put.Code, put.Body.String())
 
 	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
@@ -825,7 +827,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightCredentia
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	}()
 	select {
 	case <-entered:
@@ -879,7 +881,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentCredentia
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		putDone <- s.servePutFreshOAuthCredentials(context.Background(), pending, 1, "mcp")
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), pending, 1, fakeCustomScope)
 	}()
 	s.awaitOAuthClientWaiter(connector)
 	unblock()
@@ -912,7 +914,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportReleasesOAuthClientLo
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 2, "mcp")
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 2, fakeCustomScope)
 	}()
 	select {
 	case <-entered:
@@ -946,7 +948,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportWaitsPastForcedDelete
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	}()
 	s.awaitOAuthClientWaiter(connector)
 	time.Sleep(1300 * time.Millisecond)
@@ -972,7 +974,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportTimesOutWaitingForOAu
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	}()
 
 	var putAnswer *httptest.ResponseRecorder
@@ -999,7 +1001,7 @@ func (s *AuthorizationsSuite) TestCustomerCredentialsImportStopsWith500WhenCance
 	defer cancel()
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		putDone <- s.servePutFreshOAuthCredentials(ctx, id, 1, "mcp")
+		putDone <- s.servePutFreshOAuthCredentials(ctx, id, 1, fakeCustomScope)
 	}()
 	s.awaitOAuthClientWaiter(connector)
 	cancel()
