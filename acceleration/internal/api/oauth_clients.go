@@ -219,7 +219,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"The connections that the client connected cannot refresh their tokens: connect them again. " +
 			"If the connector manifest sets revoke_on_delete, the router first asks the provider to revoke " +
 			"the grants of these connections. The connections are not deleted. " +
-			"If the router cannot read the connections in time, nothing changes and the response is a 503. " +
+			"If waiting for an active consent or reading the connections times out, nothing changes and the response is a 503. " +
 			"Then send the request again. " +
 			"If no OAuth client is set for the connector, the response is a 404. " +
 			"A client device cannot call it.",
