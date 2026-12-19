@@ -355,7 +355,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 	if s.store == nil {
 		return nil, errNoConnectors
 	}
-	// One deadline bounds the lock wait, grant listing, and grant reads.
+	// Lock wait, grant listing, and grant reads share one deadline so they fit in one timeout budget.
 	deadline := time.Now().Add(s.forcedDeleteBudget())
 	lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
 	defer cancelLock()
@@ -389,6 +389,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 			return nil, endErr
 		}
 		if s.forcedDeleteRanOut(ctx, lockCtx, request.ID) {
+			s.logger.WarnContext(ctx, "could not lock the connector's OAuth client in time", "connector", request.ID, "error", err)
 			return nil, errForcedDeleteWait(request.ID)
 		}
 		return nil, err
@@ -412,7 +413,8 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if err != nil {
 		return store.ConnectorOAuthClient{}, false, err
 	}
-	// Only a customer row can be deleted here, and a provider app row holds no client.
+	// Non-customer rows are not deleted here, so we must not revoke their grants.
+	// A provider-app row without a client ID holds no OAuth client and issued no grants.
 	if record.Registration != core.ClientCustomer || record.ClientID == "" {
 		return store.ConnectorOAuthClient{}, false, nil
 	}
@@ -424,6 +426,7 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 			return store.ConnectorOAuthClient{}, false, endErr
 		}
 		if s.forcedDeleteRanOut(ctx, listCtx, connectorID) {
+			s.logger.WarnContext(ctx, "could not list the connector's grants in time", "connector", connectorID, "error", err)
 			return store.ConnectorOAuthClient{}, false, errForcedDeleteWait(connectorID)
 		}
 		return store.ConnectorOAuthClient{}, false, err
@@ -439,7 +442,7 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 		return store.ConnectorOAuthClient{}, false, err
 	}
 	if s.forcedDeleteRanOut(ctx, reads, connectorID) {
-		// We log unread here since returning a 503 APIError bypasses the 500 failure logger.
+		// We log the grant-read error here because a 503 APIError bypasses the 500 failure logger.
 		if unread != nil {
 			s.logger.WarnContext(ctx, unreadGrantLog, "error", unread)
 		}
@@ -460,8 +463,8 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	// We detach once revocation starts so a caller disconnect cannot leave remaining grants live or
 	// the client row behind.
 	detached := context.WithoutCancel(ctx)
-	// We pass nil for held so every revoked connection is marked even if its grant changed just before the lock.
-	s.markRevoked(detached, s.revokeGrants(detached, granted, held, "client_delete"), nil)
+	// We pass held so any grant replaced outside the OAuth client lock after reading stays connected.
+	s.markRevoked(detached, s.revokeGrants(detached, granted, held, "client_delete"), held)
 	return record, true, nil
 }
 

@@ -365,8 +365,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsLeavesAConnectio
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[1]).Status)
 }
 
-// Removing the app's client blocks a reconnect during its revokes until the client row is gone,
-// so the reconnect fails without exchanging a token and every revoked connection needs a reconnect.
+// Deleting the app's client blocks a reconnect while revoking until the client row is gone.
+// The reconnect fails without a token exchange, so every revoked connection needs a reconnect.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksAConnectionReconnectedDuringItsRevokes() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)

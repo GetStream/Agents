@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing/fstest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -120,14 +121,15 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentConsentMi
 	b, callback := s.startedCallback(pending)
 	beforeRevoke, beforeToken := s.provider.Hits(fakeprovider.PathRevoke), s.provider.Hits(fakeprovider.PathToken)
 	revokeEntered, releaseRevoke := make(chan struct{}), make(chan struct{})
-	var once, releaseOnce sync.Once
+	var revokes atomic.Int32
+	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(releaseRevoke) }) }
 	defer unblock()
 	s.provider.BeforeRevoke(func() {
-		once.Do(func() {
+		if revokes.Add(1) == 1 {
 			close(revokeEntered)
 			<-releaseRevoke
-		})
+		}
 	})
 	defer s.provider.BeforeRevoke(nil)
 
@@ -193,6 +195,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientReturns503WhenOAuthClient
 	s.Contains(answer.Body.String(), `"code":"unavailable"`)
 	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.Len(s.giveUpLines(connector), 1)
+	s.assertForcedDeleteWarnLine("could not lock the connector's OAuth client in time", connector)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
 
@@ -453,4 +456,68 @@ func (s *AuthorizationsSuite) TestReconnectRestoresMCPEventSubscriptionsBeforePr
 	case <-time.After(5 * time.Second):
 		s.FailNow("reconnect did not finish after releasing revoke")
 	}
+}
+
+func (s *AuthorizationsSuite) assertForcedDeleteWarnLine(message, connector string) {
+	var found []string
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, " connector="+connector+" ") {
+			found = append(found, line)
+		}
+	}
+	s.Require().Len(found, 1)
+	s.Contains(found[0], "level=WARN")
+	s.Contains(found[0], "app_id="+s.customerID())
+	s.Contains(found[0], "error=")
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANonCustomerReconnectAfterItsRevoke() {
+	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifestYAML := strings.Replace(s.fakeManifest(connector, 1, "operator, customer", "revoke_on_delete: true\n"),
+		"endpoints:\n", "endpoints:\n  revoke: "+s.provider.URL+fakeprovider.PathRevoke+"\n", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{connector + ".yaml": {Data: []byte(manifestYAML)}}))
+
+	ids := []string{s.appConnection(connector), s.appConnection(connector)}
+	// Start an operator consent before installing the customer client so this attempt skips lock 846.
+	staleBrowser, staleCallback := s.startedCallback(ids[0])
+	s.withFakeClient(connector)
+	s.connect(ids[0])
+	s.connect(ids[1])
+
+	revokeEntered, releaseRevoke := make(chan struct{}), make(chan struct{})
+	var revokes atomic.Int32
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(releaseRevoke) }) }
+	defer unblock()
+	s.provider.BeforeRevoke(func() {
+		if revokes.Add(1) == 1 {
+			close(revokeEntered)
+			<-releaseRevoke
+		}
+	})
+	defer s.provider.BeforeRevoke(nil)
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	select {
+	case <-revokeEntered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+
+	s.Equal(s.landing(ids[0], consentConnected), s.finishCallbackWithin(staleBrowser, staleCallback))
+	unblock()
+
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not return after releasing revoke")
+	}
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
 }

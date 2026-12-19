@@ -340,19 +340,23 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWit
 	giveUp := s.giveUpLines(connector)
 	s.Require().Len(giveUp, 1)
 	s.Contains(giveUp[0], "app_id="+s.customerID())
-	logs := s.logged.String()
-	s.Contains(logs, "read the tokens of connection "+ids[1])
-	s.Contains(logs, "stop reading grants before connection "+ids[2]+" (1 remaining)")
+	warnLine := s.unreadGrantLine(ids[1])
+	s.Contains(warnLine, "level=WARN")
+	s.Contains(warnLine, "app_id="+s.customerID())
+	s.Contains(s.logged.String(), "stop reading grants before connection "+ids[2]+" (1 remaining)")
 }
 
 // TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads verifies that
-// SelectGrantedOfClient and readRevocableGrants share one forcedDeleteWait deadline.
+// lock wait, SelectGrantedOfClient, and readRevocableGrants share one forcedDeleteWait deadline.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlineBetweenListingAndGrantReads() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 1)
-	s.boundForcedDelete(1 * time.Second)
-	release := s.holdCredentials(ids[0])
-	defer release()
+	const budget = 1500 * time.Millisecond
+	s.boundForcedDelete(budget)
+	releaseLock := s.holdOAuthClientLock(connector)
+	defer releaseLock()
+	releaseCreds := s.holdCredentials(ids[0])
+	defer releaseCreds()
 	var listDeadline, readsDeadline time.Time
 	var listOK, readsOK bool
 	var mu sync.Mutex
@@ -361,10 +365,6 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 		mu.Lock()
 		listDeadline, listOK = dl, ok
 		mu.Unlock()
-		select {
-		case <-time.After(100 * time.Millisecond):
-		case <-ctx.Done():
-		}
 		s.onQueryRead(`FROM "connector_definitions"`, func(ctx context.Context) context.Context {
 			dl, ok := ctx.Deadline()
 			mu.Lock()
@@ -377,7 +377,21 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 		return ctx
 	})
 
-	answer := s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
+	}()
+	s.awaitOAuthClientWaiter()
+	time.Sleep(50 * time.Millisecond)
+	unlockedAt := time.Now()
+	releaseLock()
+
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-answered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("DELETE did not return after lock release")
+	}
 
 	s.Equal(http.StatusServiceUnavailable, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"unavailable"`)
@@ -387,6 +401,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 	gotListDeadline, gotReadsDeadline := listDeadline, readsDeadline
 	mu.Unlock()
 	s.Require().True(gotListOK && gotReadsOK)
+	s.True(gotListDeadline.Before(unlockedAt.Add(budget)), "lock wait (%v) and grant listing (%v) must share one deadline", unlockedAt.Add(budget), gotListDeadline)
 	s.Equal(gotListDeadline, gotReadsDeadline)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	s.Len(s.giveUpLines(connector), 1)
@@ -432,6 +447,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantListing
 	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.onQueryRead("", nil)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	s.assertForcedDeleteWarnLine("could not list the connector's grants in time", connector)
 }
 
 // TestDeletingAUsersConnectionsTimesOutStuckGrantReadAndDeletesUser verifies that a grant-read
