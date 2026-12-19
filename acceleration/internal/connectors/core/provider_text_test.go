@@ -46,24 +46,46 @@ func (s *LoggedDescriptionSuite) TestALowercasePercentEscapedEchoOfASecretIsReda
 	s.Equal("query [redacted], path [redacted], upper [redacted]", core.LoggedDescription(text, "s3cr/et+tok=en&x"))
 }
 
-func (s *LoggedDescriptionSuite) TestLowercasePercentEscapesKeepNonEscapeLettersAndSkipInvalidHex() {
-	s.Equal("header [redacted], literal x-key, pair [redacted], lower-pair X-ab",
-		core.LoggedDescription("header X-Key, literal x-key, pair X-AB, lower-pair X-ab", "X-Key", "X-AB"))
+func (s *LoggedDescriptionSuite) TestNonEscapeLettersStayCaseSensitive() {
+	s.Equal("header [redacted], literal x-key",
+		core.LoggedDescription("header X-Key, literal x-key", "X-Key"))
+	s.Equal("pair [redacted], lower-pair X-ab",
+		core.LoggedDescription("pair X-AB, lower-pair X-ab", "X-AB"))
 	s.Equal("mixed [redacted], lower-non-esc x-key%2fa",
 		core.LoggedDescription("mixed X-Key%2fA, lower-non-esc x-key%2fa", "X-Key%2FA"))
-	s.Equal("hex [redacted], bad-second s%a2%af%fa%Fg%GF%2, bad-first s%a2%af%fa%FG%gF%2, raw [redacted], tail [redacted]",
-		core.LoggedDescription(`hex s%a2%af%fa%FG%GF%2, bad-second s%a2%af%fa%Fg%GF%2, bad-first s%a2%af%fa%FG%gF%2, raw a"b\c, tail ab%2`,
-			"s%A2%aF%Fa%FG%GF%2", `a"b\c`, "ab%2"))
-	s.Equal("ok [redacted], bad-slash s%0f%9f%fa%/f%:F%@F%`F%gF, bad-colon s%0f%9f%fa%/F%:f%@F%`F%gF, bad-at s%0f%9f%fa%/F%:F%@f%`F%gF, bad-tick s%0f%9f%fa%/F%:F%@F%`f%gF, bad-g s%0f%9f%fa%/F%:F%@F%`F%gf",
-		core.LoggedDescription(
-			"ok s%0f%9f%fa%/F%:F%@F%`F%gF, bad-slash s%0f%9f%fa%/f%:F%@F%`F%gF, bad-colon s%0f%9f%fa%/F%:f%@F%`F%gF, bad-at s%0f%9f%fa%/F%:F%@f%`F%gF, bad-tick s%0f%9f%fa%/F%:F%@F%`f%gF, bad-g s%0f%9f%fa%/F%:F%@F%`F%gf",
-			"s%0F%9F%fA%/F%:F%@F%`F%gF",
-		))
-	s.Equal("ok [redacted], bad-G s%0f%Gf, bad-second-nonhex s%f/a, pct [redacted], non-esc %00X-ab",
-		core.LoggedDescription(
-			"ok s%0f%GF, bad-G s%0f%Gf, bad-second-nonhex s%f/a, pct %00X-AB, non-esc %00X-ab",
-			"s%0F%GF", "s%F/a", "%00X-AB",
-		))
+	s.Equal("pct [redacted], non-esc %00X-ab",
+		core.LoggedDescription("pct %00X-AB, non-esc %00X-ab", "%00X-AB"))
+}
+
+func (s *LoggedDescriptionSuite) TestMixedCasePercentEscapesNormalizeBothNibbles() {
+	s.Equal("hex [redacted]", core.LoggedDescription("hex s%a2%af%fa", "s%A2%aF%Fa"))
+	s.Equal("raw [redacted]", core.LoggedDescription(`raw a"b\c`, `a"b\c`))
+}
+
+func (s *LoggedDescriptionSuite) TestInvalidPercentHexNibblesMatchOnlyExactCase() {
+	s.Equal("ok [redacted], bad-second s%a2%Fg",
+		core.LoggedDescription("ok s%a2%FG, bad-second s%a2%Fg", "s%A2%FG"))
+	s.Equal("ok [redacted], bad-first s%a2%gF",
+		core.LoggedDescription("ok s%a2%GF, bad-first s%a2%gF", "s%A2%GF"))
+	s.Equal("ok [redacted], bad-G s%0f%Gf",
+		core.LoggedDescription("ok s%0f%GF, bad-G s%0f%Gf", "s%0F%GF"))
+	s.Equal("ok [redacted], bad-second-nonhex s%f/a",
+		core.LoggedDescription("ok s%F/a, bad-second-nonhex s%f/a", "s%F/a"))
+}
+
+func (s *LoggedDescriptionSuite) TestPercentHexDigitBoundariesRejectAdjacentNonHexASCII() {
+	const boundarySecret = "s%0F%9F%fA%/F%:F%@F%`F%gF"
+	s.Equal("ok [redacted]", core.LoggedDescription("ok s%0f%9f%fa%/F%:F%@F%`F%gF", boundarySecret))
+	s.Equal("bad-slash s%0f%9f%fa%/f%:F%@F%`F%gF", core.LoggedDescription("bad-slash s%0f%9f%fa%/f%:F%@F%`F%gF", boundarySecret))
+	s.Equal("bad-colon s%0f%9f%fa%/F%:f%@F%`F%gF", core.LoggedDescription("bad-colon s%0f%9f%fa%/F%:f%@F%`F%gF", boundarySecret))
+	s.Equal("bad-at s%0f%9f%fa%/F%:F%@f%`F%gF", core.LoggedDescription("bad-at s%0f%9f%fa%/F%:F%@f%`F%gF", boundarySecret))
+	s.Equal("bad-tick s%0f%9f%fa%/F%:F%@F%`f%gF", core.LoggedDescription("bad-tick s%0f%9f%fa%/F%:F%@F%`f%gF", boundarySecret))
+	s.Equal("bad-g s%0f%9f%fa%/F%:F%@F%`F%gf", core.LoggedDescription("bad-g s%0f%9f%fa%/F%:F%@F%`F%gf", boundarySecret))
+}
+
+func (s *LoggedDescriptionSuite) TestTrailingPercentAndShortEscapeAreRedactedExact() {
+	s.Equal("tail [redacted]", core.LoggedDescription("tail ab%2", "ab%2"))
+	s.Equal("short ab%", core.LoggedDescription("short ab%", "ab%2"))
 }
 
 func (s *LoggedDescriptionSuite) TestAMixedCasePercentEscapedEchoOfASecretIsRedacted() {
