@@ -25,6 +25,9 @@ const appOrigin = "https://app.example"
 
 // badReturnURL is plain http on a host that is not loopback, which checkReturnURL refuses
 // (RFC 8252 sections 7.3 and 8.3).
+// listedReturnURL is the entry the tests list and the return_url they send to match it.
+const listedReturnURL = "https://app.example/connected"
+
 const badReturnURL = "http://app.example/connectors/done"
 
 func (s *ChatLoginsSuite) TestAChatLoginOfASessionWithAReturnURLIsLaunchedFromItsOriginAndGoesBackThere() {
@@ -343,7 +346,7 @@ func (s *AllowedReturnURLsSuite) TestAReturnURLFromADeviceIsKeptWhenAnEntryMatch
 }
 
 func (s *AllowedReturnURLsSuite) TestAReturnURLFromADeviceIsRefusedWhenNoEntryMatchesIt() {
-	s.allowReturnURLs("https://app.example/connected", "com.example.app:/connected")
+	s.allowReturnURLs(listedReturnURL, "com.example.app:/connected")
 
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		s.assertRefused(device, "https://app.example/connected/")
@@ -354,18 +357,18 @@ func (s *AllowedReturnURLsSuite) TestAReturnURLFromADeviceIsRefusedWhenNoEntryMa
 }
 
 func (s *AllowedReturnURLsSuite) TestAReturnURLFromADeviceIsRefusedUntilTheAppListsIt() {
-	s.assertRefused(s.client, "https://app.example/connected")
+	s.assertRefused(s.client, listedReturnURL)
 	s.allowReturnURLs()
-	s.assertRefused(s.client, "https://app.example/connected")
+	s.assertRefused(s.client, listedReturnURL)
 
-	s.allowReturnURLs("https://app.example/connected")
+	s.allowReturnURLs(listedReturnURL)
 
-	s.assertKept(s.client, "https://app.example/connected")
+	s.assertKept(s.client, listedReturnURL)
 }
 
 // A backend's return_url that no entry lists is accepted and stored.
 func (s *AllowedReturnURLsSuite) TestAReturnURLFromABackendNeedsNoEntry() {
-	s.allowReturnURLs("https://app.example/connected")
+	s.allowReturnURLs(listedReturnURL)
 
 	s.assertKept(s.serverClient, "https://unlisted.example/connected")
 	s.assertKept(s.serverClient.actingFor(s.client), "com.example.unlisted:/connected")
@@ -403,7 +406,7 @@ func (s *AllowedReturnURLsSuite) TestAFailedReadOfTheAppPolicyIsAnInternalErrorA
 	s.failQueries(`WHERE (scope = 'app')`)
 	id := s.utils.uuid()
 
-	status, refused := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", returningTo(id, "https://app.example/connected"))
+	status, refused := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions", returningTo(id, listedReturnURL))
 
 	s.Equal(http.StatusInternalServerError, status)
 	s.Equal("internal_error", refused.Code)
@@ -413,7 +416,7 @@ func (s *AllowedReturnURLsSuite) TestAFailedReadOfTheAppPolicyIsAnInternalErrorA
 // A start frame gets the answer that POST /v1/agents/sessions gives to the same session.
 func (s *SocketSessionSuite) TestASocketSessionWithAReturnURLTheAppDoesNotListIsRefused() {
 	s.useApp(s.data.createApp())
-	sent := map[string]any{"config_id": s.greets("hello"), "return_url": "https://app.example/connected"}
+	sent := map[string]any{"config_id": s.greets("hello"), "return_url": listedReturnURL}
 
 	refused := s.startRefused(s.client, sent)
 
@@ -428,7 +431,7 @@ func (s *SocketSessionSuite) TestASocketSessionWithAReturnURLTheAppDoesNotListIs
 
 func (s *SocketSessionSuite) TestARefusedStartFrameOpensNoSession() {
 	s.useApp(s.data.createApp())
-	sent := map[string]any{"config_id": s.greets("hello"), "return_url": "https://app.example/connected"}
+	sent := map[string]any{"config_id": s.greets("hello"), "return_url": listedReturnURL}
 
 	s.startRefused(s.client, sent)
 
@@ -448,7 +451,7 @@ func (s *RouterSuite) sessionsOfTheApp() int {
 // is refused for the return_url, as POST /v1/agents/sessions refuses it.
 func (s *SocketSessionSuite) TestAStartFrameWithAnUnlistedReturnURLAndAnUnknownConfigIsRefusedForTheReturnURL() {
 	s.useApp(s.data.createApp())
-	sent := map[string]any{"config_id": s.utils.uuid(), "return_url": "https://app.example/connected"}
+	sent := map[string]any{"config_id": s.utils.uuid(), "return_url": listedReturnURL}
 
 	refused := s.startRefused(s.client, sent)
 
@@ -464,7 +467,7 @@ func (s *SocketSessionSuite) TestAStartFrameWithAnUnlistedReturnURLAndAnUnknownC
 // A backend's start frame needs no entry for its return_url, and the session keeps it.
 func (s *SocketSessionSuite) TestAReturnURLFromABackendNeedsNoEntryOnTheSocket() {
 	s.useApp(s.data.createApp())
-	s.allowReturnURLs("https://app.example/connected")
+	s.allowReturnURLs(listedReturnURL)
 
 	connection := s.serverClient.opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{
@@ -479,17 +482,17 @@ func (s *SocketSessionSuite) TestAReturnURLFromABackendNeedsNoEntryOnTheSocket()
 
 func (s *SocketSessionSuite) TestASocketSessionWithAReturnURLTheAppListsOpens() {
 	s.useApp(s.data.createApp())
-	s.allowReturnURLs("https://app.example/connected")
+	s.allowReturnURLs(listedReturnURL)
 
 	connection := s.client.opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{
-		"config_id": s.greets("hello"), "return_url": "https://app.example/connected",
+		"config_id": s.greets("hello"), "return_url": listedReturnURL,
 	}}))
 	answered := s.readFrame(connection)
 
 	s.Require().Equal("session", answered["type"], "the socket answered %v", answered)
 	id := answered["session"].(map[string]any)["id"].(string)
-	s.Eventually(func() bool { return s.storedReturnURL(id) == "https://app.example/connected" }, settleFor, 20*time.Millisecond)
+	s.Eventually(func() bool { return s.storedReturnURL(id) == listedReturnURL }, settleFor, 20*time.Millisecond)
 }
 
 func (s *SocketSessionSuite) TestASocketSessionIsRefusedAsAnInternalErrorWhenTheAppPolicyCannotBeRead() {
@@ -497,7 +500,7 @@ func (s *SocketSessionSuite) TestASocketSessionIsRefusedAsAnInternalErrorWhenThe
 	config := s.greets("hello")
 	s.failQueries(`WHERE (scope = 'app')`)
 
-	refused := s.startRefused(s.client, map[string]any{"config_id": config, "return_url": "https://app.example/connected"})
+	refused := s.startRefused(s.client, map[string]any{"config_id": config, "return_url": listedReturnURL})
 
 	internal := internalError()
 	s.Equal(map[string]any{
