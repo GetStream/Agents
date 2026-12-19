@@ -78,12 +78,22 @@ func (s *LoggedDescriptionSuite) TestAMixedCasePercentEscapedEchoOfASecretIsReda
 
 func (s *LoggedDescriptionSuite) TestPercentRedactionPreservesUnmatchedCaseAndHandlesMultipleAndNestedSecrets() {
 	const shortKey = "Z-Key%2fB"
+	s.Equal("[redacted]", core.LoggedDescription("Z-Key%2FB", shortKey))
 	s.Equal("[redacted] tail", core.LoggedDescription("Z-Key%2FB tail", shortKey))
 	s.Equal("keep %2F before [redacted] then [redacted] dup [redacted][redacted] adj [redacted][redacted] nest [redacted] tail [redacted] and %2B",
 		core.LoggedDescription(
 			"keep %2F before Z-Key%2FB then Z-Key%2fB dup Z-Key%2FBZ-Key%2fB adj Z-Key%2fBY-Tok%2b1 nest Z-Key-9f8e%2FA tail Z-Key%2FB and %2B",
 			shortKey, "Y-Tok%2B1", "Z-Key-9f8e%2fA",
 		))
+	s.Equal("overlap a[redacted] end", core.LoggedDescription("overlap aa%2fb end", "a%2Fb"))
+	s.Equal("lower-key AB%2f1", core.LoggedDescription("lower-key AB%2f1", "ab%2f1"))
+}
+
+func (s *LoggedDescriptionSuite) TestHexLeadingSecretAfterPercentIsRedacted() {
+	s.Equal("50%[redacted] tail", core.LoggedDescription("50%AB1234 tail", "AB1234"))
+	s.Equal("50%[redacted] tail", core.LoggedDescription("50%AB%2f12 tail", "AB%2F12"))
+	s.Equal("50%ab%2f12 tail", core.LoggedDescription("50%ab%2f12 tail", "AB%2F12"))
+	s.Equal("pct [redacted], bad %%2g", core.LoggedDescription("pct %%2f, bad %%2g", "%%2F", "%%2G"))
 }
 
 // TestAJSONEscapedEchoOfASecretIsRedacted: a JSON body echoes a secret escaped, its & as \u0026

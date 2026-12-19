@@ -122,9 +122,17 @@ func (b *recordedBody) readRest() (bool, error) {
 // redacted is what a redaction puts in place of what it takes out.
 const redacted = "[redacted]"
 
+// redactionForm is one secret or request form to redact. When hexMask is non-nil,
+// hexMask[j] is true iff byte j is a hex digit inside a valid %XX escape of text, and text
+// holds that hex digit in lowercase.
+type redactionForm struct {
+	text    string
+	hexMask []bool
+}
+
 // redaction is what a provider's error body may echo of the request that must not be kept,
 // in the order it is taken out: the path and query together before the path apart.
-type redaction []string
+type redaction []redactionForm
 
 // redactionOf is what of request and credential an error body must not keep: the request's
 // path and query, together and apart, as sent and decoded, and each string in the
@@ -154,9 +162,10 @@ func secretValues(scheme Scheme, credential AccessCredential) []string {
 	return secretStrings(credential)
 }
 
-// redactionFrom builds plain, URL-escaped, and JSON-escaped forms (with valid %XX escapes
-// canonicalized to lowercase) of values over one byte, since providers may echo any form.
-// It sorts longest-first to redact nested values whole.
+// redactionFrom builds plain, URL-escaped, and JSON-escaped forms of values over one byte,
+// since providers may echo any form. It marks valid %XX escapes on each form so matching
+// folds hex case only inside those escapes, and sorts longest-first to redact nested values
+// whole.
 func redactionFrom(found []string) redaction {
 	var r redaction
 	for _, s := range found {
@@ -166,29 +175,39 @@ func redactionFrom(found []string) redaction {
 			continue
 		}
 		forms := append([]string{s, url.QueryEscape(s), url.PathEscape(s)}, jsonEscaped(s)...)
-		for _, form := range forms {
-			if canon := lowerPercentEscapes(form); !slices.Contains(r, canon) {
-				r = append(r, canon)
+		for _, raw := range forms {
+			form := newRedactionForm(raw)
+			if !slices.ContainsFunc(r, func(existing redactionForm) bool { return existing.text == form.text }) {
+				r = append(r, form)
 			}
 		}
 	}
-	slices.SortStableFunc(r, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	slices.SortStableFunc(r, func(a, b redactionForm) int { return cmp.Compare(len(b.text), len(a.text)) })
 	return r
 }
 
-// lowerPercentEscapes lowercases hex digits in valid %XX escapes so percent-escape case does not bypass redaction.
-func lowerPercentEscapes(s string) string {
+// newRedactionForm records s with any valid %XX escapes lowercased and marked in hexMask so
+// matching folds hex case only inside those escapes while leaving non-escape letters exact.
+func newRedactionForm(s string) redactionForm {
 	if strings.IndexByte(s, '%') < 0 {
-		return s
+		return redactionForm{text: s}
 	}
-	out := []byte(s)
-	for i := 0; i < len(out); i++ {
-		if out[i] == '%' && i+2 < len(out) && isHex(out[i+1]) && isHex(out[i+2]) {
-			out[i+1], out[i+2] = lowerHex(out[i+1]), lowerHex(out[i+2])
-			i += 2
+	var out []byte
+	var mask []bool
+	for i := 0; i+2 < len(s); i++ {
+		if s[i] == '%' && isHex(s[i+1]) && isHex(s[i+2]) {
+			if out == nil {
+				out = []byte(s)
+				mask = make([]bool, len(s))
+			}
+			out[i+1], out[i+2] = lowerHex(s[i+1]), lowerHex(s[i+2])
+			mask[i+1], mask[i+2] = true, true
 		}
 	}
-	return string(out)
+	if out == nil {
+		return redactionForm{text: s}
+	}
+	return redactionForm{text: string(out), hexMask: mask}
 }
 
 func isHex(b byte) bool {
@@ -240,17 +259,29 @@ func appendStrings(found []string, value any) []string {
 // apply is text with each of r replaced by redacted. Text that is not the whole body may end
 // inside one of r, which is cut off: of a body cut at 1 KiB, the start of the token it echoes.
 func (r redaction) apply(text string, whole bool) string {
-	canon := lowerPercentEscapes(text)
-	for _, s := range r {
-		text, canon = replaceCanonical(text, canon, s)
+	if len(r) == 0 || text == "" {
+		return text
+	}
+	for _, f := range r {
+		if f.hexMask == nil {
+			text = strings.ReplaceAll(text, f.text, redacted)
+		} else {
+			text = replacePercentFold(text, f)
+		}
 	}
 	if whole {
 		return text
 	}
 	cut := 0
-	for _, s := range r {
-		for k := min(len(s)-1, len(canon)); k > cut; k-- {
-			if strings.HasSuffix(canon, s[:k]) {
+	for _, f := range r {
+		for k := min(len(f.text)-1, len(text)); k > cut; k-- {
+			var matched bool
+			if f.hexMask == nil {
+				matched = strings.HasSuffix(text, f.text[:k])
+			} else {
+				matched = matchPercentFold(text[len(text)-k:], f)
+			}
+			if matched {
 				cut = k
 				break
 			}
@@ -259,29 +290,58 @@ func (r redaction) apply(text string, whole bool) string {
 	return text[:len(text)-cut]
 }
 
-// replaceCanonical matches form against canon while rewriting text, since canon normalizes %XX
-// hex case without changing byte offsets and unmatched bytes in text must keep their original case.
-func replaceCanonical(text, canon, form string) (string, string) {
-	idx := strings.Index(canon, form)
+// replacePercentFold replaces every occurrence of f in text, folding ASCII hex case only at
+// positions marked in f.hexMask, without allocating when text contains no match.
+func replacePercentFold(text string, f redactionForm) string {
+	idx := indexPercentFold(text, f)
 	if idx < 0 {
-		return text, canon
+		return text
 	}
-	var outText, outCanon strings.Builder
-	outText.Grow(len(text))
-	outCanon.Grow(len(canon))
+	var out strings.Builder
+	out.Grow(len(text))
 	pos := 0
 	for {
-		outText.WriteString(text[pos : pos+idx])
-		outText.WriteString(redacted)
-		outCanon.WriteString(canon[pos : pos+idx])
-		outCanon.WriteString(redacted)
-		pos += idx + len(form)
-		next := strings.Index(canon[pos:], form)
+		out.WriteString(text[pos : pos+idx])
+		out.WriteString(redacted)
+		pos += idx + len(f.text)
+		next := indexPercentFold(text[pos:], f)
 		if next < 0 {
-			outText.WriteString(text[pos:])
-			outCanon.WriteString(canon[pos:])
-			return outText.String(), outCanon.String()
+			out.WriteString(text[pos:])
+			return out.String()
 		}
 		idx = next
 	}
+}
+
+func indexPercentFold(text string, f redactionForm) int {
+	n := len(f.text)
+	if len(text) < n {
+		return -1
+	}
+	first := f.text[0]
+	for pos := 0; pos <= len(text)-n; {
+		off := strings.IndexByte(text[pos:len(text)-n+1], first)
+		if off < 0 {
+			return -1
+		}
+		pos += off
+		if matchPercentFold(text[pos:pos+n], f) {
+			return pos
+		}
+		pos++
+	}
+	return -1
+}
+
+func matchPercentFold(candidate string, f redactionForm) bool {
+	for j := 0; j < len(candidate); j++ {
+		if f.hexMask[j] {
+			if lowerHex(candidate[j]) != f.text[j] {
+				return false
+			}
+		} else if candidate[j] != f.text[j] {
+			return false
+		}
+	}
+	return true
 }
