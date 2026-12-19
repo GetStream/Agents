@@ -1468,11 +1468,11 @@ func (s *OAuth2CodeSuite) assertExchangeRedirectRefusalLogsHost(location, wantHo
 }
 
 const (
-	redirectHostHTTPS         = "https://redirect.example"
-	redirectHostFTP           = "ftp://redirect.example"
-	redirectLocationQuote     = `https://redirect.example/cb?a="b&secret=redir-tok`
-	redirectLocationBackslash = `https://redirect.example/cb?a=1\`
-	redirectLocationFTP       = "ftp://user:pass@redirect.example/cb?code=redir-tok"
+	redirectHostHTTPS         = "https://redir.example"
+	redirectHostFTP           = "ftp://redir.example"
+	redirectLocationQuote     = `https://redir.example/cb?a="b&secret=redir-tok`
+	redirectLocationBackslash = `https://redir.example/cb?a=1\`
+	redirectLocationFTP       = "ftp://user:pass@redir.example/cb?code=redir-tok"
 )
 
 func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithEscapedQuoteRedactsLocation() {
