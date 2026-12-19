@@ -678,15 +678,17 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside() {
 }
 
 func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfAMixedCaseEscapedPathItsKiBEndsInside() {
-	before := strings.Repeat("b", 1019)
-	s.provider.answer(http.StatusBadRequest, nil, before+"/c%2Fd/mcp is not found")
-	ctx, exchange := core.WithExchange(context.Background())
+	for _, prefixLen := range []int{1019, 1015, 1023} {
+		before := strings.Repeat("b", prefixLen)
+		s.provider.answer(http.StatusBadRequest, nil, before+"/c%2Fd/mcp is not found")
+		ctx, exchange := core.WithExchange(context.Background())
 
-	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/c%2fd/mcp")
+		response, err := s.postWith(ctx, s.client(), s.provider.URL+"/c%2fd/mcp")
 
-	s.Require().NoError(err)
-	s.read(response)
-	s.Equal(before, exchange.ErrorBody())
+		s.Require().NoError(err)
+		s.read(response)
+		s.Equal(before, exchange.ErrorBody(), "prefix length %d", prefixLen)
+	}
 }
 
 func (s *TransportsSuite) TestACorrelationIsWhatTheContextCarries() {
