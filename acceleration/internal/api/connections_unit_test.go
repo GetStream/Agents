@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -143,6 +144,14 @@ func TestIsRevokeWarningIsFalseWhenClientRemovedWrapsTokenError(t *testing.T) {
 
 func TestIsRevokeWarningIsFalseWithoutOutcomeError(t *testing.T) {
 	err := &oauth2code.TokenError{Status: http.StatusBadRequest, Code: "invalid_grant"}
+	require.False(t, isRevokeWarning(err))
+}
+
+func TestIsRevokeWarningIsFalseWithoutTokenError(t *testing.T) {
+	err := &core.OutcomeError{
+		Outcome: core.Outcome{Kind: core.OutcomeInvalidGrant},
+		Err:     errors.New("not a token error"),
+	}
 	require.False(t, isRevokeWarning(err))
 }
 

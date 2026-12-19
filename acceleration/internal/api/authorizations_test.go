@@ -1718,16 +1718,15 @@ func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200InvalidAuth
 
 	s.Equal(http.StatusNotFound, s.serverClient.actingFor(alice).do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil))
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.Contains(line, "level=WARN")
-	s.NotContains(line, "level=ERROR")
-	s.Contains(line, "HTTP 200")
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
 	s.Contains(line, "invalid_auth")
+	s.assertRevokeAppFields(line)
 }
 
 func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200TokenRevokedAtWarn() {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
-	srv := s.newRevokeResponseServer(http.StatusOK,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, `{"ok":false,"error":"token_revoked"}`)
+	srv := s.newRevokeResponseServer(http.StatusOK, s.revokeHeaders(true, false), `{"ok":false,"error":"token_revoked"}`)
 	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	s.seedSlackUserAtFake(connector, s.provider.URL+fakeprovider.PathToken, srv.URL+fakeprovider.PathRevoke, true)
 	s.putClient(connector, s.provider.ClientSecret)
@@ -1738,9 +1737,10 @@ func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200TokenRevoke
 	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(alice).do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
 
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.assertRevokeLoggedWarn(line)
-	s.Contains(line, "HTTP 200")
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
 	s.Contains(line, "token_revoked")
+	s.assertRevokeAppFields(line)
 }
 
 func (s *AuthorizationsSuite) TestReconnectingASlackConnectionLogsInvalidAuthAtWarn() {
@@ -1755,9 +1755,8 @@ func (s *AuthorizationsSuite) TestReconnectingASlackConnectionLogsInvalidAuthAtW
 	secondStored, secondManifest := s.held(id)
 
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.Contains(line, "level=WARN")
-	s.NotContains(line, "level=ERROR")
-	s.Contains(line, "HTTP 200")
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
 	s.Contains(line, "invalid_auth")
 	s.Contains(line, "after=reconnect")
 	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
@@ -1775,11 +1774,11 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsOnASlackConnectionLogsInvali
 	s.Require().Equal(http.StatusOK, status, string(body))
 
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.Contains(line, "level=WARN")
-	s.NotContains(line, "level=ERROR")
-	s.Contains(line, "HTTP 200")
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
 	s.Contains(line, "invalid_auth")
 	s.Contains(line, "after=reconnect")
+	s.assertRevokeAppFields(line)
 }
 
 // Reconnecting a slack revision 15 user connection when Slack issues a new access token revokes

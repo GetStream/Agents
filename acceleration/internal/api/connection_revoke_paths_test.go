@@ -315,7 +315,7 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns404StillConnects()
 	secondStored, secondManifest := s.held(id)
 
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.assertRevokeLoggedError(line)
+	s.assertRevokeLogLevel(line, true)
 	s.Contains(line, "HTTP 404")
 	s.Contains(line, "after=reconnect")
 	s.NoError(s.renew(secondStored, secondManifest))
@@ -339,8 +339,8 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns500StillConnects()
 
 func (s *AuthorizationsSuite) assertRevoke500Logged(id string) {
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP500Text)
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusInternalServerError)
 	s.Contains(line, "after=reconnect")
 }
 
@@ -1284,27 +1284,33 @@ func oauthCredentialValues(access, refresh string) map[string]string {
 	return values
 }
 
-const (
-	revokeLogLevelError         = "level=ERROR"
-	revokeLogLevelWarn          = "level=WARN"
-	revokeContentTypeHeader     = "Content-Type"
-	revokeJSONContentType       = "application/json"
-	revokeWWWAuthenticateHeader = "WWW-Authenticate"
-	revokeInvalidTokenChallenge = `Bearer error="invalid_token"`
-	revokeInvalidGrantBody      = `{"error":"invalid_grant"}`
-	revokeInvalidGrantText      = "invalid_grant"
-	revokeHTTP500Text           = "HTTP 500"
-	revokeHTTP401Text           = "HTTP 401"
-)
-
-func (s *AuthorizationsSuite) assertRevokeLoggedError(line string) {
-	s.Contains(line, revokeLogLevelError)
-	s.NotContains(line, revokeLogLevelWarn)
+func (s *AuthorizationsSuite) assertRevokeLogLevel(line string, wantError bool) {
+	expected, forbidden := "level=WARN", "level=ERROR"
+	if wantError {
+		expected, forbidden = forbidden, expected
+	}
+	s.Contains(line, expected)
+	s.NotContains(line, forbidden)
 }
 
-func (s *AuthorizationsSuite) assertRevokeLoggedWarn(line string) {
-	s.Contains(line, revokeLogLevelWarn)
-	s.NotContains(line, revokeLogLevelError)
+func (s *AuthorizationsSuite) assertRevokeHTTPStatus(line string, status int) {
+	s.Contains(line, fmt.Sprintf("HTTP %d", status))
+}
+
+func (s *AuthorizationsSuite) assertRevokeAppFields(line string) {
+	s.Contains(line, "app_id="+s.customerID())
+	s.Contains(line, "api_key="+s.app.key)
+}
+
+func (s *AuthorizationsSuite) revokeHeaders(jsonBody, bearerInvalidToken bool) http.Header {
+	header := http.Header{}
+	if jsonBody {
+		header.Set("Content-Type", "application/json")
+	}
+	if bearerInvalidToken {
+		header.Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	}
+	return header
 }
 
 func (s *AuthorizationsSuite) newRevokeResponseServer(status int, header http.Header, body string) *httptest.Server {
@@ -1322,8 +1328,8 @@ func (s *AuthorizationsSuite) newRevokeResponseServer(status int, header http.He
 	return srv
 }
 
-func (s *AuthorizationsSuite) deleteWithRevokeAnswer(status int, header http.Header, body string) string {
-	srv := s.newRevokeResponseServer(status, header, body)
+func (s *AuthorizationsSuite) deleteWithRevokeAnswer(status int, jsonBody, bearerInvalidToken bool, body string) string {
+	srv := s.newRevokeResponseServer(status, s.revokeHeaders(jsonBody, bearerInvalidToken), body)
 	id := s.revokingConnection(srv.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)
 
@@ -1331,14 +1337,18 @@ func (s *AuthorizationsSuite) deleteWithRevokeAnswer(status int, header http.Hea
 	return s.logged.line(s.T(), revokeFailed, id)
 }
 
-func (s *AuthorizationsSuite) deleteClientCredentialsWithRevokeAnswer(status int, header http.Header, body string) string {
+func (s *AuthorizationsSuite) deleteWithRevokeErrorCode(status int, code string) string {
+	return s.deleteWithRevokeAnswer(status, true, false, fmt.Sprintf(`{"error":%q}`, code))
+}
+
+func (s *AuthorizationsSuite) deleteClientCredentialsWithRevokeAnswer(status int, jsonBody, bearerInvalidToken bool, body string) string {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.ClientCredentials)
 	clientCredentials, err := oauth2cc.New(oauth2cc.Config{HTTP: s.provider.Client(), PublicEndpoint: loopbackOrPublic})
 	s.Require().NoError(err)
 	s.connectors.Schemes[oauth2cc.Name] = clientCredentials
 	s.T().Cleanup(func() { delete(s.connectors.Schemes, oauth2cc.Name) })
 
-	srv := s.newRevokeResponseServer(status, header, body)
+	srv := s.newRevokeResponseServer(status, s.revokeHeaders(jsonBody, bearerInvalidToken), body)
 	connector := "fakecc" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	manifest := fmt.Sprintf("id: %s\nrevision: 1\nname: Fake CC\nschemes: [%s]\nrevoke_on_delete: true\nendpoints:\n  token: %s\n  revoke: %s\n  mcp: %s\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
 		connector, oauth2cc.Name, s.provider.URL+fakeprovider.PathToken, srv.URL+fakeprovider.PathRevoke, s.provider.URL+fakeprovider.PathMCP)
@@ -1370,84 +1380,79 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseClientWasRemovedLogsEr
 
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	line := s.logged.line(s.T(), revokeFailed, id)
-	s.assertRevokeLoggedError(line)
+	s.assertRevokeLogLevel(line, true)
 	s.Contains(line, "was removed")
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns500InvalidGrantLogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusInternalServerError,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, revokeInvalidGrantBody)
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP500Text)
-	s.Contains(line, revokeInvalidGrantText)
+	line := s.deleteWithRevokeErrorCode(http.StatusInternalServerError, "invalid_grant")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusInternalServerError)
+	s.Contains(line, "invalid_grant")
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns500InvalidAuthLogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusInternalServerError,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, `{"error":"invalid_auth"}`)
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP500Text)
+	line := s.deleteWithRevokeErrorCode(http.StatusInternalServerError, "invalid_auth")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusInternalServerError)
 	s.Contains(line, "invalid_auth")
 }
 
 func (s *AuthorizationsSuite) TestDeletingAClientCredentialsConnectionWhoseRevokeReturns500InvalidGrantLogsError() {
-	line := s.deleteClientCredentialsWithRevokeAnswer(http.StatusInternalServerError,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, revokeInvalidGrantBody)
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP500Text)
-	s.Contains(line, revokeInvalidGrantText)
+	line := s.deleteClientCredentialsWithRevokeAnswer(http.StatusInternalServerError, true, false, `{"error":"invalid_grant"}`)
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusInternalServerError)
+	s.Contains(line, "invalid_grant")
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns401BearerInvalidTokenLogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusUnauthorized,
-		http.Header{revokeWWWAuthenticateHeader: {revokeInvalidTokenChallenge}}, "")
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP401Text)
+	line := s.deleteWithRevokeAnswer(http.StatusUnauthorized, false, true, "")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusUnauthorized)
 }
 
 func (s *AuthorizationsSuite) TestDeletingAClientCredentialsConnectionWhoseRevokeReturns401BearerInvalidTokenLogsError() {
-	line := s.deleteClientCredentialsWithRevokeAnswer(http.StatusUnauthorized,
-		http.Header{revokeWWWAuthenticateHeader: {revokeInvalidTokenChallenge}}, "")
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP401Text)
+	line := s.deleteClientCredentialsWithRevokeAnswer(http.StatusUnauthorized, false, true, "")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusUnauthorized)
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns401InvalidClientLogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusUnauthorized,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, `{"error":"invalid_client"}`)
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, revokeHTTP401Text)
+	line := s.deleteWithRevokeErrorCode(http.StatusUnauthorized, "invalid_client")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusUnauthorized)
 	s.Contains(line, "invalid_client")
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns200OkFalseWithInvalidTokenHeaderLogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusOK,
-		http.Header{
-			revokeContentTypeHeader:     {revokeJSONContentType},
-			revokeWWWAuthenticateHeader: {revokeInvalidTokenChallenge},
-		}, `{"ok":false}`)
-	s.assertRevokeLoggedError(line)
+	line := s.deleteWithRevokeAnswer(http.StatusOK, true, true, `{"ok":false}`)
+	s.assertRevokeLogLevel(line, true)
 	s.Contains(line, "ok_false")
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns429LogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusTooManyRequests, nil, "")
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, "HTTP 429")
+	line := s.deleteWithRevokeErrorCode(http.StatusTooManyRequests, "rate_limited")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusTooManyRequests)
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns403InsufficientScopeLogsError() {
-	line := s.deleteWithRevokeAnswer(http.StatusForbidden,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, `{"error":"insufficient_scope"}`)
-	s.assertRevokeLoggedError(line)
-	s.Contains(line, "HTTP 403")
+	line := s.deleteWithRevokeErrorCode(http.StatusForbidden, "insufficient_scope")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusForbidden)
 	s.Contains(line, "insufficient_scope")
 }
 
+func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns400ServerErrorLogsError() {
+	line := s.deleteWithRevokeErrorCode(http.StatusBadRequest, "server_error")
+	s.assertRevokeLogLevel(line, true)
+	s.assertRevokeHTTPStatus(line, http.StatusBadRequest)
+	s.Contains(line, "server_error")
+}
+
 func (s *AuthorizationsSuite) TestDeletingAConnectionWhoseRevokeReturns400InvalidGrantLogsWarn() {
-	line := s.deleteWithRevokeAnswer(http.StatusBadRequest,
-		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, revokeInvalidGrantBody)
-	s.assertRevokeLoggedWarn(line)
-	s.Contains(line, "HTTP 400")
-	s.Contains(line, revokeInvalidGrantText)
+	line := s.deleteWithRevokeErrorCode(http.StatusBadRequest, "invalid_grant")
+	s.assertRevokeLogLevel(line, false)
+	s.assertRevokeHTTPStatus(line, http.StatusBadRequest)
+	s.Contains(line, "invalid_grant")
 }
