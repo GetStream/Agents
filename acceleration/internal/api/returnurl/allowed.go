@@ -1,6 +1,7 @@
 package returnurl
 
 import (
+	"encoding/hex"
 	"errors"
 	"net/url"
 	"strings"
@@ -128,20 +129,49 @@ func unsafePath(raw string, parsed *url.URL) bool {
 	return false
 }
 
-// hasAmbiguousSegment reports whether rest, the part of a sent path under a /* entry, has a path
-// parameter (;) or a dot, slash or backslash encoded twice. A server that decodes once more can read
-// each of them as another path, so the entry does not cover it.
+// maxDecodeRounds is how many times hasAmbiguousSegment decodes a path before it gives up.
+const maxDecodeRounds = 5
+
+// hasAmbiguousSegment reports whether rest, the part of a sent path under a /* entry, can be read
+// as another path. It decodes rest until it stops changing; a ; or \ at any stage, or a . or /
+// that decoding produced, makes it ambiguous, and so does a path that still changes after
+// maxDecodeRounds. A server that decodes more often than a browser can read each of them as another
+// path, so the entry does not cover it.
 func hasAmbiguousSegment(rest string) bool {
-	if strings.Contains(rest, ";") {
-		return true
-	}
-	rest = strings.ToLower(rest)
-	for _, encoded := range []string{"%252e", "%252f", "%255c"} {
-		if strings.Contains(rest, encoded) {
+	current := rest
+	for round := 0; ; round++ {
+		if strings.ContainsAny(current, `;\`) {
 			return true
 		}
+		if round == maxDecodeRounds {
+			return decodeEscapes(current) != current
+		}
+		next := decodeEscapes(current)
+		if next == current {
+			return false
+		}
+		if strings.Count(next, "/") > strings.Count(current, "/") || strings.Count(next, ".") > strings.Count(current, ".") {
+			return true
+		}
+		current = next
 	}
-	return false
+}
+
+// decodeEscapes replaces each %XX (either case) in s by its byte and leaves a % that is not
+// followed by two hex digits as it is.
+func decodeEscapes(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if b, err := hex.DecodeString(s[i+1 : i+3]); err == nil {
+				out.WriteByte(b[0])
+				i += 2
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+	}
+	return out.String()
 }
 
 // pathOf is the decoded path of u, or what follows the scheme of an app URL with no slash

@@ -114,33 +114,56 @@ func (s *AllowedSuite) TestAPathParameterUnderASlashStarEntryMatchesNothing() {
 	s.assertNoMatch([]string{"com.example.app:/app/*"}, "com.example.app:/app/a;b")
 }
 
-func (s *AllowedSuite) TestAnEncodedDotTwiceUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{appPrefixEntry},
-		"https://app.example/app/%252e%252e/admin", "https://app.example/app/%252e/x", "https://app.example/app/a%252eb")
+const appSchemePrefixEntry = "com.example.app:/app/*"
+
+// assertNoMatchUnderBoth asserts that each tail, sent under /app/, matches neither an https nor an
+// app-scheme entry that ends in /*.
+func (s *AllowedSuite) assertNoMatchUnderBoth(tails ...string) {
+	for _, tail := range tails {
+		s.assertNoMatch([]string{appPrefixEntry}, "https://app.example/app/"+tail)
+		s.assertNoMatch([]string{appSchemePrefixEntry}, "com.example.app:/app/"+tail)
+	}
 }
 
-func (s *AllowedSuite) TestAnEncodedSlashTwiceUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{appPrefixEntry}, "https://app.example/app/a%252fb")
+func (s *AllowedSuite) TestAnEncodedDotAtAnyDepthUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatchUnderBoth(
+		"%252e%252e/admin", "%252e/x", "a%252eb", "%252E%252E/admin", "a%252Eb",
+		"%25%32e/x", "%25%32E/x", "%25%32%65/x", "%252%65/x", "%25%32%45/x", "%25%32e%25%32e/admin",
+		"%25252e/x", "%2525252e/x", "%2525%32%65/x", "%25252E%25252e/x", ".%252e/x", "%252e./x", "%252e%252e%25")
 }
 
-func (s *AllowedSuite) TestAnEncodedBackslashTwiceUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{appPrefixEntry}, "https://app.example/app/a%255cb")
+func (s *AllowedSuite) TestAnEncodedSlashAtAnyDepthUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatchUnderBoth(
+		"a%252fb", "a%252Fb", "a%25%32fb", "a%25%32Fb", "a%252%46b", "a%25252fb", "a%2525%32fb", "a%2525252fb")
 }
 
-func (s *AllowedSuite) TestAnEncodedSeparatorTwiceInUpperCaseUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{appPrefixEntry},
-		"https://app.example/app/%252E%252E/admin", "https://app.example/app/a%252Fb", "https://app.example/app/a%255Cb",
-		"https://app.example/app/a%252Eb")
+func (s *AllowedSuite) TestAnEncodedBackslashAtAnyDepthUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatchUnderBoth(
+		"a%255cb", "a%255Cb", "a%25%35cb", "a%25%35%63b", "a%25%35Cb", "a%2525%35cb", "a%25255cb")
+}
+
+func (s *AllowedSuite) TestAnEncodedPathParameterAtAnyDepthUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatchUnderBoth(
+		"a%3bb", "a%3Bb", "..%3b/x", "a%253bb", "a%253Bb", "a%25%33bb", "a%25%33%42b", "a%2525%3Bb", "a%25253bb")
+}
+
+func (s *AllowedSuite) TestAPathThatStillDecodesAfterFiveRoundsUnderASlashStarEntryMatchesNothing() {
+	s.assertMatch(appPrefixEntry, "https://app.example/app/a%2525252520b")
+	s.assertNoMatchUnderBoth("a%252525252520b", "a%25252525252520b")
 }
 
 func (s *AllowedSuite) TestAPlainPathUnderASlashStarEntryStillMatches() {
 	s.assertMatch(appPrefixEntry, "https://app.example/app/a/b", "https://app.example/app/a%20b",
-		"https://app.example/app/100%25", "https://app.example/app/a%2520b")
+		"https://app.example/app/100%25", "https://app.example/app/a%2520b", "https://app.example/app/a%2525b", "https://app.example/app/a%252",
+		"https://app.example/app/a%25%32%30b", "https://app.example/app/a%253Ab")
+	s.assertMatch(appSchemePrefixEntry, "com.example.app:/app/a/b", "com.example.app:/app/a%2520b", "com.example.app:/app/100%25")
 }
 
 func (s *AllowedSuite) TestAnExactEntryKeepsItsRuleForAPathParameterAndATwiceEncodedDot() {
 	s.assertMatch("https://app.example/a;b", "https://app.example/a;b")
 	s.assertMatch("https://app.example/a%252eb", "https://app.example/a%252eb")
+	s.assertMatch("https://app.example/a%25%32eb", "https://app.example/a%25%32eb")
+	s.assertMatch("https://app.example/a%3bb", "https://app.example/a%3bb")
 	s.assertNoMatch([]string{"https://app.example/a"}, "https://app.example/a;b", "https://app.example/a%252e")
 }
 
