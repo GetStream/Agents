@@ -1646,7 +1646,7 @@ func (s *AuthorizationsSuite) assertOperatorReconnectsDeleteWithoutRevoke(n int)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
 }
 
-func (s *AuthorizationsSuite) TestRemovingTheAppsClientSkipsACustomerGrantWithDifferentClientIDBetweenListingAndRead() {
+func (s *AuthorizationsSuite) assertAppsClientDeleteSkipsSwappedGrant(field, value string) {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -1657,7 +1657,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSkipsACustomerGrantWithDi
 			s.Require().NoError(s.router.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
 				var doc map[string]any
 				s.Require().NoError(json.Unmarshal(state.Credentials.Payload, &doc))
-				doc["client"].(map[string]any)["id"] = "other-client-" + s.utils.uuid()
+				doc["client"].(map[string]any)[field] = value
 				payload, err := json.Marshal(doc)
 				s.Require().NoError(err)
 				state.Credentials.Payload = payload
@@ -1676,4 +1676,12 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSkipsACustomerGrantWithDi
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientSkipsACustomerGrantWithDifferentClientIDBetweenListingAndRead() {
+	s.assertAppsClientDeleteSkipsSwappedGrant("id", "other-client-"+s.utils.uuid())
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientSkipsAManagedGrantBetweenListingAndRead() {
+	s.assertAppsClientDeleteSkipsSwappedGrant("owner", string(core.ClientManaged))
 }
