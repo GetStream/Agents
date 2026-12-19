@@ -210,8 +210,7 @@ func (s *Server) register(router chi.Router) huma.API {
 		Path:        usage.PathTiers,
 		Summary:     "List the tiers",
 		Description: "Every tier row, by name. A tier string with no row follows the `default` row. If there is no " +
-			"`default` row, such a tier string fails closed and has no limits. A router reads this list to know each " +
-			"tier's fail mode before it reads an organization on that tier.",
+			"`default` row, such a tier string fails closed and has no limits.",
 		Tags:     []string{tag},
 		Security: security,
 		Errors:   []int{http.StatusUnauthorized, http.StatusServiceUnavailable},

@@ -2905,7 +2905,7 @@ paths:
         - Staff
   /v1/tiers:
     get:
-      description: Every tier row, by name. A tier string with no row follows the `default` row. If there is no `default` row, such a tier string fails closed and has no limits. A router reads this list to know each tier's fail mode before it reads an organization on that tier.
+      description: Every tier row, by name. A tier string with no row follows the `default` row. If there is no `default` row, such a tier string fails closed and has no limits.
       operationId: readTiers
       responses:
         "200":
