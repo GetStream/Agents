@@ -43,8 +43,8 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 		s.NotEmpty(forms)
 	})
 	// Before the fix, 100 KB of '/' allocated ~43.7 MB and ~158 allocs.
-	s.Less(bytes, uint64(15<<20))
-	s.Less(allocs, uint64(60))
+	s.Less(bytes, uint64(12<<20))
+	s.Less(allocs, uint64(58))
 
 	slash10K := strings.Repeat("/", 10_000)
 	singleAllocs := testing.AllocsPerRun(5, func() {
@@ -62,19 +62,19 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	})
 	s.LessOrEqual(dupBytes, singleBytes+64<<10)
 
-	plain10K := strings.Repeat("a", 10_000)
-	plainBytes, plainAllocs := measureAlloc(func() {
-		_ = redactionFrom([]string{plain10K})
+	bang10K := strings.Repeat("!", 10_000)
+	bangBytes, bangAllocs := measureAlloc(func() {
+		_ = redactionFrom([]string{bang10K})
 	})
-	s.Less(plainBytes, uint64(100_000))
-	s.Less(plainAllocs, uint64(25))
+	s.Less(bangBytes, uint64(720_000))
+	s.Less(bangAllocs, uint64(45))
 
-	space10K := strings.Repeat(" ", 10_000)
+	space100K := strings.Repeat(" ", 100_000)
 	spaceBytes, spaceAllocs := measureAlloc(func() {
-		_ = redactionFrom([]string{space10K})
+		_ = redactionFrom([]string{space100K})
 	})
-	s.Less(spaceBytes, uint64(1<<20))
-	s.Less(spaceAllocs, uint64(50))
+	s.Less(spaceBytes, uint64(7_800_000))
+	s.Less(spaceAllocs, uint64(52))
 }
 
 func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {

@@ -197,17 +197,23 @@ func (s *LoggedDescriptionSuite) TestLoggedDescriptionSkipsOversizedSecretsWithL
 	longText := strings.Repeat("a", 100_000)
 	slash40K := strings.Repeat("/", 40_000)
 	// When the secret fits in text (40 KB <= 100 KB) but its URL-escaped form does not
-	// (120 KB > 100 KB), skip double-escaping so allocations stay well below 10 MB.
+	// (120 KB > 100 KB), skip double-escaping so allocations stay well below 2 MB.
 	bytes40K := measureAllocBytes(func() {
 		_ = core.LoggedDescription(longText, slash40K)
 	})
-	s.Less(bytes40K, uint64(2<<20))
+	s.Less(bytes40K, uint64(1_500_000))
 
-	slash20K := strings.Repeat("/", 20_000)
-	bytes20K := measureAllocBytes(func() {
-		_ = core.LoggedDescription(longText, slash20K)
+	space40K := strings.Repeat(" ", 40_000)
+	bytesSpace40K := measureAllocBytes(func() {
+		_ = core.LoggedDescription(longText, space40K)
 	})
-	s.Less(bytes20K, uint64(3<<20))
+	s.Less(bytesSpace40K, uint64(1_300_000))
+
+	slash20KAmp := strings.Repeat("/", 20_000) + "&"
+	bytes20KAmp := measureAllocBytes(func() {
+		_ = core.LoggedDescription(longText, slash20KAmp)
+	})
+	s.Less(bytes20KAmp, uint64(3_350_000))
 }
 
 func measureAllocBytes(fn func()) uint64 {
