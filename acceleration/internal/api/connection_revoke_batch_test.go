@@ -187,6 +187,13 @@ func (p panicOnTokenScheme) Revoke(ctx context.Context, stored core.StoredCreden
 	return p.Scheme.Revoke(ctx, stored, m)
 }
 
+func (p panicOnTokenScheme) Client(stored core.StoredCredentials) (core.OAuthClient, error) {
+	if namer, ok := p.Scheme.(core.ClientNamer); ok {
+		return namer.Client(stored)
+	}
+	return core.OAuthClient{}, nil
+}
+
 // Removing an OAuth client with 20 stalling revokes stops at one wave after the batch timeout.
 // Each timeout is logged while all 20 connections stay connected.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWith20StallingRevokesPastTimeoutFinishesInOneBudget() {
