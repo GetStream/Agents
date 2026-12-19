@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"runtime/debug"
@@ -564,7 +565,7 @@ func (s *Server) revokeBudget() time.Duration {
 // It detaches from the caller's context because dropped tokens can never be revoked later.
 // Any failure is logged, and the return value reports success.
 func (s *Server) revokeAtProvider(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
-	if held.Credentials.Scheme == "" {
+	if held.Credentials.Scheme == "" || core.IsStatic(s.connectors.Schemes, connection.AuthScheme) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
@@ -577,7 +578,13 @@ func (s *Server) revokeAtProvider(ctx context.Context, connection store.Connecto
 func (s *Server) revokeOne(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
 	revoked, err := s.revokeHeld(ctx, connection, held)
 	if err != nil {
-		s.logger.Error("could not revoke a grant at the provider", "after", after, "connection", connection.ID,
+		// An invalid_grant answer means the token is already dead at the provider, so the operator
+		// does not need to act on it.
+		level := slog.LevelError
+		if outcome, ok := errors.AsType[*core.OutcomeError](err); ok && outcome.Outcome.Kind == core.OutcomeInvalidGrant {
+			level = slog.LevelWarn
+		}
+		s.logger.Log(ctx, level, "could not revoke a grant at the provider", "after", after, "connection", connection.ID,
 			"connector", connection.ConnectorID, "error", core.LoggedError(err))
 	}
 	return revoked
@@ -614,6 +621,10 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 			unread = append(unread, stack.Wrap(fmt.Errorf("api: stop reading grants before connection %s (%d remaining): %w",
 				connection.ID, len(connections)-i, err)))
 			break
+		}
+		// Static credentials have no revocation endpoint, so we skip reading their definitions and secrets.
+		if core.IsStatic(s.connectors.Schemes, connection.AuthScheme) {
+			continue
 		}
 		key := revision{connection.ConnectorID, connection.DefinitionRevision}
 		revokes, read := optsIn[key]
@@ -709,10 +720,13 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 }
 
 // revokeHeld is revokeAtProvider's revoke, and whether the provider revoked the grant: false
-// with a nil error when the manifest does not opt in.
+// with a nil error when the scheme is static or the manifest does not opt in.
 func (s *Server) revokeHeld(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	if core.IsStatic(s.connectors.Schemes, connection.AuthScheme) {
+		return false, nil
 	}
 	definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, held.DefinitionRevision)
 	if err != nil || !definition.Manifest.RevokeOnDelete {

@@ -1718,8 +1718,49 @@ func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200InvalidAuth
 
 	s.Equal(http.StatusNotFound, s.serverClient.actingFor(alice).do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil))
 	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "level=WARN")
+	s.NotContains(line, "level=ERROR")
 	s.Contains(line, "HTTP 200")
 	s.Contains(line, "invalid_auth")
+}
+
+func (s *AuthorizationsSuite) TestReconnectingASlackConnectionLogsInvalidAuthAtWarn() {
+	connector, _, _, _, _ := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	s.Require().NoError(s.scheme.Revoke(s.T().Context(), stored, manifest))
+
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	secondStored, secondManifest := s.held(id)
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "level=WARN")
+	s.NotContains(line, "level=ERROR")
+	s.Contains(line, "HTTP 200")
+	s.Contains(line, "invalid_auth")
+	s.Contains(line, "after=reconnect")
+	s.Equal(http.StatusOK, s.mcpStatus(secondStored, secondManifest))
+}
+
+func (s *AuthorizationsSuite) TestPuttingCredentialsOnASlackConnectionLogsInvalidAuthAtWarn() {
+	connector, _, _, _, _ := s.newSlackRevokeFixture(true, false)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+	stored, manifest := s.held(id)
+	s.Require().NoError(s.scheme.Revoke(s.T().Context(), stored, manifest))
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, "xoxp-new-"+s.utils.uuid(), "")
+	s.Require().Equal(http.StatusOK, status, string(body))
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "level=WARN")
+	s.NotContains(line, "level=ERROR")
+	s.Contains(line, "HTTP 200")
+	s.Contains(line, "invalid_auth")
+	s.Contains(line, "after=reconnect")
 }
 
 // Reconnecting a slack revision 15 user connection when Slack issues a new access token revokes

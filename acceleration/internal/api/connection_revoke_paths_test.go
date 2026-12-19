@@ -312,6 +312,8 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns404StillConnects()
 	secondStored, secondManifest := s.held(id)
 
 	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "level=ERROR")
+	s.NotContains(line, "level=WARN")
 	s.Contains(line, "HTTP 404")
 	s.Contains(line, "after=reconnect")
 	s.NoError(s.renew(secondStored, secondManifest))
@@ -335,6 +337,8 @@ func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns500StillConnects()
 
 func (s *AuthorizationsSuite) assertRevoke500Logged(id string) {
 	line := s.logged.line(s.T(), revokeFailed, id)
+	s.Contains(line, "level=ERROR")
+	s.NotContains(line, "level=WARN")
 	s.Contains(line, "HTTP 500")
 	s.Contains(line, "after=reconnect")
 }

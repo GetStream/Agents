@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -89,4 +92,39 @@ func TestContextEndedReturnsCancelErrorBeforeDeadline(t *testing.T) {
 	cancel()
 
 	require.ErrorIs(t, contextEnded(ctx), context.Canceled)
+}
+
+func assertStaticRevokeSkipped(t *testing.T, authScheme string) {
+	t.Helper()
+	var logged bytes.Buffer
+	server := &Server{
+		logger: slog.New(slog.NewTextHandler(&logged, nil)),
+		connectors: core.Registry{
+			Schemes: map[string]core.Scheme{
+				bearer.Name: bearer.New(),
+				apikey.Name: apikey.New(),
+			},
+		},
+	}
+	conn := store.ConnectorConnection{ID: "static-conn-1", CustomerID: "app-1", ConnectorID: "custom_mixed", AuthScheme: authScheme}
+	held := core.CredentialState{Credentials: core.StoredCredentials{Scheme: authScheme, Version: 1, Payload: []byte(`{}`)}}
+
+	// store is nil, so reaching ConnectorDefinitions.Get in any helper panics.
+	require.False(t, server.revokeAtProvider(context.Background(), conn, held, "connection_delete"))
+	read, err := server.readRevocableGrants(context.Background(), []store.ConnectorConnection{conn})
+	require.NoError(t, err)
+	require.Empty(t, read)
+	revoked, err := server.revokeHeld(context.Background(), conn, held)
+	require.NoError(t, err)
+	require.False(t, revoked)
+	require.False(t, server.revokeOne(context.Background(), conn, held, "connection_delete"))
+	require.Empty(t, logged.String())
+}
+
+func TestRevokeHelpersSkipBearerWithoutReadingStore(t *testing.T) {
+	assertStaticRevokeSkipped(t, bearer.Name)
+}
+
+func TestRevokeHelpersSkipAPIKeyWithoutReadingStore(t *testing.T) {
+	assertStaticRevokeSkipped(t, apikey.Name)
 }
