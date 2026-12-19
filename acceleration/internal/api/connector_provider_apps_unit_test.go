@@ -35,6 +35,13 @@ func (s *ProviderAppsURLSuite) TestMalformedHTTPSURLIsRejected() {
 	s.False(providerAppsURL("https://bad host"))
 }
 
+const uppercaseHTTPSPublicURL = "HTTPS://example.com"
+
+func (s *ProviderAppsURLSuite) TestUppercaseSchemeHTTPSURLIsRejected() {
+	s.False(providerAppsURL(uppercaseHTTPSPublicURL))
+	s.False(providerAppsURL("Https://example.com"))
+}
+
 func (s *ProviderAppsURLSuite) TestEmptyURLIsRejected() {
 	s.False(providerAppsURL(""))
 }

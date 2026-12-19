@@ -742,8 +742,8 @@ func toProviderApp(record store.ConnectorOAuthClient) ConnectorProviderApp {
 	}
 }
 
-// providerAppsURL reports whether publicURL is an https URL with a host for Slack callbacks and events.
+// providerAppsURL reports whether publicURL is a lowercase https URL with a host for Slack callbacks and events.
 func providerAppsURL(publicURL string) bool {
 	parsed, err := url.Parse(publicURL)
-	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != ""
+	return err == nil && strings.HasPrefix(publicURL, "https://") && parsed.Hostname() != ""
 }

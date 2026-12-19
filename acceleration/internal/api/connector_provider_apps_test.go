@@ -618,6 +618,12 @@ func (s *ConnectorProviderAppsSuite) TestMalformedPublicURLIsRefusedForProviderA
 	s.assertPublicURLRefusedForProviderApps("https://bad host")
 }
 
+func (s *ConnectorProviderAppsSuite) TestUppercaseSchemeHTTPSURLIsRefusedForProviderApps() {
+	before := len(s.slack.SlackApps())
+	s.assertPublicURLRefusedForProviderApps(uppercaseHTTPSPublicURL)
+	s.Len(s.slack.SlackApps(), before)
+}
+
 func (s *ConnectorProviderAppsSuite) TestValidPublicURLsAreAcceptedByProviderAppsConsents() {
 	userConnector := s.userSlackConnector()
 	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: userConnector, UserID: "chat-user"}
