@@ -1738,12 +1738,13 @@ func (s *PolicySuite) TestZeroBalanceRecheckIsCoalesced() {
 	began.Wait()
 	gate.openFirst()
 	wg.Wait()
-	s.True(<-first, "the first check's own read serves it")
+	// Only a read that landed moves standingFrom; one that hit recheckTimeout (1 s) does not, so a standings read slower than that fails here.
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
-		return enforcer.money.accounts[s.org].rechecking == nil
-	}, 5*time.Second, time.Millisecond, "the shared read has landed")
+		return !enforcer.money.accounts[s.org].standingFrom.Before(late)
+	}, 5*time.Second, time.Millisecond, "the shared read did not land within recheckTimeout")
+	s.True(<-first, "the first check's own read serves it")
 	// An admission that began after a read was asked waits for the next, which every admission
 	// that began meanwhile shares.
 	s.EqualValues(1, enforcer.front.standings.Load()-before, "concurrent admissions share the live checks")
