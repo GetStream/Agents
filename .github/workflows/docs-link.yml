@@ -46,24 +46,32 @@ jobs:
               // A rename counts by its old path too: moving a file out is a change.
               .flatMap((f) => [f.filename, f.previous_filename].filter(Boolean))
               .filter((f) => !isTest(f) && surfaces.some((r) => r.test(f)));
-            if (touched.length === 0) {
+            // The API lists at most 3000 files: a longer PR cannot be cleared by its paths.
+            const truncated = files.length < pr.changed_files;
+            if (touched.length === 0 && !truncated) {
               core.info("No public surface changed; no Docs line needed.");
               return;
             }
-            const line = (pr.body || "")
-              .replace(/\r/g, "")
-              .split("\n")
-              .map((l) => l.trim())
-              .find((l) => /^Docs:/i.test(l));
-            const valid =
-              line !== undefined &&
-              (/^Docs:\s*(https:\/\/github\.com\/)?GetStream\/getstream\.io(#|\/pull\/)\d+/i.test(line) ||
-                /^Docs:\s*[A-Z]+-\d+\s+\S.{9,}/i.test(line) ||
-                /^Docs:\s*not needed[,:]\s*\S.{9,}/i.test(line));
-            if (valid) {
-              core.info(`Found: ${line}`);
+            // Docs: lines outside code blocks, a list or quote marker allowed.
+            const candidates = [];
+            let fenced = false;
+            for (const raw of (pr.body || "").replace(/\r/g, "").split("\n")) {
+              if (/^\s*(```|~~~)/.test(raw)) fenced = !fenced;
+              if (fenced || /^(\s{4}|\t)/.test(raw)) continue;
+              const l = raw.trim().replace(/^(?:[-*+]|\d+\.|>)\s+/, "");
+              if (/^Docs:/i.test(l)) candidates.push(l);
+            }
+            const isValid = (l) =>
+              /^Docs:\s*(https:\/\/github\.com\/)?GetStream\/getstream\.io(#|\/pull\/)\d+/i.test(l) ||
+              /^Docs:\s*[A-Z]+-\d+\s+\S.{9,}/i.test(l) ||
+              /^Docs:\s*not needed[,:]\s*\S.{9,}/i.test(l);
+            const found = candidates.find(isValid);
+            if (found) {
+              core.info(`Found: ${found}`);
               return;
             }
+            const line = candidates[0];
+            if (touched.length === 0) touched.push(`more than ${files.length} files`);
             core.setFailed(
               [
                 `This pull request changes ${touched.join(", ")}, so its description needs a Docs line:`,
