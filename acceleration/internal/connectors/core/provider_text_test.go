@@ -209,11 +209,11 @@ func (s *LoggedDescriptionSuite) TestLoggedDescriptionSkipsOversizedSecretsWithL
 	})
 	s.Less(bytesSpace40K, uint64(1_300_000))
 
-	slash20KAmp := strings.Repeat("/", 20_000) + "&"
-	bytes20KAmp := measureAllocBytes(func() {
-		_ = core.LoggedDescription(longText, slash20KAmp)
+	slash30KAmp := strings.Repeat("/", 30_000) + "&"
+	bytes30KAmp := measureAllocBytes(func() {
+		_ = core.LoggedDescription(longText, slash30KAmp)
 	})
-	s.Less(bytes20KAmp, uint64(3_350_000))
+	s.Less(bytes30KAmp, uint64(4_550_000))
 }
 
 func measureAllocBytes(fn func()) uint64 {
