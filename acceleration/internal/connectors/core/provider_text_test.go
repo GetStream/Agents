@@ -130,6 +130,10 @@ func (s *LoggedDescriptionSuite) TestADescriptionOf256BytesIsKeptWhole() {
 	s.Equal(text, core.LoggedDescription(text))
 }
 
+func (s *LoggedDescriptionSuite) TestACompleteTextEndingWithASecretPrefixIsKept() {
+	s.Equal("prefix abcd", core.LoggedDescription("prefix abcd", "abcd/ef"))
+}
+
 // LoggedMessageSuite is what a log line says of the error a call returned (LoggedMessage,
 // AI-1242): the provider's or the refusal's words, with no URL's path or query, cut to 1 KiB.
 type LoggedMessageSuite struct {
