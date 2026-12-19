@@ -255,14 +255,25 @@ func (s *PolicySuite) TestAFirstCallWhoseTierCannotBeReadIsAdmittedWhenItsReadDo
 	s.NoError(spend)
 }
 
-// A default row that fails open applies to an organization with no tier and to a tier with no row.
-// A tier with its own row keeps its own fail mode.
-func (s *PolicySuite) TestAnOpenDefaultRowAdmitsAFirstCallWithNoTierOrATierWithNoRow() {
+// A default row that fails open applies to an organization with no tier.
+func (s *PolicySuite) TestAnOpenDefaultRowAdmitsAFirstCallWithNoTier() {
 	_, enforcer := s.ownDefaultRow(usage.FailOpen, usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
 
-	s.NoError(s.coldFirstCall(enforcer, ""), "no tier")
-	s.NoError(s.coldFirstCall(enforcer, rowlessTier), "a tier with no row")
-	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits, "a closed tier with a row of its own")
+	s.NoError(s.coldFirstCall(enforcer, ""))
+}
+
+// A default row that fails open applies to a tier with no row.
+func (s *PolicySuite) TestAnOpenDefaultRowAdmitsAFirstCallOfATierWithNoRow() {
+	_, enforcer := s.ownDefaultRow(usage.FailOpen, usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
+
+	s.NoError(s.coldFirstCall(enforcer, rowlessTier))
+}
+
+// A tier with its own row keeps its own fail mode beside an open default row.
+func (s *PolicySuite) TestAnOpenDefaultRowLeavesAClosedTierWithARowClosed() {
+	_, enforcer := s.ownDefaultRow(usage.FailOpen, usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
+
+	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits)
 }
 
 // A router whose first read of the tiers fails reads them again on a later tick.
