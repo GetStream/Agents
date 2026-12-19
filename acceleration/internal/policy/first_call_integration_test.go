@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -320,6 +321,29 @@ func (s *PolicySuite) TestAFailingTierReadIsLoggedOnceAMinute() {
 		"the tier read has failed five times")
 
 	s.Equal(1, strings.Count(enforcer.logs.String(), tiersReadFailed))
+}
+
+// Every failed tier read is counted, though the log line comes once a minute.
+func (s *PolicySuite) TestEveryFailedTierReadIsCounted() {
+	before := testutil.ToFloat64(refreshErrors)
+	enforcer := s.untiered(func(settings *Settings) { settings.Fresh = 20 * time.Millisecond })
+	s.eventually(func() bool { return enforcer.front.tiers.Load() >= 5 }, 5*time.Second, 5*time.Millisecond,
+		"the tier read has failed five times")
+	reads := enforcer.front.tiers.Load()
+
+	s.GreaterOrEqual(testutil.ToFloat64(refreshErrors)-before, float64(reads-1))
+}
+
+// A standings read that fails every Fresh is logged once a minute, not every Fresh.
+func (s *PolicySuite) TestAFailingStandingsReadIsLoggedOnceAMinute() {
+	enforcer := s.untiered(func(settings *Settings) { settings.Fresh = 20 * time.Millisecond })
+	enforcer.front.standingsDown.Store(true)
+	s.admit(enforcer.Enforcer, s.app)
+	s.eventually(func() bool { return enforcer.front.standings.Load() >= 5 }, 5*time.Second, 5*time.Millisecond,
+		"the standings read has failed five times")
+	time.Sleep(100 * time.Millisecond)
+
+	s.Equal(1, strings.Count(enforcer.logs.String(), "could not read organizations' standings"))
 }
 
 // A read of the tiers that the usage service never answers is given up after readTimeout, five
