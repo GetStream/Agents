@@ -459,11 +459,15 @@ func (m *money) tiersPass(ctx context.Context) {
 		modes[tier.Name] = tier.FailMode
 	}
 	m.mu.Lock()
-	// A standing that landed while the list was read is newer, as when an operator changed the
-	// tier meanwhile, so its fail mode stays until the next list.
+	// A standing that landed while the list was read is newer, as when an operator changed or
+	// deleted the tier meanwhile, so what it wrote stays until the next list.
 	for tier, at := range m.failModeAt {
 		if at.After(started) {
-			modes[tier] = m.failModes[tier]
+			if mode, ok := m.failModes[tier]; ok {
+				modes[tier] = mode
+			} else {
+				delete(modes, tier)
+			}
 		}
 	}
 	m.failModes, m.tiersListed = modes, true
@@ -630,6 +634,10 @@ func (m *money) landed(keys []string, standings map[string]usage.Standing, lande
 				// A tier with no row answers with the default tier's mode, so it is kept as that.
 				tier := standing.OrganizationTier
 				if standing.FallbackTier {
+					// The tier may have lost its row since the list was read, so its old mode goes
+					// at once, and a list read that started before now cannot bring it back.
+					delete(m.failModes, tier)
+					m.failModeAt[tier] = now
 					tier = usage.DefaultTier
 				}
 				m.failModes[tier] = standing.Tier.FailMode

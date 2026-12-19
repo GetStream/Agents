@@ -334,7 +334,7 @@ func (s *PolicySuite) TestATierDeletedAfterStartFollowsTheDefaultTier() {
 	s.tiersRead(enforcer)
 	s.NoError(s.coldFirstCall(enforcer, tier))
 
-	s.Equal(http.StatusNoContent, s.usage().Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
+	s.deleteTier(s.usage(), tier)
 
 	s.eventually(func() bool { return errors.Is(s.coldFirstCall(enforcer, tier), ErrNoCredits) }, 5*time.Second, 20*time.Millisecond,
 		"refused once a later read finds no row for the tier")
@@ -412,7 +412,7 @@ func (s *PolicySuite) TestATierDeletedAfterAStandingNamedItFollowsTheDefaultTier
 	enforcer := s.listedOnce()
 	s.learnTierOnce(enforcer, tier)
 
-	s.Equal(http.StatusNoContent, s.usage().Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
+	s.deleteTier(s.usage(), tier)
 	enforcer.money.tiersPass(s.ctx)
 
 	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
@@ -476,6 +476,93 @@ func (s *PolicySuite) TestAStandingOfATierWithItsOwnRowLeavesTheDefaultTiersFail
 	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits)
 }
 
+// A tier can lose its row after the tier list was read. A standing of the tier then carries the
+// default row, so the tier's mode from the list goes at once: here an open tier whose default row
+// fails closed.
+func (s *PolicySuite) TestAFirstCallOfATierDeletedAfterTheTiersWereReadFollowsTheDefaultTier() {
+	_, enforcer := s.deletedAfterListed()
+
+	s.ErrorIs(s.coldFirstCall(enforcer, openTier), ErrNoCredits)
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnATierDeletedAfterTheTiersWereReadIsRefused() {
+	_, enforcer := s.deletedAfterListed(maxStale(300 * time.Millisecond))
+	s.downOnTier(enforcer, openTier)
+
+	s.refusedAdmission(s.unreadAdmission(enforcer))
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnATierDeletedAfterTheTiersWereReadAreRefused() {
+	s.limitApp()
+	_, enforcer := s.deletedAfterListed()
+	s.downOnTier(enforcer, openTier)
+
+	s.EqualError(s.limitedAdmission(enforcer), balanceCannotRead)
+}
+
+func (s *PolicySuite) TestASandboxOfAnAccountNeverReadOnATierDeletedAfterTheTiersWereReadIsRefused() {
+	_, enforcer := s.deletedAfterListed(maxStale(300 * time.Millisecond))
+	s.downOnTier(enforcer, openTier)
+
+	s.refusedSandbox(s.unreadSandbox(enforcer))
+}
+
+// A tier list read that started before a standing found the tier without its row is older than
+// the standing, so it does not bring back the tier's open mode.
+func (s *PolicySuite) TestATierListReadBeforeAStandingFoundTheTierDeletedKeepsItsOpenModeGone() {
+	enforcer := s.deletedWhileListRead(usage.FailClosed, usage.Tier{Name: openTier, FailMode: usage.FailOpen})
+
+	s.ErrorIs(s.coldFirstCall(enforcer, openTier), ErrNoCredits)
+}
+
+// The same holds for a closed tier whose default row fails open: the tier admits once its closed
+// mode is gone.
+func (s *PolicySuite) TestATierListReadBeforeAStandingFoundTheTierDeletedKeepsItsClosedModeGone() {
+	enforcer := s.deletedWhileListRead(usage.FailOpen, usage.Tier{Name: closedTier, FailMode: usage.FailClosed})
+
+	s.NoError(s.coldFirstCall(enforcer, closedTier))
+}
+
+// A tier list read after the tier got its row back is newer than the standing that found it
+// gone, so the tier follows its own row again.
+func (s *PolicySuite) TestATierThatGetsItsRowBackFollowsItOnceTheTiersAreReadAgain() {
+	service, enforcer := s.deletedAfterListed()
+
+	service.SetTier(s.T(), usage.Tier{Name: openTier, FailMode: usage.FailOpen})
+	enforcer.money.tiersPass(s.ctx)
+
+	s.NoError(s.coldFirstCall(enforcer, openTier))
+}
+
+// deletedAfterListed is an enforcer that read the tier list of a usage service of the test's own,
+// whose default row fails closed, while openTier was open. Then the tier lost its row and a
+// standing of it landed.
+func (s *PolicySuite) deletedAfterListed(change ...func(*Settings)) (*usagetest.Service, *reading) {
+	service := s.ownUsage(usage.FailClosed, usage.Tier{Name: openTier, FailMode: usage.FailOpen})
+	enforcer := s.listedOn(service, change...)
+	s.deleteTier(service, openTier)
+	s.learnTierOnce(enforcer, openTier)
+	return service, enforcer
+}
+
+// deletedWhileListRead is an enforcer whose usage service has a default row failing as mode beside
+// tier. A read of the tier list starts, then the tier loses its row and a standing of it lands,
+// and only then does the list read land.
+func (s *PolicySuite) deletedWhileListRead(mode usage.FailMode, tier usage.Tier) *reading {
+	service := s.ownUsage(mode, tier)
+	enforcer := s.listedOn(service)
+	land := s.readTiersHeld(enforcer)
+	s.deleteTier(service, tier.Name)
+	s.learnTierOnce(enforcer, tier.Name)
+	land()
+	return enforcer
+}
+
+// deleteTier deletes a tier's row from the usage service.
+func (s *PolicySuite) deleteTier(service *usagetest.Service, tier string) {
+	s.Equal(http.StatusNoContent, service.Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
+}
+
 // refusedWithNoTierAndOnTheDefaultTier checks that a cold first call is refused at once both for an
 // organization with no tier and for one on the default tier.
 func (s *PolicySuite) refusedWithNoTierAndOnTheDefaultTier(enforcer *reading) {
@@ -499,11 +586,7 @@ func (s *PolicySuite) ownUsage(mode usage.FailMode, tiers ...usage.Tier) *usaget
 // ownDefaultRow is ownUsage and an enforcer that has read its tier list.
 func (s *PolicySuite) ownDefaultRow(mode usage.FailMode, tiers ...usage.Tier) (*usagetest.Service, *reading) {
 	service := s.ownUsage(mode, tiers...)
-	enforcer := s.billedThrough(s.front(service), service, s.store, func(settings *Settings) {
-		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
-	})
-	s.tiersRead(enforcer)
-	return service, enforcer
+	return service, s.listedOn(service)
 }
 
 // learnTierOnce makes the enforcer learn the fail mode of a tier from one standing, and holds every
@@ -533,12 +616,17 @@ func (s *PolicySuite) forget(enforcer *reading, org string) {
 	delete(enforcer.money.accounts, org)
 }
 
-// listedOnce is a billed enforcer that has read the tier list. Fresh is one minute so only the
-// read made at start can answer, not a later tick.
+// listedOnce is a billed enforcer that has read the tier list.
 func (s *PolicySuite) listedOnce() *reading {
-	enforcer := s.billed(func(settings *Settings) {
+	return s.listedOn(s.usage())
+}
+
+// listedOn is an enforcer reading service that has read its tier list, with settings changed
+// after its own. Fresh is one minute so only the read made at start can answer, not a later tick.
+func (s *PolicySuite) listedOn(service *usagetest.Service, change ...func(*Settings)) *reading {
+	enforcer := s.billedThrough(s.front(service), service, s.store, append([]func(*Settings){func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
-	})
+	}}, change...)...)
 	s.tiersRead(enforcer)
 	return enforcer
 }
