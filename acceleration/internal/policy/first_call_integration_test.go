@@ -466,6 +466,19 @@ func (s *PolicySuite) TestAStandingOfATierWithNoRowThatLandsAfterADefaultTierSta
 	s.NoError(s.coldFirstCall(enforcer, ""))
 }
 
+// A standing of a tier with no row that lands while the tier list is read is newer than the list,
+// so it counts for an organization with no tier.
+func (s *PolicySuite) TestAStandingOfATierWithNoRowThatLandsWhileTheTiersAreReadCountsForNoTier() {
+	service, enforcer := s.ownDefaultRow(usage.FailOpen)
+	land := s.readTiersHeld(enforcer)
+
+	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
+	s.learnTierOnce(enforcer, rowlessTier)
+	land()
+
+	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits)
+}
+
 // A tier with a row of its own keeps its fail mode under its own name, so its standing leaves the
 // default tier's alone.
 func (s *PolicySuite) TestAStandingOfATierWithItsOwnRowLeavesTheDefaultTiersFailMode() {
