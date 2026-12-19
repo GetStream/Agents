@@ -714,6 +714,11 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSavingRecordAtFor
 	s.True(all[before].Deleted, "deleteOrphan gets its own budget after saving times out")
 }
 
+const (
+	providerAppDeleteClient = `DELETE FROM "connector_oauth_clients"`
+	providerAppDeleteToken  = `DELETE FROM "connector_config_tokens"`
+)
+
 func (s *ConnectorProviderAppsSuite) TestDeletingTheAppFinishesRemovingRowsWhenCallerCancels() {
 	created := s.create("Acme")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -721,9 +726,9 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppFinishesRemovingRowsWhenC
 	var clients, tokens deadlineProbe
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
 		switch {
-		case strings.Contains(query, `DELETE FROM "connector_oauth_clients"`):
+		case strings.Contains(query, providerAppDeleteClient):
 			clients.check(qCtx, cancel, false)
-		case strings.Contains(query, `DELETE FROM "connector_config_tokens"`):
+		case strings.Contains(query, providerAppDeleteToken):
 			tokens.check(qCtx, nil, false)
 		}
 		return qCtx
@@ -735,7 +740,6 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppFinishesRemovingRowsWhenC
 	s.True(s.slackApp(created.ProviderAppID).Deleted)
 	s.requireDetached(&clients)
 	s.requireDetached(&tokens)
-	s.Equal(clients.deadline.Load(), tokens.deadline.Load())
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	_, err = s.store.ConnectorConfigTokens.Get(context.Background(), s.customerID(), "slack_bot")
@@ -745,7 +749,7 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppFinishesRemovingRowsWhenC
 func (s *ConnectorProviderAppsSuite) TestDeletingTheAppTimesOutRemovingRowsAtForcedDeleteWait() {
 	s.create("Acme")
 	s.boundProviderAppWait(providerAppTestWait)
-	probe := s.holdProviderQuery(`DELETE FROM "connector_oauth_clients"`)
+	probe := s.holdProviderQuery(providerAppDeleteClient)
 
 	answer, _ := s.serveProviderAppWithin(context.Background(), http.MethodDelete, providerAppPath("slack_bot"), nil, providerAppWaitCap)
 
@@ -754,6 +758,46 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppTimesOutRemovingRowsAtFor
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
 	s.NoError(err)
 	_, err = s.store.ConnectorConfigTokens.Get(context.Background(), s.customerID(), "slack_bot")
+	s.NoError(err)
+}
+
+func (s *ConnectorProviderAppsSuite) TestDeletingTheAppGivesRemovingConfigTokenItsOwnBudgetAfterSlowClientDelete() {
+	s.create("Acme")
+	s.boundProviderAppWait(providerAppTestWait)
+	var probe deadlineProbe
+	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
+		switch {
+		case strings.Contains(query, providerAppDeleteClient):
+			time.Sleep(providerAppTestWait * 3 / 4)
+		case strings.Contains(query, providerAppDeleteToken):
+			time.Sleep(providerAppTestWait / 2)
+			probe.check(qCtx, nil, false)
+		}
+		return qCtx
+	})
+
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodDelete, providerAppPath("slack_bot"), nil, providerAppWaitCap)
+
+	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.requireDetached(&probe)
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorConfigToken)
+}
+
+func (s *ConnectorProviderAppsSuite) TestDeletingTheAppTimesOutRemovingConfigTokenAtForcedDeleteWait() {
+	s.create("Acme")
+	s.boundProviderAppWait(providerAppTestWait)
+	probe := s.holdProviderQuery(providerAppDeleteToken)
+
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodDelete, providerAppPath("slack_bot"), nil, providerAppWaitCap)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.requireTimedOut(probe)
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.NoError(err)
 }
 

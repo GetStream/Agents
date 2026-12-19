@@ -359,12 +359,14 @@ func (s *Server) deleteConnectorProviderApp(ctx context.Context, request *delete
 			return slackFailure(err)
 		}
 
-		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
-		defer cancel()
-		if err := s.store.ConnectorOAuthClients.Delete(detached, customerID, request.ID, core.ClientManaged); err != nil {
+		clientCtx, cancelClient := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+		defer cancelClient()
+		if err := s.store.ConnectorOAuthClients.Delete(clientCtx, customerID, request.ID, core.ClientManaged); err != nil {
 			return err
 		}
-		return s.store.ConnectorConfigTokens.Delete(detached, customerID, request.ID)
+		tokenCtx, cancelToken := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
+		defer cancelToken()
+		return s.store.ConnectorConfigTokens.Delete(tokenCtx, customerID, request.ID)
 	})
 
 	if err != nil {
