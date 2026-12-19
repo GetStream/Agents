@@ -9,10 +9,10 @@ import (
 )
 
 // A session that is continued or forked takes the return_url of the session it comes from. A
-// device's return_url goes on only while an entry in allowed_return_urls of the app policy matches it.
+// device's return_url is kept only while an entry in allowed_return_urls of the app policy matches it.
 
-// carryOns are the ways caller carries a session on. Each one answers the return_url of the
-// session that goes on.
+// carryOns are the ways that caller continues or forks a session. Each one returns the return_url
+// of the session that results.
 func (s *AllowedReturnURLsSuite) carryOns(caller *testClient) map[string]func(id string) string {
 	config := s.config("echo/local-model")
 	return map[string]func(id string) string{
@@ -62,7 +62,8 @@ func (s *AllowedReturnURLsSuite) TestASessionCarriedOnLosesADevicesReturnURLWhen
 	}
 }
 
-// Only a session carried on from its row can have a return_url that no policy listed.
+// The app has no policy, so a device cannot open a session with a return_url. The row gets one by
+// hand, so only the ways that read the row are tested.
 func (s *AllowedReturnURLsSuite) TestASessionCarriedOnFromItsRowLosesADevicesReturnURLWhenTheAppHasNoPolicy() {
 	carryOns := s.carryOns(s.client)
 	for _, way := range []string{"continued from its row", "forked after it stopped"} {
@@ -72,7 +73,7 @@ func (s *AllowedReturnURLsSuite) TestASessionCarriedOnFromItsRowLosesADevicesRet
 	}
 }
 
-// A backend that carries on a device's session does not make its return_url the backend's.
+// A device's return_url is checked again when the backend continues or forks the session too.
 func (s *AllowedReturnURLsSuite) TestABackendCarryingOnADevicesSessionKeepsItsReturnURLOnlyWhileTheAppListsIt() {
 	for way, carryOn := range s.carryOns(s.serverClient.actingFor(s.client)) {
 		s.allowReturnURLs(listedReturnURL)
@@ -83,7 +84,7 @@ func (s *AllowedReturnURLsSuite) TestABackendCarryingOnADevicesSessionKeepsItsRe
 	}
 }
 
-// The base keeps the return_url on each of these ways.
+// A backend chose this return_url, so it is kept without an entry.
 func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURLWhenItsDeviceCarriesItOn() {
 	s.allowReturnURLs(listedReturnURL)
 	for way, carryOn := range s.carryOns(s.client) {
@@ -93,7 +94,6 @@ func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURL
 	}
 }
 
-// The base carries on no return_url on each of these ways.
 func (s *AllowedReturnURLsSuite) TestASessionWithNoReturnURLHasNoneWhenCarriedOn() {
 	s.allowReturnURLs(listedReturnURL)
 	for way, carryOn := range s.carryOns(s.client) {
