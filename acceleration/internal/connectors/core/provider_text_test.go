@@ -216,7 +216,7 @@ func (s *LoggedDescriptionSuite) TestLoggedDescriptionSkipsOversizedSecretsWithL
 	bytes30KAmp := measureAllocBytes(func() {
 		_ = core.LoggedDescription(longText, slash30KAmp)
 	})
-	s.Less(bytes30KAmp, uint64(5_000_000))
+	s.Less(bytes30KAmp, uint64(4_700_000))
 }
 
 func (s *LoggedDescriptionSuite) TestExactLengthEncodedFormsAreRedacted() {
