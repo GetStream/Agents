@@ -312,7 +312,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsBeforeReadingDefinit
 }
 
 // A stuck credential lock stops grant reads at forcedDeleteWait before reading later manifest revisions.
-// The delete returns 500 without revoking earlier grants or deleting the client.
+// The delete returns 503 without revoking earlier grants or deleting the client.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantReadWithoutRevokingOrDeleting() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
