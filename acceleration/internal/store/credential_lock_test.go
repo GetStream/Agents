@@ -412,7 +412,7 @@ func (s *StoreSuite) TestAWaiterPastItsDeadlineReturnsAndLeavesNoLockOrConnectio
 		})
 
 	s.ErrorIs(err, context.DeadlineExceeded)
-	s.ErrorContains(err, "credential lock slot")
+	s.ErrorContains(err, "wait for credential lock")
 	s.Less(time.Since(began), time.Second, "the waiter returns at its deadline, not when the lock frees")
 	s.assertTheWaitEnded(waiter)
 	release()
