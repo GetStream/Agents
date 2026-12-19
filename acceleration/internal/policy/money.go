@@ -627,8 +627,13 @@ func (m *money) landed(keys []string, standings map[string]usage.Standing, lande
 		if standing, ok := standings[key]; ok {
 			acct.standing, acct.read = standing, landed[key]
 			if standing.OrganizationTier != "" && standing.Tier.FailMode != "" {
-				m.failModes[standing.OrganizationTier] = standing.Tier.FailMode
-				m.failModeAt[standing.OrganizationTier] = now
+				// A tier with no row answers with the default tier's mode, so it is kept as that.
+				tier := standing.OrganizationTier
+				if standing.FallbackTier {
+					tier = usage.DefaultTier
+				}
+				m.failModes[tier] = standing.Tier.FailMode
+				m.failModeAt[tier] = now
 			}
 		}
 		if unread[key] {

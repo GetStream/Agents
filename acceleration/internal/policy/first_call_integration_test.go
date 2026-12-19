@@ -397,7 +397,7 @@ func (s *PolicySuite) TestTheTiersReadAfterAStandingLandedReplaceItsFailMode() {
 	tier := s.ownTier(usage.FailOpen)
 	enforcer := s.listedOnce()
 	s.ownTier(usage.FailClosed)
-	s.learnTierOnce(enforcer, tier, usage.FailClosed)
+	s.learnTierOnce(enforcer, tier)
 
 	s.ownTier(usage.FailOpen)
 	enforcer.money.tiersPass(s.ctx)
@@ -410,7 +410,7 @@ func (s *PolicySuite) TestTheTiersReadAfterAStandingLandedReplaceItsFailMode() {
 func (s *PolicySuite) TestATierDeletedAfterAStandingNamedItFollowsTheDefaultTier() {
 	tier := s.ownTier(usage.FailOpen)
 	enforcer := s.listedOnce()
-	s.learnTierOnce(enforcer, tier, usage.FailOpen)
+	s.learnTierOnce(enforcer, tier)
 
 	s.Equal(http.StatusNoContent, s.usage().Manage(s.T(), http.MethodDelete, "/tiers/"+tier, nil))
 	enforcer.money.tiersPass(s.ctx)
@@ -446,12 +446,34 @@ func (s *PolicySuite) TestADefaultTierStandingThatLandsWhileTheTiersAreReadCount
 // counts for an organization with no tier and for one on the default tier.
 func (s *PolicySuite) TestTheTiersReadAfterADefaultTierStandingLandedCountForNoTier() {
 	service, enforcer := s.ownDefaultRow(usage.FailOpen)
-	s.learnTierOnce(enforcer, usage.DefaultTier, usage.FailOpen)
+	s.learnTierOnce(enforcer, usage.DefaultTier)
 
 	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
 	enforcer.money.tiersPass(s.ctx)
 
 	s.refusedWithNoTierAndOnTheDefaultTier(enforcer)
+}
+
+// A standing of a tier with no row carries the default row, so a standing of it that lands after
+// one of the default tier counts for an organization with no tier.
+func (s *PolicySuite) TestAStandingOfATierWithNoRowThatLandsAfterADefaultTierStandingCountsForNoTier() {
+	service, enforcer := s.ownDefaultRow(usage.FailClosed)
+	s.forget(enforcer, s.learnTierOnce(enforcer, usage.DefaultTier))
+
+	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen})
+	s.learnTierOnce(enforcer, rowlessTier)
+
+	s.NoError(s.coldFirstCall(enforcer, ""))
+}
+
+// A tier with a row of its own keeps its fail mode under its own name, so its standing leaves the
+// default tier's alone.
+func (s *PolicySuite) TestAStandingOfATierWithItsOwnRowLeavesTheDefaultTiersFailMode() {
+	_, enforcer := s.ownDefaultRow(usage.FailClosed, usage.Tier{Name: openTier, FailMode: usage.FailOpen})
+
+	s.learnTierOnce(enforcer, openTier)
+
+	s.ErrorIs(s.coldFirstCall(enforcer, ""), ErrNoCredits)
 }
 
 // refusedWithNoTierAndOnTheDefaultTier checks that a cold first call is refused at once both for an
@@ -486,8 +508,9 @@ func (s *PolicySuite) ownDefaultRow(mode usage.FailMode, tiers ...usage.Tier) (*
 
 // learnTierOnce makes the enforcer learn the fail mode of a tier from one standing, and holds every
 // standings call after it, so no standing of the tier lands later. It waits for the standing
-// itself, since the tier list may already give the same fail mode.
-func (s *PolicySuite) learnTierOnce(enforcer *reading, tier string, mode usage.FailMode) {
+// itself, since the tier list may already give the same fail mode. It returns the organization
+// whose standing it was.
+func (s *PolicySuite) learnTierOnce(enforcer *reading, tier string) string {
 	gate := newStandingsGate(1)
 	gate.openFirst()
 	enforcer.front.standingsGate.Store(gate)
@@ -498,8 +521,16 @@ func (s *PolicySuite) learnTierOnce(enforcer *reading, tier string, mode usage.F
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
-		return enforcer.money.failModes[tier] == mode && !enforcer.money.failModeAt[tier].IsZero()
+		return !enforcer.money.accounts[org].read.IsZero()
 	}, 5*time.Second, 5*time.Millisecond, "a standing of the tier lands")
+	return org
+}
+
+// forget drops an organization's account, so no later pass reads its standing again.
+func (s *PolicySuite) forget(enforcer *reading, org string) {
+	enforcer.money.mu.Lock()
+	defer enforcer.money.mu.Unlock()
+	delete(enforcer.money.accounts, org)
 }
 
 // listedOnce is a billed enforcer that has read the tier list. Fresh is one minute so only the
@@ -613,9 +644,7 @@ func (s *PolicySuite) TestAReservationOnAKnownClosedTierWaitsForMaxStaleUntilAnA
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	s.joinTier(enforcer, s.app, s.org, closedTier)
 	s.read(enforcer.Enforcer, s.org)
-	enforcer.money.mu.Lock()
-	delete(enforcer.money.accounts, s.org)
-	enforcer.money.mu.Unlock()
+	s.forget(enforcer, s.org)
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
 
@@ -711,9 +740,7 @@ func (s *PolicySuite) TestAnAccountDroppedAfterItsIdleTimeIsReadAgainBeforeItsNe
 	enforcer := s.patient()
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
-	enforcer.money.mu.Lock()
-	delete(enforcer.money.accounts, s.org)
-	enforcer.money.mu.Unlock()
+	s.forget(enforcer, s.org)
 
 	s.Require().NoError(s.admit(enforcer.Enforcer, s.app).Spend)
 	err := enforcer.Reserve(s.owner(), newID(), 6_000_000, time.Minute)
