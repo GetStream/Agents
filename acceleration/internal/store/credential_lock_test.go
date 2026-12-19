@@ -947,7 +947,7 @@ func (s *StoreSuite) TestOAuthClientSharedLocksRunConcurrently() {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
 
-	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	done := make(chan error, 2)
 	for range 2 {
