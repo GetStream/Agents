@@ -158,7 +158,7 @@ func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsForkStartsWithoutARe
 // A fork counts as opened by whoever forks it. The check ran once, when the backend made the fork,
 // so a later continue keeps the return_url.
 func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsReturnURLWhenItIsContinuedLater() {
-	for end, ends := range s.endings() {
+	for end, ends := range s.ends() {
 		s.allowReturnURLs(listedReturnURL)
 		opened := s.openedWith(s.client, listedReturnURL)
 		fork := s.forkedFrom(s.serverClient.actingFor(s.client), opened)
@@ -173,7 +173,7 @@ func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsRetur
 // A device's fork keeps a listed return_url at the fork. A later continue checks it again, because
 // the device opened the fork.
 func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAReturnURLTheAppRemovedWhenItIsContinuedLater() {
-	for end, ends := range s.endings() {
+	for end, ends := range s.ends() {
 		s.allowReturnURLs(listedReturnURL)
 		opened := s.openedWith(s.serverClient.actingFor(s.client), listedReturnURL)
 		fork := s.forkedFrom(s.client, opened)
@@ -279,15 +279,9 @@ func (s *AllowedReturnURLsSuite) openedWith(client *testClient, returnURL string
 		request.ReturnUrl = &returnURL
 	}
 	opened := client.createSession(request)
-	s.Require().Eventually(func() bool { return s.storedReturnURL(opened.Id) == returnURL && s.sessionStored(opened.Id) },
+	s.Require().Eventually(func() bool { return s.storedReturnURL(opened.Id) == returnURL && s.stored(opened.Id) },
 		settleFor, 20*time.Millisecond, "the row of %s is written", opened.Id)
 	return opened.Id
-}
-
-// sessionStored is whether session id has a row.
-func (s *AllowedReturnURLsSuite) sessionStored(id string) bool {
-	_, err := s.store.Sessions.Get(context.Background(), s.customerID(), id)
-	return err == nil
 }
 
 // resumed is the return_url of session id once caller resumes it.
@@ -312,13 +306,4 @@ func (s *AllowedReturnURLsSuite) forkedWith(caller *testClient, id string, confi
 	s.Require().Equal(http.StatusCreated, caller.do(http.MethodPost, "/v1/agents/sessions/"+id+"/fork",
 		ForkSessionRequest{Messages: pointerTo(false), ConfigId: config}, &fork))
 	return fork.Id
-}
-
-// endings are the ways a session ends before it is continued. Stopped: it continues from its row.
-// Ended here: it continues from the spec it ran on.
-func (s *AllowedReturnURLsSuite) endings() map[string]func(id string) {
-	return map[string]func(id string){
-		"continued from its row":        s.stopped,
-		"continued after it ended here": s.endHere,
-	}
 }
