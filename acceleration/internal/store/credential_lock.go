@@ -43,16 +43,16 @@ const (
 	credentialRetryMost  = 100 * time.Millisecond
 )
 
-// lockConns is how many connections the pool credential and provider app locks are held on
-// (Store.locks) keeps at most, so how many of those locks one router holds at once; one more
-// waits for a connection until its context ends. A lock keeps its connection for as long as it
-// is held, a refresh's provider round trip included (up to the resolver's retrieveTimeout,
-// 30 s), and the statements its callback runs through the store borrow a connection of the
-// serving pool (maxConns) for that one statement. On a pool of their own, locks stalled at a
-// provider can never take the serving pool, and a holder that asks for a serving connection
-// never waits on one another holder keeps. 16 lets that many refreshes stall at once before
-// another connection's credential has to wait, and adds that many to the 40 a router holds on
-// the shared database; idle ones close after 5 minutes (connect). A choice, not measured.
+// lockConns is how many connections each lock pool (Store.locks and Store.clientLocks) keeps
+// at most, so how many locks of that kind one router holds at once; one more waits for a
+// connection until its context ends. A lock keeps its connection for as long as it is held, a
+// refresh's provider round trip included (up to the resolver's retrieveTimeout, 30 s), and
+// the statements its callback runs through the store borrow a connection of the serving pool
+// (maxConns) for that one statement. On pools of their own, locks stalled at a provider can
+// never take the serving pool, and a holder that asks for a serving connection never waits on
+// one another holder keeps. 16 lets that many locks of each kind stall at once before another
+// waits, and adds up to 32 (16 per pool) to the 40 serving connections on the shared database
+// (72 total); idle ones close after 5 minutes (connect). A choice, not measured.
 const lockConns = 16
 
 // lockConnsPerCustomer is how many lock pool connections one customer's locks, credential and
@@ -145,13 +145,13 @@ func (s *Store) withCredentialLock(ctx context.Context, customerID, id string, f
 // the slot back. namespace is the first key of the two (credentialLockNamespace,
 // providerAppLockNamespace).
 func (s *Store) acquireCredentialLock(ctx context.Context, customerID string, namespace, key int32) (bun.Conn, func(), error) {
-	return s.acquireAdvisoryLock(ctx, s.locks, &s.lockSlots, customerID, namespace, key)
+	return s.acquireAdvisoryLock(ctx, s.locks, &s.lockSlots, customerID, namespace, key, "credential lock")
 }
 
-func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *lockSlots, customerID string, namespace, key int32) (bun.Conn, func(), error) {
+func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *lockSlots, customerID string, namespace, key int32, label string) (bun.Conn, func(), error) {
 	leave, err := slots.take(ctx, customerID)
 	if err != nil {
-		return bun.Conn{}, nil, fmt.Errorf("store: wait for a customer's credential lock slot: %w", err)
+		return bun.Conn{}, nil, fmt.Errorf("store: wait for a customer's %s slot: %w", label, err)
 	}
 	locked := false
 	defer func() {
@@ -159,7 +159,7 @@ func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *l
 			leave()
 		}
 	}()
-	conn, err := s.tryCredentialLock(ctx, locks, namespace, key)
+	conn, err := s.tryCredentialLock(ctx, locks, namespace, key, label)
 	if err != nil {
 		return bun.Conn{}, nil, err
 	}
@@ -182,19 +182,19 @@ func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *l
 // of the connection only at the next interaction with the socket"
 // (https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL),
 // so the wait would stay queued. The cost is that waiters are not served in order.
-func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace, key int32) (bun.Conn, error) {
+func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace, key int32, label string) (bun.Conn, error) {
 	pause := credentialRetryFirst
 	for {
 		conn, err := locks.Conn(ctx)
 		if err != nil {
-			return bun.Conn{}, fmt.Errorf("store: credential lock connection: %w", err)
+			return bun.Conn{}, fmt.Errorf("store: %s connection: %w", label, err)
 		}
 		locked, err := tryAdvisoryLock(ctx, conn, namespace, key)
 		if err != nil {
 			if cause := ended(ctx); cause != nil {
-				return bun.Conn{}, fmt.Errorf("store: wait for credential lock: %w", cause)
+				return bun.Conn{}, fmt.Errorf("store: wait for %s: %w", label, cause)
 			}
-			return bun.Conn{}, fmt.Errorf("store: acquire credential lock: %w", err)
+			return bun.Conn{}, fmt.Errorf("store: acquire %s: %w", label, err)
 		}
 		if locked {
 			return conn, nil
@@ -204,7 +204,7 @@ func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace,
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return bun.Conn{}, fmt.Errorf("store: wait for credential lock: %w", context.Cause(ctx))
+			return bun.Conn{}, fmt.Errorf("store: wait for %s: %w", label, context.Cause(ctx))
 		case <-timer.C:
 		}
 		pause = min(2*pause, credentialRetryMost)

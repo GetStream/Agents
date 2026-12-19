@@ -34,7 +34,8 @@ import (
 )
 
 // maxConns is how many Postgres connections one router's serving pool holds at most: every
-// query but those on the connection a credential or provider app lock is held on (lockConns).
+// query but those on a connection held by credential/provider-app locks (locks) or OAuth client
+// locks (clientLocks), each capped at lockConns (40 + 16 + 16 = 72 total).
 const maxConns = 40
 
 // Store reads and writes router statistics.
@@ -50,8 +51,8 @@ type Store struct {
 	locks *bun.DB
 	// lockSlots caps how many of locks' connections one customer's locks hold.
 	lockSlots lockSlots
-	// clientLocks holds OAuth client locks separately from locks because callers acquire credential
-	// locks while holding an OAuth client lock, so sharing one pool or slot cap can deadlock.
+	// clientLocks is separate from locks because callers take credential locks while holding a
+	// client lock. Sharing one pool or slot cap can deadlock.
 	clientLocks     *bun.DB
 	clientLockSlots lockSlots
 	// globalDSN and shardDSN are what a migration of global and shard connects with: the

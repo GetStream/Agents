@@ -46,7 +46,7 @@ type Options struct {
 	ShardRedis Redis
 	// MaxOpenConns caps each serving pool (global and shard). Zero uses maxConns.
 	MaxOpenConns int
-	// MaxLockConns caps the credential and provider-app lock pool. Zero uses lockConns.
+	// MaxLockConns caps both the credential/provider-app lock pool (locks) and the OAuth client lock pool (clientLocks). Zero uses lockConns.
 	MaxLockConns int
 	// redisHook sees every Redis command, for the tests counting round trips.
 	redisHook rueidishook.Hook

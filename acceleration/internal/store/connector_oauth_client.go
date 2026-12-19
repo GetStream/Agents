@@ -87,10 +87,11 @@ type ConnectorOAuthClient struct {
 	UpdatedAt                   time.Time `bun:"updated_at,notnull"`
 }
 
-// oauthClientLockNamespace is the first key of the two-integer advisory lock that serializes
-// customer OAuth client deletes with concurrent consents for the same customer and connector.
-// Its value differs from credentialLockNamespace (839), providerAppLockNamespace (872), and
-// settleLockNamespace (3659), and the change feed reaches it only past 846 << 32 changes.
+// errNoOAuthClientKey is returned when a call omits the customer or connector ID.
+var errNoOAuthClientKey = errors.New("store: a customer and a connector id are required")
+
+// oauthClientLockNamespace is the first key of the lock serializing client deletes with consents.
+// 846 avoids the other lock namespaces (839, 872, 3659) and stays clear of change-feed locks until 846 << 32 changes.
 const oauthClientLockNamespace int32 = 846
 
 // ConnectorOAuthClients are the OAuth clients customers registered in advance, one per
@@ -99,15 +100,14 @@ type ConnectorOAuthClients struct {
 	store *Store
 }
 
-// WithOAuthClientLock runs fn while this router holds the session-level advisory lock on the
-// customer's OAuth client for the connector, so a delete cannot miss a concurrent consent.
-// It uses clientLocks because fn may acquire credential locks, and fn must not take this lock again.
+// WithOAuthClientLock runs fn under the client advisory lock so deletes cannot miss consents.
+// It uses clientLocks because fn may take credential locks. Never take this lock again inside fn.
 func (r *ConnectorOAuthClients) WithOAuthClientLock(ctx context.Context, customerID, connectorID string, fn func() error) error {
 	if customerID == "" || connectorID == "" {
-		return stack.Wrap(errors.New("store: a customer and a connector id are required"))
+		return stack.Wrap(errNoOAuthClientKey)
 	}
 	_, unlock, err := r.store.acquireAdvisoryLock(ctx, r.store.clientLocks, &r.store.clientLockSlots,
-		customerID, oauthClientLockNamespace, credentialLockKey(customerID, connectorID))
+		customerID, oauthClientLockNamespace, credentialLockKey(customerID, connectorID), "oauth client lock")
 	if err != nil {
 		return stack.Wrap(err)
 	}
@@ -192,7 +192,7 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 // registration it is.
 func (r *ConnectorOAuthClients) Get(ctx context.Context, customerID, connectorID string) (ConnectorOAuthClient, error) {
 	if customerID == "" || connectorID == "" {
-		return ConnectorOAuthClient{}, stack.Wrap(errors.New("store: a customer and a connector id are required"))
+		return ConnectorOAuthClient{}, stack.Wrap(errNoOAuthClientKey)
 	}
 	var client ConnectorOAuthClient
 	err := r.store.global.NewSelect().Model(&client).
@@ -296,7 +296,7 @@ func (r *ConnectorOAuthClients) DeleteIfUnchanged(ctx context.Context, customerI
 func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connectorID string,
 	registration core.ClientRegistrationMethod, filter func(*bun.DeleteQuery) *bun.DeleteQuery) (bool, error) {
 	if customerID == "" || connectorID == "" {
-		return false, stack.Wrap(errors.New("store: a customer and a connector id are required"))
+		return false, stack.Wrap(errNoOAuthClientKey)
 	}
 	query := r.store.global.NewDelete().Model((*ConnectorOAuthClient)(nil)).
 		Where("customer_id = ?", customerID).

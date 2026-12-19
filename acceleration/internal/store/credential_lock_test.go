@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
 
 // router is another router's store: a pool of its own on the suite's database, connected
@@ -410,6 +412,7 @@ func (s *StoreSuite) TestAWaiterPastItsDeadlineReturnsAndLeavesNoLockOrConnectio
 		})
 
 	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "credential lock slot")
 	s.Less(time.Since(began), time.Second, "the waiter returns at its deadline, not when the lock frees")
 	s.assertTheWaitEnded(waiter)
 	release()
@@ -629,6 +632,7 @@ func (s *StoreSuite) TestACustomersLockSlotIsGivenBackHoweverItsLockEnds() {
 	err := router.ConnectorConnections.WithLocked(ctx, "acme-app", connection.ID,
 		func(*ConnectorConnection, func() error) (bool, error) { return false, nil })
 	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "credential lock slot")
 	release()
 	s.Zero(router.lockSlots.callersOf("acme-app"), "a lock that gave up waiting for a slot leaves none counted")
 	s.Zero(router.lockSlots.customersLocking(), "a customer whose locks all ended leaves no entry in the map")
@@ -811,8 +815,11 @@ func (s *StoreSuite) TestFourOAuthClientLocksAcquiringCredentialLocksDoNotDeadlo
 }
 
 func (s *StoreSuite) TestOAuthClientLockRequiresCustomerAndConnector() {
-	s.Error(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "", "github", func() error { return nil }))
-	s.Error(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "", func() error { return nil }))
+	s.ErrorIs(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "", "github", func() error { return nil }), errNoOAuthClientKey)
+	s.ErrorIs(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "", func() error { return nil }), errNoOAuthClientKey)
+	_, err := s.store.ConnectorOAuthClients.Get(s.ctx, "", "github")
+	s.ErrorIs(err, errNoOAuthClientKey)
+	s.ErrorIs(s.store.ConnectorOAuthClients.Delete(s.ctx, "acme-app", "", core.ClientCustomer), errNoOAuthClientKey)
 }
 
 func (s *StoreSuite) TestOpenShardsCapsBothLockPoolsToMaxLockConns() {
@@ -822,4 +829,43 @@ func (s *StoreSuite) TestOpenShardsCapsBothLockPoolsToMaxLockConns() {
 
 	s.Equal(2, router.locks.Stats().MaxOpenConnections)
 	s.Equal(2, router.clientLocks.Stats().MaxOpenConnections)
+}
+
+func (s *StoreSuite) TestOAuthClientLockErrorsNameOAuthClientLock() {
+	router := s.router()
+	held, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	done := make(chan error, 1)
+	go func() {
+		done <- router.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case <-time.After(5 * time.Second):
+		s.FailNow("holder did not acquire OAuth client lock")
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
+	defer cancel()
+	err := router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error { return nil })
+	unblock()
+	select {
+	case holdErr := <-done:
+		s.Require().NoError(holdErr)
+	case <-time.After(5 * time.Second):
+		s.FailNow("holder did not exit after release")
+	}
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "wait for oauth client lock")
+
+	closed, err := s.openRouter()
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	err = closed.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error { return nil })
+	s.ErrorContains(err, "oauth client lock connection")
 }
