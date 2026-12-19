@@ -57,7 +57,7 @@ jobs:
             const valid =
               line !== undefined &&
               (/^Docs:\s*(https:\/\/github\.com\/)?GetStream\/getstream\.io(#|\/pull\/)\d+/i.test(line) ||
-                /^Docs:\s*[A-Z]+-\d+\s+\S.{9,}/.test(line) ||
+                /^Docs:\s*[A-Z]+-\d+\s+\S.{9,}/i.test(line) ||
                 /^Docs:\s*not needed[,:]\s*\S.{9,}/i.test(line));
             if (valid) {
               core.info(`Found: ${line}`);
