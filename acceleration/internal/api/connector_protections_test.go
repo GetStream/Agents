@@ -392,7 +392,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksAConnectionReconnect
 	<-second
 	reconnected := make(chan string, 1)
 	go func() { reconnected <- b.finish(callback).Header.Get("Location") }()
-	s.awaitOAuthClientWaiter()
+	s.awaitOAuthClientWaiter(connector)
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
 	release()
 

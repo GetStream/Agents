@@ -4,6 +4,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -53,18 +55,28 @@ func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDRe
 	s.assertNonCustomerClientDeleteReturns404(core.ClientOperator, "")
 }
 
-// awaitOAuthClientWaiter polls Postgres until another session retries the OAuth client lock (846),
-// so race tests release or cancel only after contention starts.
-func (s *AuthorizationsSuite) awaitOAuthClientWaiter() {
+// hasOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
+// lock (846) for connector.
+func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
+	sum := sha256.Sum256([]byte(s.customerID() + "\x00" + connector))
+	raw := binary.BigEndian.Uint32(sum[:4])
+	key := int32(raw)
+	var waiting bool
+	err := s.store.GlobalDB().QueryRowContext(context.Background(), `SELECT EXISTS (
+		SELECT 1 FROM pg_locks h JOIN pg_stat_activity a ON a.datname = current_database() AND a.pid <> h.pid
+		WHERE h.locktype = 'advisory' AND h.granted AND h.classid = 846 AND h.objsubid = 2
+			AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			AND h.objid = ?::oid
+			AND a.query = format('SELECT pg_try_advisory_lock((846)::integer, (%s)::integer)', ?::integer))`,
+		int64(raw), key).Scan(&waiting)
+	return err == nil && waiting
+}
+
+// awaitOAuthClientWaiter polls Postgres until another session retries the OAuth client lock (846)
+// for connector, so race tests release or cancel only after contention starts.
+func (s *AuthorizationsSuite) awaitOAuthClientWaiter(connector string) {
 	s.Require().Eventually(func() bool {
-		var waiting bool
-		err := s.store.GlobalDB().QueryRowContext(context.Background(), `SELECT EXISTS (
-			SELECT 1 FROM pg_locks h JOIN pg_stat_activity a ON a.datname = current_database() AND a.pid <> h.pid
-			WHERE h.locktype = 'advisory' AND h.granted AND h.classid = 846 AND h.objsubid = 2
-				AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-				AND a.query = format('SELECT pg_try_advisory_lock((846)::integer, (%s)::integer)',
-					h.objid::bigint - CASE WHEN h.objid::bigint >= 2147483648 THEN 4294967296 ELSE 0 END))`).Scan(&waiting)
-		return err == nil && waiting
+		return s.hasOAuthClientWaiter(connector)
 	}, 10*time.Second, 10*time.Millisecond)
 }
 
@@ -101,7 +113,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightConsentWi
 	go func() {
 		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
 	}()
-	s.awaitOAuthClientWaiter()
+	s.awaitOAuthClientWaiter(connector)
 	s.Empty(deleted)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 	unblock()
@@ -144,7 +156,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentConsentMi
 	}
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
-	s.awaitOAuthClientWaiter()
+	s.awaitOAuthClientWaiter(connector)
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
 	unblock()
 
@@ -209,7 +221,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerCan
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"/oauth-client") }()
 
-	s.awaitOAuthClientWaiter()
+	s.awaitOAuthClientWaiter(connector)
+	s.False(s.hasOAuthClientWaiter(connector + "-other"))
 	cancel()
 	select {
 	case answer := <-answered:
@@ -262,7 +275,7 @@ func (s *AuthorizationsSuite) TestCustomerConsentFailsWithoutExchangingWhenCance
 		answered <- rec
 	}()
 
-	s.awaitOAuthClientWaiter()
+	s.awaitOAuthClientWaiter(connector)
 	cancel()
 	select {
 	case rec := <-answered:

@@ -381,7 +381,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientSharesForcedDeleteDeadlin
 	go func() {
 		answered <- s.deleteWithin(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client", 5*time.Second)
 	}()
-	s.awaitOAuthClientWaiter()
+	s.awaitOAuthClientWaiter(connector)
 	time.Sleep(50 * time.Millisecond)
 	unlockedAt := time.Now()
 	releaseLock()
