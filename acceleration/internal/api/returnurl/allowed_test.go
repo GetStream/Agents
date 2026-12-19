@@ -139,16 +139,16 @@ func (s *AllowedSuite) TestAnEncodedSlashAtAnyDepthUnderASlashStarEntryMatchesNo
 
 func (s *AllowedSuite) TestAnEncodedBackslashAtAnyDepthUnderASlashStarEntryMatchesNothing() {
 	s.assertNoMatchUnderBoth(
-		"a%255cb", "a%255Cb", "a%25%35cb", "a%25%35%63b", "a%25%35Cb", "a%2525%35cb", "a%25255cb")
+		"a%255cb", "a%255Cb", "a%25%35cb", "a%25%35%63b", "a%25%35Cb", "a%2525%35cb", "a%25255cb", "a%252525255cb")
 }
 
 func (s *AllowedSuite) TestAnEncodedPathParameterAtAnyDepthUnderASlashStarEntryMatchesNothing() {
 	s.assertNoMatchUnderBoth(
-		"a%3bb", "a%3Bb", "..%3b/x", "a%253bb", "a%253Bb", "a%25%33bb", "a%25%33%42b", "a%2525%3Bb", "a%25253bb")
+		"a%3bb", "a%3Bb", "..%3b/x", "a%253bb", "a%253Bb", "a%25%33bb", "a%25%33%42b", "a%2525%3Bb", "a%25253bb", "a%252525253bb")
 }
 
 func (s *AllowedSuite) TestAnOverlongEncodingOfADotOrSeparatorUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatchUnderBoth("%c0%ae%c0%ae/x", "%C0%AE/x", "%e0%80%ae/x", "a%c0%afb", "a%c1%9cb", "%25c0%25ae/x")
+	s.assertNoMatchUnderBoth("%c0%ae%c0%ae/x", "%C0%AE/x", "%e0%80%ae/x", "a%c0%afb", "a%c1%9cb", "%25c0%25ae/x", "%25252525ff")
 }
 
 func (s *AllowedSuite) TestAPathOfValidUTF8UnderASlashStarEntryStillMatches() {
