@@ -831,6 +831,11 @@ func (s *StoreSuite) TestOpenShardsCapsBothLockPoolsToMaxLockConns() {
 	s.Equal(2, router.clientLocks.Stats().MaxOpenConnections)
 }
 
+const (
+	oauthClientLockWaitMsg = "wait for oauth client lock"
+	oauthClientLockConnMsg = "oauth client lock connection"
+)
+
 func (s *StoreSuite) TestOAuthClientLockErrorsNameOAuthClientLock() {
 	router := s.router()
 	c1, err := router.clientLocks.DB.Conn(s.ctx)
@@ -867,11 +872,67 @@ func (s *StoreSuite) TestOAuthClientLockErrorsNameOAuthClientLock() {
 		s.FailNow("holder did not exit after release")
 	}
 	s.ErrorIs(err, context.DeadlineExceeded)
-	s.ErrorContains(err, "wait for oauth client lock")
+	s.ErrorContains(err, oauthClientLockWaitMsg)
 
 	closed, err := s.openRouter()
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	err = closed.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error { return nil })
-	s.ErrorContains(err, "oauth client lock connection")
+	s.ErrorContains(err, oauthClientLockConnMsg)
+}
+
+func (s *StoreSuite) TestOAuthClientLockEndedContextAtConnReturnsLockWaitError() {
+	router, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, MaxLockConns: 1})
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+
+	// An un-warmed pool fails locks.Conn(ctx) before dialing when the deadline has already passed.
+	err = router.ConnectorOAuthClients.WithOAuthClientLock(deadlinePassedUnsaid{s.ctx}, "acme-app", "github", func() error {
+		s.Fail("an expired context never acquires the OAuth client lock")
+		return nil
+	})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	s.NotContains(err.Error(), oauthClientLockConnMsg)
+
+	// Hold the pool's single connection so locks.Conn(ctx) blocks until canceled.
+	held, err := router.clientLocks.DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer func() { _ = held.Close() }()
+
+	cause := errors.New("caller gone")
+	ctx, cancel := context.WithCancelCause(s.ctx)
+	defer cancel(nil)
+	done := make(chan error, 1)
+	go func() {
+		done <- router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error {
+			s.Fail("a canceled context never acquires the OAuth client lock")
+			return nil
+		})
+	}()
+	s.Require().Eventually(func() bool {
+		return router.clientLocks.Stats().WaitCount == 1
+	}, 5*time.Second, time.Millisecond)
+	cancel(cause)
+
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		s.FailNow("WithOAuthClientLock did not exit after cancel")
+	}
+	s.ErrorIs(err, cause)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	s.NotContains(err.Error(), oauthClientLockConnMsg)
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
+
+	shortCtx, stop := context.WithTimeout(s.ctx, 20*time.Millisecond)
+	defer stop()
+	err = router.ConnectorOAuthClients.WithOAuthClientLock(shortCtx, "acme-app", "github", func() error {
+		s.Fail("a timed-out context never acquires the OAuth client lock")
+		return nil
+	})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, oauthClientLockWaitMsg)
+	s.NotContains(err.Error(), oauthClientLockConnMsg)
+	s.Zero(router.clientLockSlots.callersOf("acme-app"))
 }

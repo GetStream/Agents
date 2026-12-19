@@ -187,6 +187,9 @@ func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace,
 	for {
 		conn, err := locks.Conn(ctx)
 		if err != nil {
+			if cause := ended(ctx); cause != nil {
+				return bun.Conn{}, lockWaitErr(label, cause)
+			}
 			return bun.Conn{}, fmt.Errorf("store: %s connection: %w", label, err)
 		}
 		locked, err := tryAdvisoryLock(ctx, conn, namespace, key)
