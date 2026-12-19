@@ -719,6 +719,51 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSavingRecordAtFor
 	s.True(all[before].Deleted, "deleteOrphan gets its own budget after saving times out")
 }
 
+func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBudgetAfterSlowSealing() {
+	before := len(s.slack.SlackApps())
+	s.boundProviderAppWait(providerAppTestWait)
+	keys, release := s.holdUnwrap(s.customerID())
+	wasKeys := s.router.connectorDataKeys
+	s.T().Cleanup(func() { s.router.connectorDataKeys = wasKeys })
+	var releaseOnce sync.Once
+	released := make(chan struct{})
+	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(r)
+		if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
+			s.router.connectorDataKeys = keys
+			releaseOnce.Do(func() {
+				go func() {
+					defer close(released)
+					time.Sleep(providerAppTestWait * 3 / 4)
+					release()
+				}()
+			})
+		}
+		return resp, err
+	})
+	var probe deadlineProbe
+	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
+		if strings.Contains(query, providerAppSave) {
+			time.Sleep(providerAppTestWait / 2)
+			probe.check(qCtx, nil, false)
+		}
+		return qCtx
+	})
+
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
+	select {
+	case <-released:
+	case <-time.After(providerAppWaitCap):
+		s.FailNow("sealing release did not finish")
+	}
+
+	s.Equal(http.StatusCreated, answer.Code, answer.Body.String())
+	s.requireDetached(&probe)
+	all := s.slack.SlackApps()
+	s.Require().Len(all, before+1)
+	s.False(all[before].Deleted)
+}
+
 const (
 	providerAppDeleteClient = `DELETE FROM "connector_oauth_clients"`
 	providerAppDeleteToken  = `DELETE FROM "connector_config_tokens"`

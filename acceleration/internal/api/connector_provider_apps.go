@@ -24,11 +24,14 @@ import (
 )
 
 // configTokenMargin is how long before its expiry a configuration token is rotated rather
-// than used. A PUT spends it on up to two Slack calls after the rotation check (create, then
-// update), each bounded by the egress client's timeout (connectorHTTPTimeout, 10 s, in
-// cmd/router), so a token with a minute left outlives them. Not a Slack value: Slack only
-// recommends rotating «before it expires, rather than waiting for it to expire»
-// (https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests#config-tokens).
+// than used. A PUT spends the token on up to two Slack calls after the rotation check (create,
+// then update or orphan delete), each bounded by connectorHTTPTimeout (10 s in cmd/router),
+// with KMS sealing (auth.app_keys_kms_timeout, 3 s) and the OAuth client upsert
+// (statement_timeout, 8 s) between them. Those intermediate steps each have their own
+// forcedDeleteBudget() (1 minute by default), so a stall near that bound can expire a token
+// that started just over a minute from expiry before the second Slack call runs. Not a Slack
+// value: Slack only recommends rotating «before it expires, rather than waiting for it to
+// expire» (https://docs.slack.dev/app-manifests/configuring-apps-with-app-manifests#config-tokens).
 const configTokenMargin = time.Minute
 
 // configTokenRecord is the record label the appkeys counters use for configuration tokens.
