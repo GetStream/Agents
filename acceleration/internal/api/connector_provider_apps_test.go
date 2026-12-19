@@ -610,12 +610,15 @@ const (
 	// providerAppTestWait is short so each timeout test finishes fast.
 	// A 10x longer deadline still exceeds providerAppWaitCap.
 	providerAppTestWait = time.Second
-	// providerAppSlowStep and providerAppNextStep each fit inside providerAppTestWait with
-	// 400-450 ms of headroom for real KMS, database, and HTTP work, while exceeding one budget
-	// together.
-	providerAppSlowStep = 600 * time.Millisecond
-	providerAppNextStep = 550 * time.Millisecond
-	providerAppWaitCap  = 5 * time.Second
+	// providerAppBudgetTestWait gives each step over a second of headroom against real KMS,
+	// database, and scheduler jitter while still letting a shared budget fail deterministically.
+	providerAppBudgetTestWait = 2 * time.Second
+	providerAppSlowStep       = 800 * time.Millisecond
+	providerAppMinFreshBudget = providerAppBudgetTestWait - 600*time.Millisecond
+	providerAppRotateBudget   = 2500 * time.Millisecond
+	providerAppRotateStep     = 1400 * time.Millisecond
+	providerAppSealStep       = 1300 * time.Millisecond
+	providerAppWaitCap        = 6 * time.Second
 )
 
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCallerCancels() {
@@ -647,7 +650,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSealingAtForcedDe
 	before := len(s.slack.SlackApps())
 	timedOutBefore := len(linesWith(s.logged, "context deadline exceeded"))
 	keys, _, _ := s.holdUnwrap(s.customerID())
-	s.boundForcedDelete(providerAppTestWait)
+	s.boundForcedDelete(providerAppBudgetTestWait)
 	s.restoreConnectorDataKeys()
 	var createDone, orphanStart atomic.Pointer[time.Time]
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
@@ -671,8 +674,8 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSealingAtForcedDe
 	s.Require().NotNil(start)
 	s.Require().NotNil(end)
 	sealTook := end.Sub(*start)
-	s.GreaterOrEqual(sealTook, providerAppTestWait)
-	s.Less(sealTook, 2*providerAppTestWait)
+	s.GreaterOrEqual(sealTook, providerAppBudgetTestWait)
+	s.Less(sealTook, 2*providerAppBudgetTestWait)
 	s.Len(linesWith(s.logged, "context deadline exceeded"), timedOutBefore+1)
 	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
@@ -722,7 +725,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSavingRecordAtFor
 
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBudgetAfterSlowSealing() {
 	before := len(s.slack.SlackApps())
-	s.boundForcedDelete(providerAppTestWait)
+	s.boundForcedDelete(providerAppBudgetTestWait)
 	keys, _, release := s.holdUnwrap(s.customerID())
 	s.restoreConnectorDataKeys()
 	var releaseOnce sync.Once
@@ -744,7 +747,6 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBu
 	var probe deadlineProbe
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
 		if strings.Contains(query, providerAppSave) {
-			time.Sleep(providerAppNextStep)
 			probe.check(qCtx, nil, false)
 		}
 		return qCtx
@@ -755,6 +757,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBu
 
 	s.Equal(http.StatusCreated, answer.Code, answer.Body.String())
 	s.requireDetached(&probe)
+	s.Greater(time.Duration(probe.waitLeft.Load()), providerAppMinFreshBudget)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
 	s.False(all[before].Deleted)
@@ -809,14 +812,13 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppTimesOutRemovingRowsAtFor
 
 func (s *ConnectorProviderAppsSuite) TestDeletingTheAppGivesRemovingConfigTokenItsOwnBudgetAfterSlowClientDelete() {
 	s.create("Acme")
-	s.boundForcedDelete(providerAppTestWait)
+	s.boundForcedDelete(providerAppBudgetTestWait)
 	var probe deadlineProbe
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
 		switch {
 		case strings.Contains(query, providerAppDeleteClient):
 			time.Sleep(providerAppSlowStep)
 		case strings.Contains(query, providerAppDeleteToken):
-			time.Sleep(providerAppNextStep)
 			probe.check(qCtx, nil, false)
 		}
 		return qCtx
@@ -826,6 +828,7 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppGivesRemovingConfigTokenI
 
 	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.requireDetached(&probe)
+	s.Greater(time.Duration(probe.waitLeft.Load()), providerAppMinFreshBudget)
 	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
@@ -928,19 +931,19 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenGivesSealingI
 	rotations := s.slack.ConfigTokenRotations()
 	keys, _, release := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
-	s.boundForcedDelete(providerAppTestWait)
+	s.boundForcedDelete(providerAppRotateBudget)
 	var rotate deadlineProbe
 	var releaseOnce sync.Once
 	released := make(chan struct{})
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
 			rotate.check(r.Context(), nil, false)
-			time.Sleep(providerAppSlowStep)
+			time.Sleep(providerAppRotateStep)
 			resp, err := base.RoundTrip(r)
 			releaseOnce.Do(func() {
 				go func() {
 					defer close(released)
-					time.Sleep(providerAppNextStep)
+					time.Sleep(providerAppSealStep)
 					release()
 				}()
 			})
@@ -963,7 +966,7 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtFor
 	s.expireConfigToken()
 	keys, _, _ := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
-	s.boundForcedDelete(providerAppTestWait)
+	s.boundForcedDelete(providerAppBudgetTestWait)
 	logged := len(linesWith(s.logged, configTokenLost))
 	var rotateDone atomic.Pointer[time.Time]
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
@@ -982,8 +985,8 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtFor
 	done := rotateDone.Load()
 	s.Require().NotNil(done)
 	sealTook := time.Since(*done)
-	s.GreaterOrEqual(sealTook, providerAppTestWait)
-	s.Less(sealTook, 2*providerAppTestWait)
+	s.GreaterOrEqual(sealTook, providerAppBudgetTestWait)
+	s.Less(sealTook, 2*providerAppBudgetTestWait)
 	s.assertLostConfigTokenLogged(logged, 0)
 }
 
