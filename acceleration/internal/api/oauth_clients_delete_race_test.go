@@ -19,6 +19,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -1034,6 +1035,53 @@ func (s *AuthorizationsSuite) TestOperatorCredentialsImportDoesNotTakeOAuthClien
 	}
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+}
+
+func (s *AuthorizationsSuite) TestBearerCredentialsImportOnCustomerClientConnectorDoesNotTakeOAuthClientLock() {
+	s.connectors.Schemes[bearer.Name] = bearer.New()
+	s.T().Cleanup(func() { delete(s.connectors.Schemes, bearer.Name) })
+
+	connector := "fakebearer" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest := "id: " + connector + "\nrevision: 1\nname: Fake Bearer\n" +
+		"endpoints:\n  authorize: " + s.provider.URL + fakeprovider.PathAuthorize + "\n" +
+		"  token: " + s.provider.URL + fakeprovider.PathToken + "\n" +
+		"  mcp: " + s.provider.URL + fakeprovider.PathMCP + "\n" +
+		"schemes: [bearer, oauth2_code]\n" +
+		"client:\n  registration: [customer]\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{connector + ".yaml": {Data: []byte(manifest)}}))
+	var created Connection
+	sent := appOwned(connector)
+	sent["auth_scheme"] = bearer.Name
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", sent, &created))
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	body, err := json.Marshal(map[string]any{
+		"expected_revision": 1,
+		"values":            map[string]string{bearer.SuppliedToken: "bearer-token-" + s.utils.uuid()},
+	})
+	s.Require().NoError(err)
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPut,
+			s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/connections/"+created.ID+"/credentials"),
+			bytes.NewReader(body))
+		req.Header = s.serverClient.header.Clone()
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.server.Config.Handler.ServeHTTP(rec, req)
+		putDone <- rec
+	}()
+	var putAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("bearer PUT credentials unexpectedly waited for OAuth client lock")
+	}
+	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(created.ID).Status)
 }
 
 func (s *AuthorizationsSuite) TestCustomerConsentReleasesOAuthClientLockBeforeMCPEventReconcile() {
