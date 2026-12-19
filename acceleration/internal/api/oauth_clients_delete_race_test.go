@@ -52,7 +52,8 @@ func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDRe
 	s.assertNonCustomerClientDeleteReturns404(core.ClientOperator, "")
 }
 
-// awaitOAuthClientWaiter waits until another session is retrying advisory lock 846.
+// awaitOAuthClientWaiter polls Postgres until another session retries the OAuth client lock (846),
+// so race tests release or cancel only after contention starts.
 func (s *AuthorizationsSuite) awaitOAuthClientWaiter() {
 	s.Require().Eventually(func() bool {
 		var waiting bool
@@ -218,7 +219,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerCan
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
 
-// Control test: a non-customer (operator) consent completes without taking advisory lock 846.
+// TestOperatorConsentDoesNotTakeOAuthClientLock checks that operator consents skip the OAuth client
+// lock (846) so holding that lock cannot stall them.
 func (s *AuthorizationsSuite) TestOperatorConsentDoesNotTakeOAuthClientLock() {
 	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	s.builtinAtFake(connector, 1, "")
@@ -268,6 +270,7 @@ func (s *AuthorizationsSuite) TestCustomerConsentFailsWithoutExchangingWhenCance
 	}
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
+	s.Empty(s.logged.lines("could not lock the connector's OAuth client for a consent", id))
 }
 
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerDeadlineExpiresWaitingForLock() {
@@ -300,4 +303,154 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerDea
 	s.Empty(s.giveUpLines(connector))
 	s.onQueryRead("", nil)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+}
+
+func (s *AuthorizationsSuite) finishCallbackWithin(b *browser, callback *url.URL) string {
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	select {
+	case location := <-done:
+		return location
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent callback did not finish within 5s")
+		return ""
+	}
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentErrorCallbackDoesNotTakeOAuthClientLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	b, callback := s.startedCallback(id)
+	q := callback.Query()
+	q.Del("code")
+	q.Set("error", "access_denied")
+	callback.RawQuery = q.Encode()
+	s.Equal(s.landing(id, consentDenied), s.finishCallbackWithin(b, callback))
+
+	// Also verify an error callback that still carries a code parameter skips lock 846.
+	b2, callback2 := s.startedCallback(id)
+	q2 := callback2.Query()
+	q2.Set("error", "access_denied")
+	callback2.RawQuery = q2.Encode()
+	s.Equal(s.landing(id, consentDenied), s.finishCallbackWithin(b2, callback2))
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentMissingOrEmptyCodeDoesNotTakeOAuthClientLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	b1, missingCode := s.startedCallback(id)
+	q1 := missingCode.Query()
+	q1.Del("code")
+	missingCode.RawQuery = q1.Encode()
+	s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(b1, missingCode))
+
+	b2, emptyCode := s.startedCallback(id)
+	q2 := emptyCode.Query()
+	q2.Set("code", "")
+	emptyCode.RawQuery = q2.Encode()
+	s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(b2, emptyCode))
+
+	b3, dupCode := s.startedCallback(id)
+	q3 := dupCode.Query()
+	q3["code"] = []string{"first", "second"}
+	dupCode.RawQuery = q3.Encode()
+	s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(b3, dupCode))
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentTimesOutWaitingForOAuthClientLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	beforeToken := s.provider.Hits(fakeprovider.PathToken)
+	s.boundForcedDelete(300 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	location := s.finishCallbackWithin(b, callback)
+
+	s.Equal(s.landing(id, consentFailed), location)
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
+	lines := s.logged.lines("could not lock the connector's OAuth client for a consent", id)
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=ERROR")
+	s.Contains(lines[0], "app_id="+s.customerID())
+	s.Contains(lines[0], "connector="+connector)
+}
+
+func (s *AuthorizationsSuite) TestFailedConsentSkipsMCPEventReconcile() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "watcher-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": connector,
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{},
+			"events": []map[string]any{{"event": "issue.created"}}}},
+	}, nil))
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connection_event_subscriptions WHERE connection_id = ?", id)
+	s.Require().NoError(err)
+
+	b, callback := s.startedCallback(id)
+	q := callback.Query()
+	q.Del("code")
+	callback.RawQuery = q.Encode()
+
+	s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(b, callback))
+	var held int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM connection_event_subscriptions WHERE connection_id = ?", id).Scan(&held))
+	s.Zero(held)
+}
+
+func (s *AuthorizationsSuite) TestReconnectRestoresMCPEventSubscriptionsBeforeProviderRevoke() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "watcher-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": connector,
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{},
+			"events": []map[string]any{{"event": "issue.created"}}}},
+	}, nil))
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connection_event_subscriptions WHERE connection_id = ?", id)
+	s.Require().NoError(err)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	s.provider.BeforeRevoke(func() {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	})
+	defer s.provider.BeforeRevoke(nil)
+
+	b, callback := s.startedCallback(id)
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("reconnect did not enter revokeAtProvider")
+	}
+
+	var heldWhileRevoking int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM connection_event_subscriptions WHERE connection_id = ?", id).Scan(&heldWhileRevoking))
+	s.Equal(1, heldWhileRevoking)
+
+	unblock()
+	select {
+	case location := <-done:
+		s.Equal(s.landing(id, consentConnected), location)
+	case <-time.After(5 * time.Second):
+		s.FailNow("reconnect did not finish after releasing revoke")
+	}
 }

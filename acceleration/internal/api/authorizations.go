@@ -1074,26 +1074,30 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	var outcome string
-	// Only customer-client consents take the lock, so deleting that client cannot miss a new grant.
-	if sealed.Scheme == oauth2code.Name && oauth2code.UsesCustomerClient(sealed.State) {
-		err := s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, row.CustomerID, connection.ConnectorID, func() error {
+	// Skip lock 846 when the callback has an error or lacks a single non-empty code,
+	// since those callbacks fail in scheme.Complete without touching OAuth client rows.
+	if sealed.Scheme == oauth2code.Name &&
+		oauth2code.UsesCustomerClient(sealed.State) &&
+		query.Get("error") == "" &&
+		len(query["code"]) == 1 &&
+		query["code"][0] != "" {
+		lockCtx, cancelLock := context.WithTimeout(ctx, s.forcedDeleteBudget())
+		defer cancelLock()
+		var outcome string
+		err := s.store.ConnectorOAuthClients.WithOAuthClientLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
 			outcome = s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
 			return nil
 		})
 		if err != nil {
-			s.logger.Error("could not lock the connector's OAuth client for a consent",
-				"connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
+			if !errors.Is(err, context.Canceled) {
+				s.logger.ErrorContext(ctx, "could not lock the connector's OAuth client for a consent",
+					"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
+			}
 			return consentFailed
 		}
-	} else {
-		outcome = s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
+		return outcome
 	}
-	if outcome == consentConnected {
-		// Reconciling runs after unlocking because external MCP calls do not touch the OAuth client row.
-		s.reconcileMCPEvents(ctx, row.CustomerID, row.ConnectionID, sealed.ConnectorID)
-	}
-	return outcome
+	return s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
 }
 
 func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt,
@@ -1199,6 +1203,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonConsent, committed.Revision, row.ID, change)
 	s.recordClient(ctx, connection.CustomerID, connection.ID, credentials)
+	s.reconcileMCPEvents(ctx, row.CustomerID, row.ConnectionID, sealed.ConnectorID)
 	if previous.Credentials.Scheme != "" &&
 		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
 		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
@@ -1209,7 +1214,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 }
 
 // reconcileMCPEvents restores event subscriptions declared by a reconnected connection's bindings.
-// The consent itself is already committed, so a failure here is logged and the next validate retries.
+// We log failures here because the consent is already committed, so the next validate call retries.
 func (s *Server) reconcileMCPEvents(ctx context.Context, customerID, connectionID, connectorID string) {
 	if s.mcpEvents == nil {
 		return
