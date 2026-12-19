@@ -1020,11 +1020,12 @@ func (s *AuthorizationsSuite) TestUnforcedConnectorDeleteDoesNotWaitForOAuthClie
 }
 
 func (s *AuthorizationsSuite) TestAForcedDeleteOfABuiltinReturns404WhileOAuthClientLockIsHeld() {
+	const connector = "slack"
 	s.boundForcedDelete(300 * time.Millisecond)
-	release := s.holdOAuthClientLock("slack")
+	release := s.holdOAuthClientLock(connector)
 	defer release()
 
-	answer := s.deleteWithin(context.Background(), s.forcedConnectorPath("slack"), 2*time.Second)
+	answer := s.deleteWithin(context.Background(), s.forcedConnectorPath(connector), 2*time.Second)
 
 	s.Equal(http.StatusNotFound, answer.Code, answer.Body.String())
 	s.Contains(answer.Body.String(), `"code":"not_found"`)
