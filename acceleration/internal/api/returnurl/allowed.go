@@ -147,9 +147,6 @@ func hasAmbiguousSegment(rest string) bool {
 			return decodeEscapes(current) != current
 		}
 		next := decodeEscapes(current)
-		if next == current {
-			return false
-		}
 		if strings.Count(next, "/") > strings.Count(current, "/") || strings.Count(next, ".") > strings.Count(current, ".") {
 			return true
 		}
