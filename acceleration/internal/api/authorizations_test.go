@@ -1724,6 +1724,25 @@ func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200InvalidAuth
 	s.Contains(line, "invalid_auth")
 }
 
+func (s *AuthorizationsSuite) TestDeletingASlackConnectionLogsHTTP200TokenRevokedAtWarn() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	srv := s.newRevokeResponseServer(http.StatusOK,
+		http.Header{revokeContentTypeHeader: {revokeJSONContentType}}, `{"ok":false,"error":"token_revoked"}`)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackUserAtFake(connector, s.provider.URL+fakeprovider.PathToken, srv.URL+fakeprovider.PathRevoke, true)
+	s.putClient(connector, s.provider.ClientSecret)
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(alice, id))
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.actingFor(alice).do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
+
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeLoggedWarn(line)
+	s.Contains(line, "HTTP 200")
+	s.Contains(line, "token_revoked")
+}
+
 func (s *AuthorizationsSuite) TestReconnectingASlackConnectionLogsInvalidAuthAtWarn() {
 	connector, _, _, _, _ := s.newSlackRevokeFixture(true, false)
 	alice := s.data.createUser()

@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -127,4 +129,27 @@ func TestRevokeHelpersSkipBearerWithoutReadingStore(t *testing.T) {
 
 func TestRevokeHelpersSkipAPIKeyWithoutReadingStore(t *testing.T) {
 	assertStaticRevokeSkipped(t, apikey.Name)
+}
+
+func TestIsRevokeWarningIsFalseWhenClientRemovedWrapsTokenError(t *testing.T) {
+	err := &core.OutcomeError{
+		Outcome: core.Outcome{Kind: core.OutcomeInvalidGrant},
+		Err: fmt.Errorf("%w: %w",
+			&oauth2code.ClientRemovedError{Registration: core.ClientCustomer},
+			&oauth2code.TokenError{Status: http.StatusBadRequest, Code: "invalid_grant"}),
+	}
+	require.False(t, isRevokeWarning(err))
+}
+
+func TestIsRevokeWarningIsFalseWithoutOutcomeError(t *testing.T) {
+	err := &oauth2code.TokenError{Status: http.StatusBadRequest, Code: "invalid_grant"}
+	require.False(t, isRevokeWarning(err))
+}
+
+func TestIsRevokeWarningIsTrueForClientErrorInvalidGrantWithCode(t *testing.T) {
+	err := &core.OutcomeError{
+		Outcome: core.Outcome{Kind: core.OutcomeInvalidGrant},
+		Err:     &oauth2code.TokenError{Status: http.StatusBadRequest, Code: "invalid_grant"},
+	}
+	require.True(t, isRevokeWarning(err))
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -581,13 +582,32 @@ func (s *Server) revokeOne(ctx context.Context, connection store.ConnectorConnec
 		// An invalid_grant answer means the token is already dead at the provider, so the operator
 		// does not need to act on it.
 		level := slog.LevelError
-		if outcome, ok := errors.AsType[*core.OutcomeError](err); ok && outcome.Outcome.Kind == core.OutcomeInvalidGrant {
+		if isRevokeWarning(err) {
 			level = slog.LevelWarn
 		}
 		s.logger.Log(ctx, level, "could not revoke a grant at the provider", "after", after, "connection", connection.ID,
 			"connector", connection.ConnectorID, "error", core.LoggedError(err))
 	}
 	return revoked
+}
+
+func isRevokeWarning(err error) bool {
+	_, clientRemoved := errors.AsType[*oauth2code.ClientRemovedError](err)
+	if clientRemoved {
+		return false
+	}
+	tokenErr, hasTokenErr := errors.AsType[*oauth2code.TokenError](err)
+	if !hasTokenErr {
+		return false
+	}
+	if tokenErr.Status >= http.StatusInternalServerError {
+		return false
+	}
+	if tokenErr.Code == "" || tokenErr.Code == "ok_false" {
+		return false
+	}
+	outcome, ok := errors.AsType[*core.OutcomeError](err)
+	return ok && outcome.Outcome.Kind == core.OutcomeInvalidGrant
 }
 
 // revocableGrants is the credential state of each of connections whose manifest revision says
