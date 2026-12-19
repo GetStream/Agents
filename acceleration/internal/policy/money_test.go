@@ -1711,23 +1711,40 @@ func (s *PolicySuite) TestZeroBalanceRecheckIsCoalesced() {
 		return acct != nil && !acct.read.IsZero()
 	}, 5*time.Second, 5*time.Millisecond, "the initial pass reads zero")
 
+	// The first check's read is held until every admission below has begun, so they all overlap it.
+	// They skip Admit, whose reads of the store can keep them from overlapping on a slow machine.
+	gate := newStandingsGate(1)
+	enforcer.front.standingsGate.Store(gate)
+	defer gate.openFirst()
+	gate.openRest()
+	first := make(chan bool, 1)
+	go func() { first <- enforcer.money.recheckBalance(s.ctx, s.org, time.Now()) }()
+	s.eventually(func() bool { return gate.holdingFirst.Load() == 1 }, 5*time.Second, time.Millisecond, "the first check's read is held")
+
 	before := enforcer.front.standings.Load()
-	var wg sync.WaitGroup
-	errs := make([]error, 8)
-	for i := range errs {
-		wg.Add(1)
+	var began, wg sync.WaitGroup
+	served := make([]bool, 8)
+	began.Add(len(served))
+	wg.Add(len(served))
+	for i := range served {
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = s.admit(enforcer.Enforcer, s.app).Spend
+			since := time.Now()
+			began.Done()
+			served[i] = enforcer.money.recheckBalance(s.ctx, s.org, since)
 		}(i)
 	}
+	began.Wait()
+	gate.openFirst()
 	wg.Wait()
-	for _, err := range errs {
-		s.ErrorIs(err, ErrNoCredits)
+
+	s.True(<-first, "the first check's own read serves it")
+	for _, ok := range served {
+		s.True(ok, "a read asked after the admission began serves it")
 	}
 	// An admission that began after a read was asked waits for the next, which every admission
 	// that began meanwhile shares.
-	s.Less(enforcer.front.standings.Load()-before, int64(len(errs)), "concurrent admissions share the live checks")
+	s.EqualValues(1, enforcer.front.standings.Load()-before, "concurrent admissions share the live checks")
 }
 
 func (s *PolicySuite) TestCreditGrantedRightAfterARecheckOfZeroIsAdmitted() {
