@@ -65,7 +65,8 @@ func matches(entry string, sent *url.URL) bool {
 		return false
 	}
 	if prefix {
-		return strings.HasPrefix(escapedPathOf(sent), escapedPathOf(listed))
+		rest, under := strings.CutPrefix(escapedPathOf(sent), escapedPathOf(listed))
+		return under && !hasAmbiguousSegment(rest)
 	}
 	return escapedPathOf(sent) == escapedPathOf(listed)
 }
@@ -121,6 +122,22 @@ func unsafePath(raw string, parsed *url.URL) bool {
 	}
 	for segment := range strings.SplitSeq(pathOf(parsed), "/") {
 		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAmbiguousSegment reports whether rest, the part of a sent path under a /* entry, has a path
+// parameter (;) or a dot, slash or backslash encoded twice. A server that decodes once more can read
+// each of them as another path, so the entry does not cover it.
+func hasAmbiguousSegment(rest string) bool {
+	if strings.Contains(rest, ";") {
+		return true
+	}
+	rest = strings.ToLower(rest)
+	for _, encoded := range []string{"%252e", "%252f", "%255c"} {
+		if strings.Contains(rest, encoded) {
 			return true
 		}
 	}

@@ -105,6 +105,42 @@ func (s *AllowedSuite) TestASentURLWithADotSegmentOrAnEncodedSeparatorMatchesNoE
 	s.assertNoMatch([]string{"com.example.app:connected"}, "com.example.app:./connected")
 }
 
+func (s *AllowedSuite) TestAPathParameterUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatch([]string{"https://app.example/app/*"},
+		"https://app.example/app/..;/admin", "https://app.example/app/a;b", "https://app.example/app/a/b;c=d/e")
+	s.assertNoMatch([]string{"com.example.app:/app/*"}, "com.example.app:/app/a;b")
+}
+
+func (s *AllowedSuite) TestAnEncodedDotTwiceUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatch([]string{"https://app.example/app/*"},
+		"https://app.example/app/%252e%252e/admin", "https://app.example/app/%252e/x", "https://app.example/app/a%252eb")
+}
+
+func (s *AllowedSuite) TestAnEncodedSlashTwiceUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatch([]string{"https://app.example/app/*"}, "https://app.example/app/a%252fb")
+}
+
+func (s *AllowedSuite) TestAnEncodedBackslashTwiceUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatch([]string{"https://app.example/app/*"}, "https://app.example/app/a%255cb")
+}
+
+func (s *AllowedSuite) TestAnEncodedSeparatorTwiceInUpperCaseUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatch([]string{"https://app.example/app/*"},
+		"https://app.example/app/%252E%252E/admin", "https://app.example/app/a%252Fb", "https://app.example/app/a%255Cb",
+		"https://app.example/app/a%252Eb")
+}
+
+func (s *AllowedSuite) TestAPlainPathUnderASlashStarEntryStillMatches() {
+	s.assertMatch("https://app.example/app/*", "https://app.example/app/a/b", "https://app.example/app/a%20b",
+		"https://app.example/app/100%25", "https://app.example/app/a%2520b")
+}
+
+func (s *AllowedSuite) TestAnExactEntryKeepsItsRuleForAPathParameterAndATwiceEncodedDot() {
+	s.assertMatch("https://app.example/a;b", "https://app.example/a;b")
+	s.assertMatch("https://app.example/a%252eb", "https://app.example/a%252eb")
+	s.assertNoMatch([]string{"https://app.example/a"}, "https://app.example/a;b", "https://app.example/a%252e")
+}
+
 func (s *AllowedSuite) TestNoListAndAnEmptyListMatchNothing() {
 	s.False(Allowed(nil, "https://app.example/connected"))
 	s.False(Allowed([]string{}, "https://app.example/connected"))
