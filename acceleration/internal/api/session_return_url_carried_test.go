@@ -1,0 +1,170 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"net/http"
+	"time"
+)
+
+// A session that is continued or forked takes the return_url of the session it comes from. A
+// device's return_url goes on only while an entry in allowed_return_urls of the app policy matches it.
+
+// carryOns are the ways caller carries a session on. Each one answers the return_url of the
+// session that goes on.
+func (s *AllowedReturnURLsSuite) carryOns(caller *testClient) map[string]func(id string) string {
+	config := s.config("echo/local-model")
+	return map[string]func(id string) string{
+		"continued after it ended here": func(id string) string {
+			s.endHere(id)
+			return s.resumed(caller, id)
+		},
+		"continued from its row": func(id string) string {
+			s.stopped(id)
+			return s.resumed(caller, id)
+		},
+		"forked while it runs": func(id string) string { return s.forked(caller, id, nil) },
+		"forked after it stopped": func(id string) string {
+			s.stopped(id)
+			return s.forked(caller, id, nil)
+		},
+		"forked with a config": func(id string) string { return s.forked(caller, id, &config) },
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestASessionCarriedOnLosesADevicesReturnURLThatTheAppNoLongerLists() {
+	for way, carryOn := range s.carryOns(s.client) {
+		s.allowReturnURLs(listedReturnURL)
+		opened := s.openedWith(s.client, listedReturnURL)
+		s.allowReturnURLs("https://app.example/elsewhere")
+
+		s.Empty(carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestASessionCarriedOnKeepsADevicesReturnURLThatTheAppStillLists() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.carryOns(s.client) {
+		opened := s.openedWith(s.client, listedReturnURL)
+
+		s.Equal(listedReturnURL, carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestASessionCarriedOnLosesADevicesReturnURLWhenTheAppListsNothing() {
+	for way, carryOn := range s.carryOns(s.client) {
+		s.allowReturnURLs(listedReturnURL)
+		opened := s.openedWith(s.client, listedReturnURL)
+		s.allowReturnURLs()
+
+		s.Empty(carryOn(opened), way)
+	}
+}
+
+// Only a session carried on from its row can have a return_url that no policy listed.
+func (s *AllowedReturnURLsSuite) TestASessionCarriedOnFromItsRowLosesADevicesReturnURLWhenTheAppHasNoPolicy() {
+	carryOns := s.carryOns(s.client)
+	for _, way := range []string{"continued from its row", "forked after it stopped"} {
+		opened := s.stoppedBeforeThePolicy()
+
+		s.Empty(carryOns[way](opened), way)
+	}
+}
+
+// A backend that carries on a device's session does not make its return_url the backend's.
+func (s *AllowedReturnURLsSuite) TestABackendCarryingOnADevicesSessionKeepsItsReturnURLOnlyWhileTheAppListsIt() {
+	for way, carryOn := range s.carryOns(s.serverClient.actingFor(s.client)) {
+		s.allowReturnURLs(listedReturnURL)
+		opened := s.openedWith(s.client, listedReturnURL)
+		s.allowReturnURLs("https://app.example/elsewhere")
+
+		s.Empty(carryOn(opened), way)
+	}
+}
+
+// The base keeps the return_url on each of these ways.
+func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURLWhenItsDeviceCarriesItOn() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.carryOns(s.client) {
+		opened := s.openedWith(s.serverClient.actingFor(s.client), "https://unlisted.example/connected")
+
+		s.Equal("https://unlisted.example/connected", carryOn(opened), way)
+	}
+}
+
+// The base carries on no return_url on each of these ways.
+func (s *AllowedReturnURLsSuite) TestASessionWithNoReturnURLHasNoneWhenCarriedOn() {
+	s.allowReturnURLs(listedReturnURL)
+	for way, carryOn := range s.carryOns(s.client) {
+		opened := s.openedWith(s.client, "")
+
+		s.Empty(carryOn(opened), way)
+	}
+}
+
+func (s *AllowedReturnURLsSuite) TestAFailedReadOfTheAppPolicyFailsAContinueAsAnInternalError() {
+	opened := s.stoppedBeforeThePolicy()
+	s.failQueries(`WHERE (scope = 'app')`)
+
+	status, refused := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened+"/resume", ResumeSessionRequest{})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", refused.Code)
+}
+
+func (s *AllowedReturnURLsSuite) TestAFailedReadOfTheAppPolicyFailsAForkAsAnInternalError() {
+	opened := s.stoppedBeforeThePolicy()
+	s.failQueries(`WHERE (scope = 'app')`)
+
+	status, refused := s.client.failureDetail(http.MethodPost, "/v1/agents/sessions/"+opened+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", refused.Code)
+}
+
+// stoppedBeforeThePolicy is the id of a stopped session that a device opened with listedReturnURL
+// before the app had a policy. The row is given its return_url by hand, since a device cannot set
+// one now while the app lists nothing.
+func (s *AllowedReturnURLsSuite) stoppedBeforeThePolicy() string {
+	opened := s.openedWith(s.client, "")
+	s.stopped(opened)
+	_, err := s.store.ShardDB().ExecContext(context.Background(),
+		"UPDATE agent_sessions SET return_url = ? WHERE id = ?", listedReturnURL, opened)
+	s.Require().NoError(err)
+	return opened
+}
+
+// openedWith is the id of a text session that client opens with returnURL, once its row is written.
+func (s *AllowedReturnURLsSuite) openedWith(client *testClient, returnURL string) string {
+	request := textSession(nil)
+	if returnURL != "" {
+		request.ReturnUrl = &returnURL
+	}
+	opened := client.createSession(request)
+	s.Require().Eventually(func() bool { return s.storedReturnURL(opened.Id) == returnURL && s.sessionStored(opened.Id) },
+		settleFor, 20*time.Millisecond, "the row of %s is written", opened.Id)
+	return opened.Id
+}
+
+// sessionStored is whether session id has a row.
+func (s *AllowedReturnURLsSuite) sessionStored(id string) bool {
+	_, err := s.store.Sessions.Get(context.Background(), s.customerID(), id)
+	return err == nil
+}
+
+// resumed is the return_url of session id once caller resumes it.
+func (s *AllowedReturnURLsSuite) resumed(caller *testClient, id string) string {
+	status, body := caller.call(http.MethodPost, "/v1/agents/sessions/"+id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(body))
+	return s.heldSession(id).Spec().ReturnURL
+}
+
+// forked is the return_url of the fork that caller makes of session id, with config when it is not nil.
+func (s *AllowedReturnURLsSuite) forked(caller *testClient, id string, config *string) string {
+	var fork Session
+	s.Require().Equal(http.StatusCreated, caller.do(http.MethodPost, "/v1/agents/sessions/"+id+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false), ConfigId: config}, &fork))
+	return s.heldSession(fork.Id).Spec().ReturnURL
+}

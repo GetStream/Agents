@@ -8,6 +8,11 @@ A client device that sets `return_url` on `createSession`, or in the `session` o
 socket's `start` frame, now gets a 400 `validation_failed` on `return_url` unless the URL matches
 an entry. A `return_url` from a backend needs no entry, and `createAuthorization` is unchanged.
 
+A continued or forked session keeps a device's `return_url` only while an entry matches it.
+When the app removes the entry, the next continue or fork drops the `return_url`, and the
+consents of that session go back to the dashboard. The continue or fork does not fail. A
+`return_url` that a backend set is kept.
+
 - Server SDKs (Python, JavaScript, Go, .NET, Ruby, Rust, PHP): regenerate, so `Policy` has
   `allowed_return_urls`. No new operation.
 - Device samples that send a `return_url` (the Android, Flutter and Swift assistants, the React and

@@ -359,7 +359,8 @@ func (s *ForkReopenSuite) forkPointOf(id string) store.ForkPoint {
 	return *row.ForkPoint
 }
 
-func (s *ForkReopenSuite) stopped(id string) {
+// stopped ends session id once its row is written, so the next request carries it on from its row.
+func (s *RouterSuite) stopped(id string) {
 	s.Require().Eventually(func() bool {
 		_, err := s.store.Sessions.Get(context.Background(), s.customerID(), id)
 		return err == nil

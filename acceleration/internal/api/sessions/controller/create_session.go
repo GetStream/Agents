@@ -51,7 +51,9 @@ func (CreateSession) Spec() endpoint.Spec {
 			"Otherwise, it uses the floor_control that the agent config has when the session opens again.\n\n" +
 			"The router stores return_url for a new session, a continued session and a fork. " +
 			"A return_url from a client device must match an entry in allowed_return_urls of the app policy. " +
-			"Otherwise, the response is a 400 validation_failed.\n\n" +
+			"Otherwise, the response is a 400 validation_failed. " +
+			"A continued session or a fork keeps a return_url from a client device only while an entry matches it. " +
+			"Without a match, its logins and consents go back to the dashboard.\n\n" +
 			"With the prefix \"custom:\" in voice, the router refuses a name that is not one of your voices. " +
 			"Without the prefix, the router passes such a name to the voice library of the provider.\n\n" +
 			"With phone.voicemail, the vendor can give no verdict for a call. " +

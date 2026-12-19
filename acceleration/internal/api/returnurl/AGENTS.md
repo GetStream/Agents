@@ -2,7 +2,7 @@
 
 This package checks a `return_url`: the page the browser goes back to when a consent ends. `Check` says why a URL cannot be one, `NativeAppScheme` says whether a scheme is a native app's own, and `LoopbackHost` says whether a host is this machine. A consent (`createAuthorization`) and a session (`createSession`) both take a `return_url`, so they both call `Check`.
 
-An app lists the return URLs its devices may set in `allowed_return_urls` of the app policy. `CheckEntry` says why a URL cannot be an entry of that list, and `Allowed` says whether a `return_url` matches an entry. Only a session that a client device opens is checked against the list: a backend chooses its own `return_url`, and only a backend can call `createAuthorization`.
+An app lists the return URLs its devices may set in `allowed_return_urls` of the app policy. `CheckEntry` says why a URL cannot be an entry of that list, and `Allowed` says whether a `return_url` matches an entry. Only a session that a client device opens is checked against the list: a backend chooses its own `return_url`, and only a backend can call `createAuthorization`. A continued or forked session is checked again when a client device opened the session it comes from (`controller.CarriedReturnURL`). The app may have removed the entry since then, so the new session drops a `return_url` that no entry matches.
 
 Every command below runs from `acceleration/`.
 
@@ -15,4 +15,4 @@ Every command below runs from `acceleration/`.
 
 ## Tests
 
-`go test -tags integration ./internal/api -run TestAuthorizationsSuite -testify.m ReturnURL` tests each rule through `createAuthorization`. `SessionCreateSuite` and `SocketSessionSuite` test a refused `return_url` through `createSession` and the session socket. `go test ./internal/api/returnurl` tests the matching rules. `AllowedReturnURLsSuite` and `PoliciesSuite` test the list through `createSession` and `PUT /v1/policies/app`.
+`go test -tags integration ./internal/api -run TestAuthorizationsSuite -testify.m ReturnURL` tests each rule through `createAuthorization`. `SessionCreateSuite` and `SocketSessionSuite` test a refused `return_url` through `createSession` and the session socket. `go test ./internal/api/returnurl` tests the matching rules. `AllowedReturnURLsSuite` and `PoliciesSuite` test the list through `createSession` and `PUT /v1/policies/app`, and `AllowedReturnURLsSuite` also tests it on each way a session is continued or forked.
