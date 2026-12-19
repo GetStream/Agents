@@ -70,6 +70,13 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	})
 	s.Less(spaceBytes, uint64(7_600_000))
 	s.Less(spaceAllocs, uint64(52))
+
+	slash30KPlus9KAmp := strings.Repeat("/", 30_000) + strings.Repeat("+", 9_000) + "&"
+	ampMaxBytes, ampMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{slash30KPlus9KAmp}, 100_000)
+	})
+	s.Less(ampMaxBytes, uint64(3_050_000))
+	s.Less(ampMaxAllocs, uint64(48))
 }
 
 func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
