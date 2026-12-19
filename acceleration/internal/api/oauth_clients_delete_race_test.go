@@ -397,7 +397,8 @@ func (s *AuthorizationsSuite) TestCustomerConsentTimesOutWaitingForOAuthClientLo
 	id := s.appConnection(connector)
 	b, callback := s.startedCallback(id)
 	beforeToken := s.provider.Hits(fakeprovider.PathToken)
-	s.boundForcedDelete(300 * time.Millisecond)
+	s.boundForcedDelete(150 * time.Millisecond)
+	s.boundRevoke(150 * time.Millisecond)
 	release := s.holdOAuthClientLock(connector)
 	defer release()
 
@@ -702,4 +703,77 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksANewerCustomerGrantO
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentWaitsPastForcedDeleteBudgetAndSucceedsWithinClientLockWait() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	s.boundForcedDelete(600 * time.Millisecond)
+	s.boundRevoke(600 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	locationCh := make(chan string, 1)
+	go func() { locationCh <- b.finish(callback).Header.Get("Location") }()
+	s.awaitOAuthClientWaiter(connector)
+	// Hold past 2*forcedDeleteBudget() and forcedDeleteBudget()+revokeBudget() (1200ms) while
+	// staying inside oauthClientLockWait() (1800ms).
+	time.Sleep(1300 * time.Millisecond)
+	release()
+
+	var location string
+	select {
+	case location = <-locationCh:
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent did not finish after releasing OAuth client lock")
+	}
+	s.Equal(s.landing(id, consentConnected), location)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+	s.Empty(s.logged.lines(consentClientLockLog, id))
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentWaitsForSlowDeletePastForcedDeleteBudgetAndFailsAfterClientDelete() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	_ = s.connectedAppConnections(connector, 1)
+	pending := s.appConnection(connector)
+	b, callback := s.startedCallback(pending)
+	s.boundForcedDelete(300 * time.Millisecond)
+	s.boundRevoke(600 * time.Millisecond)
+	entered, unblock := s.pauseFirstRevoke()
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+
+	locationCh := make(chan string, 1)
+	go func() { locationCh <- b.finish(callback).Header.Get("Location") }()
+	s.awaitOAuthClientWaiter(connector)
+	time.Sleep(450 * time.Millisecond)
+	unblock()
+
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not finish after releasing revoke")
+	}
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+
+	var location string
+	select {
+	case location = <-locationCh:
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent did not finish after delete released lock 846")
+	}
+	s.Equal(s.landing(pending, consentFailed), location)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(pending).Status)
+	s.Empty(s.logged.lines(consentClientLockLog, pending),
+		"consent waited for the slow delete to finish rather than timing out on lock 846")
 }

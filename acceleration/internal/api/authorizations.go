@@ -1087,7 +1087,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		query.Get("error") == "" &&
 		len(query["code"]) == 1 &&
 		query["code"][0] != "" {
-		lockCtx, cancelLock := context.WithTimeout(ctx, s.forcedDeleteBudget())
+		lockCtx, cancelLock := context.WithTimeout(ctx, s.oauthClientLockWait())
 		defer cancelLock()
 		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
 			outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)

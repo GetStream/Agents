@@ -348,6 +348,13 @@ func (s *Server) getConnectorOAuthClient(ctx context.Context, request *getOAuthC
 	}}, nil
 }
 
+// oauthClientLockWait bounds how long a shared lock 846 waiter waits, since
+// deleteConnectorOAuthClient holds exclusive lock 846 across grant reads, revokeGrants, and
+// DeleteIfUnchanged.
+func (s *Server) oauthClientLockWait() time.Duration {
+	return 2*s.forcedDeleteBudget() + s.revokeBudget()
+}
+
 // deleteConnectorOAuthClient removes the caller's own client for a connector.
 func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *deleteOAuthClientRequest) (*struct{}, error) {
 	customerID, ok := CustomerFrom(ctx)

@@ -422,3 +422,8 @@ func TestTheEnvironmentsClientGoesOnlyToAConnectorWithNoChannelOrTheOperatorsCha
 	require.False(t, offered(resolved("slack_bot", "")), "a channel on the provider app's secret")
 	require.False(t, offered(resolved("slack_bot", core.SecretSource("customer_app"))), "a secret source nobody decided on")
 }
+
+func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
+	require.Equal(t, 150*time.Second, (&Server{}).oauthClientLockWait())
+	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
+}

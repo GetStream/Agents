@@ -24,11 +24,6 @@ import (
 )
 
 // boundRevoke sets the router's revoke timeout to the given duration for the current test.
-func (s *AuthorizationsSuite) boundRevoke(wait time.Duration) {
-	s.router.revokeTimeout = wait
-	s.T().Cleanup(func() { s.router.revokeTimeout = revokeTimeout })
-}
-
 // newRevokingClient creates a custom connector opting into revoke_on_delete at revokeURL, puts its
 // OAuth client, and connects n app-owned connections.
 func (s *AuthorizationsSuite) newRevokingClient(revokeURL string, n int) (string, []string) {
