@@ -1430,52 +1430,73 @@ type loggedTextCause struct {
 func (e loggedTextCause) Error() string      { return e.raw }
 func (e loggedTextCause) LoggedText() string { return e.safe }
 
-func (s *OAuth2CodeSuite) TestRevokeAndExchangeRedirectRefusalRedactEscapedQuotesAndNonHTTPSchemes() {
-	for _, tc := range []struct {
-		name     string
-		location string
-		wantHost string
-	}{
-		{
-			name:     "escaped quote in query",
-			location: `https://redirect.example/cb?a="b&secret=redir-tok`,
-			wantHost: "https://redirect.example",
-		},
-		{
-			name:     "escaped backslash before closing quote",
-			location: `https://redirect.example/cb?a=1\`,
-			wantHost: "https://redirect.example",
-		},
-		{
-			name:     "non-http scheme with userinfo",
-			location: "ftp://user:pass@redirect.example/cb?code=redir-tok",
-			wantHost: "ftp://redirect.example",
-		},
-	} {
-		srv := fakeprovider.New(s.T())
-		redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Location", tc.location)
-			w.WriteHeader(http.StatusFound)
-		}))
-		s.T().Cleanup(redirect.Close)
-		resolved := s.preregistered(srv)
-		_, stored := s.connected(srv, resolved, nil)
-		resolved.Endpoints["revoke"] = redirect.URL + "/revoke/secret-seg?tok=secret-val"
-		client := redirect.Client()
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
-		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+func (s *OAuth2CodeSuite) redirectRefusalServer(location string) (*httptest.Server, *http.Client) {
+	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", location)
+		w.WriteHeader(http.StatusFound)
+	}))
+	s.T().Cleanup(redirect.Close)
+	client := redirect.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }
+	return redirect, client
+}
 
-		revokeErr := scheme.Revoke(s.ctx, stored, resolved)
-		s.Require().Error(revokeErr, tc.name)
-		s.Equal(fmt.Sprintf(`uncertain: oauth2code: revoke: Post %q: redirect refused`, tc.wantHost), core.LoggedError(revokeErr), tc.name)
+func (s *OAuth2CodeSuite) assertRevokeRedirectRefusalLogsHost(location, wantHost string) {
+	srv := fakeprovider.New(s.T())
+	redirect, client := s.redirectRefusalServer(location)
+	resolved := s.preregistered(srv)
+	_, stored := s.connected(srv, resolved, nil)
+	resolved.Endpoints["revoke"] = redirect.URL + "/revoke/secret-seg?tok=secret-val"
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
 
-		resolved.Endpoints["token"] = redirect.URL + "/token/secret-seg?tok=secret-val"
-		exchangeScheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
-		out, callback := s.consent(srv, exchangeScheme, resolved)
-		_, _, exchangeErr := exchangeScheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
-		s.Require().Error(exchangeErr, tc.name)
-		s.Equal(fmt.Sprintf(`oauth2code: token: Post %q: redirect refused`, tc.wantHost), core.LoggedError(exchangeErr), tc.name)
-	}
+	err := scheme.Revoke(s.ctx, stored, resolved)
+	s.Require().Error(err)
+	s.Equal(fmt.Sprintf(`uncertain: oauth2code: revoke: Post %q: redirect refused`, wantHost), core.LoggedError(err))
+}
+
+func (s *OAuth2CodeSuite) assertExchangeRedirectRefusalLogsHost(location, wantHost string) {
+	srv := fakeprovider.New(s.T())
+	redirect, client := s.redirectRefusalServer(location)
+	resolved := s.preregistered(srv)
+	resolved.Endpoints["token"] = redirect.URL + "/token/secret-seg?tok=secret-val"
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, scheme, resolved)
+
+	_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+	s.Require().Error(err)
+	s.Equal(fmt.Sprintf(`oauth2code: token: Post %q: redirect refused`, wantHost), core.LoggedError(err))
+}
+
+const (
+	redirectHostHTTPS         = "https://redirect.example"
+	redirectHostFTP           = "ftp://redirect.example"
+	redirectLocationQuote     = `https://redirect.example/cb?a="b&secret=redir-tok`
+	redirectLocationBackslash = `https://redirect.example/cb?a=1\`
+	redirectLocationFTP       = "ftp://user:pass@redirect.example/cb?code=redir-tok"
+)
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithEscapedQuoteRedactsLocation() {
+	s.assertRevokeRedirectRefusalLogsHost(redirectLocationQuote, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithTrailingBackslashRedactsLocation() {
+	s.assertRevokeRedirectRefusalLogsHost(redirectLocationBackslash, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestRevokeRedirectRefusalWithNonHTTPSchemeRedactsLocation() {
+	s.assertRevokeRedirectRefusalLogsHost(redirectLocationFTP, redirectHostFTP)
+}
+
+func (s *OAuth2CodeSuite) TestExchangeRedirectRefusalWithEscapedQuoteRedactsLocation() {
+	s.assertExchangeRedirectRefusalLogsHost(redirectLocationQuote, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestExchangeRedirectRefusalWithTrailingBackslashRedactsLocation() {
+	s.assertExchangeRedirectRefusalLogsHost(redirectLocationBackslash, redirectHostHTTPS)
+}
+
+func (s *OAuth2CodeSuite) TestExchangeRedirectRefusalWithNonHTTPSchemeRedactsLocation() {
+	s.assertExchangeRedirectRefusalLogsHost(redirectLocationFTP, redirectHostFTP)
 }
 
 func (s *OAuth2CodeSuite) TestReadErrorLoggedTextRedactsURLsAndUsesCauseLoggedText() {
