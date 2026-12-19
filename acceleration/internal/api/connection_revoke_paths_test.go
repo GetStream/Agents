@@ -855,14 +855,14 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAGrantWhoseStoreFa
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientReadsEachRevisionOnce() {
 	connector, _ := s.clientConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.clientUsersConnection(connector)
-	reads := s.definitionReads
 
-	reads.connector.Store(&connector)
-	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
-	reads.connector.Store(nil)
+	var status int
+	reads := s.definitionReads.during(connector, func() {
+		status = s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
+	})
 
 	s.Require().Equal(http.StatusNoContent, status)
-	s.Equal(int64(1), reads.reads.Load())
+	s.Equal(int64(1), reads)
 }
 
 // The opt-in is each connection's revision's: of a client's connection made before the
