@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,8 +49,10 @@ type Scheme interface {
 // Static is a Scheme whose stored credentials are a token or key the developer supplied (PUT
 // /v1/agents/connections/{id}/credentials), handed out as they are and never renewed, such as
 // a personal access token. Nobody consents to one, so a credential the provider rejects is
-// fixed only by supplying another, never by a consent (AI-990). It is optional: a scheme that
-// does not implement it is not static.
+// fixed only by supplying another, never by a consent (AI-990). Revocation helpers skip
+// Scheme.Revoke for Static schemes because they have no provider grant to revoke; a future
+// static scheme that supports revocation should use a separate interface instead. It is
+// optional: a scheme that does not implement it is not static.
 type Static interface {
 	// StaticCredential marks the scheme. It does nothing.
 	StaticCredential()
@@ -69,6 +72,28 @@ type SecretValuer interface {
 func IsStatic(schemes map[string]Scheme, name string) bool {
 	_, ok := schemes[name].(Static)
 	return ok
+}
+
+// TokenSharer is an optional Scheme interface for stored credentials whose tokens a provider
+// can reuse across consents, such as a refresh token or an access token that a later consent
+// adds scopes to. A scheme that does not implement it falls back to comparing stored payloads.
+type TokenSharer interface {
+	// SharesToken reports whether a and b hold any non-empty token in common, so revoking
+	// one at the provider could invalidate the other.
+	SharesToken(a, b StoredCredentials) bool
+}
+
+// CredentialsShareToken reports whether previous and current share a token so revoking
+// previous at the provider could invalidate current. Schemes implementing TokenSharer compare
+// their own fields; other schemes match only when scheme, version, and payload bytes match.
+func CredentialsShareToken(schemes map[string]Scheme, previous, current StoredCredentials) bool {
+	if previous.Scheme == "" || previous.Scheme != current.Scheme {
+		return false
+	}
+	if sharer, ok := schemes[previous.Scheme].(TokenSharer); ok {
+		return sharer.SharesToken(previous, current)
+	}
+	return previous.Version == current.Version && subtle.ConstantTimeCompare(previous.Payload, current.Payload) == 1
 }
 
 // Exporter is a Scheme whose access credential the app's backend may take and send to the

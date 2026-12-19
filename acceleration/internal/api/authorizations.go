@@ -164,7 +164,7 @@ func checkReturnURL(raw string) error { return returnurl.Check(raw) }
 // AuthorizationRequest is what a backend may tell a consent it starts.
 type AuthorizationRequest struct {
 	Email     string `json:"email,omitempty" doc:"The email address of the end user. For a connection that a user owns, if the connector sets owner_email, the account that the user signs in with must have this email address."`
-	ReturnURL string `json:"return_url,omitempty" doc:"The page of your app where the browser goes when the consent ends. The router adds connection_id and status to its query. By default, the browser goes to the dashboard. It must be an absolute https URL. For a native app, use its private-use scheme in reverse domain form, for example com.example.app:/connected."`
+	ReturnURL string `json:"return_url,omitempty" doc:"The page of your app where the browser goes when the consent ends. The router adds connection_id and status to its query. By default, the browser goes to the dashboard. It must be an absolute https URL. For a native app, use its private-use scheme in reverse domain form, for example com.example.app:/connected. It needs no entry in allowed_return_urls of the app policy."`
 }
 
 type authorizationResponse struct {
@@ -1117,9 +1117,13 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 
 	switched, notOwner := false, false
 	var committed *core.CredentialState
+	var previous core.CredentialState
 	// The tokens a reconnect replaces, and those the consent got.
 	change := core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, credentials)}
 	err = s.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		// We clear the previous grant and refusal flags on entry because a retry of this closure must start empty.
+		previous = core.CredentialState{}
+		notOwner, switched = false, false
 		if state.AccountID == "" && refusal != "" {
 			notOwner = true
 			return false, nil
@@ -1131,6 +1135,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		}
 		// The credential store leaves the revision it committed here (core.CredentialStore).
 		committed = state
+		previous = *state
 		change.Previous = core.FingerprintsOf(s.connectors.Schemes, state.Credentials)
 		state.Credentials = credentials
 		state.Status = store.ConnectionConnected
@@ -1183,6 +1188,12 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		} else if err != nil {
 			s.logger.Error("could not subscribe a reconnected connection's MCP events", "connection", row.ConnectionID, "error", err)
 		}
+	}
+	if previous.Credentials.Scheme != "" &&
+		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
+		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
+		// We revoke the previous grant here because nothing else can revoke a replaced grant later.
+		s.revokeAtProvider(ctx, connection, previous, "reconnect")
 	}
 	return consentConnected
 }
