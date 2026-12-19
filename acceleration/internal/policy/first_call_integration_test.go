@@ -222,7 +222,7 @@ func (s *PolicySuite) TestAFirstCallOfATierWithNoRowFollowsTheDefaultTierRightAf
 // standings is busy, so nothing reads the organization's tier.
 func (s *PolicySuite) TestAFirstCallWhoseTierIsNotReadYetIsAdmittedWhenEverySlotIsBusy() {
 	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	s.hangStandingSlots(enforcer, hold, cap(enforcer.money.standingSlots))
 	s.joinTier(unjoined{}, s.app, s.org, openTier)
 
@@ -242,7 +242,7 @@ func (s *PolicySuite) TestAFirstCallWhoseTierCannotBeReadIsAdmittedWhenItsReadDo
 	failing := &tierFail{prefix: unreadableOrg}
 	own.GlobalDB().AddQueryHook(failing)
 	enforcer := s.billedOn(own, func(settings *Settings) { settings.MaxStale, settings.FirstRead = time.Minute, 100*time.Millisecond })
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	stamp := uuid.NewString()
 	app, org := "unreadable-app-"+stamp, unreadableOrg+stamp
 	s.joinTier(unjoined{}, app, org, openTier)
@@ -276,7 +276,7 @@ func (s *PolicySuite) TestTheTiersAreReadAgainAfterAFailedRead() {
 
 	enforcer.front.tiersGone.Store(false)
 
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits)
 }
 
@@ -290,11 +290,7 @@ func (s *PolicySuite) TestATierReadThatIsNeverAnsweredIsGivenUpAndReadAgain() {
 	enforcer := s.billedThrough(f, service, s.store, func(settings *Settings) { settings.Fresh = 100 * time.Millisecond })
 	s.eventually(func() bool { return f.tiersHeld.Load() == 1 }, 5*time.Second, time.Millisecond, "the first read is held")
 
-	s.eventually(func() bool {
-		enforcer.money.mu.Lock()
-		defer enforcer.money.mu.Unlock()
-		return enforcer.money.tiersListed
-	}, 10*time.Second, 10*time.Millisecond, "a later tick reads the tiers")
+	s.tiersRead(enforcer, 10*time.Second)
 }
 
 // The tier list is read again every Fresh. With Fresh at 50 ms, a read every 500 ms (ten times
@@ -313,7 +309,7 @@ func (s *PolicySuite) TestATierChangedAfterStartFollowsTheNewerRead() {
 	enforcer := s.billed(func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
 	})
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	s.ErrorIs(s.coldFirstCall(enforcer, tier), ErrNoCredits)
 
 	s.ownTier(usage.FailOpen)
@@ -331,7 +327,7 @@ func (s *PolicySuite) TestATierDeletedAfterStartFollowsTheDefaultTier() {
 	})
 	// No standing lands, so only the tier list can tell the router that the tier is gone.
 	enforcer.front.standingsDown.Store(true)
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	s.NoError(s.coldFirstCall(enforcer, tier))
 
 	s.deleteTier(s.usage(), tier)
@@ -640,7 +636,7 @@ func (s *PolicySuite) listedOn(service *usagetest.Service, change ...func(*Setti
 	enforcer := s.billedThrough(s.front(service), service, s.store, append([]func(*Settings){func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
 	}}, change...)...)
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	return enforcer
 }
 
@@ -676,13 +672,13 @@ func (s *PolicySuite) readTiersHeld(enforcer *reading) (land func()) {
 	}
 }
 
-// tiersRead waits for the enforcer to read the tier list.
-func (s *PolicySuite) tiersRead(enforcer *reading) {
+// tiersRead waits up to within for the enforcer to read the tier list.
+func (s *PolicySuite) tiersRead(enforcer *reading, within time.Duration) {
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
 		return enforcer.money.tiersListed
-	}, 5*time.Second, 5*time.Millisecond, "the tiers are read")
+	}, within, 5*time.Millisecond, "the tiers are read")
 }
 
 // coldFirstCall returns the spend result of the first call of a new organization while the usage

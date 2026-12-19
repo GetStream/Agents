@@ -1722,7 +1722,7 @@ func (s *PolicySuite) neverRead(listed bool, tier string, change func(*Settings)
 	enforcer := s.untiered(change)
 	if listed {
 		enforcer.front.tiersGone.Store(false)
-		s.tiersRead(enforcer)
+		s.tiersRead(enforcer, 5*time.Second)
 	}
 	s.downOnTier(enforcer, tier)
 	return enforcer
@@ -1733,6 +1733,9 @@ func (s *PolicySuite) neverRead(listed bool, tier string, change func(*Settings)
 func (s *PolicySuite) downOnTier(enforcer *reading, tier string) {
 	enforcer.front.down.Store(true)
 	s.joinTier(enforcer, s.app, s.org, tier)
+	// Read the tier here: the standings gate may hold a background pass for the whole read timeout,
+	// longer than the wait below.
+	enforcer.tier(s.ctx, s.org)
 	s.eventually(func() bool {
 		_, read := enforcer.knownTier(s.org)
 		return read
@@ -1881,7 +1884,7 @@ func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnTheDefaultTierWithNoTi
 func (s *PolicySuite) closedAfterRowless(tier string, stale time.Duration) *reading {
 	service := s.ownUsage(usage.FailOpen)
 	enforcer := s.billedThrough(s.front(service), service, s.store, maxStale(stale), func(settings *Settings) { settings.Fresh = time.Minute })
-	s.tiersRead(enforcer)
+	s.tiersRead(enforcer, 5*time.Second)
 	s.forget(enforcer, s.learnTierOnce(enforcer, rowlessTier))
 	service.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed})
 	s.learnTierOnce(enforcer, usage.DefaultTier)
