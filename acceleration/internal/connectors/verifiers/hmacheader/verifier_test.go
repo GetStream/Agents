@@ -60,25 +60,23 @@ func (s *VerifierSuite) TestItIsRegisteredUnderItsKind() {
 
 func (s *VerifierSuite) TestASignedRevocationIsOneSignalForEachUser() {
 	body := s.event("slack_bot.tokens_revoked.json")
-	wantAt := time.Unix(1759740000, 0).UTC()
 
 	event, err := s.verifier.Verify(s.signed(body, time.Now()), body, s.slack, []byte(signingSecret))
 
 	s.Require().NoError(err)
 	s.Equal(core.VerifiedEvent{Signals: []core.Signal{
-		{ConnectorID: "slack", Identity: map[string]string{"team_id": "T0000TEAM", "user_id": "U0000USER"}, Kind: core.SignalRevoked, At: wantAt},
-		{ConnectorID: "slack", Identity: map[string]string{"team_id": "T0000TEAM", "user_id": "U0000OTHER"}, Kind: core.SignalRevoked, At: wantAt},
+		{ConnectorID: "slack", Identity: map[string]string{"team_id": "T0000TEAM", "user_id": "U0000USER"}, Kind: core.SignalRevoked},
+		{ConnectorID: "slack", Identity: map[string]string{"team_id": "T0000TEAM", "user_id": "U0000OTHER"}, Kind: core.SignalRevoked},
 	}}, event)
 }
 
 func (s *VerifierSuite) TestASignedUninstallNamesTheWorkspace() {
 	body := s.event("slack_bot.app_uninstalled.json")
-	wantAt := time.Unix(1759740000, 0).UTC()
 
 	event, err := s.verifier.Verify(s.signed(body, time.Now()), body, s.slack, []byte(signingSecret))
 
 	s.Require().NoError(err)
-	s.Equal([]core.Signal{{ConnectorID: "slack", Identity: map[string]string{"team_id": "T0000TEAM"}, Kind: core.SignalUninstalled, At: wantAt}}, event.Signals)
+	s.Equal([]core.Signal{{ConnectorID: "slack", Identity: map[string]string{"team_id": "T0000TEAM"}, Kind: core.SignalUninstalled}}, event.Signals)
 }
 
 func (s *VerifierSuite) TestASignedURLVerificationIsOnlyItsChallenge() {
