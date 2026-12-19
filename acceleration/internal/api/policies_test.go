@@ -387,30 +387,37 @@ func (s *PoliciesSuite) assertEntriesRefused(entries []string, problem string) {
 	}, refused)
 }
 
-func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedOutsideTheAppPolicy() {
-	staff := s.staff()
-	for _, refusing := range []struct {
-		client       *testClient
-		path, policy string
-	}{
-		{s.serverClient, "/v1/policies/organization", "the organization policy"},
-		{staff, s.customerPolicyPath(s.app.organization.ID, "organization", s.app.organization.ID), "the organization policy"},
-		{staff, s.customerPolicyPath(s.app.organization.ID, "user", store.UserScopeID(s.customerID(), "ann")), "a user policy"},
-	} {
-		client, path, policy := refusing.client, refusing.path, refusing.policy
-		for _, entries := range [][]string{{listedReturnURL}, {}} {
-			status, refused := client.failureDetail(http.MethodPut, path, map[string]any{"allowed_return_urls": entries})
+// assertAllowedReturnURLsRefused checks that client puts allowed_return_urls, a list and an empty
+// one, at path and gets the 400 that names policy.
+func (s *PoliciesSuite) assertAllowedReturnURLsRefused(client *testClient, path, policy string) {
+	s.T().Helper()
+	for _, entries := range [][]string{{listedReturnURL}, {}} {
+		status, refused := client.failureDetail(http.MethodPut, path, map[string]any{"allowed_return_urls": entries})
 
-			s.Equal(http.StatusBadRequest, status, path)
-			s.Equal(ErrorDetail{
-				Message: "validation failed: must be set in the app policy, not in " + policy + " (body.allowed_return_urls)",
-				Type:    ErrorTypeInvalidRequest, Code: "validation_failed",
-				DocURL:          "https://getstream.io/agents/docs/api/errors/#validation_failed",
-				ExceptionFields: map[string]string{"allowed_return_urls": "must be set in the app policy, not in " + policy},
-			}, refused, path)
-		}
+		s.Equal(http.StatusBadRequest, status, path)
+		s.Equal(ErrorDetail{
+			Message: "validation failed: must be set in the app policy, not in " + policy + " (body.allowed_return_urls)",
+			Type:    ErrorTypeInvalidRequest, Code: "validation_failed",
+			DocURL:          "https://getstream.io/agents/docs/api/errors/#validation_failed",
+			ExceptionFields: map[string]string{"allowed_return_urls": "must be set in the app policy, not in " + policy},
+		}, refused, path)
 	}
+}
+
+func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedInTheOrganizationPolicyOfTheApp() {
+	s.assertAllowedReturnURLsRefused(s.serverClient, "/v1/policies/organization", "the organization policy")
+
 	var organization Policy
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/policies/organization", nil, &organization))
 	s.Nil(organization.AllowedReturnURLs)
+}
+
+func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedInTheOrganizationPolicyOfACustomer() {
+	s.assertAllowedReturnURLsRefused(s.staff(),
+		s.customerPolicyPath(s.app.organization.ID, "organization", s.app.organization.ID), "the organization policy")
+}
+
+func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedInAUserPolicy() {
+	s.assertAllowedReturnURLsRefused(s.staff(),
+		s.customerPolicyPath(s.app.organization.ID, "user", store.UserScopeID(s.customerID(), "ann")), "a user policy")
 }
