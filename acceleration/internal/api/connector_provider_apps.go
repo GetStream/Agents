@@ -349,7 +349,8 @@ func (s *Server) deleteConnectorProviderApp(ctx context.Context, request *delete
 	err := s.store.ConnectorConfigTokens.WithProviderAppLock(ctx, customerID, request.ID, func() error {
 		record, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, request.ID)
 		if errors.Is(err, store.ErrNoConnectorOAuthClient) {
-			// A previous delete may have removed the client row and failed before removing its configuration token.
+			// We delete the configuration token even when the client row is missing, because an
+			// earlier delete removes the client row first.
 			if err := s.store.ConnectorConfigTokens.Delete(ctx, customerID, request.ID); err != nil {
 				return err
 			}
@@ -542,8 +543,8 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 	return nil
 }
 
-// deleteOrphan deletes an unrecorded Slack app so it is not left in the customer's workspace.
-// It logs a failed delete here because answerFailure ignores errors joined after an APIError.
+// deleteOrphan deletes an unrecorded Slack app so the app does not stay in the customer's workspace.
+// deleteOrphan logs delete failures itself because answerFailure drops errors joined with an APIError.
 func (s *Server) deleteOrphan(ctx context.Context, token, appID string, why error) error {
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.forcedDeleteBudget())
 	defer cancel()
