@@ -41,8 +41,8 @@ func RefuseReturnURL(ctx context.Context, st *store.Store, identity reqctx.Ident
 // comes from. The app may have removed a device's return_url from its list since that session
 // opened, so the new session keeps it only while an entry still matches it. A backend's
 // return_url is kept, and so is any return_url on a deployment with no store.
-func CarriedReturnURL(ctx context.Context, st *store.Store, appID string, backendOpened bool, returnURL string) (string, error) {
-	if backendOpened || returnURL == "" || st == nil {
+func CarriedReturnURL(ctx context.Context, st *store.Store, appID string, trusted bool, returnURL string) (string, error) {
+	if trusted || returnURL == "" || st == nil {
 		return returnURL, nil
 	}
 	listed, err := listedReturnURL(ctx, st, appID, returnURL)

@@ -131,6 +131,25 @@ func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAnUnlist
 	}
 }
 
+func (s *AllowedReturnURLsSuite) TestASessionStoredWithAnUnknownOpenerKindIsCheckedWhenItIsCarriedOn() {
+	s.assertStoredKindIsChecked("kiosk")
+}
+
+func (s *AllowedReturnURLsSuite) TestASessionStoredWithNoOpenerKindIsCheckedWhenItIsCarriedOn() {
+	s.assertStoredKindIsChecked("")
+}
+
+func (s *AllowedReturnURLsSuite) assertStoredKindIsChecked(kind string) {
+	s.T().Helper()
+	carryOns := s.carryOns(s.serverClient.actingFor(s.client))
+	for _, way := range []string{"continued from its row", "forked after it stopped"} {
+		s.allowReturnURLs(otherReturnURL)
+		opened := s.storedAs(kind, backendReturnURL)
+
+		s.Empty(carryOns[way](opened), way)
+	}
+}
+
 func (s *AllowedReturnURLsSuite) TestASessionWithNoReturnURLHasNoneWhenCarriedOn() {
 	s.allowReturnURLs(listedReturnURL)
 	for way, carryOn := range s.carryOns(s.client) {
@@ -169,6 +188,18 @@ func (s *AllowedReturnURLsSuite) stoppedBeforeThePolicy() string {
 	s.stopped(opened)
 	_, err := s.store.ShardDB().ExecContext(context.Background(),
 		"UPDATE agent_sessions SET return_url = ? WHERE id = ?", listedReturnURL, opened)
+	s.Require().NoError(err)
+	return opened
+}
+
+// storedAs is the id of a stopped session whose row holds opener kind and returnURL. The row is
+// written by hand, since a request cannot carry a kind other than the four the router knows. Only
+// a backend reaches a row with such a kind.
+func (s *AllowedReturnURLsSuite) storedAs(kind, returnURL string) string {
+	opened := s.openedWith(s.client, "")
+	s.stopped(opened)
+	_, err := s.store.ShardDB().ExecContext(context.Background(),
+		"UPDATE agent_sessions SET return_url = ?, caller_kind = ? WHERE id = ?", returnURL, kind, opened)
 	s.Require().NoError(err)
 	return opened
 }

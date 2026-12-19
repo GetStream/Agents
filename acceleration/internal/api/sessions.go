@@ -132,7 +132,7 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	spec.ReturnURL, err = controller.CarriedReturnURL(ctx, s.store, customerID, parent.BackendOpened(), spec.ReturnURL)
+	spec.ReturnURL, err = controller.CarriedReturnURL(ctx, s.store, customerID, parent.ServerOpened(), spec.ReturnURL)
 	if err != nil {
 		return nil, err
 	}
@@ -728,7 +728,7 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 	default:
 		return nil, nil, failure
 	}
-	spec.ReturnURL, failure = controller.CarriedReturnURL(ctx, s.store, spec.CustomerID, spec.BackendOpened, spec.ReturnURL)
+	spec.ReturnURL, failure = controller.CarriedReturnURL(ctx, s.store, spec.CustomerID, spec.ServerOpened, spec.ReturnURL)
 	if failure != nil {
 		return nil, nil, failure
 	}
@@ -883,6 +883,7 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	spec.CustomerID = row.CustomerID
 	// The row keeps the kind that opened the session, and a reopen does not change it.
 	spec.BackendOpened = !session.DeviceKind(auth.Kind(row.CallerKind))
+	spec.ServerOpened = auth.Kind(row.CallerKind).IsServer()
 	spec.Text = true
 	spec.PersistConversation = true
 	spec.ConversationID = row.ConversationID
