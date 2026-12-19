@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+// backendReturnURL is a return_url that no entry matches, as a backend may set. otherReturnURL is
+// the one entry that the app lists once it has removed listedReturnURL.
+const (
+	backendReturnURL = "https://unlisted.example/connected"
+	otherReturnURL   = "https://app.example/elsewhere"
+)
+
 // A session that is continued or forked takes the return_url of the session it comes from. A
 // device's return_url is kept only while an entry in allowed_return_urls of the app policy matches it.
 
@@ -37,7 +44,7 @@ func (s *AllowedReturnURLsSuite) TestASessionCarriedOnLosesADevicesReturnURLThat
 	for way, carryOn := range s.carryOns(s.client) {
 		s.allowReturnURLs(listedReturnURL)
 		opened := s.openedWith(s.client, listedReturnURL)
-		s.allowReturnURLs("https://app.example/elsewhere")
+		s.allowReturnURLs(otherReturnURL)
 
 		s.Empty(carryOn(opened), way)
 	}
@@ -78,7 +85,7 @@ func (s *AllowedReturnURLsSuite) TestABackendCarryingOnADevicesSessionKeepsItsRe
 	for way, carryOn := range s.carryOns(s.serverClient.actingFor(s.client)) {
 		s.allowReturnURLs(listedReturnURL)
 		opened := s.openedWith(s.client, listedReturnURL)
-		s.allowReturnURLs("https://app.example/elsewhere")
+		s.allowReturnURLs(otherReturnURL)
 
 		s.Empty(carryOn(opened), way)
 	}
@@ -88,9 +95,9 @@ func (s *AllowedReturnURLsSuite) TestABackendCarryingOnADevicesSessionKeepsItsRe
 func (s *AllowedReturnURLsSuite) TestASessionThatABackendOpenedKeepsItsReturnURLWhenItsDeviceCarriesItOn() {
 	s.allowReturnURLs(listedReturnURL)
 	for way, carryOn := range s.carryOns(s.client) {
-		opened := s.openedWith(s.serverClient.actingFor(s.client), "https://unlisted.example/connected")
+		opened := s.openedWith(s.serverClient.actingFor(s.client), backendReturnURL)
 
-		s.Equal("https://unlisted.example/connected", carryOn(opened), way)
+		s.Equal(backendReturnURL, carryOn(opened), way)
 	}
 }
 
@@ -103,7 +110,7 @@ func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsRetur
 		opened := s.openedWith(s.client, listedReturnURL)
 		fork := s.forkedFrom(s.serverClient.actingFor(s.client), opened)
 		s.Equal(listedReturnURL, s.heldSession(fork).Spec().ReturnURL, end)
-		s.allowReturnURLs("https://app.example/elsewhere")
+		s.allowReturnURLs(otherReturnURL)
 		ends(fork)
 
 		s.Equal(listedReturnURL, s.resumed(s.client, fork), end)
@@ -115,9 +122,9 @@ func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsRetur
 func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAnUnlistedReturnURLWhenItIsContinuedLater() {
 	for end, ends := range s.endings() {
 		s.allowReturnURLs(listedReturnURL)
-		opened := s.openedWith(s.serverClient.actingFor(s.client), "https://unlisted.example/connected")
+		opened := s.openedWith(s.serverClient.actingFor(s.client), backendReturnURL)
 		fork := s.forkedFrom(s.client, opened)
-		s.Equal("https://unlisted.example/connected", s.heldSession(fork).Spec().ReturnURL, end)
+		s.Equal(backendReturnURL, s.heldSession(fork).Spec().ReturnURL, end)
 		ends(fork)
 
 		s.Empty(s.resumed(s.client, fork), end)
