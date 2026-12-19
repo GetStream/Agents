@@ -216,6 +216,15 @@ func (s *LoggedDescriptionSuite) TestLoggedDescriptionSkipsOversizedSecretsWithL
 	s.Less(bytes30KAmp, uint64(4_550_000))
 }
 
+func (s *LoggedDescriptionSuite) TestExactLengthEncodedFormsAreRedacted() {
+	s.Equal("[redacted]", core.LoggedDescription("a%2Fb", "a/b"))
+	s.Equal("[redacted]", core.LoggedDescription("a%20b", "a b"))
+}
+
+func (s *LoggedDescriptionSuite) TestLeadingAmpersandPathEscapedJSONFormIsRedacted() {
+	s.Equal("[redacted]", core.LoggedDescription(`\u0026a%2Fb`, "&a/b"))
+}
+
 func measureAllocBytes(fn func()) uint64 {
 	fn()
 	var before, after runtime.MemStats

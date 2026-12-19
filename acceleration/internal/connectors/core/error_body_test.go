@@ -87,6 +87,14 @@ func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
 	forms6 := redactionFromMax([]string{slashSecret}, 6)
 	s.Len(forms6, 3) // "a%2fb", "a\/b", "a/b"
 
+	forms5Slash := redactionFromMax([]string{slashSecret}, 5)
+	s.Len(forms5Slash, 3) // "a%2fb", "a\/b", "a/b"
+	s.Equal("a%2fb", forms5Slash[0].text)
+
+	forms5Space := redactionFromMax([]string{"c d"}, 5)
+	s.Len(forms5Space, 4) // "c%2bd", "c%20d", "c d", "c+d"
+	s.Equal("[redacted]", forms5Space.apply("c%20d", true))
+
 	forms8 := redactionFromMax([]string{"a&b"}, 7)
 	s.Len(forms8, 3) // "a%2526b", "a%26b", "a&b" (skips "a\u0026b" len 8)
 }
