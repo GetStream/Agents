@@ -513,10 +513,13 @@ func (s *StoreSuite) TestClosingTheStoreClosesItsLockPool() {
 	s.Require().NoError(router.ConnectorConnections.WithLocked(s.ctx, "acme-app", connection.ID,
 		func(*ConnectorConnection, func() error) (bool, error) { return false, nil }))
 	s.Require().Equal(1, router.locks.Stats().OpenConnections, "the lock's connection stays open in the lock pool")
+	s.Require().NoError(router.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "github", func() error { return nil }))
+	s.Require().Equal(1, router.clientLocks.Stats().OpenConnections, "the OAuth client lock's connection stays open in clientLocks")
 
 	s.Require().NoError(router.Close())
 
 	s.Zero(router.locks.Stats().OpenConnections)
+	s.Zero(router.clientLocks.Stats().OpenConnections)
 }
 
 func (s *StoreSuite) TestAProviderAppLockIsHeldOnTheLockPool() {
