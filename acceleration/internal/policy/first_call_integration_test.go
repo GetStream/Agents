@@ -334,8 +334,8 @@ func (s *PolicySuite) TestEveryFailedTierReadIsCounted() {
 	s.GreaterOrEqual(testutil.ToFloat64(refreshErrors)-before, float64(reads-1))
 }
 
-// A standings read that fails every Fresh is logged once a minute, not every Fresh.
-func (s *PolicySuite) TestAFailingStandingsReadIsLoggedOnceAMinute() {
+// A standings read that fails on several Freshes in a row logs one line, not one per failure.
+func (s *PolicySuite) TestRepeatedFailingStandingsReadsLogOneLineNotOnePerFailure() {
 	enforcer := s.untiered(func(settings *Settings) { settings.Fresh = 20 * time.Millisecond })
 	enforcer.front.standingsDown.Store(true)
 	s.admit(enforcer.Enforcer, s.app)
