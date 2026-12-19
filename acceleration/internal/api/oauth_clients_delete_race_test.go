@@ -1209,6 +1209,18 @@ func (s *AuthorizationsSuite) TestUnforcedConnectorDeleteDoesNotWaitForOAuthClie
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
 }
 
+func (s *AuthorizationsSuite) TestAForcedDeleteOfABuiltinReturns404WhileOAuthClientLockIsHeld() {
+	s.boundForcedDelete(300 * time.Millisecond)
+	release := s.holdOAuthClientLock("slack")
+	defer release()
+
+	answer := s.deleteWithin(context.Background(), s.forcedConnectorPath("slack"), 2*time.Second)
+
+	s.Equal(http.StatusNotFound, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"not_found"`)
+	s.Contains(answer.Body.String(), `"the custom connector with ID \"slack\" does not exist"`)
+}
+
 func (s *AuthorizationsSuite) TestForcedConnectorDeleteWaitsForInFlightConsentWithZeroGrantsAndRevokesIt() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	id := s.appConnection(connector)

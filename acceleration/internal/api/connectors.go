@@ -840,7 +840,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	var revoked []store.ConnectorConnection
 	var held map[string]core.CredentialState
 	var err error
-	if request.Force {
+	if request.Force && strings.HasPrefix(request.ID, store.CustomPrefix) {
 		// Lock wait, grant listing, and grant reads share one forcedDeleteBudget deadline.
 		deadline := time.Now().Add(s.forcedDeleteBudget())
 		lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
