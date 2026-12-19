@@ -1164,11 +1164,12 @@ func (s *AuthorizationsSuite) issueOAuthPair() (access, refresh string) {
 	return access, refresh
 }
 
-// Reading the connection before revoking lets PUT .../credentials return 200 even if a slow revoke
-// outlasts the request deadline. The detached revoke still ends the replaced grant.
+// Reading the connection before revoking lets PUT .../credentials return 200 even if the caller
+// cancels during a slow revoke. The detached revoke still ends the replaced grant.
 func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseSlowRevokeOutlastsDeadlineReturns200() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	reached := make(chan struct{})
-	callerDone := make(chan struct{})
 	var once sync.Once
 	target, err := url.Parse(s.provider.URL)
 	s.Require().NoError(err)
@@ -1181,11 +1182,7 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseSlowRevokeOutlastsDeadl
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		once.Do(func() { close(reached) })
-		select {
-		case <-callerDone:
-		case <-r.Context().Done():
-			return
-		}
+		cancel()
 		r.URL.Path = fakeprovider.PathRevoke
 		proxy.ServeHTTP(w, r)
 	}))
@@ -1197,24 +1194,13 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseSlowRevokeOutlastsDeadl
 	secondAccess, secondRefresh := s.issueOAuthPair()
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	stopped := make(chan struct{})
-	defer close(stopped)
-	go func() {
-		select {
-		case <-ctx.Done():
-			close(callerDone)
-		case <-stopped:
-		}
-	}()
 	answer := s.servePutOAuthCredentials(ctx, id, prev.Revision, secondAccess, secondRefresh)
 	select {
 	case <-reached:
 	default:
 		s.Require().FailNow("the slow revoke endpoint was never reached")
 	}
-	s.Equal(context.DeadlineExceeded, ctx.Err())
+	s.ErrorIs(ctx.Err(), context.Canceled)
 	s.Require().Equal(http.StatusOK, answer.Code, answer.Body.String())
 	var updated Connection
 	s.Require().NoError(json.Unmarshal(answer.Body.Bytes(), &updated))
