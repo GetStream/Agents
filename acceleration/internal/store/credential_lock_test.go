@@ -833,6 +833,12 @@ func (s *StoreSuite) TestOpenShardsCapsBothLockPoolsToMaxLockConns() {
 
 func (s *StoreSuite) TestOAuthClientLockErrorsNameOAuthClientLock() {
 	router := s.router()
+	c1, err := router.clientLocks.DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	c2, err := router.clientLocks.DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	s.Require().NoError(c1.Close())
+	s.Require().NoError(c2.Close())
 	held, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
@@ -850,9 +856,9 @@ func (s *StoreSuite) TestOAuthClientLockErrorsNameOAuthClientLock() {
 	case <-time.After(5 * time.Second):
 		s.FailNow("holder did not acquire OAuth client lock")
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
 	defer cancel()
-	err := router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error { return nil })
+	err = router.ConnectorOAuthClients.WithOAuthClientLock(ctx, "acme-app", "github", func() error { return nil })
 	unblock()
 	select {
 	case holdErr := <-done:
