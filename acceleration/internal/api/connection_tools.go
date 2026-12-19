@@ -438,11 +438,15 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	}
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonCredentials, committed.Revision, "", change)
-	if previous.Credentials.Scheme != "" && !core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
+	// Read the committed connection before revoking so a slow revoke cannot push this read past the caller's deadline.
+	out, readErr := s.getConnection(ctx, &connectionRequest{ID: connection.ID})
+	if previous.Credentials.Scheme != "" &&
+		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
+		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
 		// We revoke the previous grant here because nothing else can revoke a replaced grant later.
 		s.revokeAtProvider(ctx, connection, previous, "reconnect")
 	}
-	return s.getConnection(ctx, &connectionRequest{ID: connection.ID})
+	return out, readErr
 }
 
 // validateConnection checks the connection (checkConnection) and records what it found as the

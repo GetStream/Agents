@@ -1189,7 +1189,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			s.logger.Error("could not subscribe a reconnected connection's MCP events", "connection", row.ConnectionID, "error", err)
 		}
 	}
-	if previous.Credentials.Scheme != "" && !core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
+	if previous.Credentials.Scheme != "" &&
+		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
+		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
 		// We revoke the previous grant here because nothing else can revoke a replaced grant later.
 		s.revokeAtProvider(ctx, connection, previous, "reconnect")
 	}
