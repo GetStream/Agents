@@ -649,18 +649,30 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSealingAtForcedDe
 	keys, _, _ := s.holdUnwrap(s.customerID())
 	s.boundForcedDelete(providerAppTestWait)
 	s.restoreConnectorDataKeys()
+	var createDone, orphanStart atomic.Pointer[time.Time]
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "apps.manifest.delete") {
+			now := time.Now()
+			orphanStart.CompareAndSwap(nil, &now)
+		}
 		resp, err := base.RoundTrip(r)
 		if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
 			s.router.connectorDataKeys = keys
+			now := time.Now()
+			createDone.CompareAndSwap(nil, &now)
 		}
 		return resp, err
 	})
 
-	answer, took := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	s.GreaterOrEqual(took, providerAppTestWait)
+	start, end := createDone.Load(), orphanStart.Load()
+	s.Require().NotNil(start)
+	s.Require().NotNil(end)
+	sealTook := end.Sub(*start)
+	s.GreaterOrEqual(sealTook, providerAppTestWait)
+	s.Less(sealTook, 2*providerAppTestWait)
 	s.Len(linesWith(s.logged, "context deadline exceeded"), timedOutBefore+1)
 	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
@@ -969,7 +981,9 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtFor
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	done := rotateDone.Load()
 	s.Require().NotNil(done)
-	s.GreaterOrEqual(time.Since(*done), providerAppTestWait)
+	sealTook := time.Since(*done)
+	s.GreaterOrEqual(sealTook, providerAppTestWait)
+	s.Less(sealTook, 2*providerAppTestWait)
 	s.assertLostConfigTokenLogged(logged, 0)
 }
 
