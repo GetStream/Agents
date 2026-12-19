@@ -154,28 +154,52 @@ func secretValues(scheme Scheme, credential AccessCredential) []string {
 	return secretStrings(credential)
 }
 
-// redactionFrom is the redaction of each of found longer than a byte, each as it is,
-// URL-escaped and JSON-escaped: a token request's form body is urlencoded (url.Values.Encode,
-// QueryEscape), and its basic auth carries the client secret QueryEscaped (RFC 6749 section
-// 2.3.1), so a provider may echo either form. A JSON body escapes what it echoes (jsonEscaped).
-// The longest is taken out first, so a string that holds another goes out whole: api_key's key
-// X-Key-9f8e holds its header X-Key, which taken out first would leave -9f8e (AI-3675 S1.2).
+// redactionFrom builds plain, URL-escaped, and JSON-escaped forms (with valid %XX escapes
+// canonicalized to lowercase) of values over one byte, since providers may echo any form.
+// It sorts longest-first to redact nested values whole.
 func redactionFrom(found []string) redaction {
 	var r redaction
 	for _, s := range found {
 		// Why: a one-byte value, the path "/" of a URL with none, would take every such byte
 		// out of the body, and a byte alone names nothing.
-		if len(s) > 1 {
-			r = append(r, s)
-			for _, escaped := range append([]string{url.QueryEscape(s), url.PathEscape(s)}, jsonEscaped(s)...) {
-				if !slices.Contains(r, escaped) {
-					r = append(r, escaped)
-				}
+		if len(s) <= 1 {
+			continue
+		}
+		forms := append([]string{s, url.QueryEscape(s), url.PathEscape(s)}, jsonEscaped(s)...)
+		for _, form := range forms {
+			if canon := lowerPercentEscapes(form); !slices.Contains(r, canon) {
+				r = append(r, canon)
 			}
 		}
 	}
 	slices.SortStableFunc(r, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	return r
+}
+
+// lowerPercentEscapes lowercases hex digits in valid %XX escapes so percent-escape case does not bypass redaction.
+func lowerPercentEscapes(s string) string {
+	if strings.IndexByte(s, '%') < 0 {
+		return s
+	}
+	out := []byte(s)
+	for i := 0; i < len(out); i++ {
+		if out[i] == '%' && i+2 < len(out) && isHex(out[i+1]) && isHex(out[i+2]) {
+			out[i+1], out[i+2] = lowerHex(out[i+1]), lowerHex(out[i+2])
+			i += 2
+		}
+	}
+	return string(out)
+}
+
+func isHex(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'F' || b >= 'a' && b <= 'f'
+}
+
+func lowerHex(b byte) byte {
+	if b >= 'A' && b <= 'F' {
+		return b + ('a' - 'A')
+	}
+	return b
 }
 
 // jsonEscaped is s as a JSON string's content may hold it: as Go's encoding/json writes it,
@@ -216,20 +240,48 @@ func appendStrings(found []string, value any) []string {
 // apply is text with each of r replaced by redacted. Text that is not the whole body may end
 // inside one of r, which is cut off: of a body cut at 1 KiB, the start of the token it echoes.
 func (r redaction) apply(text string, whole bool) string {
+	canon := lowerPercentEscapes(text)
 	for _, s := range r {
-		text = strings.ReplaceAll(text, s, redacted)
+		text, canon = replaceCanonical(text, canon, s)
 	}
 	if whole {
 		return text
 	}
 	cut := 0
 	for _, s := range r {
-		for k := min(len(s)-1, len(text)); k > cut; k-- {
-			if strings.HasSuffix(text, s[:k]) {
+		for k := min(len(s)-1, len(canon)); k > cut; k-- {
+			if strings.HasSuffix(canon, s[:k]) {
 				cut = k
 				break
 			}
 		}
 	}
 	return text[:len(text)-cut]
+}
+
+// replaceCanonical matches form against canon while rewriting text, since canon normalizes %XX
+// hex case without changing byte offsets and unmatched bytes in text must keep their original case.
+func replaceCanonical(text, canon, form string) (string, string) {
+	idx := strings.Index(canon, form)
+	if idx < 0 {
+		return text, canon
+	}
+	var outText, outCanon strings.Builder
+	outText.Grow(len(text))
+	outCanon.Grow(len(canon))
+	pos := 0
+	for {
+		outText.WriteString(text[pos : pos+idx])
+		outText.WriteString(redacted)
+		outCanon.WriteString(canon[pos : pos+idx])
+		outCanon.WriteString(redacted)
+		pos += idx + len(form)
+		next := strings.Index(canon[pos:], form)
+		if next < 0 {
+			outText.WriteString(text[pos:])
+			outCanon.WriteString(canon[pos:])
+			return outText.String(), outCanon.String()
+		}
+		idx = next
+	}
 }

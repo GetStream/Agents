@@ -633,6 +633,8 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoPathQueryOrTokenTheProviderEchoes
 			"unknown parameters [redacted]"},
 		{"escaped path", "/a%20b/mcp?x=1", "Cannot POST /a%20b/mcp, that is /a b/mcp",
 			"Cannot POST [redacted], that is [redacted]"},
+		{"lowercase escaped uri", "/a%2Fb/mcp?k=v%3D1%26z", "Cannot POST /a%2fb/mcp?k=v%3d1%26z, query k=v%3d1%26z",
+			"Cannot POST [redacted], query [redacted]"},
 		{"root path", "/", "see a/b", "see a/b"},
 	}
 	for _, c := range cases {
@@ -649,6 +651,18 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoPathQueryOrTokenTheProviderEchoes
 	}
 }
 
+func (s *TransportsSuite) TestAnExchangeRedactStripsLowercasePercentEscapedURI() {
+	s.provider.answer(http.StatusBadRequest, nil, "")
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/a%2Fb/mcp?k=v%3D1%26z")
+
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal("echo [redacted]", exchange.Redact("echo /a%2fb/mcp?k=v%3d1%26z"))
+	s.Equal("keep %2F [redacted] %2B [redacted]", exchange.Redact("keep %2F /a%2fb/mcp?k=v%3D1%26z %2B /a%2Fb/mcp?k=v%3d1%26z"))
+}
+
 // TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside: the KiB ends on the first 4 bytes of
 // the token the provider repeats, which are cut off with it.
 func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside() {
@@ -657,6 +671,18 @@ func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfATokenItsKiBEndsInside() {
 	ctx, exchange := core.WithExchange(context.Background())
 
 	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.read(response)
+	s.Equal(before, exchange.ErrorBody())
+}
+
+func (s *TransportsSuite) TestAnExchangeKeepsNoStartOfAMixedCaseEscapedPathItsKiBEndsInside() {
+	before := strings.Repeat("b", 1019)
+	s.provider.answer(http.StatusBadRequest, nil, before+"/c%2Fd/mcp is not found")
+	ctx, exchange := core.WithExchange(context.Background())
+
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/c%2fd/mcp")
 
 	s.Require().NoError(err)
 	s.read(response)
