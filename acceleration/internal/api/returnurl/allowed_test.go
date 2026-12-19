@@ -189,3 +189,10 @@ func (s *AllowedSuite) TestAHostMatchesWhateverTheCaseOfEachLetterOnEitherSide()
 		s.assertMatch("https://"+lower+"a.example/x", "https://"+upper+"a.example/x")
 	}
 }
+
+func (s *AllowedSuite) TestAReturnURLOfOneByteOverTheLimitIsRefused() {
+	atLimit := "https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/"))
+	s.Require().Len(atLimit, MaxBytes)
+	s.NoError(Check(atLimit))
+	s.EqualError(Check(atLimit+"a"), "must have 2048 bytes or fewer")
+}
