@@ -361,7 +361,7 @@ func (s *PolicySuite) TestAnOrganizationWithNoCreditMayNotSpend() {
 			s.SetupTest()
 			// An account unread for MaxStale is refused as unreadable, which is an ErrNoCredits too,
 			// so a first read slow on a loaded machine would answer for the balance's own refusal.
-			enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+			enforcer := s.billed(maxStale(time.Minute))
 			s.joinTier(enforcer, s.app, s.org, tier)
 
 			spend := s.spendRefused(enforcer.Enforcer, s.app, ErrNoCredits)
@@ -704,7 +704,7 @@ func (s *PolicySuite) TestAMissReadsThePoliciesNowAndTheMoneyLater() {
 	// An account never read admits until it has gone unread for MaxStale, which the admission
 	// itself can outlast: it waits FirstRead (250 ms) for the first read of the limits, and on a
 	// loaded machine for the policies, so it needs a MaxStale far past both.
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed(maxStale(time.Minute))
 	enforcer.front.down.Store(true)
 
 	admitted, err := enforcer.Admit(s.ctx, ownerOf(s.app))
@@ -1630,7 +1630,7 @@ func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 
 	// Unread for a second before the default fails closed, so its first admission comes before
 	// that however slow the machine.
-	unknown := s.untiered(func(settings *Settings) { settings.MaxStale = time.Second })
+	unknown := s.untiered(maxStale(time.Second))
 	unknown.front.down.Store(true)
 	s.joinTier(unknown.Enforcer, s.app, s.org, openTier)
 	s.NoError(s.admit(unknown.Enforcer, s.app).Spend, "admitted until the first read is due")
@@ -1666,9 +1666,7 @@ func (s *PolicySuite) TestASandboxOfAnAccountNeverReadWithNoTierListIsRefused() 
 }
 
 func (s *PolicySuite) neverReadSandbox(listed bool, tier string) error {
-	enforcer := s.neverRead(listed, tier, func(settings *Settings) { settings.MaxStale = 300 * time.Millisecond })
-	s.unreadForMaxStale(enforcer)
-	return s.sandboxAllowed(enforcer.Enforcer, SandboxAsk{})
+	return s.unreadSandbox(s.neverRead(listed, tier, maxStale(300*time.Millisecond)))
 }
 
 // unreadForMaxStale waits until the account under test has gone unread for MaxStale.
@@ -1697,7 +1695,7 @@ func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadWithNoTierListAreRefused(
 
 func (s *PolicySuite) neverReadLimits(listed bool, tier string) error {
 	s.limitApp()
-	enforcer := s.neverRead(listed, tier, func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.neverRead(listed, tier, maxStale(time.Minute))
 	return s.limitedAdmission(enforcer)
 }
 

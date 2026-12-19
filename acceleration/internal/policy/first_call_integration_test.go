@@ -722,7 +722,7 @@ func (s *PolicySuite) TestAFirstCallOfATierNotLearnedYetFollowsTheDefaultOnceUnr
 // MaxStale. Once an admission waited in vain for the first standing, a reservation follows the
 // tier at once as well.
 func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAdmissionMissedIt() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed(maxStale(time.Minute))
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	enforcer.front.stalled.Store(true)
 	// The front cannot close while a call is stalled, so the test releases it.
@@ -741,7 +741,7 @@ func (s *PolicySuite) TestAReservationOnAnAccountNeverReadFollowsTheTierOnceAnAd
 // closed. A reservation on it keeps to MaxStale, because no admission waited in vain.
 func (s *PolicySuite) TestAReservationOnAKnownClosedTierWaitsForMaxStaleUntilAnAdmissionMissed() {
 	s.usage().Credit(s.T(), s.org, 10_000_000)
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed(maxStale(time.Minute))
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	s.joinTier(enforcer, s.app, s.org, closedTier)
 	s.read(enforcer.Enforcer, s.org)
@@ -753,7 +753,7 @@ func (s *PolicySuite) TestAReservationOnAKnownClosedTierWaitsForMaxStaleUntilAnA
 }
 
 func (s *PolicySuite) TestAReservationOnAnAccountUnreadForMaxStaleFollowsTheTier() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = 500 * time.Millisecond })
+	enforcer := s.billed(maxStale(500 * time.Millisecond))
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
@@ -771,7 +771,7 @@ func (s *PolicySuite) TestAReservationOnAnAccountUnreadForMaxStaleFollowsTheTier
 
 // First calls that arrive together share one wait: none of them waits past FirstRead.
 func (s *PolicySuite) TestFirstCallsThatArriveTogetherShareOneWait() {
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed(maxStale(time.Minute))
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	enforcer.front.stalled.Store(true)
 	defer enforcer.front.stalled.Store(false)
@@ -870,7 +870,7 @@ func (s *PolicySuite) TestABurstOfFirstCallsIsAdmittedOnAHealthyServiceWhoseStan
 // at the same time. The money loop's own read is held up, so only first standings are read. No
 // step waits a duration the machine's load can stretch: each waits for a state.
 func (s *PolicySuite) TestFirstCallsBeyondOneStandingsCallAreReadBesideEachOther() {
-	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer, hold := s.hung(maxStale(time.Minute))
 	s.holdMoneyLoop(enforcer, hold)
 	slots := cap(enforcer.money.standingSlots)
 	gate := newStandingsGate(slots)
@@ -1014,7 +1014,7 @@ func (s *PolicySuite) TestAFirstStandingThatFailsAtOnceRefusesAFirstCallOfAClose
 // reservation right after it, with the read still under way, keeps to MaxStale.
 func (s *PolicySuite) TestACallerThatHangsUpDuringTheFirstWaitDoesNotMarkItMissed() {
 	s.usage().Credit(s.T(), s.org, 10_000_000)
-	enforcer := s.billed(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer := s.billed(maxStale(time.Minute))
 	s.learnTier(enforcer, closedTier, usage.FailClosed)
 	enforcer.front.standingsAfter.Store(int64(200 * time.Millisecond))
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
@@ -1139,7 +1139,7 @@ func (s *PolicySuite) hangStandingSlots(enforcer *reading, hold *tierHold, slots
 // No more than eight batches of first standings are read at once: with eight hung, the next first
 // standing waits for a slot.
 func (s *PolicySuite) TestANinthBatchOfFirstStandingsWaitsForASlot() {
-	enforcer, hold := s.hung(func(settings *Settings) { settings.MaxStale = time.Minute })
+	enforcer, hold := s.hung(maxStale(time.Minute))
 	s.hangStandingSlots(enforcer, hold, 8)
 	s.joinTier(unjoined{}, s.app, s.org, closedTier)
 
