@@ -26,7 +26,7 @@ first.
   first)?
 - Does the provider register a client on the fly (`cimd`, `dcr`)? Check whether
   `/.well-known/oauth-authorization-server` sets `client_id_metadata_document_supported: true`
-  (`cimd`). For `dcr`, check whether the provider limits how many clients one server may
+  (`cimd`). The flag is a hint, not proof: list `cimd` only after a live consent with it works. For `dcr`, check whether the provider limits how many clients one server may
   register. The router registers a new DCR client on every consent (`calcom.yaml` hit that
   cap).
 - Which account plan has the feature, and does the provider list any sunset or deprecation

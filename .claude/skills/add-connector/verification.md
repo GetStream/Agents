@@ -36,5 +36,5 @@ staging. A new revision reaches a test connection only after its next consent or
 connect again before you check it.
 
 **DCR test budget:** every `dcr` consent registers a new client at the provider (`calcom` hit
-its cap in #3438). Keep test consents minimal on `dcr`-only connectors, and prefer `cimd`
-ahead of `dcr` on HTTPS deployments.
+its cap in #3438). Keep test consents minimal on `dcr`-only connectors, and list `cimd`
+ahead of `dcr` once a live consent with CIMD works on an HTTPS deployment.

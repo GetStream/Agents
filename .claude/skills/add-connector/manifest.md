@@ -67,8 +67,8 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
    (`SKILL.md`) blocks the merge: probe it.
 6. **Stream's own OAuth client** (only if `client.registration` lists `operator`): set
    `client.env: <ENV>`. The deployment reads `<ENV>_MCP_CLIENT_ID` and
-   `<ENV>_MCP_CLIENT_SECRET` (plus `<ENV>_MCP_SIGNING_SECRET` and `<ENV>_MCP_APP_ID` when
-   operator events or provider-app links are used). Add them to `acceleration/README.md`,
+   `<ENV>_MCP_CLIENT_SECRET` Operator events also need `<ENV>_MCP_SIGNING_SECRET`, and
+   provider-app links also need `<ENV>_MCP_APP_ID`. Add them to `acceleration/README.md`,
    «Configuration». The app lives in a company account, not a person's, with one client for
    each environment. Register `<ROUTER_PUBLIC_URL>/v1/agents/connectors/oauth/callback` for
    each environment in that app. Provision the secrets in every deployed environment, and
