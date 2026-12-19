@@ -132,6 +132,10 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
+	spec.ReturnURL, err = controller.CarriedReturnURL(ctx, s.store, customerID, parent.BackendOpened(), spec.ReturnURL)
+	if err != nil {
+		return nil, err
+	}
 	// A live parent's spec lacks what a device's check took out. A fork made from the row starts
 	// from the config, so a backend gets the same features both ways.
 	s.restoreDropped(ctx, request.Id, &spec)
@@ -724,6 +728,10 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 	default:
 		return nil, nil, failure
 	}
+	spec.ReturnURL, failure = controller.CarriedReturnURL(ctx, s.store, spec.CustomerID, spec.BackendOpened, spec.ReturnURL)
+	if failure != nil {
+		return nil, nil, failure
+	}
 	spec.Greeting = ""
 	spec.CarriedOn(CallerFrom(ctx), KindFrom(ctx))
 	// The spec keeps the tools and timeout of the last caller who carried the session on. A caller
@@ -1205,7 +1213,6 @@ func renderModelOverwrites(held store.ModelOverwrites) *ModelOverwrites {
 func forkSpec(parent session.Found, request ForkSessionRequest, config, current *store.AgentConfig, thread bool) (session.Spec, error) {
 	var spec session.Spec
 	var parentID string
-	var backendOpened bool
 	// What the fork reads its history out of, which is the parent's channel and the agent
 	// id that channel belongs to rather than whichever agent the fork runs as.
 	var recall *session.Recall
@@ -1224,7 +1231,6 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec.Dispatched, spec.HandedOutBy = false, ""
 		spec.Reopened = time.Time{}
 		parentID = parent.Live.ID()
-		backendOpened = spec.BackendOpened
 		if spec.Incognito {
 			return session.Spec{}, stack.Wrap(errors.New("an incognito session cannot be forked"))
 		}
@@ -1253,7 +1259,6 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec.ReturnURL = row.ReturnURL
 		spec.NoUI = row.NoUI
 		parentID = row.ID
-		backendOpened = !session.DeviceKind(auth.Kind(row.CallerKind))
 		if row.ConversationID != "" {
 			recall = &session.Recall{AgentID: row.AgentID, ConversationID: row.ConversationID}
 		}
@@ -1285,7 +1290,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	}
 
 	spec.ForkedFrom = parentID
-	spec.Forked(backendOpened)
+	spec.Forked(parent.BackendOpened())
 	spec.Title = override(spec.Title, request.Title)
 	spec.Description = override(spec.Description, request.Description)
 	spec.ToolTimeoutMs = override(spec.ToolTimeoutMs, request.ToolTimeoutMs)

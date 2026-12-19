@@ -1851,6 +1851,18 @@ func (f Found) ConfigID() string {
 	return ""
 }
 
+// BackendOpened reports whether a kind that is not an end user's opened the session, whichever
+// half is holding it.
+func (f Found) BackendOpened() bool {
+	switch {
+	case f.Live != nil:
+		return f.Live.Spec().BackendOpened
+	case f.Stored != nil:
+		return !DeviceKind(auth.Kind(f.Stored.CallerKind))
+	}
+	return false
+}
+
 // Query returns the sessions an owner may have, most recently updated first, including ones
 // that have already ended.
 //
