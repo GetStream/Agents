@@ -630,7 +630,7 @@ const (
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCallerCancels() {
 	before := len(s.slack.SlackApps())
 	keys, release := s.holdUnwrap(s.customerID())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	s.restoreConnectorDataKeys()
 	ready := make(chan struct{})
@@ -648,7 +648,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCaller
 	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), ready, release)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.NoError(err)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
@@ -669,12 +669,12 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSealingAtForcedDe
 		return resp, err
 	})
 
-	answer, took := s.serveProviderAppWithin(context.Background(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
+	answer, took := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.GreaterOrEqual(took, providerAppTestWait)
 	s.Len(linesWith(s.logged, "context deadline exceeded"), timedOutBefore+1)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
@@ -683,7 +683,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSealingAtForcedDe
 
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSavingRecordWhenCallerCancels() {
 	before := len(s.slack.SlackApps())
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	var probe deadlineProbe
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
@@ -697,7 +697,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSavingRecordWhenC
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireDetached(&probe)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.NoError(err)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
@@ -709,11 +709,11 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSavingRecordAtFor
 	s.boundForcedDelete(providerAppTestWait)
 	probe := s.holdProviderQuery(providerAppSave)
 
-	answer, _ := s.serveProviderAppWithin(context.Background(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireTimedOut(probe)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
@@ -771,7 +771,7 @@ const (
 
 func (s *ConnectorProviderAppsSuite) TestDeletingTheAppFinishesRemovingRowsWhenCallerCancels() {
 	created := s.create("Acme")
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	var clients, tokens deadlineProbe
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
@@ -790,9 +790,9 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppFinishesRemovingRowsWhenC
 	s.True(s.slackApp(created.ProviderAppID).Deleted)
 	s.requireDetached(&clients)
 	s.requireDetached(&tokens)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	_, err = s.store.ConnectorConfigTokens.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorConfigToken)
 }
 
@@ -801,13 +801,13 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppTimesOutRemovingRowsAtFor
 	s.boundForcedDelete(providerAppTestWait)
 	probe := s.holdProviderQuery(providerAppDeleteClient)
 
-	answer, _ := s.serveProviderAppWithin(context.Background(), http.MethodDelete, providerAppPath("slack_bot"), nil, providerAppWaitCap)
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodDelete, providerAppPath("slack_bot"), nil, providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireTimedOut(probe)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.NoError(err)
-	_, err = s.store.ConnectorConfigTokens.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.NoError(err)
 }
 
@@ -854,7 +854,7 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppTimesOutRemovingConfigTok
 func (s *ConnectorProviderAppsSuite) TestDeletingAnOrphanAppFinishesWhenCallerCancels() {
 	before := len(s.slack.SlackApps())
 	s.failFirstQueries(providerAppSave, 1)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	var probe deadlineProbe
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
@@ -879,7 +879,7 @@ func (s *ConnectorProviderAppsSuite) TestDeletingAnOrphanAppTimesOutAtForcedDele
 	s.boundForcedDelete(providerAppTestWait)
 	probe := s.holdSlackCall("apps.manifest.delete")
 
-	answer, _ := s.serveProviderAppWithin(context.Background(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireTimedOut(probe)
@@ -894,7 +894,7 @@ func (s *ConnectorProviderAppsSuite) TestRotatingTheConfigTokenFinishesWhenCalle
 	keys, release := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
 	rotations := s.slack.ConfigTokenRotations()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	var rotate deadlineProbe
 	ready := make(chan struct{})
@@ -923,12 +923,12 @@ func (s *ConnectorProviderAppsSuite) TestRotatingTheConfigTokenTimesOutAtForcedD
 	s.boundForcedDelete(providerAppTestWait)
 	probe := s.holdSlackCall("tooling.tokens.rotate")
 
-	answer, _ := s.serveProviderAppWithin(context.Background(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
+	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireTimedOut(probe)
 	s.Equal(before, len(s.slack.SlackApps()))
-	_, err := s.store.ConnectorConfigTokens.Get(context.Background(), s.customerID(), "slack_bot")
+	_, err := s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorConfigToken)
 }
 
@@ -1078,7 +1078,7 @@ func (s *ConnectorProviderAppsSuite) holdUnwrap(customerID string) (*appkeys.Key
 	leaderDone := make(chan struct{})
 	go func() {
 		defer close(leaderDone)
-		_, _ = keys.Open(context.Background(), customerID, 1, nil, nil)
+		_, _ = keys.Open(s.T().Context(), customerID, 1, nil, nil)
 	}()
 	s.Require().Eventually(func() bool { return kms.Unwraps() == 1 }, 5*time.Second, time.Millisecond)
 	var once sync.Once
