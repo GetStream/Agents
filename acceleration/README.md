@@ -880,18 +880,18 @@ still served past every one of them but a suspension. An organization's first ca
 most 250 ms for its balance, so its balance and its tier's limits apply to that call too. Later
 calls do not wait for that read again. When the read does not land in time, a tier this router
 knows to fail closed refuses work that costs money at once, and any other tier is admitted. The
-router reads every tier's fail mode from the usage service when it starts and every 5 s after, so
-it knows each tier from the first call. Until it has read them once, it knows only the tiers that
-have a row of their own and whose balances it has read, and an organization with no tier, or on a
-tier with no row, counts as on a tier that fails closed.
+router reads every tier's fail mode from the usage service when it starts and every 5 s after. Until
+it has read them once, it knows only the tiers that have a row of their own and whose balances it
+has read, and an organization with no tier, or on a tier with no row, counts as on a tier that
+fails closed.
 Once an organization has gone a minute without a read, its tier's `fail_mode` decides: a
 closed tier refuses work that costs money until the balance can be read, an open one is
 admitted on the last read. The customer's limits are read before the first admission that
 needs them: an organization's the first time this router sees it, and what a subject with a
-limit spent the first time it sees the subject, waiting at most 250 ms. A read that does not
-land by then, or limits and spend last read over a minute ago, are the tier's `fail_mode` to
-answer as well (an organization with no tier follows the `default` row, which fails closed when
-there is none; with no usage service there is no tier, and limits that cannot be read admit). The
+limit spent the first time it sees the subject, waiting at most 250 ms. A limited subject's spend
+read that does not land by then, or limits and spend last read over a minute ago, are the tier's
+`fail_mode` to answer as well (an organization with no tier follows the `default` row, which fails
+closed when there is none; limits that have not landed admit, and with no usage service there is no tier). The
 metrics are `router_admission_refresh_errors_total`,
 `router_admission_oldest_read_seconds` and, in `shadow`, `router_admission_would_refuse_total`
 by reason.
