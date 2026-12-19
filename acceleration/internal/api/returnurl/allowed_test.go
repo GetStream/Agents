@@ -104,14 +104,14 @@ func (s *AllowedSuite) TestASentURLWithADotSegmentOrAnEncodedSeparatorMatchesNoE
 		"https://app.example/app/%2E/x", "https://app.example/app/a%2fb", "https://app.example/app/a%2Fb",
 		"https://app.example/app/a%5cb", "https://app.example/app/a%5Cb", `https://app.example/app/a\b`,
 		"https://app.example/app/a%2eb", "https://app.example/app/a%2Eb")
-	s.assertNoMatch([]string{"com.example.app:/app/*"}, "com.example.app:/app/../x", "com.example.app:/app/%2e%2e/x")
+	s.assertNoMatch([]string{appSchemePrefixEntry}, "com.example.app:/app/../x", "com.example.app:/app/%2e%2e/x")
 	s.assertNoMatch([]string{"com.example.app:connected"}, "com.example.app:./connected")
 }
 
 func (s *AllowedSuite) TestAPathParameterUnderASlashStarEntryMatchesNothing() {
 	s.assertNoMatch([]string{appPrefixEntry},
 		"https://app.example/app/..;/admin", "https://app.example/app/a;b", "https://app.example/app/a/b;c=d/e")
-	s.assertNoMatch([]string{"com.example.app:/app/*"}, "com.example.app:/app/a;b")
+	s.assertNoMatch([]string{appSchemePrefixEntry}, "com.example.app:/app/a;b")
 }
 
 const appSchemePrefixEntry = "com.example.app:/app/*"
