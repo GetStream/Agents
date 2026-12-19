@@ -1035,3 +1035,46 @@ func (s *AuthorizationsSuite) TestOperatorCredentialsImportDoesNotTakeOAuthClien
 	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
 }
+
+func (s *AuthorizationsSuite) TestCustomerConsentReleasesOAuthClientLockBeforeMCPEventReconcile() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.setupMCPEventSubscription(connector, id)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var paused atomic.Bool
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	s.onQueryRead(`INSERT INTO "connection_event_subscriptions"`, func(ctx context.Context) context.Context {
+		if paused.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+		return ctx
+	})
+
+	b, callback := s.startedCallback(id)
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent did not enter reconcileMCPEvents")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
+		"lock 846 must already be released before reconcileMCPEvents")
+	unblock()
+
+	select {
+	case location := <-done:
+		s.Equal(s.landing(id, consentConnected), location)
+	case <-time.After(5 * time.Second):
+		s.FailNow("consent did not finish after releasing reconcileMCPEvents")
+	}
+	s.Equal(1, s.mcpEventSubscriptionCount(id))
+}
