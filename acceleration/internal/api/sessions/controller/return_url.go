@@ -37,10 +37,8 @@ func RefuseReturnURL(ctx context.Context, st *store.Store, identity reqctx.Ident
 	return nil
 }
 
-// CarriedReturnURL is the return_url that a continued or forked session takes from the session it
-// comes from. The app may have removed a device's return_url from its list since that session
-// opened, so the new session keeps it only while an entry still matches it. A backend's
-// return_url is kept, and so is any return_url on a deployment with no store.
+// CarriedReturnURL is the return_url that a continued or forked session takes from its source session.
+// It is dropped when no entry matches it any more, unless trusted is true or there is no store.
 func CarriedReturnURL(ctx context.Context, st *store.Store, appID string, trusted bool, returnURL string) (string, error) {
 	if trusted || returnURL == "" || st == nil {
 		return returnURL, nil

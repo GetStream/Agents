@@ -12,7 +12,7 @@ import (
 )
 
 // backendReturnURL is a return_url that no entry matches, as a backend may set. otherReturnURL is
-// the one entry that the app lists once it has removed listedReturnURL.
+// the entry the app keeps after it removes listedReturnURL.
 const (
 	backendReturnURL = "https://unlisted.example/connected"
 	otherReturnURL   = "https://app.example/elsewhere"
@@ -21,8 +21,8 @@ const (
 // A session that is continued or forked takes the return_url of the session it comes from. A
 // device's return_url is kept only while an entry in allowed_return_urls of the app policy matches it.
 
-// carryOns are the ways that caller continues or forks a session. Each one returns the return_url
-// of the session that results.
+// carryOns are the ways a caller continues or forks a session. Each one returns the return_url
+// of the new session.
 func (s *AllowedReturnURLsSuite) carryOns(caller *testClient) map[string]func(id string) string {
 	ways := s.continues(caller)
 	maps.Copy(ways, s.forks(caller))
@@ -85,8 +85,8 @@ func (s *AllowedReturnURLsSuite) TestASessionCarriedOnLosesADevicesReturnURLWhen
 	}
 }
 
-// The app has no policy, so a device cannot open a session with a return_url. The row gets one by
-// hand, so only the ways that read the row are tested.
+// The app has no policy, so a device cannot open a session with a return_url. The test writes one
+// into the row by hand, so it covers only the ways that read the row.
 func (s *AllowedReturnURLsSuite) TestASessionCarriedOnFromItsRowLosesADevicesReturnURLWhenTheAppHasNoPolicy() {
 	carryOns := s.carryOns(s.client)
 	for _, way := range []string{"continued from its row", "forked after it stopped"} {
@@ -155,9 +155,8 @@ func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsForkStartsWithoutARe
 	}
 }
 
-// The opener of the session that holds the value decides, and a fork is opened by whoever forks.
-// A backend's fork of a device's session keeps the return_url it was made with, since the check
-// ran when the fork was made.
+// A fork counts as opened by whoever forks it. The check ran once, when the backend made the fork,
+// so a later continue keeps the return_url.
 func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsReturnURLWhenItIsContinuedLater() {
 	for end, ends := range s.endings() {
 		s.allowReturnURLs(listedReturnURL)
@@ -171,7 +170,8 @@ func (s *AllowedReturnURLsSuite) TestABackendsForkOfADevicesSessionKeepsItsRetur
 	}
 }
 
-// A device opened its fork, so each continue of it needs an entry that matches the return_url.
+// A device's fork keeps a listed return_url at the fork. A later continue checks it again, because
+// the device opened the fork.
 func (s *AllowedReturnURLsSuite) TestADevicesForkOfABackendsSessionLosesAReturnURLTheAppRemovedWhenItIsContinuedLater() {
 	for end, ends := range s.endings() {
 		s.allowReturnURLs(listedReturnURL)
@@ -249,8 +249,8 @@ func (s *AllowedReturnURLsSuite) TestAFailedReadOfTheAppPolicyFailsAForkAsAnInte
 }
 
 // stoppedBeforeThePolicy is the id of a stopped session that a device opened with listedReturnURL
-// before the app had a policy. The row is given its return_url by hand, since a device cannot set
-// one now while the app lists nothing.
+// before the app had a policy. The row gets the return_url by hand, because a device cannot send
+// one while the app lists nothing.
 func (s *AllowedReturnURLsSuite) stoppedBeforeThePolicy() string {
 	opened := s.openedWith(s.client, "")
 	s.stopped(opened)
@@ -314,8 +314,8 @@ func (s *AllowedReturnURLsSuite) forkedWith(caller *testClient, id string, confi
 	return fork.Id
 }
 
-// endings are the ways a session ends before it is continued: stopped, so it is continued from its
-// row, or ended here, so it is from the spec it ran on.
+// endings are the ways a session ends before it is continued. Stopped: it continues from its row.
+// Ended here: it continues from the spec it ran on.
 func (s *AllowedReturnURLsSuite) endings() map[string]func(id string) {
 	return map[string]func(id string){
 		"continued from its row":        s.stopped,
