@@ -622,7 +622,8 @@ func (s *ConnectorProviderAppsSuite) TestOnlyStaffMaySetStreamsOwnApp() {
 }
 
 const (
-	// providerAppTestWait stays short so each timeout test finishes fast and a 10x longer deadline exceeds providerAppWaitCap.
+	// providerAppTestWait is short so each timeout test finishes fast.
+	// A 10x longer deadline still exceeds providerAppWaitCap.
 	providerAppTestWait = 400 * time.Millisecond
 	providerAppWaitCap  = 1800 * time.Millisecond
 )
