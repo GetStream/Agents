@@ -3,9 +3,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -776,4 +779,259 @@ func (s *AuthorizationsSuite) TestCustomerConsentWaitsForSlowDeletePastForcedDel
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(pending).Status)
 	s.Empty(s.logged.lines(consentClientLockLog, pending),
 		"consent waited for the slow delete to finish rather than timing out on lock 846")
+}
+
+func (s *AuthorizationsSuite) servePutFreshOAuthCredentials(ctx context.Context, id string, revision int, scope string) *httptest.ResponseRecorder {
+	values := oauthCredentialValues("imported-access-"+s.utils.uuid(), "imported-refresh-"+s.utils.uuid())
+	values[oauth2code.SuppliedScope] = scope
+	body, err := json.Marshal(map[string]any{"expected_revision": revision, "values": values})
+	s.Require().NoError(err)
+	client := s.serverClient
+	request := httptest.NewRequestWithContext(ctx, http.MethodPut, client.requestURL(client.base(), "/v1/agents/connections/"+id+"/credentials"), bytes.NewReader(body))
+	request.Header = client.header.Clone()
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	s.server.Config.Handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func (s *AuthorizationsSuite) TestImportedCustomerGrantRecordsClientAndIsRevokedByClientDelete() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	put := s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+	s.Require().Equal(http.StatusOK, put.Code, put.Body.String())
+
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Equal(core.ClientCustomer, stored.Client.Registration)
+	s.Equal(s.provider.ClientID, stored.Client.ClientID)
+
+	del := s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
+	s.Require().Equal(http.StatusNoContent, del.Code, del.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightCredentialsImportAndRevokesIt() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstClientRecord()
+	defer unblock()
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not reach recordClient")
+	}
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
+	}()
+	s.awaitOAuthClientWaiter(connector)
+	s.Empty(deleted)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+	unblock()
+
+	var putAnswer, delAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not finish after release")
+	}
+	select {
+	case delAnswer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("DELETE did not finish after release")
+	}
+	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
+	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientBlocksConcurrentCredentialsImportMidRevoke() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 1)
+	pending := s.appConnection(connector)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstRevoke()
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), pending, 1, "mcp")
+	}()
+	s.awaitOAuthClientWaiter(connector)
+	unblock()
+
+	var delAnswer, putAnswer *httptest.ResponseRecorder
+	select {
+	case delAnswer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not finish after releasing revoke")
+	}
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not finish after delete released lock 846")
+	}
+	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
+	s.Equal(http.StatusBadRequest, putAnswer.Code, putAnswer.Body.String())
+	s.Contains(putAnswer.Body.String(), oauth2code.ErrNoClient.Error())
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(pending).Status)
+}
+
+func (s *AuthorizationsSuite) TestCustomerCredentialsImportReleasesOAuthClientLockBeforeReconnectRevoke() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstRevoke()
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 2, "mcp")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not enter revokeAtProvider")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
+		"lock 846 must already be released before PUT credentials revokeAtProvider")
+	unblock()
+
+	var putAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not finish after releasing revoke")
+	}
+	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+}
+
+func (s *AuthorizationsSuite) TestCustomerCredentialsImportWaitsPastForcedDeleteBudgetAndSucceedsWithinClientLockWait() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.boundForcedDelete(600 * time.Millisecond)
+	s.boundRevoke(600 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+	}()
+	s.awaitOAuthClientWaiter(connector)
+	time.Sleep(1300 * time.Millisecond)
+	release()
+
+	var putAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not finish after releasing OAuth client lock")
+	}
+	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+}
+
+func (s *AuthorizationsSuite) TestCustomerCredentialsImportTimesOutWaitingForOAuthClientLockWith503() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.boundForcedDelete(150 * time.Millisecond)
+	s.boundRevoke(150 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "mcp")
+	}()
+
+	var putAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not time out waiting for OAuth client lock")
+	}
+	s.Equal(http.StatusServiceUnavailable, putAnswer.Code, putAnswer.Body.String())
+	s.Contains(putAnswer.Body.String(), `"code":"unavailable"`)
+	s.Contains(putAnswer.Body.String(), `"the OAuth client of the connector with ID \"`+connector+`\" is busy: try again"`)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
+	s.assertForcedDeleteWarnLine(oauthClientLockTimeoutLog, connector)
+}
+
+func (s *AuthorizationsSuite) TestCustomerCredentialsImportStopsWith500WhenCanceledWaitingForLock() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.boundForcedDelete(time.Minute)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(ctx, id, 1, "mcp")
+	}()
+	s.awaitOAuthClientWaiter(connector)
+	cancel()
+
+	var putAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("PUT credentials did not stop after caller canceled waiting for OAuth client lock")
+	}
+	s.Equal(http.StatusInternalServerError, putAnswer.Code, putAnswer.Body.String())
+	s.Contains(putAnswer.Body.String(), `"code":"internal_error"`)
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
+	s.Empty(s.logged.lines(oauthClientLockTimeoutLog, id))
+}
+
+func (s *AuthorizationsSuite) TestOperatorCredentialsImportDoesNotTakeOAuthClientLock() {
+	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, "")
+	id := s.appConnection(connector)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	putDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, "chat:write")
+	}()
+	var putAnswer *httptest.ResponseRecorder
+	select {
+	case putAnswer = <-putDone:
+	case <-time.After(5 * time.Second):
+		s.FailNow("operator PUT credentials unexpectedly waited for OAuth client lock")
+	}
+	s.Require().Equal(http.StatusOK, putAnswer.Code, putAnswer.Body.String())
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
 }
