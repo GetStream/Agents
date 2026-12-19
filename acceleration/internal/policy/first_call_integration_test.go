@@ -281,7 +281,7 @@ func (s *PolicySuite) TestTheTiersAreReadAgainAfterAFailedRead() {
 	enforcer := s.untiered(func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, 100*time.Millisecond
 	})
-	s.eventually(func() bool { return strings.Contains(enforcer.logs.String(), "could not read the tiers") },
+	s.eventually(func() bool { return strings.Contains(enforcer.logs.String(), tiersReadFailed) },
 		5*time.Second, 5*time.Millisecond, "the first read fails")
 	s.NoError(s.coldFirstCall(enforcer, closedTier), "as on base while no tier is known")
 
@@ -289,6 +289,37 @@ func (s *PolicySuite) TestTheTiersAreReadAgainAfterAFailedRead() {
 
 	s.tiersRead(enforcer, 5*time.Second)
 	s.ErrorIs(s.coldFirstCall(enforcer, closedTier), ErrNoCredits)
+}
+
+// tiersReadFailed starts the log line of a failed tier read.
+const tiersReadFailed = "could not read the tiers"
+
+// A usage service without the tier route fails the tier read every Fresh; a failed read of
+// standings is still logged beside it.
+func (s *PolicySuite) TestAFailedStandingsReadIsLoggedWhileTheTierReadFails() {
+	enforcer := s.untiered(func(settings *Settings) {
+		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 50*time.Millisecond, 50*time.Millisecond
+	})
+	enforcer.front.standingsDown.Store(true)
+	s.eventually(func() bool { return strings.Contains(enforcer.logs.String(), tiersReadFailed) },
+		5*time.Second, 5*time.Millisecond, "the tier read fails and is logged")
+	s.joinTier(unjoined{}, s.app, s.org, openTier)
+
+	s.admit(enforcer.Enforcer, s.app)
+
+	s.eventually(func() bool {
+		return strings.Contains(enforcer.logs.String(), "could not read organizations' standings")
+	},
+		5*time.Second, 5*time.Millisecond, "the standings read fails and is logged")
+}
+
+// A tier read that fails every Fresh is logged once a minute, not every Fresh.
+func (s *PolicySuite) TestAFailingTierReadIsLoggedOnceAMinute() {
+	enforcer := s.untiered(func(settings *Settings) { settings.Fresh = 20 * time.Millisecond })
+	s.eventually(func() bool { return enforcer.front.tiers.Load() >= 5 }, 5*time.Second, 5*time.Millisecond,
+		"the tier read has failed five times")
+
+	s.Equal(1, strings.Count(enforcer.logs.String(), tiersReadFailed))
 }
 
 // A read of the tiers that the usage service never answers is given up after readTimeout, five

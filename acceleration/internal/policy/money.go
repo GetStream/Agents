@@ -255,7 +255,10 @@ type money struct {
 	recheckSlots chan struct{}
 
 	errorLogged once
-	refusals    quota.Throttle
+	// tiersErrorLogged spaces the tier read's error on its own: a usage service without the tier
+	// route fails it every Fresh, and that must not hide a failed standings read.
+	tiersErrorLogged once
+	refusals         quota.Throttle
 	// waiting spaces the warning about holds that wait on a read, per account.
 	waiting quota.Throttle
 
@@ -452,7 +455,7 @@ func (m *money) tiersPass(ctx context.Context) {
 	tiers, err := m.settings.Usage.Tiers(call)
 	cancel()
 	if err != nil {
-		m.failedRead("could not read the tiers, answering with the fail modes last read", err)
+		m.failedReadSpacedBy(&m.tiersErrorLogged, "could not read the tiers, answering with the fail modes last read", err)
 		return
 	}
 	modes := map[string]usage.FailMode{usage.DefaultTier: usage.BuiltInDefaultTier().FailMode}
@@ -707,8 +710,13 @@ func (m *money) standings(ctx context.Context, keys []string) (map[string]usage.
 
 // failedRead counts a background read that failed and logs it, at most once a minute.
 func (m *money) failedRead(message string, err error, args ...any) {
+	m.failedReadSpacedBy(&m.errorLogged, message, err, args...)
+}
+
+// failedReadSpacedBy is failedRead with the once-a-minute slot the caller names.
+func (m *money) failedReadSpacedBy(logged *once, message string, err error, args ...any) {
 	refreshErrors.Inc()
-	if m.errorLogged.due(logEvery) {
+	if logged.due(logEvery) {
 		m.enforcer.logger.Error(message, append(args, "error", err)...)
 	}
 }
