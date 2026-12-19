@@ -752,11 +752,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBu
 	})
 
 	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), providerAppWaitCap)
-	select {
-	case <-released:
-	case <-time.After(providerAppWaitCap):
-		s.FailNow("sealing release did not finish")
-	}
+	s.awaitRelease(released)
 
 	s.Equal(http.StatusCreated, answer.Code, answer.Body.String())
 	s.requireDetached(&probe)
@@ -961,11 +957,7 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenGivesSealingI
 	})
 
 	answer, _ := s.serveProviderAppWithin(s.T().Context(), http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, providerAppWaitCap)
-	select {
-	case <-released:
-	case <-time.After(providerAppWaitCap):
-		s.FailNow("sealing release did not finish")
-	}
+	s.awaitRelease(released)
 
 	s.Equal(http.StatusOK, answer.Code, answer.Body.String())
 	s.requireDetached(&rotate)
@@ -1091,6 +1083,15 @@ func (s *ConnectorProviderAppsSuite) holdUnwrap(customerID string) (*appkeys.Key
 	}
 	s.T().Cleanup(release)
 	return keys, release
+}
+
+func (s *ConnectorProviderAppsSuite) awaitRelease(released <-chan struct{}) {
+	s.T().Helper()
+	select {
+	case <-released:
+	case <-time.After(providerAppWaitCap):
+		s.FailNow("sealing release did not finish")
+	}
 }
 
 func (s *ConnectorProviderAppsSuite) restoreConnectorDataKeys() {
