@@ -181,3 +181,11 @@ func (s *AllowedSuite) TestAnAppSchemeHostThatOnlyUnicodeCaseFoldingEqualsIsAnot
 	s.assertMatch("com.example.app://azones.example/x", "com.example.app://AZONES.example/x")
 	s.assertNoMatch([]string{"com.example.app://azones.example/x"}, "com.example.app://azone\u017f.example/x")
 }
+
+func (s *AllowedSuite) TestAHostMatchesWhateverTheCaseOfEachLetterOnEitherSide() {
+	for c := 'a'; c <= 'z'; c++ {
+		upper, lower := string(c-'a'+'A'), string(c)
+		s.assertMatch("https://"+upper+"a.example/x", "https://"+lower+"a.example/x")
+		s.assertMatch("https://"+lower+"a.example/x", "https://"+upper+"a.example/x")
+	}
+}
