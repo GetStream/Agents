@@ -162,10 +162,8 @@ func secretValues(scheme Scheme, credential AccessCredential) []string {
 	return secretStrings(credential)
 }
 
-// redactionFrom builds plain, single- and double-URL-escaped, and JSON-escaped forms of values
-// over one byte, since providers may echo any form (including PathEscape's & as \u0026). It
-// marks valid %XX escapes to fold hex case only inside them, and sorts longest-first so nested
-// values are redacted whole.
+// redactionFrom builds plain, single/double URL-escaped, and JSON-escaped forms of values over
+// one byte because providers may echo them. Longest forms sort first so nested values are redacted whole.
 func redactionFrom(found []string) redaction {
 	var r redaction
 	for _, s := range found {
