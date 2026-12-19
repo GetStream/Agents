@@ -1079,6 +1079,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// Take a shared lock on 846 so concurrent consents run together while deletes wait, and skip
 	// callbacks with an error or without one non-empty code since they fail in scheme.Complete
 	// without touching OAuth client rows.
+	var outcome string
+	var previous core.CredentialState
+	var credentials core.StoredCredentials
 	if sealed.Scheme == oauth2code.Name &&
 		oauth2code.UsesCustomerClient(sealed.State) &&
 		query.Get("error") == "" &&
@@ -1086,9 +1089,8 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		query["code"][0] != "" {
 		lockCtx, cancelLock := context.WithTimeout(ctx, s.forcedDeleteBudget())
 		defer cancelLock()
-		var outcome string
 		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
-			outcome = s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
+			outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)
 			return nil
 		})
 		if err != nil {
@@ -1098,14 +1100,27 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			}
 			return consentFailed
 		}
+	} else {
+		outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)
+	}
+	if outcome != consentConnected {
 		return outcome
 	}
-	return s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
+	// Release lock 846 before reconciling subscriptions and revoking the replaced grant so a
+	// client delete does not wait on those follow-up steps.
+	s.reconcileMCPEvents(ctx, row.CustomerID, row.ConnectionID, sealed.ConnectorID)
+	if previous.Credentials.Scheme != "" &&
+		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
+		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
+		// We revoke the previous grant here because nothing else can revoke a replaced grant later.
+		s.revokeAtProvider(ctx, connection, previous, "reconnect")
+	}
+	return consentConnected
 }
 
 func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt,
-	query url.Values, connection store.ConnectorConnection, latest store.ConnectorDefinition,
-	manifest core.ResolvedManifest, scheme core.Scheme, ref core.ConnectionRef) string {
+	query url.Values, connection store.ConnectorConnection,
+	manifest core.ResolvedManifest, scheme core.Scheme, ref core.ConnectionRef) (string, core.CredentialState, core.StoredCredentials) {
 	credentials, account, err := scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
 	var refused *oauth2code.AuthorizationError
 	if errors.As(err, &refused) && refused.Code == "access_denied" {
@@ -1114,7 +1129,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 		// provider's description without the callback's state and code, which it may echo.
 		s.logger.Info("a consent was denied at the provider", "connection", row.ConnectionID, "connector", sealed.ConnectorID,
 			"provider_code", refused.Code, "error_description", core.LoggedDescription(refused.Description, query.Get("state"), query.Get("code")))
-		return consentDenied
+		return consentDenied, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if refused != nil {
 		// Any other error the provider sent back: its description is kept as the denied line
@@ -1124,11 +1139,11 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 		s.logger.Info("a consent did not complete", "connection", row.ConnectionID, "provider_code", code,
 			"error_description", description)
 		s.recordRefusal(ctx, connection, code, description)
-		return consentFailed
+		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if err != nil {
 		s.logger.Info("a consent did not complete", "connection", row.ConnectionID, "error", err)
-		return consentFailed
+		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 
 	// A user-owned connection's first account must be its owner's, where the manifest asks:
@@ -1141,7 +1156,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 			asserted, err = s.store.Users.GetEmail(ctx, connection.CustomerID, connection.OwnerID)
 			if err != nil {
 				s.logger.Error("could not read the email a consent is checked against", "connection", row.ConnectionID, "error", err)
-				return consentFailed
+				return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 			}
 		}
 		refusal = ownerEmailRefusal(asserted, account)
@@ -1188,7 +1203,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	})
 	if err != nil {
 		s.logger.Error("could not store a consent's credentials", "connection", row.ConnectionID, "error", err)
-		return consentFailed
+		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if notOwner || switched {
 		// Nothing stores the tokens the provider just issued, so nothing could revoke them later.
@@ -1198,22 +1213,15 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	if notOwner {
 		s.logger.Info("a consent was refused for another account than its connection's owner", "connection", row.ConnectionID,
 			"connector", sealed.ConnectorID, "reason", refusal)
-		return consentAccountMismatch
+		return consentAccountMismatch, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if switched {
-		return consentAccountMismatch
+		return consentAccountMismatch, core.CredentialState{}, core.StoredCredentials{}
 	}
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonConsent, committed.Revision, row.ID, change)
 	s.recordClient(ctx, connection.CustomerID, connection.ID, credentials)
-	s.reconcileMCPEvents(ctx, row.CustomerID, row.ConnectionID, sealed.ConnectorID)
-	if previous.Credentials.Scheme != "" &&
-		(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
-		!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
-		// We revoke the previous grant here because nothing else can revoke a replaced grant later.
-		s.revokeAtProvider(ctx, connection, previous, "reconnect")
-	}
-	return consentConnected
+	return consentConnected, previous, credentials
 }
 
 // reconcileMCPEvents restores event subscriptions declared by a reconnected connection's bindings.

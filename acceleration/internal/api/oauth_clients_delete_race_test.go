@@ -577,3 +577,129 @@ func (s *AuthorizationsSuite) TestConcurrentCustomerConsentsDoNotBlockEachOther(
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(first).Status)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(second).Status)
 }
+
+func (s *AuthorizationsSuite) pauseFirstRevoke() (<-chan struct{}, func()) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var revokes atomic.Int32
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	s.T().Cleanup(func() {
+		s.provider.BeforeRevoke(nil)
+		unblock()
+	})
+	s.provider.BeforeRevoke(func() {
+		if revokes.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	})
+	return entered, unblock
+}
+
+func (s *AuthorizationsSuite) TestCustomerConsentReleasesOAuthClientLockBeforeReconnectRevoke() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstRevoke()
+
+	b, callback := s.startedCallback(id)
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("reconnect did not enter revokeAtProvider")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
+		"lock 846 must already be released before reconnect revokeAtProvider")
+	unblock()
+
+	select {
+	case location := <-done:
+		s.Equal(s.landing(id, consentConnected), location)
+	case <-time.After(5 * time.Second):
+		s.FailNow("reconnect did not finish after releasing revoke")
+	}
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientReleasesOAuthClientLockBeforeMarkingRevoked() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstRevoke()
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+	// Hold credential lock 839 after readRevocableGrants finished so markRevokedOfClient blocks on 839.
+	releaseCreds := s.holdCredentials(id)
+	defer releaseCreds()
+	unblock()
+	s.awaitCredentialWaiter()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	s.Require().NoError(s.store.ConnectorOAuthClients.WithOAuthClientLock(ctx, s.customerID(), connector, func() error { return nil }),
+		"lock 846 must already be released before markRevokedOfClient")
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+	releaseCreds()
+
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not finish after releasing credential lock")
+	}
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status)
+}
+
+// During a rolling deploy an older pod without lock 846 can commit a newer grant for the
+// deleted customer client while delete is revoking; markRevokedOfClient must still mark it.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksANewerCustomerGrantOfTheDeletedClient() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstRevoke()
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		deleted <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not enter revoke")
+	}
+
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: ids[0]}
+	s.Require().NoError(s.router.credentials.Update(context.Background(), ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		state.ConnectedAt = time.Now().UTC().Add(time.Minute)
+		return true, nil
+	}))
+	unblock()
+
+	var answer *httptest.ResponseRecorder
+	select {
+	case answer = <-deleted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("delete did not finish after releasing revoke")
+	}
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
+}
