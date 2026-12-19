@@ -192,7 +192,7 @@ func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace,
 		locked, err := tryAdvisoryLock(ctx, conn, namespace, key)
 		if err != nil {
 			if cause := ended(ctx); cause != nil {
-				return bun.Conn{}, fmt.Errorf("store: wait for %s: %w", label, cause)
+				return bun.Conn{}, lockWaitErr(label, cause)
 			}
 			return bun.Conn{}, fmt.Errorf("store: acquire %s: %w", label, err)
 		}
@@ -204,11 +204,15 @@ func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace,
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return bun.Conn{}, fmt.Errorf("store: wait for %s: %w", label, context.Cause(ctx))
+			return bun.Conn{}, lockWaitErr(label, context.Cause(ctx))
 		case <-timer.C:
 		}
 		pause = min(2*pause, credentialRetryMost)
 	}
+}
+
+func lockWaitErr(label string, cause error) error {
+	return fmt.Errorf("store: wait for %s: %w", label, cause)
 }
 
 // ended is why ctx is done, or context.DeadlineExceeded once its deadline has passed but

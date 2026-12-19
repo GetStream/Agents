@@ -1037,6 +1037,8 @@ func (s *Server) endConsent(w http.ResponseWriter, r *http.Request, returnTo, co
 	http.Redirect(w, r, destination.String(), http.StatusFound)
 }
 
+const consentClientLockLog = "could not lock the connector's OAuth client for a consent"
+
 // completeConsent exchanges the callback through the scheme and stores what it got, and
 // says how the consent ended.
 func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt, query url.Values) string {
@@ -1090,7 +1092,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		})
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
-				s.logger.ErrorContext(ctx, "could not lock the connector's OAuth client for a consent",
+				s.logger.ErrorContext(ctx, consentClientLockLog,
 					"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
 			}
 			return consentFailed

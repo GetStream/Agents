@@ -447,7 +447,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientTimesOutStuckGrantListing
 	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.onQueryRead("", nil)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
-	s.assertForcedDeleteWarnLine("could not list the connector's grants in time", connector)
+	s.assertForcedDeleteWarnLine(oauthClientListTimeoutLog, connector)
 }
 
 // TestDeletingAUsersConnectionsTimesOutStuckGrantReadAndDeletesUser verifies that a grant-read

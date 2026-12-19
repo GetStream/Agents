@@ -35,9 +35,11 @@ func oauthClientNotFound(connectorID string) APIError {
 // record. Each secret has its own label, so one cannot be opened as the other under the app's
 // data key.
 const (
-	clientSecretRecord  = "connector_oauth_client_secrets"
-	signingSecretRecord = "connector_signing_secrets"
-	unreadGrantLog      = "could not read whether a connection's grant is revoked"
+	clientSecretRecord        = "connector_oauth_client_secrets"
+	signingSecretRecord       = "connector_signing_secrets"
+	unreadGrantLog            = "could not read whether a connection's grant is revoked"
+	oauthClientLockTimeoutLog = "could not lock the connector's OAuth client in time"
+	oauthClientListTimeoutLog = "could not list the connector's grants in time"
 )
 
 // Both series start at 0 when the router starts, so a dashboard has a series to read before
@@ -389,7 +391,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 			return nil, endErr
 		}
 		if s.forcedDeleteRanOut(ctx, lockCtx, request.ID) {
-			s.logger.WarnContext(ctx, "could not lock the connector's OAuth client in time", "connector", request.ID, "error", err)
+			s.logger.WarnContext(ctx, oauthClientLockTimeoutLog, "connector", request.ID, "error", err)
 			return nil, errForcedDeleteWait(request.ID)
 		}
 		return nil, err
@@ -426,7 +428,7 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 			return store.ConnectorOAuthClient{}, false, endErr
 		}
 		if s.forcedDeleteRanOut(ctx, listCtx, connectorID) {
-			s.logger.WarnContext(ctx, "could not list the connector's grants in time", "connector", connectorID, "error", err)
+			s.logger.WarnContext(ctx, oauthClientListTimeoutLog, "connector", connectorID, "error", err)
 			return store.ConnectorOAuthClient{}, false, errForcedDeleteWait(connectorID)
 		}
 		return store.ConnectorOAuthClient{}, false, err

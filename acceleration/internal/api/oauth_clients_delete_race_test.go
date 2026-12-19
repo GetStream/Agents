@@ -195,7 +195,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientReturns503WhenOAuthClient
 	s.Contains(answer.Body.String(), `"code":"unavailable"`)
 	s.Contains(answer.Body.String(), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.Len(s.giveUpLines(connector), 1)
-	s.assertForcedDeleteWarnLine("could not lock the connector's OAuth client in time", connector)
+	s.assertForcedDeleteWarnLine(oauthClientLockTimeoutLog, connector)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
 }
 
@@ -273,7 +273,7 @@ func (s *AuthorizationsSuite) TestCustomerConsentFailsWithoutExchangingWhenCance
 	}
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
-	s.Empty(s.logged.lines("could not lock the connector's OAuth client for a consent", id))
+	s.Empty(s.logged.lines(consentClientLockLog, id))
 }
 
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWith500WhenCallerDeadlineExpiresWaitingForLock() {
@@ -380,17 +380,14 @@ func (s *AuthorizationsSuite) TestCustomerConsentTimesOutWaitingForOAuthClientLo
 	s.Equal(s.landing(id, consentFailed), location)
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.get(id).Status)
-	lines := s.logged.lines("could not lock the connector's OAuth client for a consent", id)
+	lines := s.logged.lines(consentClientLockLog, id)
 	s.Require().Len(lines, 1)
 	s.Contains(lines[0], "level=ERROR")
 	s.Contains(lines[0], "app_id="+s.customerID())
 	s.Contains(lines[0], "connector="+connector)
 }
 
-func (s *AuthorizationsSuite) TestFailedConsentSkipsMCPEventReconcile() {
-	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
-	id := s.appConnection(connector)
-	s.connect(id)
+func (s *AuthorizationsSuite) setupMCPEventSubscription(connector, id string) {
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "watcher-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": connector,
 			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{},
@@ -398,6 +395,20 @@ func (s *AuthorizationsSuite) TestFailedConsentSkipsMCPEventReconcile() {
 	}, nil))
 	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connection_event_subscriptions WHERE connection_id = ?", id)
 	s.Require().NoError(err)
+}
+
+func (s *AuthorizationsSuite) mcpEventSubscriptionCount(id string) int {
+	var held int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM connection_event_subscriptions WHERE connection_id = ?", id).Scan(&held))
+	return held
+}
+
+func (s *AuthorizationsSuite) TestFailedConsentSkipsMCPEventReconcile() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.setupMCPEventSubscription(connector, id)
 
 	b, callback := s.startedCallback(id)
 	q := callback.Query()
@@ -405,33 +416,25 @@ func (s *AuthorizationsSuite) TestFailedConsentSkipsMCPEventReconcile() {
 	callback.RawQuery = q.Encode()
 
 	s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(b, callback))
-	var held int
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
-		"SELECT count(*) FROM connection_event_subscriptions WHERE connection_id = ?", id).Scan(&held))
-	s.Zero(held)
+	s.Zero(s.mcpEventSubscriptionCount(id))
 }
 
 func (s *AuthorizationsSuite) TestReconnectRestoresMCPEventSubscriptionsBeforeProviderRevoke() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	id := s.appConnection(connector)
 	s.connect(id)
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "watcher-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": connector,
-			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{},
-			"events": []map[string]any{{"event": "issue.created"}}}},
-	}, nil))
-	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connection_event_subscriptions WHERE connection_id = ?", id)
-	s.Require().NoError(err)
+	s.setupMCPEventSubscription(connector, id)
 
 	entered, release := make(chan struct{}), make(chan struct{})
-	var once, releaseOnce sync.Once
+	var revokes atomic.Int32
+	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
 	s.provider.BeforeRevoke(func() {
-		once.Do(func() {
+		if revokes.Add(1) == 1 {
 			close(entered)
 			<-release
-		})
+		}
 	})
 	defer s.provider.BeforeRevoke(nil)
 
@@ -444,10 +447,7 @@ func (s *AuthorizationsSuite) TestReconnectRestoresMCPEventSubscriptionsBeforePr
 		s.FailNow("reconnect did not enter revokeAtProvider")
 	}
 
-	var heldWhileRevoking int
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
-		"SELECT count(*) FROM connection_event_subscriptions WHERE connection_id = ?", id).Scan(&heldWhileRevoking))
-	s.Equal(1, heldWhileRevoking)
+	s.Equal(1, s.mcpEventSubscriptionCount(id))
 
 	unblock()
 	select {
