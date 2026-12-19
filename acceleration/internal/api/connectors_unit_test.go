@@ -69,8 +69,8 @@ func TestAnImportedHTTPToolKeepsTheFieldsTheAPITakes(t *testing.T) {
 	require.Equal(t, setFields(httpTools(sent)), setFields(core.HTTPSource(imported.ToolSources).HTTPTools))
 }
 
-// This test fails if api/openapi.yaml does not match the rendered operations. It also fails if
-// either read_only description reverts to requiring endpoint.
+// The router accepts read_only and read_only_tools on an MCP update without endpoint, so we pin
+// both descriptions and api/openapi.yaml against drift.
 func TestCustomConnectorReadOnlyDescriptionsMatchCommittedSpec(t *testing.T) {
 	committed, err := os.ReadFile("../../api/openapi.yaml")
 	require.NoError(t, err)
