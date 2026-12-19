@@ -7,6 +7,9 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
+// appPrefixEntry is an entry that matches every path under /app/.
+const appPrefixEntry = "https://app.example/app/*"
+
 type AllowedSuite struct {
 	suite.Suite
 }
@@ -54,9 +57,9 @@ func (s *AllowedSuite) TestAnHTTPSURLWithAnotherHostPortOrPathDoesNotMatch() {
 }
 
 func (s *AllowedSuite) TestAnEntryEndingInSlashStarMatchesEveryPathUnderIt() {
-	s.assertMatch("https://app.example/app/*", "https://app.example/app/", "https://app.example/app/a/b?c=d")
+	s.assertMatch(appPrefixEntry, "https://app.example/app/", "https://app.example/app/a/b?c=d")
 	s.assertMatch("https://app.example/*", "https://app.example/", "https://app.example/anything")
-	s.assertNoMatch([]string{"https://app.example/app/*"},
+	s.assertNoMatch([]string{appPrefixEntry},
 		"https://app.example/apple/x", "https://app.example/app", "https://app.example/", "https://other.example/app/x")
 }
 
@@ -96,7 +99,7 @@ func (s *AllowedSuite) TestAnAppSchemeURLMatchesOnItsSchemeHostAndPath() {
 }
 
 func (s *AllowedSuite) TestASentURLWithADotSegmentOrAnEncodedSeparatorMatchesNoEntry() {
-	s.assertNoMatch([]string{"https://app.example/app/*", "https://app.example/*"},
+	s.assertNoMatch([]string{appPrefixEntry, "https://app.example/*"},
 		"https://app.example/app/../admin", "https://app.example/app/./x", "https://app.example/app/%2e%2e/admin",
 		"https://app.example/app/%2E/x", "https://app.example/app/a%2fb", "https://app.example/app/a%2Fb",
 		"https://app.example/app/a%5cb", "https://app.example/app/a%5Cb", `https://app.example/app/a\b`,
@@ -106,32 +109,32 @@ func (s *AllowedSuite) TestASentURLWithADotSegmentOrAnEncodedSeparatorMatchesNoE
 }
 
 func (s *AllowedSuite) TestAPathParameterUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{"https://app.example/app/*"},
+	s.assertNoMatch([]string{appPrefixEntry},
 		"https://app.example/app/..;/admin", "https://app.example/app/a;b", "https://app.example/app/a/b;c=d/e")
 	s.assertNoMatch([]string{"com.example.app:/app/*"}, "com.example.app:/app/a;b")
 }
 
 func (s *AllowedSuite) TestAnEncodedDotTwiceUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{"https://app.example/app/*"},
+	s.assertNoMatch([]string{appPrefixEntry},
 		"https://app.example/app/%252e%252e/admin", "https://app.example/app/%252e/x", "https://app.example/app/a%252eb")
 }
 
 func (s *AllowedSuite) TestAnEncodedSlashTwiceUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{"https://app.example/app/*"}, "https://app.example/app/a%252fb")
+	s.assertNoMatch([]string{appPrefixEntry}, "https://app.example/app/a%252fb")
 }
 
 func (s *AllowedSuite) TestAnEncodedBackslashTwiceUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{"https://app.example/app/*"}, "https://app.example/app/a%255cb")
+	s.assertNoMatch([]string{appPrefixEntry}, "https://app.example/app/a%255cb")
 }
 
 func (s *AllowedSuite) TestAnEncodedSeparatorTwiceInUpperCaseUnderASlashStarEntryMatchesNothing() {
-	s.assertNoMatch([]string{"https://app.example/app/*"},
+	s.assertNoMatch([]string{appPrefixEntry},
 		"https://app.example/app/%252E%252E/admin", "https://app.example/app/a%252Fb", "https://app.example/app/a%255Cb",
 		"https://app.example/app/a%252Eb")
 }
 
 func (s *AllowedSuite) TestAPlainPathUnderASlashStarEntryStillMatches() {
-	s.assertMatch("https://app.example/app/*", "https://app.example/app/a/b", "https://app.example/app/a%20b",
+	s.assertMatch(appPrefixEntry, "https://app.example/app/a/b", "https://app.example/app/a%20b",
 		"https://app.example/app/100%25", "https://app.example/app/a%2520b")
 }
 
@@ -148,7 +151,7 @@ func (s *AllowedSuite) TestNoListAndAnEmptyListMatchNothing() {
 
 func (s *AllowedSuite) TestEntriesThatAReturnURLMayBeAreAccepted() {
 	for _, entry := range []string{
-		"https://app.example/connected", "https://app.example:8443/connected", "https://app.example/app/*",
+		"https://app.example/connected", "https://app.example:8443/connected", appPrefixEntry,
 		"https://app.example/*", "https://app.example", "http://localhost/callback", "http://127.0.0.1:8080/callback",
 		"http://[::1]/callback", "com.example.app:/connected", "com.example.app://sign-in", "com.example.app:connected",
 		"com.example.app:/connectors/*", "https://app.example/" + strings.Repeat("a", MaxBytes-len("https://app.example/*")-1) + "/*",
