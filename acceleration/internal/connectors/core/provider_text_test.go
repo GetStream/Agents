@@ -286,6 +286,16 @@ func (s *LoggedMessageSuite) TestKeepHostsRedactsNonHTTPSchemesAndRespectsBounda
 		core.KeepHosts(`Post "custom+scheme://user:pass@evil.example/p?k=v": refused`))
 	s.Equal(`Post "foo+https://evil.example": refused`,
 		core.KeepHosts(`Post "foo+https://evil.example/p?k=v": refused`))
+	s.Equal(`Post "s3://evil.example": refused`,
+		core.KeepHosts(`Post "s3://user:pass@evil.example/p?k=v": refused`))
+	s.Equal(`Post "s-://evil.example": refused`,
+		core.KeepHosts(`Post "s-://user:pass@evil.example/p?k=v": refused`))
+	s.Equal(`Post "s.://evil.example": refused`,
+		core.KeepHosts(`Post "s.://user:pass@evil.example/p?k=v": refused`))
+	s.Equal(`Post "s+://evil.example": refused`,
+		core.KeepHosts(`Post "s+://user:pass@evil.example/p?k=v": refused`))
+	s.Equal(`Post "a://evil.example": refused`,
+		core.KeepHosts(`Post "a://user:pass@evil.example/p?k=v": refused`))
 	s.Equal(`bad(https://evil.example 123https://evil.example 1.https://evil.example 1+https://evil.example`,
 		core.KeepHosts(`bad(https://evil.example/p?k=v) 123https://evil.example/p?k=v 1.https://evil.example/p?k=v 1+https://evil.example/p?k=v`))
 	s.Equal(`Post "https://a.example": Get "ftp://b.example": refused`,
