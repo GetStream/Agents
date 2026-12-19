@@ -112,7 +112,7 @@ func assertStaticRevokeSkipped(t *testing.T, authScheme string) {
 	conn := store.ConnectorConnection{ID: "static-conn-1", CustomerID: "app-1", ConnectorID: "custom_mixed", AuthScheme: authScheme}
 	held := core.CredentialState{Credentials: core.StoredCredentials{Scheme: authScheme, Version: 1, Payload: []byte(`{}`)}}
 
-	// store is nil, so reaching ConnectorDefinitions.Get in any helper panics.
+	// We leave server.store nil because any helper that reaches ConnectorDefinitions.Get must panic.
 	require.False(t, server.revokeAtProvider(context.Background(), conn, held, "connection_delete"))
 	read, err := server.readRevocableGrants(context.Background(), []store.ConnectorConnection{conn})
 	require.NoError(t, err)

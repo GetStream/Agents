@@ -579,8 +579,8 @@ func (s *Server) revokeAtProvider(ctx context.Context, connection store.Connecto
 func (s *Server) revokeOne(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState, after string) bool {
 	revoked, err := s.revokeHeld(ctx, connection, held)
 	if err != nil {
-		// An invalid_grant answer means the token is already dead at the provider, so the operator
-		// does not need to act on it.
+		// Revoke logs client-status invalid_grant codes at WARN because the token is typically revoked
+		// or expired, though Slack's invalid_auth can also mean a disallowed IP address.
 		level := slog.LevelError
 		if isRevokeWarning(err) {
 			level = slog.LevelWarn
@@ -642,7 +642,7 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 				connection.ID, len(connections)-i, err)))
 			break
 		}
-		// Static credentials have no revocation endpoint, so we skip reading their definitions and secrets.
+		// We skip reading definitions and secrets for static credentials because static credentials have no revocation endpoint.
 		if core.IsStatic(s.connectors.Schemes, connection.AuthScheme) {
 			continue
 		}
@@ -739,8 +739,7 @@ func (s *Server) revokeGrants(ctx context.Context, connections []store.Connector
 	return revoked
 }
 
-// revokeHeld is revokeAtProvider's revoke, and whether the provider revoked the grant: false
-// with a nil error when the scheme is static or the manifest does not opt in.
+// revokeHeld revokes a grant at the provider unless the scheme is static or revoke_on_delete is false, returning (false, nil) so revokeOne skips logging.
 func (s *Server) revokeHeld(ctx context.Context, connection store.ConnectorConnection, held core.CredentialState) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
