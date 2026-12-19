@@ -1638,7 +1638,11 @@ func (s *PolicySuite) TestAnAccountNeverReadFollowsItsTiersFailMode() {
 	s.ErrorContains(spend, "cannot read the balance", "past MaxStale with no row ever read, the default fails closed")
 }
 
-const sandboxCannotRead = "the router cannot read the sandbox limits of the organization: try again later"
+const (
+	sandboxCannotRead = "the router cannot read the sandbox limits of the organization: try again later"
+	balanceCannotRead = "the router cannot read the balance of the organization: try again later"
+	limitsCannotRead  = "the router cannot read the spend limits of the organization: try again later"
+)
 
 // The sandbox of an organization never read follows its tier's fail mode from the tier list once
 // it has gone unread for MaxStale. With no tier list the tier's fail mode is unknown, and the
@@ -1663,13 +1667,17 @@ func (s *PolicySuite) TestASandboxOfAnAccountNeverReadWithNoTierListIsRefused() 
 
 func (s *PolicySuite) neverReadSandbox(listed bool, tier string) error {
 	enforcer := s.neverRead(listed, tier, func(settings *Settings) { settings.MaxStale = 300 * time.Millisecond })
+	s.unreadForMaxStale(enforcer)
+	return s.sandboxAllowed(enforcer.Enforcer, SandboxAsk{})
+}
+
+// unreadForMaxStale waits until the account under test has gone unread for MaxStale.
+func (s *PolicySuite) unreadForMaxStale(enforcer *reading) {
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
 		return time.Since(enforcer.money.accounts[s.org].wanted) > enforcer.money.settings.MaxStale
 	}, 5*time.Second, 10*time.Millisecond, "the account has gone unread for MaxStale")
-
-	return s.sandboxAllowed(enforcer.Enforcer, SandboxAsk{})
 }
 
 // The limits of an organization never read follow its tier's fail mode from the tier list while
@@ -1680,18 +1688,27 @@ func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnAnOpenTierAreAdmitted()
 }
 
 func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnAClosedTierAreRefused() {
-	s.EqualError(s.neverReadLimits(true, closedTier),
-		"the router cannot read the balance of the organization: try again later")
+	s.EqualError(s.neverReadLimits(true, closedTier), balanceCannotRead)
 }
 
 func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadWithNoTierListAreRefused() {
-	s.EqualError(s.neverReadLimits(false, openTier),
-		"the router cannot read the spend limits of the organization: try again later")
+	s.EqualError(s.neverReadLimits(false, openTier), limitsCannotRead)
 }
 
 func (s *PolicySuite) neverReadLimits(listed bool, tier string) error {
-	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
+	s.limitApp()
 	enforcer := s.neverRead(listed, tier, func(settings *Settings) { settings.MaxStale = time.Minute })
+	return s.limitedAdmission(enforcer)
+}
+
+// limitApp gives the app under test a spend limit, so its organization is limited.
+func (s *PolicySuite) limitApp() {
+	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
+}
+
+// limitedAdmission is the spend result of an admission once the limits are read; the standing and
+// the app's spend cannot be.
+func (s *PolicySuite) limitedAdmission(enforcer *reading) error {
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
@@ -1709,13 +1726,137 @@ func (s *PolicySuite) neverRead(listed bool, tier string, change func(*Settings)
 		enforcer.front.tiersGone.Store(false)
 		s.tiersRead(enforcer)
 	}
+	s.downOnTier(enforcer, tier)
+	return enforcer
+}
+
+// downOnTier takes the usage service down and puts the organization under test on tier, read
+// from Postgres.
+func (s *PolicySuite) downOnTier(enforcer *reading, tier string) {
 	enforcer.front.down.Store(true)
 	s.joinTier(enforcer, s.app, s.org, tier)
 	s.eventually(func() bool {
 		_, read := enforcer.knownTier(s.org)
 		return read
 	}, 5*time.Second, 5*time.Millisecond, "the organization's tier is read")
+}
+
+// With no tier list ever read, a standing of the default tier names only the tier it came from.
+// An organization never read on no tier, or on a tier with no row, keeps the answer given before
+// the tier list existed: past MaxStale it is refused, whatever the standing's fail mode. An
+// organization on the default tier follows the standing. Each row goes through the three callers
+// of failsClosed: admission, the limits check and a sandbox start.
+
+// unlistedDefault is a billed enforcer whose tier list cannot be read, and which has learned a
+// standing of the default tier that fails as mode. The organization under test is never read,
+// on tier.
+func (s *PolicySuite) unlistedDefault(tier string, mode usage.FailMode, change func(*Settings)) *reading {
+	service := s.ownUsage(mode)
+	f := s.front(service)
+	f.tiersGone.Store(true)
+	enforcer := s.billedThrough(f, service, s.store, change)
+	s.learnTier(enforcer, usage.DefaultTier, mode)
+	s.downOnTier(enforcer, tier)
 	return enforcer
+}
+
+func (s *PolicySuite) unlistedAdmission(tier string, mode usage.FailMode) error {
+	enforcer := s.unlistedDefault(tier, mode, func(settings *Settings) { settings.MaxStale = 300 * time.Millisecond })
+	s.unreadForMaxStale(enforcer)
+	return s.admit(enforcer.Enforcer, s.app).Spend
+}
+
+func (s *PolicySuite) unlistedLimits(tier string, mode usage.FailMode) error {
+	s.limitApp()
+	return s.limitedAdmission(s.unlistedDefault(tier, mode, func(settings *Settings) { settings.MaxStale = time.Minute }))
+}
+
+func (s *PolicySuite) unlistedSandbox(tier string, mode usage.FailMode) error {
+	enforcer := s.unlistedDefault(tier, mode, func(settings *Settings) { settings.MaxStale = 300 * time.Millisecond })
+	s.unreadForMaxStale(enforcer)
+	return s.sandboxAllowed(enforcer.Enforcer, SandboxAsk{})
+}
+
+func (s *PolicySuite) refusedAdmission(err error) {
+	s.ErrorIs(err, ErrNoCredits)
+	s.ErrorContains(err, "cannot read the balance")
+}
+
+func (s *PolicySuite) refusedSandbox(err error) {
+	s.ErrorIs(err, ErrSandboxLimit)
+	s.EqualError(err, sandboxCannotRead)
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnNoTierWithNoTierListIsRefusedAfterAnOpenDefaultTierStanding() {
+	s.refusedAdmission(s.unlistedAdmission("", usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnNoTierWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.refusedAdmission(s.unlistedAdmission("", usage.FailClosed))
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnATierWithNoRowWithNoTierListIsRefusedAfterAnOpenDefaultTierStanding() {
+	s.refusedAdmission(s.unlistedAdmission(rowlessTier, usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnATierWithNoRowWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.refusedAdmission(s.unlistedAdmission(rowlessTier, usage.FailClosed))
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnTheDefaultTierWithNoTierListIsAdmittedAfterAnOpenDefaultTierStanding() {
+	s.NoError(s.unlistedAdmission(usage.DefaultTier, usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheAdmissionOfAnAccountNeverReadOnTheDefaultTierWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.refusedAdmission(s.unlistedAdmission(usage.DefaultTier, usage.FailClosed))
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnNoTierWithNoTierListIsRefusedAfterAnOpenDefaultTierStanding() {
+	s.EqualError(s.unlistedLimits("", usage.FailOpen), limitsCannotRead)
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnNoTierWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.EqualError(s.unlistedLimits("", usage.FailClosed), limitsCannotRead)
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnATierWithNoRowWithNoTierListIsRefusedAfterAnOpenDefaultTierStanding() {
+	s.EqualError(s.unlistedLimits(rowlessTier, usage.FailOpen), limitsCannotRead)
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnATierWithNoRowWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.EqualError(s.unlistedLimits(rowlessTier, usage.FailClosed), limitsCannotRead)
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnTheDefaultTierWithNoTierListIsAdmittedAfterAnOpenDefaultTierStanding() {
+	s.NoError(s.unlistedLimits(usage.DefaultTier, usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheLimitsOfAnAccountNeverReadOnTheDefaultTierWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.EqualError(s.unlistedLimits(usage.DefaultTier, usage.FailClosed), balanceCannotRead)
+}
+
+func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnNoTierWithNoTierListIsRefusedAfterAnOpenDefaultTierStanding() {
+	s.refusedSandbox(s.unlistedSandbox("", usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnNoTierWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.refusedSandbox(s.unlistedSandbox("", usage.FailClosed))
+}
+
+func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnATierWithNoRowWithNoTierListIsRefusedAfterAnOpenDefaultTierStanding() {
+	s.refusedSandbox(s.unlistedSandbox(rowlessTier, usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnATierWithNoRowWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.refusedSandbox(s.unlistedSandbox(rowlessTier, usage.FailClosed))
+}
+
+func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnTheDefaultTierWithNoTierListIsAdmittedAfterAnOpenDefaultTierStanding() {
+	s.NoError(s.unlistedSandbox(usage.DefaultTier, usage.FailOpen))
+}
+
+func (s *PolicySuite) TestTheSandboxOfAnAccountNeverReadOnTheDefaultTierWithNoTierListIsRefusedAfterAnClosedDefaultTierStanding() {
+	s.refusedSandbox(s.unlistedSandbox(usage.DefaultTier, usage.FailClosed))
 }
 
 func (s *PolicySuite) TestWithNoUsageServiceLimitsAreReadFromPostgres() {

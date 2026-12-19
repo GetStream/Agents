@@ -461,9 +461,9 @@ func (s *PolicySuite) refusedWithNoTierAndOnTheDefaultTier(enforcer *reading) {
 	s.ErrorIs(s.coldFirstCall(enforcer, usage.DefaultTier), ErrNoCredits, "the default tier")
 }
 
-// ownDefaultRow is a usage service of the test's own, whose default row fails as mode, beside the
-// other tiers given, and an enforcer that has read its tier list.
-func (s *PolicySuite) ownDefaultRow(mode usage.FailMode, tiers ...usage.Tier) (*usagetest.Service, *reading) {
+// ownUsage is a usage service of the test's own, whose default row fails as mode, beside the other
+// tiers given.
+func (s *PolicySuite) ownUsage(mode usage.FailMode, tiers ...usage.Tier) *usagetest.Service {
 	service := usagetest.Start(s.T(), usagetest.Options{
 		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_tiers_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
 		Logger: slog.New(slog.DiscardHandler),
@@ -471,6 +471,12 @@ func (s *PolicySuite) ownDefaultRow(mode usage.FailMode, tiers ...usage.Tier) (*
 	for _, tier := range append([]usage.Tier{{Name: usage.DefaultTier, FailMode: mode}}, tiers...) {
 		service.SetTier(s.T(), tier)
 	}
+	return service
+}
+
+// ownDefaultRow is ownUsage and an enforcer that has read its tier list.
+func (s *PolicySuite) ownDefaultRow(mode usage.FailMode, tiers ...usage.Tier) (*usagetest.Service, *reading) {
+	service := s.ownUsage(mode, tiers...)
 	enforcer := s.billedThrough(s.front(service), service, s.store, func(settings *Settings) {
 		settings.MaxStale, settings.FirstRead, settings.Fresh = time.Minute, 100*time.Millisecond, time.Minute
 	})

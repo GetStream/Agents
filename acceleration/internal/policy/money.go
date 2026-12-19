@@ -1291,9 +1291,9 @@ func (m *money) failModeKnown(organization string) bool {
 }
 
 // tierFailMode returns the fail mode of the tier the organization was last seen on, and whether
-// it is known. A tier with no row, or no tier, gets the default tier's. The fail mode is not known
-// while this process has not read the organization's tier, since its tier may have a row of its
-// own. The caller holds m.mu.
+// it is known. Once the tier list was read, a tier with no row, or no tier, gets the default tier's.
+// The fail mode is not known while this process has not read the organization's tier, since its
+// tier may have a row of its own. The caller holds m.mu.
 func (m *money) tierFailMode(organization string) (usage.FailMode, bool) {
 	tier, read := m.enforcer.knownTier(organization)
 	if !read {
@@ -1302,9 +1302,14 @@ func (m *money) tierFailMode(organization string) (usage.FailMode, bool) {
 	if mode, ok := m.failModes[tier]; ok {
 		return mode, true
 	}
+	// With no tier list read, a default tier standing says nothing about a tier it did not name:
+	// those keep the answer given before the list existed (closed).
+	if !m.tiersListed {
+		return "", false
+	}
 	// This is the mode an organization on the default tier reads too, so a standing of that tier
 	// that landed after the list counts for both.
-	return m.failModes[usage.DefaultTier], m.tiersListed
+	return m.failModes[usage.DefaultTier], true
 }
 
 // overHardLimit is the refusal for an organization with no room left under its spend hard limit
