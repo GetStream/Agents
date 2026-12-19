@@ -99,6 +99,11 @@ func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
 	s.Len(forms8, 3) // "a%2526b", "a%26b", "a&b" (skips "a\u0026b" len 8)
 }
 
+func (s *ErrorBodySuite) TestRedactionFromDeduplicatesFoldedPercentEscapes() {
+	forms := redactionFrom([]string{"a%2Fb", "a%2fb"})
+	s.Len(forms, 5)
+}
+
 func measureAlloc(fn func()) (uint64, uint64) {
 	// Warm up any one-time runtime/package state before reading MemStats.
 	fn()
