@@ -1241,8 +1241,16 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseGetConnectionFailsStill
 }
 
 func (s *AuthorizationsSuite) putOAuthCredentials(id string, expectedRevision int, access, refresh string) (int, []byte) {
+	return s.putOAuthCredentialsFor(s.serverClient, id, expectedRevision, access, refresh)
+}
+
+func (s *AuthorizationsSuite) putOAuthCredentialsAs(owner *testClient, id string, expectedRevision int, access, refresh string) (int, []byte) {
+	return s.putOAuthCredentialsFor(s.serverClient.actingFor(owner), id, expectedRevision, access, refresh)
+}
+
+func (s *AuthorizationsSuite) putOAuthCredentialsFor(client *testClient, id string, expectedRevision int, access, refresh string) (int, []byte) {
 	values := oauthCredentialValues(access, refresh)
-	return s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", map[string]any{
+	return client.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", map[string]any{
 		"expected_revision": expectedRevision,
 		"values":            values,
 	})

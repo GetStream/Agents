@@ -1752,7 +1752,7 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsOnASlackConnectionLogsInvali
 	stored, manifest := s.held(id)
 	s.Require().NoError(s.scheme.Revoke(s.T().Context(), stored, manifest))
 
-	status, body := s.putOAuthCredentials(id, s.get(id).Revision, "xoxp-new-"+s.utils.uuid(), "")
+	status, body := s.putOAuthCredentialsAs(alice, id, s.getAs(alice, id).Revision, "xoxp-new-"+s.utils.uuid(), "")
 	s.Require().Equal(http.StatusOK, status, string(body))
 
 	line := s.logged.line(s.T(), revokeFailed, id)
