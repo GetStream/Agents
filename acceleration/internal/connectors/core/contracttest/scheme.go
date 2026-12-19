@@ -556,13 +556,8 @@ func same(a, b core.StoredCredentials) bool {
 	return a.Scheme == b.Scheme && a.Version == b.Version && bytes.Equal(a.Payload, b.Payload)
 }
 
-// forms are the texts secret is written as: itself; percent-encoded as net/url writes it in a
-// query value (QueryEscape, which url.Values.Encode uses), a path segment (PathEscape), and a
-// URL's path, fragment and userinfo (what URL.String writes for each); and escaped as slog
-// writes a string value, with strconv.Quote in the text handler and JSON string escapes without
-// HTML escaping in the JSON one (log/slog handler.go:572-577 and json_handler.go:181-185,
-// go1.27); plus lowercase-hex %xx variants of all of those forms. Texts are not decoded
-// instead, since a log line can hold a URL and cannot be decoded as a whole.
+// forms returns plain, URL-encoded, slog-escaped, and lowercase-hex %xx variants of secret,
+// because whole log lines can contain URLs and cannot be decoded instead.
 func forms(secret string) []string {
 	u := url.URL{Path: secret, Fragment: secret, User: url.User(secret)}
 	quoted := strconv.Quote(secret)
