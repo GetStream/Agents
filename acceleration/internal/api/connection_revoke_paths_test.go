@@ -273,6 +273,35 @@ func (s *AuthorizationsSuite) TestAReconnectFromANonRevokingRevisionToOneWithOpt
 	s.NoError(s.renew(secondStored, secondManifest))
 }
 
+// A reconnect started on a non-revoking revision revokes the grant it replaces when a
+// concurrent reconnect moves the connection to a revoking revision before the update commits.
+func (s *AuthorizationsSuite) TestAReconnectAfterConcurrentMoveToRevokingRevisionRevokesReplacedGrant() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
+	s.connect(id)
+	alice := s.browser()
+	callback := s.consent(alice.handOff(s.start(id)))
+	var rev2Stored core.StoredCredentials
+	var rev2Manifest core.ResolvedManifest
+	attempts := s.retryUpdateAfterThen(id, core.CredentialState{},
+		func(context.Context, core.ConnectionRef) error {
+			s.revise(s.get(id).ConnectorID, func(m *core.Manifest) { m.RevokeOnDelete = true })
+			s.connect(id)
+			rev2Stored, rev2Manifest = s.held(id)
+			return nil
+		})
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	finished := alice.finish(callback)
+	finalStored, finalManifest := s.held(id)
+
+	s.Equal(s.landing(id, consentConnected), finished.Header.Get("Location"))
+	s.Equal(int32(2), attempts.Load())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertRefusedAtTheProvider(rev2Stored, rev2Manifest)
+	s.NoError(s.renew(finalStored, finalManifest))
+}
+
 // A reconnect whose revoke returns 404 logs the failure and leaves the connection connected
 // with the new grant working.
 func (s *AuthorizationsSuite) TestAReconnectWhoseRevokeReturns404StillConnects() {
