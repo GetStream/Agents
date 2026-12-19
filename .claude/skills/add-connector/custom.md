@@ -49,7 +49,7 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
     without `endpoint` in an update that keeps the stored endpoint. Without them, `sensitive` also
     refuses the connector's own tools. The router trusts every tool the server lists, now and
     later, so set them only for a server you control. For an `http` connector, set `read_only` on
-    each tool in `http.tools` instead.
+    each tool in `http.tools` that only reads.
   - `owner_email: true`: a user's first consent must sign in with the email your backend gave
     for that user. The check trusts the provider to verify emails: an id_token without
     `email_verified` is accepted. `identity` lists claims of the id_token that make the account

@@ -84,14 +84,14 @@ func TestCustomConnectorReadOnlyDescriptionsMatchCommittedSpec(t *testing.T) {
 			"so that an agent config can grant them. The router trusts each tool that the server lists, now and later. "+
 			"Set it only for a server that you control. You can set read_only only for an MCP connector. "+
 			"Set it with endpoint, or without endpoint in an update that keeps the stored endpoint. "+
-			"For an http connector, set read_only on each tool in http.tools instead. "+
+			"For an http connector, set read_only on each tool in http.tools that only reads. "+
 			"You cannot set both read_only and read_only_tools. By default, the tools of the connector can write.",
 		props["read_only"].Description)
 	require.Equal(t,
 		"The names of the tools of the MCP server that only read, for a server that also has tools that write. "+
 			"You can set read_only_tools only for an MCP connector. "+
 			"Set it with endpoint, or without endpoint in an update that keeps the stored endpoint. "+
-			"For an http connector, set read_only on each tool in http.tools instead. "+
+			"For an http connector, set read_only on each tool in http.tools that only reads. "+
 			"You cannot set both read_only and read_only_tools.",
 		props["read_only_tools"].Description)
 }
