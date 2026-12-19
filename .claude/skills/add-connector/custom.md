@@ -45,11 +45,11 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
     no session opens with it until you change it.
   - `read_only: true` says every tool of the MCP server only reads. `read_only_tools` names the
     ones that only read, for a server that also has tools that write. Set at most one of them,
-    never both. Both fields are only for an MCP connector, either with `endpoint` or without
-    `endpoint` in an update that keeps the stored endpoint. For an `http` connector, set
-    `read_only` on each tool in `http.tools` instead. Without them, `sensitive` also refuses the
-    connector's own tools. The router trusts every tool the server lists, now and later, so set
-    them only for a server you control.
+    never both. Both fields are only for an MCP connector. Set either field with `endpoint`, or
+    without `endpoint` in an update that keeps the stored endpoint. Without them, `sensitive` also
+    refuses the connector's own tools. The router trusts every tool the server lists, now and
+    later, so set them only for a server you control. For an `http` connector, set `read_only` on
+    each tool in `http.tools` instead.
   - `owner_email: true`: a user's first consent must sign in with the email your backend gave
     for that user. The check trusts the provider to verify emails: an id_token without
     `email_verified` is accepted. `identity` lists claims of the id_token that make the account
