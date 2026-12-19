@@ -297,8 +297,9 @@ func (s *PolicySuite) TestATierReadThatIsNeverAnsweredIsGivenUpAndReadAgain() {
 	}, 10*time.Second, 10*time.Millisecond, "a later tick reads the tiers")
 }
 
-// The tier list is read again every Fresh, not at some multiple of it: Fresh is 50 ms, so a second
-// of reading makes many more than a read every 500 ms would.
+// The tier list is read again every Fresh. With Fresh at 50 ms, a read every 500 ms (ten times
+// Fresh) makes only three reads in 1.2 s, so the test fails. A read every two to four times Fresh
+// still makes six, so the test does not catch that.
 func (s *PolicySuite) TestTheTiersAreReadAgainEveryFresh() {
 	enforcer := s.billed(func(settings *Settings) { settings.Fresh = 50 * time.Millisecond })
 
