@@ -140,6 +140,8 @@ func (s *LoggedDescriptionSuite) TestAPathEscapedJSONHTMLEscapedEchoOfASecretIsR
 	text := `p a%20b%2Fc\u0026d, p-l a%20b%2fc\u0026d, pp a%2520b%252Fc\u0026d, pp-l a%2520b%252fc\u0026d`
 
 	s.Equal("p [redacted], p-l [redacted], pp [redacted], pp-l [redacted]", core.LoggedDescription(text, secret))
+	s.Equal("p [redacted], pp [redacted]",
+		core.LoggedDescription(`p a%20b%2Fc\u0026d\u0026e, pp a%2520b%252fc\u0026d\u0026e`, "a b/c&d&e"))
 }
 
 // TestASecretHoldingAnotherIsTakenOutWhole (AI-3675 S1.2): api_key's key may hold its header
