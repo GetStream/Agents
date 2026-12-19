@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 // prefixSuffix ends an entry that matches every path under its own.
@@ -133,14 +134,14 @@ func unsafePath(raw string, parsed *url.URL) bool {
 const maxDecodeRounds = 5
 
 // hasAmbiguousSegment reports whether rest, the part of a sent path under a /* entry, can be read
-// as another path. It decodes rest until it stops changing; a ; or \ at any stage, or a . or /
-// that decoding produced, makes it ambiguous, and so does a path that still changes after
-// maxDecodeRounds. A server that decodes more often than a browser can read each of them as another
-// path, so the entry does not cover it.
+// as another path. It decodes rest until it stops changing; a ; or \, or bytes that are not UTF-8,
+// at any stage, or a . or / that decoding produced, makes it ambiguous, and so does a path that
+// still changes after maxDecodeRounds. A server that decodes more often than a browser can read
+// each of them as another path, so the entry does not cover it.
 func hasAmbiguousSegment(rest string) bool {
 	current := rest
 	for round := 0; ; round++ {
-		if strings.ContainsAny(current, `;\`) {
+		if strings.ContainsAny(current, `;\`) || !utf8.ValidString(current) {
 			return true
 		}
 		if round == maxDecodeRounds {

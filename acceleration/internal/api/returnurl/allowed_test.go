@@ -147,6 +147,14 @@ func (s *AllowedSuite) TestAnEncodedPathParameterAtAnyDepthUnderASlashStarEntryM
 		"a%3bb", "a%3Bb", "..%3b/x", "a%253bb", "a%253Bb", "a%25%33bb", "a%25%33%42b", "a%2525%3Bb", "a%25253bb")
 }
 
+func (s *AllowedSuite) TestAnOverlongEncodingOfADotOrSeparatorUnderASlashStarEntryMatchesNothing() {
+	s.assertNoMatchUnderBoth("%c0%ae%c0%ae/x", "%C0%AE/x", "%e0%80%ae/x", "a%c0%afb", "a%c1%9cb", "%25c0%25ae/x")
+}
+
+func (s *AllowedSuite) TestAPathOfValidUTF8UnderASlashStarEntryStillMatches() {
+	s.assertMatch(appPrefixEntry, "https://app.example/app/caf%C3%A9", "https://app.example/app/%25C3%25A9")
+}
+
 func (s *AllowedSuite) TestAPathThatStillDecodesAfterFiveRoundsUnderASlashStarEntryMatchesNothing() {
 	s.assertMatch(appPrefixEntry, "https://app.example/app/a%2525252520b")
 	s.assertNoMatchUnderBoth("a%252525252520b", "a%25252525252520b")
