@@ -460,6 +460,9 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppDeletesItAtSlackAndRemove
 }
 
 func (s *ConnectorProviderAppsSuite) TestRetryingDeleteRemovesStrandedConfigTokenAndAnswersNotFound() {
+	other := s.data.createApp()
+	s.seedConfigTokenFor(other.app.ID)
+
 	s.create("Acme")
 	s.failFirstQueries(providerAppDeleteToken, 1)
 
@@ -476,6 +479,8 @@ func (s *ConnectorProviderAppsSuite) TestRetryingDeleteRemovesStrandedConfigToke
 	s.Equal(managedAppNotFoundDetail("slack_bot"), failure)
 	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorConfigToken)
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), other.app.ID, "slack_bot")
+	s.NoError(err, "another tenant's stranded config token stays intact")
 }
 
 func (s *ConnectorProviderAppsSuite) TestRetryingDeleteWhoseTokenCleanupFailsReturnsInternalError() {
@@ -1642,8 +1647,13 @@ func managedAppNotFoundDetail(connectorID string) ErrorDetail {
 
 func (s *ConnectorProviderAppsSuite) seedConfigToken() {
 	s.T().Helper()
+	s.seedConfigTokenFor(s.customerID())
+}
+
+func (s *ConnectorProviderAppsSuite) seedConfigTokenFor(customerID string) {
+	s.T().Helper()
 	err := s.store.ConnectorConfigTokens.Upsert(s.T().Context(), &store.ConnectorConfigToken{
-		CustomerID:   s.customerID(),
+		CustomerID:   customerID,
 		ConnectorID:  "slack_bot",
 		TokensSealed: []byte("sealed-config-token"),
 		KEKVersion:   1,
