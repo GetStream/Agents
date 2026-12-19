@@ -1190,26 +1190,22 @@ func (s *OAuth2CodeSuite) TestRevokeFailsOnHTTP200JSONErrorsAndBareRefusals() {
 		kind        core.OutcomeKind
 		code        string
 	}{
-		"ok false with invalid_auth":  {status: http.StatusOK, body: `{"ok":false,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
-		"ok false alone":              {status: http.StatusOK, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"ok false with empty error":   {status: http.StatusOK, body: `{"ok":false,"error":""}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"ok false with numeric error": {status: http.StatusOK, body: `{"ok":false,"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"ok false with spaces error":  {status: http.StatusOK, body: `{"ok":false,"error":"   "}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"object error alone":          {status: http.StatusOK, body: `{"error":{"reason":"bad"}}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"numeric error alone":         {status: http.StatusOK, body: `{"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"array error alone":           {status: http.StatusOK, body: `{"error":["bad"]}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"bool true error alone":       {status: http.StatusOK, body: `{"error":true}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"error invalid_auth alone":    {status: http.StatusOK, body: `{"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
-		"ok true with error":          {status: http.StatusOK, body: `{"ok":true,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
-		"unknown error code":          {status: http.StatusOK, body: `{"error":"custom_error"}`, kind: core.OutcomeTransient, code: "custom_error"},
-		"non-200 ok false alone":      {status: http.StatusBadRequest, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
-		"bare 404 keeps empty code":   {status: http.StatusNotFound, body: "", kind: core.OutcomeTransient, code: ""},
-		"default mode redacts access": {status: http.StatusOK, bodyFn: func(stored core.StoredCredentials) string {
-			return fmt.Sprintf(`{"ok":false,"error":%q}`, s.accessToken(stored))
-		}, kind: core.OutcomeTransient, code: "[redacted]"},
-		"access mode redacts refresh": {status: http.StatusOK, revokeToken: core.RevokeTokenAccess, bodyFn: func(stored core.StoredCredentials) string {
-			return fmt.Sprintf(`{"ok":false,"error":%q}`, s.refreshToken(stored))
-		}, kind: core.OutcomeTransient, code: "[redacted]"},
+		"ok false with invalid_auth":   {status: http.StatusOK, body: `{"ok":false,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok false alone":               {status: http.StatusOK, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with empty error":    {status: http.StatusOK, body: `{"ok":false,"error":""}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with numeric error":  {status: http.StatusOK, body: `{"ok":false,"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"ok false with spaces error":   {status: http.StatusOK, body: `{"ok":false,"error":"   "}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"object error alone":           {status: http.StatusOK, body: `{"error":{"reason":"bad"}}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"numeric error alone":          {status: http.StatusOK, body: `{"error":123}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"array error alone":            {status: http.StatusOK, body: `{"error":["bad"]}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bool true error alone":        {status: http.StatusOK, body: `{"error":true}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"error invalid_auth alone":     {status: http.StatusOK, body: `{"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"ok true with error":           {status: http.StatusOK, body: `{"ok":true,"error":"invalid_auth"}`, kind: core.OutcomeInvalidGrant, code: "invalid_auth"},
+		"unknown error code":           {status: http.StatusOK, body: `{"error":"custom_error"}`, kind: core.OutcomeTransient, code: "custom_error"},
+		"non-200 ok false alone":       {status: http.StatusBadRequest, body: `{"ok":false}`, kind: core.OutcomeTransient, code: okFalseCode},
+		"bare 404 keeps empty code":    {status: http.StatusNotFound, body: "", kind: core.OutcomeTransient, code: ""},
+		"default mode redacts access":  {status: http.StatusOK, bodyFn: func(stored core.StoredCredentials) string { return fmt.Sprintf(`{"ok":false,"error":%q}`, s.accessToken(stored)) }, kind: core.OutcomeTransient, code: "[redacted]"},
+		"access mode redacts refresh":  {status: http.StatusOK, revokeToken: core.RevokeTokenAccess, bodyFn: func(stored core.StoredCredentials) string { return fmt.Sprintf(`{"ok":false,"error":%q}`, s.refreshToken(stored)) }, kind: core.OutcomeTransient, code: "[redacted]"},
 	} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.preregistered(srv)
