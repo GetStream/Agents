@@ -68,6 +68,10 @@ func (r *panickingMarkResolver) Revoke(_ context.Context, ref core.ConnectionRef
 	return nil
 }
 
+func (r *panickingMarkResolver) RevokeOfClient(ctx context.Context, ref core.ConnectionRef, why core.SignalKind, _ core.ClientRegistrationMethod, _ string) error {
+	return r.Revoke(ctx, ref, why, time.Time{})
+}
+
 func TestMarkRevokedRecoversFromPanickingResolverAndMarksRemaining(t *testing.T) {
 	transport := &sentry.MockTransport{}
 	client, err := sentry.NewClient(sentry.ClientOptions{
@@ -161,6 +165,10 @@ func (r *concurrentPanickingMarkResolver) Revoke(ctx context.Context, _ core.Con
 	}
 }
 
+func (r *concurrentPanickingMarkResolver) RevokeOfClient(ctx context.Context, ref core.ConnectionRef, why core.SignalKind, _ core.ClientRegistrationMethod, _ string) error {
+	return r.Revoke(ctx, ref, why, time.Time{})
+}
+
 func TestMarkRevokedClonesHubAcrossConcurrentPanickingWorkers(t *testing.T) {
 	transport := &sentry.MockTransport{}
 	client, err := sentry.NewClient(sentry.ClientOptions{
@@ -236,6 +244,10 @@ func (r *countingMarkResolver) Revoke(ctx context.Context, ref core.ConnectionRe
 	defer r.mu.Unlock()
 	r.marked = append(r.marked, ref.ConnectionID)
 	return nil
+}
+
+func (r *countingMarkResolver) RevokeOfClient(ctx context.Context, ref core.ConnectionRef, why core.SignalKind, _ core.ClientRegistrationMethod, _ string) error {
+	return r.Revoke(ctx, ref, why, time.Time{})
 }
 
 func TestMarkRevokedCapsConcurrentWorkersAtRevokeConcurrency(t *testing.T) {
