@@ -23,11 +23,11 @@ import (
 // appOrigin is appReturnURL's origin, which the launch page takes the handoff from.
 const appOrigin = "https://app.example"
 
-// badReturnURL is plain http on a host that is not loopback, which checkReturnURL refuses
-// (RFC 8252 sections 7.3 and 8.3).
 // listedReturnURL is the entry the tests list and the return_url they send to match it.
 const listedReturnURL = "https://app.example/connected"
 
+// badReturnURL is plain http on a host that is not loopback, which checkReturnURL refuses
+// (RFC 8252 sections 7.3 and 8.3).
 const badReturnURL = "http://app.example/connectors/done"
 
 func (s *ChatLoginsSuite) TestAChatLoginOfASessionWithAReturnURLIsLaunchedFromItsOriginAndGoesBackThere() {

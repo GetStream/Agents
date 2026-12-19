@@ -337,7 +337,7 @@ func (s *PoliciesSuite) TestAllowedReturnURLsAreStoredAndReadBack() {
 
 func (s *PoliciesSuite) TestAnAllowedReturnURLThatCannotBeAnEntryIsRefusedAtItsIndex() {
 	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/policies/app", map[string]any{"allowed_return_urls": []string{
-		"https://app.example/connected?from=app", "https://app.example/connected", "com.example.app:",
+		"https://app.example/connected?from=app", listedReturnURL, "com.example.app:",
 	}})
 
 	s.Equal(http.StatusBadRequest, status)
@@ -398,7 +398,7 @@ func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedOutsideTheAppPolicy() {
 		{staff, s.customerPolicyPath(s.app.organization.ID, "user", store.UserScopeID(s.customerID(), "ann")), "a user policy"},
 	} {
 		client, path, policy := refusing.client, refusing.path, refusing.policy
-		for _, entries := range [][]string{{"https://app.example/connected"}, {}} {
+		for _, entries := range [][]string{{listedReturnURL}, {}} {
 			status, refused := client.failureDetail(http.MethodPut, path, map[string]any{"allowed_return_urls": entries})
 
 			s.Equal(http.StatusBadRequest, status, path)

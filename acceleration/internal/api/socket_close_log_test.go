@@ -418,7 +418,7 @@ func (s *SocketCloseLogSuite) TestAVoiceSocketWithAnUnlistedReturnURLIsARefusal(
 	connection := s.client.withRequestID(id).opens("/v1/agents/socket")
 
 	s.Require().NoError(connection.WriteJSON(map[string]any{
-		"type": "start", "session": map[string]any{"return_url": "https://app.example/connected"},
+		"type": "start", "session": map[string]any{"return_url": listedReturnURL},
 	}))
 	s.Contains(s.await(connection, "error")["error"], "allowed_return_urls")
 	_, _ = s.socketEnd(connection)
@@ -435,7 +435,7 @@ func (s *SocketCloseLogSuite) TestAFailedReadOfTheAppPolicyOnTheVoiceSocketIsLog
 	s.failQueries(`WHERE (scope = 'app')`)
 
 	s.Require().NoError(connection.WriteJSON(map[string]any{
-		"type": "start", "session": map[string]any{"return_url": "https://app.example/connected"},
+		"type": "start", "session": map[string]any{"return_url": listedReturnURL},
 	}))
 	_, _ = s.socketEnd(connection)
 
