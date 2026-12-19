@@ -1779,7 +1779,7 @@ func (s *PolicySuite) unlistedSandbox(tier string, mode usage.FailMode) error {
 
 func (s *PolicySuite) refusedAdmission(err error) {
 	s.ErrorIs(err, ErrNoCredits)
-	s.ErrorContains(err, "cannot read the balance")
+	s.EqualError(err, balanceCannotRead)
 }
 
 func (s *PolicySuite) refusedSandbox(err error) {
