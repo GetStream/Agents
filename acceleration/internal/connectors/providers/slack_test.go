@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -136,24 +137,59 @@ func (s *SlackSuite) TestRevision14OnlyMarksRevisions5To7Broken() {
 	s.Equal(s.stored(13), without)
 }
 
-// Revision 15 only enables revoke_on_delete and sets revoke_token to access, while leaving
-// revisions 10 to 14 unmarked in broken_revisions.
+// Revision 15 enables revoke_on_delete, sets revoke_token to access, and reads event_time on
+// tokens_revoked and app_uninstalled signals, while leaving revisions 10 to 14 unmarked in
+// broken_revisions.
 func (s *SlackSuite) TestRevision15OnlyEnablesRevokeOnDeleteWithAccessToken() {
 	s.Require().Equal(15, s.manifest.Revision)
 	s.True(s.manifest.RevokeOnDelete)
 	s.Equal(core.RevokeTokenAccess, s.manifest.RevokeToken)
+	s.Require().NotNil(s.manifest.Channel)
+	s.Require().Len(s.manifest.Channel.Signals, 2)
+	s.Equal("$.event_time", s.manifest.Channel.Signals[0].At)
+	s.Equal("$.event_time", s.manifest.Channel.Signals[1].At)
 	broken := s.manifest.Broken()
 	for _, revision := range []int{10, 11, 12, 13, 14} {
 		old := s.stored(revision)
 		s.False(old.RevokeOnDelete, revision)
 		s.Empty(old.RevokeToken, revision)
+		s.Empty(old.Channel.Signals[0].At, revision)
+		s.Empty(old.Channel.Signals[1].At, revision)
 		s.False(old.ReadsAsConnection(s.manifest), revision)
 		s.NotContains(broken, revision)
 	}
 
 	without := s.manifest
 	without.Revision, without.RevokeOnDelete, without.RevokeToken = 14, false, ""
+	channel := *without.Channel
+	channel.Signals = slices.Clone(channel.Signals)
+	channel.Signals[0].At = ""
+	channel.Signals[1].At = ""
+	without.Channel = &channel
 	s.Equal(s.stored(14), without)
+}
+
+// Both Slack revocation signals read Signal.At from $.event_time so stale retries cannot revoke
+// a newer grant.
+func (s *SlackSuite) TestRevision15ReadsEventTimeFromSlackSignals() {
+	wantAt := time.Unix(1759740000, 0).UTC()
+	revoked, err := s.manifest.Channel.Read("slack", []byte(`{"team_id":"T0000TEAM","event":{"type":"tokens_revoked","tokens":{"oauth":["U0000USER"]}},"event_time":1759740000}`))
+	s.Require().NoError(err)
+	s.Equal([]core.Signal{{
+		ConnectorID: "slack",
+		Identity:    map[string]string{"team_id": "T0000TEAM", "user_id": "U0000USER"},
+		Kind:        core.SignalRevoked,
+		At:          wantAt,
+	}}, revoked.Signals)
+
+	uninstalled, err := s.manifest.Channel.Read("slack", []byte(`{"team_id":"T0000TEAM","event":{"type":"app_uninstalled"},"event_time":1759740000}`))
+	s.Require().NoError(err)
+	s.Equal([]core.Signal{{
+		ConnectorID: "slack",
+		Identity:    map[string]string{"team_id": "T0000TEAM"},
+		Kind:        core.SignalUninstalled,
+		At:          wantAt,
+	}}, uninstalled.Signals)
 }
 
 // A connection on revision 8 reads its tools without needs_scopes, so it keeps every tool.

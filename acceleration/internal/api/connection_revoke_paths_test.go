@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -216,17 +218,21 @@ func (s *AuthorizationsSuite) TestAFirstConnectRevokesNothing() {
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
-// As a control without revoke_on_delete, a reconnect sends no revoke request and leaves the
-// replaced grant working.
+// As a control without revoke_on_delete, a reconnect sends no revoke request, skips the extra
+// definition read inside revokeAtProvider, and leaves the replaced grant working.
 func (s *AuthorizationsSuite) TestAReconnectWithoutTheOptInLeavesTheReplacedGrantAtTheProvider() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.connect(id)
+	connector := s.get(id).ConnectorID
 	firstStored, firstManifest := s.held(id)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.connect(id)
+	reads := s.definitionReads.during(connector, func() {
+		s.connect(id)
+	})
 	secondStored, secondManifest := s.held(id)
 
+	s.Equal(int64(4), reads)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.NoError(s.renew(firstStored, firstManifest))
 	s.NoError(s.renew(secondStored, secondManifest))
@@ -529,18 +535,25 @@ func (s *AuthorizationsSuite) TestPuttingCredentialsFirstTimeRevokesNothing() {
 }
 
 // As a control without revoke_on_delete, replacing credentials through PUT .../credentials sends
-// no revoke request and leaves the replaced grant renewable.
+// no revoke request, skips the extra definition read inside revokeAtProvider, and leaves the
+// replaced grant renewable.
 func (s *AuthorizationsSuite) TestPuttingCredentialsWithoutOptInLeavesTheReplacedGrantAtTheProvider() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.connect(id)
+	connection := s.get(id)
 	firstStored, firstManifest := s.held(id)
 	secondAccess, secondRefresh := s.issueOAuthPair()
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	status, body := s.putOAuthCredentials(id, s.get(id).Revision, secondAccess, secondRefresh)
+	var status int
+	var body []byte
+	reads := s.definitionReads.during(connection.ConnectorID, func() {
+		status, body = s.putOAuthCredentials(id, connection.Revision, secondAccess, secondRefresh)
+	})
 	s.Require().Equal(http.StatusOK, status, string(body))
 	secondStored, secondManifest := s.held(id)
 
+	s.Equal(int64(3), reads)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.NoError(s.renew(firstStored, firstManifest))
 	s.NoError(s.renew(secondStored, secondManifest))
@@ -1123,7 +1136,116 @@ func (s *AuthorizationsSuite) issueOAuthPair() (access, refresh string) {
 	return access, refresh
 }
 
+// When a slow revoke runs past the caller's request deadline during PUT .../credentials, the
+// router still returns 200 with the updated connection and revokes the previous grant.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseSlowRevokeOutlastsDeadlineReturns200() {
+	reached := make(chan struct{})
+	callerDone := make(chan struct{})
+	var once sync.Once
+	target, err := url.Parse(s.provider.URL)
+	s.Require().NoError(err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = s.provider.Client().Transport
+	slow := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		once.Do(func() { close(reached) })
+		select {
+		case <-callerDone:
+		case <-r.Context().Done():
+			return
+		}
+		r.URL.Path = fakeprovider.PathRevoke
+		proxy.ServeHTTP(w, r)
+	}))
+	defer slow.Close()
+	id := s.revokingConnection(slow.URL+"/revoke", optInRevoke)
+	s.connect(id)
+	prev := s.get(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	stopped := make(chan struct{})
+	defer close(stopped)
+	go func() {
+		select {
+		case <-ctx.Done():
+			close(callerDone)
+		case <-stopped:
+		}
+	}()
+	answer := s.servePutOAuthCredentials(ctx, id, prev.Revision, secondAccess, secondRefresh)
+	select {
+	case <-reached:
+	default:
+		s.Require().FailNow("the slow revoke endpoint was never reached")
+	}
+	s.Equal(context.DeadlineExceeded, ctx.Err())
+	s.Require().Equal(http.StatusOK, answer.Code, answer.Body.String())
+	var updated Connection
+	s.Require().NoError(json.Unmarshal(answer.Body.Bytes(), &updated))
+	s.Equal(prev.Revision+1, updated.Revision)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), updated.Status)
+	secondStored, secondManifest := s.held(id)
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// When reading the updated connection fails after PUT .../credentials committed, the router
+// returns 500 and still revokes the replaced grant.
+func (s *AuthorizationsSuite) TestPuttingCredentialsWhoseGetConnectionFailsStillRevokesPreviousGrant() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	s.connect(id)
+	prev := s.get(id)
+	firstStored, firstManifest := s.held(id)
+	secondAccess, secondRefresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.beforeQueryOnce("agent_configs AS ac", cancel)
+
+	answer := s.servePutOAuthCredentials(ctx, id, prev.Revision, secondAccess, secondRefresh)
+	secondStored, secondManifest := s.held(id)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.NoError(s.renew(secondStored, secondManifest))
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
 func (s *AuthorizationsSuite) putOAuthCredentials(id string, expectedRevision int, access, refresh string) (int, []byte) {
+	values := oauthCredentialValues(access, refresh)
+	return s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", map[string]any{
+		"expected_revision": expectedRevision,
+		"values":            values,
+	})
+}
+
+func (s *AuthorizationsSuite) servePutOAuthCredentials(ctx context.Context, id string, expectedRevision int, access, refresh string) *httptest.ResponseRecorder {
+	body, err := json.Marshal(map[string]any{
+		"expected_revision": expectedRevision,
+		"values":            oauthCredentialValues(access, refresh),
+	})
+	s.Require().NoError(err)
+	client := s.serverClient
+	request := httptest.NewRequestWithContext(ctx, http.MethodPut, client.requestURL(client.base(), "/v1/agents/connections/"+id+"/credentials"), bytes.NewReader(body))
+	request.Header = client.header.Clone()
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	s.server.Config.Handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func oauthCredentialValues(access, refresh string) map[string]string {
 	values := map[string]string{
 		oauth2code.SuppliedAccessToken: access,
 		oauth2code.SuppliedExpiresAt:   time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
@@ -1132,8 +1254,5 @@ func (s *AuthorizationsSuite) putOAuthCredentials(id string, expectedRevision in
 	if refresh != "" {
 		values[oauth2code.SuppliedRefreshToken] = refresh
 	}
-	return s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", map[string]any{
-		"expected_revision": expectedRevision,
-		"values":            values,
-	})
+	return values
 }

@@ -31,8 +31,9 @@ id: slack
 # client.registration, so a consent needs the app's own Slack app. 11 adds provider_app, so a
 # dashboard asks for the Slack app's ID and signing secret beside its client. 12 lets only a
 # user own a connection (owners). 13 marks it sensitive and says in the description that a send
-# needs approval. 14 marks 5 to 7 broken. 15 turns on revoke_on_delete and sets revoke_token to
-# access so deleting, reconnecting, or removing the client revokes the user token at auth.revoke.
+# needs approval. 14 marks 5 to 7 broken. 15 turns on revoke_on_delete, sets revoke_token to
+# access so deleting, reconnecting, or removing the client revokes the user token at auth.revoke,
+# and reads event_time on tokens_revoked and app_uninstalled signals.
 revision: 15
 # Only a user may own a connection, since its token is one person's Slack user token and an app
 # connection would share that person's messages with every user of the app.
@@ -66,7 +67,8 @@ endpoints:
   authorize: https://slack.com/oauth/v2_user/authorize
   token: https://slack.com/api/oauth.v2.user.access
   # [revoke] lists auth.revoke as GET; a live POST form probe (2026-12-18T21:32:55Z) got HTTP 200
-  # {"ok":false,"error":"invalid_auth"}. Revoking a live rotating user access token (xoxe.xoxp-...) is # unverified.
+  # {"ok":false,"error":"invalid_auth"}. We have not checked live rotating user access tokens
+  # (xoxe.xoxp-...) or whether Slack emits tokens_revoked for that call. # unverified
   revoke: https://slack.com/api/auth.revoke
   # [mcp]; [proto]:6
   mcp: https://mcp.slack.com/mcp
@@ -304,6 +306,10 @@ channel:
       identity:
         team_id: $.team_id
         user_id: $.event.tokens.oauth[*]
+      # [events]: «event_time: The epoch timestamp in seconds indicating when this event was
+      # dispatched». A retry carries the same event; that it carries the same event_time is
+      # not on the page. # unverified
+      at: $.event_time
     # [uninstalled]: the app is gone from the workspace, so every user's grant in it is. It
     # names the team on the envelope and no user. Whether Slack also sends tokens_revoked
     # for each user on an uninstall is not on these pages. # unverified
@@ -312,3 +318,4 @@ channel:
         $.event.type: app_uninstalled
       identity:
         team_id: $.team_id
+      at: $.event_time

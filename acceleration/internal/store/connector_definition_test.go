@@ -833,8 +833,8 @@ func (s *StoreSuite) TestSlackRevisionFourteenMarksAConnectionOnRevisionSevenBro
 	s.Equal(want, statuses)
 }
 
-// The shipped slack.yaml (revision 15) turns on revoke_on_delete and revoke_token: access without
-// marking revisions 10 to 14 broken, so those connections become outdated and stay readable.
+// The shipped slack.yaml (revision 15) turns on revoke_on_delete, sets revoke_token: access, and
+// reads event_time on its signals without marking revisions 10 to 14 broken.
 func (s *StoreSuite) TestSlackRevisionFifteenMarksRevisionsTenToFourteenOutdatedAndUnbroken() {
 	seven, err := os.ReadFile("testdata/slack-revision-7.yaml")
 	s.Require().NoError(err)
@@ -856,6 +856,10 @@ func (s *StoreSuite) TestSlackRevisionFifteenMarksRevisionsTenToFourteenOutdated
 	s.Equal(15, latest.Revision)
 	s.True(latest.Manifest.RevokeOnDelete)
 	s.Equal(core.RevokeTokenAccess, latest.Manifest.RevokeToken)
+	s.Require().NotNil(latest.Manifest.Channel)
+	s.Require().Len(latest.Manifest.Channel.Signals, 2)
+	s.Equal("$.event_time", latest.Manifest.Channel.Signals[0].At)
+	s.Equal("$.event_time", latest.Manifest.Channel.Signals[1].At)
 	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
 	s.Equal(map[string]DefinitionStatus{
@@ -871,6 +875,8 @@ func (s *StoreSuite) TestSlackRevisionFifteenMarksRevisionsTenToFourteenOutdated
 	s.Require().NoError(err)
 	s.False(fourteen.Manifest.RevokeOnDelete)
 	s.Empty(fourteen.Manifest.RevokeToken)
+	s.Empty(fourteen.Manifest.Channel.Signals[0].At)
+	s.Empty(fourteen.Manifest.Channel.Signals[1].At)
 }
 
 // seedSlackRevisions seeds slack.yaml at each revision from its stored copy in testdata.
