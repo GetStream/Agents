@@ -814,3 +814,12 @@ func (s *StoreSuite) TestOAuthClientLockRequiresCustomerAndConnector() {
 	s.Error(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "", "github", func() error { return nil }))
 	s.Error(s.store.ConnectorOAuthClients.WithOAuthClientLock(s.ctx, "acme-app", "", func() error { return nil }))
 }
+
+func (s *StoreSuite) TestOpenShardsCapsBothLockPoolsToMaxLockConns() {
+	router, err := OpenShards(Options{DSN: s.dsn, ShardDSN: s.shardDSN, MaxLockConns: 2})
+	s.Require().NoError(err)
+	defer func() { s.NoError(router.Close()) }()
+
+	s.Equal(2, router.locks.Stats().MaxOpenConnections)
+	s.Equal(2, router.clientLocks.Stats().MaxOpenConnections)
+}
