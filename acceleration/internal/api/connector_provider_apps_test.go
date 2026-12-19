@@ -609,8 +609,13 @@ func (s *ConnectorProviderAppsSuite) TestOnlyStaffMaySetStreamsOwnApp() {
 const (
 	// providerAppTestWait is short so each timeout test finishes fast.
 	// A 10x longer deadline still exceeds providerAppWaitCap.
-	providerAppTestWait = 400 * time.Millisecond
-	providerAppWaitCap  = 1800 * time.Millisecond
+	providerAppTestWait = time.Second
+	// providerAppSlowStep and providerAppNextStep each fit inside providerAppTestWait with
+	// 400-450 ms of headroom for real KMS, database, and HTTP work, while exceeding one budget
+	// together.
+	providerAppSlowStep = 600 * time.Millisecond
+	providerAppNextStep = 550 * time.Millisecond
+	providerAppWaitCap  = 5 * time.Second
 )
 
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCallerCancels() {
@@ -717,7 +722,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBu
 			releaseOnce.Do(func() {
 				go func() {
 					defer close(released)
-					time.Sleep(providerAppTestWait * 3 / 4)
+					time.Sleep(providerAppSlowStep)
 					release()
 				}()
 			})
@@ -727,7 +732,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBu
 	var probe deadlineProbe
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
 		if strings.Contains(query, providerAppSave) {
-			time.Sleep(providerAppTestWait / 2)
+			time.Sleep(providerAppNextStep)
 			probe.check(qCtx, nil, false)
 		}
 		return qCtx
@@ -797,9 +802,9 @@ func (s *ConnectorProviderAppsSuite) TestDeletingTheAppGivesRemovingConfigTokenI
 	s.onProviderQuery(func(query string, qCtx context.Context) context.Context {
 		switch {
 		case strings.Contains(query, providerAppDeleteClient):
-			time.Sleep(providerAppTestWait * 3 / 4)
+			time.Sleep(providerAppSlowStep)
 		case strings.Contains(query, providerAppDeleteToken):
-			time.Sleep(providerAppTestWait / 2)
+			time.Sleep(providerAppNextStep)
 			probe.check(qCtx, nil, false)
 		}
 		return qCtx
@@ -918,12 +923,12 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenGivesSealingI
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
 			rotate.check(r.Context(), nil, false)
-			time.Sleep(providerAppTestWait * 3 / 4)
+			time.Sleep(providerAppSlowStep)
 			resp, err := base.RoundTrip(r)
 			releaseOnce.Do(func() {
 				go func() {
 					defer close(released)
-					time.Sleep(providerAppTestWait / 2)
+					time.Sleep(providerAppNextStep)
 					release()
 				}()
 			})
