@@ -49,10 +49,10 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 
 	slash10K := strings.Repeat("/", 10_000)
 	singleBytes, singleAllocs := measureAlloc(func() {
-		_ = redactionFrom([]string{slash10K})
+		_ = redactionFrom([]string{"other", slash10K})
 	})
 	dupBytes, dupAllocs := measureAlloc(func() {
-		_ = redactionFrom([]string{slash10K, slash10K})
+		_ = redactionFrom([]string{"other", slash10K, slash10K})
 	})
 	s.LessOrEqual(dupAllocs, singleAllocs+10)
 	s.LessOrEqual(dupBytes, singleBytes+256<<10)
