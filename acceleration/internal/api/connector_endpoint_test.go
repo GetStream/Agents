@@ -537,7 +537,7 @@ func (s *ConnectorEndpointSuite) refusesAStoredEndpointWithoutNamingIt(endpoint 
 // write is not a conflict, so the caller is not told to send the update again.
 func (s *ConnectorEndpointSuite) TestAFailedWriteOfAnUpdateWithoutTheEndpointIsAFailureAndStoresNothing() {
 	id := s.connector(countedEndpoint)
-	s.failQueriesAfter(id, 1, 1)
+	s.failFirstQueries(insertDefinition, 1)
 
 	status, answered := s.refused(s.describedWithoutEndpoint(id))
 
@@ -738,6 +738,9 @@ func changedDuringUpdate(id string) ErrorDetail {
 		"get the connector and send the update again", Type: ErrorTypeConflict, Code: "conflict",
 		DocURL: "https://getstream.io/agents/docs/api/errors/#conflict"}
 }
+
+// insertDefinition is the start of the query that stores a revision.
+const insertDefinition = `INSERT INTO "connector_definitions"`
 
 // newID is an ID no other test of the suite uses.
 func (s *ConnectorEndpointSuite) newID() string {
