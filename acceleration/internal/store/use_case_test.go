@@ -210,11 +210,14 @@ func (s *ShardedStoreSuite) TestACampaignOneShardSettlesIsNotSettledByAnotherAtO
 	}))
 	s.False(ran, "the other shard settled it too")
 
+	open := s.other.locks.Stats().OpenConnections
+	s.Require().Positive(open, "the missed settle returned its connection to locks")
 	s.Require().NoError(s.other.UseCases.WithSettleLock(s.ctx, useCase, func() error {
 		ran = true
 		return nil
 	}))
 	s.True(ran, "the lock was kept once the settle ended")
+	s.Equal(open, s.other.locks.Stats().OpenConnections, "unlocking the settle lock returns its connection to locks")
 }
 
 // Two use cases of one customer settle at once. Catches a lock keyed on the customer alone,
