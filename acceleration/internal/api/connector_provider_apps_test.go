@@ -615,23 +615,20 @@ const (
 
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCallerCancels() {
 	before := len(s.slack.SlackApps())
-	keys, release := s.holdUnwrap(s.customerID())
+	keys, entered, release := s.holdUnwrap(s.customerID())
 	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	s.restoreConnectorDataKeys()
-	ready := make(chan struct{})
-	var readyOnce sync.Once
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		resp, err := base.RoundTrip(r)
 		if strings.HasSuffix(r.URL.Path, "apps.manifest.create") {
 			s.router.connectorDataKeys = keys
 			cancel()
-			readyOnce.Do(func() { close(ready) })
 		}
 		return resp, err
 	})
 
-	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), ready, release)
+	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"), entered, release)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), "slack_bot")
@@ -644,7 +641,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppFinishesSealingWhenCaller
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSealingAtForcedDeleteWait() {
 	before := len(s.slack.SlackApps())
 	timedOutBefore := len(linesWith(s.logged, "context deadline exceeded"))
-	keys, _ := s.holdUnwrap(s.customerID())
+	keys, _, _ := s.holdUnwrap(s.customerID())
 	s.boundForcedDelete(providerAppTestWait)
 	s.restoreConnectorDataKeys()
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
@@ -709,7 +706,7 @@ func (s *ConnectorProviderAppsSuite) TestCreatingTheAppTimesOutSavingRecordAtFor
 func (s *ConnectorProviderAppsSuite) TestCreatingTheAppGivesSavingRecordItsOwnBudgetAfterSlowSealing() {
 	before := len(s.slack.SlackApps())
 	s.boundForcedDelete(providerAppTestWait)
-	keys, release := s.holdUnwrap(s.customerID())
+	keys, _, release := s.holdUnwrap(s.customerID())
 	s.restoreConnectorDataKeys()
 	var releaseOnce sync.Once
 	released := make(chan struct{})
@@ -873,26 +870,20 @@ func (s *ConnectorProviderAppsSuite) TestDeletingAnOrphanAppTimesOutAtForcedDele
 func (s *ConnectorProviderAppsSuite) TestRotatingTheConfigTokenFinishesWhenCallerCancels() {
 	s.create("Acme")
 	s.expireConfigToken()
-	keys, release := s.holdUnwrap(s.customerID())
+	keys, entered, release := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
 	rotations := s.slack.ConfigTokenRotations()
 	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	var rotate deadlineProbe
-	ready := make(chan struct{})
-	var readyOnce sync.Once
 	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
 			rotate.check(r.Context(), cancel, false)
 		}
-		resp, err := base.RoundTrip(r)
-		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
-			readyOnce.Do(func() { close(ready) })
-		}
-		return resp, err
+		return base.RoundTrip(r)
 	})
 
-	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, ready, release)
+	answer := s.serveWhileHeld(ctx, http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, entered, release)
 
 	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
 	s.requireDetached(&rotate)
@@ -918,7 +909,7 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenGivesSealingI
 	s.create("Acme")
 	s.expireConfigToken()
 	rotations := s.slack.ConfigTokenRotations()
-	keys, release := s.holdUnwrap(s.customerID())
+	keys, _, release := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
 	s.boundForcedDelete(providerAppTestWait)
 	var rotate deadlineProbe
@@ -953,7 +944,7 @@ func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenGivesSealingI
 func (s *ConnectorProviderAppsSuite) TestSealingARotatedConfigTokenTimesOutAtForcedDeleteWaitAndLogsLostToken() {
 	s.create("Acme")
 	s.expireConfigToken()
-	keys, _ := s.holdUnwrap(s.customerID())
+	keys, _, _ := s.holdUnwrap(s.customerID())
 	s.useConnectorDataKeys(keys)
 	s.boundForcedDelete(providerAppTestWait)
 	logged := len(linesWith(s.logged, configTokenLost))
@@ -1043,13 +1034,25 @@ func (s *ConnectorProviderAppsSuite) holdSlackCall(method string) *deadlineProbe
 	return &probe
 }
 
-func (s *ConnectorProviderAppsSuite) holdUnwrap(customerID string) (*appkeys.Keys, func()) {
+func (s *ConnectorProviderAppsSuite) holdUnwrap(customerID string) (*appkeys.Keys, <-chan struct{}, func()) {
 	kms := appkeystest.NewKMS()
 	appkeystest.AddKey(s.T(), s.store, kms, customerID, 1)
 	options := appkeystest.Options()
 	options.Seal = true
 	options.KMSTimeout = 5 * time.Second
 	options.Logger = s.router.logger
+	var armed atomic.Bool
+	var nowCalls atomic.Int32
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	options.Now = func() time.Time {
+		// Once the leader holds the unwrap, the follower's Seal runs failedLately then Keys.key;
+		// the second Now call runs inside Keys.key right before it waits on the unwrap.
+		if armed.Load() && nowCalls.Add(1) == 2 {
+			enteredOnce.Do(func() { close(entered) })
+		}
+		return time.Now()
+	}
 	keys, err := appkeys.New(s.store, kms, options)
 	s.Require().NoError(err)
 	kms.Hold()
@@ -1059,6 +1062,7 @@ func (s *ConnectorProviderAppsSuite) holdUnwrap(customerID string) (*appkeys.Key
 		_, _ = keys.Open(s.T().Context(), customerID, 1, nil, nil)
 	}()
 	s.Require().Eventually(func() bool { return kms.Unwraps() == 1 }, 5*time.Second, time.Millisecond)
+	armed.Store(true)
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
@@ -1067,7 +1071,7 @@ func (s *ConnectorProviderAppsSuite) holdUnwrap(customerID string) (*appkeys.Key
 		})
 	}
 	s.T().Cleanup(release)
-	return keys, release
+	return keys, entered, release
 }
 
 func (s *ConnectorProviderAppsSuite) awaitRelease(released <-chan struct{}) {
@@ -1089,7 +1093,7 @@ func (s *ConnectorProviderAppsSuite) useConnectorDataKeys(keys *appkeys.Keys) {
 	s.router.connectorDataKeys = keys
 }
 
-func (s *ConnectorProviderAppsSuite) serveWhileHeld(ctx context.Context, method, path string, body any, ready <-chan struct{}, release func()) *httptest.ResponseRecorder {
+func (s *ConnectorProviderAppsSuite) serveWhileHeld(ctx context.Context, method, path string, body any, entered <-chan struct{}, release func()) *httptest.ResponseRecorder {
 	request := s.newProviderAppRequest(ctx, method, path, body)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1101,16 +1105,10 @@ func (s *ConnectorProviderAppsSuite) serveWhileHeld(ctx context.Context, method,
 	case answer := <-answered:
 		s.FailNow(method+" "+path+" ended before KMS was released", answer.Body.String())
 		return nil
-	case <-ready:
+	case <-entered:
 	case <-time.After(providerAppWaitCap):
 		s.FailNow(method + " " + path + " did not reach KMS hold within " + providerAppWaitCap.String())
 		return nil
-	}
-	select {
-	case answer := <-answered:
-		s.FailNow(method+" "+path+" ended before KMS was released", answer.Body.String())
-		return nil
-	case <-time.After(50 * time.Millisecond):
 	}
 	release()
 	select {
