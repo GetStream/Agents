@@ -52,10 +52,10 @@ func (CreateSession) Spec() endpoint.Spec {
 			"The router stores return_url for a new session, a continued session and a fork. " +
 			"A return_url from a client device must match an entry in allowed_return_urls of the app policy. " +
 			"Otherwise, the response is a 400 validation_failed. " +
-			"A session that a client device opened carries its return_url on to a continue or a fork only while an entry matches it. " +
-			"Without a match, the logins and consents of the new session go back to the dashboard. " +
-			"A session that your backend opened keeps its return_url. " +
-			"A fork counts as opened by the caller who forks it.\n\n" +
+			"When you continue or fork a session that a client device opened, the new session keeps the return_url only while an entry still matches it. " +
+			"Otherwise the return_url is dropped, and the continue or fork still succeeds. " +
+			"A fork that a client device makes is checked the same way, whoever opened the session it forks. " +
+			"A session that your backend opened keeps its return_url when it is continued, and when your backend forks it.\n\n" +
 			"With the prefix \"custom:\" in voice, the router refuses a name that is not one of your voices. " +
 			"Without the prefix, the router passes such a name to the voice library of the provider.\n\n" +
 			"With phone.voicemail, the vendor can give no verdict for a call. " +
