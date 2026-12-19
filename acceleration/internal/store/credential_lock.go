@@ -147,10 +147,10 @@ func (s *Store) withCredentialLock(ctx context.Context, customerID, id string, f
 // the slot back. namespace is the first key of the two (credentialLockNamespace,
 // providerAppLockNamespace).
 func (s *Store) acquireCredentialLock(ctx context.Context, customerID string, namespace, key int32) (bun.Conn, func(), error) {
-	return s.acquireAdvisoryLock(ctx, s.locks, &s.lockSlots, customerID, namespace, key, "credential lock")
+	return s.acquireAdvisoryLock(ctx, s.locks, &s.lockSlots, customerID, namespace, key, "credential lock", false)
 }
 
-func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *lockSlots, customerID string, namespace, key int32, label string) (bun.Conn, func(), error) {
+func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *lockSlots, customerID string, namespace, key int32, label string, shared bool) (bun.Conn, func(), error) {
 	leave, err := slots.take(ctx, customerID)
 	if err != nil {
 		return bun.Conn{}, nil, fmt.Errorf("store: wait for a customer's %s slot: %w", label, err)
@@ -161,19 +161,20 @@ func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *l
 			leave()
 		}
 	}()
-	conn, err := s.tryCredentialLock(ctx, locks, namespace, key, label)
+	conn, err := s.tryCredentialLock(ctx, locks, namespace, key, label, shared)
 	if err != nil {
 		return bun.Conn{}, nil, err
 	}
 	locked = true
 	return conn, func() {
 		defer leave()
-		releaseCredentialLock(ctx, conn, namespace, key)
+		releaseCredentialLock(ctx, conn, namespace, key, shared)
 	}, nil
 }
 
-// tryCredentialLock tries the lock with pg_try_advisory_lock, which "will either obtain the
-// lock immediately and return true, or return false without waiting"
+// tryCredentialLock tries the lock with pg_try_advisory_lock (or pg_try_advisory_lock_shared when
+// shared is true), which "will either obtain the lock immediately and return true, or return false
+// without waiting"
 // (https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS),
 // and pauses between tries until it gets it or ctx is done. Nothing waits in Postgres, so a
 // caller that gives up leaves no wait queued on the server, and a waiter holds no connection
@@ -184,7 +185,7 @@ func (s *Store) acquireAdvisoryLock(ctx context.Context, locks *bun.DB, slots *l
 // of the connection only at the next interaction with the socket"
 // (https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-CLIENT-CONNECTION-CHECK-INTERVAL),
 // so the wait would stay queued. The cost is that waiters are not served in order.
-func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace, key int32, label string) (bun.Conn, error) {
+func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace, key int32, label string, shared bool) (bun.Conn, error) {
 	pause := credentialRetryFirst
 	for {
 		conn, err := locks.Conn(ctx)
@@ -194,7 +195,7 @@ func (s *Store) tryCredentialLock(ctx context.Context, locks *bun.DB, namespace,
 			}
 			return bun.Conn{}, fmt.Errorf("store: %s connection: %w", label, err)
 		}
-		locked, err := tryAdvisoryLock(ctx, conn, namespace, key)
+		locked, err := tryAdvisoryLock(ctx, conn, namespace, key, shared)
 		if err != nil {
 			if cause := ended(ctx); cause != nil {
 				return bun.Conn{}, lockWaitErr(label, cause)
@@ -240,14 +241,18 @@ func ended(ctx context.Context) error {
 // is not an integer.
 const lockKeys = "(?)::integer, (?)::integer"
 
-// tryAdvisoryLock runs pg_try_advisory_lock on conn. A statement that fails or panics may have
-// been granted the lock with the answer lost, so it discards conn: closing it ends the session,
-// which releases the lock.
-func tryAdvisoryLock(ctx context.Context, conn bun.Conn, namespace, key int32) (bool, error) {
+// tryAdvisoryLock runs pg_try_advisory_lock (or pg_try_advisory_lock_shared when shared is
+// true) on conn. A statement that fails or panics may have been granted the lock with the answer
+// lost, so it discards conn: closing it ends the session, which releases the lock.
+func tryAdvisoryLock(ctx context.Context, conn bun.Conn, namespace, key int32, shared bool) (bool, error) {
 	answered := false
 	defer discardOnPanic(conn, &answered)
+	fn := "pg_try_advisory_lock"
+	if shared {
+		fn = "pg_try_advisory_lock_shared"
+	}
 	var locked bool
-	err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock("+lockKeys+")", namespace, key).Scan(&locked)
+	err := conn.QueryRowContext(ctx, "SELECT "+fn+"("+lockKeys+")", namespace, key).Scan(&locked)
 	answered = true
 	if err != nil {
 		discard(conn)
@@ -255,20 +260,25 @@ func tryAdvisoryLock(ctx context.Context, conn bun.Conn, namespace, key int32) (
 	return locked, err
 }
 
-// releaseCredentialLock unlocks and hands the connection back to the lock pool.
+// releaseCredentialLock unlocks (with pg_advisory_unlock, or pg_advisory_unlock_shared when
+// shared is true) and hands the connection back to the lock pool.
 // pg_advisory_unlock returns false when the lock was not held
 // (https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS);
 // that, or an unlock that fails or panics, closes the connection rather than return a session
 // in a state nobody knows. Neither returns it to the pool still holding the lock, nor leaves it
 // out of the pool holding it, which would keep the credential locked for every router until
 // this process exits.
-func releaseCredentialLock(ctx context.Context, conn bun.Conn, namespace, key int32) {
+func releaseCredentialLock(ctx context.Context, conn bun.Conn, namespace, key int32, shared bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialDetachedTimeout)
 	defer cancel()
 	answered := false
 	defer discardOnPanic(conn, &answered)
+	fn := "pg_advisory_unlock"
+	if shared {
+		fn = "pg_advisory_unlock_shared"
+	}
 	var released bool
-	err := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock("+lockKeys+")", namespace, key).Scan(&released)
+	err := conn.QueryRowContext(ctx, "SELECT "+fn+"("+lockKeys+")", namespace, key).Scan(&released)
 	answered = true
 	if err != nil || !released {
 		discard(conn)

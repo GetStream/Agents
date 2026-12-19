@@ -56,7 +56,7 @@ func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDRe
 }
 
 // hasOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
-// lock (846) for connector.
+// lock (846) for connector, either exclusively or (while an exclusive lock is held) shared.
 func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
 	sum := sha256.Sum256([]byte(s.customerID() + "\x00" + connector))
 	raw := binary.BigEndian.Uint32(sum[:4])
@@ -67,8 +67,14 @@ func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
 		WHERE h.locktype = 'advisory' AND h.granted AND h.classid = 846 AND h.objsubid = 2
 			AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
 			AND h.objid = ?::oid
-			AND a.query = format('SELECT pg_try_advisory_lock((846)::integer, (%s)::integer)', ?::integer))`,
-		int64(raw), key).Scan(&waiting)
+			AND NOT EXISTS (
+				SELECT 1 FROM pg_locks g
+				WHERE g.pid = a.pid AND g.locktype = 'advisory' AND g.granted AND g.classid = 846 AND g.objsubid = 2
+					AND g.database = h.database AND g.objid = h.objid
+			)
+			AND (a.query = format('SELECT pg_try_advisory_lock((846)::integer, (%s)::integer)', ?::integer)
+				OR (h.mode = 'ExclusiveLock' AND a.query = format('SELECT pg_try_advisory_lock_shared((846)::integer, (%s)::integer)', ?::integer))))`,
+		int64(raw), key, key).Scan(&waiting)
 	return err == nil && waiting
 }
 
@@ -85,22 +91,29 @@ func (s *AuthorizationsSuite) startedCallback(id string) (*browser, *url.URL) {
 	return b, s.consent(b.handOff(s.start(id)))
 }
 
+func (s *AuthorizationsSuite) pauseFirstClientRecord() (<-chan struct{}, func()) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var paused atomic.Bool
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	s.T().Cleanup(unblock)
+	s.onQueryRead(`SET client_registration =`, func(ctx context.Context) context.Context {
+		if paused.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+		return ctx
+	})
+	return entered, unblock
+}
+
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightConsentWithZeroGrantsAndRevokesIt() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	id := s.appConnection(connector)
 	b, callback := s.startedCallback(id)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once, releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	entered, unblock := s.pauseFirstClientRecord()
 	defer unblock()
-	s.onQueryRead(`SET client_registration =`, func(ctx context.Context) context.Context {
-		once.Do(func() {
-			close(entered)
-			<-release
-		})
-		return ctx
-	})
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
 	select {
@@ -533,4 +546,34 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANonCustomerReco
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
+}
+
+func (s *AuthorizationsSuite) TestConcurrentCustomerConsentsDoNotBlockEachOther() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	first, second := s.appConnection(connector), s.appConnection(connector)
+	b1, cb1 := s.startedCallback(first)
+	b2, cb2 := s.startedCallback(second)
+	entered, unblock := s.pauseFirstClientRecord()
+	defer unblock()
+
+	firstDone := make(chan string, 1)
+	go func() { firstDone <- b1.finish(cb1).Header.Get("Location") }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("first consent did not reach recordClient")
+	}
+
+	s.Equal(s.landing(second, consentConnected), s.finishCallbackWithin(b2, cb2))
+	s.False(s.hasOAuthClientWaiter(connector))
+	unblock()
+
+	select {
+	case location := <-firstDone:
+		s.Equal(s.landing(first, consentConnected), location)
+	case <-time.After(5 * time.Second):
+		s.FailNow("first consent did not finish after release")
+	}
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(first).Status)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(second).Status)
 }

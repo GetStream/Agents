@@ -90,7 +90,7 @@ type ConnectorOAuthClient struct {
 // errNoOAuthClientKey is returned when a call omits the customer or connector ID.
 var errNoOAuthClientKey = errors.New("store: a customer and a connector id are required")
 
-// oauthClientLockNamespace is the first key of the lock serializing client deletes with consents.
+// oauthClientLockNamespace is the first key of the lock separating client deletes from consents.
 // 846 avoids the other lock namespaces (839, 872, 3659) and stays clear of change-feed locks until 846 << 32 changes.
 const oauthClientLockNamespace int32 = 846
 
@@ -100,14 +100,26 @@ type ConnectorOAuthClients struct {
 	store *Store
 }
 
-// WithOAuthClientLock runs fn under the client advisory lock so deletes cannot miss consents.
-// It uses clientLocks because fn may take credential locks. Never take this lock again inside fn.
+// WithOAuthClientLock runs fn under an exclusive client advisory lock so deletes wait for active
+// consents and block new ones until the client row is gone. It uses clientLocks because fn may
+// take credential locks on locks; never take this lock again inside fn.
 func (r *ConnectorOAuthClients) WithOAuthClientLock(ctx context.Context, customerID, connectorID string, fn func() error) error {
+	return r.withOAuthClientLock(ctx, customerID, connectorID, false, fn)
+}
+
+// WithOAuthClientSharedLock runs fn under a shared client advisory lock so concurrent consents
+// for the same connector run together while client deletes wait for them. It uses clientLocks
+// because fn may take credential locks on locks; never take an exclusive client lock inside fn.
+func (r *ConnectorOAuthClients) WithOAuthClientSharedLock(ctx context.Context, customerID, connectorID string, fn func() error) error {
+	return r.withOAuthClientLock(ctx, customerID, connectorID, true, fn)
+}
+
+func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, customerID, connectorID string, shared bool, fn func() error) error {
 	if customerID == "" || connectorID == "" {
 		return stack.Wrap(errNoOAuthClientKey)
 	}
 	_, unlock, err := r.store.acquireAdvisoryLock(ctx, r.store.clientLocks, &r.store.clientLockSlots,
-		customerID, oauthClientLockNamespace, credentialLockKey(customerID, connectorID), "oauth client lock")
+		customerID, oauthClientLockNamespace, credentialLockKey(customerID, connectorID), "oauth client lock", shared)
 	if err != nil {
 		return stack.Wrap(err)
 	}

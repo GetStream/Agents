@@ -1076,8 +1076,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	// Skip lock 846 when the callback has an error or lacks a single non-empty code,
-	// since those callbacks fail in scheme.Complete without touching OAuth client rows.
+	// Take a shared lock on 846 so concurrent consents run together while deletes wait, and skip
+	// callbacks with an error or without one non-empty code since they fail in scheme.Complete
+	// without touching OAuth client rows.
 	if sealed.Scheme == oauth2code.Name &&
 		oauth2code.UsesCustomerClient(sealed.State) &&
 		query.Get("error") == "" &&
@@ -1086,7 +1087,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		lockCtx, cancelLock := context.WithTimeout(ctx, s.forcedDeleteBudget())
 		defer cancelLock()
 		var outcome string
-		err := s.store.ConnectorOAuthClients.WithOAuthClientLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
+		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
 			outcome = s.completeConsentLocked(ctx, row, sealed, query, connection, latest, manifest, scheme, ref)
 			return nil
 		})

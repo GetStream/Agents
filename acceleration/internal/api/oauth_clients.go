@@ -362,6 +362,8 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 	lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
 	defer cancelLock()
 	var apiErr error
+	// We take an exclusive lock on 846 so active shared consents finish and new ones wait until
+	// the client row is gone.
 	err := s.store.ConnectorOAuthClients.WithOAuthClientLock(lockCtx, customerID, request.ID, func() error {
 		record, revoking, err := s.revokeClientGrants(ctx, customerID, request.ID, deadline)
 		if err != nil {
