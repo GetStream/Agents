@@ -340,9 +340,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesM
 	}
 }
 
-// A consent that connects a connection again while a forced delete waits on the store gives it a
-// new grant, which the revokes did not end. When the store then fails the delete, that connection
-// stays connected, and only the other one needs a reconnect.
+// If a grant is committed after readRevocableGrants (for example, by an older pod without lock 846)
+// while a forced delete waits on the store, markRevoked leaves that connection connected.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsLeavesAConnectionReconnectedAfterItsRevokeConnected() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
@@ -356,7 +355,11 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsLeavesAConnectio
 	}()
 	waiting := s.deleteWaitingOn(tx)
 
-	s.connect(ids[1])
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: ids[1]}
+	s.Require().NoError(s.router.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		state.ConnectedAt = time.Now().UTC().Add(time.Minute)
+		return true, nil
+	}))
 	_, err := tx.ExecContext(ctx, "SELECT pg_cancel_backend(?)", waiting)
 	s.Require().NoError(err)
 
@@ -677,21 +680,37 @@ func (s *AuthorizationsSuite) TestAForcedDeleteGoesOnWhenAConnectionIsDeletedWhi
 	s.assertConnectorDeleted(connector, ids)
 }
 
-// A forced delete that another forced delete of the same connector finishes before, while it
-// reads the grants, answers that the connector does not exist, as a delete that came second
-// always did. The first delete revoked both grants, and the second revokes none.
+// A second forced delete waits on lock 846 behind the first, then answers not found without
+// revoking any grant a second time.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatLosesToAnotherForcedDeleteAnswersNotFound() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
 	s.beforeQueryOnce("(id = '"+connector+"') AND (revision = 1) LIMIT 1", func() {
-		s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+		close(entered)
+		<-release
 	})
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		first <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"?force=true")
+	}()
+	awaitWithin(s, entered, "first forced delete did not reach grant read")
+	second := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		second <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"?force=true")
+	}()
+	s.awaitOAuthClientWaiter(connector)
+	unblock()
 
-	answer := s.forcedDeleteWithin(connector, 10*time.Second)
-
-	s.Equal(http.StatusNotFound, answer.Code, answer.Body.String())
-	s.Contains(answer.Body.String(), `"code":"not_found"`)
+	firstAnswer := awaitWithin(s, first, "first forced delete did not finish")
+	secondAnswer := awaitWithin(s, second, "second forced delete did not finish")
+	s.Require().Equal(http.StatusNoContent, firstAnswer.Code, firstAnswer.Body.String())
+	s.Equal(http.StatusNotFound, secondAnswer.Code, secondAnswer.Body.String())
+	s.Contains(secondAnswer.Body.String(), `"code":"not_found"`)
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
 	s.assertConnectorDeleted(connector, ids)
