@@ -561,19 +561,22 @@ func (s *ConnectorProviderAppsSuite) TestFailedOrphanDeleteOnConflictReturnsConf
 		return resp, err
 	})
 
-	status, failure := s.serverClient.failureDetail(http.MethodPut, providerAppPath("slack_bot"),
+	response := s.serverClient.raw(http.MethodPut, providerAppPath("slack_bot"),
 		ConnectorProviderAppRequest{Name: "Acme", ConfigRefreshToken: given})
+	var answered ErrorResponse
+	s.Require().NoError(json.NewDecoder(response.Body).Decode(&answered))
 
-	s.Equal(http.StatusConflict, status)
+	s.Equal(http.StatusConflict, response.StatusCode)
 	s.Equal(ErrorDetail{
 		Type:    ErrorTypeConflict,
 		Code:    errcode.Conflict,
 		Message: "the OAuth client of the connector has another registration: delete the OAuth client first",
 		DocURL:  "https://getstream.io/agents/docs/api/errors/#conflict",
-	}, failure)
+	}, answered.Error)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
-	s.assertOrphanDeleteLogged(logged, all[before].AppID, "slackapps: apps.manifest.delete answered internal_error", given)
+	s.assertOrphanDeleteLogged(logged, all[before].AppID, response.Header.Get(RequestIDHeader),
+		"slackapps: apps.manifest.delete answered internal_error", given)
 }
 
 func (s *ConnectorProviderAppsSuite) TestFailedOrphanDeleteOnInternalErrorReturnsInternalErrorAndLogsError() {
@@ -588,14 +591,17 @@ func (s *ConnectorProviderAppsSuite) TestFailedOrphanDeleteOnInternalErrorReturn
 		return base.RoundTrip(r)
 	})
 
-	status, failure := s.serverClient.failureDetail(http.MethodPut, providerAppPath("slack_bot"),
+	response := s.serverClient.raw(http.MethodPut, providerAppPath("slack_bot"),
 		ConnectorProviderAppRequest{Name: "Acme", ConfigRefreshToken: given})
+	var answered ErrorResponse
+	s.Require().NoError(json.NewDecoder(response.Body).Decode(&answered))
 
-	s.Equal(http.StatusInternalServerError, status)
-	s.Equal(internalFailure, failure)
+	s.Equal(http.StatusInternalServerError, response.StatusCode)
+	s.Equal(internalFailure, answered.Error)
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
-	s.assertOrphanDeleteLogged(logged, all[before].AppID, "slackapps: apps.manifest.delete answered internal_error", given)
+	s.assertOrphanDeleteLogged(logged, all[before].AppID, response.Header.Get(RequestIDHeader),
+		"slackapps: apps.manifest.delete answered internal_error", given)
 }
 
 func (s *ConnectorProviderAppsSuite) TestPathOnlyPublicURLIsRefusedForProviderApps() {
@@ -1064,7 +1070,7 @@ func (s *ConnectorProviderAppsSuite) TestDeletingAnOrphanAppTimesOutAtForcedDele
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
 	s.False(all[before].Deleted)
-	s.assertOrphanDeleteLogged(logged, all[before].AppID, "context deadline exceeded", "")
+	s.assertOrphanDeleteLogged(logged, all[before].AppID, answer.Header().Get(RequestIDHeader), "context deadline exceeded", "")
 }
 
 func (s *ConnectorProviderAppsSuite) TestRotatingTheConfigTokenFinishesWhenCallerCancels() {
@@ -1671,16 +1677,18 @@ func slackInternalErrorResponse(r *http.Request) *http.Response {
 	}
 }
 
-func (s *ConnectorProviderAppsSuite) assertOrphanDeleteLogged(loggedBefore int, appID, causeContains, secret string) {
+func (s *ConnectorProviderAppsSuite) assertOrphanDeleteLogged(loggedBefore int, appID, requestID, causeContains, secret string) {
 	s.T().Helper()
+	s.NotEmpty(requestID)
 	lines := linesWith(s.logged, orphanDeleteFailed)
 	s.Require().Len(lines, loggedBefore+1)
 	line := lines[len(lines)-1]
 	s.Contains(line, "level=ERROR")
 	s.Contains(line, "provider_app="+appID)
+	s.Contains(line, "request_id="+requestID)
 	s.Contains(line, "app_id="+s.customerID())
 	s.Contains(line, causeContains)
-	s.Equal([]string{"time", "level", "msg", "provider_app", "error", "app_id", "api_key"}, logAttributes(line))
+	s.Equal([]string{"time", "level", "msg", "provider_app", "request_id", "error", "app_id", "api_key"}, logAttributes(line))
 	s.NotContains(line, "[redacted]")
 	s.NotContains(line, "xoxe")
 	if secret != "" {

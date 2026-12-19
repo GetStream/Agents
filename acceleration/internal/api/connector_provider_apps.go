@@ -549,7 +549,7 @@ func (s *Server) deleteOrphan(ctx context.Context, token, appID string, why erro
 	defer cancel()
 	if err := s.slackApps.Delete(detached, token, appID); err != nil {
 		s.logger.ErrorContext(detached, "could not delete an unrecorded Slack app",
-			"provider_app", appID, "error", err)
+			"provider_app", appID, "request_id", RequestIDFrom(detached), "error", err)
 	}
 	return why
 }
