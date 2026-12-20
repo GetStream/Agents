@@ -69,6 +69,13 @@ func (s *MissingOAuthClientSuite) TestPublicURLHelpersKeepLocalHTTPAndRejectUnsa
 	s.True((&Server{publicURL: "https://localhost:8443"}).attemptCookie("id", "val", time.Now().Add(time.Minute)).Secure)
 	s.False((&Server{publicURL: "http://localhost:8080"}).attemptCookie("id", "val", time.Now().Add(time.Minute)).Secure)
 
+	handoffRec := httptest.NewRecorder()
+	handoffReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	handoffReq.Header.Set("Origin", "http://localhost:8080")
+	(&Server{store: &store.Store{}, connectorSecrets: &auth.Sealer{}, publicURL: "http://localhost:8080"}).handOffConnectorLaunch(handoffRec, handoffReq)
+	s.Equal(http.StatusBadRequest, handoffRec.Code)
+	s.Contains(handoffRec.Body.String(), "the body must have a handoff_token")
+
 	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
 	manifest, err := core.ParseManifest(raw)
