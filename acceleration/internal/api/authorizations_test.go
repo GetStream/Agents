@@ -67,7 +67,7 @@ type AuthorizationsSuite struct {
 	grantReads *grantReads
 	// beforeQuery runs a test's act before one query.
 	beforeQuery *beforeQuery
-	// afterSelect runs a test's act after one SELECT query.
+	// afterSelect runs a test callback once after a matching SELECT query to inject a concurrent step.
 	afterSelect *afterSelect
 	// logged is what the router logged, for the lines a consent that ends otherwise leaves.
 	logged *lockedLog
