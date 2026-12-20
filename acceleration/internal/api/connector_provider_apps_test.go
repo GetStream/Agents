@@ -208,7 +208,7 @@ func (s *ConnectorProviderAppsSuite) TestMalformedAppIDOnUpdateDoesNotLeakDeploy
 
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
-	// We use a valid public HTTPS URL so badAppID reaches applyProviderAppManifest and url.Parse rejects "%zz".
+	// We use a valid public HTTPS URL so badAppID reaches applyProviderAppManifest and parseBaseURL rejects "%".
 	s.router.publicURL = "https://internal.corp:8443/prefix"
 
 	status, body := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
