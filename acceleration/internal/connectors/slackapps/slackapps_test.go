@@ -1078,3 +1078,25 @@ func (s *SlackAppsSuite) TestURLErrorHostCutStopsAtRuneBoundary() {
 	s.Require().ErrorAs(err, &ue)
 	s.Equal("https://"+strings.Repeat("a", quote.Limit-len("https://")-1), ue.URL)
 }
+
+func (s *SlackAppsSuite) TestRequestBuildErrorRedactsEchoedRefreshToken() {
+	refresh := "%yy"
+	client := s.clientWith(http.DefaultClient, "https://slack.example/%yy/")
+
+	_, err := client.Rotate(s.ctx, refresh)
+
+	s.Equal(`slackapps: tooling.tokens.rotate: parse "<url>": invalid URL escape "[redacted]"`, err.Error())
+	s.assertNotExposed(err, refresh)
+}
+
+func (s *SlackAppsSuite) TestRoundTripErrorRedactsEchoedRefreshToken() {
+	refresh := "test-roundtrip-refresh"
+	httpClient := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("echo " + refresh)
+	})}
+
+	_, err := s.clientWith(httpClient, "https://slack.example/api/").Rotate(s.ctx, refresh)
+
+	s.Equal(`slackapps: tooling.tokens.rotate: Post "https://slack.example": echo [redacted]`, err.Error())
+	s.assertNotExposed(err, refresh)
+}
