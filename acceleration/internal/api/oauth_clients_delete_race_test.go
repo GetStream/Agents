@@ -1514,15 +1514,9 @@ func (s *AuthorizationsSuite) withCIMDScheme() *atomic.Int32 {
 	return fetches
 }
 
-func (s *AuthorizationsSuite) customDiscoveringConnector(registration core.ClientRegistrationMethod, revokeOnDelete bool) (string, *atomic.Int32) {
-	var fetches *atomic.Int32
-	if registration == core.ClientCIMD {
-		fetches = s.withCIMDScheme()
-	} else {
-		s.provider.Use(fakeprovider.OpenID)
-	}
+func (s *AuthorizationsSuite) reviseCustomDiscoveringConnector(id string, registration core.ClientRegistrationMethod, revokeOnDelete bool) {
 	custom := core.CustomConnector{
-		ID:             "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", ""),
+		ID:             id,
 		Name:           "Fake",
 		Endpoint:       s.provider.URL + fakeprovider.PathMCP,
 		Schemes:        []string{oauth2code.Name},
@@ -1534,7 +1528,18 @@ func (s *AuthorizationsSuite) customDiscoveringConnector(registration core.Clien
 	s.Require().NoError(err)
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
-	return custom.ID, fetches
+}
+
+func (s *AuthorizationsSuite) customDiscoveringConnector(registration core.ClientRegistrationMethod, revokeOnDelete bool) (string, *atomic.Int32) {
+	var fetches *atomic.Int32
+	if registration == core.ClientCIMD {
+		fetches = s.withCIMDScheme()
+	} else {
+		s.provider.Use(fakeprovider.OpenID)
+	}
+	id := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.reviseCustomDiscoveringConnector(id, registration, revokeOnDelete)
+	return id, fetches
 }
 
 func (s *AuthorizationsSuite) assertStoredClientRegistration(id string, want core.ClientRegistrationMethod) {
@@ -1782,4 +1787,47 @@ func (s *AuthorizationsSuite) TestDCRConsentErrorOrInvalidCodeDoesNotTakeOAuthCl
 	qDup["code"] = []string{"first", "second"}
 	dupCB.RawQuery = qDup.Encode()
 	s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(bDup, dupCB))
+}
+
+func (s *AuthorizationsSuite) TestForcedConnectorDeleteBlocksConcurrentRev1DCRConsentAfterRev2DisablesRevokeOnDelete() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, true)
+	existing := s.appConnection(connector)
+	s.connect(existing)
+	pending := s.appConnection(connector)
+	b, callback := s.startedCallback(pending)
+	s.reviseCustomDiscoveringConnector(connector, core.ClientDCR, false)
+	beforeRevoke, beforeToken := s.provider.Hits(fakeprovider.PathRevoke), s.provider.Hits(fakeprovider.PathToken)
+	entered, unblock := s.pauseFirstRevoke()
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() { deleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
+	awaitWithin(s, entered, "forced delete did not enter revoke")
+	consentDone := make(chan string, 1)
+	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
+	s.awaitOAuthClientWaiter(connector)
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	unblock()
+
+	answer := awaitWithin(s, deleted, "forced delete did not finish after releasing revoke")
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(s.landing(pending, consentFailed), awaitWithin(s, consentDone, "consent did not finish after releasing revoke"))
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	s.assertConsentConnectionReadLogged(pending, connector, "INFO")
+	s.assertConnectorDeleted(connector, []string{existing, pending})
+}
+
+func (s *AuthorizationsSuite) TestRev1DCRConsentWithoutRevokeOnDeleteSkipsOAuthClientLockAfterRev2EnablesIt() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, false)
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	s.reviseCustomDiscoveringConnector(connector, core.ClientDCR, true)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	s.Equal(s.landing(id, consentConnected), s.finishCallbackWithin(b, callback))
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Equal(core.ClientDCR, stored.Client.Registration)
+	s.Equal(1, stored.DefinitionRevision)
 }
