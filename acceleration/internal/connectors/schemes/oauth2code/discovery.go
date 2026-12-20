@@ -367,10 +367,9 @@ func (e *cutAnswer) LoggedText() string {
 
 func (e *cutAnswer) Unwrap() []error { return []error{e.cause, e.err} }
 
-// sentValue is a resource or issuer a server's metadata named, as a discovery error repeats
-// it: its scheme and host cut to quote.Limit, or "<not an absolute URL>". The server writes
-// it, as long as the 1 MiB response, and a path or a value without a scheme, such as
-// host/mcp/s/<token>/mcp, can carry a token core.KeepHosts does not find.
+// sentValue reduces a resource or issuer value to scheme://host (capped at quote.Limit) or
+// "<not an absolute URL>" for discovery and id_token issuer errors, because untrusted
+// metadata and id_token claims can embed tokens in paths, queries, unsafe hosts, or non-URL strings.
 func sentValue(value string) string {
 	return core.HostOnlyURLOr(value, "<not an absolute URL>")
 }
