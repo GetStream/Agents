@@ -158,7 +158,8 @@ func (s *Scheme) tokenPost(ctx context.Context, endpoint string, form url.Values
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) }})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		// The request error quotes the endpoint URL, so hostsLogged redacts it and errNotSent marks the request as not sent.
+		// hostsLogged redacts the endpoint URL because the request error quotes that URL.
+		// errNotSent marks that nothing reached the wire.
 		return nil, nil, &hostsLogged{fmt.Errorf("%w: %w", errNotSent, err)}
 	}
 	if basic {

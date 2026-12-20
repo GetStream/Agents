@@ -85,10 +85,20 @@ func (s *IDTokenSuite) TestMismatchedIDTokenRedactsAndBoundsIssuerValues() {
 		"opaqueIssuer":     {"https://attacker.example/s/secret", "data:text/plain;base64,secret", `oauth2code: id_token iss "https://attacker.example" is not the issuer "<not an absolute URL>"`},
 		"relativeISS":      {"//attacker.example/s/secret", "issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "<not an absolute URL>"`},
 		"oversized":        {longISS + "/s/secret", longIssuer + "/s/secret", fmt.Sprintf(`oauth2code: id_token iss %q is not the issuer %q`, longISS[:quote.Limit], longIssuer[:quote.Limit])},
+		"ipv6ZoneISS":      {"https://[fe80::1%25idt-zone]/p", "https://issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "https://issuer.example"`},
+		"percentISS":       {"https://idt.example%25secret/p", "https://issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "https://issuer.example"`},
+		"quoteISS":         {`https://idt"secret.example/p`, "https://issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "https://issuer.example"`},
+		"nbspISS":          {"https://idt.example\u00a0secret/p", "https://issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "https://issuer.example"`},
+		"lineSepISS":       {"https://idt.example\u2028secret/p", "https://issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "https://issuer.example"`},
+		"zwspISS":          {"https://idt.example\u200bsecret/p", "https://issuer.example/s/secret", `oauth2code: id_token iss "<not an absolute URL>" is not the issuer "https://issuer.example"`},
 	} {
 		err := checkIDToken(s.token(map[string]any{"iss": tc.iss, "aud": "client", "exp": s.now.Unix() + 60}), tc.issuer, "client", s.now)
 		s.EqualError(err, tc.want, name)
 	}
+	// Go's url.Parse already rejects raw backslashes and ASCII spaces outside IPv6 zones; pin the guard directly too.
+	s.True(hasUnsafeHost(`bad\idt`))
+	s.True(hasUnsafeHost("bad idt"))
+	s.False(hasUnsafeHost("idt.example:8443"))
 }
 
 func (s *IDTokenSuite) TestInvalidRequestURLsAreRedactedAndTokenPostIsNotSent() {
@@ -118,6 +128,12 @@ func (s *IDTokenSuite) TestCutAnswerAndCutRegistrationRedactNestedURLErrors() {
 		answer: &readError{cause: &url.Error{Op: "Get", URL: "//host/path?tok=ans-secret", Err: io.EOF}},
 	}}
 	s.Equal(`the provider did not register an OAuth client: Post "<url>": context canceled: the router cannot read the answer of the provider: Get "<url>": EOF`, core.LoggedError(cutReg))
+
+	cutRegRawAnswer := &hostsLogged{&cutRegistration{
+		error:  fmt.Errorf("%w: %w", ErrRegistration, &url.Error{Op: "Post", URL: "/reg-raw?tok=reg-secret", Err: context.Canceled}),
+		answer: &url.Error{Op: "Get", URL: "/ans?tok=ans-secret", Err: io.EOF},
+	}}
+	s.Equal(`the provider did not register an OAuth client: Post "<url>": context canceled: Get "<url>": EOF`, core.LoggedError(cutRegRawAnswer))
 }
 
 // token is a token response whose id_token carries claims, with an empty signature.
