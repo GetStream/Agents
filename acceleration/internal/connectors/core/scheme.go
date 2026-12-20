@@ -379,6 +379,7 @@ func hostOnlyURL(raw string) string {
 	return HostOnlyURLOr(raw, "<url>")
 }
 
+// hasUnsafeHost rejects %, ", \, spaces, and non-printable runes because parsed hosts can carry decoded IPv6 zones, quote escapes, or invisible separators.
 func hasUnsafeHost(host string) bool {
 	for _, r := range host {
 		if r == '%' || r == '"' || r == '\\' || !unicode.IsPrint(r) || unicode.IsSpace(r) {
