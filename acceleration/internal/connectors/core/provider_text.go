@@ -80,7 +80,7 @@ func LoggedBody(body string) string {
 	return quote.CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
 }
 
-// anyURL matches literal, JSON-escaped, or %3A%2F%2F URLs and digit-leading schemes for KeepHosts.
+// anyURL matches literal, JSON-escaped, or percent-encoded (including mixed) separators and digit-only schemes.
 // Matching stops at ASCII whitespace or an unescaped quote because error strings escape \" and \\.
 var anyURL = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)(?::|%3a)(?:\\?/|%2f){2}(?:\\[^\s]|[^\s"\\])+`)
 
@@ -104,6 +104,7 @@ func KeepHosts(text string) string {
 func origin(raw string) string {
 	normalized := unescapeSlashes(raw)
 	if hasPercentEncodedSeparator(normalized) {
+		// Validate every percent escape before decoding only structural delimiters.
 		if _, err := url.PathUnescape(normalized); err != nil {
 			return redactedURL
 		}
@@ -182,8 +183,8 @@ func unescapeSlashes(raw string) string {
 	return b.String()
 }
 
-// hasPercentEncodedSeparator reports whether raw uses %3A or %2F after unescapeSlashes, because
-// literal :// URLs must not have percent escapes decoded before url.Parse.
+// hasPercentEncodedSeparator reports whether raw's scheme separator uses %3A or %2F after
+// unescapeSlashes, because literal :// URLs must not have percent escapes decoded before url.Parse.
 func hasPercentEncodedSeparator(raw string) bool {
 	i := strings.IndexAny(raw, ":%")
 	return i >= 0 && !strings.HasPrefix(raw[i+1:], "//")
