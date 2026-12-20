@@ -1083,8 +1083,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	// We take a shared lock on 846 so deletes wait for consents on customer clients and revoke_on_delete custom connectors.
-	// Callbacks with an error or without one non-empty code skip the lock since they never exchange a code.
+	// We take the shared OAuth client lock so deletes wait for consents on customer clients and
+	// revoke_on_delete custom connectors. Callbacks with an error or without a single non-empty
+	// code skip the lock because they never exchange a code.
 	var outcome string
 	var previous core.CredentialState
 	var credentials core.StoredCredentials
@@ -1097,8 +1098,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		lockCtx, cancelLock := context.WithTimeout(ctx, s.oauthClientLockWait())
 		defer cancelLock()
 		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
-			// We re-read the connection inside lock 846 because a forced delete can remove it while a
-			// DCR or CIMD consent waits. oauth2code does not query Postgres for those clients.
+			// We re-read the connection inside the OAuth client lock because a forced delete can
+			// remove the connection while a DCR or CIMD consent waits. For those clients,
+			// oauth2code does not query Postgres before calling /token.
 			if _, getErr := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID); getErr != nil {
 				if errors.Is(getErr, store.ErrNoConnectorConnection) {
 					s.logger.InfoContext(ctx, consentConnectionReadLog, "app_id", row.CustomerID,
