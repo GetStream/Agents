@@ -422,14 +422,8 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 	return nil, apiErr
 }
 
-// revokeClientGrants revokes at the provider the grants the app's own client for the connector
-// issued, for a manifest that opts in (revocableGrants). It runs before the client goes, since
-// the revoke authenticates with its secret (oauth2code's clientSecret answers ClientRemovedError
-// once it is gone). The connections stay, as the delete leaves them: they need a reconnect, and
-// the agent configs that bind them still name them. It returns the read customer record, the
-// connections whose grants were revoked, their read credential states so the caller marks them
-// after releasing lock 846, and whether it started revoking any grant. When no row exists or the
-// row belongs to another registration, it returns a zero record.
+// revokeClientGrants revokes opted-in grants before deleting the customer client, since revocation
+// uses the client's secret. It returns a zero record when no customer row exists.
 func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID string, deadline time.Time) (store.ConnectorOAuthClient, []store.ConnectorConnection, map[string]core.CredentialState, bool, error) {
 	record, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
