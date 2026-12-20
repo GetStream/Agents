@@ -169,7 +169,7 @@ func parseBaseURL(raw string, httpsOnly bool) (*url.URL, bool) {
 		return nil, false
 	}
 	for _, r := range raw {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.IsSpace(r) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			return nil, false
 		}
 	}

@@ -94,6 +94,11 @@ func (s *MissingOAuthClientSuite) TestPublicURLHelpersKeepLocalHTTPAndRejectUnsa
 		req.Header.Set("Origin", "https://router.example")
 		(&Server{store: &store.Store{}, connectorSecrets: &auth.Sealer{}, publicURL: bad}).handOffConnectorLaunch(rec, req)
 		s.Equal(http.StatusForbidden, rec.Code, bad)
+
+		noOriginRec := httptest.NewRecorder()
+		noOriginReq := httptest.NewRequest(http.MethodPost, "/", nil)
+		(&Server{store: &store.Store{}, connectorSecrets: &auth.Sealer{}, publicURL: bad}).handOffConnectorLaunch(noOriginRec, noOriginReq)
+		s.Equal(http.StatusForbidden, noOriginRec.Code, bad)
 	}
 }
 
