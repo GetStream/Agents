@@ -1607,7 +1607,7 @@ func (s *AuthorizationsSuite) assertForcedDeleteBlocksConcurrentDiscoveringConse
 	s.Equal(s.landing(pending, consentFailed), awaitWithin(s, consentDone, "consent did not finish after releasing revoke"))
 	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
-	s.Len(s.logged.lines("could not read the connection a consent finished for", pending), 1)
+	s.Len(s.logged.lines(consentConnectionReadLog, pending), 1)
 	s.assertConnectorDeleted(connector, []string{existing, pending})
 }
 
@@ -1641,7 +1641,7 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteWithZeroGrantsBlocksConcu
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(s.landing(pending, consentFailed), awaitWithin(s, consentDone, "consent did not finish after releasing definition lock"))
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
-	s.Len(s.logged.lines("could not read the connection a consent finished for", pending), 1)
+	s.Len(s.logged.lines(consentConnectionReadLog, pending), 1)
 	s.assertConnectorDeleted(connector, []string{pending})
 }
 
