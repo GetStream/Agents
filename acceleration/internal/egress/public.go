@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -128,6 +129,56 @@ func ValidatePublicHTTPSURL(ctx context.Context, raw string) error {
 // may be http and carry a query or fragment; its host passes the same checks.
 func ValidatePublicPageURL(ctx context.Context, raw string) error {
 	return defaultPolicy.validatePage(ctx, raw)
+}
+
+// ValidBaseURL reports whether raw is a lowercase http or https base URL with a host and valid port,
+// and without userinfo, query, fragment, backslash, or invalid UTF-8. It performs no DNS lookup.
+func ValidBaseURL(raw string) bool {
+	_, ok := parseBaseURL(raw, false)
+	return ok
+}
+
+// ValidHTTPSBaseURL reports whether raw is a lowercase https base URL matching ValidBaseURL.
+// It performs no DNS lookup.
+func ValidHTTPSBaseURL(raw string) bool {
+	_, ok := parseBaseURL(raw, true)
+	return ok
+}
+
+// ValidPublicHTTPSBaseURL reports whether raw is a lowercase https base URL whose host is not
+// localhost or a non-public IP literal. It performs no DNS lookup.
+func ValidPublicHTTPSBaseURL(raw string) bool {
+	parsed, ok := parseBaseURL(raw, true)
+	if !ok || checkHost(parsed) != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	// We reject hosts containing "%" because url.Parse accepts forms like "https://foo%25bar" that netip.ParseAddr does not parse.
+	if strings.Contains(host, "%") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return isPublic(ip)
+	}
+	return true
+}
+
+// parseBaseURL checks the syntax of an http or https base URL without resolving DNS names.
+func parseBaseURL(raw string, httpsOnly bool) (*url.URL, bool) {
+	if !utf8.ValidString(raw) || strings.ContainsAny(raw, "?#\\") {
+		return nil, false
+	}
+	if !strings.HasPrefix(raw, "https://") && (httpsOnly || !strings.HasPrefix(raw, "http://")) {
+		return nil, false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" {
+		return nil, false
+	}
+	if _, err := port(parsed); err != nil {
+		return nil, false
+	}
+	return parsed, true
 }
 
 // NewClient is how connector traffic leaves the router. wrap adds what a scheme puts on

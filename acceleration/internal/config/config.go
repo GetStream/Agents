@@ -35,6 +35,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -1207,13 +1208,15 @@ func (c Config) validate() error {
 			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) takes no query or fragment, got %q", c.Agent.AudioFloorURL)
 		}
 	}
+	if c.PublicURL != "" && !egress.ValidBaseURL(c.PublicURL) {
+		// The message omits the value because its user part can hold a password.
+		return errors.New("config: public_url (ROUTER_PUBLIC_URL) must be an http or https address " +
+			"with no user, query or fragment, such as https://router.example.com")
+	}
 	if c.RegionPublicURL != "" {
-		// Vendors are given this address with a path after it, so a query, fragment or user in
-		// it would end up in the middle of every callback URL. The message leaves the value out,
-		// since its user part can hold a password.
-		region, err := url.Parse(c.RegionPublicURL)
-		if err != nil || (region.Scheme != "http" && region.Scheme != "https") || region.Host == "" ||
-			region.User != nil || region.RawQuery != "" || region.Fragment != "" {
+		// Vendors receive this address with a path appended, so a user, query, or fragment
+		// would break every callback URL. The message omits the value because its user part can hold a password.
+		if !egress.ValidBaseURL(c.RegionPublicURL) {
 			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address " +
 				"with no user, query or fragment, such as https://region-1.router.example.com")
 		}
