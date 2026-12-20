@@ -79,16 +79,20 @@ func LoggedBody(body string) string {
 }
 
 // anyURL matches a scheme (including digit-leading ones) and a literal, JSON-escaped, or
-// percent-encoded separator up to ASCII whitespace or an unescaped quote, because error strings
-// escape inner quotes as \" and backslashes as \\.
+// percent-encoded "://" separator. It stops at ASCII whitespace or an unescaped quote because
+// error strings escape inner quotes as \" and backslashes as \\.
 var anyURL = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)(?::|%3a)(?:\\?/|%2f){2}(?:\\[^\s]|[^\s"\\])+`)
 
-// KeepHosts keeps every scheme:// URL (literal, JSON-escaped, or percent-encoded) to its decoded
-// scheme and host, because userinfo, paths, and queries can carry tokens. A URL that fails to
-// parse or has an empty, unsafe, or non-hostname host becomes "<url>". Opaque URIs without a
-// :// separator (literal or encoded, such as data:, javascript:, or mailto:) are left unchanged
-// in free-form text; structured URL values use HostOnlyURLOr. Matching stops at ASCII whitespace
-// or an unescaped quote, so a literal backslash before whitespace stays outside the URL.
+// redactedURL replaces any URL that fails decoding, parsing, or host validation.
+const redactedURL = "<url>"
+
+// KeepHosts reduces every scheme:// URL (literal, JSON-escaped, or percent-encoded) to its
+// decoded scheme and host, because userinfo, paths, and queries can carry tokens. A URL that
+// fails to parse or has an empty, unsafe, or non-hostname host becomes "<url>". Opaque URIs
+// without a :// separator (literal or encoded, such as data:, javascript:, or mailto:) stay
+// unchanged in free-form text; structured URL values use HostOnlyURLOr. Matching stops at
+// ASCII whitespace or an unescaped quote, so a literal backslash before whitespace stays
+// outside the URL.
 //
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is
 // `Post "https://crm.example": EOF`.
@@ -97,19 +101,19 @@ func KeepHosts(text string) string {
 }
 
 // origin returns raw's decoded scheme and host without userinfo, path, query, or fragment, or
-// "<url>" when normalization, parsing, or host validation fails.
+// "<url>" when decoding, parsing, or host validation fails.
 func origin(raw string) string {
 	normalized := unescapeSlashes(raw)
 	if hasPercentEncodedSeparator(normalized) {
 		decoded, err := url.PathUnescape(normalized)
 		if err != nil {
-			return "<url>"
+			return redactedURL
 		}
 		normalized = decoded
 	}
 	parsed, err := url.Parse(normalized)
 	if err != nil || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
-		return "<url>"
+		return redactedURL
 	}
 	return parsed.Scheme + "://" + parsed.Host
 }
