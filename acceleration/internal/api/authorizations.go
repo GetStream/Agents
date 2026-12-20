@@ -1037,7 +1037,10 @@ func (s *Server) endConsent(w http.ResponseWriter, r *http.Request, returnTo, co
 	http.Redirect(w, r, destination.String(), http.StatusFound)
 }
 
-const consentClientLockLog = "could not lock the connector's OAuth client for a consent"
+const (
+	consentClientLockLog     = "could not lock the connector's OAuth client for a consent"
+	consentConnectionReadLog = "could not read the connection a consent finished for"
+)
 
 // completeConsent exchanges the callback through the scheme and stores what it got, and
 // says how the consent ended.
@@ -1050,7 +1053,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	}
 	connection, err := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
 	if err != nil {
-		s.logger.Error("could not read the connection a consent finished for", "connection", row.ConnectionID,
+		s.logger.Error(consentConnectionReadLog, "connection", row.ConnectionID,
 			"connector", sealed.ConnectorID, "error", err)
 		return consentFailed
 	}
@@ -1099,7 +1102,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			var getErr error
 			connection, getErr = s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
 			if getErr != nil {
-				s.logger.Error("could not read the connection a consent finished for", "connection", row.ConnectionID,
+				s.logger.Error(consentConnectionReadLog, "connection", row.ConnectionID,
 					"connector", sealed.ConnectorID, "error", getErr)
 				outcome = consentFailed
 				return nil
