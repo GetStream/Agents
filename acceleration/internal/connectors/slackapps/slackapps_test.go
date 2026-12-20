@@ -470,7 +470,7 @@ func (s *SlackAppsSuite) TestLongURLErrorIsBoundedAcrossTheWholeMessage() {
 func (s *SlackAppsSuite) TestUnparseableRedirectLocationIsDropped() {
 	srv := s.redirectServer("/bad%zz?tok=opaque-tok-value")
 
-	_, err := s.clientWith(srv.Client(), srv.URL+"/api/").Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
+	_, err := s.clientWith(srv.Client(), srv.URL+"/unparseable-api-secret/").Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 
 	want := fmt.Sprintf(`slackapps: apps.manifest.create: Post %q: failed to parse Location header`, srv.URL)
 	s.Equal(want, err.Error())
@@ -478,17 +478,17 @@ func (s *SlackAppsSuite) TestUnparseableRedirectLocationIsDropped() {
 	s.Require().ErrorAs(err, &ue)
 	s.Equal(srv.URL, ue.URL)
 	s.Equal("failed to parse Location header", ue.Err.Error())
-	s.assertNotExposed(err, "bad%zz", "opaque-tok-value", "/api/")
+	s.assertNotExposed(err, "bad%zz", "opaque-tok-value", "/unparseable-api-secret/")
 }
 
 func (s *SlackAppsSuite) TestUnparseableFullRedirectLocationIsDropped() {
-	srv := s.redirectServer("https://user:pass@evil.example:badport/secret?tok=opaque-tok-value")
+	srv := s.redirectServer("https://user:pass@evil.example:badport/unparseable-host-secret?tok=opaque-tok-value")
 
 	_, err := s.clientWith(srv.Client(), srv.URL+"/api/").Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 
 	want := fmt.Sprintf(`slackapps: apps.manifest.create: Post %q: failed to parse Location header`, srv.URL)
 	s.Equal(want, err.Error())
-	s.assertNotExposed(err, "user:pass", "evil.example", "badport", "secret", "opaque-tok-value")
+	s.assertNotExposed(err, "user:pass", "evil.example", "badport", "unparseable-host-secret", "opaque-tok-value")
 }
 
 func (s *SlackAppsSuite) TestFollowedRedirectFailureDropsQueryPathAndFragment() {
@@ -499,13 +499,13 @@ func (s *SlackAppsSuite) TestFollowedRedirectFailureDropsQueryPathAndFragment() 
 		}
 	}))
 	s.T().Cleanup(target.Close)
-	srv := s.redirectServer(target.URL + "/hop/secret-path?tok=opaque-tok-value#secret-frag")
+	srv := s.redirectServer(target.URL + "/redirect-hop/secret-path?tok=opaque-tok-value#secret-frag")
 
 	_, err := s.clientWith(srv.Client(), srv.URL+"/api/").Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 
 	s.Require().Error(err)
 	s.Equal(fmt.Sprintf(`slackapps: apps.manifest.create: Post %q: EOF`, target.URL), err.Error())
-	s.assertNotExposed(err, "hop", "secret-path", "opaque-tok-value", "secret-frag")
+	s.assertNotExposed(err, "redirect-hop", "secret-path", "opaque-tok-value", "secret-frag")
 }
 
 func (s *SlackAppsSuite) TestRequestBuildErrorDropsURLDetails() {
@@ -535,7 +535,7 @@ func (s *SlackAppsSuite) TestTransportErrorWithEmptyURLStaysEmpty() {
 }
 
 func (s *SlackAppsSuite) TestBodyReadErrorDropsURLDetailsAndKeepsDeadline() {
-	readErr := &url.Error{Op: "Get", URL: "https://user:pass@read.example/cb?tok=opaque-tok-value#secret-frag", Err: context.DeadlineExceeded}
+	readErr := &url.Error{Op: "Get", URL: "https://user:pass@read.example/read-cb-secret?tok=opaque-tok-value#secret-frag", Err: context.DeadlineExceeded}
 	_, err := s.bodyErrClient(readErr).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 
 	s.Require().ErrorIs(err, context.DeadlineExceeded)
@@ -544,16 +544,16 @@ func (s *SlackAppsSuite) TestBodyReadErrorDropsURLDetailsAndKeepsDeadline() {
 	s.Require().ErrorAs(err, &ue)
 	s.Equal("https://read.example", ue.URL)
 	s.True(ue.Timeout())
-	s.assertNotExposed(err, "user:pass", "/cb", "opaque-tok-value", "secret-frag")
+	s.assertNotExposed(err, "user:pass", "/read-cb-secret", "opaque-tok-value", "secret-frag")
 }
 
 func (s *SlackAppsSuite) TestCanceledTransportErrorStillMatchesContextCanceled() {
-	readErr := &url.Error{Op: "Post", URL: "https://user:pass@slack.example/api/apps.manifest.create?tok=opaque-tok-value#secret-frag", Err: context.Canceled}
+	readErr := &url.Error{Op: "Post", URL: "https://user:pass@slack.example/canceled-api-secret/apps.manifest.create?tok=opaque-tok-value#secret-frag", Err: context.Canceled}
 	_, err := s.bodyErrClient(readErr).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 
 	s.Require().ErrorIs(err, context.Canceled)
 	s.Equal(`slackapps: apps.manifest.create: Post "https://slack.example": context canceled`, err.Error())
-	s.assertNotExposed(err, "user:pass", "/api/", "opaque-tok-value", "secret-frag")
+	s.assertNotExposed(err, "user:pass", "/canceled-api-secret/", "opaque-tok-value", "secret-frag")
 }
 
 func (s *SlackAppsSuite) TestNestedURLErrorScrubsEveryLevelAndKeepsCause() {
@@ -617,10 +617,10 @@ func (s *SlackAppsSuite) TestSlackErrorCutStopsAtRuneBoundary() {
 }
 
 func (s *SlackAppsSuite) TestURLInsideSlackErrorKeepsOnlySchemeAndHost() {
-	body := `{"ok":false,"error":"see https://user:pass@evil.example/cb?tok=opaque-tok#frag"}`
+	body := `{"ok":false,"error":"see https://user:pass@evil.example/slack-err-cb-secret?tok=opaque-tok#slack-err-frag"}`
 	_, err := s.jsonClient(http.StatusOK, body).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 	s.assertSlackCode(err, "see https://evil.example")
-	s.assertNotExposed(err, "user:pass", "/cb", "opaque-tok", "frag")
+	s.assertNotExposed(err, "user:pass", "/slack-err-cb-secret", "opaque-tok", "slack-err-frag")
 }
 
 func (s *SlackAppsSuite) TestUnparseableURLInsideSlackErrorBecomesPlaceholder() {
@@ -839,7 +839,7 @@ func (s *SlackAppsSuite) TestURLErrorOpRedactsEchoedRefreshToken() {
 func (s *SlackAppsSuite) TestJoinedErrorsPreserveAllSentinelsAndScrubDirtyURLs() {
 	joined := errors.Join(
 		context.DeadlineExceeded,
-		&url.Error{Op: "Post", URL: "https://user:pass@joined.example/p?tok=joined-tok", Err: egress.ErrNoPublicAddress},
+		&url.Error{Op: "Post", URL: "https://user:pass@joined.example/joined-secret-path?tok=joined-tok", Err: egress.ErrNoPublicAddress},
 	)
 
 	_, err := s.bodyErrClient(joined).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
@@ -849,14 +849,14 @@ func (s *SlackAppsSuite) TestJoinedErrorsPreserveAllSentinelsAndScrubDirtyURLs()
 	var ue *url.Error
 	s.Require().ErrorAs(err, &ue)
 	s.Equal("https://joined.example", ue.URL)
-	s.assertNotExposed(err, "user:pass", "joined-tok", "/p")
+	s.assertNotExposed(err, "user:pass", "joined-tok", "/joined-secret-path")
 }
 
 func (s *SlackAppsSuite) TestMultiWrappedFmtErrorsPreserveAllSentinelsAndScrubDirtyURLs() {
 	multi := fmt.Errorf(
 		"both: %w and %w",
 		context.Canceled,
-		&url.Error{Op: "Post", URL: "https://user:pass@multi.example/p?tok=multi-tok", Err: context.DeadlineExceeded},
+		&url.Error{Op: "Post", URL: "https://user:pass@multi.example/multi-secret-path?tok=multi-tok", Err: context.DeadlineExceeded},
 	)
 
 	_, err := s.bodyErrClient(multi).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
@@ -866,7 +866,7 @@ func (s *SlackAppsSuite) TestMultiWrappedFmtErrorsPreserveAllSentinelsAndScrubDi
 	var ue *url.Error
 	s.Require().ErrorAs(err, &ue)
 	s.Equal("https://multi.example", ue.URL)
-	s.assertNotExposed(err, "user:pass", "multi-tok", "/p")
+	s.assertNotExposed(err, "user:pass", "multi-tok", "/multi-secret-path")
 }
 
 func (s *SlackAppsSuite) TestCleanWrapperAroundDirtyURLErrorScrubsWrappedChild() {
@@ -1000,7 +1000,7 @@ func (s *SlackAppsSuite) TestURLErrorWithInvalidUTF8InHostReplacesURLWithPlaceho
 func (s *SlackAppsSuite) TestRedirectHostAtQuoteLimitIsKeptIntact() {
 	refused := errors.New("redirect refused")
 	host := strings.Repeat("a", quote.Limit-len("https://"))
-	srv := s.redirectServer("https://" + host + "/cb?tok=exact-tok")
+	srv := s.redirectServer("https://" + host + "/exact-limit-cb?tok=exact-tok")
 	httpClient := srv.Client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return refused }
 
@@ -1011,13 +1011,13 @@ func (s *SlackAppsSuite) TestRedirectHostAtQuoteLimitIsKeptIntact() {
 	s.Require().ErrorAs(err, &ue)
 	s.Equal("https://"+host, ue.URL)
 	s.Len(ue.URL, quote.Limit)
-	s.assertNotExposed(err, "exact-tok", "/cb")
+	s.assertNotExposed(err, "exact-tok", "/exact-limit-cb")
 }
 
 func (s *SlackAppsSuite) TestRedirectHostOverQuoteLimitIsBoundedToQuoteLimit() {
 	refused := errors.New("redirect refused")
 	host := strings.Repeat("a", quote.Limit-len("https://")+1)
-	srv := s.redirectServer("https://" + host + "/cb?tok=over-tok")
+	srv := s.redirectServer("https://" + host + "/over-limit-cb?tok=over-tok")
 	httpClient := srv.Client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return refused }
 
@@ -1028,7 +1028,7 @@ func (s *SlackAppsSuite) TestRedirectHostOverQuoteLimitIsBoundedToQuoteLimit() {
 	s.Require().ErrorAs(err, &ue)
 	s.Equal("https://"+host[:len(host)-1], ue.URL)
 	s.Len(ue.URL, quote.Limit)
-	s.assertNotExposed(err, "over-tok", "/cb")
+	s.assertNotExposed(err, "over-tok", "/over-limit-cb")
 }
 
 func (s *SlackAppsSuite) TestMultiUnwrapWithDirtyOuterTextAndCleanChildrenScrubsOuterText() {
