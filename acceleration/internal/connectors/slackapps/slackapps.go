@@ -308,6 +308,8 @@ func newCallError(method string, err error, secrets ...string) error {
 	})
 }
 
+// scrubError scrubs *url.Error fields behind errors.As while keeping Unwrap chains intact, since
+// callers like deleteOrphan log err directly and core.KeepHosts or core.LoggedMessage only return text.
 func scrubError(err error, secrets ...string) (error, bool) {
 	if err == nil {
 		return nil, false
