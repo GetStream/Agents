@@ -2139,6 +2139,10 @@ func (s *ManifestSuite) TestRenderAndHTTPSUnderRedactAndBoundURLs() {
 	}
 
 	qb := s.load("quickbooks")
+	checkRealm := func(name, value, want string) {
+		_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": value})
+		s.ErrorContains(err, fmt.Sprintf(`{metadata.realm_id}: %q has characters outside RFC 3986 unreserved`, want), name)
+	}
 	for name, tc := range map[string]struct {
 		value string
 		want  string
@@ -2154,8 +2158,33 @@ func (s *ManifestSuite) TestRenderAndHTTPSUnderRedactAndBoundURLs() {
 		"invalidParse":     {":bad", ":bad"},
 		"nonURLDiagnostic": {nonURLPlaceholder, nonURLPlaceholder},
 	} {
-		_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": tc.value})
-		s.ErrorContains(err, fmt.Sprintf(`{metadata.realm_id}: %q has characters outside RFC 3986 unreserved`, tc.want), name)
+		checkRealm(name, tc.value, tc.want)
+	}
+	for name, value := range map[string]string{
+		"singleSlashHTTPS":  "https:/evil.example/cb?tok=secret-val",
+		"singleSlashHTTP":   "http:/evil.example/cb?tok=secret-val",
+		"opaqueNullByte":    "data:text/plain;base64,secret-val\x00",
+		"opaqueNewline":     "mailto:user@example.com?tok=secret-val\n",
+		"schemeNullByte":    "https:evil.example/cb?tok=secret-val\x00",
+		"leadingSpacePath":  "   /cb?tok=secret-val",
+		"leadingSpaceSlash": "   https:/evil.example/cb?tok=secret-val",
+		"embeddedScheme":    "prefix https://evil.example/cb?tok=secret-val",
+		"mixedScheme":       "H2+.-:secret-val",
+		"upperScheme":       "A:secret-val",
+		"lowerUpperScheme":  "aB:secret-val",
+		"upperLowerScheme":  "Ab:secret-val",
+		"digitScheme":       "a9:secret-val",
+		"plusScheme":        "a+:secret-val",
+		"dotScheme":         "a.:secret-val",
+		"dashScheme":        "a-:secret-val",
+	} {
+		checkRealm(name, value, "<url>")
+	}
+	for name, value := range map[string]string{
+		"numericPrefixColon": "123:456",
+		"spacedPrefixColon":  "foo bar:baz",
+	} {
+		checkRealm(name, value, value)
 	}
 	longBad := strings.Repeat("!", quote.Limit+40)
 	_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": longBad})

@@ -1616,12 +1616,13 @@ func redactedNonUnreserved(value string) string {
 	return quote.Value(value)
 }
 
+// urlSchemePrefix matches the RFC 3986 section 3.1 scheme grammar, so opaque or single-slash
+// URIs are still redacted as URLs.
+var urlSchemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
 func isURLShaped(value string) bool {
-	if strings.Contains(value, "://") || strings.HasPrefix(value, "/") {
-		return true
-	}
-	parsed, err := url.Parse(value)
-	return err == nil && parsed.Opaque != ""
+	trimmed := strings.TrimSpace(value)
+	return strings.Contains(value, "://") || strings.HasPrefix(trimmed, "/") || urlSchemePrefix.MatchString(trimmed)
 }
 
 // aliasLine is the line of the first anchor or alias in a YAML tree, or 0 when there is none.
