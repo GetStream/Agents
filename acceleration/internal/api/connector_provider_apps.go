@@ -54,7 +54,7 @@ var errConfigTokenKeyUnavailable = unavailable("the router cannot read the store
 // the same app. A new name, as signingSecretSuffix is.
 const operatorAppIDSuffix = "_MCP_APP_ID"
 
-// providerAppsUnavailableMessage is the fixed answer when this deployment cannot create provider apps.
+// providerAppsUnavailableMessage is the fixed message for missing setup and URL errors so deployment URLs stay hidden.
 const providerAppsUnavailableMessage = "this deployment cannot create provider apps"
 
 // managedAppNotFound is the error for a connector that has no provider app the router created.
