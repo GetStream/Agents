@@ -1583,6 +1583,16 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteWaitsForInFlightCIMDConse
 	s.assertForcedDeleteWaitsForInFlightDiscoveringConsent(core.ClientCIMD)
 }
 
+func (s *AuthorizationsSuite) assertConsentConnectionReadLogged(id, connector, level string) {
+	lines := s.logged.lines(consentConnectionReadLog, id)
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level="+level)
+	s.Contains(lines[0], "app_id="+s.customerID())
+	s.Contains(lines[0], "connector="+connector)
+	s.Contains(lines[0], "error=")
+	s.Empty(s.logged.lines(consentClientLockLog, id))
+}
+
 func (s *AuthorizationsSuite) assertForcedDeleteBlocksConcurrentDiscoveringConsentMidRevoke(registration core.ClientRegistrationMethod) {
 	connector, _ := s.customDiscoveringConnector(registration, true)
 	existing := s.appConnection(connector)
@@ -1607,7 +1617,7 @@ func (s *AuthorizationsSuite) assertForcedDeleteBlocksConcurrentDiscoveringConse
 	s.Equal(s.landing(pending, consentFailed), awaitWithin(s, consentDone, "consent did not finish after releasing revoke"))
 	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
-	s.Len(s.logged.lines(consentConnectionReadLog, pending), 1)
+	s.assertConsentConnectionReadLogged(pending, connector, "INFO")
 	s.assertConnectorDeleted(connector, []string{existing, pending})
 }
 
@@ -1641,8 +1651,29 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteWithZeroGrantsBlocksConcu
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(s.landing(pending, consentFailed), awaitWithin(s, consentDone, "consent did not finish after releasing definition lock"))
 	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
-	s.Len(s.logged.lines(consentConnectionReadLog, pending), 1)
+	s.assertConsentConnectionReadLogged(pending, connector, "INFO")
 	s.assertConnectorDeleted(connector, []string{pending})
+}
+
+func (s *AuthorizationsSuite) TestDCRConsentLogsErrorWhenPostLockConnectionReadFails() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, true)
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	beforeToken := s.provider.Hits(fakeprovider.PathToken)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	consentDone := make(chan string, 1)
+	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
+	s.awaitOAuthClientWaiter(connector)
+	_, err := s.store.GlobalDB().NewRaw(`UPDATE connector_connections SET metadata = '"unreadable"'::jsonb WHERE id = ?`, id).Exec(s.T().Context())
+	s.Require().NoError(err)
+	release()
+
+	location := awaitWithin(s, consentDone, "consent did not finish after releasing OAuth client lock")
+	s.Equal(s.landing(id, consentFailed), location)
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	s.assertConsentConnectionReadLogged(id, connector, "ERROR")
 }
 
 func (s *AuthorizationsSuite) TestDCRConsentTimesOutWaitingForOAuthClientLock() {

@@ -1053,8 +1053,8 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	}
 	connection, err := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
 	if err != nil {
-		s.logger.Error(consentConnectionReadLog, "connection", row.ConnectionID,
-			"connector", sealed.ConnectorID, "error", err)
+		s.logger.ErrorContext(ctx, consentConnectionReadLog, "app_id", row.CustomerID,
+			"connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
 		return consentFailed
 	}
 	latest, err := s.store.ConnectorDefinitions.Latest(ctx, row.CustomerID, connection.ConnectorID)
@@ -1099,11 +1099,14 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
 			// We re-read the connection inside lock 846 because a forced delete can remove it while a
 			// DCR or CIMD consent waits. oauth2code does not query Postgres for those clients.
-			var getErr error
-			connection, getErr = s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
-			if getErr != nil {
-				s.logger.Error(consentConnectionReadLog, "connection", row.ConnectionID,
-					"connector", sealed.ConnectorID, "error", getErr)
+			if _, getErr := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID); getErr != nil {
+				if errors.Is(getErr, store.ErrNoConnectorConnection) {
+					s.logger.InfoContext(ctx, consentConnectionReadLog, "app_id", row.CustomerID,
+						"connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", getErr)
+				} else {
+					s.logger.ErrorContext(ctx, consentConnectionReadLog, "app_id", row.CustomerID,
+						"connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", getErr)
+				}
 				outcome = consentFailed
 				return nil
 			}
