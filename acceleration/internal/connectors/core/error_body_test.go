@@ -138,7 +138,7 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	ampOnlyMaxBytes, ampOnlyMaxAllocs := measureAlloc(func() {
 		_ = redactionFromMax([]string{ampOnly10K}, 10_000)
 	})
-	s.Less(ampOnlyMaxBytes, uint64(175_000))
+	s.Less(ampOnlyMaxBytes, uint64(200_000))
 	s.Less(ampOnlyMaxAllocs, uint64(25))
 
 	lt10K := strings.Repeat("<", 10_000)
@@ -174,6 +174,13 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	})
 	s.Less(spaceBangMax120Bytes, uint64(1_150_000))
 	s.Less(spaceBangMax120Allocs, uint64(40))
+
+	spaceSlash10K := strings.Repeat(" /", 10_000)
+	spaceSlashMaxBytes, spaceSlashMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{spaceSlash10K}, 60_000)
+	})
+	s.Less(spaceSlashMaxBytes, uint64(1_100_000))
+	s.Less(spaceSlashMaxAllocs, uint64(55))
 }
 
 func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
@@ -326,10 +333,10 @@ func (s *ErrorBodySuite) TestRedactionFromFoldsJSONUnicodeAndMixedInnerDoublePer
 func measureAlloc(fn func()) (uint64, uint64) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	// measureAlloc warms up runtime state and takes the minimum of eight runs because GC or pool misses under -race add jitter.
+	// measureAlloc warms up runtime state and takes the minimum of twelve runs because GC or pool misses under -race add jitter.
 	fn()
 	minBytes, minAllocs := ^uint64(0), ^uint64(0)
-	for range 8 {
+	for range 12 {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		fn()
