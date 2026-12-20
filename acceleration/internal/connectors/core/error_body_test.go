@@ -133,6 +133,47 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	})
 	s.Less(spaceCommaBytes, uint64(2_200_000))
 	s.Less(spaceCommaAllocs, uint64(55))
+
+	ampOnly10K := strings.Repeat("&", 10_000)
+	ampOnlyMaxBytes, ampOnlyMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{ampOnly10K}, 10_000)
+	})
+	s.Less(ampOnlyMaxBytes, uint64(175_000))
+	s.Less(ampOnlyMaxAllocs, uint64(25))
+
+	lt10K := strings.Repeat("<", 10_000)
+	ltMaxBytes, ltMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{lt10K}, 10_000)
+	})
+	s.Less(ltMaxBytes, uint64(175_000))
+	s.Less(ltMaxAllocs, uint64(25))
+
+	dq40K := strings.Repeat(`"`, 40_000)
+	dqMaxBytes, dqMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{dq40K}, 40_000)
+	})
+	s.Less(dqMaxBytes, uint64(450_000))
+	s.Less(dqMaxAllocs, uint64(25))
+
+	spaceAt40K := strings.Repeat(" ", 40_000) + "@"
+	spaceAtMaxBytes, spaceAtMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{spaceAt40K}, 40_003)
+	})
+	s.Less(spaceAtMaxBytes, uint64(400_000))
+	s.Less(spaceAtMaxAllocs, uint64(30))
+
+	spaceBang40K := strings.Repeat(" ", 40_000) + "!"
+	spaceBangMax40Bytes, spaceBangMax40Allocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{spaceBang40K}, 40_001)
+	})
+	s.Less(spaceBangMax40Bytes, uint64(200_000))
+	s.Less(spaceBangMax40Allocs, uint64(25))
+
+	spaceBangMax120Bytes, spaceBangMax120Allocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{spaceBang40K}, 120_001)
+	})
+	s.Less(spaceBangMax120Bytes, uint64(1_150_000))
+	s.Less(spaceBangMax120Allocs, uint64(40))
 }
 
 func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
@@ -199,6 +240,7 @@ func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
 	s.Equal("[redacted]", redactionFromMax([]string{"a b&c"}, 13).apply(`a%2520b&amp;c`, true))
 	s.Equal(`a%2520b\u0026c`, redactionFromMax([]string{"a b&c"}, 13).apply(`a%2520b\u0026c`, true))
 	s.Equal("[redacted]", redactionFromMax([]string{"a b&c"}, 14).apply(`a%2520b\u0026c`, true))
+	s.Equal("[redacted]", redactionFromMax([]string{"a b/c"}, 9).apply("a+b%252fc", true))
 }
 
 func (s *ErrorBodySuite) TestRedactionFromDeduplicatesFoldedPercentEscapes() {
@@ -243,6 +285,15 @@ func (s *ErrorBodySuite) TestRedactionFromCoversRFC3986EncodeURIComponentAndHTML
 		s.Equal("[redacted]", forms.apply(echoed, true), echoed)
 	}
 	s.Equal("[redacted]", redactionFrom([]string{"a>b"}).apply("a&gt;b", true))
+	s.Equal("[redacted]", redactionFrom([]string{"a<b"}).apply("a&lt;b", true))
+	s.Equal("[redacted]", redactionFrom([]string{"a!-_.~b/c"}).apply("a!-_.~b%2Fc", true))
+	for _, ch := range []string{"$", "+", ":", "=", "@"} {
+		rfcSecret := "a b" + ch + "c"
+		rfcForm := strings.ReplaceAll(url.QueryEscape(rfcSecret), "+", "%20")
+		rfcForms := redactionFrom([]string{rfcSecret})
+		s.Equal("[redacted]", rfcForms.apply(rfcForm, true), ch)
+		s.Equal("[redacted]", rfcForms.apply(url.QueryEscape(rfcForm), true), ch)
+	}
 }
 
 func (s *ErrorBodySuite) TestRedactionFromFoldsJSONUnicodeAndMixedInnerDoublePercentOnlyWhereAllowed() {
@@ -253,7 +304,14 @@ func (s *ErrorBodySuite) TestRedactionFromFoldsJSONUnicodeAndMixedInnerDoublePer
 	s.Equal("[redacted]", redactionFrom([]string{`a\u003cb`}).apply(`a\\u003cb`, true))
 	s.Equal(`a\\u003Cb`, redactionFrom([]string{`a\u003cb`}).apply(`a\\u003Cb`, true))
 	s.Equal(`a\u003Cb`, redactionFrom([]string{`a\u003cb`}).apply(`a\u003Cb`, true))
+	// Literal \u003g in input is JSON-escaped to \\u003g, so \\ skipping keeps G case-sensitive.
 	s.Equal(`a\u003G`, redactionFrom([]string{`a\u003g`}).apply(`a\u003G`, true))
+	s.Equal(`a\n003C`, redactionFrom([]string{"a\n003c"}).apply(`a\n003C`, true))
+	s.Equal("%25AB", redactionFrom([]string{"%25ab"}).apply("%25AB", true))
+	s.Equal("%20%25AB", redactionFrom([]string{" %ab"}).apply("%20%25AB", true))
+	s.Equal("a%26AB", redactionFrom([]string{"a&ab"}).apply("a%26AB", true))
+	s.Equal("a%20%25AB%26c", redactionFrom([]string{"a %ab&c"}).apply("a%20%25AB%26c", true))
+	s.Equal("a!%25AB", redactionFrom([]string{"a!%ab"}).apply("a!%25AB", true))
 	s.Equal("%25AB %2525AB", redactionFrom([]string{"%ab"}).apply("%25AB %2525AB", true))
 	s.Equal("[redacted] [redacted]", redactionFrom([]string{"%ab"}).apply("%25ab %2525ab", true))
 	s.Equal("[redacted] [redacted]", redactionFrom([]string{"a%2fb"}).apply("a%252fb a%25252fb", true))
@@ -265,10 +323,10 @@ func (s *ErrorBodySuite) TestRedactionFromFoldsJSONUnicodeAndMixedInnerDoublePer
 func measureAlloc(fn func()) (uint64, uint64) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	// measureAlloc warms up runtime state and takes the minimum of three runs because GC or pool misses under -race add jitter.
+	// measureAlloc warms up runtime state and takes the minimum of eight runs because GC or pool misses under -race add jitter.
 	fn()
 	minBytes, minAllocs := ^uint64(0), ^uint64(0)
-	for range 3 {
+	for range 8 {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		fn()
