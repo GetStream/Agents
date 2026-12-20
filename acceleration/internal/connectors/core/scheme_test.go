@@ -270,7 +270,7 @@ func (s *LoggedErrorHostsSuite) TestHostOnlyURLRejectsUnsafeHostRunes() {
 		err := fmt.Errorf("oauth2code: token: %w", hostsLoggedStub{&url.Error{Op: "Post", URL: raw, Err: errors.New("refused")}})
 		s.Equal(`oauth2code: token: Post "<url>": refused`, LoggedError(err), name)
 	}
-	// Go's url.Parse already rejects raw backslashes and ASCII spaces outside IPv6 zones; pin the guard directly too.
+	// We also call hasUnsafeHost directly because Go's url.Parse already rejects raw backslashes and ASCII spaces outside IPv6 zones.
 	s.True(hasUnsafeHost(`bad\host`))
 	s.True(hasUnsafeHost("bad host"))
 	s.False(hasUnsafeHost("api.example.com:8443"))
@@ -324,6 +324,6 @@ func (s *LoggedErrorHostsSuite) TestUnparseableLocationHeaderErrorIsCollapsed() 
 	exact := &url.Error{Op: "Post", URL: "https://idp.example/tok?secret=1", Err: errors.New("failed to parse Location header")}
 	s.Equal(`Post "https://idp.example": failed to parse Location header`, LoggedError(hostsLoggedStub{exact}))
 
-	noSpace := &url.Error{Op: "Post", URL: "https://idp.example/tok?secret=1", Err: errors.New("failed to parse Location headerX")}
+	noSpace := &url.Error{Op: "Post", URL: "https://idp.example/tok?secret=2", Err: errors.New("failed to parse Location headerX")}
 	s.Equal(`Post "https://idp.example": failed to parse Location headerX`, LoggedError(hostsLoggedStub{noSpace}))
 }
