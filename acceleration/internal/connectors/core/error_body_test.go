@@ -1,6 +1,8 @@
 package core
 
 import (
+	"fmt"
+	"html"
 	"net/url"
 	"runtime"
 	"runtime/debug"
@@ -18,9 +20,10 @@ func TestErrorBodySuite(t *testing.T) {
 	suite.Run(t, new(ErrorBodySuite))
 }
 
-func (s *ErrorBodySuite) TestPathEscapeOnlyLeavesAmpersandAmongJSONEscapedBytes() {
+func (s *ErrorBodySuite) TestPathEscapeByteTableAndEscapedCharacters() {
 	for b := range 256 {
-		escaped := url.PathEscape(string([]byte{byte(b)}))
+		raw := string([]byte{byte(b)})
+		escaped := url.PathEscape(raw)
 		for i := 0; i < len(escaped); i++ {
 			c := escaped[i]
 			s.GreaterOrEqual(c, byte(0x20), "byte 0x%02x produced control char", b)
@@ -33,6 +36,17 @@ func (s *ErrorBodySuite) TestPathEscapeOnlyLeavesAmpersandAmongJSONEscapedBytes(
 			} else {
 				s.Equal(escaped, form, "byte 0x%02x differed under jsonEscaped", b)
 			}
+		}
+		expectedLiteral := isUnreserved(byte(b)) || strings.IndexByte(pathEscapedExtras, byte(b)) >= 0
+		s.Equal(expectedLiteral, escaped == raw, "pathEscapedExtras byte 0x%02x", b)
+		s.Equal(len(escaped), pathEscapeLen(raw), "pathEscapeLen byte 0x%02x", b)
+		s.Equal(len(url.QueryEscape(raw)), queryEscapeLen(raw), "queryEscapeLen byte 0x%02x", b)
+		s.Equal(len(html4Replacer.Replace(raw)), htmlEscapedLen(raw, false), "htmlEscapedLen(false) byte 0x%02x", b)
+		s.Equal(len(html.EscapeString(raw)), htmlEscapedLen(raw, true), "htmlEscapedLen(true) byte 0x%02x", b)
+		if isECUnreserved(byte(b)) {
+			s.Equal(raw, encodeURIComponent(raw, 1), "encodeURIComponent literal byte 0x%02x", b)
+		} else {
+			s.Equal(fmt.Sprintf("%%%02X", b), encodeURIComponent(raw, 3), "encodeURIComponent escaped byte 0x%02x", b)
 		}
 	}
 }
@@ -105,6 +119,20 @@ func (s *ErrorBodySuite) TestRedactionFromLargeInputsAvoidsAmplification() {
 	})
 	s.Less(slashMaxBytes, uint64(105_000))
 	s.Less(slashMaxAllocs, uint64(26))
+
+	comma10K := strings.Repeat(",", 10_000)
+	commaMaxBytes, commaMaxAllocs := measureAlloc(func() {
+		_ = redactionFromMax([]string{comma10K}, 10_000)
+	})
+	s.Less(commaMaxBytes, uint64(65_000))
+	s.Less(commaMaxAllocs, uint64(24))
+
+	spaceComma10K := strings.Repeat(" ,", 10_000)
+	spaceCommaBytes, spaceCommaAllocs := measureAlloc(func() {
+		_ = redactionFrom([]string{spaceComma10K})
+	})
+	s.Less(spaceCommaBytes, uint64(2_200_000))
+	s.Less(spaceCommaAllocs, uint64(55))
 }
 
 func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {

@@ -144,7 +144,7 @@ type formKey struct {
 
 const (
 	// pathEscapedExtras are the bytes url.PathEscape leaves literal besides RFC 3986 unreserved bytes.
-	pathEscapedExtras = "$&+,:=@"
+	pathEscapedExtras = "$&+:=@"
 	// ecUnreservedExtras are the bytes JS encodeURIComponent leaves literal besides RFC 3986 unreserved bytes (ECMA-262).
 	ecUnreservedExtras = "!*'()"
 	htmlAmp            = "&amp;"
