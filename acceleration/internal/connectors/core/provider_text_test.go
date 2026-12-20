@@ -416,6 +416,10 @@ func (s *LoggedMessageSuite) TestKeepHostsDecodesJSONEscapedSlashes() {
 		core.KeepHosts("see https://evil.example/p?s=1\fnext"))
 	s.Equal("see https://evil.example\r\nnext",
 		core.KeepHosts("see https://evil.example/p?s=1\r\nnext"))
+	s.Equal(`<url>`,
+		core.KeepHosts(`https:\/\/evil.example%2Fcb?s=1`))
+	s.Equal(`https://evil.example`,
+		core.KeepHosts(`https:\/\/evil.example\/p?a=%zz`))
 }
 
 func (s *LoggedMessageSuite) TestKeepHostsDecodesPercentEncodedURLSeparators() {
@@ -516,6 +520,8 @@ func (s *LoggedMessageSuite) TestKeepHostsRejectsHostDelimitersUnsafeHostsAndEmp
 	for _, delim := range []string{"!", "$", "&", "'", "(", ")", "*", "+", ",", ";", "=", "<", ">", "]", "_", "~", "»", "’", "：", "／", "é"} {
 		s.Equal(`<url>`, core.KeepHosts("https://evil.example"+delim+"SECRET"), "delimiter %q", delim)
 	}
+	s.Equal(`<url>`, core.KeepHosts(`https://_evil.example/p?s=1`))
+	s.Equal(`<url>`, core.KeepHosts(`https://!SECRET`))
 	s.Equal(`<url>`, core.KeepHosts(`https%3A%2F%2Fevil.example%27SECRET`))
 	s.Equal(`<url>`, core.KeepHosts(`https://[fe80::1%25secret-zone]/p`))
 	s.Equal(`(<url>`, core.KeepHosts(`(https://evil.example)`))
@@ -536,6 +542,14 @@ func (s *LoggedMessageSuite) TestKeepHostsRedactsDigitLeadingSchemes() {
 	s.Equal(`<url>`, core.KeepHosts(`123:\/\/evil.example\/p?t=SECRET`))
 	s.Equal(`<url>`, core.KeepHosts(`123%3A%2F%2Fevil.example%2Fp%3Ft%3DSECRET`))
 	s.Equal(`<url>`, core.KeepHosts(`1.2+3-4://evil.example/p?t=SECRET`))
+	for _, raw := range []string{
+		`0://evil.example/p?t=SECRET`,
+		`9://evil.example/p?t=SECRET`,
+		`10://evil.example/p?t=SECRET`,
+		`19://evil.example/p?t=SECRET`,
+	} {
+		s.Equal(`<url>`, core.KeepHosts(raw), raw)
+	}
 }
 
 func (s *LoggedMessageSuite) TestKeepHostsLeavesOpaqueURIsAndNonURLSlashesUnchanged() {
