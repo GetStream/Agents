@@ -716,8 +716,8 @@ func providerAppManifestFailure(err error) error {
 		return invalidRequest(fmt.Sprintf("the value %q in allowed_ip_address_ranges is not an IP address or a CIDR range", quote.Value(invalidIP.Value)))
 	}
 	if tooManyEvents, ok := errors.AsType[*slackapps.TooManyEventsError](err); ok {
-		return invalidRequest(fmt.Sprintf("the connector with ID %q subscribes to %d events, more than Slack's limit of %d",
-			quote.Value(tooManyEvents.ConnectorID), tooManyEvents.Count, tooManyEvents.Limit))
+		return invalidRequest(fmt.Sprintf("the connector with ID %q subscribes to %d events, more than Slack's limit of %d: set %d or fewer in channel.subscriptions",
+			quote.Value(tooManyEvents.ConnectorID), tooManyEvents.Count, tooManyEvents.Limit, tooManyEvents.Limit))
 	}
 	switch {
 	case errors.Is(err, slackapps.ErrInvalidName):

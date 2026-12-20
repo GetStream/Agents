@@ -233,7 +233,7 @@ func (s *ConnectorProviderAppsSuite) TestConnectorWithMoreThanHundredEventsAnswe
 
 	status, body := s.serverClient.call(http.MethodPut, providerAppPath(id), s.withToken("Acme"))
 
-	s.assertInvalidRequestDetail(body, status, fmt.Sprintf("the connector with ID %q subscribes to 101 events, more than Slack's limit of 100", id))
+	s.assertInvalidRequestDetail(body, status, fmt.Sprintf("the connector with ID %q subscribes to 101 events, more than Slack's limit of 100: set 100 or fewer in channel.subscriptions", id))
 	s.NotContains(string(body), "slackapps:")
 }
 
@@ -254,9 +254,9 @@ func (s *ConnectorProviderAppsSuite) TestProviderAppManifestFailureMapsAndBounds
 
 func (s *ConnectorProviderAppsSuite) TestProviderAppManifestFailureMapsAndBoundsTooManyEvents() {
 	longID := strings.Repeat("c", quote.Limit+50)
-	s.Equal(invalidRequest(`the connector with ID "custom_bot" subscribes to 101 events, more than Slack's limit of 100`),
+	s.Equal(invalidRequest(`the connector with ID "custom_bot" subscribes to 101 events, more than Slack's limit of 100: set 100 or fewer in channel.subscriptions`),
 		providerAppManifestFailure(fmt.Errorf("wrap: %w", &slackapps.TooManyEventsError{ConnectorID: "custom_bot", Count: 101, Limit: 100})))
-	s.Equal(invalidRequest(fmt.Sprintf("the connector with ID %q subscribes to 101 events, more than Slack's limit of 100", longID[:quote.Limit])),
+	s.Equal(invalidRequest(fmt.Sprintf("the connector with ID %q subscribes to 101 events, more than Slack's limit of 100: set 100 or fewer in channel.subscriptions", longID[:quote.Limit])),
 		providerAppManifestFailure(&slackapps.TooManyEventsError{ConnectorID: longID, Count: 101, Limit: 100}))
 }
 
