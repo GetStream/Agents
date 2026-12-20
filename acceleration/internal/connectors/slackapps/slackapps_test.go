@@ -1100,3 +1100,11 @@ func (s *SlackAppsSuite) TestRoundTripErrorRedactsEchoedRefreshToken() {
 	s.Equal(`slackapps: tooling.tokens.rotate: Post "https://slack.example": echo [redacted]`, err.Error())
 	s.assertNotExposed(err, refresh)
 }
+
+func (s *SlackAppsSuite) TestLocationHeaderPrefixWithoutTrailingSpaceStaysUnchanged() {
+	readErr := errors.New("failed to parse Location header_extra /secret?tok=1")
+
+	_, err := s.bodyErrClient(readErr).Rotate(s.ctx, "test-location-prefix-refresh")
+
+	s.Equal("slackapps: tooling.tokens.rotate: failed to parse Location header_extra /secret?tok=1", err.Error())
+}
