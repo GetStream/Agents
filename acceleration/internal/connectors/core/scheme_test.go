@@ -255,15 +255,17 @@ func (s *LoggedErrorHostsSuite) TestNonAbsoluteOpaqueAndInvalidURLErrorsBecomePl
 	s.Equal(`Post "/other/cb?secret=tok": refused`, LoggedError(plain))
 }
 
+var unsafeHostTestCases = map[string]string{
+	"ipv6Zone":      "https://[fe80::1%25secret-zone]/p",
+	"percentInHost": "https://host.example%25secret/p",
+	"quoteInHost":   `https://evil"secret.example/p`,
+	"nbspInHost":    "https://host.example\u00a0secret/p",
+	"lineSepInHost": "https://host.example\u2028secret/p",
+	"zwspInHost":    "https://host.example\u200bsecret/p",
+}
+
 func (s *LoggedErrorHostsSuite) TestHostOnlyURLRejectsUnsafeHostRunes() {
-	for name, raw := range map[string]string{
-		"ipv6Zone":      "https://[fe80::1%25secret-zone]/p",
-		"percentInHost": "https://host.example%25secret/p",
-		"quoteInHost":   `https://evil"secret.example/p`,
-		"nbspInHost":    "https://host.example\u00a0secret/p",
-		"lineSepInHost": "https://host.example\u2028secret/p",
-		"zwspInHost":    "https://host.example\u200bsecret/p",
-	} {
+	for name, raw := range unsafeHostTestCases {
 		s.Equal("<url>", hostOnlyURL(raw), name)
 		err := fmt.Errorf("oauth2code: token: %w", hostsLoggedStub{&url.Error{Op: "Post", URL: raw, Err: errors.New("refused")}})
 		s.Equal(`oauth2code: token: Post "<url>": refused`, LoggedError(err), name)

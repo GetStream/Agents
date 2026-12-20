@@ -1537,7 +1537,7 @@ func (m Manifest) render(template string, inputs, metadata, extra map[string]str
 				return "", false, stack.Wrap(fmt.Errorf("{%s}: %w", name, err))
 			}
 		} else if !unreserved.MatchString(value) {
-			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q has characters outside RFC 3986 unreserved", name, quote.Value(KeepHosts(value))))
+			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q has characters outside RFC 3986 unreserved", name, redactedNonUnreserved(value)))
 		} else if isDotSegment(value) {
 			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q is a dot segment (RFC 3986 section 3.3), which removes part of the path", name, value))
 		}
@@ -1605,6 +1605,23 @@ func httpsUnder(value string, suffixes []string, keepPath bool) (string, error) 
 // is normalized (RFC 3986 section 5.2.4), so it would change which path a request hits.
 func isDotSegment(value string) bool {
 	return value == "." || value == ".."
+}
+
+// redactedNonUnreserved reduces URL-shaped values to scheme://host or "<url>" because
+// KeepHosts misses spaced hosts, relative paths, and opaque schemes.
+func redactedNonUnreserved(value string) string {
+	if isURLShaped(value) {
+		return hostOnlyURL(value)
+	}
+	return quote.Value(KeepHosts(value))
+}
+
+func isURLShaped(value string) bool {
+	if strings.Contains(value, "://") || strings.HasPrefix(value, "/") {
+		return true
+	}
+	parsed, err := url.Parse(value)
+	return err == nil && parsed.Opaque != ""
 }
 
 // aliasLine is the line of the first anchor or alias in a YAML tree, or 0 when there is none.

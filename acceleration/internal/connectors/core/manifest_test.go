@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -746,9 +747,11 @@ func (s *ManifestSuite) TestACallbackWithoutARequiredValueNamesTheRule() {
 	s.ErrorContains(err, "capture realm_id: callback_query has no realmId")
 }
 
+const nonURLPlaceholder = "1/../../other"
+
 func (s *ManifestSuite) TestACapturedValueCannotAddAPathSegment() {
-	_, err := s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": "1/../../other"})
-	s.ErrorContains(err, `{metadata.realm_id}: "1/../../other" has characters outside RFC 3986 unreserved`)
+	_, err := s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": nonURLPlaceholder})
+	s.ErrorContains(err, `{metadata.realm_id}: "`+nonURLPlaceholder+`" has characters outside RFC 3986 unreserved`)
 }
 
 // A dot segment is all unreserved characters, so it gets past the character check, and a
@@ -2095,35 +2098,67 @@ func (s *ManifestSuite) TestCredentialCheckRefusesAnEmptyQueryOrFragmentOrUserin
 }
 
 func (s *ManifestSuite) TestRenderAndHTTPSUnderRedactAndBoundURLs() {
-	longHost := "https://" + strings.Repeat("a", quote.Limit+40) + ".example"
+	longLabel := strings.Repeat("a", quote.Limit+40)
+	longHost := "https://" + longLabel + ".example"
+	longSF := "https://" + longLabel + ".salesforce.com"
+	validSFOrigin := "https://example-org.my.salesforce.com"
+	validSFID := "https://login.salesforce.com/id/1"
 	sf := s.load("salesforce")
 	resolved, err := sf.Resolve("oauth2_code", nil, nil)
 	s.Require().NoError(err)
 
-	for name, tc := range map[string]struct {
+	cases := map[string]struct {
 		instance string
 		id       string
 		want     string
 	}{
-		"invalidWithUserinfo": {"https://user:pass@example-org.my.salesforce.com:8443/p?tok=secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "https://example-org.my.salesforce.com:8443" is not an https URL without userinfo, port, query or fragment`},
-		"opaque":              {"data:text/plain;base64,secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
-		"schemeRelative":      {"//example-org.my.salesforce.com/p?tok=secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
-		"originWithPath":      {"https://example-org.my.salesforce.com/services/secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "https://example-org.my.salesforce.com" is not an https origin of a host alone`},
-		"dotSegment":          {"https://example-org.my.salesforce.com", "https://login.salesforce.com/id/../secret-val", `capture identity_url: "https://login.salesforce.com" has a dot segment in its path (RFC 3986 section 3.3)`},
-		"ipAddress":           {"https://example-org.my.salesforce.com", "https://127.0.0.1/id/secret-val", `capture identity_url: "https://127.0.0.1" is an IP address, not a host name`},
-		"wrongSuffix":         {"https://example-org.my.salesforce.com", "https://evil.example/id/secret-val", `capture identity_url: "https://evil.example" is not under [.salesforce.com]`},
-		"oversizedHost":       {"https://example-org.my.salesforce.com", longHost + "/id/secret-val", `capture identity_url: "` + longHost[:quote.Limit] + `" is not under [.salesforce.com]`},
-	} {
+		"invalidWithUserinfo": {"https://user:pass@example-org.my.salesforce.com:8443/p?tok=secret-val", validSFID, `capture instance_url: "https://example-org.my.salesforce.com:8443" is not an https URL without userinfo, port, query or fragment`},
+		"opaque":              {"data:text/plain;base64,secret-val", validSFID, `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
+		"schemeRelative":      {"//example-org.my.salesforce.com/p?tok=secret-val", validSFID, `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
+		"originWithPath":      {"https://example-org.my.salesforce.com/services/secret-val", validSFID, `capture instance_url: "https://example-org.my.salesforce.com" is not an https origin of a host alone`},
+		"originLong":          {longSF + "/services/secret-val", validSFID, `capture instance_url: "` + longSF[:quote.Limit] + `" is not an https origin of a host alone`},
+		"dotSegment":          {validSFOrigin, "https://login.salesforce.com/id/../secret-val", `capture identity_url: "https://login.salesforce.com" has a dot segment in its path (RFC 3986 section 3.3)`},
+		"dotLong":             {validSFOrigin, longSF + "/id/../secret-val", `capture identity_url: "` + longSF[:quote.Limit] + `" has a dot segment in its path (RFC 3986 section 3.3)`},
+		"ipAddress":           {validSFOrigin, "https://127.0.0.1/id/secret-val", `capture identity_url: "https://127.0.0.1" is an IP address, not a host name`},
+		"ipLongZone":          {validSFOrigin, "https://[fe80::1%25" + longLabel + "]", `capture identity_url: "<url>" is an IP address, not a host name`},
+		"wrongSuffix":         {validSFOrigin, "https://evil.example/id/secret-val", `capture identity_url: "https://evil.example" is not under [.salesforce.com]`},
+		"oversizedHost":       {validSFOrigin, longHost + "/id/secret-val", `capture identity_url: "` + longHost[:quote.Limit] + `" is not under [.salesforce.com]`},
+	}
+	for name, raw := range unsafeHostTestCases {
+		cases["unsafeHost_"+name] = struct {
+			instance string
+			id       string
+			want     string
+		}{raw, validSFID, `capture instance_url: "<url>" is not an https origin of a host alone`}
+	}
+	for name, tc := range cases {
 		token, err := json.Marshal(map[string]string{"instance_url": tc.instance, "id": tc.id})
 		s.Require().NoError(err, name)
 		_, err = resolved.Apply(nil, token)
 		s.EqualError(err, tc.want, name)
 	}
 
-	_, err = s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": "https://evil.example/cb?tok=secret-val"})
-	s.ErrorContains(err, `{metadata.realm_id}: "https://evil.example" has characters outside RFC 3986 unreserved`)
+	qb := s.load("quickbooks")
+	for name, tc := range map[string]struct {
+		value string
+		want  string
+	}{
+		"validURL":         {"https://evil.example/cb?tok=secret-val", "https://evil.example"},
+		"spacedQuery":      {"https://evil.example/cb?a=b c&tok=secret-val", "https://evil.example"},
+		"spacedHost":       {"https://bad host/cb?tok=secret-val", "<url>"},
+		"schemeRelative":   {"//evil.example/cb?tok=secret-val", "<url>"},
+		"relativePath":     {"/cb?tok=secret-val", "<url>"},
+		"opaqueURL":        {"data:text/plain;base64,qb-secret", "<url>"},
+		"ipv6ZoneURL":      {"https://[fe80::1%25qb-zone]/cb?tok=secret-val", "<url>"},
+		"nbspHostURL":      {"https://qb.example\u00a0secret/cb?tok=secret-val", "<url>"},
+		"invalidParse":     {":bad", ":bad"},
+		"nonURLDiagnostic": {nonURLPlaceholder, nonURLPlaceholder},
+	} {
+		_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": tc.value})
+		s.ErrorContains(err, fmt.Sprintf(`{metadata.realm_id}: %q has characters outside RFC 3986 unreserved`, tc.want), name)
+	}
 	longBad := strings.Repeat("!", quote.Limit+40)
-	_, err = s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": longBad})
+	_, err = qb.Resolve("oauth2_code", nil, map[string]string{"realm_id": longBad})
 	s.ErrorContains(err, `{metadata.realm_id}: "`+longBad[:quote.Limit]+`" has characters outside RFC 3986 unreserved`)
 
 	for name, tc := range map[string]struct {
@@ -2134,17 +2169,33 @@ func (s *ManifestSuite) TestRenderAndHTTPSUnderRedactAndBoundURLs() {
 			extra: "endpoints:\n  credential_check: https://user:pass@api.example.com/check/secret-path?tok=secret-val\n",
 			want:  `manifest "example": endpoints.credential_check: "https://api.example.com" is not an https URL without userinfo or fragment`,
 		},
+		"allowQueryUserinfoLong": {
+			extra: "endpoints:\n  credential_check: https://user:pass@" + longLabel + ".example/check\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.credential_check: %q is not an https URL without userinfo or fragment`, longHost[:quote.Limit]),
+		},
 		"noQueryUserinfo": {
 			extra: "endpoints:\n  token: https://user:pass@api.example.com/token/secret-path\n",
 			want:  `manifest "example": endpoints.token: "https://api.example.com" is not an https URL without userinfo, query or fragment`,
+		},
+		"noQueryUserinfoLong": {
+			extra: "endpoints:\n  token: https://user:pass@" + longLabel + ".example/token\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.token: %q is not an https URL without userinfo, query or fragment`, longHost[:quote.Limit]),
 		},
 		"allowQueryChanged": {
 			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'retailers?tok=secret-val'}\nendpoints:\n  credential_check: https://api.example.com/{path}?postal_code=94107\n",
 			want:  `manifest "example": endpoints.credential_check: "https://api.example.com" changed the template's query string`,
 		},
+		"allowQueryChangedSpaceAndLong": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'check a?tok=secret-val'}\nendpoints:\n  credential_check: " + longHost + "/{path}?postal_code=94107\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.credential_check: %q changed the template's query string`, longHost[:quote.Limit]),
+		},
 		"noQueryAdded": {
 			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'token?tok=secret-val'}\nendpoints:\n  token: https://api.example.com/{path}\n",
 			want:  `manifest "example": endpoints.token: "https://api.example.com" is not an https URL without userinfo, query or fragment`,
+		},
+		"noQueryAddedLong": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'token?tok=secret-val'}\nendpoints:\n  token: " + longHost + "/{path}\n",
+			want:  fmt.Sprintf(`manifest "example": endpoints.token: %q is not an https URL without userinfo, query or fragment`, longHost[:quote.Limit]),
 		},
 		"invalidRendered": {
 			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: '%zz?tok=secret-val'}\nendpoints:\n  token: https://api.example.com/{path}\n",
