@@ -134,7 +134,7 @@ type Template struct {
 	// subscriptions: the URL names the app id, which only apps.manifest.create returns.
 	RequestURL string
 	// AllowedIPAddressRanges restricts the app's tokens to these addresses or CIDR ranges,
-	// at most maxAllowedIPAddressRanges. Empty restricts nothing.
+	// at most MaxAllowedIPAddressRanges. Empty restricts nothing.
 	AllowedIPAddressRanges []string
 }
 
