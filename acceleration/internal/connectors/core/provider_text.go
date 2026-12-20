@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -77,13 +78,17 @@ func LoggedBody(body string) string {
 	return quote.CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
 }
 
-// anyURL matches a scheme:// URL up to whitespace or an unescaped quote, because quoted
-// error strings escape inner quotes as \" and backslashes as \\.
-var anyURL = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://(?:\\[^\s]|[^\s"\\])+`)
+// anyURL matches a scheme (including digit-leading ones) and a literal, JSON-escaped, or
+// percent-encoded separator up to ASCII whitespace or an unescaped quote, because error strings
+// escape inner quotes as \" and backslashes as \\.
+var anyURL = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)(?::|%3a)(?:\\?/|%2f){2}(?:\\[^\s]|[^\s"\\])+`)
 
-// KeepHosts is text with every scheme:// URL in it kept to its scheme and host, since a URL's
-// userinfo, path or query can carry a token. A URL that does not parse with a host becomes
-// "<url>".
+// KeepHosts keeps every scheme:// URL (literal, JSON-escaped, or percent-encoded) to its decoded
+// scheme and host, because userinfo, paths, and queries can carry tokens. A URL that fails to
+// parse or has an empty, unsafe, or non-hostname host becomes "<url>". Opaque URIs without a
+// :// separator (literal or encoded, such as data:, javascript:, or mailto:) are left unchanged
+// in free-form text; structured URL values use HostOnlyURLOr. Matching stops at ASCII whitespace
+// or an unescaped quote, so a literal backslash before whitespace stays outside the URL.
 //
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is
 // `Post "https://crm.example": EOF`.
@@ -91,14 +96,71 @@ func KeepHosts(text string) string {
 	return anyURL.ReplaceAllStringFunc(text, origin)
 }
 
-// origin is raw's scheme and host, without the userinfo, path, query or fragment it had;
-// "<url>" when raw does not parse as a URL with a host.
+// origin returns raw's decoded scheme and host without userinfo, path, query, or fragment, or
+// "<url>" when normalization, parsing, or host validation fails.
 func origin(raw string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" {
+	normalized := unescapeSlashes(raw)
+	if hasPercentEncodedSeparator(normalized) {
+		decoded, err := url.PathUnescape(normalized)
+		if err != nil {
+			return "<url>"
+		}
+		normalized = decoded
+	}
+	parsed, err := url.Parse(normalized)
+	if err != nil || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
 		return "<url>"
 	}
 	return parsed.Scheme + "://" + parsed.Host
+}
+
+// unescapeSlashes turns unescaped \/ pairs into / while leaving \\/ intact, so an escaped
+// backslash before a slash never turns into a valid host.
+func unescapeSlashes(raw string) string {
+	if !strings.Contains(raw, `\/`) {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' && i+1 < len(raw) {
+			if raw[i+1] == '/' {
+				b.WriteByte('/')
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte(raw[i+1])
+			}
+			i++
+			continue
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
+// hasPercentEncodedSeparator reports whether raw's scheme separator uses %3A or %2F after
+// unescapeSlashes turns unescaped \/ pairs into /.
+func hasPercentEncodedSeparator(raw string) bool {
+	i := strings.IndexAny(raw, ":%")
+	return i >= 0 && !strings.HasPrefix(raw[i+1:], "//")
+}
+
+// hasInvalidHostname rejects empty hostnames and non-IPv6 hosts with delimiter or non-ASCII
+// bytes that net/url.Parse accepts, such as RFC 3986 sub-delims, <, >, ], _, and ~.
+func hasInvalidHostname(host, hostname string) bool {
+	if hostname == "" {
+		return true
+	}
+	if strings.HasPrefix(host, "[") {
+		return false
+	}
+	for i := 0; i < len(hostname); i++ {
+		c := hostname[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.') {
+			return true
+		}
+	}
+	return false
 }
 
 // wholeRunes is text without the UTF-8 sequence its last bytes start and do not finish; text
