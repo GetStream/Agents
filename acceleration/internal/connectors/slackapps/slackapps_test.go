@@ -1057,3 +1057,13 @@ func (s *SlackAppsSuite) TestCleanURLErrorWrappingJoinedDirtyURLErrorScrubsInner
 	s.Require().ErrorIs(err, io.EOF)
 	s.assertNotExposed(err, "user:pass", "secret-path", "inner-tok")
 }
+
+func (s *SlackAppsSuite) TestLongURLErrorCutStopsAtRuneBoundary() {
+	prefix := `Post "https://slack.example": `
+	pad := strings.Repeat("x", core.DescriptionBytes-len(prefix)-1)
+	readErr := &url.Error{Op: "Post", URL: "https://slack.example/api/rotate", Err: errors.New(pad + "ééé")}
+
+	_, err := s.bodyErrClient(readErr).Rotate(s.ctx, "test-rune-cut-refresh")
+
+	s.Equal("slackapps: tooling.tokens.rotate: "+prefix+pad, err.Error())
+}
