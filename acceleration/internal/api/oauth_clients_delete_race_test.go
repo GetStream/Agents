@@ -166,6 +166,18 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithZeroGrantsPreservesRe
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 }
 
+func (s *AuthorizationsSuite) assertDeleteStopsWhenCallerHangsUp(connector string) {
+	s.T().Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.beforeQueryOnce(`DELETE FROM "connector_oauth_clients"`, cancel)
+
+	answer := s.serveDeleteAnswer(ctx, oauthClientPath(connector))
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+}
+
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithZeroGrantsPreservesRotatedClient() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	before := s.provider.Hits(fakeprovider.PathRevoke)
@@ -176,6 +188,16 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithZeroGrantsPreservesRo
 		s.assertClientSecretStored(connector, s.provider.ClientID, secret)
 	})
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+}
+
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithZeroGrantsStopsDeleteWhenCallerHangsUp() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.assertDeleteStopsWhenCallerHangsUp(connector)
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
 }
 
 func (s *AuthorizationsSuite) assertSwitchedAwayDeletePreservesPut(replacement ConnectorOAuthClientRequest, verify func(StoredConnectorOAuthClient)) {
@@ -246,6 +268,29 @@ func (s *AuthorizationsSuite) TestRemovingAProviderAppWithoutAClientPreservesRot
 		s.Equal(rotatedSigning, secret)
 	})
 	s.Zero(listQueries.Load())
+}
+
+func (s *AuthorizationsSuite) TestRemovingAProviderAppWithoutAClientStopsDeleteWhenCallerHangsUp() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	app := "line-" + s.utils.uuid()
+	signing := "whsec_" + s.utils.uuid()
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: signing}, nil))
+	var listQueries atomic.Int32
+	s.onQueryRead("cc.client_registration =", func(ctx context.Context) context.Context {
+		listQueries.Add(1)
+		return ctx
+	})
+
+	s.assertDeleteStopsWhenCallerHangsUp("linq")
+
+	s.Zero(listQueries.Load())
+	var got StoredConnectorOAuthClient
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath("linq"), nil, &got))
+	s.Equal(app, got.ProviderAppID)
+	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", app)
+	s.Require().NoError(err)
+	s.Equal(signing, secret)
 }
 
 func (s *AuthorizationsSuite) TestRemovingAMissingClientPreservesConcurrentInsertAndReturns404() {
