@@ -178,6 +178,14 @@ func (s *SlackAppsSuite) TestAnEmptyNameIsRefused() {
 	s.Equal("name must have 1 to 35 characters", err.Error())
 }
 
+func (s *SlackAppsSuite) TestANameAtSlacksLimitSucceeds() {
+	name := strings.Repeat("a", 35)
+	manifest, err := slackapps.ManifestFor(s.connector(), slackapps.Template{Name: name, RedirectURL: redirectURL})
+
+	s.Require().NoError(err)
+	s.Equal(name, manifest.DisplayInformation.Name)
+}
+
 func (s *SlackAppsSuite) TestMoreThanTenIPRangesAreRefused() {
 	ranges := make([]string, 11)
 	for i := range ranges {
@@ -190,6 +198,18 @@ func (s *SlackAppsSuite) TestMoreThanTenIPRangesAreRefused() {
 	s.Equal("allowed_ip_address_ranges must have 10 items or fewer", err.Error())
 }
 
+func (s *SlackAppsSuite) TestTenIPRangesSucceed() {
+	ranges := make([]string, 10)
+	for i := range ranges {
+		ranges[i] = fmt.Sprintf("203.0.113.%d/32", i)
+	}
+
+	manifest, err := slackapps.ManifestFor(s.connector(), slackapps.Template{Name: "Acme agent", RedirectURL: redirectURL, AllowedIPAddressRanges: ranges})
+
+	s.Require().NoError(err)
+	s.Equal(ranges, manifest.Settings.AllowedIPAddressRanges)
+}
+
 func (s *SlackAppsSuite) TestAnIPRangeThatIsNotOneIsRefused() {
 	_, err := slackapps.ManifestFor(s.connector(), slackapps.Template{Name: "Acme agent", RedirectURL: redirectURL, AllowedIPAddressRanges: []string{"router.example"}})
 
@@ -197,6 +217,13 @@ func (s *SlackAppsSuite) TestAnIPRangeThatIsNotOneIsRefused() {
 	s.Require().ErrorAs(err, &invalidIP)
 	s.Equal("router.example", invalidIP.Value)
 	s.Equal(`the value "router.example" in allowed_ip_address_ranges is not an IP address or a CIDR range`, err.Error())
+}
+
+func (s *SlackAppsSuite) TestInvalidIPRangeErrorBoundsLongValue() {
+	long := strings.Repeat("x", quote.Limit+50)
+	err := &slackapps.InvalidIPRangeError{Value: long}
+
+	s.Equal(fmt.Sprintf("the value %q in allowed_ip_address_ranges is not an IP address or a CIDR range", long[:quote.Limit]), err.Error())
 }
 
 func (s *SlackAppsSuite) TestAConnectorThatDoesNotAuthorizeAtSlackGetsNoSlackApp() {
@@ -251,7 +278,7 @@ func (s *SlackAppsSuite) assertInvalidManifestURL(tmpl slackapps.Template, forbi
 	_, err := slackapps.ManifestFor(s.connector(), tmpl)
 
 	s.Require().ErrorIs(err, slackapps.ErrInvalidURL)
-	s.Equal(slackapps.ErrInvalidURL.Error(), err.Error())
+	s.Equal("slackapps: URL is not an https URL", err.Error())
 	s.assertNotExposed(err, forbidden...)
 }
 
