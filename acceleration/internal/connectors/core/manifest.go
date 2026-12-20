@@ -1613,7 +1613,7 @@ func redactedNonUnreserved(value string) string {
 	if isURLShaped(value) {
 		return hostOnlyURL(value)
 	}
-	return quote.Value(KeepHosts(value))
+	return quote.Value(value)
 }
 
 func isURLShaped(value string) bool {
