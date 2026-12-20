@@ -22,6 +22,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -207,7 +208,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWhenAllConnectionsSwitche
 }
 
 func (s *AuthorizationsSuite) TestRemovingAProviderAppWithoutAClientPreservesReplacement() {
-	s.seedConnectors()
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: "line-" + s.utils.uuid(), SigningSecret: "whsec_" + s.utils.uuid()}, nil))
 	var listQueries atomic.Int32
@@ -227,7 +228,7 @@ func (s *AuthorizationsSuite) TestRemovingAProviderAppWithoutAClientPreservesRep
 }
 
 func (s *AuthorizationsSuite) TestRemovingAProviderAppWithoutAClientPreservesRotatedSigningSecret() {
-	s.seedConnectors()
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 	app := "line-" + s.utils.uuid()
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "whsec_" + s.utils.uuid()}, nil))
