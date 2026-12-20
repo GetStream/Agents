@@ -874,12 +874,13 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errNoAttempt)
 		return
 	}
-	if !egress.ValidBaseURL(s.publicURL) {
-		writeError(w, forbidden("the handoff must come from the launch page"))
-		return
+	var public string
+	var err error
+	valid := egress.ValidBaseURL(s.publicURL)
+	if valid {
+		public, err = parseOrigin(s.publicURL)
 	}
-	public, err := parseOrigin(s.publicURL)
-	if err != nil || r.Header.Get("Origin") != public {
+	if !valid || err != nil || r.Header.Get("Origin") != public {
 		writeError(w, forbidden("the handoff must come from the launch page"))
 		return
 	}
@@ -1555,13 +1556,14 @@ func authorizeState(authorizeURL string) (string, error) {
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
 func parseOrigin(raw string) (string, error) {
+	errInvalidOrigin := errors.New("api: not an http(s) URL with a host")
 	parsed, err := url.Parse(raw)
-	scheme := ""
-	if parsed != nil {
-		scheme = strings.ToLower(parsed.Scheme)
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" {
+		return "", errInvalidOrigin
 	}
-	if err != nil || parsed.User != nil || parsed.Hostname() == "" || (scheme != "http" && scheme != "https") {
-		return "", errors.New("api: not an http(s) URL with a host")
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errInvalidOrigin
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if strings.Contains(host, ":") {

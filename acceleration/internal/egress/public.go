@@ -180,7 +180,8 @@ func parseBaseURL(raw string, httpsOnly bool) (*url.URL, bool) {
 	_, rawPath, _ := strings.Cut(rest, "/")
 	if trimmedPath := strings.TrimRight(rawPath, "/"); trimmedPath != "" {
 		for _, seg := range strings.Split(trimmedPath, "/") {
-			if seg == "" || seg == "." || seg == ".." {
+			switch seg {
+			case "", ".", "..":
 				return nil, false
 			}
 		}
