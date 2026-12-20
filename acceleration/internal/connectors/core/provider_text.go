@@ -105,17 +105,58 @@ func KeepHosts(text string) string {
 func origin(raw string) string {
 	normalized := unescapeSlashes(raw)
 	if hasPercentEncodedSeparator(normalized) {
-		decoded, err := url.PathUnescape(normalized)
-		if err != nil {
+		if _, err := url.PathUnescape(normalized); err != nil {
 			return redactedURL
 		}
-		normalized = decoded
+		normalized = unescapeURLDelimiters(normalized)
 	}
 	parsed, err := url.Parse(normalized)
 	if err != nil || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
 		return redactedURL
 	}
 	return parsed.Scheme + "://" + parsed.Host
+}
+
+// unescapeURLDelimiters decodes only the seven RFC 3986 section 2.2 general delimiters so url.Parse
+// can split the URL while non-delimiter percent escapes in the host still fail validation.
+func unescapeURLDelimiters(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '%' && i+2 < len(raw) {
+			if delim, ok := unescapeURLDelimiter(raw[i+1], raw[i+2]); ok {
+				b.WriteByte(delim)
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
+func unescapeURLDelimiter(hi, lo byte) (byte, bool) {
+	if lo >= 'A' && lo <= 'F' {
+		lo += 'a' - 'A'
+	}
+	switch {
+	case hi == '3' && lo == 'a':
+		return ':', true
+	case hi == '2' && lo == 'f':
+		return '/', true
+	case hi == '3' && lo == 'f':
+		return '?', true
+	case hi == '2' && lo == '3':
+		return '#', true
+	case hi == '4' && lo == '0':
+		return '@', true
+	case hi == '5' && lo == 'b':
+		return '[', true
+	case hi == '5' && lo == 'd':
+		return ']', true
+	default:
+		return 0, false
+	}
 }
 
 // unescapeSlashes turns unescaped \/ pairs into / while leaving \\/ intact, so an escaped
