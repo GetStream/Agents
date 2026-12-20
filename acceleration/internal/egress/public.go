@@ -147,7 +147,7 @@ func ValidHTTPSBaseURL(raw string) bool {
 }
 
 // ValidPublicHTTPSBaseURL enforces ValidHTTPSBaseURL rules and rejects local or non-public hosts without DNS lookups.
-// ValidPublicHTTPSBaseURL rejects localhost, numeric non-IP hosts, and non-public IP literals.
+// ValidPublicHTTPSBaseURL rejects localhost, *.localhost subdomains, numeric non-IP hosts, trailing-dot numeric hosts, and non-public IP literals.
 func ValidPublicHTTPSBaseURL(raw string) bool {
 	parsed, ok := parseBaseURL(raw, true)
 	if !ok || checkHost(parsed) != nil {
