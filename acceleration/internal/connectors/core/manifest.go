@@ -1537,7 +1537,7 @@ func (m Manifest) render(template string, inputs, metadata, extra map[string]str
 				return "", false, stack.Wrap(fmt.Errorf("{%s}: %w", name, err))
 			}
 		} else if !unreserved.MatchString(value) {
-			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q has characters outside RFC 3986 unreserved", name, value))
+			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q has characters outside RFC 3986 unreserved", name, quote.Value(KeepHosts(value))))
 		} else if isDotSegment(value) {
 			return "", false, stack.Wrap(fmt.Errorf("{%s}: %q is a dot segment (RFC 3986 section 3.3), which removes part of the path", name, value))
 		}
@@ -1556,15 +1556,15 @@ func (m Manifest) render(template string, inputs, metadata, extra map[string]str
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
 		parsed.Fragment != "" || strings.Contains(rendered, "#") || parsed.ForceQuery {
 		if allowQuery {
-			return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo or fragment", rendered))
+			return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo or fragment", hostOnlyURL(rendered)))
 		}
-		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", rendered))
+		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", hostOnlyURL(rendered)))
 	}
 	if parsed.RawQuery != fixedQuery {
 		if allowQuery {
-			return "", false, stack.Wrap(fmt.Errorf("%q changed the template's query string", rendered))
+			return "", false, stack.Wrap(fmt.Errorf("%q changed the template's query string", hostOnlyURL(rendered)))
 		}
-		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", rendered))
+		return "", false, stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, query or fragment", hostOnlyURL(rendered)))
 	}
 	return rendered, true, nil
 }
@@ -1579,26 +1579,26 @@ func httpsUnder(value string, suffixes []string, keepPath bool) (string, error) 
 	if err != nil || parsed.Scheme != "https" || parsed.Opaque != "" || parsed.User != nil ||
 		parsed.Host == "" || parsed.Port() != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
 		strings.Contains(value, "#") {
-		return "", stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, port, query or fragment", value))
+		return "", stack.Wrap(fmt.Errorf("%q is not an https URL without userinfo, port, query or fragment", hostOnlyURL(value)))
 	}
 	path := strings.TrimSuffix(parsed.EscapedPath(), "/")
 	if !keepPath && path != "" {
-		return "", stack.Wrap(fmt.Errorf("%q is not an https origin of a host alone", value))
+		return "", stack.Wrap(fmt.Errorf("%q is not an https origin of a host alone", hostOnlyURL(value)))
 	}
 	// Checked on the decoded path, since %2e%2e is a dot segment too (RFC 3986 section 6.2.2.2).
 	if slices.ContainsFunc(strings.Split(parsed.Path, "/"), isDotSegment) {
-		return "", stack.Wrap(fmt.Errorf("%q has a dot segment in its path (RFC 3986 section 3.3)", value))
+		return "", stack.Wrap(fmt.Errorf("%q has a dot segment in its path (RFC 3986 section 3.3)", hostOnlyURL(value)))
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if _, err := netip.ParseAddr(host); err == nil {
-		return "", stack.Wrap(fmt.Errorf("%q is an IP address, not a host name", value))
+		return "", stack.Wrap(fmt.Errorf("%q is an IP address, not a host name", hostOnlyURL(value)))
 	}
 	for _, suffix := range suffixes {
 		if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
 			return "https://" + host + path, nil
 		}
 	}
-	return "", stack.Wrap(fmt.Errorf("%q is not under %v", value, suffixes))
+	return "", stack.Wrap(fmt.Errorf("%q is not under %v", hostOnlyURL(value), suffixes))
 }
 
 // isDotSegment is whether a value is a path segment that moves up or stays put when a path

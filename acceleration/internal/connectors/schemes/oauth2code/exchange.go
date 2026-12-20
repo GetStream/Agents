@@ -158,7 +158,8 @@ func (s *Scheme) tokenPost(ctx context.Context, endpoint string, form url.Values
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote.Store(true) }})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, nil, err
+		// The request error quotes the endpoint URL, so hostsLogged redacts it and errNotSent marks the request as not sent.
+		return nil, nil, &hostsLogged{fmt.Errorf("%w: %w", errNotSent, err)}
 	}
 	if basic {
 		// RFC 6749 section 2.3.1: id and secret are each form-urlencoded (Appendix B) before
@@ -265,7 +266,7 @@ func checkIDToken(t tokenResponse, issuer, clientID string, now time.Time) error
 		return fmt.Errorf("oauth2code: id_token payload: %w", err)
 	}
 	if iss, _ := claims["iss"].(string); iss != issuer {
-		return fmt.Errorf("oauth2code: id_token iss %q is not the issuer %q", iss, issuer)
+		return fmt.Errorf("oauth2code: id_token iss %q is not the issuer %q", sentValue(iss), sentValue(issuer))
 	}
 	var audience []string
 	switch aud := claims["aud"].(type) {

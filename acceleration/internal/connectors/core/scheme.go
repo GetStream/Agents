@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // Scheme is one way to acquire stored credentials, get an access credential from them, apply
@@ -341,7 +344,7 @@ type HostsLogged interface {
 // LoggedError is err as a log line has it: with why its endpoint was refused, when one was, and
 // that endpoint kept to its scheme and host. An error with text written for the log (LoggedText)
 // is logged as that text alone, since its message can quote what a caller or a provider sent.
-// An error that wraps a HostsLogged is logged with every URL kept to its scheme and host.
+// An error that wraps a HostsLogged is logged with every URL kept to its scheme and host, or "<url>".
 func LoggedError(err error) string {
 	var written interface{ LoggedText() string }
 	if errors.As(err, &written) && written.LoggedText() != "" {
@@ -351,7 +354,47 @@ func LoggedError(err error) string {
 		return KeepHosts(err.Error()) + ": " + refused.Err.Error()
 	}
 	if _, ok := errors.AsType[HostsLogged](err); ok {
-		return KeepHosts(err.Error())
+		return keepHostsInError(err)
 	}
 	return err.Error()
+}
+
+// net/http formats Location parse errors with %v, so errors.As cannot find the inner *url.Error.
+const unparseableLocation = "failed to parse Location header"
+
+// hostOnlyURL returns raw as scheme://host capped at quote.Limit, or "<url>" when it is opaque,
+// fails to parse, or has no scheme or host.
+func hostOnlyURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" {
+		return "<url>"
+	}
+	return quote.Value(parsed.Scheme + "://" + parsed.Host)
+}
+
+func keepHostsInError(err error) string {
+	return KeepHosts(replaceURLErrors(err.Error(), err))
+}
+
+func replaceURLErrors(text string, err error) string {
+	if u, ok := err.(*url.Error); ok {
+		var inner string
+		if u.Err != nil {
+			inner = replaceURLErrors(u.Err.Error(), u.Err)
+			if strings.HasPrefix(inner, unparseableLocation+" ") {
+				inner = unparseableLocation
+			}
+		}
+		sanitized := fmt.Sprintf("%s %q: %s", u.Op, hostOnlyURL(u.URL), inner)
+		return strings.ReplaceAll(text, u.Error(), sanitized)
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			text = replaceURLErrors(text, child)
+		}
+	case interface{ Unwrap() error }:
+		text = replaceURLErrors(text, wrapped.Unwrap())
+	}
+	return text
 }

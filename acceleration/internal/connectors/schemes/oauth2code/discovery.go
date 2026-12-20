@@ -362,7 +362,9 @@ type cutAnswer struct{ cause, err error }
 
 func (e *cutAnswer) Error() string { return e.cause.Error() + ": " + e.err.Error() }
 
-func (e *cutAnswer) LoggedText() string { return e.cause.Error() + ": " + core.LoggedError(e.err) }
+func (e *cutAnswer) LoggedText() string {
+	return e.cause.Error() + ": " + core.LoggedError(&hostsLogged{e.err})
+}
 
 func (e *cutAnswer) Unwrap() []error { return []error{e.cause, e.err} }
 
@@ -372,7 +374,7 @@ func (e *cutAnswer) Unwrap() []error { return []error{e.cause, e.err} }
 // host/mcp/s/<token>/mcp, can carry a token core.KeepHosts does not find.
 func sentValue(value string) string {
 	u, err := url.Parse(value)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" {
 		return "<not an absolute URL>"
 	}
 	return quote.Value(u.Scheme + "://" + u.Host)
@@ -429,7 +431,7 @@ type readError struct{ cause error }
 func (e *readError) Error() string { return "the router cannot read the answer of the provider" }
 
 func (e *readError) LoggedText() string {
-	return e.Error() + ": " + core.KeepHosts(core.LoggedError(e.cause))
+	return e.Error() + ": " + core.LoggedError(&hostsLogged{e.cause})
 }
 
 func (e *readError) Unwrap() error { return e.cause }

@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 type AccessCredentialSuite struct {
@@ -207,4 +210,80 @@ func (s *CredentialsShareTokenSuite) TestTokenSharerOverridesFallbackPayloadComp
 
 	s.True(CredentialsShareToken(schemes, StoredCredentials{Scheme: schemeMatch, Version: 1, Payload: payloadA}, StoredCredentials{Scheme: schemeMatch, Version: 1, Payload: payloadB}))
 	s.False(CredentialsShareToken(schemes, StoredCredentials{Scheme: schemeDiffer, Version: 1, Payload: payloadA}, StoredCredentials{Scheme: schemeDiffer, Version: 1, Payload: payloadA}))
+}
+
+type hostsLoggedStub struct{ error }
+
+func (e hostsLoggedStub) Unwrap() error      { return e.error }
+func (hostsLoggedStub) LoggedWithHostsOnly() {}
+
+type multiWrapStub struct {
+	msg  string
+	errs []error
+}
+
+func (e multiWrapStub) Error() string   { return e.msg }
+func (e multiWrapStub) Unwrap() []error { return e.errs }
+
+type LoggedErrorHostsSuite struct {
+	suite.Suite
+}
+
+func TestLoggedErrorHostsSuite(t *testing.T) {
+	suite.Run(t, new(LoggedErrorHostsSuite))
+}
+
+func (s *LoggedErrorHostsSuite) TestNonAbsoluteOpaqueAndInvalidURLErrorsBecomePlaceholderAndCapHost() {
+	longHost := "https://" + strings.Repeat("a", quote.Limit+40) + ".example"
+	for name, tc := range map[string]struct {
+		raw  string
+		want string
+	}{
+		"relative":       {"/other/cb?secret=tok", `Post "<url>": refused`},
+		"schemeRelative": {"//redir.example/cb?secret=tok", `Post "<url>": refused`},
+		"opaque":         {"data:text/plain;base64,secret-tok", `Post "<url>": refused`},
+		"opaqueScheme":   {"https:redir.example/cb?secret=tok", `Post "<url>": refused`},
+		"emptyHost":      {"file:///etc/passwd?secret=tok", `Post "<url>": refused`},
+		"spaceInHost":    {"https://redir.example 2&secret=tok", `Post "<url>": refused`},
+		"spaceInQuery":   {"https://redir.example/cb?a=b c&secret=tok", `Post "https://redir.example": refused`},
+		"oversizedHost":  {longHost + "/cb?secret=tok", fmt.Sprintf(`Post %q: refused`, longHost[:quote.Limit])},
+	} {
+		err := fmt.Errorf("oauth2code: token: %w", hostsLoggedStub{&url.Error{Op: "Post", URL: tc.raw, Err: errors.New("refused")}})
+		s.Equal("oauth2code: token: "+tc.want, LoggedError(err), name)
+	}
+	plain := &url.Error{Op: "Post", URL: "/other/cb?secret=tok", Err: errors.New("refused")}
+	s.Equal(`Post "/other/cb?secret=tok": refused`, LoggedError(plain))
+}
+
+func (s *LoggedErrorHostsSuite) TestNestedJoinedAndNilInnerURLErrorsAreRedacted() {
+	inner := &url.Error{Op: "Get", URL: "//inner.example/p?secret=inner-tok", Err: errors.New("eof")}
+	outer := &url.Error{Op: "Post", URL: "/outer?secret=outer-tok", Err: inner}
+	s.Equal(`Post "<url>": Get "<url>": eof`, LoggedError(hostsLoggedStub{outer}))
+
+	joined := errors.Join(
+		&url.Error{Op: "Get", URL: "/first?secret=1", Err: errors.New("one")},
+		&url.Error{Op: "Post", URL: "//second.example/p?secret=2", Err: errors.New("two")},
+	)
+	s.Equal("Get \"<url>\": one\nPost \"<url>\": two", LoggedError(hostsLoggedStub{joined}))
+
+	nilChild := multiWrapStub{msg: `Post "/child?secret=1": one`, errs: []error{nil, &url.Error{Op: "Post", URL: "/child?secret=1", Err: errors.New("one")}}}
+	s.Equal(`Post "<url>": one`, LoggedError(hostsLoggedStub{nilChild}))
+
+	nilInner := &url.Error{Op: "Post", URL: "/nil?secret=1"}
+	s.Equal(`Post "<url>": `, LoggedError(hostsLoggedStub{nilInner}))
+
+	prefixed := fmt.Errorf("GET https://a.example/p?secret=1: %w", hostsLoggedStub{fmt.Errorf("not sent: %w", inner)})
+	s.Equal(`GET https://a.example not sent: Get "<url>": eof`, LoggedError(prefixed))
+}
+
+func (s *LoggedErrorHostsSuite) TestUnparseableLocationHeaderErrorIsCollapsed() {
+	badLoc := &url.Error{
+		Op:  "Post",
+		URL: "https://idp.example/tok?secret=1",
+		Err: errors.New(`failed to parse Location header "https://redir.example 2&secret=tok": parse "https://redir.example 2&secret=tok": invalid character " " in host name`),
+	}
+	s.Equal(`Post "https://idp.example": failed to parse Location header`, LoggedError(hostsLoggedStub{badLoc}))
+
+	exact := &url.Error{Op: "Post", URL: "https://idp.example/tok?secret=1", Err: errors.New("failed to parse Location header")}
+	s.Equal(`Post "https://idp.example": failed to parse Location header`, LoggedError(hostsLoggedStub{exact}))
 }

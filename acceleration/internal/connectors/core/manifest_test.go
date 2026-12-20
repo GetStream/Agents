@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // ManifestSuite runs the manifest model against the 12 stress-test manifests in
@@ -2089,5 +2091,73 @@ func (s *ManifestSuite) TestCredentialCheckRefusesAnEmptyQueryOrFragmentOrUserin
 		_, err = viaVar.Resolve("oauth2_code", map[string]string{"env": "prod"}, nil)
 		s.ErrorContains(err, "endpoints.credential_check", name)
 		s.ErrorContains(err, "is not an https URL without userinfo or fragment", name)
+	}
+}
+
+func (s *ManifestSuite) TestRenderAndHTTPSUnderRedactAndBoundURLs() {
+	longHost := "https://" + strings.Repeat("a", quote.Limit+40) + ".example"
+	sf := s.load("salesforce")
+	resolved, err := sf.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+
+	for name, tc := range map[string]struct {
+		instance string
+		id       string
+		want     string
+	}{
+		"invalidWithUserinfo": {"https://user:pass@example-org.my.salesforce.com:8443/p?tok=secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "https://example-org.my.salesforce.com:8443" is not an https URL without userinfo, port, query or fragment`},
+		"opaque":              {"data:text/plain;base64,secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
+		"schemeRelative":      {"//example-org.my.salesforce.com/p?tok=secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "<url>" is not an https URL without userinfo, port, query or fragment`},
+		"originWithPath":      {"https://example-org.my.salesforce.com/services/secret-val", "https://login.salesforce.com/id/1", `capture instance_url: "https://example-org.my.salesforce.com" is not an https origin of a host alone`},
+		"dotSegment":          {"https://example-org.my.salesforce.com", "https://login.salesforce.com/id/../secret-val", `capture identity_url: "https://login.salesforce.com" has a dot segment in its path (RFC 3986 section 3.3)`},
+		"ipAddress":           {"https://example-org.my.salesforce.com", "https://127.0.0.1/id/secret-val", `capture identity_url: "https://127.0.0.1" is an IP address, not a host name`},
+		"wrongSuffix":         {"https://example-org.my.salesforce.com", "https://evil.example/id/secret-val", `capture identity_url: "https://evil.example" is not under [.salesforce.com]`},
+		"oversizedHost":       {"https://example-org.my.salesforce.com", longHost + "/id/secret-val", `capture identity_url: "` + longHost[:quote.Limit] + `" is not under [.salesforce.com]`},
+	} {
+		token, err := json.Marshal(map[string]string{"instance_url": tc.instance, "id": tc.id})
+		s.Require().NoError(err, name)
+		_, err = resolved.Apply(nil, token)
+		s.EqualError(err, tc.want, name)
+	}
+
+	_, err = s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": "https://evil.example/cb?tok=secret-val"})
+	s.ErrorContains(err, `{metadata.realm_id}: "https://evil.example" has characters outside RFC 3986 unreserved`)
+	longBad := strings.Repeat("!", quote.Limit+40)
+	_, err = s.load("quickbooks").Resolve("oauth2_code", nil, map[string]string{"realm_id": longBad})
+	s.ErrorContains(err, `{metadata.realm_id}: "`+longBad[:quote.Limit]+`" has characters outside RFC 3986 unreserved`)
+
+	for name, tc := range map[string]struct {
+		extra string
+		want  string
+	}{
+		"allowQueryUserinfo": {
+			extra: "endpoints:\n  credential_check: https://user:pass@api.example.com/check/secret-path?tok=secret-val\n",
+			want:  `manifest "example": endpoints.credential_check: "https://api.example.com" is not an https URL without userinfo or fragment`,
+		},
+		"noQueryUserinfo": {
+			extra: "endpoints:\n  token: https://user:pass@api.example.com/token/secret-path\n",
+			want:  `manifest "example": endpoints.token: "https://api.example.com" is not an https URL without userinfo, query or fragment`,
+		},
+		"allowQueryChanged": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'retailers?tok=secret-val'}\nendpoints:\n  credential_check: https://api.example.com/{path}?postal_code=94107\n",
+			want:  `manifest "example": endpoints.credential_check: "https://api.example.com" changed the template's query string`,
+		},
+		"noQueryAdded": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: 'token?tok=secret-val'}\nendpoints:\n  token: https://api.example.com/{path}\n",
+			want:  `manifest "example": endpoints.token: "https://api.example.com" is not an https URL without userinfo, query or fragment`,
+		},
+		"invalidRendered": {
+			extra: "inputs:\n  - name: env\n    enum: [prod]\nvars:\n  path:\n    from: env\n    values: {prod: '%zz?tok=secret-val'}\nendpoints:\n  token: https://api.example.com/{path}\n",
+			want:  `manifest "example": endpoints.token: "<url>" is not an https URL without userinfo, query or fragment`,
+		},
+	} {
+		parsed, err := ParseManifest(minimal(tc.extra))
+		s.Require().NoError(err, name)
+		var inputs map[string]string
+		if len(parsed.Inputs) > 0 {
+			inputs = map[string]string{"env": "prod"}
+		}
+		_, err = parsed.Resolve("oauth2_code", inputs, nil)
+		s.EqualError(err, tc.want, name)
 	}
 }
