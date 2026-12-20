@@ -1211,14 +1211,14 @@ func (c Config) validate() error {
 	if c.PublicURL != "" && !egress.ValidBaseURL(c.PublicURL) {
 		// The message omits the value because its user part can hold a password.
 		return errors.New("config: public_url (ROUTER_PUBLIC_URL) must be an http or https address " +
-			"with no user, query or fragment, such as https://router.example.com")
+			"with a host and no userinfo, query, or fragment, such as https://router.example.com")
 	}
 	if c.RegionPublicURL != "" {
-		// Vendors receive this address with a path appended, so a user, query, or fragment
-		// would break every callback URL. The message omits the value because its user part can hold a password.
+		// We reject a user part, query, or fragment because vendors append a path to this URL.
+		// The error message omits the value because the URL's user part can hold a password.
 		if !egress.ValidBaseURL(c.RegionPublicURL) {
 			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address " +
-				"with no user, query or fragment, such as https://region-1.router.example.com")
+				"with a host and no userinfo, query, or fragment, such as https://region-1.router.example.com")
 		}
 		// The app's Stream call hook is only ever put on public_url, so with a region URL alone
 		// a number would ring and no agent would be told of the call.
