@@ -1055,6 +1055,10 @@ func (s *SlackAppsSuite) TestCleanURLErrorWrappingJoinedDirtyURLErrorScrubsInner
 	_, err := s.bodyErrClient(readErr).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
 
 	s.Require().ErrorIs(err, io.EOF)
+	var outerUE, innerUE *url.Error
+	s.Require().ErrorAs(err, &outerUE)
+	s.Require().ErrorAs(outerUE.Err, &innerUE)
+	s.Equal("https://inner.example", innerUE.URL)
 	s.assertNotExposed(err, "user:pass", "secret-path", "inner-tok")
 }
 
