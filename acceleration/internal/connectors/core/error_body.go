@@ -123,8 +123,8 @@ func (b *recordedBody) readRest() (bool, error) {
 // redacted is what a redaction puts in place of what it takes out.
 const redacted = "[redacted]"
 
-// redactionForm is one secret or request form to redact. When hexMask is non-nil,
-// hexMask[j] marks a lowercase hex digit inside a %XX, double-encoded %25XX, or JSON \uXXXX escape.
+// redactionForm is one form of a secret or request value to strip from error bodies.
+// hexMask marks lowercase hex digits in %XX, %25XX, or \uXXXX escapes to match them in any case.
 type redactionForm struct {
 	text    string
 	hexMask []bool
@@ -143,14 +143,16 @@ type formKey struct {
 }
 
 const (
-	// pathEscapedExtras are the bytes url.PathEscape leaves literal besides RFC 3986 unreserved bytes.
+	// pathEscapedExtras lists the bytes beyond RFC 3986 unreserved that url.PathEscape leaves
+	// unescaped, because length checks and RFC 3986 guards depend on them.
 	pathEscapedExtras = "$&+:=@"
-	// ecUnreservedExtras are the bytes JS encodeURIComponent leaves literal besides RFC 3986 unreserved bytes (ECMA-262).
+	// ecUnreservedExtras lists the bytes beyond RFC 3986 unreserved that JavaScript
+	// encodeURIComponent (ECMA-262) leaves unescaped, because its forms and length checks need them.
 	ecUnreservedExtras = "!*'()"
 	htmlAmp            = "&amp;"
 )
 
-// html4Replacer writes &quot; for double quotes because Go's html.EscapeString writes &#34; and &#39; instead.
+// html4Replacer writes &quot; and leaves single quotes literal because Go's html.EscapeString writes &#34; and &#39; instead.
 var html4Replacer = strings.NewReplacer("&", htmlAmp, "<", "&lt;", ">", "&gt;", "\"", "&quot;")
 
 // redaction is what a provider's error body may echo of the request that must not be kept,
@@ -185,13 +187,10 @@ func secretValues(scheme Scheme, credential AccessCredential) []string {
 	return secretStrings(credential)
 }
 
-// redactionFrom builds plain, URL-escaped, HTML-escaped, and JSON-escaped forms of values over
-// one byte because providers may echo them. It sorts longest forms first so nested values are
-// redacted whole.
-//
-// Triple URL-escaping, JSON escaping followed by URL escaping, and numeric HTML entities other
-// than &#34; and &#39; (plus HTML escaping after JSON escaping) are omitted to prevent allocation
-// amplification.
+// redactionFrom builds plain, URL-escaped, HTML-escaped, and JSON-escaped forms of values over one byte and sorts
+// them longest first so nested values are redacted whole. It omits triple URL-escaping, JSON-then-URL,
+// URL-after-HTML, HTML-after-JSON, HTML-after-URL (except & on PathEscape), &apos;, extra numeric HTML entities,
+// and mixed-quote or &<>-only HTML variants because emitting every combination would amplify allocations.
 func redactionFrom(found []string) redaction {
 	return redactionFromMax(found, 0)
 }
@@ -274,8 +273,8 @@ func redactionFromMax(found []string, maxLen int) redaction {
 				}
 			}
 		}
-		// url.QueryEscape turns literal '+' into '%2B', so any '+' in q came from a space.
-		// This guard skips building u when u would equal q or p.
+		// Any '+' in q came from a space because QueryEscape encodes literal '+' as '%2B'.
+		// We skip building RFC 3986 form u unless q has '+' and s has pathEscapedExtras, because otherwise u equals q or p.
 		if q != "" && strings.IndexByte(q, '+') >= 0 && strings.ContainsAny(s, pathEscapedExtras) {
 			if maxLen <= 0 || len(q)+2*strings.Count(q, "+") <= maxLen {
 				u := strings.ReplaceAll(q, "+", "%20")
@@ -311,8 +310,8 @@ func mergeHexMask(dst, src []bool) []bool {
 	return dst
 }
 
-// newRedactionForm lowercases and marks hex digits inside %XX escapes in hexMask.
-// It also marks inner %25XX digits on double-escaped forms and \uXXXX digits on JSON forms, skipping \\ pairs.
+// newRedactionForm lowercases and marks %XX, flagged %25XX, and flagged \uXXXX hex digits in hexMask to fold only escape case.
+// newRedactionForm skips \\ pairs on JSON forms because \\uXXXX is a literal backslash, not a Unicode escape.
 func newRedactionForm(s string, flags foldFlags) redactionForm {
 	foldJSON := flags&foldJSON != 0
 	if strings.IndexByte(s, '%') < 0 && (!foldJSON || strings.IndexByte(s, '\\') < 0) {

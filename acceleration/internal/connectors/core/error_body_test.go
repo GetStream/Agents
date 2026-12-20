@@ -196,15 +196,18 @@ func (s *ErrorBodySuite) TestRedactionFromMaxSkipsOversizedForms() {
 	s.Equal("[redacted]", redactionFromMax([]string{"c d"}, 3).apply("c+d", true))
 
 	forms7Amp := redactionFromMax([]string{"a&b"}, 7)
-	s.Len(forms7Amp, 4) // "a&amp;b", "a%2526b", "a%26b", "a&b" (skips "a\u0026b" len 8)
+	// forms7Amp keeps "a&amp;b", "a%2526b", "a%26b", and "a&b" because 8-byte "a\u0026b" exceeds maxLen 7.
+	s.Len(forms7Amp, 4)
 	s.Equal("[redacted]", forms7Amp.apply("a&amp;b", true))
 
 	forms6Amp := redactionFromMax([]string{"a&b"}, 6)
-	s.Len(forms6Amp, 2) // "a%26b", "a&b" (skips "a%2526b" and "a&amp;b" len 7)
+	// forms6Amp keeps "a%26b" and "a&b" because 7-byte "a%2526b" and "a&amp;b" exceed maxLen 6.
+	s.Len(forms6Amp, 2)
 	s.Equal("a&amp;b", forms6Amp.apply("a&amp;b", true))
 
 	forms4Amp := redactionFromMax([]string{"a&b"}, 4)
-	s.Len(forms4Amp, 1) // "a&b" (skips q len 5)
+	// forms4Amp keeps "a&b" because 5-byte "a%26b" exceeds maxLen 4.
+	s.Len(forms4Amp, 1)
 
 	forms7Quote := redactionFromMax([]string{`a"b`}, 7)
 	s.Equal("[redacted]", forms7Quote.apply("a&#34;b", true))
