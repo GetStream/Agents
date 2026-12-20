@@ -1044,3 +1044,16 @@ func (s *SlackAppsSuite) TestMultiUnwrapWithDirtyOuterTextAndCleanChildrenScrubs
 	s.Require().ErrorIs(err, context.DeadlineExceeded)
 	s.assertNotExposed(err, "user:pass", "outer-tok")
 }
+
+func (s *SlackAppsSuite) TestCleanURLErrorWrappingJoinedDirtyURLErrorScrubsInnerChain() {
+	joined := errors.Join(
+		io.EOF,
+		&url.Error{Op: "Post", URL: "https://user:pass@inner.example/secret-path?tok=inner-tok", Err: io.EOF},
+	)
+	readErr := &url.Error{Op: "Post", URL: "https://slack.example", Err: joined}
+
+	_, err := s.bodyErrClient(readErr).Create(s.ctx, "xoxe.xoxp-tok", s.manifest(""))
+
+	s.Require().ErrorIs(err, io.EOF)
+	s.assertNotExposed(err, "user:pass", "secret-path", "inner-tok")
+}
