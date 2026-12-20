@@ -34,7 +34,7 @@ const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
 
 // providerAppEventsURLPrefix is the URL a connector's provider apps deliver to, without the
 // app's id: the public URL, providerAppEventsPath and the connector id, ending in "/".
-// It is empty when publicURL is empty or invalid.
+// The prefix is empty when publicURL is empty or invalid, so the API never returns a malformed webhook URL.
 func providerAppEventsURLPrefix(publicURL, connectorID string) string {
 	base := strings.TrimRight(publicURL, "/")
 	if !egress.ValidBaseURL(base) {

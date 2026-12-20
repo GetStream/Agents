@@ -766,7 +766,7 @@ func toProviderApp(record store.ConnectorOAuthClient) ConnectorProviderApp {
 	}
 }
 
-// providerAppsURL reports whether publicURL is a public lowercase https base URL for Slack callbacks and events.
+// providerAppsURL reports whether publicURL is a public lowercase https base URL, since Slack callbacks and events require public HTTPS.
 func providerAppsURL(publicURL string) bool {
 	return egress.ValidPublicHTTPSBaseURL(publicURL)
 }
