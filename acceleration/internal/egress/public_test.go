@@ -220,7 +220,7 @@ func (s *EgressSuite) TestValidBaseURLAcceptsHTTPAndHTTPSAndRejectsUnsafeShapes(
 		"https://router.example/\u0080", "https://router.example/\u0085", "https://router.example/\u009f",
 		"https://router.example/\u00a0", "https://router.example/\u3000", "https://router.example\u0085",
 		"https://router.example/prefix ", "https://router.example/a b", "https://bad host",
-		"https://router.example/bad%zz", "https://[fe80::1%25en0]", "https://foo%25bar",
+		"https://router.example/bad%zz", "https://[invalid", "https://[fe80::1%25en0]", "https://foo%25bar",
 		"https://router.example%2540evil.com", "https://example%2ecom",
 		"https://router.example/%3f", "https://router.example/%23", "https://router.example/%5c",
 		"https://router.example/%2f", "https://router.example/%80",
