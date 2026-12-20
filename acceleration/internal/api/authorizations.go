@@ -1067,7 +1067,11 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			"connection", row.ConnectionID, "connector", sealed.ConnectorID)
 		return consentFailed
 	}
-	manifest, err := s.connectionManifest(ctx, connection, sealed.DefinitionRevision)
+	var manifest core.ResolvedManifest
+	definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, sealed.DefinitionRevision)
+	if err == nil {
+		manifest, err = definitionManifest(definition, connection)
+	}
 	if err != nil {
 		s.logger.Error("could not resolve a connection's manifest for its consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
@@ -1076,20 +1080,30 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	// Take a shared lock on 846 so concurrent consents run together while deletes wait, and skip
-	// callbacks with an error or without one non-empty code since they fail in scheme.Complete
-	// without touching OAuth client rows.
+	// We take a shared lock on 846 so deletes wait for consents on customer clients and revoke_on_delete custom connectors.
+	// Callbacks with an error or without one non-empty code skip the lock since they never exchange a code.
 	var outcome string
 	var previous core.CredentialState
 	var credentials core.StoredCredentials
 	if sealed.Scheme == oauth2code.Name &&
-		oauth2code.UsesCustomerClient(sealed.State) &&
+		(oauth2code.UsesCustomerClient(sealed.State) ||
+			(strings.HasPrefix(connection.ConnectorID, store.CustomPrefix) && definition.Manifest.RevokeOnDelete)) &&
 		query.Get("error") == "" &&
 		len(query["code"]) == 1 &&
 		query["code"][0] != "" {
 		lockCtx, cancelLock := context.WithTimeout(ctx, s.oauthClientLockWait())
 		defer cancelLock()
 		err := s.store.ConnectorOAuthClients.WithOAuthClientSharedLock(lockCtx, row.CustomerID, connection.ConnectorID, func() error {
+			// We re-read the connection inside lock 846 because a forced delete can remove it while a
+			// DCR or CIMD consent waits. oauth2code does not query Postgres for those clients.
+			var getErr error
+			connection, getErr = s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
+			if getErr != nil {
+				s.logger.Error("could not read the connection a consent finished for", "connection", row.ConnectionID,
+					"connector", sealed.ConnectorID, "error", getErr)
+				outcome = consentFailed
+				return nil
+			}
 			outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)
 			return nil
 		})
