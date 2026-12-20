@@ -349,6 +349,11 @@ func (s *SlackAppsSuite) TestUnsafeRedirectAndRequestURLShapesAreRefusedWithoutQ
 		"https://[::1]:8443/path",
 		"https://169.254.169.254/path",
 		"https://localhost/path",
+		"https://localhost../path",
+		"https://../path",
+		"https://ｌocalhost/path",
+		"https://internal.corp:0443/path",
+		"https://internal.corp/a/../b",
 		"https://2130706433/path",
 	}
 	for _, raw := range unsafe {
