@@ -1067,3 +1067,14 @@ func (s *SlackAppsSuite) TestLongURLErrorCutStopsAtRuneBoundary() {
 
 	s.Equal("slackapps: tooling.tokens.rotate: "+prefix+pad, err.Error())
 }
+
+func (s *SlackAppsSuite) TestURLErrorHostCutStopsAtRuneBoundary() {
+	host := strings.Repeat("a", quote.Limit-len("https://")-1) + "é"
+	readErr := &url.Error{Op: "Post", URL: "https://" + host + "/cb?tok=tok", Err: io.EOF}
+
+	_, err := s.bodyErrClient(readErr).Rotate(s.ctx, "test-host-cut-refresh")
+
+	var ue *url.Error
+	s.Require().ErrorAs(err, &ue)
+	s.Equal("https://"+strings.Repeat("a", quote.Limit-len("https://")-1), ue.URL)
+}
