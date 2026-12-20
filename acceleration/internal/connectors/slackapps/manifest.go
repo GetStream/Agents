@@ -54,7 +54,7 @@ type TooManyEventsError struct {
 }
 
 func (e *TooManyEventsError) Error() string {
-	return fmt.Sprintf("slackapps: %s subscribes to %d events, more than Slack's %d", e.ConnectorID, e.Count, e.Limit)
+	return fmt.Sprintf("slackapps: %q subscribes to %d events, more than Slack's %d", quote.Value(e.ConnectorID), e.Count, e.Limit)
 }
 
 // slackHost is where Slack's OAuth endpoints are: https://slack.com/oauth/v2/authorize for a

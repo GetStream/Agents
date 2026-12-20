@@ -220,7 +220,16 @@ func (s *SlackAppsSuite) TestAConnectorWithMoreThanHundredEventsIsRefused() {
 	var tooMany *slackapps.TooManyEventsError
 	s.Require().ErrorAs(err, &tooMany)
 	s.Equal(&slackapps.TooManyEventsError{ConnectorID: connector.ID, Count: 101, Limit: 100}, tooMany)
-	s.Equal("slackapps: "+connector.ID+" subscribes to 101 events, more than Slack's 100", err.Error())
+	s.Equal(fmt.Sprintf("slackapps: %q subscribes to 101 events, more than Slack's 100", connector.ID), err.Error())
+}
+
+func (s *SlackAppsSuite) TestTooManyEventsErrorQuotesAndBoundsConnectorID() {
+	longID := strings.Repeat("c", quote.Limit+50)
+	longErr := &slackapps.TooManyEventsError{ConnectorID: longID, Count: 101, Limit: 100}
+	s.Equal(fmt.Sprintf("slackapps: %q subscribes to 101 events, more than Slack's 100", longID[:quote.Limit]), longErr.Error())
+
+	dirtyErr := &slackapps.TooManyEventsError{ConnectorID: "custom_bot\nFORGED=1", Count: 101, Limit: 100}
+	s.Equal(`slackapps: "custom_bot\nFORGED=1" subscribes to 101 events, more than Slack's 100`, dirtyErr.Error())
 }
 
 func (s *SlackAppsSuite) TestAConnectorWithHundredEventsSucceeds() {
