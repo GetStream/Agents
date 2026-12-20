@@ -255,6 +255,25 @@ func (s *LoggedErrorHostsSuite) TestNonAbsoluteOpaqueAndInvalidURLErrorsBecomePl
 	s.Equal(`Post "/other/cb?secret=tok": refused`, LoggedError(plain))
 }
 
+func (s *LoggedErrorHostsSuite) TestHostOnlyURLRejectsUnsafeHostRunes() {
+	for name, raw := range map[string]string{
+		"ipv6Zone":      "https://[fe80::1%25secret-zone]/p",
+		"percentInHost": "https://host.example%25secret/p",
+		"quoteInHost":   `https://evil"secret.example/p`,
+		"nbspInHost":    "https://host.example\u00a0secret/p",
+		"lineSepInHost": "https://host.example\u2028secret/p",
+		"zwspInHost":    "https://host.example\u200bsecret/p",
+	} {
+		s.Equal("<url>", hostOnlyURL(raw), name)
+		err := fmt.Errorf("oauth2code: token: %w", hostsLoggedStub{&url.Error{Op: "Post", URL: raw, Err: errors.New("refused")}})
+		s.Equal(`oauth2code: token: Post "<url>": refused`, LoggedError(err), name)
+	}
+	// Go's url.Parse already rejects raw backslashes and ASCII spaces outside IPv6 zones; pin the guard directly too.
+	s.True(hasUnsafeHost(`bad\host`))
+	s.True(hasUnsafeHost("bad host"))
+	s.False(hasUnsafeHost("api.example.com:8443"))
+}
+
 func (s *LoggedErrorHostsSuite) TestNestedJoinedAndNilInnerURLErrorsAreRedacted() {
 	inner := &url.Error{Op: "Get", URL: "//inner.example/p?secret=inner-tok", Err: errors.New("eof")}
 	outer := &url.Error{Op: "Post", URL: "/outer?secret=outer-tok", Err: inner}
@@ -265,6 +284,22 @@ func (s *LoggedErrorHostsSuite) TestNestedJoinedAndNilInnerURLErrorsAreRedacted(
 		&url.Error{Op: "Post", URL: "//second.example/p?secret=2", Err: errors.New("two")},
 	)
 	s.Equal("Get \"<url>\": one\nPost \"<url>\": two", LoggedError(hostsLoggedStub{joined}))
+
+	u1 := &url.Error{Op: "Get", URL: "https://a.example/s?secret=one", Err: errors.New("eof")}
+	u2 := &url.Error{Op: "Post", URL: "/b?secret=two", Err: u1}
+	s.Equal("Get \"https://a.example\": eof\nPost \"<url>\": Get \"https://a.example\": eof", LoggedError(hostsLoggedStub{errors.Join(u1, u2)}))
+	s.Equal("Get \"https://a.example\": eof\nouter: Post \"<url>\": Get \"https://a.example\": eof", LoggedError(hostsLoggedStub{errors.Join(u1, fmt.Errorf("outer: %w", u2))}))
+
+	dup := &url.Error{Op: "Post", URL: "/dup?secret=tok", Err: errors.New("boom")}
+	s.Equal(`Post "<url>": boom; again: Post "<url>": boom`, LoggedError(hostsLoggedStub{fmt.Errorf("%w; again: %v", dup, dup)}))
+
+	var typedNilURL *url.Error
+	unchanged := "unchanged"
+	s.Equal(unchanged, replaceURLErrors(unchanged, typedNilURL))
+
+	child := &url.Error{Op: "Post", URL: "/typed-nil?secret=1", Err: errors.New("one")}
+	typedNilChild := multiWrapStub{msg: child.Error(), errs: []error{nil, typedNilURL, child}}
+	s.Equal(`Post "<url>": one`, replaceURLErrors(typedNilChild.Error(), typedNilChild))
 
 	nilChild := multiWrapStub{msg: `Post "/child?secret=1": one`, errs: []error{nil, &url.Error{Op: "Post", URL: "/child?secret=1", Err: errors.New("one")}}}
 	s.Equal(`Post "<url>": one`, LoggedError(hostsLoggedStub{nilChild}))
@@ -286,4 +321,7 @@ func (s *LoggedErrorHostsSuite) TestUnparseableLocationHeaderErrorIsCollapsed() 
 
 	exact := &url.Error{Op: "Post", URL: "https://idp.example/tok?secret=1", Err: errors.New("failed to parse Location header")}
 	s.Equal(`Post "https://idp.example": failed to parse Location header`, LoggedError(hostsLoggedStub{exact}))
+
+	noSpace := &url.Error{Op: "Post", URL: "https://idp.example/tok?secret=1", Err: errors.New("failed to parse Location headerX")}
+	s.Equal(`Post "https://idp.example": failed to parse Location headerX`, LoggedError(hostsLoggedStub{noSpace}))
 }

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -9,9 +10,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
@@ -359,25 +362,54 @@ func LoggedError(err error) string {
 	return err.Error()
 }
 
-// net/http formats Location parse errors with %v, so errors.As cannot find the inner *url.Error.
+// errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
 const unparseableLocation = "failed to parse Location header"
 
-// hostOnlyURL returns raw as scheme://host capped at quote.Limit, or "<url>" when it is opaque,
-// fails to parse, or has no scheme or host.
+// hostOnlyURL keeps only scheme://host capped at quote.Limit (or "<url>") because paths, queries,
+// userinfo, and opaque URLs can leak secrets.
 func hostOnlyURL(raw string) string {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" || hasUnsafeHost(parsed.Host) {
 		return "<url>"
 	}
 	return quote.Value(parsed.Scheme + "://" + parsed.Host)
+}
+
+func hasUnsafeHost(host string) bool {
+	for _, r := range host {
+		if r == '%' || r == '"' || r == '\\' || !unicode.IsPrint(r) || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func keepHostsInError(err error) string {
 	return KeepHosts(replaceURLErrors(err.Error(), err))
 }
 
+type urlReplacement struct {
+	raw       string
+	sanitized string
+}
+
 func replaceURLErrors(text string, err error) string {
+	var replacements []urlReplacement
+	collectURLErrors(err, &replacements)
+	slices.SortStableFunc(replacements, func(a, b urlReplacement) int {
+		return cmp.Compare(len(b.raw), len(a.raw))
+	})
+	for _, r := range replacements {
+		text = strings.ReplaceAll(text, r.raw, r.sanitized)
+	}
+	return text
+}
+
+func collectURLErrors(err error, out *[]urlReplacement) {
 	if u, ok := err.(*url.Error); ok {
+		if u == nil {
+			return
+		}
 		var inner string
 		if u.Err != nil {
 			inner = replaceURLErrors(u.Err.Error(), u.Err)
@@ -386,15 +418,15 @@ func replaceURLErrors(text string, err error) string {
 			}
 		}
 		sanitized := fmt.Sprintf("%s %q: %s", u.Op, hostOnlyURL(u.URL), inner)
-		return strings.ReplaceAll(text, u.Error(), sanitized)
+		*out = append(*out, urlReplacement{raw: u.Error(), sanitized: sanitized})
+		return
 	}
 	switch wrapped := err.(type) {
 	case interface{ Unwrap() []error }:
 		for _, child := range wrapped.Unwrap() {
-			text = replaceURLErrors(text, child)
+			collectURLErrors(child, out)
 		}
 	case interface{ Unwrap() error }:
-		text = replaceURLErrors(text, wrapped.Unwrap())
+		collectURLErrors(wrapped.Unwrap(), out)
 	}
-	return text
 }
