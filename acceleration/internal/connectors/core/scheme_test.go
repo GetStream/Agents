@@ -274,6 +274,10 @@ func (s *LoggedErrorHostsSuite) TestHostOnlyURLRejectsUnsafeHostRunes() {
 	s.True(hasUnsafeHost(`bad\host`))
 	s.True(hasUnsafeHost("bad host"))
 	s.False(hasUnsafeHost("api.example.com:8443"))
+
+	const customFallback = "<custom>"
+	s.Equal(customFallback, HostOnlyURLOr("/rel?secret=tok", customFallback))
+	s.Equal("https://api.example.com", HostOnlyURLOr("https://api.example.com/path?secret=tok", customFallback))
 }
 
 func (s *LoggedErrorHostsSuite) TestNestedJoinedAndNilInnerURLErrorsAreRedacted() {

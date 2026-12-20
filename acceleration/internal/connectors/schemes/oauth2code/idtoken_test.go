@@ -95,10 +95,6 @@ func (s *IDTokenSuite) TestMismatchedIDTokenRedactsAndBoundsIssuerValues() {
 		err := checkIDToken(s.token(map[string]any{"iss": tc.iss, "aud": "client", "exp": s.now.Unix() + 60}), tc.issuer, "client", s.now)
 		s.EqualError(err, tc.want, name)
 	}
-	// We also call hasUnsafeHost directly because Go's url.Parse already rejects raw backslashes and ASCII spaces outside IPv6 zones.
-	s.True(hasUnsafeHost(`bad\idt`))
-	s.True(hasUnsafeHost("bad idt"))
-	s.False(hasUnsafeHost("idt.example:8443"))
 }
 
 func (s *IDTokenSuite) TestInvalidRequestURLsAreRedactedAndTokenPostIsNotSent() {

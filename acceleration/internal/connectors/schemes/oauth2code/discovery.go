@@ -11,10 +11,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // maxResponseBytes caps what is read from any discovery, registration or token response.
@@ -374,20 +372,7 @@ func (e *cutAnswer) Unwrap() []error { return []error{e.cause, e.err} }
 // it, as long as the 1 MiB response, and a path or a value without a scheme, such as
 // host/mcp/s/<token>/mcp, can carry a token core.KeepHosts does not find.
 func sentValue(value string) string {
-	u, err := url.Parse(value)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" || hasUnsafeHost(u.Host) {
-		return "<not an absolute URL>"
-	}
-	return quote.Value(u.Scheme + "://" + u.Host)
-}
-
-func hasUnsafeHost(host string) bool {
-	for _, r := range host {
-		if r == '%' || r == '"' || r == '\\' || !unicode.IsPrint(r) || unicode.IsSpace(r) {
-			return true
-		}
-	}
-	return false
+	return core.HostOnlyURLOr(value, "<not an absolute URL>")
 }
 
 // getJSON reads one metadata document. found is false for a 404 or 410, which is how a

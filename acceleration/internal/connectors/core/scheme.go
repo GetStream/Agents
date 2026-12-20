@@ -365,14 +365,18 @@ func LoggedError(err error) string {
 // errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
 const unparseableLocation = "failed to parse Location header"
 
-// hostOnlyURL keeps only scheme://host capped at quote.Limit (or "<url>") because paths, queries,
-// userinfo, and opaque URLs can leak secrets.
-func hostOnlyURL(raw string) string {
+// HostOnlyURLOr reduces raw to scheme://host capped at quote.Limit, or returns fallback, because
+// paths, queries, userinfo, opaque URLs, and unsafe host bytes can leak secrets.
+func HostOnlyURLOr(raw, fallback string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" || hasUnsafeHost(parsed.Host) {
-		return "<url>"
+		return fallback
 	}
 	return quote.Value(parsed.Scheme + "://" + parsed.Host)
+}
+
+func hostOnlyURL(raw string) string {
+	return HostOnlyURLOr(raw, "<url>")
 }
 
 func hasUnsafeHost(host string) bool {
