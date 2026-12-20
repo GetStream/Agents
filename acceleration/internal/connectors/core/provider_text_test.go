@@ -284,10 +284,10 @@ const seeRedactedURL = "see <url>"
 func measureAllocBytes(fn func()) uint64 {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
-	// Warm up runtime state and take the minimum of three runs because GC or pool misses under -race add jitter.
+	// Warm up runtime state and take the minimum of five runs because GC or pool misses under -race add jitter.
 	fn()
 	minBytes := ^uint64(0)
-	for range 3 {
+	for range 5 {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		fn()
