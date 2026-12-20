@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -295,7 +294,7 @@ func (s *Server) consents() consents {
 // tool call needs one (session.Consents). It begins the same attempt createAuthorization
 // does. It uses the connection chosen, else the caller's newest connection to the connector
 // in any status, else a new one. It returns nil when connectors are off or ROUTER_PUBLIC_URL
-// is unset, and the session then leaves out any binding with no usable connection.
+// is unset or invalid, and the session then leaves out any binding with no usable connection.
 // dataKeys is nil when no KMS key wraps data keys.
 func ConnectorConsents(records *store.Store, registry core.Registry, secrets *auth.Sealer, dataKeys *appkeys.Keys,
 	publicURL string) session.Consents {
@@ -875,8 +874,12 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errNoAttempt)
 		return
 	}
+	if !egress.ValidBaseURL(s.publicURL) {
+		writeError(w, forbidden("the handoff must come from the launch page"))
+		return
+	}
 	public, err := parseOrigin(s.publicURL)
-	if !egress.ValidBaseURL(s.publicURL) || err != nil || r.Header.Get("Origin") != public {
+	if err != nil || r.Header.Get("Origin") != public {
 		writeError(w, forbidden("the handoff must come from the launch page"))
 		return
 	}
@@ -1345,8 +1348,8 @@ func (s *Server) serveConnectorClientMetadata(w http.ResponseWriter, _ *http.Req
 	_ = json.NewEncoder(w).Encode(document)
 }
 
-// ConnectorClientMetadataURL is the router's client_id under CIMD for publicURL.
-// It is empty when publicURL is not a valid https base URL, because CIMD section 3 requires an https client_id URL.
+// ConnectorClientMetadataURL returns the router's OAuth client_id URL for Client ID Metadata Documents (CIMD) on publicURL.
+// ConnectorClientMetadataURL returns empty unless publicURL is a valid https base URL, because CIMD section 3 requires https.
 func ConnectorClientMetadataURL(publicURL string) string {
 	base := strings.TrimRight(publicURL, "/")
 	if !egress.ValidHTTPSBaseURL(base) {
@@ -1552,16 +1555,12 @@ func authorizeState(authorizeURL string) (string, error) {
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
 func parseOrigin(raw string) (string, error) {
-	if !utf8.ValidString(raw) || strings.ContainsAny(raw, "#\\") {
-		return "", errors.New("api: not an http(s) URL with a host")
-	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User != nil {
-		return "", errors.New("api: not an http(s) URL with a host")
+	scheme := ""
+	if parsed != nil {
+		scheme = strings.ToLower(parsed.Scheme)
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-	// We call ValidBaseURL on scheme://host so return_url values with query parameters still parse.
-	if (scheme != "http" && scheme != "https") || !egress.ValidBaseURL(scheme+"://"+parsed.Host) {
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" || (scheme != "http" && scheme != "https") {
 		return "", errors.New("api: not an http(s) URL with a host")
 	}
 	host := strings.ToLower(parsed.Hostname())

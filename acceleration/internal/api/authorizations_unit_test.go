@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
@@ -52,6 +53,7 @@ func (s *MissingOAuthClientSuite) TestPublicURLHelpersKeepLocalHTTPAndRejectUnsa
 		"https://user:pass@router.example", "https://router.example?a=1",
 		"https://router.example#frag", `https://evil.com\@router.example`,
 		"https://router.example/\x80", "https://router.example:0", "https://router.example:65536",
+		"https://router.example:0443", "https://[fe80::1%25en0]", "https://router.example/a/../b",
 	}
 	registry := core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: nil}}
 
@@ -88,7 +90,7 @@ func (s *MissingOAuthClientSuite) TestPublicURLHelpersKeepLocalHTTPAndRejectUnsa
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		// Send the parsed origin so only ValidBaseURL rejects query or uppercase-scheme public URLs.
+		// We send the matching Origin header so only ValidBaseURL rejects query or uppercase-scheme public URLs.
 		req.Header.Set("Origin", "https://router.example")
 		(&Server{store: &store.Store{}, connectorSecrets: &auth.Sealer{}, publicURL: bad}).handOffConnectorLaunch(rec, req)
 		s.Equal(http.StatusForbidden, rec.Code, bad)
@@ -96,20 +98,27 @@ func (s *MissingOAuthClientSuite) TestPublicURLHelpersKeepLocalHTTPAndRejectUnsa
 }
 
 func (s *MissingOAuthClientSuite) TestParseOriginKeepsReturnURLQueriesAndRejectsUnsafeShapes() {
-	origin, err := parseOrigin("https://app.example/connectors/done?tab=tools&from=chat")
-	s.Require().NoError(err)
-	s.Equal("https://app.example", origin)
-
-	origin, err = parseOrigin("http://localhost:3000")
-	s.Require().NoError(err)
-	s.Equal("http://localhost:3000", origin)
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "https://app.example/connectors/done?tab=tools&from=chat", want: "https://app.example"},
+		{raw: `https://app.example/done?q=a\b`, want: "https://app.example"},
+		{raw: "https://app.example:0/done", want: "https://app.example:0"},
+		{raw: "https://app.example:65536/done", want: "https://app.example:65536"},
+		{raw: "https://[fe80::1%25en0]/done", want: "https://[fe80::1%en0]"},
+		{raw: "http://localhost:3000", want: "http://localhost:3000"},
+	} {
+		s.Require().NoError(returnurl.Check(tc.raw), tc.raw)
+		origin, err := parseOrigin(tc.raw)
+		s.Require().NoError(err, tc.raw)
+		s.Equal(tc.want, origin, tc.raw)
+	}
 
 	for _, bad := range []string{
-		"https://:8080", "https://example.com:0", "https://example.com:65536",
-		"https://example.com#frag", `https://example.com\bad`, `https://example.com/\bad`, "https://example.com\x80", "https://example.com/\x80",
-		"https://user@example.com", "https:example.com",
+		"https://:8080", "https://", "https://user@example.com", "https:example.com", "ftp://example.com",
 	} {
-		_, err = parseOrigin(bad)
+		_, err := parseOrigin(bad)
 		s.Error(err, bad)
 	}
 }
