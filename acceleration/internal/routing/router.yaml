@@ -3538,8 +3538,8 @@ sts:
     # endpointing, since the endpointing delay Meta documents could not be seen to take
     # effect: 200 and 1000 ms ended the same clip at the same time, and session.created does
     # not echo it (probed 2026-12-21). Meta states no latency. In one probed turn it said
-    # the caller stopped about 1.4s after the speech ended, and its first audio came 0.4s
-    # after that, about 1.9s in all, so it is not in the fast tier. It speaks 11 languages;
+    # the caller stopped about 1.4s after the speech ended, and its first audio came about
+    # 1.9s after the speech ended, so it is not in the fast tier. It speaks 11 languages;
     # Meta lists over 200 voices, of which these are a few per language. It is $0.02 a minute of
     # connected session, silence included, metered per second from the handshake to the
     # socket's close, billed on this side's clock since Meta reports no count. On the Model
