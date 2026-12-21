@@ -247,6 +247,16 @@ const (
 	malformedMIMEInitialReason      = "malformed MIME header initial line"
 	malformedMIMELineReason         = "malformed MIME header line"
 	malformedMIMEMissingColonReason = "malformed MIME header: missing colon"
+	unsupportedTEReason             = "unsupported transfer encoding"
+	malformedHTTPResponseReason     = "malformed HTTP response"
+	malformedHTTPStatusReason       = "malformed HTTP status code"
+	malformedHTTPVersionReason      = "malformed HTTP version"
+	badContentLengthReason          = "bad Content-Length"
+	invalidEmptyContentLengthReason = "invalid empty Content-Length"
+	badTrailerKeyReason             = "bad trailer key"
+	idpEndpointURL                  = "https://idp.example/tok?s=1"
+	loggedIDPPrefix                 = `Post "https://idp.example": `
+	outerErrorPrefix                = "outer "
 )
 
 type LoggedErrorHostsSuite struct {
@@ -373,32 +383,30 @@ func (s *LoggedErrorHostsSuite) TestHostOnlyURLOrRejectsInvalidEmptyDelimiterAnd
 
 func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsAreCollapsedWithoutClobberingSiblings() {
 	const (
-		endpointURL  = "https://idp.example/tok?s=1"
-		loggedPrefix = `Post "https://idp.example": `
-		rawLine      = malformedMIMELineReason + `: "Location: /path\x7f/secret-tok=1"`
-		rawInitial   = malformedMIMEInitialReason + `: "BAD\x7fsecret-tok=2"`
-		rawMissing   = malformedMIMEMissingColonReason + `: "BadHeader secret-tok=3"`
+		rawLine    = malformedMIMELineReason + `: "Location: /path\x7f/secret-tok=1"`
+		rawInitial = malformedMIMEInitialReason + `: "BAD\x7fsecret-tok=2"`
+		rawMissing = malformedMIMEMissingColonReason + `: "BadHeader secret-tok=3"`
 	)
-	wrappedLine := &url.Error{Op: "Post", URL: endpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawLine))}
-	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{wrappedLine}))
+	wrappedLine := &url.Error{Op: "Post", URL: idpEndpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawLine))}
+	s.Equal(loggedIDPPrefix+http1BrokenPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{wrappedLine}))
 
-	wrappedInitial := &url.Error{Op: "Post", URL: endpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawInitial))}
-	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMEInitialReason, LoggedError(hostsLoggedStub{wrappedInitial}))
+	wrappedInitial := &url.Error{Op: "Post", URL: idpEndpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawInitial))}
+	s.Equal(loggedIDPPrefix+http1BrokenPrefix+malformedMIMEInitialReason, LoggedError(hostsLoggedStub{wrappedInitial}))
 
-	wrappedMissing := &url.Error{Op: "Post", URL: endpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawMissing))}
-	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMEMissingColonReason, LoggedError(hostsLoggedStub{wrappedMissing}))
+	wrappedMissing := &url.Error{Op: "Post", URL: idpEndpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawMissing))}
+	s.Equal(loggedIDPPrefix+http1BrokenPrefix+malformedMIMEMissingColonReason, LoggedError(hostsLoggedStub{wrappedMissing}))
 
-	directLine := &url.Error{Op: "Post", URL: endpointURL, Err: textproto.ProtocolError(rawLine)}
-	s.Equal(loggedPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{directLine}))
+	directLine := &url.Error{Op: "Post", URL: idpEndpointURL, Err: textproto.ProtocolError(rawLine)}
+	s.Equal(loggedIDPPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{directLine}))
 
-	flatHTTP1 := &url.Error{Op: "Post", URL: endpointURL, Err: errors.New(http1BrokenPrefix + rawLine)}
-	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{flatHTTP1}))
+	flatHTTP1 := &url.Error{Op: "Post", URL: idpEndpointURL, Err: errors.New(http1BrokenPrefix + rawLine)}
+	s.Equal(loggedIDPPrefix+http1BrokenPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{flatHTTP1}))
 
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{fmt.Errorf("%w", textproto.ProtocolError(rawLine))}))
 
 	joined := errors.Join(textproto.ProtocolError(rawLine), errors.New("dial timeout"))
 	s.Equal(malformedMIMELineReason+"\ndial timeout", LoggedError(hostsLoggedStub{joined}))
-	s.Equal(loggedPrefix+malformedMIMELineReason+"\ndial timeout", LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: endpointURL, Err: joined}}))
+	s.Equal(loggedIDPPrefix+malformedMIMELineReason+"\ndial timeout", LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: idpEndpointURL, Err: joined}}))
 
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{errors.New(malformedMIMELineReason)}))
 	s.Equal(malformedMIMELineReason+"X", LoggedError(hostsLoggedStub{errors.New(malformedMIMELineReason + "X")}))
@@ -410,6 +418,16 @@ func (s *LoggedErrorHostsSuite) TestHTTP1MalformedHeadersAreOmittedFromLoggedErr
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBadHeader secret-tok=2\r\nContent-Length: 0\r\n\r\n", malformedMIMEMissingColonReason, "secret-tok=2")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBAD\x7fHEADER: secret-tok=3\r\nContent-Length: 0\r\n\r\n", malformedMIMELineReason, "secret-tok=3")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\n Bad: secret-tok=4\r\nContent-Length: 0\r\n\r\n", malformedMIMEInitialReason, "secret-tok=4")
+}
+
+func (s *LoggedErrorHostsSuite) TestHTTP1MalformedResponseLinesAreOmittedFromLoggedError() {
+	s.assertHTTP1HeaderOmitted("SECRET_RAW_LINE\r\n\r\n", malformedHTTPResponseReason, "SECRET_RAW_LINE")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 BAD_SECRET_CODE OK\r\nContent-Length: 0\r\n\r\n", malformedHTTPStatusReason, "BAD_SECRET_CODE")
+	s.assertHTTP1HeaderOmitted("SECRET_PROTO/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", malformedHTTPVersionReason, "SECRET_PROTO/1.1")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: secret-len\r\n\r\n", badContentLengthReason, "secret-len")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\n", invalidEmptyContentLengthReason, `""`)
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: secret-te\r\n\r\n", unsupportedTEReason, "secret-te")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Length\r\n\r\n0\r\n\r\n", badTrailerKeyReason, "Content-Length")
 }
 
 func (s *LoggedErrorHostsSuite) assertHTTP1HeaderOmitted(rawResponse, wantReason, secret string) {
@@ -538,16 +556,53 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 	s.Equal(loggedPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{nonLeafEOF}))
 
 	const (
-		outerPrefix  = "outer "
 		quotedColon  = `: "`
 		secretSuffix = `: secret"`
 	)
-	s.Equal(outerPrefix+malformedMIMELineReason,
-		LoggedError(hostsLoggedStub{errors.New(outerPrefix + malformedMIMELineReason + quotedColon + malformedMIMEInitialReason + secretSuffix)}))
-	s.Equal(outerPrefix+malformedMIMEInitialReason,
-		LoggedError(hostsLoggedStub{errors.New(outerPrefix + malformedMIMEInitialReason + quotedColon + malformedMIMELineReason + secretSuffix)}))
-	s.Equal(outerPrefix+malformedMIMEMissingColonReason,
-		LoggedError(hostsLoggedStub{errors.New(outerPrefix + malformedMIMEMissingColonReason + quotedColon + malformedMIMELineReason + secretSuffix)}))
+	s.Equal(outerErrorPrefix+malformedMIMELineReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedMIMELineReason + quotedColon + malformedMIMEInitialReason + secretSuffix)}))
+	s.Equal(outerErrorPrefix+malformedMIMEInitialReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedMIMEInitialReason + quotedColon + malformedMIMELineReason + secretSuffix)}))
+	s.Equal(outerErrorPrefix+malformedMIMEMissingColonReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedMIMEMissingColonReason + quotedColon + malformedMIMELineReason + secretSuffix)}))
 	s.Equal(malformedMIMEInitialReason,
 		LoggedError(hostsLoggedStub{errors.New(malformedMIMEInitialReason + `: "secret-tok=6; ` + malformedMIMELineReason + `: x"`)}))
+}
+
+func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepProseControls() {
+	const (
+		colonDelim = ":"
+		quoteDelim = ` "`
+	)
+
+	s.assertCollapsedPrefix(unsupportedTEReason, colonDelim, quoteDelim)
+	s.assertCollapsedPrefix(malformedHTTPResponseReason, quoteDelim, colonDelim)
+	s.assertCollapsedPrefix(malformedHTTPStatusReason, quoteDelim, colonDelim)
+	s.assertCollapsedPrefix(malformedHTTPVersionReason, quoteDelim, colonDelim)
+	s.assertCollapsedPrefix(badContentLengthReason, quoteDelim, colonDelim)
+	s.assertCollapsedPrefix(invalidEmptyContentLengthReason, quoteDelim, colonDelim)
+	s.assertCollapsedPrefix(badTrailerKeyReason, quoteDelim, colonDelim)
+
+	s.Equal(outerErrorPrefix+malformedHTTPStatusReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedHTTPStatusReason + ` "bad: ` + malformedMIMELineReason + `: x"`)}))
+	s.Equal(outerErrorPrefix+unsupportedTEReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + unsupportedTEReason + `: "` + malformedHTTPResponseReason + ` \"x\""`)}))
+	s.Equal(outerErrorPrefix+malformedMIMELineReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedMIMELineReason + `: "` + badContentLengthReason + ` \"x\""`)}))
+	s.Equal(malformedHTTPResponseReason,
+		LoggedError(hostsLoggedStub{errors.New(malformedHTTPResponseReason + ` "secret; ` + malformedMIMELineReason + `: x"`)}))
+}
+
+func (s *LoggedErrorHostsSuite) assertCollapsedPrefix(reason, delim, wrongDelim string) {
+	const (
+		proseSuffix  = " from peer"
+		secretSuffix = `secret-val=1"`
+	)
+	raw := reason + delim + secretSuffix
+	s.Equal(reason, LoggedError(hostsLoggedStub{errors.New(raw)}))
+	wrapped := &url.Error{Op: "Post", URL: idpEndpointURL, Err: errors.New(http1BrokenPrefix + raw)}
+	s.Equal(loggedIDPPrefix+http1BrokenPrefix+reason, LoggedError(hostsLoggedStub{wrapped}))
+	s.Equal(reason+proseSuffix, LoggedError(hostsLoggedStub{errors.New(reason + proseSuffix)}))
+	wrongRaw := reason + wrongDelim + secretSuffix
+	s.Equal(wrongRaw, LoggedError(hostsLoggedStub{errors.New(wrongRaw)}))
 }

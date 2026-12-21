@@ -368,20 +368,32 @@ func LoggedError(err error) string {
 // errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
 const unparseableLocation = "failed to parse Location header"
 
-// malformedMIMEHeaderPrefixes lists net/textproto errors we collapse because their suffixes quote raw header lines that can hold secrets.
-var malformedMIMEHeaderPrefixes = []string{
-	"malformed MIME header initial line",
-	"malformed MIME header line",
-	"malformed MIME header: missing colon",
+type collapsedErrorPrefix struct {
+	fixed string
+	delim string
 }
 
-func collapseMalformedMIMEHeader(text string) (string, bool) {
+// malformedHTTPResponsePrefixes lists net/textproto and net/http response errors we collapse because their suffixes quote raw provider lines that can hold secrets.
+var malformedHTTPResponsePrefixes = []collapsedErrorPrefix{
+	{fixed: "malformed MIME header initial line", delim: ":"},
+	{fixed: "malformed MIME header line", delim: ":"},
+	{fixed: "malformed MIME header: missing colon", delim: ":"},
+	{fixed: "unsupported transfer encoding", delim: ":"},
+	{fixed: "malformed HTTP response", delim: ` "`},
+	{fixed: "malformed HTTP status code", delim: ` "`},
+	{fixed: "malformed HTTP version", delim: ` "`},
+	{fixed: "bad Content-Length", delim: ` "`},
+	{fixed: "invalid empty Content-Length", delim: ` "`},
+	{fixed: "bad trailer key", delim: ` "`},
+}
+
+func collapseMalformedHTTPResponse(text string) (string, bool) {
 	bestIdx := -1
 	bestLen := 0
-	for _, p := range malformedMIMEHeaderPrefixes {
-		if idx := strings.Index(text, p+":"); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+	for _, p := range malformedHTTPResponsePrefixes {
+		if idx := strings.Index(text, p.fixed+p.delim); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
 			bestIdx = idx
-			bestLen = len(p)
+			bestLen = len(p.fixed)
 		}
 	}
 	if bestIdx >= 0 {
@@ -471,7 +483,7 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 	// collectURLErrors applies child replacements before collapsing so already-redacted siblings in errors.Join stay intact.
 	raw := err.Error()
 	sanitized := applyURLReplacements(raw, (*out)[before:])
-	if fixed, ok := collapseMalformedMIMEHeader(sanitized); ok {
+	if fixed, ok := collapseMalformedHTTPResponse(sanitized); ok {
 		*out = append(*out, urlReplacement{raw: raw, sanitized: fixed})
 	}
 }
