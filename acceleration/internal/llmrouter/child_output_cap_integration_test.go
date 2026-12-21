@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mistral"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
@@ -66,12 +65,6 @@ func gptAt(t *testing.T, server *httptest.Server) Provider {
 
 func geminiAt(t *testing.T, server *httptest.Server) Provider {
 	provider, err := Started(gemini.New(gemini.Options{Model: "gemini-4-neon", APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return provider
-}
-
-func claudeAt(t *testing.T, server *httptest.Server) Provider {
-	provider, err := Started(anthropic.New(anthropic.Options{Model: "claude-opus-5", APIKey: "test", BaseURL: server.URL}))
 	require.NoError(t, err)
 	return provider
 }
@@ -131,7 +124,7 @@ func TestAGPTFallbackOfAClaudeSessionIsSentNoCap(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := cappedOwner(t, money)
 	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
-	session := pricedSession(t, money, owner, claudeAt(t, refusing(t)), opusPrice)
+	session := pricedSession(t, money, owner, claude(t, &claudeServer{Server: refusing(t)}), opusPrice)
 	failsOver(session, gptAt(t, responses.Server))
 
 	created(t, session)
