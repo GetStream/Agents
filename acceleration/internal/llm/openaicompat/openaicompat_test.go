@@ -662,6 +662,21 @@ func (s *OpenAICompatSuite) TestAListThatEndsTheThinkingAndStartsTheAnswerIsSpli
 	s.True(answered)
 }
 
+func (s *OpenAICompatSuite) TestAChunkThatDoesNotReadLosesOnlyItselfNotTheTextBesideIt() {
+	// A compatible endpoint that sends its thinking as a plain string rather than a list.
+	s.frames = []string{
+		`{"id":"1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"Say hi."}]},{"type":"thinking","thinking":"a string, not a list"},{"type":"text","text":"Hel"}]}}]}`,
+		textFrame("lo!"),
+		usageFrame(11, 0, 20, 16, "stop"),
+	}
+	provider := s.provider(Options{Capabilities: llm.Capabilities{StreamsReasoning: true}})
+
+	response, _ := s.ask(provider, hello())
+
+	s.Equal("Hello!", response.OutputText)
+	s.Equal("Say hi.", response.ReasoningText)
+}
+
 func (s *OpenAICompatSuite) TestThinkingStreamedAsReasoningIsThinkingToo() {
 	s.frames = []string{
 		frame([]any{map[string]any{"index": 0, "delta": map[string]any{"reasoning": "Greet them back."}}}, nil),

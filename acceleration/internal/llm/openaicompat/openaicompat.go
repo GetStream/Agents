@@ -722,7 +722,8 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 
 	chunk := p.upstream.Current()
 	p.chunks++
-	if p.firstToken != nil && said(chunk) {
+	parts := p.contents(chunk)
+	if p.firstToken != nil && said(chunk, parts) {
 		p.firstToken.Stop()
 	}
 	if chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
@@ -731,14 +732,14 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		w.Usage(usageOf(chunk.Usage))
 	}
 
-	if p.streamed += p.size(chunk); p.streamed > maxAnswerBytes {
+	if p.streamed += p.size(chunk, parts); p.streamed > maxAnswerBytes {
 		// The chunk that passes the limit is dropped, so what the response holds stays under it.
 		p.tooLong = true
 		p.finish(w)
 		return false
 	}
-	for _, choice := range chunk.Choices {
-		text, thought := content(choice.Delta)
+	for i, choice := range chunk.Choices {
+		text, thought := parts[i].text, parts[i].thought
 		p.keep(text)
 		for _, call := range choice.Delta.ToolCalls {
 			p.keep(call.Function.Name)
@@ -773,11 +774,10 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 
 // size is how many bytes of answer, thinking and tool calls a chunk carries, with callBytes
 // for each call it opens and at least chunkBytes for each choice and each fragment.
-func (p *puller) size(chunk openai.ChatCompletionChunk) int {
+func (p *puller) size(chunk openai.ChatCompletionChunk, parts []part) int {
 	n := 0
-	for _, choice := range chunk.Choices {
-		text, thought := content(choice.Delta)
-		m := len(text) + len(thought)
+	for i, choice := range chunk.Choices {
+		m := len(parts[i].text) + len(parts[i].thought)
 		for _, call := range choice.Delta.ToolCalls {
 			c := len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments) + len(signature(call.JSON.ExtraFields))
 			if p.opens(call.Index, call.ID) {
@@ -887,10 +887,9 @@ func (p *puller) opens(index int64, id string) bool {
 // said reports whether a chunk carries any of the answer: text, thinking or a tool call. A
 // chunk with only the assistant role, which vLLM sends before the prompt is processed, does
 // not.
-func said(chunk openai.ChatCompletionChunk) bool {
-	for _, choice := range chunk.Choices {
-		text, thought := content(choice.Delta)
-		if text != "" || len(choice.Delta.ToolCalls) > 0 || thought != "" {
+func said(chunk openai.ChatCompletionChunk, parts []part) bool {
+	for i, choice := range chunk.Choices {
+		if parts[i].text != "" || len(choice.Delta.ToolCalls) > 0 || parts[i].thought != "" {
 			return true
 		}
 	}
@@ -1316,30 +1315,54 @@ func costTicksMicros(extra map[string]respjson.Field) int64 {
 	return (ticks + ticksPerMicro/2) / ticksPerMicro
 }
 
+// part is what one choice of a chunk says and thinks.
+type part struct {
+	text, thought string
+}
+
+// contents reads what each choice of a chunk says and thinks, in the order of the choices.
+func (p *puller) contents(chunk openai.ChatCompletionChunk) []part {
+	parts := make([]part, len(chunk.Choices))
+	for i, choice := range chunk.Choices {
+		parts[i].text, parts[i].thought = p.content(choice.Delta)
+	}
+	return parts
+}
+
 // content reads a delta's answer and its thinking. Mistral sends a reasoning model's content
 // as a list of chunks rather than a string, thinking as {"type":"thinking","thinking":[{"type":
 // "text","text":...}]} and the answer as {"type":"text","text":...}, sometimes both in one
 // list where the thinking ends. The SDK hands that list over as the string itself, which
 // would otherwise be spoken as the answer.
-func content(delta openai.ChatCompletionChunkChoiceDelta) (text, thought string) {
+//
+// Each chunk of the list is read on its own, so one that a compatible endpoint shapes
+// differently, such as its thinking as a plain string, loses only itself and not the text
+// beside it.
+func (p *puller) content(delta openai.ChatCompletionChunkChoiceDelta) (text, thought string) {
 	thought = reasoning(delta.JSON.ExtraFields)
 	raw := delta.JSON.Content.Raw()
 	if !strings.HasPrefix(raw, "[") {
 		return delta.Content, thought
 	}
-	var chunks []struct {
-		Type     string `json:"type"`
-		Text     string `json:"text"`
-		Thinking []struct {
-			Text string `json:"text"`
-		} `json:"thinking"`
-	}
-	if err := json.Unmarshal([]byte(raw), &chunks); err != nil {
+	var elements []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &elements); err != nil {
+		p.llm.logger.Debug("undecodable content", "turn", p.turn, "error", err)
 		return "", thought
 	}
 	var answer, thinking strings.Builder
 	thinking.WriteString(thought)
-	for _, chunk := range chunks {
+	for _, element := range elements {
+		var chunk struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking []struct {
+				Text string `json:"text"`
+			} `json:"thinking"`
+		}
+		if err := json.Unmarshal(element, &chunk); err != nil {
+			p.llm.logger.Debug("undecodable content chunk", "turn", p.turn, "error", err)
+			continue
+		}
 		switch chunk.Type {
 		case "text":
 			answer.WriteString(chunk.Text)
