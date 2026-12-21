@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"embed"
 	"encoding/json"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -171,4 +172,21 @@ func (s *MuseSuite) TestOnlyASessionWithToolsHasABackend() {
 	s.Empty(s.provider(Options{Backend: "muse-ember-1.0"}).BackendModel())
 	s.Equal(DefaultBackend, s.provider(Options{Tools: []llm.Tool{{Name: "get_weather"}}}).BackendModel())
 	s.Equal("muse-ember-1.0", s.provider(Options{Tools: []llm.Tool{{Name: "get_weather"}}, Backend: "muse-ember-1.0"}).BackendModel())
+}
+
+// TestABackendStepWithNoUsageIsLoggedByItsStep: the usage on delegation.response.done is not
+// in Meta's documentation, so a step that comes without it bills nothing, and the log names
+// the step rather than dropping it in silence.
+func (s *MuseSuite) TestABackendStepWithNoUsageIsLoggedByItsStep() {
+	var logged bytes.Buffer
+	provider := s.provider(Options{Tools: []llm.Tool{{Name: "get_weather"}}, Logger: slog.New(slog.NewTextHandler(&logged, nil))})
+	var event envelope
+	s.Require().NoError(json.Unmarshal([]byte(`{"type":"delegation.response.done","event_id":"e","message":`+
+		`{"type":"delegation.response.done","delegation_id":"dlg_1","status":"completed"}}`), &event))
+	var body message
+	s.Require().NoError(json.Unmarshal(event.Message, &body))
+	provider.handleMessage(event, body)
+
+	s.Contains(logged.String(), "a backend step reported no usage")
+	s.Contains(logged.String(), "step=dlg_1/0")
 }

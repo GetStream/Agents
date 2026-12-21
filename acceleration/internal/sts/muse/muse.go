@@ -1070,10 +1070,14 @@ func (s *STS) stepDone(body message) {
 	}
 	s.mu.Unlock()
 
-	if body.Usage != nil {
-		used := body.Usage
+	stepID := fmt.Sprintf("%s/%d", body.DelegationID, index)
+	if used := body.Usage; used == nil {
+		// Meta's documentation does not list the usage, so a step without it is billed nothing
+		// and only this line shows it.
+		s.logger.Warn("a backend step reported no usage, so its tokens are not billed", "step", stepID, "status", body.Status)
+	} else {
 		s.emitter.Send(sts.BackendUsage{
-			ResponseID: fmt.Sprintf("%s/%d", body.DelegationID, index),
+			ResponseID: stepID,
 			Provider:   BackendProvider,
 			Model:      s.options.Backend,
 			Usage: llm.Usage{
