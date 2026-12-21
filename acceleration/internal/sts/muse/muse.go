@@ -344,7 +344,7 @@ type STS struct {
 	billMu       sync.Mutex
 	secondsEvery time.Duration
 	stopFill     chan struct{}
-	participant sts.Participant
+	participant  sts.Participant
 	// heardAt is when the caller last stopped, for the reply that answers them.
 	heardAt    time.Time
 	turn       *sts.Turn
@@ -387,13 +387,13 @@ func New(options Options) (*STS, error) {
 		options: options,
 		// The key travels in the first frame rather than the handshake, so a refusal cannot
 		// be told from one in a dial; sessions only take the keys in turn.
-		key:       keys.Next(),
-		logger:    logger.With("provider", ProviderName, "model", options.Model),
-		emitter:   sts.NewEmitter(sts.EmitterBuffer),
+		key:          keys.Next(),
+		logger:       logger.With("provider", ProviderName, "model", options.Model),
+		emitter:      sts.NewEmitter(sts.EmitterBuffer),
 		stopFill:     make(chan struct{}),
 		secondsEvery: secondsEvery,
 		steps:        map[string]*step{},
-		stepCount: map[string]int{},
+		stepCount:    map[string]int{},
 	}, nil
 }
 
