@@ -49,6 +49,13 @@ func (s *GateSuite) TestACallToASipAddressIsNotRefusedForItsCountry() {
 		"a number outside the countries is still refused")
 }
 
+func (s *GateSuite) TestATextToASipAddressIsStillRefusedForItsCountry() {
+	s.limit(map[string]usage.ChannelLimits{dlc.SMS: {Countries: []string{"US"}}})
+
+	s.Equal("country", dlc.RefusalCode(s.gate.Allow(s.ctx, s.app(), dlc.SMS, "sip:queue@pbx.example.com")),
+		"only a voice transfer may name a SIP address, so a text keeps the country limit")
+}
+
 func (s *GateSuite) TestARefusalOfAnOptedOutRecipientDoesNotReset() {
 	s.Require().NoError(s.money.Store.OptOuts.Insert(s.ctx, &store.OptOut{
 		CustomerID: s.app(), Recipient: "+15125550002", Channel: dlc.SMS, Source: "test",

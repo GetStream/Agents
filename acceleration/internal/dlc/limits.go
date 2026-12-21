@@ -59,8 +59,10 @@ func (g *Gate) withinTier(ctx context.Context, admission routing.Admission, cust
 // already is not counted against the calls allowed at once. Without Redis the daily counts
 // are not kept, so they are not checked.
 func (g *Gate) overTier(ctx context.Context, organization, channel, to string, into Call, limits usage.ChannelLimits) (error, string) {
-	// A SIP address has no country, and only an agent config that the customer wrote can name one.
-	if len(limits.Countries) > 0 && !sipuri.Is(to) {
+	// A SIP address has no country, so the country limit skips it, and a leg to it has one flat
+	// price wherever the host is. Only a voice transfer to a SIP destination that the customer
+	// wrote in an agent config can name one.
+	if len(limits.Countries) > 0 && !(channel == Voice && sipuri.Is(to)) {
 		country := region.Of(to)
 		if country == "" {
 			return refused(codeCountry, stack.Wrap(marked{fmt.Errorf("the channel limits of the organization allow %q only to %s, "+
