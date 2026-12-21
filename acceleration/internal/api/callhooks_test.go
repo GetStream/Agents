@@ -1098,6 +1098,19 @@ func (s *CallHooksSuite) detachOnItsOwnTrunk() {
 	}))
 }
 
+func (s *CallHooksSuite) TestAnArrivingCallToAReleasedNumberOnTheCustomersOwnTrunkIsNotEnded() {
+	// A number given back is no longer the customer's, so a call to it is not theirs to end.
+	s.answerable()
+	s.detachOnItsOwnTrunk()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE phone_numbers SET released_at = now() WHERE e164 = ? AND customer_id = ?", s.e164, s.customerID())
+	s.Require().NoError(err)
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.False(s.refused())
+}
+
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedBoughtNumberIsNotEnded() {
 	// The vendor stops sending a detached number's callers, so a call that still arrives is left
 	// to the vendor, as before.

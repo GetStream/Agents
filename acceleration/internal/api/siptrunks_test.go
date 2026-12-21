@@ -315,6 +315,17 @@ func (s *SIPTrunksSuite) TestARepeatedAttachOfATrunkNumberDoesNotReturnThePasswo
 	s.Equal(attached.SipUsername, again.SipUsername)
 }
 
+func (s *SIPTrunksSuite) TestARepeatedAttachOfATrunkNumberWhoseTrunkRowIsGoneHasNoUsername() {
+	number, attached := s.attachedTrunkNumber()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM stream_trunks WHERE id = ?", attached.TrunkId)
+	s.Require().NoError(err)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.NotContains(string(payload), "sip_username", "an empty username is no username")
+}
+
 func (s *SIPTrunksSuite) TestTheNumberListDoesNotReturnTheTrunkPassword() {
 	_, attached := s.attachedTrunkNumber()
 

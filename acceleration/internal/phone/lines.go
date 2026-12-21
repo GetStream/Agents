@@ -278,7 +278,7 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 
 // hideCallIDHeaders gives each shared trunk without a call id header a random one, and puts
 // again every rule of the group that is not recorded as reading its trunk's header, such as one
-// an older router made. A missing rule is skipped, as the number's next line creates it.
+// an older router made. A missing rule is skipped: nothing in a line makes it again.
 func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) ([]store.StreamTrunk, error) {
 	trunks = slices.Clone(trunks)
 	headers := make(map[string]string, len(trunks))
