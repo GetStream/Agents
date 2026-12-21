@@ -39,9 +39,7 @@ func Is(to string) bool {
 }
 
 // Problem says what is wrong with address for a caller to fix, or "" when a vendor may dial it.
-// A host must be a name, so that an address cannot name a private range directly. A name can
-// still resolve to a private address: what keeps the router's network out of reach is that
-// only Telnyx and Twilio dial the address, from their own network (sipVendors in package phone).
+// A host must be a name, but that is not an egress check: a name can resolve to a private address.
 func Problem(address string) string {
 	const example = "for example sips:queue@pbx.example.com"
 	if len(address) > MaxLength {
