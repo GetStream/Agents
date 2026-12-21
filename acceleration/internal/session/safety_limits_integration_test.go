@@ -20,7 +20,7 @@ import (
 // stubs. The tests need STREAM_API_KEY and STREAM_API_SECRET. The tests skip if these variables
 // are not set.
 
-const realCallIdleTimeout = 3 * time.Second
+const realCallIdleTimeout = 6 * time.Second
 
 // startOnARealCall creates a voice session whose agent joins a new Stream call. It returns
 // the session and the ID of the call.

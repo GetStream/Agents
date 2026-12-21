@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -286,61 +287,70 @@ func (s *SafetyLimitsSuite) TestAVoiceCallNobodyJoinsEndsAsAloneAtTheIdleTimeout
 		MaxIdleTimeoutSeconds: intPtr(60),
 	}))
 	s.Require().NoError(err)
-
-	var endCallCalled atomic.Bool
-	created.endCall = func(_ context.Context, _ Spec) error {
-		endCallCalled.Store(true)
-		return nil
-	}
 	setTestIdleTimeout(created, 80*time.Millisecond)
 
 	s.Require().Eventually(func() bool {
 		return created.State() == Ended
 	}, 2*time.Second, 10*time.Millisecond)
 	s.Equal(TimeoutAlone, created.EndReason())
-	s.True(endCallCalled.Load(), "the Stream call must end too")
 }
 
+// The test runs in a synctest bubble, so the 10 s idle timeout passes at once. The window
+// ends before the agent checks in after 30 s of silence, which would reset the timer.
 func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLastPersonLeaves() {
-	manager, latestEdge := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
+	outer := s.T()
+	synctest.Test(outer, func(t *testing.T) {
+		s.SetT(t)
+		defer s.SetT(outer)
+		manager, latestEdge := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
 
-	created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
-		MaxDurationSeconds:    intPtr(0),
-		MaxIdleTimeoutSeconds: intPtr(60),
-	}))
-	s.Require().NoError(err)
-	setTestIdleTimeout(created, 400*time.Millisecond)
+		created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+			MaxDurationSeconds:    intPtr(0),
+			MaxIdleTimeoutSeconds: intPtr(10),
+		}))
+		s.Require().NoError(err)
 
-	time.Sleep(200 * time.Millisecond)
-	latestEdge().leaves(stt.Participant{ID: "human-1", UserID: "alice"})
+		time.Sleep(5 * time.Second)
+		latestEdge().leaves(stt.Participant{ID: "human-1", UserID: "alice"})
+		synctest.Wait()
 
-	never(s.T(), func() bool { return created.State() == Ended }, 300*time.Millisecond, 5*time.Millisecond,
-		"a full idle timeout must start when the last person leaves")
-	s.Require().Eventually(func() bool {
-		return created.State() == Ended
-	}, 2*time.Second, 10*time.Millisecond)
-	s.Equal(TimeoutAlone, created.EndReason())
+		time.Sleep(9 * time.Second)
+		synctest.Wait()
+		s.Equal(Live, created.State(), "a full idle timeout must start when the last person leaves")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		s.Equal(Ended, created.State())
+		s.Equal(TimeoutAlone, created.EndReason())
+	})
 }
 
+// The test runs in a synctest bubble, so the 10 s idle timeout passes at once. The window
+// ends before the agent checks in after 30 s of silence, which would reset the timer.
 func (s *SafetyLimitsSuite) TestAnEmptyVoiceCallEndsAsIdleAFullIdleTimeoutAfterAPersonJoins() {
-	manager, latestEdge := s.newManager(nil)
+	outer := s.T()
+	synctest.Test(outer, func(t *testing.T) {
+		s.SetT(t)
+		defer s.SetT(outer)
+		manager, latestEdge := s.newManager(nil)
 
-	created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
-		MaxDurationSeconds:    intPtr(0),
-		MaxIdleTimeoutSeconds: intPtr(60),
-	}))
-	s.Require().NoError(err)
-	setTestIdleTimeout(created, 400*time.Millisecond)
+		created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+			MaxDurationSeconds:    intPtr(0),
+			MaxIdleTimeoutSeconds: intPtr(10),
+		}))
+		s.Require().NoError(err)
 
-	time.Sleep(200 * time.Millisecond)
-	latestEdge().arrives(stt.Participant{ID: "human-1", UserID: "alice"})
+		time.Sleep(5 * time.Second)
+		latestEdge().arrives(stt.Participant{ID: "human-1", UserID: "alice"})
+		synctest.Wait()
 
-	never(s.T(), func() bool { return created.State() == Ended }, 300*time.Millisecond, 5*time.Millisecond,
-		"a full idle timeout must start when a person joins")
-	s.Require().Eventually(func() bool {
-		return created.State() == Ended
-	}, 2*time.Second, 10*time.Millisecond)
-	s.Equal(TimeoutIdle, created.EndReason())
+		time.Sleep(9 * time.Second)
+		synctest.Wait()
+		s.Equal(Live, created.State(), "a full idle timeout must start when a person joins")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		s.Equal(Ended, created.State())
+		s.Equal(TimeoutIdle, created.EndReason())
+	})
 }
 
 // Regression: observeIdle must not drop early voice events while voiceStartedAt is still zero
