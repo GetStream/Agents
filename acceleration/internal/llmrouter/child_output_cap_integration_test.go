@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mistral"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
@@ -19,10 +20,30 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
+const (
+	gptModel     = "gpt-6-luna"
+	geminiModel  = "gemini-4-neon"
+	mistralModel = "mistral-medium-latest"
+	opusModel    = "claude-opus-5"
+	sonnetModel  = "claude-sonnet-5"
+)
+
 // A per-request cap of 10,000,000 micros pays for more output than any model writes, so the
-// cap fitted for the session's own model is that model's whole default: 64,000 tokens for
-// Claude, 128,000 for GPT, 65,536 for Gemini.
+// cap fitted for a model is its whole default: 64,000 tokens for Claude, 128,000 for GPT,
+// 65,536 for Gemini.
 const roomyRequestCap = 10_000_000
+
+// A per-request cap of 800,005 micros pays for the 5 micros prompt and then 32,000 output tokens
+// at opusPrice, and 16,000 at dearPrice.
+const tightRequestCap = 800_005
+
+// dearPrice is $5 a million input tokens and $50 a million output tokens, so a model priced at
+// it is fitted to half the output tokens opusPrice is.
+var dearPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 50}
+
+// cheapPrice is $5 a million input tokens and $1 a million output tokens: the most GPT writes
+// costs 128 micros, so a hedged reply held for it leaves the balance for the hedge to be asked.
+var cheapPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 1}
 
 // refusing is a vendor that answers every request with a 404, so a session on it fails over.
 func refusing(t *testing.T) *httptest.Server {
@@ -50,158 +71,363 @@ func silent(t *testing.T) *httptest.Server {
 	return server
 }
 
-// failsOver makes session ask child when its own model fails, as the router's fallback does.
-func failsOver(session *Session, child Provider) {
-	session.fallback = func(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
-		return newSession(child, session.config, session.owner, session.recorder.(*routing.Recorder), nil).create(ctx, params)
+// A model of the real router under test: the vendor that serves it and what it is priced at.
+type vendorModel struct {
+	provider, model string
+	price           routing.Price
+	by              Provider
+	ignoresTools    bool
+}
+
+func gptAt(t *testing.T, server *httptest.Server, price routing.Price) vendorModel {
+	provider, err := Started(openai.New(openai.Options{Model: gptModel, APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return vendorModel{provider: openai.ProviderName, model: gptModel, price: price, by: provider}
+}
+
+func geminiAt(t *testing.T, server *httptest.Server, price routing.Price) vendorModel {
+	provider, err := Started(gemini.New(gemini.Options{Model: geminiModel, APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return vendorModel{provider: gemini.ProviderName, model: geminiModel, price: price, by: provider}
+}
+
+func mistralAt(t *testing.T, server *httptest.Server, price routing.Price) vendorModel {
+	provider, err := Started(mistral.New(mistral.Options{Model: mistralModel, APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return vendorModel{provider: mistral.ProviderName, model: mistralModel, price: price, by: provider}
+}
+
+func claudeAt(t *testing.T, server *claudeServer, model string, price routing.Price) vendorModel {
+	provider, err := Started(anthropic.New(anthropic.Options{Model: model, APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return vendorModel{provider: anthropic.ProviderName, model: model, price: price, by: provider}
+}
+
+// routed starts a session of the real router on first, with second the other candidate of its
+// target, for owner's organization through the real enforcer. A reply that says nothing for
+// hedge is asked of second too; zero hedges nothing.
+func routed(t *testing.T, money *policytest.Money, owner routing.Owner, hedge time.Duration, first, second vendorModel) *Session {
+	registry := NewRegistry()
+	byModel := map[string]Provider{}
+	var config routing.ModalityConfig
+	var members []string
+	for _, candidate := range []vendorModel{first, second} {
+		config.Providers = append(config.Providers, routing.ProviderConfig{
+			Provider: candidate.provider, Model: candidate.model, Languages: []string{"en"}, Price: candidate.price, IgnoresTools: candidate.ignoresTools,
+		})
+		members = append(members, candidate.provider+"/"+candidate.model)
+		byModel[candidate.provider+"/"+candidate.model] = candidate.by
+		registry.Register(candidate.provider, func(spec routing.Spec) (Provider, error) {
+			return byModel[candidate.provider+"/"+spec.Model], nil
+		})
 	}
-}
-
-func gptAt(t *testing.T, server *httptest.Server) Provider {
-	provider, err := Started(openai.New(openai.Options{Model: "gpt-6-luna", APIKey: "test", BaseURL: server.URL}))
+	config.Aliases = map[string]routing.Alias{"target": {Prefer: members[0], Only: members}}
+	router, err := New(Options{Config: config, Registry: registry, Gate: money.Enforcer, Writer: money.Writer, ReplyHedge: hedge})
 	require.NoError(t, err)
-	return provider
-}
-
-func geminiAt(t *testing.T, server *httptest.Server) Provider {
-	provider, err := Started(gemini.New(gemini.Options{Model: "gemini-4-neon", APIKey: "test", BaseURL: server.URL}))
+	t.Cleanup(router.Close)
+	session, err := router.Start(routing.WithAttribution(t.Context(), owner.Attribution), Request{CustomerID: owner.CustomerID, Target: "target"})
 	require.NoError(t, err)
-	return provider
+	t.Cleanup(func() { _ = session.Close() })
+	return session
 }
 
-func mistralAt(t *testing.T, server *httptest.Server) Provider {
-	provider, err := Started(mistral.New(mistral.Options{Model: "mistral-medium-latest", APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return provider
-}
-
-// cappedOwner is a trial organization on a tier whose per-request cap pays for every model's
-// whole default output.
-func cappedOwner(t *testing.T, money *policytest.Money) routing.Owner {
+// cappedOwner is a trial organization on a tier whose per-request cap is micros.
+func cappedOwner(t *testing.T, money *policytest.Money, micros int64) routing.Owner {
 	owner := trialOwner(t, money, 50_000_000)
-	capRequests(t, money, owner, roomyRequestCap)
+	capRequests(t, money, owner, micros)
 	return owner
 }
 
-func TestAClaudeFallbackOfAGPTSessionIsSentClaudesDefaultCap(t *testing.T) {
-	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
-	claudeVendor := newClaudeServer(t)
-	session := pricedSession(t, money, owner, gptAt(t, refusing(t)), opusPrice)
-	failsOver(session, claude(t, claudeVendor))
-
-	created(t, session)
-
-	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps(), "the 128,000 fitted for GPT is not Claude's")
+// asked asks session for the response params describe, read to its end.
+func asked(t *testing.T, session *Session, params llm.ResponseParams) {
+	params.ID = "r1"
+	params.Input = prompt()
+	stream, err := session.Create(context.Background(), params)
+	require.NoError(t, err)
+	drain(stream)
 }
 
-func TestAClaudeFallbackOfAFundedGPTSessionIsSentClaudesDefaultCap(t *testing.T) {
+// transfer is a tool the passed-over model would ignore.
+var transfer = []llm.Tool{{Name: "transfer", Description: "Transfers the call", Parameters: map[string]any{"type": "object"}}}
+
+// A fallback is sent the caller's response fitted to its own model: what that model's prices
+// let the per-request cap pay for after the prompt, not the cap fitted for the model that failed.
+
+func TestAClaudeFallbackOfAGPTIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{})
+
+	require.Equal(t, []float64{16_000}, claudeVendor.sentCaps(), "32,000 is what the cap pays for at GPT's prices")
+}
+
+func TestAClaudeFallbackOfAFundedGPTIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := money.Owner(t, 50_000_000)
-	capRequests(t, money, owner, roomyRequestCap)
+	capRequests(t, money, owner, tightRequestCap)
 	claudeVendor := newClaudeServer(t)
-	session := pricedSession(t, money, owner, gptAt(t, refusing(t)), opusPrice)
-	failsOver(session, claude(t, claudeVendor))
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
 
-	created(t, session)
+	asked(t, session, llm.ResponseParams{})
 
-	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps())
+	require.Equal(t, []float64{16_000}, claudeVendor.sentCaps())
 }
 
-func TestAChatCompletionsFallbackOfAGPTSessionIsSentNoCap(t *testing.T) {
+func TestAClaudeFallbackOfAGeminiIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
-	chat := newCapVendor(t, "max_completion_tokens", chatAnswer)
-	session := pricedSession(t, money, owner, gptAt(t, refusing(t)), opusPrice)
-	failsOver(session, mistralAt(t, chat.Server))
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, 0, geminiAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
 
-	created(t, session)
+	asked(t, session, llm.ResponseParams{})
+
+	require.Equal(t, []float64{16_000}, claudeVendor.sentCaps())
+}
+
+func TestAChatCompletionsFallbackOfAGPTIsSentNoCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	chat := newCapVendor(t, "max_completion_tokens", chatAnswer)
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), mistralAt(t, chat.Server, dearPrice))
+
+	asked(t, session, llm.ResponseParams{})
 
 	require.Equal(t, []any{nil}, chat.sentCaps())
 }
 
-func TestAGPTFallbackOfAClaudeSessionIsSentNoCap(t *testing.T) {
+func TestAChatCompletionsFallbackOfAGeminiIsSentNoCap(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
+	owner := cappedOwner(t, money, tightRequestCap)
+	chat := newCapVendor(t, "max_completion_tokens", chatAnswer)
+	session := routed(t, money, owner, 0, geminiAt(t, refusing(t), opusPrice), mistralAt(t, chat.Server, dearPrice))
+
+	asked(t, session, llm.ResponseParams{})
+
+	require.Equal(t, []any{nil}, chat.sentCaps())
+}
+
+func TestAGPTFallbackOfAClaudeIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
 	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
-	session := pricedSession(t, money, owner, claude(t, &claudeServer{Server: refusing(t)}), opusPrice)
-	failsOver(session, gptAt(t, responses.Server))
+	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), gptAt(t, responses.Server, dearPrice))
 
-	created(t, session)
+	asked(t, session, llm.ResponseParams{})
 
-	require.Equal(t, []any{nil}, responses.sentCaps(), "the 64,000 fitted for Claude is not GPT's")
+	require.Equal(t, []any{16_000.0}, responses.sentCaps(), "32,000 is what the cap pays for at Claude's prices")
 }
 
-func TestAClaudeFallbackOfAGeminiSessionIsSentClaudesDefaultCap(t *testing.T) {
+func TestAGeminiFallbackOfAClaudeIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
-	claudeVendor := newClaudeServer(t)
-	session := pricedSession(t, money, owner, geminiAt(t, refusing(t)), opusPrice)
-	failsOver(session, claude(t, claudeVendor))
-
-	created(t, session)
-
-	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps(), "the 65,536 fitted for Gemini is not Claude's")
-}
-
-func TestAChatCompletionsFallbackOfAGeminiSessionIsSentNoCap(t *testing.T) {
-	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
+	owner := cappedOwner(t, money, tightRequestCap)
 	chat := newCapVendor(t, "max_completion_tokens", chatAnswer)
-	session := pricedSession(t, money, owner, geminiAt(t, refusing(t)), opusPrice)
-	failsOver(session, mistralAt(t, chat.Server))
+	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), geminiAt(t, chat.Server, dearPrice))
 
-	created(t, session)
+	asked(t, session, llm.ResponseParams{})
 
-	require.Equal(t, []any{nil}, chat.sentCaps())
+	require.Equal(t, []any{16_000.0}, chat.sentCaps())
+}
+
+func TestAGPTFallbackOfAClaudeIsNeverSentMoreThanItsModelWrites(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, roomyRequestCap)
+	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), gptAt(t, responses.Server, dearPrice))
+
+	asked(t, session, llm.ResponseParams{})
+
+	require.Equal(t, []any{128_000.0}, responses.sentCaps())
+}
+
+// A Claude that fails over to another Claude at the same prices hands on the cap it was fitted
+// to, as it did before a fallback was fitted again.
+func TestAClaudeFallbackOfAClaudeIsSentTheCapItsParentWasFitted(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), claudeAt(t, claudeVendor, sonnetModel, opusPrice))
+
+	asked(t, session, llm.ResponseParams{})
+
+	require.Equal(t, []float64{32_000}, claudeVendor.sentCaps())
 }
 
 func TestAFallbackIsSentTheCapTheCallerSet(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
+	owner := cappedOwner(t, money, tightRequestCap)
 	claudeVendor := newClaudeServer(t)
-	session := pricedSession(t, money, owner, gptAt(t, refusing(t)), opusPrice)
-	failsOver(session, claude(t, claudeVendor))
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
 
-	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt(), MaxOutputTokens: 7_000})
-	require.NoError(t, err)
-	drain(stream)
+	asked(t, session, llm.ResponseParams{MaxOutputTokens: 7_000})
 
 	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
 }
 
-// A model that ignores tools is passed over for the other candidates when a response offers
-// them, so the candidate is the first model asked, before the session's own.
-func TestAClaudeCandidateAskedBeforeAGPTSessionIsSentClaudesDefaultCap(t *testing.T) {
+func TestAClaudeFallbackWithNoPerRequestCapIsSentItsDefaultCap(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
+	owner := trialOwner(t, money, 50_000_000)
 	claudeVendor := newClaudeServer(t)
-	gptVendor, _ := gpt(t)
-	session := pricedSession(t, money, owner, gptVendor, opusPrice)
-	session.config.IgnoresTools = true
-	failsOver(session, claude(t, claudeVendor))
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
 
-	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt(),
-		Tools: []llm.Tool{{Name: "transfer", Description: "Transfers the call", Parameters: map[string]any{"type": "object"}}}})
-	require.NoError(t, err)
-	drain(stream)
+	asked(t, session, llm.ResponseParams{})
 
 	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps())
 }
 
-func TestAHedgeOfAGPTSessionIsSentClaudesDefaultCap(t *testing.T) {
+func TestAGPTFallbackWithNoPerRequestCapIsSentNoCap(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := cappedOwner(t, money)
+	owner := trialOwner(t, money, 50_000_000)
+	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), gptAt(t, responses.Server, dearPrice))
+
+	asked(t, session, llm.ResponseParams{})
+
+	require.Equal(t, []any{nil}, responses.sentCaps())
+}
+
+// The balance is 300,005 micros, which pays for the prompt and 6,000 output tokens at dearPrice,
+// less than the per-request cap pays for.
+func TestAFallbackOfAnUnfundedOrganizationIsFittedToItsBalanceToo(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 300_005)
+	capRequests(t, money, owner, tightRequestCap)
 	claudeVendor := newClaudeServer(t)
-	session := pricedSession(t, money, owner, gptAt(t, silent(t)), opusPrice)
-	session.hedgeAfter = 20 * time.Millisecond
-	session.hedge = func(context.Context, llm.ResponseParams) (*Session, error) {
-		return newSession(claude(t, claudeVendor), session.config, session.owner, session.recorder.(*routing.Recorder), nil), nil
-	}
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
 
-	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt(), Purpose: replyPurpose})
-	require.NoError(t, err)
-	drain(stream)
+	asked(t, session, llm.ResponseParams{})
 
-	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps(), "the 128,000 fitted for GPT is not Claude's")
+	require.Equal(t, []float64{6_000}, claudeVendor.sentCaps(), "16,000 is what the per-request cap pays for")
+}
+
+// A model that ignores tools is passed over for the other candidates when a response offers
+// them, so the candidate is the first model asked, before the session's own.
+
+func TestAClaudeCandidateAskedBeforeAGPTIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	parent := gptAt(t, refusing(t), opusPrice)
+	parent.ignoresTools = true
+	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Tools: transfer})
+
+	require.Equal(t, []float64{15_998}, claudeVendor.sentCaps(), "the tool's 105 micros of prompt leave 2 tokens less than 16,000")
+}
+
+func TestAChatCompletionsCandidateAskedBeforeAGPTIsSentNoCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	chat := newCapVendor(t, "max_completion_tokens", chatAnswer)
+	parent := gptAt(t, refusing(t), opusPrice)
+	parent.ignoresTools = true
+	session := routed(t, money, owner, 0, parent, mistralAt(t, chat.Server, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Tools: transfer})
+
+	require.Equal(t, []any{nil}, chat.sentCaps())
+}
+
+func TestACandidateAskedBeforeAGPTIsSentTheCapTheCallerSet(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	parent := gptAt(t, refusing(t), opusPrice)
+	parent.ignoresTools = true
+	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Tools: transfer, MaxOutputTokens: 7_000})
+
+	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
+}
+
+func TestACandidateAskedBeforeAGPTWithNoPerRequestCapIsSentItsDefaultCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	claudeVendor := newClaudeServer(t)
+	parent := gptAt(t, refusing(t), opusPrice)
+	parent.ignoresTools = true
+	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Tools: transfer})
+
+	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps())
+}
+
+// A reply that says nothing for 20 ms is asked of the other candidate as well. That candidate is
+// sent the caller's response fitted to its own model, and the session's own model the cap
+// fitted to it.
+
+const hedgeAfter = 20 * time.Millisecond
+
+func TestAClaudeHedgeOfAGPTIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.Equal(t, []float64{16_000}, claudeVendor.sentCaps(), "32,000 is what the cap pays for at GPT's prices")
+}
+
+func TestAChatCompletionsHedgeOfAGPTIsSentNoCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	chat := newCapVendor(t, "max_completion_tokens", chatAnswer)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), opusPrice), mistralAt(t, chat.Server, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.Equal(t, []any{nil}, chat.sentCaps())
+}
+
+func TestAHedgeIsSentTheCapTheCallerSet(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Purpose: replyPurpose, MaxOutputTokens: 7_000})
+
+	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
+}
+
+func TestAClaudeHedgeWithNoPerRequestCapIsSentItsDefaultCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), opusPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.Equal(t, []float64{64_000}, claudeVendor.sentCaps())
+}
+
+func TestAHedgeOfAnUnfundedOrganizationIsFittedToItsBalanceToo(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 300_005)
+	capRequests(t, money, owner, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), cheapPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.Equal(t, []float64{6_000}, claudeVendor.sentCaps(), "16,000 is what the per-request cap pays for")
+}
+
+// The session's own attempt of a hedged reply is sent the cap fitted to its model, as an
+// unhedged one is.
+func TestAHedgedRepliesOwnAttemptIsSentTheCapFittedToItsModel(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	session := routed(t, money, owner, time.Minute, gptAt(t, responses.Server, opusPrice), claudeAt(t, newClaudeServer(t), opusModel, dearPrice))
+
+	asked(t, session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.Equal(t, []any{32_000.0}, responses.sentCaps())
 }

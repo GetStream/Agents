@@ -226,7 +226,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				failed = append(failed, candidate.Config)
 				continue
 			}
-			stream, err := child.create(ctx, params)
+			stream, err := child.create(ctx, child.fitted(params, admissionOf(ctx)))
 			if err != nil {
 				session.releaseChild(child)
 				failures = append(failures, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))

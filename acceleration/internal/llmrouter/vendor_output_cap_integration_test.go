@@ -57,7 +57,7 @@ const chatAnswer = `data: {"id":"c","object":"chat.completion.chunk","created":1
 // gpt is OpenAI's GPT-6 Luna at a vendor that keeps the max_output_tokens it is sent.
 func gpt(t *testing.T) (Provider, *capVendor) {
 	server := newCapVendor(t, "max_output_tokens", responsesAnswer)
-	provider, err := Started(openai.New(openai.Options{Model: "gpt-6-luna", APIKey: "test", BaseURL: server.URL}))
+	provider, err := Started(openai.New(openai.Options{Model: gptModel, APIKey: "test", BaseURL: server.URL}))
 	require.NoError(t, err)
 	return provider, server
 }
@@ -65,7 +65,7 @@ func gpt(t *testing.T) (Provider, *capVendor) {
 // geminiNeon is Gemini 4 Neon at a vendor that keeps the max_completion_tokens it is sent.
 func geminiNeon(t *testing.T) (Provider, *capVendor) {
 	server := newCapVendor(t, "max_completion_tokens", chatAnswer)
-	provider, err := Started(gemini.New(gemini.Options{Model: "gemini-4-neon", APIKey: "test", BaseURL: server.URL}))
+	provider, err := Started(gemini.New(gemini.Options{Model: geminiModel, APIKey: "test", BaseURL: server.URL}))
 	require.NoError(t, err)
 	return provider, server
 }
@@ -112,14 +112,14 @@ func TestAnUncappedGPTOrGeminiResponseIsSentTheOutputThePerRequestCapAffords(t *
 	money := policytest.Start(t, "llmrouter_billed")
 	for _, model := range []func(*testing.T) (Provider, *capVendor){gpt, geminiNeon} {
 		owner := trialOwner(t, money, 50_000_000)
-		capRequests(t, money, owner, 800_005)
+		capRequests(t, money, owner, tightRequestCap)
 		provider, server := model(t)
 		session := pricedSession(t, money, owner, provider, opusPrice)
 
 		stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 
 		require.NoError(t, err)
-		require.EqualValues(t, 800_005, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
+		require.EqualValues(t, tightRequestCap, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
 		drain(stream)
 		require.Equal(t, []any{32_000.0}, server.sentCaps())
 	}
@@ -130,8 +130,8 @@ func TestAnUncappedGPTOrGeminiResponseIsSentTheOutputThePerRequestCapAffords(t *
 func TestAnUncappedGPTOrGeminiResponseIsNeverSentMoreThanTheModelMayWrite(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	gptOwner, geminiOwner := trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000)
-	capRequests(t, money, gptOwner, 10_000_000)
-	capRequests(t, money, geminiOwner, 10_000_000)
+	capRequests(t, money, gptOwner, roomyRequestCap)
+	capRequests(t, money, geminiOwner, roomyRequestCap)
 	gptProvider, gptServer := gpt(t)
 	geminiProvider, geminiServer := geminiNeon(t)
 
@@ -273,7 +273,7 @@ func TestAnotherChatCompletionsVendorIsSentNoOutputCapUnderAPerRequestCap(t *tes
 	owner := trialOwner(t, money, 50_000_000)
 	capRequests(t, money, owner, 800_000)
 	server := newCapVendor(t, "max_completion_tokens", chatAnswer)
-	provider, err := Started(mistral.New(mistral.Options{Model: "mistral-medium-latest", APIKey: "test", BaseURL: server.URL}))
+	provider, err := Started(mistral.New(mistral.Options{Model: mistralModel, APIKey: "test", BaseURL: server.URL}))
 	require.NoError(t, err)
 
 	stream, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})

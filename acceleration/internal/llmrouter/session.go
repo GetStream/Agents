@@ -80,6 +80,15 @@ type reservationKey struct{}
 
 type quotaHoldKey struct{}
 
+// admissionKey carries what the session's own admission allowed to the fallback and hedge
+// children that answer the same response, so each fits the output cap to its own model.
+type admissionKey struct{}
+
+func admissionOf(ctx context.Context) routing.Admission {
+	admission, _ := ctx.Value(admissionKey{}).(routing.Admission)
+	return admission
+}
+
 // claim is the reservation for the response ctx asks for, the first time it is asked; nil after
 // that, or when nothing was reserved.
 func claim(ctx context.Context) *reservation {
@@ -727,8 +736,9 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 		}
 		// Admitted, the response's money is set aside before the provider is asked, so the
 		// other routers count it while it is generated. The cap it is fitted to is this
-		// model's: a fallback or a hedge child is sent the params as the caller sent them.
+		// model's: a fallback or a hedge child fits the caller's params to its own model.
 		params = s.fitted(params, admission)
+		ctx = context.WithValue(ctx, admissionKey{}, admission)
 		if ctx, err = s.reserve(ctx, params, admission.Unfunded); err != nil {
 			return nil, stack.Wrap(err)
 		}

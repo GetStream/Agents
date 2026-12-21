@@ -50,7 +50,8 @@ func (s *Session) hedges(params llm.ResponseParams) bool {
 // outcome stands: what a request that was never hedged would have had.
 //
 // params is what this session's model is sent and caller is what the caller sent. The other
-// candidate is sent caller, since the output cap in params was fitted to this model.
+// candidate is sent caller, fitted to its own model, since the output cap in params was fitted
+// to this one.
 func (s *Session) hedged(ctx context.Context, params, caller llm.ResponseParams) (*llm.Stream, error) {
 	asked := &hedging{id: params.ID}
 	first, second := &hedgeAttempt{hedging: asked, late: true}, &hedgeAttempt{hedging: asked}
@@ -176,7 +177,7 @@ func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hed
 	}
 	// Only now is the request asked twice: with no other candidate it never was.
 	hedge.hedging.again()
-	stream, err := child.attempt(ctx, params, hedge)
+	stream, err := child.attempt(ctx, child.fitted(params, admissionOf(ctx)), hedge)
 	if err != nil {
 		s.releaseChild(child)
 		return nil, nil, err
