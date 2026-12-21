@@ -3255,9 +3255,9 @@ sts:
     # (gpt-5.6-terra unless overwrites name another in backend_model). Overwrites also accept
     # speech_eagerness (low, medium, high) and include_input_audio (bool). Live video input
     # and standby are WebRTC-only on OpenAI's side, so this WebSocket entry does not claim
-    # image input. Active audio is $0.05 a minute of session, billed per second as the session
-    # reports them, with backend Responses tokens billed separately on top
-    # (developers.openai.com/api/docs/pricing, read 2026-12-18). OpenAI publish no language
+    # image input. Active audio is $0.05 a minute of session, and $0.07 with video ($0.05 audio
+    # plus $0.02 video), billed per second as the session reports them, with backend Responses
+    # tokens billed separately on top (developers.openai.com/api/docs/pricing, read 2026-12-21). OpenAI publish no language
     # list, so these are the languages its 48 built-in voices are named for: Arabic, German,
     # English, Spanish, French, Hindi, Japanese, Korean, Portuguese, Turkish and Mandarin.
     # OpenAI do not train on API traffic; Live API retention is unknown.

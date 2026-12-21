@@ -546,7 +546,7 @@ func (s *GeminiSuite) TestVideoIsBilledAsImages() {
 }
 
 // TestCachedTokensStayInTheirModality reads a cached prompt. Google publish no cached
-// rate for Live, so the cached tokens stay in their modality, at its input rate, and the
+// rate for 3.8 Live, so the cached tokens stay in their modality, at its input rate, and the
 // cached count is kept only as the total.
 func (s *GeminiSuite) TestCachedTokensStayInTheirModality() {
 	provider := s.newProvider()
@@ -556,11 +556,37 @@ func (s *GeminiSuite) TestCachedTokensStayInTheirModality() {
 		PromptTokenCount:        2600,
 		CachedContentTokenCount: 2048,
 		PromptTokensDetails:     []modalityTokens{{Modality: "TEXT", TokenCount: 2400}, {Modality: "AUDIO", TokenCount: 200}},
+		CacheTokensDetails:      []modalityTokens{{Modality: "TEXT", TokenCount: 2048}},
 	}})
 	provider.handleMessage(turnComplete())
 
 	s.Equal(sts.Usage{InputTokens: 2600, CachedInputTokens: 2048, InputTextTokens: 2400, InputAudioTokens: 200},
 		s.completed(provider).Usage)
+}
+
+// TestGeminiLive1SplitsTheCachedFramesOut reads a turn of a video call on Gemini Live 1,
+// which prices a cached token by its modality: the frames of earlier turns come back cached,
+// and only the new ones are fresh.
+func (s *GeminiSuite) TestGeminiLive1SplitsTheCachedFramesOut() {
+	provider, err := New(Options{APIKey: "test-key", Model: "gemini-live-1", Logger: slog.New(slog.DiscardHandler)})
+	s.Require().NoError(err)
+	var message serverMessage
+	s.Require().NoError(json.Unmarshal([]byte(`{"usageMetadata":{
+		"promptTokenCount":5418,"cachedContentTokenCount":4096,"responseTokenCount":96,"totalTokenCount":5514,
+		"promptTokensDetails":[{"modality":"TEXT","tokenCount":1200},{"modality":"AUDIO","tokenCount":350},{"modality":"VIDEO","tokenCount":3868}],
+		"cacheTokensDetails":[{"modality":"TEXT","tokenCount":1100},{"modality":"VIDEO","tokenCount":2996}],
+		"responseTokensDetails":[{"modality":"AUDIO","tokenCount":96}]}}`), &message))
+
+	provider.handleMessage(spoke(240))
+	provider.handleMessage(message)
+	provider.handleMessage(turnComplete())
+
+	s.Equal(sts.Usage{
+		InputTokens: 5418, CachedInputTokens: 4096, OutputTokens: 96,
+		InputTextTokens: 1200, InputAudioTokens: 350, InputImageTokens: 3868,
+		CachedInputTextTokens: 1100, CachedInputImageTokens: 2996,
+		OutputAudioTokens: 96,
+	}, s.completed(provider).Usage)
 }
 
 func (s *GeminiSuite) TestAFillerSpokenWhileTheModelThinksIsPartOfTheSameReply() {

@@ -398,6 +398,9 @@ type STS struct {
 	// carrying is whether silence is going up to move the session clock along, which only
 	// happens while waiting for something appended to be spoken.
 	carrying bool
+	// sawVideo is whether a frame has gone up, from when the session's seconds are billed at
+	// the audio and video rate: OpenAI's usage counts only seconds, not what they carried.
+	sawVideo bool
 	state    sessionState
 	// finished is closed once session.closed has been read or the connection has ended,
 	// which is what Close waits for.
@@ -1141,12 +1144,15 @@ func (s *STS) delegatedIn(raw json.RawMessage) {
 
 // billed reports the seconds the session has been open, which the voice is billed by. The
 // running total is rounded, so the rows its growth bills add up to the last one rounded. The
-// one on session.closed is final.
+// one on session.closed is final. Once a frame has gone up, the seconds are video seconds.
 func (s *STS) billed(usage *sessionUsage, final bool) {
 	if usage == nil {
 		return
 	}
-	s.emitter.Send(sts.SessionUsage{Seconds: int64(math.Round(usage.Seconds)), Final: final})
+	s.mu.Lock()
+	video := s.sawVideo
+	s.mu.Unlock()
+	s.emitter.Send(sts.SessionUsage{Seconds: int64(math.Round(usage.Seconds)), Video: video, Final: final})
 }
 
 // backendBilled reports a settled backend response, billed on top of the voice at the rates

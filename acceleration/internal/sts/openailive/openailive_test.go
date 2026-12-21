@@ -637,6 +637,32 @@ func (s *OpenAILiveSuite) TestFailuresAreReportedWithoutEndingTheSession() {
 	s.Equal("delegation", backend.Context)
 }
 
+// TestSecondsAfterAFrameAreVideoSeconds reads OpenAI's usage, which counts only seconds. The
+// seconds reported before a frame went up are audio, and every report after it, the final one
+// included, is billed at the audio and video rate.
+func (s *OpenAILiveSuite) TestSecondsAfterAFrameAreVideoSeconds() {
+	provider := s.newProvider()
+
+	provider.handleMessage(s.frame(`{"type":"session.usage.updated","usage":{"seconds":12.0},"context_window":{"usage_ratio":0.42}}`))
+	provider.mu.Lock()
+	provider.sawVideo = true
+	provider.mu.Unlock()
+	provider.handleMessage(s.frame(`{"type":"session.usage.updated","usage":{"seconds":30.0}}`))
+	provider.handleMessage(s.frame(`{"type":"session.closed","reason":"close_requested","usage":{"seconds":41.4}}`))
+
+	var billed []sts.SessionUsage
+	for _, event := range s.drain(provider) {
+		if typed, ok := event.(sts.SessionUsage); ok {
+			billed = append(billed, typed)
+		}
+	}
+	s.Equal([]sts.SessionUsage{
+		{Seconds: 12},
+		{Seconds: 30, Video: true},
+		{Seconds: 41, Video: true, Final: true},
+	}, billed)
+}
+
 func (s *OpenAILiveSuite) TestTheServerClosingSettlesTheReplyAndSaysWhy() {
 	provider := s.newProvider()
 
