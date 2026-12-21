@@ -1184,7 +1184,8 @@ func (s *STS) stepDone(body message) {
 }
 
 // reportSeconds reports the seconds so far on a slow tick, for a session that may go a long
-// time without a reply, until Close.
+// time without a reply, until Close or the final report. A server drop sends the final report
+// without a Close, and nothing is reported after it, so the ticker stops there.
 func (s *STS) reportSeconds() {
 	ticker := time.NewTicker(s.secondsEvery)
 	defer ticker.Stop()
@@ -1193,6 +1194,12 @@ func (s *STS) reportSeconds() {
 		case <-s.stopFill:
 			return
 		case <-ticker.C:
+			s.mu.Lock()
+			over := s.finalBilled
+			s.mu.Unlock()
+			if over {
+				return
+			}
 			s.billed(false, time.Time{})
 		}
 	}
