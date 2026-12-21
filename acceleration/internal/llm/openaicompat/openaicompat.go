@@ -738,20 +738,22 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		return false
 	}
 	for _, choice := range chunk.Choices {
-		p.keep(choice.Delta.Content)
+		text, thought := content(choice.Delta)
+		p.keep(text)
 		for _, call := range choice.Delta.ToolCalls {
 			p.keep(call.Function.Name)
 			p.keep(call.Function.Arguments)
 		}
-		thought := reasoning(choice.Delta.JSON.ExtraFields)
 		if p.plain != nil {
-			p.think(w, thought, choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0)
+			p.think(w, thought, text != "" || len(choice.Delta.ToolCalls) > 0)
 			thought = ""
 		}
+		// Thinking goes first: a chunk that carries both, as Mistral's last thinking chunk does,
+		// ends the thinking before it starts the answer.
+		w.ReasoningText(thought)
 		// The SDK's strings point into the JSON object around them, which holds fields we do not
 		// count. Copy the text the response keeps so it does not hold that whole object.
-		p.text(w, strings.Clone(choice.Delta.Content))
-		w.ReasoningText(thought)
+		p.text(w, strings.Clone(text))
 		for _, call := range choice.Delta.ToolCalls {
 			id := strings.Clone(call.ID)
 			w.FunctionCall(
@@ -774,7 +776,8 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 func (p *puller) size(chunk openai.ChatCompletionChunk) int {
 	n := 0
 	for _, choice := range chunk.Choices {
-		m := len(choice.Delta.Content) + len(reasoning(choice.Delta.JSON.ExtraFields))
+		text, thought := content(choice.Delta)
+		m := len(text) + len(thought)
 		for _, call := range choice.Delta.ToolCalls {
 			c := len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments) + len(signature(call.JSON.ExtraFields))
 			if p.opens(call.Index, call.ID) {
@@ -886,7 +889,8 @@ func (p *puller) opens(index int64, id string) bool {
 // not.
 func said(chunk openai.ChatCompletionChunk) bool {
 	for _, choice := range chunk.Choices {
-		if choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0 || reasoning(choice.Delta.JSON.ExtraFields) != "" {
+		text, thought := content(choice.Delta)
+		if text != "" || len(choice.Delta.ToolCalls) > 0 || thought != "" {
 			return true
 		}
 	}
@@ -1310,6 +1314,42 @@ func costTicksMicros(extra map[string]respjson.Field) int64 {
 		return 0
 	}
 	return (ticks + ticksPerMicro/2) / ticksPerMicro
+}
+
+// content reads a delta's answer and its thinking. Mistral sends a reasoning model's content
+// as a list of chunks rather than a string, thinking as {"type":"thinking","thinking":[{"type":
+// "text","text":...}]} and the answer as {"type":"text","text":...}, sometimes both in one
+// list where the thinking ends. The SDK hands that list over as the string itself, which
+// would otherwise be spoken as the answer.
+func content(delta openai.ChatCompletionChunkChoiceDelta) (text, thought string) {
+	thought = reasoning(delta.JSON.ExtraFields)
+	raw := delta.JSON.Content.Raw()
+	if !strings.HasPrefix(raw, "[") {
+		return delta.Content, thought
+	}
+	var chunks []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Thinking []struct {
+			Text string `json:"text"`
+		} `json:"thinking"`
+	}
+	if err := json.Unmarshal([]byte(raw), &chunks); err != nil {
+		return "", thought
+	}
+	var answer, thinking strings.Builder
+	thinking.WriteString(thought)
+	for _, chunk := range chunks {
+		switch chunk.Type {
+		case "text":
+			answer.WriteString(chunk.Text)
+		case "thinking":
+			for _, part := range chunk.Thinking {
+				thinking.WriteString(part.Text)
+			}
+		}
+	}
+	return answer.String(), thinking.String()
 }
 
 // reasoning reads the non-standard thinking field off a delta, returning empty when the
