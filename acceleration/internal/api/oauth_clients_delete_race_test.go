@@ -203,10 +203,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithZeroGrantsStopsDelete
 func (s *AuthorizationsSuite) assertSwitchedAwayDeletePreservesPut(replacement ConnectorOAuthClientRequest, verify func(StoredConnectorOAuthClient)) {
 	connector := s.operatorCustomerRevokingConnector()
 	id := s.appConnection(connector)
-	b, callback := s.startedCallback(id)
 	s.withFakeClient(connector)
 	s.connect(id)
-	hitsAfterReconnect := s.reconnectOperatorBetweenListAndRead([]*browser{b}, []*url.URL{callback}, []string{id})
+	hitsAfterReconnect := s.reconnectOperatorBetweenListAndRead([]string{id})
 
 	s.assertNonRevokingDeletePreservesPut(connector, replacement, verify)
 	s.Equal(hitsAfterReconnect(), s.provider.Hits(fakeprovider.PathRevoke))
@@ -738,8 +737,6 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANonCustomerReco
 	connector := s.operatorCustomerRevokingConnector()
 
 	ids := []string{s.appConnection(connector), s.appConnection(connector)}
-	// Start an operator consent before installing the customer client so this attempt skips lock 846.
-	staleBrowser, staleCallback := s.startedCallback(ids[0])
 	s.withFakeClient(connector)
 	s.connect(ids[0])
 	s.connect(ids[1])
@@ -763,7 +760,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesANonCustomerReco
 	}()
 	awaitWithin(s, revokeEntered, "delete did not enter revoke")
 
-	s.Equal(s.landing(ids[0], consentConnected), s.finishCallbackWithin(staleBrowser, staleCallback))
+	// During a rolling deploy an older pod without lock 846 can switch a connection to the
+	// operator client while delete is revoking, so markRevokedOfClient must preserve it.
+	s.swapGrantToOperator(context.Background(), ids[0])
 	unblock()
 
 	answer := awaitWithin(s, deleted, "delete did not return after releasing revoke")
@@ -1658,13 +1657,28 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteReleasesOAuthClientLockBe
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 }
 
-func (s *AuthorizationsSuite) reconnectOperatorBetweenListAndRead(browsers []*browser, callbacks []*url.URL, ids []string) func() int {
+func (s *AuthorizationsSuite) swapGrantToOperator(ctx context.Context, id string) {
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: id}
+	s.Require().NoError(s.router.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		var doc map[string]any
+		s.Require().NoError(json.Unmarshal(state.Credentials.Payload, &doc))
+		doc["client"].(map[string]any)["owner"] = string(core.ClientOperator)
+		payload, err := json.Marshal(doc)
+		s.Require().NoError(err)
+		state.Credentials.Payload = payload
+		return true, nil
+	}))
+	s.Require().NoError(s.store.ConnectorConnections.SetClient(ctx, s.customerID(), id,
+		store.ConnectorConnectionClient{Registration: core.ClientOperator, ClientID: s.provider.ClientID}))
+}
+
+func (s *AuthorizationsSuite) reconnectOperatorBetweenListAndRead(ids []string) func() int {
 	var swapped atomic.Bool
 	var hitsAfter atomic.Int64
 	s.onQueryRead(`FROM "connector_definitions"`, func(ctx context.Context) context.Context {
 		if swapped.CompareAndSwap(false, true) {
-			for i, b := range browsers {
-				s.Equal(s.landing(ids[i], consentConnected), s.finishCallbackWithin(b, callbacks[i]))
+			for _, id := range ids {
+				s.swapGrantToOperator(ctx, id)
 			}
 			hitsAfter.Store(int64(s.provider.Hits(fakeprovider.PathRevoke)))
 		}
@@ -1679,11 +1693,10 @@ func (s *AuthorizationsSuite) reconnectOperatorBetweenListAndRead(browsers []*br
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientSkipsAnOperatorReconnectBetweenListingAndRead() {
 	connector := s.operatorCustomerRevokingConnector()
 	operatorID, customerID := s.appConnection(connector), s.appConnection(connector)
-	staleBrowser, staleCallback := s.startedCallback(operatorID)
 	s.withFakeClient(connector)
 	s.connect(operatorID)
 	s.connect(customerID)
-	hitsAfterReconnect := s.reconnectOperatorBetweenListAndRead([]*browser{staleBrowser}, []*url.URL{staleCallback}, []string{operatorID})
+	hitsAfterReconnect := s.reconnectOperatorBetweenListAndRead([]string{operatorID})
 
 	answer := s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
 
@@ -1709,17 +1722,14 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientDeletesClientWithoutRevok
 func (s *AuthorizationsSuite) assertOperatorReconnectsDeleteWithoutRevoke(n int) {
 	connector := s.operatorCustomerRevokingConnector()
 	ids := make([]string, n)
-	browsers := make([]*browser, n)
-	callbacks := make([]*url.URL, n)
 	for i := range n {
 		ids[i] = s.appConnection(connector)
-		browsers[i], callbacks[i] = s.startedCallback(ids[i])
 	}
 	s.withFakeClient(connector)
 	for _, id := range ids {
 		s.connect(id)
 	}
-	hitsAfterReconnect := s.reconnectOperatorBetweenListAndRead(browsers, callbacks, ids)
+	hitsAfterReconnect := s.reconnectOperatorBetweenListAndRead(ids)
 
 	answer := s.serveDeleteAnswer(context.Background(), oauthClientPath(connector))
 
