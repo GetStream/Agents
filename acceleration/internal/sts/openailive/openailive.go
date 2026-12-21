@@ -46,6 +46,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -83,6 +84,10 @@ const apiKeyEnvVar = "OPENAI_API_KEY"
 // modelPrefix is what every Live conversation model is called, and what tells the openai
 // factory to build this package rather than openairealtime.
 const modelPrefix = "gpt-live-1"
+
+// seeingModel is the first Live model that takes video, so it and its snapshots accept frames
+// and GPT-Live-1 still refuses them.
+const seeingModel = "gpt-live-1.2"
 
 // Client event types.
 const (
@@ -243,8 +248,9 @@ type item struct {
 }
 
 type content struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
 }
 
 // serverEvent is a frame sent by the Live API. Only the fields this package reads are here.
@@ -461,13 +467,19 @@ func Serves(model string) bool { return strings.HasPrefix(model, modelPrefix) }
 
 // CapabilitiesFor is what a Live model can be asked for.
 //
-// It hears no images and has no turn detector to tune: listening and speaking are the
-// model's own business, so neither endpointing nor semantic_turns is anything this package
-// could send. Its instructions are fixed at startup; the backend's tools are not. Usage is
-// session seconds rather than tokens per reply, reported as SessionUsage, with each backend
-// response as BackendUsage; OpenAI has published no session limit.
-func CapabilitiesFor(string) sts.Capabilities {
+// Only GPT-Live-1.2 takes images. No Live model has a turn detector to tune: listening and
+// speaking are the model's own business, so neither endpointing nor semantic_turns is
+// anything this package could send. Its instructions are fixed at startup; the backend's
+// tools are not. Usage is session seconds rather than tokens per reply, reported as
+// SessionUsage, with each backend response as BackendUsage; OpenAI has published no session
+// limit.
+func CapabilitiesFor(model string) sts.Capabilities {
+	var modalities []string
+	if strings.HasPrefix(model, seeingModel) {
+		modalities = []string{options.ModalityImage}
+	}
 	return sts.Capabilities{
+		InputModalities:  modalities,
 		Text:             true,
 		Tools:            true,
 		FullDuplex:       true,
@@ -637,8 +649,22 @@ func thinkingExcerpt(text string) string {
 	return string(runes[:thinkingAppendRuneCap]) + "..."
 }
 
-// SendFrame is refused: the live model hears and speaks only.
-func (s *STS) SendFrame(llm.ImagePart) error { return sts.ErrNoImages }
+// SendFrame adds a frame to the backend's context without asking it to respond, so the next
+// delegated turn sees the latest picture. A WebSocket session has no way to show the live
+// model video itself: OpenAI send that only over WebRTC.
+func (s *STS) SendFrame(frame llm.ImagePart) error {
+	if !s.Capabilities().Accepts(options.ModalityImage) {
+		return sts.ErrNoImages
+	}
+	if len(frame.Data) == 0 {
+		return stack.Wrap(errors.New("openailive: a frame has to carry its bytes"))
+	}
+	return s.send(clientEvent{Type: eventItemCreate, Item: &item{
+		Type:    "message",
+		Role:    "user",
+		Content: []content{{Type: "input_image", ImageURL: frame.DataURI()}},
+	}})
+}
 
 // SetInstructions is refused. The live model's instructions are fixed at startup, and what
 // the API offers instead appends to them, which is not the replacement this asks for.

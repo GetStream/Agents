@@ -399,6 +399,26 @@ func (s *OpenAILiveSocketSuite) TestATypedTurnGoesToTheBackendAndAPromptToTheLiv
 	s.Equal("Greet the caller.", commentary["content"])
 }
 
+func (s *OpenAILiveSocketSuite) TestAFrameGoesToTheBackendAsAnImageWithoutAskingForAReply() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer s.hangUp(provider, conn)
+
+	s.Require().NoError(provider.SendFrame(llm.ImagePart{MIME: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}))
+	s.Require().NoError(provider.SendText("What do you see?", sts.Participant{ID: "alice"}))
+
+	framed := s.nextFrame(conn)
+	s.Equal("response.item.create", framed["type"])
+	s.Equal(map[string]any{
+		"type":    "message",
+		"role":    "user",
+		"content": []any{map[string]any{"type": "input_image", "image_url": "data:image/png;base64,iVBORw=="}},
+	}, framed["item"])
+	typed := s.nextFrame(conn)
+	s.Equal("response.item.create", typed["type"], "a frame alone must not start a backend response")
+}
+
 // A Live session injects an append at a point on a clock that only input audio advances, so
 // nothing appended is spoken until silence carries the session there.
 func (s *OpenAILiveSocketSuite) TestSilenceCarriesTheSessionClockUntilTheModelSpeaks() {
