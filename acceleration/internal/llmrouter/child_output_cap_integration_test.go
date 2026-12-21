@@ -679,3 +679,100 @@ func TestACandidateAskedBeforeAGPTWithNoRoomIsSentTheCapTheCallerSet(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
 }
+
+// A balance that pays for fewer output tokens than a model takes leaves that model no room, as a
+// per-request limit that does not does. The balances below are in micros, at the prices of each
+// test's models: dearPrice charges 50 micros for an output token, cheapPrice 1.
+
+// thinBalance pays for the 5 micros prompt and 25 output tokens at cheapPrice, which the
+// session's own model needs, and for no output token at dearPrice.
+const thinBalance = 30
+
+func TestAClaudeFallbackOfAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsNotAsked(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, thinBalance)
+	capRequests(t, money, owner, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), cheapPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	_, err := askedForAnswer(session, llm.ResponseParams{})
+
+	require.ErrorContains(t, err, noOtherModel)
+	require.Empty(t, claudeVendor.sentCaps(), "16,000 is what the per-request cap pays for, which the balance does not")
+}
+
+func TestAClaudeHedgeOfAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsNotAsked(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, thinBalance)
+	capRequests(t, money, owner, tightRequestCap)
+	original := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, original.Server, 10*hedgeAfter), cheapPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	_, err := askedForAnswer(session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.NoError(t, err)
+	require.Equal(t, []any{25.0}, original.sentCaps(), "the original goes on alone, fitted to the balance")
+	require.Empty(t, claudeVendor.sentCaps())
+}
+
+func TestAClaudeCandidateAskedBeforeAGPTOfAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsNotAsked(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 140)
+	capRequests(t, money, owner, tightRequestCap)
+	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	claudeVendor := newClaudeServer(t)
+	parent := gptAt(t, responses.Server, cheapPrice)
+	parent.ignoresTools = true
+	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	_, err := askedForAnswer(session, llm.ResponseParams{Tools: transfer})
+
+	require.NoError(t, err)
+	require.Empty(t, claudeVendor.sentCaps())
+	require.Len(t, responses.sentCaps(), 1, "the session's own model answers")
+}
+
+// A balance below the per-request limit that pays for fewer than the 16 output tokens GPT takes
+// leaves GPT no room, though the limit alone pays for many more.
+func TestAGPTFallbackOfAnUnfundedOrganizationWhoseBalanceAffordsFewerThanItsMinimumIsNotAsked(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 405)
+	capRequests(t, money, owner, roomyRequestCap)
+	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), gptAt(t, responses.Server, tinyRoomPrice))
+
+	_, err := askedForAnswer(session, llm.ResponseParams{})
+
+	require.ErrorContains(t, err, noOtherModel)
+	require.Empty(t, responses.sentCaps(), "405 micros pay for 5 output tokens at tinyRoomPrice")
+}
+
+// A funded organization may take its balance below zero, so the same balance leaves the fallback
+// the room the per-request limit pays for.
+func TestAFallbackOfAFundedOrganizationWithAThinBalanceIsSentTheCapThePerRequestLimitPaysFor(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := money.Owner(t, thinBalance)
+	capRequests(t, money, owner, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, 0, gptAt(t, refusing(t), cheapPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	_, err := askedForAnswer(session, llm.ResponseParams{})
+
+	require.NoError(t, err)
+	require.Equal(t, []float64{16_000}, claudeVendor.sentCaps())
+}
+
+// The session's own model is refused by its reservation for the balance, as before.
+func TestAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsRefusedForCreditOnItsOwnModel(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, thinBalance)
+	capRequests(t, money, owner, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, 0, claudeAt(t, claudeVendor, opusModel, dearPrice))
+
+	_, err := askedForAnswer(session, llm.ResponseParams{})
+
+	require.ErrorIs(t, err, policy.ErrNoCredits)
+	require.Empty(t, claudeVendor.sentCaps())
+}

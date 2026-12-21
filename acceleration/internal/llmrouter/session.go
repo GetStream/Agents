@@ -160,18 +160,19 @@ func (s *Session) fitted(params llm.ResponseParams, admission routing.Admission)
 	return params
 }
 
-// fittedChild is fitted for a fallback or hedge model, and says whether the limit leaves it any
-// room to answer. A model with no room is skipped. The session's own model is refused by its
-// reservation instead.
+// fittedChild is fitted for a fallback or hedge model, and says whether the limit and the balance
+// leave it any room to answer. A model with no room is skipped. The session's own model is
+// refused by its reservation instead.
 func (s *Session) fittedChild(params llm.ResponseParams, admission routing.Admission) (llm.ResponseParams, bool) {
-	fitted, clamped := s.fit(params, admission)
-	if clamped && fitted.MaxOutputTokens == 0 {
+	fitted, noRoom := s.fit(params, admission)
+	if noRoom {
 		return params, false
 	}
 	return fitted, true
 }
 
-// fit is fitted, and says whether the limit applied to the response at all.
+// fit is fitted, and says whether the per-request limit or the balance leaves the model no room
+// to answer.
 func (s *Session) fit(params llm.ResponseParams, admission routing.Admission) (llm.ResponseParams, bool) {
 	bounded, ok := unwrapped(s.provider).(billedAtMost)
 	if !ok || params.MaxOutputTokens > 0 || admission.Limits == nil || !s.recorder.Billable(s.config) {
@@ -202,15 +203,18 @@ func (s *Session) fit(params llm.ResponseParams, admission routing.Admission) (l
 		return output
 	}
 	output := affordable(maxCost)
+	noRoom := output == 0
 	// A balance that does not pay for the prompt keeps the cap the limit affords, so the
 	// reservation refuses the response for the balance rather than for the limit.
 	if admission.Unfunded && admission.Available < maxCost {
 		if fits := affordable(admission.Available); fits > 0 {
 			output = fits
+		} else {
+			noRoom = true
 		}
 	}
 	params.MaxOutputTokens = output
-	return params, true
+	return params, noRoom
 }
 
 // reserve sets aside the response's estimate before the provider is asked; ctx carries what was
