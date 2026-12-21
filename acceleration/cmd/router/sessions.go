@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
@@ -72,6 +73,19 @@ func edgeFor(clients *streamapp.Clients, phoneSettings config.Phone) (session.Ed
 
 			EchoCancellation: echo,
 			Keypad:           spec.Calls.KeypadOn(),
+			Video:            videoOf(spec.Calls),
 		})
 	}, nil
+}
+
+// videoOf is what the agent sees of the cameras and screens in the call: nothing unless its
+// config turns video on.
+func videoOf(calls store.AgentCalls) *streamedge.Video {
+	if !calls.VideoOn() {
+		return nil
+	}
+	return &streamedge.Video{
+		Every:     time.Duration(float64(time.Second) / calls.Video.FramesPerSecond),
+		MaxFrames: calls.Video.MaxFramesPerSession,
+	}
 }
