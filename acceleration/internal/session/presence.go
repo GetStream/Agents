@@ -114,8 +114,8 @@ func (s *Session) track(held *agent.Agent) *presence {
 	return run
 }
 
-// untrack removes held's run from the session and retires it. After this, the session close
-// cannot retire the run, because the run is no longer in the session.
+// untrack removes held's run from the session and retires it. After this call, the session
+// cannot retire the run when it closes, because the run is no longer in the session.
 func (s *Session) untrack(held *agent.Agent) {
 	s.presenceMu.Lock()
 	run := s.runs[held]
@@ -143,7 +143,8 @@ func (s *Session) retire(held *agent.Agent) {
 	}
 }
 
-// retireRuns retires every run when the session closes, so a late leave sets no timeout.
+// retireRuns retires every run when the session closes, so the router sets no timeout when a
+// participant leaves late.
 func (s *Session) retireRuns() {
 	s.presenceMu.Lock()
 	runs := make([]*presence, 0, len(s.runs))

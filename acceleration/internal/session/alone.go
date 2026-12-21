@@ -37,7 +37,8 @@ type voiceIdle struct {
 	timeout time.Duration
 	active  bool
 	// present is set while a participant other than the agent is in the call. When the timer
-	// expires, it decides between TimeoutIdle and TimeoutAlone.
+	// expires, the session ends with TimeoutIdle if present is true, and with TimeoutAlone if
+	// present is false.
 	present    bool
 	responding bool
 	tools      int
@@ -99,8 +100,8 @@ func (s *Session) startVoiceLimits(run *presence, spec Spec) {
 	if run == nil {
 		return
 	}
-	// Held through setIdlePresent, so a join or a leave that observe takes at the same time
-	// comes either before this read of run.people or after this call.
+	// The code holds run.mu until setIdlePresent returns. Thus observe takes a join or a leave
+	// either before this read of run.people or after this call.
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	if run.retired {
@@ -186,12 +187,12 @@ func (s *Session) maxDurationExpired(gen uint64) {
 	}
 }
 
-// setIdlePresent records whether a participant other than the agent is in the call (or on a
-// direct audio socket), and enables or disables the voice idle timer. The timer runs while
-// somebody is present, and also while nobody is, so that an empty call ends too. A phone session
-// is the exception: while nobody is in its call, its start and hangup timeouts decide the end.
-// The first join and the last leave start a full timeout. A second participant who joins does
-// not reset it.
+// setIdlePresent records whether a participant other than the agent is in the call or on a direct
+// audio socket. It also enables or disables the voice idle timer. The timer runs while somebody
+// is present, and also while nobody is, so that an empty call ends too. A phone session is the
+// exception. While nobody is in its call, the start timeout and the hangup timeout end the
+// session. A full timeout starts when the first participant joins and when the last participant
+// leaves. A second participant who joins does not reset it.
 func (s *Session) setIdlePresent(present bool) {
 	phone := s.phoneSession(s.Spec())
 	s.mu.Lock()

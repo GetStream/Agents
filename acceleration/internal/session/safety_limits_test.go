@@ -315,14 +315,14 @@ func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLas
 	latestEdge().leaves(stt.Participant{ID: "human-1", UserID: "alice"})
 
 	never(s.T(), func() bool { return created.State() == Ended }, 300*time.Millisecond, 5*time.Millisecond,
-		"the leave must start a full idle timeout")
+		"a full idle timeout must start when the last person leaves")
 	s.Require().Eventually(func() bool {
 		return created.State() == Ended
 	}, 2*time.Second, 10*time.Millisecond)
 	s.Equal(TimeoutAlone, created.EndReason())
 }
 
-func (s *SafetyLimitsSuite) TestAPersonWhoJoinsAnEmptyCallGetsAFullIdleTimeoutAndEndsItAsIdle() {
+func (s *SafetyLimitsSuite) TestAnEmptyVoiceCallEndsAsIdleAFullIdleTimeoutAfterAPersonJoins() {
 	manager, latestEdge := s.newManager(nil)
 
 	created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
@@ -336,7 +336,7 @@ func (s *SafetyLimitsSuite) TestAPersonWhoJoinsAnEmptyCallGetsAFullIdleTimeoutAn
 	latestEdge().arrives(stt.Participant{ID: "human-1", UserID: "alice"})
 
 	never(s.T(), func() bool { return created.State() == Ended }, 300*time.Millisecond, 5*time.Millisecond,
-		"the join must start a full idle timeout")
+		"a full idle timeout must start when a person joins")
 	s.Require().Eventually(func() bool {
 		return created.State() == Ended
 	}, 2*time.Second, 10*time.Millisecond)

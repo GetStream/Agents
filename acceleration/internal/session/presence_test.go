@@ -159,7 +159,7 @@ func (s *SessionSuite) TestAnOutboundSessionNobodyJoinsEndsAtTheStartTimeout() {
 	s.GreaterOrEqual(time.Since(started), outboundStartTimeout, "the session ended before the outbound start timeout")
 }
 
-func (s *SessionSuite) TestAnOutboundSessionNobodyJoinsEndsAtTheStartTimeoutNotTheIdleTimeout() {
+func (s *SessionSuite) TestAnOutboundSessionThatNobodyJoinsEndsAtTheStartTimeoutEvenWithAShortIdleTimeout() {
 	s.manages()
 	created := s.rings(outbound())
 	reasons := s.endingReason(created)
