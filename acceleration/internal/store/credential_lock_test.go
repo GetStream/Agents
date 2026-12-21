@@ -364,22 +364,27 @@ func (s *StoreSuite) TestAWriteThatSkippedTheLockCannotBeOverwrittenByTheLockedC
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 }
 
-// math.MinInt32 objIDs need SQL parentheses because Postgres parses -2147483648::integer
+// math.MinInt32 keys need SQL parentheses on both halves because Postgres parses -2147483648::integer
 // as -(2147483648::integer) and rejects that value as out of range.
 func (s *StoreSuite) TestALockKeyWithMinInt32ObjIDIsLockedAndUnlocked() {
 	router := s.router()
-	key := advisoryLockKey{classID: int32(advisoryLockClassBase), objID: math.MinInt32}
-	for _, shared := range []bool{false, true} {
-		conn, err := router.locks.Conn(s.ctx)
-		s.Require().NoError(err)
-		locked, err := tryAdvisoryLock(s.ctx, conn, key, shared)
-		s.Require().NoError(err)
-		s.Require().True(locked)
-		s.Equal(1, s.credentialLocks(true, key), "pg_locks shows MinInt32 objID at objsubid 2")
-		releaseCredentialLock(s.ctx, conn, key, shared)
-		s.Zero(s.credentialLocks(true, key), "the MinInt32 lock is released")
-		s.Equal(1, router.locks.Stats().OpenConnections, "the unlock returned the connection to the pool")
-		s.Zero(router.locks.Stats().InUse)
+	keys := []advisoryLockKey{
+		{classID: int32(advisoryLockClassBase), objID: math.MinInt32},
+		{classID: math.MinInt32, objID: math.MinInt32},
+	}
+	for _, key := range keys {
+		for _, shared := range []bool{false, true} {
+			conn, err := router.locks.Conn(s.ctx)
+			s.Require().NoError(err)
+			locked, err := tryAdvisoryLock(s.ctx, conn, key, shared)
+			s.Require().NoError(err)
+			s.Require().True(locked)
+			s.Equal(1, s.credentialLocks(true, key), "pg_locks shows MinInt32 key at objsubid 2")
+			releaseCredentialLock(s.ctx, conn, key, shared)
+			s.Zero(s.credentialLocks(true, key), "the MinInt32 lock is released")
+			s.Equal(1, router.locks.Stats().OpenConnections, "the unlock returned the connection to the pool")
+			s.Zero(router.locks.Stats().InUse)
+		}
 	}
 }
 
