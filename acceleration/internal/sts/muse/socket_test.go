@@ -330,6 +330,47 @@ func (s *MuseSocketSuite) TestOutputsGoUpInTheOrderTheCallsCameOnceTheStepIsOver
 	s.Error(provider.Answer("call_a", "again", nil), "an answered call takes no second answer")
 }
 
+// TestASecondStepOfTheBackendIsARoundOfItsOwn: once a step's outputs have gone up, the
+// backend may call again in the same delegation, and that call is answered on its own rather
+// than held with the step that is over.
+func (s *MuseSocketSuite) TestASecondStepOfTheBackendIsARoundOfItsOwn() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{Tools: []llm.Tool{{Name: "get_weather"}}})
+	defer provider.Close()
+
+	ask := func(call string) sts.ToolCall {
+		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+			`{"type":"delegation.tool_call","event_id":"e","message":{"type":"delegation.tool_call","delegation_id":"dlg_1",`+
+				`"call_id":"`+call+`","name":"get_weather","arguments":"{}"}}`)))
+		for event := range provider.Events() {
+			if asked, ok := event.(sts.ToolCall); ok {
+				return asked
+			}
+		}
+		s.FailNow("the events ended before the call")
+		return sts.ToolCall{}
+	}
+	done := func() {
+		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+			`{"type":"delegation.response.done","event_id":"e","message":{"type":"delegation.response.done","delegation_id":"dlg_1","status":"completed"}}`)))
+	}
+
+	first := ask("call_a")
+	done()
+	s.Require().NoError(provider.Answer("call_a", "sun", nil))
+	s.Equal("call_a", s.next(conn, true)["message"].(map[string]any)["item"].(map[string]any)["call_id"])
+	s.Equal(eventDelegationResponseStart, s.next(conn, true)["type"])
+
+	second := ask("call_b")
+	s.NotEqual(first.Round, second.Round)
+	done()
+	s.Require().NoError(provider.Answer("call_b", "rain", nil))
+	item := s.next(conn, true)
+	s.Equal(eventDelegationItemCreate, item["type"])
+	s.Equal("call_b", item["message"].(map[string]any)["item"].(map[string]any)["call_id"])
+	s.Equal(eventDelegationResponseStart, s.next(conn, true)["type"])
+}
+
 // TestClosingReportsTheSecondsTheSessionWasOpen: Meta bills every second from the handshake
 // to the close and reports none, so the session reports them on its own clock, rounded up.
 func (s *MuseSocketSuite) TestClosingReportsTheSecondsTheSessionWasOpen() {
