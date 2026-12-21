@@ -173,8 +173,9 @@ Rules for these numbers:
   `Pause length="20"`, so with the default `-talk 20s` step 4 of "Do" changes nothing on it.
 - The rules on A below hold only on the router whose database holds A. On any other router, A
   is unknown: calls to it are hung up, and `getstream agents call --from <A>` finds no number.
-  There, buy an agent number for the run (section 1, step 6) and use it wherever these rules
-  and the recipe say A.
+  There, buy an agent number for the run (section 1, step 6) and use it in place of A in the
+  recipe and in the rules about attaching and disconnecting. Release it at cleanup, as for any
+  number bought this run.
 - Only one number of the customer may be attached for an inbound test (see 1.5). A is that
   number; an inbound test on another number needs A's calls stopped first
   (`getstream agents numbers disconnect <A>`). Write that in the state file before, and cleanup
@@ -192,18 +193,17 @@ Rules for these numbers:
 ### Recipe: end a running call with the CLI
 
 One call from A to B, ended with `getstream agents calls end`. A works only on the router whose
-database holds it; on any other router, use the agent number bought for the run in place of A
-(section 1, step 6). The local router runs behind your
-own public tunnel with `ROUTER_PUBLIC_URL` set to it, A's voice URL points there (see the rules
-above), and the CLI is set up as "Twilio and the CLI on a local router" says.
+database holds it; on another router, use the agent number bought for the run (section 1, step 6)
+in place of A. Run the router behind your own public tunnel with `ROUTER_PUBLIC_URL` set to it,
+point the voice URL of A (or of the bought number) there, and set up the CLI as "Twilio and the
+CLI on a local router" says.
 
 This places one billed call. Show it and wait for the human's yes, as Approve says.
 
-Until a CLI release has them, the CLI build must have `getstream agents call`,
-`getstream agents calls` and `getstream agents calls end`. Today they are only in an open CLI
-change, not on the CLI's main branch, so a build of main does not have them.
-`numbers connect` and `numbers disconnect` (for the rules above) are on the CLI's main branch,
-but not yet in a release.
+`getstream agents call`, `getstream agents calls` and `getstream agents calls end` are not on the
+CLI's main branch yet. Build the CLI from the branch of the CLI change that adds them.
+`getstream agents numbers connect` and `getstream agents numbers disconnect` are on the CLI's
+main branch, so a build of main has them, but no CLI release does yet.
 
 1. `getstream agents call <B> --from <A> --agent phonecheck`. It prints the session id.
 2. Wait until Twilio shows B's inbound leg `in-progress`:
