@@ -507,3 +507,45 @@ func (s *MuseSocketSuite) TestAnIdleSessionReportsItsSecondsOnATick() {
 		s.LessOrEqual(report.Seconds, int64(46))
 	}
 }
+
+// TestAServerDropMidReplySettlesItBillsTheSecondsAndFails: Meta closes a session with 1008,
+// at its 60-minute limit among other times, and there is no resume, so the reply it cut off
+// is settled, the seconds up to the drop are billed, and the session is reported over.
+func (s *MuseSocketSuite) TestAServerDropMidReplySettlesItBillsTheSecondsAndFails() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	openFor(provider, 60*time.Minute-500*time.Millisecond)
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"response.created","event_id":"e","message":{"type":"response.created","response":{"id":"resp-1"}}}`)))
+	s.Eventually(func() bool { return provider.currentID() == "resp-1" }, 5*time.Second, 10*time.Millisecond)
+	s.Require().NoError(conn.WriteMessage(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "session limit reached")))
+
+	var complete *sts.ResponseComplete
+	var seconds *sts.SessionUsage
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-provider.Events():
+			switch typed := event.(type) {
+			case sts.ResponseComplete:
+				complete = &typed
+			case sts.SessionUsage:
+				seconds = &typed
+			case sts.Error:
+				s.Require().NotNil(complete, "the reply is settled before the session is reported over")
+				s.Equal("resp-1", complete.ResponseID)
+				s.True(complete.Interrupted, "the rest of the reply is not coming")
+				s.Require().NotNil(seconds, "the seconds are billed before the session is reported over")
+				s.Equal(sts.SessionUsage{Seconds: 3600, Final: true}, *seconds)
+				s.True(typed.Fatal)
+				s.True(websocket.IsCloseError(typed.Err, websocket.ClosePolicyViolation))
+				return
+			}
+		case <-deadline:
+			s.FailNow("the drop was never reported")
+		}
+	}
+}
