@@ -175,9 +175,14 @@ func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hed
 	if err != nil {
 		return nil, nil, err
 	}
+	fitted, err := child.fittedChild(params, admissionOf(ctx))
+	if err != nil {
+		s.releaseChild(child)
+		return nil, nil, err
+	}
 	// Only now is the request asked twice: with no other candidate it never was.
 	hedge.hedging.again()
-	stream, err := child.attempt(ctx, child.fitted(params, admissionOf(ctx)), hedge)
+	stream, err := child.attempt(ctx, fitted, hedge)
 	if err != nil {
 		s.releaseChild(child)
 		return nil, nil, err
