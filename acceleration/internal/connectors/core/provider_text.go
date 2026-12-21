@@ -116,10 +116,10 @@ var onlySlashes = regexp.MustCompile(`(?i)^` + slashSep + `+$`)
 const redactedURL = "<url>"
 
 // KeepHosts keeps only scheme://host or //host on URLs in free-form text because userinfo,
-// paths, queries, and fragments can carry tokens. KeepHosts replaces invalid URLs, URLs split
-// across spaces or quotes, mailto: URIs, and single-slash file:/ URIs with "<url>". Use
-// HostOnlyURLOr for a single structured URL because KeepHosts leaves unmatched text and other
-// opaque URIs intact.
+// paths, queries, and fragments can carry tokens. KeepHosts writes "<url>" for invalid URLs,
+// URLs split across spaces or quotes, and mailto: and single-slash file:/ URIs with a target.
+// Use HostOnlyURLOr for a single structured URL because KeepHosts leaves unmatched text and
+// other opaque URIs intact.
 //
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is
 // `Post "https://crm.example": EOF`.
