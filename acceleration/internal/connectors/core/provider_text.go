@@ -40,17 +40,18 @@ const MessageBytes = 1 << 10
 // or the JSON-RPC error's text, or the refusal's reason (session's dispatcher.recheck), and
 // for an UnreachedError its Message followed by its Err's text. Empty for nil.
 //
-// Every URL KeepHosts matches reduces to its scheme and host, //host, or "<url>", since its
-// userinfo, path or query can carry a token. The text is searched rather than a *url.Error
-// unwrapped: the MCP SDK also flattens one into text with %v, where errors.As no longer finds it
-// (go-sdk v1.8.0 mcp/streamable.go:2174 and :2560), and a connector's endpoints are all https
-// (internal/connectors/core/AGENTS.md, «Untrusted values cannot steer a request»). It is then
-// passed through redact, when it is not nil: the call's Exchange.Redact, which takes out the
-// last request's path and query and the strings of its credential, since the MCP client puts a
-// JSON-RPC error's message, and a tool its isError text, in the error, and a provider may echo
-// either there (AI-1244). It is then cut to MessageBytes at a UTF-8 boundary. The session's
-// dispatcher logs it for a session's tool call, and a connection's validate for a credential the
-// provider refused (api.checkConnection).
+// Malformed HTTP/1.x response and MIME header errors are collapsed before URL redaction
+// because their quoted suffixes can hold raw headers or response lines. Every URL KeepHosts
+// matches reduces to its scheme and host, //host, or "<url>", since its userinfo, path or
+// query can carry a token. The text is searched rather than a *url.Error unwrapped: the MCP
+// SDK also flattens one into text with %v (go-sdk v1.8.0 mcp/streamable.go:2174 and :2560),
+// and a connector's endpoints are all https (internal/connectors/core/AGENTS.md, «Untrusted
+// values cannot steer a request»). It is then passed through redact, when it is not nil: the
+// call's Exchange.Redact, which takes out the last request's path and query and the strings of
+// its credential, since the MCP client puts a JSON-RPC error's message, and a tool its isError
+// text, in the error, and a provider may echo either there (AI-1244). It is then cut to
+// MessageBytes at a UTF-8 boundary. The session's dispatcher logs it for a session's tool
+// call, and a connection's validate for a credential the provider refused (api.checkConnection).
 //
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is logged as
 // `Post "https://crm.example": EOF`, and `invalid token <the token> for /primary/mcp` as
@@ -63,6 +64,9 @@ func LoggedMessage(err error, redact func(string) string) string {
 	// What an UnreachedError hides from the model is what the line is for.
 	if unreached, ok := errors.AsType[*UnreachedError](err); ok && unreached.Err != nil {
 		text += ": " + unreached.Err.Error()
+	}
+	if fixed, ok := collapseMalformedHTTPResponse(text); ok {
+		text = fixed
 	}
 	text = KeepHosts(text)
 	if redact != nil {
