@@ -408,6 +408,22 @@ func (s *MuseSocketSuite) TestAPromptOfAThousandBytesIsOneInstruction() {
 	s.Equal([]string{"word", strings.TrimPrefix(text, "word") + "s"}, s.instructions(conn))
 }
 
+// TestAPromptThatFitsIsNotCutForATrailingNewline: a break at whitespace may not spend an
+// instruction on the text's last newline alone, which would leave too few for the rest.
+func (s *MuseSocketSuite) TestAPromptThatFitsIsNotCutForATrailingNewline() {
+	fake := newFakeMeta(sessionCreated)
+	logged := &lockedLog{}
+	provider, conn := s.connect(fake, Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
+	defer provider.Close()
+
+	text := strings.Repeat("天気は晴れ。", 444) + "\n"
+	s.Require().NoError(provider.Prompt(text))
+	items := s.instructions(conn)
+	s.Equal(text, strings.Join(items, ""), "the whole text goes up")
+	s.LessOrEqual(len(items), 8)
+	s.NotContains(logged.String(), promptCutWarning)
+}
+
 // TestAPromptPastEightInstructionsIsCutWithAMarker: eight instructions is the most one Prompt
 // sends, so a text that needs more loses its start, where an app's instructions are, and keeps
 // its end, where an app appends what is new; the first instruction says it is not whole.

@@ -707,7 +707,7 @@ func (s *STS) carryOn(delegationID string) error {
 
 // split cuts text into at most count pieces of at most limit bytes each, which join back to
 // the text. Pieces are taken from the end, each starting at the first whitespace that lets it
-// fit, or on a rune boundary where there is none. Text the first piece cannot hold is dropped
+// fit while keeping it at least half full, or on a rune boundary where there is none. Text the first piece cannot hold is dropped
 // from the start, behind the marker, and shortened says so.
 // Why: callers append what is new to a prompt (agent.native sends its instructions, which the
 // session already holds, then a background task's update; telephony and voicemail append a
@@ -722,7 +722,9 @@ func split(text string, limit, count int) (pieces []string, shortened bool) {
 		for start < len(text) && !utf8.RuneStart(text[start]) {
 			start++
 		}
-		if space := strings.IndexFunc(text[start:], unicode.IsSpace); space > 0 {
+		// A whitespace break may not leave the piece under half full: a text ending in a
+		// newline would otherwise send it alone and spend an instruction on nothing.
+		if space := strings.IndexFunc(text[start:], unicode.IsSpace); space > 0 && space <= limit/2 {
 			start += space
 		}
 		pieces = append(pieces, text[start:])
