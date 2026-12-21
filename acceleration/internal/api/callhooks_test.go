@@ -1111,6 +1111,18 @@ func (s *CallHooksSuite) TestAnArrivingCallToAReleasedNumberOnTheCustomersOwnTru
 	s.False(s.refused())
 }
 
+func (s *CallHooksSuite) TestADetachedOwnTrunkNumberIsNotDispatchedToTheCustomersWorker() {
+	s.answerable()
+	s.detachOnItsOwnTrunk()
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.nothingReaches(worker.Calls(), "a detached own-trunk number was answered")
+	s.Contains(s.thisTest(), "not attached")
+}
+
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedBoughtNumberIsNotEnded() {
 	// A vendor stops sending calls to a detached bought number, so a call that still arrives is not ended.
 	s.answerable()

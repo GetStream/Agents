@@ -69,7 +69,8 @@ func (l TrunkLine) LogValue() slog.Value {
 
 // line puts a held number on a trunk it shares with the customer's other numbers of the
 // vendor in the app, with a rule of its own, and answers it. A number already on one is
-// answered as it is. A failure leaves Stream as it found it and stores nothing.
+// answered as it is. A failure leaves Stream as it found it and stores nothing, save the call id
+// header of a group of own-trunk numbers, whose rules a later line finishes updating.
 func (s *Service) line(ctx context.Context, stream *Stream, pin int64, held store.PhoneNumber, attaching bool) (TrunkLine, error) {
 	var line TrunkLine
 	err := s.pastForgottenLines(ctx, stream, pin, held.E164, func() (err error) {
@@ -85,6 +86,13 @@ func (s *Service) lineOnce(ctx context.Context, stream *Stream, pin int64, held 
 		return TrunkLine{}, stack.Wrap(ErrNoSealer)
 	}
 	group := store.TrunkGroup{CustomerID: held.CustomerID, StreamAppPK: pin, Vendor: held.Vendor}
+	// The header is stored before any rule reads it, so a hide that fails partway is finished by
+	// the next line, instead of leaving rules on a header nothing stores.
+	if held.Vendor == SIPTrunkVendor {
+		if err := s.storeCallIDHeaders(ctx, group, attaching); err != nil {
+			return TrunkLine{}, err
+		}
+	}
 
 	var line TrunkLine
 	var joined *joining
@@ -271,6 +279,30 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 		}
 	}
 	return TrunkLine{TrunkID: trunk.ID, RouteID: routeID, Bridge: bridge}, nil
+}
+
+// storeCallIDHeaders gives each shared trunk of a group of own-trunk numbers a random call id
+// header, when the group is being attached or one of its trunks already has one.
+func (s *Service) storeCallIDHeaders(ctx context.Context, group store.TrunkGroup, attaching bool) error {
+	return s.inTrunkGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		trunks, err := tx.Trunks()
+		if err != nil {
+			return err
+		}
+		if !attaching && !slices.ContainsFunc(trunks, func(t store.StreamTrunk) bool { return t.CallIDHeader != "" }) {
+			return nil
+		}
+		for _, trunk := range trunks {
+			if trunk.CallIDHeader != "" || trunk.Own {
+				continue
+			}
+			trunk.CallIDHeader = newCallIDHeader()
+			if err := tx.UpsertTrunk(trunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // hideCallIDHeaders gives each shared trunk without a call id header a random one. It then

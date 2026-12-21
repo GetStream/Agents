@@ -1685,15 +1685,51 @@ func (s *AppsSuite) TestHidingTheHeaderOfALineSkipsARuleStreamLost() {
 }
 
 func (s *AppsSuite) TestAnAttachWhoseLineHasARuleStreamWillNotUpdateFails() {
-	call, first, second, trunkID := s.olderLine()
+	call, first, second, _ := s.olderLine()
 	s.deployment.Fail(http.MethodPut, "/sip/inbound_routing_rules/"+s.routeOf(second))
 
 	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
 
 	s.Require().Error(err, "the carrier would get the password of a line one of whose rules it can name the call through")
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, first)
+	s.Require().NoError(err)
+	s.Nil(held.AttachedAt)
+}
+
+func (s *AppsSuite) TestACallOutFinishesAHideAnAttachLeftPartway() {
+	call, first, second, trunkID := s.olderLine()
+	s.deployment.Fail(http.MethodPut, "/sip/inbound_routing_rules/"+s.routeOf(second))
+	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
+	s.Require().Error(err)
+	s.deployment.Heal(http.MethodPut, "/sip/inbound_routing_rules/"+s.routeOf(second))
+
+	_, err = call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: first, To: "+15550001111"})
+
+	s.Require().NoError(err)
 	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, trunkID)
 	s.Require().NoError(err)
-	s.Empty(trunk.CallIDHeader, "nothing is stored for a hide that did not finish")
+	s.NotEmpty(trunk.CallIDHeader, "the rules the failed attach updated read this header")
+	s.Equal(trunk.CallIDHeader, call.vendor.dialed.Bridge.CallIDHeader, "the router's own leg lands in its call")
+	for _, e164 := range []string{first, second} {
+		s.ruleReadsTheCallIDFrom(s.routeOf(e164), trunk.CallIDHeader)
+	}
+}
+
+func (s *AppsSuite) TestHidingTheHeaderOfALineLeavesARuleWhoseTrunkRowIsGone() {
+	call, first, second, _ := s.olderLine()
+	// The second number's trunk row is gone, so the router knows no header for its rule.
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE phone_numbers SET stream_trunk_id = ? WHERE e164 = ? AND released_at IS NULL", "trunk-gone", second)
+	s.Require().NoError(err)
+	before := s.deployment.Rule(s.routeOf(second))
+
+	_, err = call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
+
+	s.Require().NoError(err)
+	s.Equal(before, s.deployment.Rule(s.routeOf(second)), "an empty header would be X-Stream-Call-Id, recorded as hidden")
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, second)
+	s.Require().NoError(err)
+	s.Empty(held.HiddenRouteID)
 }
 
 func (s *AppsSuite) TestEveryCustomersLineHasACallIDHeaderOfItsOwn() {
