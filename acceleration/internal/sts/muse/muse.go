@@ -336,6 +336,9 @@ type STS struct {
 	mu          sync.Mutex
 	conn        *websocket.Conn
 	call        context.Context
+	// cancelStart stops a Start still dialling or waiting for the handshake, for a Close
+	// that comes first.
+	cancelStart context.CancelFunc
 	started     bool
 	closed      bool
 	openedAt    time.Time
@@ -426,20 +429,29 @@ func (s *STS) Start(ctx context.Context) error {
 	}
 	s.started = true
 	s.call = ctx
+	starting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.cancelStart = cancel
 	s.mu.Unlock()
 
 	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
-	conn, dialed, err := dialer.DialContext(ctx, s.endpoint(), nil)
+	conn, dialed, err := dialer.DialContext(starting, s.endpoint(), nil)
 	if err != nil {
+		if s.isClosed() {
+			return stack.Wrap(errors.New("muse: session closed"))
+		}
 		if dialed != nil {
 			return stack.Wrap(fmt.Errorf("muse: dial: %w (http %d)", err, dialed.StatusCode))
 		}
 		return stack.Wrap(fmt.Errorf("muse: dial: %w", err))
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(starting, func() { _ = conn.Close() })
 	defer stop()
 	if err := s.handshake(conn); err != nil {
 		_ = conn.Close()
+		if s.isClosed() {
+			return stack.Wrap(errors.New("muse: session closed"))
+		}
 		return err
 	}
 
@@ -692,7 +704,11 @@ func (s *STS) Close() error {
 	s.closed = true
 	conn := s.conn
 	call := s.call
+	cancelStart := s.cancelStart
 	s.mu.Unlock()
+	if cancelStart != nil {
+		cancelStart()
+	}
 	if call == nil {
 		// Close may run on a session that never started, so there is no call to start under.
 		call = context.Background()
@@ -738,6 +754,12 @@ func (s *STS) BackendModel() string { return s.options.Backend }
 
 // BackendProvider is the provider that model is priced under.
 func (s *STS) BackendProvider() string { return BackendProvider }
+
+func (s *STS) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
 
 // running is the connection of a started session that is not closed.
 func (s *STS) running() (*websocket.Conn, error) {

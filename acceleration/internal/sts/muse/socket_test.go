@@ -590,3 +590,23 @@ func (s *MuseSocketSuite) TestCloseReturnsWhileAWriteIsStuckOnAServerThatStopped
 		s.FailNow("the stuck write never ended")
 	}
 }
+
+// TestCloseStopsAStartStillWaitingForTheSession: a call that hangs up while Meta has not yet
+// opened the session ends the Start then, not at the handshake timeout.
+func (s *MuseSocketSuite) TestCloseStopsAStartStillWaitingForTheSession() {
+	fake := newFakeMeta(`{"type":"rate_limits.updated","event_id":"e","message":{"type":"rate_limits.updated"}}`)
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint(), HandshakeTimeout: 30 * time.Second})
+	s.Require().NoError(err)
+	started := make(chan error, 1)
+	go func() { started <- provider.Start(s.T().Context()) }()
+	<-fake.handshakes
+
+	s.Require().NoError(provider.Close())
+	select {
+	case err := <-started:
+		s.Require().Error(err)
+		s.Contains(err.Error(), "session closed")
+	case <-time.After(5 * time.Second):
+		s.FailNow("the Start went on waiting after Close")
+	}
+}
