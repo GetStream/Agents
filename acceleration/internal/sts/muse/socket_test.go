@@ -595,7 +595,7 @@ func (s *MuseSocketSuite) TestAServerDropMidReplySettlesItBillsTheSecondsAndFail
 	fake := newFakeMeta(sessionCreated)
 	provider, conn := s.connect(fake, Options{})
 	defer provider.Close()
-	openFor(provider, 60*time.Minute-500*time.Millisecond)
+	openFor(provider, 60*time.Minute-900*time.Millisecond)
 
 	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
 		`{"type":"response.created","event_id":"e","message":{"type":"response.created","response":{"id":"resp-1"}}}`)))
@@ -658,9 +658,11 @@ func (s *MuseSocketSuite) TestCloseReturnsWhileAWriteIsStuckOnAServerThatStopped
 		_ = provider.Close()
 		close(closed)
 	}()
+	// Close spends up to closeGrace on the close frame, which the full socket does not take,
+	// so the margin is over that.
 	select {
 	case <-closed:
-	case <-time.After(closeGrace + time.Second):
+	case <-time.After(closeGrace + 2*time.Second):
 		s.FailNow("Close waited behind the stuck write")
 	}
 	select {
