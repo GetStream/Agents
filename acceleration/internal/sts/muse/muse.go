@@ -482,6 +482,11 @@ func (s *STS) Start(ctx context.Context) error {
 		}
 		return err
 	}
+	if !stop() {
+		// The context ended as the handshake finished, and the AfterFunc closed the connection.
+		_ = conn.Close()
+		return stack.Wrap(ctx.Err())
+	}
 
 	s.mu.Lock()
 	if s.closed {
@@ -722,6 +727,9 @@ func split(text string, limit, count int) (pieces []string, shortened bool) {
 		for start < len(text) && !utf8.RuneStart(text[start]) {
 			start++
 		}
+		if start == len(text) {
+			start = len(text) - limit // no rune starts here: the text is not UTF-8, cut by bytes
+		}
 		// A whitespace break may not leave the piece under half full: a text ending in a
 		// newline would otherwise send it alone and spend an instruction on nothing.
 		if space := strings.IndexFunc(text[start:], unicode.IsSpace); space > 0 && space <= limit/2 {
@@ -743,6 +751,9 @@ func cutHead(text string, limit int) string {
 	start := len(text) - (limit - len(cutMarker))
 	for start < len(text) && !utf8.RuneStart(text[start]) {
 		start++
+	}
+	if start == len(text) {
+		start = len(text) - (limit - len(cutMarker)) // not UTF-8: cut by bytes
 	}
 	return cutMarker + text[start:]
 }
@@ -909,6 +920,9 @@ func (s *STS) fillGap(conn *websocket.Conn) error {
 
 // readLoop turns server frames into events until the connection ends.
 func (s *STS) readLoop(conn *websocket.Conn) {
+	// A connection the server ended ends the session, so Events closes and running refuses
+	// what follows rather than writing to a dead connection.
+	defer s.Close() //nolint:errcheck // Close reports no error
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {

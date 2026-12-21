@@ -443,6 +443,7 @@ func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
 	}
 	first := items[0]
 	s.True(strings.HasPrefix(first, cutMarker))
+	s.Greater(len(first), len(cutMarker)+500, "the first instruction carries text past its marker")
 	s.True(strings.HasSuffix(text, strings.TrimPrefix(first, cutMarker)+strings.Join(items[1:], "")))
 	s.True(strings.HasSuffix(strings.Join(items[1:], ""), "The task finished: the order shipped."), "the appended update is kept whole")
 	s.Contains(logged.String(), promptCutWarning)
@@ -711,6 +712,42 @@ func (s *MuseSocketSuite) TestAServerDropMidReplySettlesItBillsTheSecondsAndFail
 		case <-deadline:
 			s.FailNow("the drop was never reported")
 		}
+	}
+}
+
+// TestAServerDropEndsTheSessionWithoutAClose: a connection Meta ended carries nothing more,
+// so the events end and what the app sends next is refused, rather than written to a dead
+// connection until the app hangs up.
+func (s *MuseSocketSuite) TestAServerDropEndsTheSessionWithoutAClose() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	s.Require().NoError(conn.WriteMessage(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "session limit reached")))
+
+	deadline := time.After(5 * time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-provider.Events():
+		case <-deadline:
+			s.FailNow("the events never ended")
+		}
+	}
+	s.Error(provider.Prompt("are you still there?"))
+}
+
+// TestAPromptThatIsNotUTF8IsCutByBytes: with no rune start to cut at, the pieces are cut by
+// bytes rather than left empty.
+func (s *MuseSocketSuite) TestAPromptThatIsNotUTF8IsCutByBytes() {
+	text := strings.Repeat("\x80", 2000)
+	pieces, shortened := split(text, 1000, 8)
+	s.False(shortened)
+	s.Equal([]string{text[:1000], text[1000:]}, pieces)
+
+	pieces, shortened = split(strings.Repeat("\x80", 9000), 1000, 8)
+	s.True(shortened)
+	s.Len(pieces, 8)
+	for _, piece := range pieces {
+		s.Len(piece, 1000)
 	}
 }
 
