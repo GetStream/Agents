@@ -426,10 +426,15 @@ type urlReplacement struct {
 func replaceURLErrors(text string, err error) string {
 	var replacements []urlReplacement
 	collectURLErrors(err, &replacements)
-	slices.SortStableFunc(replacements, func(a, b urlReplacement) int {
+	return applyURLReplacements(text, replacements)
+}
+
+func applyURLReplacements(text string, replacements []urlReplacement) string {
+	sorted := slices.Clone(replacements)
+	slices.SortStableFunc(sorted, func(a, b urlReplacement) int {
 		return cmp.Compare(len(b.raw), len(a.raw))
 	})
-	for _, r := range replacements {
+	for _, r := range sorted {
 		text = strings.ReplaceAll(text, r.raw, r.sanitized)
 	}
 	return text
@@ -449,38 +454,24 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 			if strings.HasPrefix(inner, unparseableLocation+" ") {
 				inner = unparseableLocation
 			}
-			if fixed, ok := collapseMalformedMIMEHeader(inner); ok {
-				inner = fixed
-			}
 		}
 		sanitized := fmt.Sprintf("%s %q: %s", u.Op, hostOnlyURL(u.URL), inner)
 		*out = append(*out, urlReplacement{raw: u.Error(), sanitized: sanitized})
 		return
 	}
+	before := len(*out)
 	switch wrapped := err.(type) {
 	case interface{ Unwrap() []error }:
-		walked := false
 		for _, child := range wrapped.Unwrap() {
-			if child != nil {
-				walked = true
-				collectURLErrors(child, out)
-			}
-		}
-		if walked {
-			return
+			collectURLErrors(child, out)
 		}
 	case interface{ Unwrap() error }:
-		if child := wrapped.Unwrap(); child != nil {
-			before := len(*out)
-			collectURLErrors(child, out)
-			if len(*out) > before {
-				return
-			}
-		}
+		collectURLErrors(wrapped.Unwrap(), out)
 	}
-	// Collapsing only when no child produced a replacement keeps siblings in errors.Join intact.
+	// Apply child replacements before collapsing so already-redacted siblings in errors.Join stay intact.
 	raw := err.Error()
-	if fixed, ok := collapseMalformedMIMEHeader(raw); ok {
+	sanitized := applyURLReplacements(raw, (*out)[before:])
+	if fixed, ok := collapseMalformedMIMEHeader(sanitized); ok {
 		*out = append(*out, urlReplacement{raw: raw, sanitized: fixed})
 	}
 }

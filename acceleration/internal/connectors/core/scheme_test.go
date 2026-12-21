@@ -440,40 +440,54 @@ func (s *LoggedErrorHostsSuite) assertHTTP1HeaderOmitted(rawResponse, wantReason
 }
 
 func (s *LoggedErrorHostsSuite) TestEndpointErrorRedactsOuterAndInnerErrorsAndHandlesNilErr() {
+	const endpointErrPrefix = `the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record`
+
 	normal := &EndpointError{Endpoint: "https://idp.example/mcp?secret=1", Err: egress.ErrNoPublicAddress}
-	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: egress: endpoint host has no public address`, LoggedError(normal))
+	s.Equal(endpointErrPrefix+`: egress: endpoint host has no public address`, LoggedError(normal))
 
 	innerURL := &EndpointError{
 		Endpoint: "https://idp.example/mcp?secret=1",
 		Err:      &url.Error{Op: "Get", URL: "https://other.example/p?tok=1", Err: errors.New("refused")},
 	}
-	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: Get "https://other.example": refused`, LoggedError(innerURL))
+	s.Equal(endpointErrPrefix+`: Get "https://other.example": refused`, LoggedError(innerURL))
 
 	outerURL := &url.Error{
 		Op:  "Post",
 		URL: "/outer?tok=2",
 		Err: &EndpointError{Endpoint: "https://idp.example/mcp?secret=1", Err: errors.New("refused")},
 	}
-	s.Equal(`Post "<url>": the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: refused`, LoggedError(outerURL))
+	s.Equal(`Post "<url>": `+endpointErrPrefix+`: refused`, LoggedError(outerURL))
 
 	nilErr := &url.Error{
 		Op:  "Post",
 		URL: "/outer-nil?tok=3",
 		Err: &EndpointError{Endpoint: "https://idp.example/mcp?secret=1"},
 	}
-	s.Equal(`Post "<url>": the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record`, LoggedError(nilErr))
+	s.Equal(`Post "<url>": `+endpointErrPrefix, LoggedError(nilErr))
 
 	mimeErr := &EndpointError{
 		Endpoint: "https://idp.example/mcp?secret=1",
 		Err:      textproto.ProtocolError(`malformed MIME header line: "Location: secret-1"`),
 	}
-	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: malformed MIME header line`, LoggedError(mimeErr))
+	s.Equal(endpointErrPrefix+`: `+malformedMIMELineReason, LoggedError(mimeErr))
 
 	flatInner := &EndpointError{
 		Endpoint: "https://idp.example/mcp?secret=2",
 		Err:      fmt.Errorf("oauth2code: %v", textproto.ProtocolError(`malformed MIME header line: "Location: secret-2"`)),
 	}
-	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: oauth2code: malformed MIME header line`, LoggedError(flatInner))
+	s.Equal(endpointErrPrefix+`: oauth2code: `+malformedMIMELineReason, LoggedError(flatInner))
+
+	multiInner := &EndpointError{
+		Endpoint: "https://idp.example/mcp?secret=3",
+		Err:      fmt.Errorf("%s: %w %w", `malformed MIME header line: "Location: secret-3"`, io.EOF, errors.New("other")),
+	}
+	s.Equal(endpointErrPrefix+`: `+malformedMIMELineReason, LoggedError(multiInner))
+
+	nonLeafURLInner := &EndpointError{
+		Endpoint: "https://idp.example/mcp?secret=4",
+		Err:      singleWrapStub{msg: `malformed MIME header line: "Location: secret-4": ` + innerURL.Err.Error(), err: innerURL.Err},
+	}
+	s.Equal(endpointErrPrefix+`: `+malformedMIMELineReason, LoggedError(nonLeafURLInner))
 }
 
 func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrappersAndEarliestPrefix() {
@@ -483,6 +497,7 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 		siblingText  = "upstream timeout"
 		oauthPrefix  = "oauth2code: "
 		loggedPrefix = `Post "https://idp.example": `
+		eofSuffix    = ": eof"
 	)
 
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{singleWrapStub{msg: rawLine}}))
@@ -499,17 +514,23 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 	s.Equal(loggedPrefix+oauthPrefix+malformedMIMELineReason+"\n"+siblingText, LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: endpointURL, Err: joinedPctV}}))
 
 	innerURL := &url.Error{Op: "Get", URL: "https://other.example/p?t=1", Err: errors.New("eof")}
+	nonLeafInner := singleWrapStub{msg: rawLine + ": " + innerURL.Error(), err: innerURL}
 	nonLeafURL := &url.Error{
 		Op:  "Post",
 		URL: endpointURL,
-		Err: singleWrapStub{msg: rawLine + ": " + innerURL.Error(), err: innerURL},
+		Err: nonLeafInner,
 	}
 	s.Equal(loggedPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{nonLeafURL}))
+
+	s.Equal(malformedMIMELineReason, LoggedError(hostsMultiWrapStub{multiWrapStub{msg: rawLine + eofSuffix, errs: []error{io.EOF}}}))
+	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{nonLeafInner}))
+	s.Equal("wrapped: "+malformedMIMELineReason, LoggedError(fmt.Errorf("wrapped: %w", hostsLoggedStub{nonLeafInner})))
+	s.Equal(malformedMIMELineReason+"\n"+siblingText, LoggedError(hostsLoggedStub{errors.Join(nonLeafInner, errors.New(siblingText))}))
 
 	nonLeafEOF := &url.Error{
 		Op:  "Post",
 		URL: endpointURL,
-		Err: singleWrapStub{msg: rawLine + ": eof", err: io.EOF},
+		Err: singleWrapStub{msg: rawLine + eofSuffix, err: io.EOF},
 	}
 	s.Equal(loggedPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{nonLeafEOF}))
 
