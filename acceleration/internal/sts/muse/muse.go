@@ -483,9 +483,14 @@ func (s *STS) Start(ctx context.Context) error {
 		return err
 	}
 	if !stop() {
-		// The context ended as the handshake finished, and the AfterFunc closed the connection.
+		// Start was canceled, by its caller or by Close, as the handshake finished, and the
+		// AfterFunc closed the connection. starting is the context that ended, so its error is
+		// never nil here, where the caller's is when Close did it.
 		_ = conn.Close()
-		return stack.Wrap(ctx.Err())
+		if s.isClosed() {
+			return stack.Wrap(errors.New("muse: session closed"))
+		}
+		return stack.Wrap(starting.Err())
 	}
 
 	s.mu.Lock()
@@ -1210,8 +1215,8 @@ func (s *STS) stepDone(body message) {
 }
 
 // reportSeconds reports the seconds so far on a slow tick, for a session that may go a long
-// time without a reply, until Close or the final report. A server drop sends the final report
-// without a Close, and nothing is reported after it, so the ticker stops there.
+// time without a reply, until Close or the final report. On a server drop the final report
+// comes before readLoop's Close, so the finalBilled check is what stops the ticker first.
 func (s *STS) reportSeconds() {
 	ticker := time.NewTicker(s.secondsEvery)
 	defer ticker.Stop()
