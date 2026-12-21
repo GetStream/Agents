@@ -749,4 +749,28 @@ func (s *MuseSocketSuite) TestADropWithNobodyReadingStillLetsCloseEndTheEvents()
 		blocked, _ := provider.emitter.Blocked()
 		return !blocked
 	}, closeGrace+time.Second, 10*time.Millisecond, "Close left the report waiting")
+
+	// The events are read only now, once Close has let go of the report, so reading them
+	// cannot be what delivered it.
+	var complete []sts.ResponseComplete
+	var seconds []sts.SessionUsage
+	deadline := time.After(5 * time.Second)
+	for drained := false; !drained; {
+		select {
+		case event, open := <-provider.Events():
+			switch typed := event.(type) {
+			case sts.ResponseComplete:
+				complete = append(complete, typed)
+			case sts.SessionUsage:
+				seconds = append(seconds, typed)
+			}
+			drained = !open
+		case <-deadline:
+			s.FailNow("the events never ended")
+		}
+	}
+	s.Require().Len(complete, 1, "the settled reply took the last free slot")
+	s.Equal("resp-1", complete[0].ResponseID)
+	s.True(complete[0].Interrupted)
+	s.Empty(seconds, "the final seconds were the report left waiting, and Close let it go")
 }
