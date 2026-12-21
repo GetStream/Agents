@@ -37,7 +37,8 @@ func Count(connectorID string, tools []string) {
 }
 
 // Alert is the condition of a changed built-in tool: one alert per connector and tool, at most
-// once per limit. It is a warning, since the tool is only left out until someone approves it.
+// once per limit. It is a warning, since the tool is only left out until someone approves it
+// or saves the config at its new schema.
 func Alert(limit time.Duration) alerts.Condition {
 	return alerts.Condition{Name: "connector_tool_changed", Level: alerts.Warn,
 		Items: alerts.IncreasedPer(changed, limit, labels, nil),
