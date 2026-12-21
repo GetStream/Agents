@@ -516,15 +516,6 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if spec.Origin == "" {
 		return nil, stack.Wrap(errNoOrigin)
 	}
-	// Why: the memory store reads "*" in a filter as any value, so it refuses to recall, list
-	// or delete under a user id holding one (mem0 refuseWildcards), while a write still goes
-	// through. Memories kept under such an id could never be read back or deleted, so the
-	// session opens without memory instead.
-	if wildcardMemoryUser(spec.Memory.UserID) {
-		m.logger.WarnContext(ctx, `a session whose memory user id contains "*" opens without memory`,
-			"app_id", spec.CustomerID, "session", spec.ID)
-		spec.Memory = MemorySpec{}
-	}
 	began := time.Now()
 	generated := spec.ID == ""
 	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)
@@ -678,6 +669,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 
 	var remembering *metered.Memory
+	// The memory settings a conversation is kept under are the ones asked for, so one opened
+	// before memory was turned off below, under the same settings, still opens.
+	scope := memory.Scope{AppID: spec.Memory.AppID, UserID: spec.Memory.UserID, Extra: spec.Memory.Filter}
 	if spec.Memory.UserID != "" {
 		if m.options.Memory == nil {
 			return nil, stack.Wrap(ErrNoMemory)
@@ -686,6 +680,15 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			return nil, stack.Wrap(ErrMemoryRegion)
 		}
 		remembering = m.options.Memory
+	}
+	// Why: the memory store reads "*" in a filter as any value, so it refuses to recall, list
+	// or delete under a user id holding one (mem0 refuseWildcards), while a write still goes
+	// through. Memories kept under such an id could never be read back or deleted, so the
+	// session opens without memory instead.
+	if wildcardMemoryUser(spec.Memory.UserID) {
+		m.logger.WarnContext(ctx, `a session whose memory user id contains "*" opens without memory`,
+			"app_id", spec.CustomerID, "session", spec.ID)
+		spec.Memory, remembering = MemorySpec{}, nil
 	}
 	// Set over whatever a forked spec was copied with: the app's setting is read now.
 	if spec.ChannelTeam, err = m.channelTeam(ctx, spec); err != nil {
@@ -744,7 +747,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		// The session's branch switches are kept under its id, and one a router left unfinished
 		// is finished as the conversation opens.
-		conv, previous, truncated, err = open(persistent.WithAgentName(persistent.WithSession(reading, spec.ID), spec.AgentIDName), spec.StreamApp, spec.CustomerID, spec.AgentID, cid, spec.Caller.UserID, spec.UserID, spec.Custom, spec.ChannelTeam, memory.Scope{AppID: spec.Memory.AppID, UserID: spec.Memory.UserID, Extra: spec.Memory.Filter})
+		conv, previous, truncated, err = open(persistent.WithAgentName(persistent.WithSession(reading, spec.ID), spec.AgentIDName), spec.StreamApp, spec.CustomerID, spec.AgentID, cid, spec.Caller.UserID, spec.UserID, spec.Custom, spec.ChannelTeam, scope)
 		if errors.Is(err, streamapp.ErrReadOnly) {
 			return nil, ErrConversationReadOnly
 		}

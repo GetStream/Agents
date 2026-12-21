@@ -2160,6 +2160,32 @@ func (s *SessionSuite) TestASessionWhoseMemoryUserHoldsAWildcardOpensWithoutMemo
 	s.Empty(s.remembers.remembered(), "nothing was written")
 }
 
+// A conversation kept under a memory user id holding "*", from before such a session opened
+// without memory, still carries on under the same settings, without memory.
+func (s *SessionSuite) TestAConversationKeptUnderAWildcardMemoryUserStillCarriesOn() {
+	s.remembers = &stubMemory{}
+	s.persists()
+	cid := streamapp.AgentChannelType + ":" + "kept-under-a-wildcard"
+	kept, _, _, err := s.conversations.CreateInApp(s.ctx, 0, "acme", "", cid, "employee-1", "", nil, "",
+		memory.Scope{UserID: "user-*"})
+	s.Require().NoError(err)
+	kept.Release()
+
+	carried, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		ConversationID:      cid,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+		Memory:              MemorySpec{UserID: "user-*"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = carried.Close() })
+
+	s.Empty(carried.Spec().Memory.UserID, "the session has no memory")
+}
+
 func (s *SessionSuite) TestASandboxNobodyHasIsRefusedRatherThanIgnored() {
 	// Silently running without one would leave the subagent doing arithmetic in its head
 	// on a call whose caller asked for a sandbox precisely because that goes wrong.
