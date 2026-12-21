@@ -142,11 +142,10 @@ func (s *Session) estimate(params llm.ResponseParams, unfunded bool) pricing.Qua
 	return estimate
 }
 
-// fitted lowers the output cap the provider sends with a response that set none to the most
-// that the tier's per-request cost limit still pays for once the prompt is counted. For an
-// unfunded organization, its balance limits the cap too. A long answer is then cut short where
-// the whole default cap would have been refused. A caller's own cap is never lowered, and a
-// prompt that leaves less output than the provider takes is left for the reservation to refuse.
+// fitted gives a response that set no output cap the most tokens the per-request cost limit pays
+// for after the prompt (for an unfunded organization, the balance too), so a long answer is cut
+// short instead of refused. A caller's own cap is never lowered, and a prompt that leaves fewer
+// tokens than the provider takes is left for the reservation to refuse.
 func (s *Session) fitted(params llm.ResponseParams, admission routing.Admission) llm.ResponseParams {
 	bounded, ok := unwrapped(s.provider).(billedAtMost)
 	if !ok || params.MaxOutputTokens > 0 || admission.Limits == nil || !s.recorder.Billable(s.config) {
