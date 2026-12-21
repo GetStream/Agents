@@ -51,6 +51,8 @@ type store struct {
 	// oneTrunkPerNumber refuses a trunk naming a number another trunk already has; see
 	// OneTrunkPerNumber.
 	oneTrunkPerNumber bool
+	// hidePasswords answers a trunk's create and update with no password; see HidePasswords.
+	hidePasswords bool
 	// failRuleDelete answers the next delete of a routing rule with a 500; see FailNextRuleDelete.
 	failRuleDelete bool
 	// trunkCap is the most trunks the app holds, 0 for no limit; see CapTrunks.
@@ -404,6 +406,14 @@ func (s *Server) OneTrunkPerNumber() {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	s.db.oneTrunkPerNumber = true
+}
+
+// HidePasswords has the app answer a trunk's create and update with an empty password, as
+// Stream does since it stopped sending passwords back. It still stores the one it was sent.
+func (s *Server) HidePasswords() {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	s.db.hidePasswords = true
 }
 
 // CapTrunks has the app refuse a trunk once it holds n, as Stream does at its limit. It is
@@ -1004,6 +1014,9 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		// Stream stores the password it was sent and makes none of its own, so a trunk
 		// created without one has none.
 		password, _ := body["password"].(string)
+		if db.hidePasswords {
+			password = ""
+		}
 		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": password}
 	case strings.Contains(r.URL.Path, "/sip/inbound_trunks/") && r.Method == http.MethodPut:
 		id := parts[len(parts)-1]
@@ -1022,6 +1035,9 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		db.trunks[id] = body
 		password, _ := body["password"].(string)
+		if db.hidePasswords {
+			password = ""
+		}
 		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": password}
 	case strings.Contains(r.URL.Path, "/sip/inbound_routing_rules/") && r.Method == http.MethodPut:
 		id := parts[len(parts)-1]

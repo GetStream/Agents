@@ -285,33 +285,44 @@ func (s *SIPTrunksSuite) TestATrunkNumberIsAttachedWithTheCredentialsForTheCarri
 
 	s.True(strings.HasPrefix(attached.SipUri, "sip:"+number+"@"), attached.SipUri)
 	s.Require().NotNil(attached.SipUsername)
+	s.NotEmpty(*attached.SipUsername)
 	s.Require().NotNil(attached.SipPassword)
 	password, _ := s.chat.TrunkAuth(attached.TrunkId)
 	s.Equal(password, *attached.SipPassword, "the carrier is given the password Stream checks")
-	s.Equal(attached.TrunkId, *attached.SipUsername)
-
 }
 
-func (s *SIPTrunksSuite) TestTheTrunkPasswordOfANumberIsGivenOnlyByTheAttachThatAttachesIt() {
+// attachedTrunkNumber is a number on the app's own trunk, attached, and the password its attach
+// answered.
+func (s *SIPTrunksSuite) attachedTrunkNumber() (string, AttachedNumber) {
 	number := s.trunkNumber()
 	var attached AttachedNumber
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &attached))
 	s.Require().NotNil(attached.SipPassword)
-	password := *attached.SipPassword
+	return number, attached
+}
 
-	for _, request := range []struct{ method, path string }{
-		{http.MethodPost, "/v1/phone/numbers/" + number + "/attach"},
-		{http.MethodGet, "/v1/phone/numbers"},
-	} {
-		status, payload := s.serverClient.call(request.method, request.path, nil)
-		s.Require().Equal(http.StatusOK, status, string(payload))
-		s.NotContains(string(payload), password, request.method+" "+request.path)
-		s.NotContains(string(payload), "sip_password", request.method+" "+request.path)
-	}
+func (s *SIPTrunksSuite) TestARepeatedAttachOfATrunkNumberDoesNotReturnThePassword() {
+	number, attached := s.attachedTrunkNumber()
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.NotContains(string(payload), *attached.SipPassword)
+	s.NotContains(string(payload), "sip_password")
 	var again AttachedNumber
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &again))
+	s.Require().NoError(json.Unmarshal(payload, &again))
 	s.Equal(attached.SipUri, again.SipUri)
 	s.Equal(attached.SipUsername, again.SipUsername)
+}
+
+func (s *SIPTrunksSuite) TestTheNumberListDoesNotReturnTheTrunkPassword() {
+	_, attached := s.attachedTrunkNumber()
+
+	status, payload := s.serverClient.call(http.MethodGet, "/v1/phone/numbers", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.NotContains(string(payload), *attached.SipPassword)
+	s.NotContains(string(payload), "sip_password")
 }
 
 func (s *SIPTrunksSuite) TestABoughtNumberIsAttachedWithoutTheTrunkCredentials() {

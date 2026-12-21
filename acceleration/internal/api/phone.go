@@ -291,7 +291,9 @@ func (s *Server) attachPhoneNumber(ctx context.Context, request *attachPhoneNumb
 	// The customer, not a vendor, points a number on their own trunk at the trunk, so only
 	// they are given its credentials.
 	if held.Vendor == phone.SIPTrunkVendor {
-		body.SipUsername = &attached.Bridge.Username
+		if attached.Bridge.Username != "" {
+			body.SipUsername = &attached.Bridge.Username
+		}
 		if attached.Bridge.Password != "" {
 			body.SipPassword = &attached.Bridge.Password
 		}

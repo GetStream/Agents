@@ -554,10 +554,10 @@ func (p *Provider) BuyNumber(context.Context, phone.Order) (phone.Number, error)
 // ReleaseNumber gives nothing back.
 func (p *Provider) ReleaseNumber(context.Context, string) error { return stack.Wrap(errNotSold) }
 
-// ConfigureInbound is not supported: calls into these numbers reach the customer's own
-// switch, not here.
+// ConfigureInbound is never called for these numbers: the customer sets their own carrier to
+// send calls to the SIP address that attach returns.
 func (p *Provider) ConfigureInbound(context.Context, phone.Inbound) error {
-	return stack.Wrap(errors.New("phone: inbound calls on a customer's own sip trunk are not supported"))
+	return stack.Wrap(errors.New("phone: a customer's own sip trunk has no carrier to configure: its customer sets it"))
 }
 
 // SendDigits cannot work: digits travel in the audio, which does not pass through here.

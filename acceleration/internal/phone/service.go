@@ -986,6 +986,11 @@ var ErrNoSealer = errors.New("phone: no key to seal a number's trunk password: s
 // fetches on answer, so a call on that vendor cannot be placed.
 var ErrNoSealerToCall = errors.New("phone: no key to seal the trunk password the vendor fetches on answer, so the call cannot be placed: set ROUTER_DEV_KEK (local), or ROUTER_AUTH_KEK_V1_WRAPPED with ROUTER_AUTH_KMS_KEY (hosted)")
 
+// errNoLinePassword is Attach's error for a number on the customer's own trunk whose line has
+// no password to give the carrier: the Stream trunk was made by a router that kept the empty
+// password Stream answers with.
+var errNoLinePassword = errors.New("phone: the Stream trunk of the number's line has no password to give the carrier")
+
 // reattachMoveTimeout bounds the move of an attached number's voice URL that an attach of it
 // makes. Programs send that attach on every start, and the move is up to three vendor
 // requests. A vendor answers each in well under a second, so five seconds is a vendor that is
@@ -1093,6 +1098,11 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 
 	if s.sealer != nil {
 		line, err := s.line(ctx, stream, pin, held)
+		// The carrier of a number on the customer's own trunk signs in with the line's password,
+		// which only this attach gives, so a line with none to give attaches nothing.
+		if err == nil && held.Vendor == SIPTrunkVendor && line.Bridge.Password == "" {
+			return Attached{}, stack.Wrap(errNoLinePassword)
+		}
 		if err == nil {
 			attached := Attached{TrunkID: line.TrunkID, RouteID: line.RouteID, Bridge: line.Bridge}
 			// The line stays when this fails: the number's calls go out on it.

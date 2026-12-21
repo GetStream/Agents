@@ -1647,6 +1647,21 @@ func (s *AppsSuite) TestANumberOnACustomersOwnTrunkWhoseTrunkRowIsLostIsNotGiven
 	s.Len(s.deployment.Trunks(), 1, "a trunk of its own would have a rule that lets the carrier name the call")
 }
 
+func (s *AppsSuite) TestANumberOnACustomersOwnTrunkWhoseLineHasNoPasswordIsNotAttached() {
+	// Stream answers a trunk's create with no password, so a router that keeps the password from
+	// the answer has none for the carrier.
+	s.deployment.HidePasswords()
+	e164 := aNumber()
+	call := s.onATrunk(s.customer, e164, StreamLegShared)
+
+	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
+
+	s.ErrorIs(err, errNoLinePassword)
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, e164)
+	s.Require().NoError(err)
+	s.Nil(held.AttachedAt, "attached, the number would answer 200 and its carrier could never sign in")
+}
+
 func (s *AppsSuite) TestAttachingANumberOnACustomersOwnTrunkAgainDoesNotGiveThePasswordAgain() {
 	e164 := aNumber()
 	call := s.onATrunk(s.customer, e164, StreamLegShared)
