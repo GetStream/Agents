@@ -1899,19 +1899,25 @@ func (s *AppsSuite) TestANumberOnACustomersOwnTrunkWhoseTrunkRowIsLostIsNotGiven
 	s.Len(s.deployment.Trunks(), 1, "a trunk of its own would have a rule that lets the carrier name the call")
 }
 
-func (s *AppsSuite) TestANumberOnACustomersOwnTrunkWhoseLineHasNoPasswordIsNotAttached() {
-	// Stream answers a trunk's create with no password, so a router that keeps the password from
-	// the answer has none for the carrier.
-	s.deployment.HidePasswords()
-	e164 := aNumber()
-	call := s.onATrunk(s.customer, e164, StreamLegShared)
-
-	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
-
-	s.ErrorIs(err, errNoLinePassword)
-	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, e164)
+func (s *AppsSuite) TestAnOwnTrunkNumberWhoseLineIsStoredWithNoPasswordIsAttachedWithANewOne() {
+	// What a router before the fix for Stream's write-only passwords stored: the empty password
+	// from Stream's answer.
+	call, first, _, trunkID := s.olderLine()
+	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, trunkID)
 	s.Require().NoError(err)
-	s.Nil(held.AttachedAt, "attached, the number would answer 200 and its carrier could never sign in")
+	trunk, err = call.service.withPassword(s.ctx, trunk, "")
+	s.Require().NoError(err)
+	group := store.TrunkGroup{CustomerID: s.customer, StreamAppPK: trunk.StreamAppPK, Vendor: SIPTrunkVendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.UpsertTrunk(trunk)
+	}))
+
+	attached, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
+
+	s.Require().NoError(err)
+	atStream, _ := s.deployment.TrunkAuth(trunkID)
+	s.Require().NotEmpty(attached.Bridge.Password, "the carrier could never sign in")
+	s.Equal(atStream, attached.Bridge.Password, "the carrier is given the password Stream checks")
 }
 
 func (s *AppsSuite) TestAttachingANumberOnACustomersOwnTrunkAgainDoesNotGiveThePasswordAgain() {

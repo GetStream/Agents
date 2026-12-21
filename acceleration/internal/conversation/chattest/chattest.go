@@ -51,8 +51,6 @@ type store struct {
 	// oneTrunkPerNumber refuses a trunk naming a number another trunk already has; see
 	// OneTrunkPerNumber.
 	oneTrunkPerNumber bool
-	// hidePasswords answers a trunk's create and update with no password; see HidePasswords.
-	hidePasswords bool
 	// failRuleDelete answers the next delete of a routing rule with a 500; see FailNextRuleDelete.
 	failRuleDelete bool
 	// trunkCap is the most trunks the app holds, 0 for no limit; see CapTrunks.
@@ -406,14 +404,6 @@ func (s *Server) OneTrunkPerNumber() {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	s.db.oneTrunkPerNumber = true
-}
-
-// HidePasswords has the app answer a trunk's create and update with an empty password, as
-// Stream does since it stopped sending passwords back. It still stores the one it was sent.
-func (s *Server) HidePasswords() {
-	s.db.mu.Lock()
-	defer s.db.mu.Unlock()
-	s.db.hidePasswords = true
 }
 
 // CapTrunks has the app refuse a trunk once it holds n, as Stream does at its limit. It is
@@ -996,7 +986,11 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		maps.Copy(custom, sent)
 		result["call"] = map[string]any{"type": parts[len(parts)-2], "id": parts[len(parts)-1], "custom": custom}
 	case strings.HasSuffix(r.URL.Path, "/sip/inbound_trunks") && r.Method == http.MethodGet:
-		result["sip_trunks"] = listed(db.trunks)
+		trunks := listed(db.trunks)
+		for _, trunk := range trunks {
+			trunk["password"] = ""
+		}
+		result["sip_trunks"] = trunks
 	case strings.HasSuffix(r.URL.Path, "/sip/inbound_routing_rules") && r.Method == http.MethodGet:
 		result["sip_inbound_routing_rules"] = listed(db.rules)
 	case strings.HasSuffix(r.URL.Path, "/sip/inbound_trunks") && r.Method == http.MethodPost:
@@ -1012,12 +1006,8 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		id := "trunk-" + unique()
 		db.trunks[id] = body
 		// Stream stores the password it was sent and makes none of its own, so a trunk
-		// created without one has none.
-		password, _ := body["password"].(string)
-		if db.hidePasswords {
-			password = ""
-		}
-		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": password}
+		// created without one has none. The password is write-only: no answer has it.
+		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": ""}
 	case strings.Contains(r.URL.Path, "/sip/inbound_trunks/") && r.Method == http.MethodPut:
 		id := parts[len(parts)-1]
 		if _, ok := db.trunks[id]; !ok {
@@ -1034,11 +1024,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		db.trunks[id] = body
-		password, _ := body["password"].(string)
-		if db.hidePasswords {
-			password = ""
-		}
-		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": password}
+		result["sip_trunk"] = map[string]any{"id": id, "uri": "sip:" + id + "@sip.example.test", "username": id, "password": ""}
 	case strings.Contains(r.URL.Path, "/sip/inbound_routing_rules/") && r.Method == http.MethodPut:
 		id := parts[len(parts)-1]
 		if _, ok := db.rules[id]; !ok {
