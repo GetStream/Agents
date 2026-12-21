@@ -943,13 +943,14 @@ and `router_holds_per_subject`.
 A Claude, OpenAI or Gemini response that sets no `max_output_tokens` is reserved differently from
 other models in two cases. For an organization with no paid credit, the reservation holds the most
 the model writes: 64,000 tokens for Claude, 128,000 for OpenAI's models and 65,536 for Gemini's.
-Claude and OpenAI count the part of the prompt they may write to their cache at the cache-write
-rate. On a tier with a per-request cost limit, the model is sent, and the reservation holds, the
-output the rest of that limit pays for after the prompt, never more than the model writes. For an
-organization with no paid credit, its balance limits that output too. A response whose limit or
-balance leaves room for fewer than the 16 output tokens OpenAI takes is refused. A fallback or
-hedge model is sent the output cap the limit pays for on that model, not the one fitted for the first model,
-and is not asked when the prompt leaves it no room under the limit.
+For Claude and OpenAI, the part of the prompt that they may write to their cache is counted at the
+cache-write rate. On a tier with a per-request cost limit, the model is sent, and the reservation
+holds, as many output tokens as the rest of that limit pays for after the prompt, but never more
+than the model writes. For an organization with no paid credit, its balance limits that output too.
+A response whose limit or balance leaves room for fewer than the 16 output tokens that OpenAI
+requires as a minimum is refused. A fallback or hedge model is sent the output cap that the limit
+pays for on that model, not the cap fitted for the first model. A fallback or hedge model with no
+room under the limit is not asked.
 
 Telephony asks the same admission: buying a number, placing or transferring a call, and every
 text an agent sends or answers on a line. Whatever a phone vendor charges for is billed work,
