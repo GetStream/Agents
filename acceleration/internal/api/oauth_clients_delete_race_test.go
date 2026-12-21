@@ -2427,6 +2427,34 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteWaitsForRev1ToRev2DCRReco
 	s.assertConnectorDeleted(connector, []string{id})
 }
 
+func (s *AuthorizationsSuite) TestRev1FalseToRev2TrueDCRReconnectHoldsOAuthClientLock() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, false)
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.reviseCustomDiscoveringConnector(connector, core.ClientDCR, true)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	entered, unblock := s.pauseFirstClientRecord()
+	defer unblock()
+
+	b, callback := s.startedCallback(id)
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	awaitWithin(s, entered, "rev1-false to rev2-true reconnect did not enter recordClient")
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() { deleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
+	s.awaitOAuthClientWaiter(connector)
+	s.Empty(deleted)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
+	unblock()
+
+	s.Equal(s.landing(id, consentConnected), awaitWithin(s, done, "reconnect did not finish after releasing recordClient"))
+	delAnswer := awaitWithin(s, deleted, "forced delete did not finish after rev1-false to rev2-true reconnect released lock 846")
+	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertConnectorDeleted(connector, []string{id})
+}
+
 func (s *AuthorizationsSuite) TestPendingRev1DCRConsentUpgradingToRev2WithoutRevokeSkipsOAuthClientLock() {
 	connector, _ := s.customDiscoveringConnector(core.ClientDCR, true)
 	id := s.appConnection(connector)
