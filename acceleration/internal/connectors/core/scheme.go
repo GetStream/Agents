@@ -468,7 +468,7 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 	case interface{ Unwrap() error }:
 		collectURLErrors(wrapped.Unwrap(), out)
 	}
-	// Apply child replacements before collapsing so already-redacted siblings in errors.Join stay intact.
+	// collectURLErrors applies child replacements before collapsing so already-redacted siblings in errors.Join stay intact.
 	raw := err.Error()
 	sanitized := applyURLReplacements(raw, (*out)[before:])
 	if fixed, ok := collapseMalformedMIMEHeader(sanitized); ok {
