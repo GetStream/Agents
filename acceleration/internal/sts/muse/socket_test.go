@@ -80,7 +80,9 @@ func (f *fakeMeta) endpoint() string {
 	return "ws://" + strings.TrimPrefix(f.server.URL, "http://")
 }
 
-func (s *MuseSocketSuite) start(fake *fakeMeta, options Options) (*STS, error) {
+// start opens a session against the fake, after prepare has set what a test needs on the
+// provider before it starts.
+func (s *MuseSocketSuite) start(fake *fakeMeta, options Options, prepare ...func(*STS)) (*STS, error) {
 	options.URL = fake.endpoint()
 	if options.APIKey == "" {
 		options.APIKey = "test-key"
@@ -88,6 +90,9 @@ func (s *MuseSocketSuite) start(fake *fakeMeta, options Options) (*STS, error) {
 	options.HandshakeTimeout = 5 * time.Second
 	provider, err := New(options)
 	s.Require().NoError(err)
+	for _, set := range prepare {
+		set(provider)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	s.T().Cleanup(cancel)
 	return provider, provider.Start(ctx)
@@ -104,8 +109,8 @@ func (p *peer) WriteMessage(messageType int, data []byte) error {
 	return p.conn.WriteMessage(messageType, data)
 }
 
-func (s *MuseSocketSuite) connect(fake *fakeMeta, options Options) (*STS, *peer) {
-	provider, err := s.start(fake, options)
+func (s *MuseSocketSuite) connect(fake *fakeMeta, options Options, prepare ...func(*STS)) (*STS, *peer) {
+	provider, err := s.start(fake, options, prepare...)
 	s.Require().NoError(err)
 	select {
 	case conn := <-fake.conns:
@@ -414,18 +419,91 @@ func (s *MuseSocketSuite) TestASecondStepOfTheBackendIsARoundOfItsOwn() {
 	s.Equal(eventDelegationResponseStart, s.next(conn, true)["type"])
 }
 
+// openFor makes the session one the server opened that long ago.
+func openFor(provider *STS, open time.Duration) {
+	provider.mu.Lock()
+	provider.openedAt = time.Now().Add(-open)
+	provider.mu.Unlock()
+}
+
+// secondsUntilTheEnd closes the session and returns the seconds it reported on the way out.
+func (s *MuseSocketSuite) secondsUntilTheEnd(provider *STS) []sts.SessionUsage {
+	s.Require().NoError(provider.Close())
+	var reports []sts.SessionUsage
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event, open := <-provider.Events():
+			if !open {
+				return reports
+			}
+			if usage, ok := event.(sts.SessionUsage); ok {
+				reports = append(reports, usage)
+			}
+		case <-deadline:
+			s.FailNow("the events never ended")
+			return nil
+		}
+	}
+}
+
+// untilSeconds reads the events until a seconds report, and returns it.
+func (s *MuseSocketSuite) untilSeconds(provider *STS) sts.SessionUsage {
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-provider.Events():
+			if usage, ok := event.(sts.SessionUsage); ok {
+				return usage
+			}
+		case <-deadline:
+			s.FailNow("no seconds were reported")
+			return sts.SessionUsage{}
+		}
+	}
+}
+
 // TestClosingReportsTheSecondsTheSessionWasOpen: Meta bills every second from the handshake
 // to the close and reports none, so the session reports them on its own clock, rounded up.
 func (s *MuseSocketSuite) TestClosingReportsTheSecondsTheSessionWasOpen() {
 	fake := newFakeMeta(sessionCreated)
 	provider, _ := s.connect(fake, Options{})
+	openFor(provider, 30*time.Second+100*time.Millisecond)
 
-	s.Require().NoError(provider.Close())
-	var usage []sts.SessionUsage
-	for event := range provider.Events() {
-		if typed, ok := event.(sts.SessionUsage); ok {
-			usage = append(usage, typed)
-		}
+	s.Equal([]sts.SessionUsage{{Seconds: 31, Final: true}}, s.secondsUntilTheEnd(provider))
+}
+
+// TestASettledReplyReportsTheSecondsSoFarAndTheCloseOnlyTheRest: a router that stops before
+// the close has then billed the seconds up to the last reply, and since each report counts
+// from the start, the final one adds only the seconds after it.
+func (s *MuseSocketSuite) TestASettledReplyReportsTheSecondsSoFarAndTheCloseOnlyTheRest() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	openFor(provider, 90*time.Second+100*time.Millisecond)
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"response.created","event_id":"e","message":{"type":"response.created","response":{"id":"resp-1"}}}`)))
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"response.done","event_id":"e","message":{"type":"response.done","response":{"id":"resp-1","status":"completed"}}}`)))
+	s.Equal(sts.SessionUsage{Seconds: 90}, s.untilSeconds(provider), "the whole seconds so far")
+
+	s.Equal([]sts.SessionUsage{{Seconds: 91, Final: true}}, s.secondsUntilTheEnd(provider),
+		"the final count includes the 90 seconds already reported, so they are billed once")
+}
+
+// TestAnIdleSessionReportsItsSecondsOnATick: a session with no reply for a long time still
+// reports its seconds before the close.
+func (s *MuseSocketSuite) TestAnIdleSessionReportsItsSecondsOnATick() {
+	fake := newFakeMeta(sessionCreated)
+	provider, _ := s.connect(fake, Options{}, func(provider *STS) { provider.secondsEvery = 20 * time.Millisecond })
+	openFor(provider, 45*time.Second+100*time.Millisecond)
+
+	s.Equal(sts.SessionUsage{Seconds: 45}, s.untilSeconds(provider))
+	reports := s.secondsUntilTheEnd(provider)
+	s.Require().NotEmpty(reports)
+	s.Equal(sts.SessionUsage{Seconds: 46, Final: true}, reports[len(reports)-1], "the final report comes last")
+	for _, report := range reports[:len(reports)-1] {
+		s.False(report.Final)
+		s.LessOrEqual(report.Seconds, int64(46))
 	}
-	s.Equal([]sts.SessionUsage{{Seconds: 1, Final: true}}, usage)
 }

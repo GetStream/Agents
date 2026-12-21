@@ -133,6 +133,10 @@ const maxPromptBytes = 1024
 // cutMarker ends a prompt cut to maxPromptBytes, so the model can tell the text stops short.
 const cutMarker = " [cut]"
 
+// secondsEvery is how often an open session reports its seconds so far, so a router that
+// stops before the close has billed all but the last of them.
+const secondsEvery = 30 * time.Second
+
 // closeGrace bounds how long the final events of a closing session wait for a consumer.
 const closeGrace = 2 * time.Second
 
@@ -336,7 +340,10 @@ type STS struct {
 	closed      bool
 	openedAt    time.Time
 	finalBilled bool
-	stopFill    chan struct{}
+	// billMu orders the seconds reports, so none follows the final one or a larger count.
+	billMu       sync.Mutex
+	secondsEvery time.Duration
+	stopFill     chan struct{}
 	participant sts.Participant
 	// heardAt is when the caller last stopped, for the reply that answers them.
 	heardAt    time.Time
@@ -383,8 +390,9 @@ func New(options Options) (*STS, error) {
 		key:       keys.Next(),
 		logger:    logger.With("provider", ProviderName, "model", options.Model),
 		emitter:   sts.NewEmitter(sts.EmitterBuffer),
-		stopFill:  make(chan struct{}),
-		steps:     map[string]*step{},
+		stopFill:     make(chan struct{}),
+		secondsEvery: secondsEvery,
+		steps:        map[string]*step{},
 		stepCount: map[string]int{},
 	}, nil
 }
@@ -452,6 +460,7 @@ func (s *STS) Start(ctx context.Context) error {
 	s.emitter.Send(sts.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
 	goroutine.Go(ctx, func() { s.readLoop(conn) })
 	goroutine.Go(ctx, func() { s.fillSilence(conn) })
+	goroutine.Go(ctx, s.reportSeconds)
 	return nil
 }
 
@@ -701,7 +710,7 @@ func (s *STS) Close() error {
 	goroutine.Go(context.WithoutCancel(call), func() {
 		defer s.emitter.Close()
 		s.settle(true, deadline)
-		s.billed(deadline)
+		s.billed(true, deadline)
 	})
 	return nil
 }
@@ -837,7 +846,7 @@ func (s *STS) handleReadError(err error) {
 		return
 	}
 	s.settle(true, time.Time{})
-	s.billed(time.Time{})
+	s.billed(true, time.Time{})
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
 		s.emitter.Send(sts.Disconnected{Provider: ProviderName, Model: s.options.Model, Clean: true, At: time.Now()})
 		return
@@ -996,6 +1005,7 @@ func (s *STS) done(result *response) {
 			Err: errors.New("muse: the reply failed"), Context: "response"})
 	}
 	s.settle(result.Status == responseStatusCancelled, time.Time{})
+	s.billed(false, time.Time{})
 }
 
 // settle completes the open reply, if any. With a deadline, the event is given up on when
@@ -1089,18 +1099,48 @@ func (s *STS) stepDone(body message) {
 	}
 }
 
-// billed reports the seconds the session was open, once, as it ends. Meta sends no count of
-// its own: it bills the wall-clock time from the handshake until the socket closes, silence
-// included, metered per second, so the count is that rule on this side's clock, rounded up.
-func (s *STS) billed(deadline time.Time) {
+// reportSeconds reports the seconds so far on a slow tick, for a session that may go a long
+// time without a reply, until Close.
+func (s *STS) reportSeconds() {
+	ticker := time.NewTicker(s.secondsEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopFill:
+			return
+		case <-ticker.C:
+			s.billed(false, time.Time{})
+		}
+	}
+}
+
+// billed reports the seconds the session has been open. Meta sends no count of its own: it
+// bills the wall-clock time from the handshake until the socket closes, silence included,
+// metered per second, so the count is that rule on this side's clock. A report before the
+// end gives the whole seconds so far, and the final one, as the session ends, rounds the last
+// second up; each is cumulative, so the router bills only what grew. Nothing follows the
+// final report. A report before the end is given up on when nobody reads it within
+// closeGrace, since the next one carries its seconds, and the final one with a deadline is
+// given up on when nobody reads it by then.
+func (s *STS) billed(final bool, deadline time.Time) {
+	s.billMu.Lock()
+	defer s.billMu.Unlock()
 	s.mu.Lock()
 	opened, reported := s.openedAt, s.finalBilled
-	s.finalBilled = true
+	s.finalBilled = reported || final
 	s.mu.Unlock()
 	if opened.IsZero() || reported {
 		return
 	}
-	event := sts.SessionUsage{Seconds: int64(math.Ceil(time.Since(opened).Seconds())), Final: true}
+	seconds := time.Since(opened).Seconds()
+	if !final {
+		if seconds < 1 {
+			return
+		}
+		s.emitter.SendWithin(sts.SessionUsage{Seconds: int64(seconds)}, closeGrace)
+		return
+	}
+	event := sts.SessionUsage{Seconds: int64(math.Ceil(seconds)), Final: true}
 	if deadline.IsZero() {
 		s.emitter.Send(event)
 		return
