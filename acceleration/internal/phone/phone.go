@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -316,6 +317,11 @@ type Bridge struct {
 	// Username and Password authenticate the vendor to the trunk.
 	Username string
 	Password string
+}
+
+// LogValue leaves the password out, so a logged bridge does not give its trunk away.
+func (b Bridge) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("uri", b.URI), slog.String("username", b.Username))
 }
 
 // Validate reports whether the bridge is usable.

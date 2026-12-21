@@ -811,6 +811,24 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsAnsweredByIt() 
 	s.Equal("number", spec.Tags["team"], "the number's tag wins where both name it")
 }
 
+func (s *CallHooksSuite) TestAnArrivingCallToANumberOnTheCustomersOwnTrunkIsAnsweredByItsAgent() {
+	s.answerable()
+	s.numberVendor = "sip_trunk"
+	s.hold("default", s.callID)
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"),
+	}, &created))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, created.Id))
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("default"))
+
+	spec := s.answered().Spec()
+	s.Equal(created.Id, spec.ConfigID)
+	s.Require().NotNil(spec.Phone, "the agent is on a phone line, so it can transfer and hang up")
+	s.Equal(s.e164, spec.Phone.Number)
+}
+
 // answeredWithCalls is the tools offered by the agent that answers a call to a number whose
 // config has these calls settings.
 func (s *CallHooksSuite) answeredWithCalls(calls *AgentCalls) []llm.Tool {

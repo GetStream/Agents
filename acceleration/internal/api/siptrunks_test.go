@@ -23,6 +23,11 @@ func TestSIPTrunksSuite(t *testing.T) {
 	runSuite(t, new(SIPTrunksSuite))
 }
 
+func (s *SIPTrunksSuite) SetupSuite() {
+	s.phoneOnChat = true
+	s.RouterSuite.SetupSuite()
+}
+
 func (s *SIPTrunksSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
@@ -238,15 +243,66 @@ func (s *SIPTrunksSuite) TestSIPTrunkIsNotAVendorOnOffer() {
 	}
 }
 
-func (s *SIPTrunksSuite) TestATrunkNumberCannotBeAttached() {
+// trunkNumber is a number added to a trunk of the app's own.
+func (s *SIPTrunksSuite) trunkNumber() string {
 	created := s.createTrunk()
 	number := e164()
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost,
 		"/v1/phone/trunks/"+created.Id+"/numbers", map[string]any{"e164": number, "country": "US"}, nil))
+	return number
+}
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal("a phone number on your own SIP trunk cannot be attached", failure)
+func (s *SIPTrunksSuite) TestATrunkNumberIsAttachedWithTheCredentialsForTheCarrier() {
+	number := s.trunkNumber()
+
+	var attached AttachedNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &attached))
+
+	s.True(strings.HasPrefix(attached.SipUri, "sip:"+number+"@"), attached.SipUri)
+	s.Require().NotNil(attached.SipUsername)
+	s.Require().NotNil(attached.SipPassword)
+	password, _ := s.chat.TrunkAuth(attached.TrunkId)
+	s.Equal(password, *attached.SipPassword, "the carrier is given the password Stream checks")
+	s.Equal(attached.TrunkId, *attached.SipUsername)
+
+}
+
+func (s *SIPTrunksSuite) TestTheTrunkPasswordOfANumberIsGivenOnlyByTheAttachThatAttachesIt() {
+	number := s.trunkNumber()
+	var attached AttachedNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &attached))
+	s.Require().NotNil(attached.SipPassword)
+	password := *attached.SipPassword
+
+	for _, request := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/phone/numbers/" + number + "/attach"},
+		{http.MethodGet, "/v1/phone/numbers"},
+	} {
+		status, payload := s.serverClient.call(request.method, request.path, nil)
+		s.Require().Equal(http.StatusOK, status, string(payload))
+		s.NotContains(string(payload), password, request.method+" "+request.path)
+		s.NotContains(string(payload), "sip_password", request.method+" "+request.path)
+	}
+	var again AttachedNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &again))
+	s.Equal(attached.SipUri, again.SipUri)
+	s.Equal(attached.SipUsername, again.SipUsername)
+}
+
+func (s *SIPTrunksSuite) TestAnAttachedTrunkNumberCanBeAnsweredByAnAgent() {
+	number := s.trunkNumber()
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, nil))
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"),
+	}, &created))
+
+	var answered PhoneNumber
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/numbers/"+number+"/agent",
+		map[string]any{"config_id": created.Id}, &answered))
+
+	s.Require().NotNil(answered.AgentConfigId)
+	s.Equal(created.Id, *answered.AgentConfigId)
 }
 
 func (s *SIPTrunksSuite) TestNoTrunkAnswerCarriesThePassword() {

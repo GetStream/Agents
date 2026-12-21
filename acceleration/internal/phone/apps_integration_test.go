@@ -1565,6 +1565,94 @@ func (s *AppsSuite) callsThroughATrunk() trunkCall {
 	return s.callsThroughATrunkOn(StreamLegPerCall)
 }
 
+func (s *AppsSuite) TestANumberOnACustomersOwnTrunkIsAttachedOnItsLineWithThePasswordForTheCarrier() {
+	e164 := aNumber()
+	call := s.onATrunk(s.customer, e164, StreamLegShared)
+
+	attached, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
+
+	s.Require().NoError(err)
+	s.Equal([]string{attached.TrunkID}, s.deployment.Trunks())
+	s.Equal([]string{attached.RouteID}, s.deployment.Rules())
+	s.Equal([]string{e164}, s.deployment.TrunkNumbers(attached.TrunkID))
+	rule := s.deployment.Rule(attached.RouteID)
+	s.Equal([]any{e164}, rule["called_numbers"])
+	custom := rule["call_configs"].(map[string]any)["custom_data"].(map[string]any)
+	s.Equal(e164, custom[NumberKey], "the arriving call names the number it rang")
+	s.Equal("sip:"+e164+"@sip.example.test", attached.Bridge.URI)
+	password, _ := s.deployment.TrunkAuth(attached.TrunkID)
+	s.NotEmpty(password)
+	s.Equal(password, attached.Bridge.Password, "the carrier is given the password Stream checks")
+	s.Equal(attached.TrunkID, attached.Bridge.Username)
+	s.Empty(call.vendor.inbound.E164, "no vendor sends the calls of a number on the customer's own trunk")
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, e164)
+	s.Require().NoError(err)
+	s.NotNil(held.AttachedAt)
+}
+
+func (s *AppsSuite) TestAttachingANumberOnACustomersOwnTrunkAgainDoesNotGiveThePasswordAgain() {
+	e164 := aNumber()
+	call := s.onATrunk(s.customer, e164, StreamLegShared)
+	first, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
+	s.Require().NoError(err)
+
+	again, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
+
+	s.Require().NoError(err)
+	s.Equal(first.TrunkID, again.TrunkID)
+	s.Equal(first.RouteID, again.RouteID)
+	s.Equal(first.Bridge.URI, again.Bridge.URI)
+	s.Equal(first.Bridge.Username, again.Bridge.Username)
+	s.Empty(again.Bridge.Password)
+	s.Equal([]string{first.TrunkID}, s.deployment.Trunks())
+	s.Equal([]string{first.RouteID}, s.deployment.Rules())
+}
+
+func (s *AppsSuite) TestANumberOnACustomersOwnTrunkAttachedAfterACallOutKeepsItsLine() {
+	call := s.callsThroughATrunkOn(StreamLegShared)
+	from := call.vendor.dialed.From
+	lined := s.deployment.Trunks()
+
+	attached, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: from})
+
+	s.Require().NoError(err)
+	s.Equal(lined, s.deployment.Trunks())
+	s.Equal([]string{attached.TrunkID}, lined)
+}
+
+func (s *AppsSuite) TestWithoutAKeyANumberOnACustomersOwnTrunkIsNotAttached() {
+	e164 := aNumber()
+	s.onATrunk(s.customer, e164, StreamLegShared)
+	keyless, err := NewService(ServiceOptions{
+		Registry: NewRegistry(s.config()), Store: s.store, Apps: s.apps, SIPTrunks: &stub{vendor: SIPTrunkVendor},
+	})
+	s.Require().NoError(err)
+
+	_, err = keyless.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
+
+	s.ErrorIs(err, ErrSIPTrunksDisabled)
+	s.Empty(s.deployment.Trunks())
+	s.Empty(s.deployment.Rules())
+}
+
+func (s *AppsSuite) TestADetachedNumberOnACustomersOwnTrunkKeepsItsLineUntilReleased() {
+	e164 := aNumber()
+	call := s.onATrunk(s.customer, e164, StreamLegShared)
+	attached, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: e164})
+	s.Require().NoError(err)
+
+	s.Require().NoError(call.service.Detach(s.ctx, s.customer, e164))
+
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, e164)
+	s.Require().NoError(err)
+	s.Nil(held.AttachedAt)
+	s.Equal([]string{attached.RouteID}, s.deployment.Rules(), "the number's calls out still go through its line")
+
+	s.Require().NoError(call.service.Release(s.ctx, s.customer, e164))
+
+	s.Empty(s.deployment.Rules())
+}
+
 // callsThroughATrunkOn is callsThroughATrunk where the stand-in for the sip_trunk provider
 // has the given kind of Stream leg.
 func (s *AppsSuite) callsThroughATrunkOn(leg StreamLeg) trunkCall {

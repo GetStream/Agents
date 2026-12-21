@@ -1002,8 +1002,12 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	if err != nil {
 		return Attached{}, stack.Wrap(err)
 	}
+	// A number on the customer's own trunk is attached on the shared line its calls out already
+	// use, whose password is kept sealed, so it needs what those calls need.
 	if held.Vendor == SIPTrunkVendor {
-		return Attached{}, stack.Wrap(Invalid(errors.New("a phone number on your own SIP trunk cannot be attached")))
+		if err := s.sipTrunksReady(); err != nil {
+			return Attached{}, err
+		}
 	}
 	stream, pin, err := s.streamFor(ctx, attachment.CustomerID)
 	if errors.Is(err, ErrNoStream) {
@@ -1012,7 +1016,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	if err != nil {
 		return Attached{}, err
 	}
-	provider, err := s.registry.Open(held.Vendor)
+	provider, err := s.provider(held.Vendor)
 	if err != nil {
 		return Attached{}, stack.Wrap(err)
 	}
@@ -1051,7 +1055,9 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		if err != nil {
 			return Attached{}, err
 		}
-		attached.Bridge, err = Bridge{URI: trunk.BridgeURI}.WithNumber(held.E164)
+		// The password is given only by the attach that made the line answer the number, so an
+		// attach asked again, as a read of the attachment, does not give it away again.
+		attached.Bridge, err = Bridge{URI: trunk.BridgeURI, Username: trunk.BridgeUsername}.WithNumber(held.E164)
 		if err != nil {
 			return Attached{}, err
 		}
@@ -1182,9 +1188,13 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 		ConfigID: held.ConfigID,
 	}
 
-	err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.callbackURL})
-	if err != nil {
-		return stack.Wrap(err)
+	// No vendor here sends a number on the customer's own trunk its calls: the customer points
+	// their carrier at the bridge the attach answers.
+	if held.Vendor != SIPTrunkVendor {
+		err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.callbackURL})
+		if err != nil {
+			return stack.Wrap(err)
+		}
 	}
 	// The vendor has already been told to send calls to the trunk. There is no primitive to
 	// un-configure a provider's inbound routing, so a failure here leaves the vendor
