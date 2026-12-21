@@ -14,7 +14,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
-// frames are server events as Meta sent them (2026-12-21), ids and audio cut short.
+// frames are server events in the shapes Meta sent when probed (2026-12-21), with ids and
+// audio cut short. The turn, the barge-in and the one-call delegation step are recorded
+// frames. The rest are built from the documented shapes: a step with two calls, a superseded
+// step, a safety block, and an event type the provider does not know, which it must ignore.
 //
 //go:embed testdata/*.jsonl
 var frames embed.FS
