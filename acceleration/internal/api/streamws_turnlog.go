@@ -23,7 +23,7 @@ import (
 
 const (
 	// modalityLLMStream and modalitySTSStream distinguish direct modality proxy turns from
-	// managed agent turns ("text", "voice") on the shared logs.agent_turns pipeline.
+	// managed agent turns ("text", "voice") on TurnLogger's stdout log stream.
 	modalityLLMStream = "llm_stream"
 	modalitySTSStream = "sts_stream"
 )

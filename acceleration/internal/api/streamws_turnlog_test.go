@@ -105,8 +105,8 @@ func (s *stubTurnSTS) Model() string                                     { retur
 func (s *stubTurnSTS) SampleRate() int                                   { return 24_000 }
 func (s *stubTurnSTS) Capabilities() sts.Capabilities                    { return sts.Capabilities{Text: true, Tools: true} }
 
-// StreamTurnLogSuite verifies that direct /v1/llm/stream and /v1/sts/stream sockets write
-// session.TurnLine rows onto TurnLogger with full attribution, client metadata and outcomes.
+// StreamTurnLogSuite verifies that direct /v1/llm/stream and /v1/sts/stream sockets emit
+// session.TurnLine log lines onto TurnLogger with full attribution, client metadata and outcomes.
 type StreamTurnLogSuite struct {
 	suite.Suite
 	lines *streamTurnLines
