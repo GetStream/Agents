@@ -775,6 +775,13 @@ func (s *LoggedMessageSuite) TestKeepHostsReplacesSplitURLTailsAndPreservesNorma
 	s.Equal(`see https://idp.example \/\/ comment`, core.KeepHosts(`see https://idp.example/p \/\/ comment`))
 	s.Equal(`see https://idp.example %2f%2f comment`, core.KeepHosts(`see https://idp.example/p %2f%2f comment`))
 	s.Equal(`see https://idp.example \u002f\u002f comment`, core.KeepHosts(`see https://idp.example/p \u002f\u002f comment`))
+	s.Equal(`see https://idp.example /%25 comment`, core.KeepHosts(`see https://idp.example/p /%25 comment`))
+	s.Equal(`{"a":"https://evil.example /\u"}`, core.KeepHosts(`{"a":"https://evil.example /\u"}`))
+	s.Equal(`{"a":"https://evil.example /\u0"}`, core.KeepHosts(`{"a":"https://evil.example /\u0"}`))
+	s.Equal(`{"a":"https://evil.example /\u00"}`, core.KeepHosts(`{"a":"https://evil.example /\u00"}`))
+	s.Equal(`{"a":"https://evil.example /\u002"}`, core.KeepHosts(`{"a":"https://evil.example /\u002"}`))
+	s.Equal(`see https://idp.example /\\\ comment`, core.KeepHosts(`see https://idp.example/p /\\\ comment`))
+	s.Equal(`<url>`, core.KeepHosts(`https://evil.example  /cb?tok=1`))
 	s.Equal(`{"a":"https://evil.example /\\"}`, core.KeepHosts(`{"a":"https://evil.example /\\"}`))
 }
 
