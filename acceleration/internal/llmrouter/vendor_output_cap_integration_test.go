@@ -157,6 +157,20 @@ func TestGPTIsNeverSentAnOutputCapBelowItsMinimum(t *testing.T) {
 	require.Equal(t, []any{10.0}, geminiServer.sentCaps())
 }
 
+// A cap of 380 micros pays for 15 output tokens after the prompt, one fewer than GPT takes, so the
+// response is refused for the cap and GPT is never called.
+func TestAnOutputCapOneTokenBelowWhatGPTTakesIsRefusedForTheCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 380)
+	provider, server := gpt(t)
+
+	_, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+	require.ErrorIs(t, err, policy.ErrSystemLimit)
+	require.Empty(t, server.sentCaps(), "GPT is never called")
+}
+
 // 255 micros of trial credit pay for 10 output tokens after the prompt, fewer than GPT takes, so
 // the response is refused for the balance rather than sent 10.
 func TestABalanceThatPaysForLessOutputThanGPTTakesIsRefusedForCredit(t *testing.T) {
