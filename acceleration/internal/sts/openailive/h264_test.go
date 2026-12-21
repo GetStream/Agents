@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,6 +129,17 @@ func (s *H264Suite) TestAJPEGFromACallIsCoded() {
 func (s *H264Suite) TestWhatIsNotAPictureIsRefused() {
 	_, err := pictureOf([]byte("not a picture"))
 	s.ErrorContains(err, "decode frame")
+}
+
+// A frame's header says how large a picture the decoder allocates, so one too large is refused
+// before it is decoded.
+func (s *H264Suite) TestAFrameLargerThanAScreenIsRefusedBeforeItIsDecoded() {
+	var encoded bytes.Buffer
+	s.Require().NoError(png.Encode(&encoded, image.NewGray(image.Rect(0, 0, maxSourceSide+1, 2))))
+
+	_, err := pictureOf(encoded.Bytes())
+
+	s.ErrorContains(err, "4096 pixels or fewer")
 }
 
 // A start code inside a unit would end it there, so the bytes that would read as one are

@@ -7,7 +7,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 )
 
-// consumeVideo hands what the participants show to a speech-to-speech model.
+// consumeVideo hands what the participants show to a speech-to-speech model, or keeps it for a
+// cascade's turns. Each frame goes to whichever pipeline runs as it arrives, since a session can
+// move between the two mid-call.
 //
 // Once the model hears a participant, it sees only them, so the frames of anybody else are
 // dropped, as their audio is. A model that takes no images is sent none after its first
@@ -21,7 +23,11 @@ func (a *Agent) consumeVideo(video VideoEdge) {
 	// logged once a session.
 	var refused, failed *stsrouter.Session
 	for frame := range video.Video() {
-		if !a.native() || a.switching.Load() {
+		if !a.native() {
+			a.keepFrame(frame)
+			continue
+		}
+		if a.switching.Load() {
 			continue
 		}
 		a.mu.Lock()

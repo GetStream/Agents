@@ -625,6 +625,10 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 		close(previous)
 	}
 	e.listening[trackID] = stop
+	// An audio track published while the edge joined reached no TrackPublished handler, and an
+	// update of the subscriptions names every track to forward, so one that left it out would
+	// stop the SFU forwarding it.
+	e.publishedLocked(participant.UserID, participant.ID, sfu_models.TrackType_TRACK_TYPE_AUDIO, true)
 	e.mu.Unlock()
 	e.quality.listening(stream)
 

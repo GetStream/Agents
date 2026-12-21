@@ -21,6 +21,11 @@ import (
 // and GPT-Live resizes what it is shown anyway: a 512 by 288 picture is 221 kB.
 const maxSide = 512
 
+// maxSourceSide bounds each side of a frame before it is decoded, since the header of a few bytes
+// says how large a picture the decoder allocates, and a frame from a client can claim any size.
+// A 4K screen share fits.
+const maxSourceSide = 4096
+
 const macroblock = 16
 
 // H.264 syntax values this encoder writes.
@@ -42,6 +47,13 @@ type picture struct {
 
 // pictureOf decodes a still into a picture.
 func pictureOf(data []byte) (*picture, error) {
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("openailive: decode frame: %w", err))
+	}
+	if config.Width > maxSourceSide || config.Height > maxSourceSide {
+		return nil, stack.Wrap(fmt.Errorf("openailive: each side of a frame has to be %d pixels or fewer", maxSourceSide))
+	}
 	decoded, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("openailive: decode frame: %w", err))

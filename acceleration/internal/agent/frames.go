@@ -18,16 +18,12 @@ var frameCaptions = map[bool]string{
 	true:  "[their shared screen as they said this]",
 }
 
-// consumeFrames keeps the latest frame of each camera and screen in the call, so a turn
-// shows the model what its participant shows as they speak, and nothing older.
-func (a *Agent) consumeFrames(video VideoEdge) {
-	defer a.running.Done()
-
-	for frame := range video.Video() {
-		a.mu.Lock()
-		a.frames[frameSource{participant: frame.Participant.ID, screen: frame.ScreenShare}] = frame.Image
-		a.mu.Unlock()
-	}
+// keepFrame keeps the latest frame of each camera and screen in the call, so a turn shows the
+// model what its participant shows as they speak, and nothing older.
+func (a *Agent) keepFrame(frame InboundFrame) {
+	a.mu.Lock()
+	a.frames[frameSource{participant: frame.Participant.ID, screen: frame.ScreenShare}] = frame.Image
+	a.mu.Unlock()
 }
 
 // framesLocked are the frames a turn of participant's shows the model: the latest of their

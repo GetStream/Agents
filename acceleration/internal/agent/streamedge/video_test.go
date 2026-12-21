@@ -10,10 +10,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	rtc "github.com/GetStream/getstream-go-webrtc"
 	sfu_events "github.com/GetStream/protocol/protobuf/video/sfu/event"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -290,6 +292,38 @@ func (s *StreamEdgeSuite) TestTheEdgeSubscribesToCamerasAndScreensWithTheAudio()
 	s.Nil(subscribed[sfu_models.TrackType_TRACK_TYPE_AUDIO])
 	s.Equal(videoDimension, subscribed[sfu_models.TrackType_TRACK_TYPE_VIDEO])
 	s.Equal(videoDimension, subscribed[sfu_models.TrackType_TRACK_TYPE_SCREEN_SHARE])
+}
+
+func (s *StreamEdgeSuite) TestAnAudioTrackPublishedWhileTheEdgeJoinedStaysSubscribed() {
+	// No TrackPublished reaches the edge for a track published while it joined, so the edge
+	// learns of it only as the SFU forwards it; an update of its own that left the track out
+	// would stop the SFU forwarding it.
+	edge := s.watching(10)
+	agentPC, sfuPC := s.loopbackPeer(), s.loopbackPeer()
+	agentPC.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		edge.listen(rtc.OnTrackReceived{Track: remote, TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
+			ParticipantID: rtc.ParticipantID{UserID: rtc.UserID(person.UserId), SessionID: rtc.SessionID(person.SessionId)}})
+	})
+	_, err := agentPC.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+	s.Require().NoError(err)
+	caller, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: opusSampleRate, Channels: 2},
+		"caller-voice", "caller")
+	s.Require().NoError(err)
+	s.connect(agentPC, sfuPC, caller)
+	s.T().Cleanup(func() { _ = agentPC.Close(); _ = sfuPC.Close(); _ = edge.Leave() })
+	frame, err := silentOpusFrame()
+	s.Require().NoError(err)
+
+	s.Eventually(func() bool {
+		_ = caller.WriteRTP(&rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 111}, Payload: frame})
+		for _, track := range edge.subscribed() {
+			if track.TrackType == sfu_models.TrackType_TRACK_TYPE_AUDIO && track.SessionId == person.SessionId {
+				return true
+			}
+		}
+		return false
+	}, connectionUp, 20*time.Millisecond, "the audio the SFU forwards is named in the next update")
 }
 
 func (s *StreamEdgeSuite) TestTheTracksOfSomebodyWhoLeftAreNoLongerSubscribed() {

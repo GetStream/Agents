@@ -342,6 +342,11 @@ func (s *STS) listen(track *webrtc.TrackRemote) {
 		if err != nil {
 			return
 		}
+		// Padding a sender probes the bandwidth with carries no media, and Opus decodes an empty
+		// packet as a lost one, which would play concealment as the model's speech.
+		if len(packet.Payload) == 0 {
+			continue
+		}
 		n, err := decoder.DecodeInt16(packet.Payload, samples)
 		if err != nil {
 			s.logger.Debug("undecodable audio", "error", err)

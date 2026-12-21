@@ -1076,15 +1076,9 @@ func (a *Agent) Join(ctx context.Context) error {
 			a.running.Add(1)
 			goroutine.Go(a.ctx, func() { a.consumeKeys(keypad) })
 		}
-		// A speech-to-speech model reads the frames here and a cascade in its own turns, and only
-		// one of them reads the channel, so neither misses a frame the other took.
 		if video, ok := a.options.Edge.(VideoEdge); ok {
 			a.running.Add(1)
-			if a.native() {
-				goroutine.Go(a.ctx, func() { a.consumeVideo(video) })
-			} else {
-				goroutine.Go(a.ctx, func() { a.consumeFrames(video) })
-			}
+			goroutine.Go(a.ctx, func() { a.consumeVideo(video) })
 		}
 	}
 

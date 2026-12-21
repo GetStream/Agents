@@ -28,6 +28,8 @@ type stubSTS struct {
 	mu     sync.Mutex
 	heard  int
 	closed bool
+	// offered counts the frames it was sent, each of which it refuses.
+	offered int
 }
 
 func newStubSTS(instructions string) *stubSTS {
@@ -44,13 +46,25 @@ func (s *stubSTS) ProcessAudio(sts.PcmData, sts.Participant) error {
 }
 
 func (s *stubSTS) SendText(string, sts.Participant) error { return nil }
-func (s *stubSTS) SendFrame(llm.ImagePart) error          { return sts.ErrNoImages }
 func (s *stubSTS) SetInstructions(string) error           { return nil }
 func (s *stubSTS) SetTools([]llm.Tool) error              { return nil }
 func (s *stubSTS) Answer(string, string, error) error     { return nil }
 func (s *stubSTS) Prompt(string) error                    { return nil }
 func (s *stubSTS) Interrupt(int) error                    { return nil }
 func (s *stubSTS) Events() <-chan sts.Event               { return s.emitter.Events() }
+
+func (s *stubSTS) SendFrame(llm.ImagePart) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.offered++
+	return sts.ErrNoImages
+}
+
+func (s *stubSTS) frameOffers() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.offered
+}
 
 func (s *stubSTS) Close() error {
 	s.mu.Lock()
@@ -410,6 +424,28 @@ func (s *AgentSuite) TestASessionMovesOntoASpeechToSpeechModelAndBackWithoutLeav
 		s.edge.mu.Lock()
 		defer s.edge.mu.Unlock()
 		s.False(s.edge.left, "the call is never left")
+	})
+}
+
+// The pipeline that runs as a frame arrives takes it, so a session that moves between a cascade
+// and a speech-to-speech model mid-call keeps seeing in both.
+func (s *AgentSuite) TestFramesReachWhicheverPipelineTheSessionMovedOnto() {
+	s.onFakeClock(func() {
+		video := s.showsVideo()
+		w := s.joinSwappable()
+		alice := stt.Participant{ID: "alice"}
+		s.shows(video, alice, false, "alice in the cascade")
+
+		native := cascadeOnStub
+		native.STSTarget = "openai/gpt-realtime-2"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, native))
+		speech := w.conversing()
+		s.Require().NotNil(speech)
+		video <- InboundFrame{Participant: alice, Image: llm.ImagePart{MIME: "image/jpeg", Data: []byte("alice on the speech model")}}
+		s.eventually(func() bool { return speech.frameOffers() == 1 }, "the speech-to-speech model was never offered the frame")
+
+		s.Require().NoError(s.agent.SetSettings(s.ctx, cascadeOnStub))
+		s.shows(video, alice, false, "alice back in the cascade")
 	})
 }
 
