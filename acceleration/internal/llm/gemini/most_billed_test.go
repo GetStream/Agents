@@ -1,0 +1,43 @@
+package gemini
+
+import (
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+)
+
+// billedPrompt is a request of 100 tokens of instructions and 200 of conversation, at four
+// characters a token.
+func billedPrompt() llm.ResponseParams {
+	return llm.ResponseParams{
+		Instructions: strings.Repeat("i", 400),
+		Input:        []llm.Message{{Role: llm.User, Content: strings.Repeat("u", 800)}},
+	}
+}
+
+func (s *GeminiSuite) mostBilled(params llm.ResponseParams) pricing.Quantities {
+	provider, err := New(Options{APIKey: "k", Model: "gemini-4-neon"})
+	s.Require().NoError(err)
+	return provider.MostBilled(params)
+}
+
+func (s *GeminiSuite) TestAnUncappedResponseMayBillTheModelsMaxOutputAndThePromptAsInput() {
+	s.Equal(pricing.Quantities{pricing.OutputTokens: 65_536, pricing.InputTokens: 300}, s.mostBilled(billedPrompt()))
+}
+
+func (s *GeminiSuite) TestACappedResponseMayBillItsOwnCap() {
+	params := billedPrompt()
+	params.MaxOutputTokens = 1_000
+
+	s.Equal(pricing.Quantities{pricing.OutputTokens: 1_000, pricing.InputTokens: 300}, s.mostBilled(params))
+}
+
+// A catalog model without its own cap falls back to the largest cap in the table. A new model
+// that writes more than that would then be held for too little.
+func (s *GeminiSuite) TestEveryCatalogModelHasAnOutputCap() {
+	for _, model := range llmtest.CatalogModels(s.T(), ProviderName) {
+		s.Contains(outputCaps, model)
+	}
+}

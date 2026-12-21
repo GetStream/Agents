@@ -1,0 +1,236 @@
+//go:build integration
+
+package llmrouter
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mistral"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+)
+
+// capVendor is an OpenAI or a Chat Completions endpoint that answers every request at once and
+// keeps the output cap each one was sent with, nil when it was sent none.
+type capVendor struct {
+	*httptest.Server
+	mu   sync.Mutex
+	caps []any
+}
+
+func newCapVendor(t *testing.T, capField, answer string) *capVendor {
+	v := &capVendor{}
+	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		v.mu.Lock()
+		v.caps = append(v.caps, body[capField])
+		v.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(v.Close)
+	return v
+}
+
+func (v *capVendor) sentCaps() []any {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]any(nil), v.caps...)
+}
+
+const (
+	responsesAnswer = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\"}}\n\n"
+	chatAnswer      = `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+)
+
+// gpt is OpenAI's GPT-6 Luna at a vendor that keeps the max_output_tokens it is sent.
+func gpt(t *testing.T) (Provider, *capVendor) {
+	server := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	provider, err := Started(openai.New(openai.Options{Model: "gpt-6-luna", APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return provider, server
+}
+
+// geminiNeon is Gemini 4 Neon at a vendor that keeps the max_completion_tokens it is sent.
+func geminiNeon(t *testing.T) (Provider, *capVendor) {
+	server := newCapVendor(t, "max_completion_tokens", chatAnswer)
+	provider, err := Started(gemini.New(gemini.Options{Model: "gemini-4-neon", APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return provider, server
+}
+
+// created asks session for an uncapped response to the one-token prompt and reads it to its end.
+func created(t *testing.T, session *Session) {
+	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+	require.NoError(t, err)
+	drain(stream)
+}
+
+// 6,000 micros of trial credit pay for 4,096 output tokens at $1 a million, and not for the
+// 128,000 GPT may write or the 65,536 Gemini may write to a response with no cap.
+func TestAnUncappedGPTOrGeminiResponseIsReservedForWhatTheModelMayWrite(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	for _, model := range []func(*testing.T) (Provider, *capVendor){gpt, geminiNeon} {
+		owner := trialOwner(t, money, 6_000)
+		provider, server := model(t)
+		session := pricedSession(t, money, owner, provider, routing.Price{PerMillionOutputTokens: 1})
+
+		_, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+		require.ErrorIs(t, err, policy.ErrNoCredits)
+		require.Empty(t, server.sentCaps(), "the capVendor is never asked")
+
+		stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r2", Input: prompt(), MaxOutputTokens: 5_000})
+		require.NoError(t, err, "a cap the credit covers is admitted")
+		drain(stream)
+		require.Equal(t, []any{5_000.0}, server.sentCaps())
+	}
+}
+
+// A per-request cap of 800,005 micros pays for exactly 32,000 output tokens after the 5 micros
+// prompt, so that is the cap each vendor is sent and what is held.
+func TestAnUncappedGPTOrGeminiResponseIsSentTheOutputThePerRequestCapAffords(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	for _, model := range []func(*testing.T) (Provider, *capVendor){gpt, geminiNeon} {
+		owner := trialOwner(t, money, 50_000_000)
+		capRequests(t, money, owner, 800_005)
+		provider, server := model(t)
+		session := pricedSession(t, money, owner, provider, opusPrice)
+
+		stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+		require.NoError(t, err)
+		require.EqualValues(t, 800_005, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
+		drain(stream)
+		require.Equal(t, []any{32_000.0}, server.sentCaps())
+	}
+}
+
+// A cap that pays for more than the model may write sends what it may write: 128,000 tokens to
+// GPT and 65,536 to Gemini.
+func TestAnUncappedGPTOrGeminiResponseIsNeverSentMoreThanTheModelMayWrite(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	gptOwner, geminiOwner := trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000)
+	capRequests(t, money, gptOwner, 10_000_000)
+	capRequests(t, money, geminiOwner, 10_000_000)
+	gptProvider, gptServer := gpt(t)
+	geminiProvider, geminiServer := geminiNeon(t)
+
+	created(t, pricedSession(t, money, gptOwner, gptProvider, opusPrice))
+	created(t, pricedSession(t, money, geminiOwner, geminiProvider, opusPrice))
+
+	require.Equal(t, []any{128_000.0}, gptServer.sentCaps())
+	require.Equal(t, []any{65_536.0}, geminiServer.sentCaps())
+}
+
+// GPT takes no max_output_tokens below 16. A cap of 405 micros pays for 16 output tokens after
+// the prompt, so GPT is sent 16. A cap of 255 micros pays for 10, so the response is refused for
+// the cap and GPT is never asked. Gemini has no minimum and is sent the 10.
+func TestGPTIsNeverSentAnOutputCapBelowItsMinimum(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	least, under, geminiOwner := trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000)
+	capRequests(t, money, least, 405)
+	capRequests(t, money, under, 255)
+	capRequests(t, money, geminiOwner, 255)
+	provider, server := gpt(t)
+	geminiProvider, geminiServer := geminiNeon(t)
+
+	created(t, pricedSession(t, money, least, provider, opusPrice))
+	_, err := pricedSession(t, money, under, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r2", Input: prompt()})
+	created(t, pricedSession(t, money, geminiOwner, geminiProvider, opusPrice))
+
+	require.ErrorIs(t, err, policy.ErrSystemLimit)
+	require.Equal(t, []any{16.0}, server.sentCaps())
+	require.Equal(t, []any{10.0}, geminiServer.sentCaps())
+}
+
+// 255 micros of trial credit pay for 10 output tokens after the prompt, fewer than GPT takes, so
+// the response is refused for the balance rather than sent 10.
+func TestABalanceThatPaysForLessOutputThanGPTTakesIsRefusedForCredit(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 255)
+	capRequests(t, money, owner, 800_000)
+	provider, server := gpt(t)
+
+	_, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+	require.ErrorIs(t, err, policy.ErrNoCredits)
+	require.NotErrorIs(t, err, policy.ErrSystemLimit)
+	require.Empty(t, server.sentCaps(), "GPT is never asked")
+}
+
+// An unfunded organization's prompt to GPT is counted at the cache write rate: 1,000 prompt
+// tokens cost 10,000 micros, which leaves exactly 31,600 output tokens under the cap. Its prompt
+// to Gemini, and a funded organization's prompt to GPT, are counted at the input rate, 5,000
+// micros, which leaves 31,800.
+func TestTheOutputGPTOrGeminiIsSentLeavesRoomForThePromptAsItIsReserved(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	gptTrial, geminiTrial, funded := trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000), money.Owner(t, 10_000_000)
+	for _, owner := range []routing.Owner{gptTrial, geminiTrial, funded} {
+		capRequests(t, money, owner, 800_000)
+	}
+	price := routing.Price{PerMillionInputTokens: 5, PerMillionCacheWriteInputTokens: 10, PerMillionOutputTokens: 25}
+	gptProvider, gptServer := gpt(t)
+	geminiProvider, geminiServer := geminiNeon(t)
+	long := llm.ResponseParams{ID: "r1", Input: longPrompt()}
+
+	for _, owner := range []routing.Owner{gptTrial, funded} {
+		stream, err := pricedSession(t, money, owner, gptProvider, price).Create(context.Background(), long)
+		require.NoError(t, err)
+		drain(stream)
+	}
+	stream, err := pricedSession(t, money, geminiTrial, geminiProvider, price).Create(context.Background(), long)
+	require.NoError(t, err)
+	drain(stream)
+
+	require.Equal(t, []any{31_600.0, 31_800.0}, gptServer.sentCaps())
+	require.Equal(t, []any{31_800.0}, geminiServer.sentCaps())
+}
+
+// With no per-request cap, a funded organization's uncapped GPT or Gemini response is sent no
+// cap and held for 4,096 output tokens, 102,405 micros with the prompt, as before.
+func TestAFundedOrganizationsUncappedGPTOrGeminiResponseIsReservedAsBefore(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	for _, model := range []func(*testing.T) (Provider, *capVendor){gpt, geminiNeon} {
+		owner := money.Owner(t, 10_000_000)
+		provider, server := model(t)
+
+		stream, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+		require.NoError(t, err)
+		require.EqualValues(t, 102_405, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
+		drain(stream)
+		require.Equal(t, []any{nil}, server.sentCaps())
+	}
+}
+
+// Another vendor reached over Chat Completions is sent no cap under a per-request cap, and an
+// unfunded organization's response to it is held for 4,096 output tokens, as before.
+func TestAnotherChatCompletionsVendorIsSentNoOutputCapUnderAPerRequestCap(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 800_000)
+	server := newCapVendor(t, "max_completion_tokens", chatAnswer)
+	provider, err := Started(mistral.New(mistral.Options{Model: "mistral-medium-latest", APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+
+	stream, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
+	require.NoError(t, err)
+	require.EqualValues(t, 102_405, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)
+	drain(stream)
+	require.Equal(t, []any{nil}, server.sentCaps())
+}

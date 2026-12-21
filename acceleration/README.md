@@ -899,8 +899,14 @@ by reason.
 Billable work is reserved before it starts, through the metering layer, so a new vendor gets
 it without writing it: `routing.Call` reserves `Meter.Estimate` (a search request, the images
 asked for, a text's segments), an LLM response its prompt and `max_output_tokens` (4,096 when
-unset; for an organization with no paid credit, a Claude response the cap it is sent, 64,000
-when unset, with the part of its prompt Claude may write to its cache at the cache-write rate; on a tier with a per-request cost limit, Claude is sent, and the reservation holds, the output the rest of that limit pays for after the prompt, never more than 64,000, and for an organization with no paid credit also no more than its balance), renewed every minute while it streams, a TTS utterance its characters, raised as more
+unset; for an organization with no paid credit, a Claude, OpenAI or Gemini response the cap it
+is sent, or when unset the most the model writes: 64,000 for Claude, 128,000 for OpenAI's models
+and 65,536 for Gemini's. Claude and OpenAI count the part of the prompt they may write to their
+cache at the cache-write rate. On a tier with a per-request cost limit, these three are sent, and
+the reservation holds, the output the rest of that limit pays for after the prompt, never more
+than the model writes, and for an organization with no paid credit also no more than its balance.
+A response whose limit or balance leaves room for fewer than the 16 output tokens OpenAI takes is
+refused), renewed every minute while it streams, a TTS utterance its characters, raised as more
 text follows (what it already holds counts toward the room that text needs; text refused is not
 sent, what was sent before it is spoken and billed, and money that could not be checked lets an
 utterance already speaking finish), and a stream

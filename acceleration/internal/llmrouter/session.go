@@ -48,9 +48,14 @@ type statRecorder interface {
 const holdOutputTokens = 4_096
 
 // billedAtMost is a provider that knows the most one response may bill, as it sends the request
-// (anthropic.LLM).
+// (anthropic.LLM, openai.LLM, gemini.LLM).
 type billedAtMost interface {
 	MostBilled(llm.ResponseParams) pricing.Quantities
+}
+
+// outputFloor is a provider whose API refuses an output cap below MinOutputTokens.
+type outputFloor interface {
+	MinOutputTokens() int
 }
 
 // reserveRenewEvery is how often the reservation of a response still streaming is renewed, for
@@ -141,7 +146,7 @@ func (s *Session) estimate(params llm.ResponseParams, unfunded bool) pricing.Qua
 // that the tier's per-request cost limit still pays for once the prompt is counted. For an
 // unfunded organization, its balance limits the cap too. A long answer is then cut short where
 // the whole default cap would have been refused. A caller's own cap is never lowered, and a
-// prompt that leaves nothing for output is left for the reservation to refuse.
+// prompt that leaves less output than the provider takes is left for the reservation to refuse.
 func (s *Session) fitted(params llm.ResponseParams, admission routing.Admission) llm.ResponseParams {
 	bounded, ok := unwrapped(s.provider).(billedAtMost)
 	if !ok || params.MaxOutputTokens > 0 || admission.Limits == nil || !s.recorder.Billable(s.config) {
@@ -153,14 +158,23 @@ func (s *Session) fitted(params llm.ResponseParams, admission routing.Admission)
 	}
 	estimate := s.estimate(params, admission.Unfunded)
 	most := int(bounded.MostBilled(params)[pricing.OutputTokens])
-	// affordable is the most output tokens whose estimate costs no more than budget.
+	least := 1
+	if floor, ok := bounded.(outputFloor); ok {
+		least = floor.MinOutputTokens()
+	}
+	// affordable is the most output tokens whose estimate costs no more than budget, or 0 when
+	// that is fewer than the provider takes.
 	affordable := func(budget int64) int {
-		return sort.Search(most, func(n int) bool {
+		output := sort.Search(most, func(n int) bool {
 			estimate[pricing.OutputTokens] = int64(n + 1)
 			var entry routing.Stat
 			entry.Use(estimate)
 			return s.recorder.QuoteStat(s.config, entry).CostMicros > budget
 		})
+		if output < least {
+			return 0
+		}
+		return output
 	}
 	output := affordable(maxCost)
 	// A balance that does not pay for the prompt keeps the cap the limit affords, so the
