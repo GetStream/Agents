@@ -2,6 +2,7 @@ package llmrouter
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -175,10 +176,10 @@ func (s *Session) askAnother(ctx context.Context, params llm.ResponseParams, hed
 	if err != nil {
 		return nil, nil, err
 	}
-	fitted, err := child.fittedChild(params, admissionOf(ctx))
-	if err != nil {
+	fitted, room := child.fittedChild(params, admissionOf(ctx))
+	if !room {
 		s.releaseChild(child)
-		return nil, nil, err
+		return nil, nil, errors.New("llmrouter: no room under the per-request limit to hedge on")
 	}
 	// Only now is the request asked twice: with no other candidate it never was.
 	hedge.hedging.again()

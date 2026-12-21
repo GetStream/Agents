@@ -23,7 +23,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mock"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -153,34 +152,23 @@ func (s *Session) estimate(params llm.ResponseParams, unfunded bool) pricing.Qua
 }
 
 // fitted gives a response that set no output cap the most tokens the per-request cost limit pays
-// for after the prompt (for an unfunded organization, the balance too), so a long answer is cut
-// short instead of refused. A caller's own cap is never lowered, and a prompt that leaves fewer
-// tokens than the provider takes is left for the reservation to refuse (a fallback or hedge model
-// is not asked then, see fittedChild).
+// for after the prompt, and the balance too for an unfunded organization. A long answer is then
+// cut short instead of refused. A cap the caller set is never lowered, and a prompt that leaves
+// nothing for output is left for the reservation to refuse.
 func (s *Session) fitted(params llm.ResponseParams, admission routing.Admission) llm.ResponseParams {
 	params, _ = s.fit(params, admission)
 	return params
 }
 
-// noRoom is why a fallback or hedge model is not asked: the prompt costs the per-request limit
-// or leaves fewer output tokens than that model takes. No reservation follows on these paths to
-// refuse it, so the answer is the one a request whose prompt costs the limit gets.
-type noRoom struct{}
-
-func (noRoom) Error() string {
-	return "the tier's per-request cost limit leaves no room for a response after the prompt"
-}
-
-func (noRoom) Unwrap() error { return policy.ErrSystemLimit }
-
-// fittedChild is fitted for a fallback or hedge model, which is not asked when the limit leaves
-// it no room, since nothing refuses it later as the session's own model is.
-func (s *Session) fittedChild(params llm.ResponseParams, admission routing.Admission) (llm.ResponseParams, error) {
+// fittedChild is fitted for a fallback or hedge model, and says whether the limit leaves it any
+// room to answer. A model with no room is skipped. The session's own model is refused by its
+// reservation instead.
+func (s *Session) fittedChild(params llm.ResponseParams, admission routing.Admission) (llm.ResponseParams, bool) {
 	fitted, clamped := s.fit(params, admission)
 	if clamped && fitted.MaxOutputTokens == 0 {
-		return params, stack.Wrap(noRoom{})
+		return params, false
 	}
-	return fitted, nil
+	return fitted, true
 }
 
 // fit is fitted, and says whether the limit applied to the response at all.

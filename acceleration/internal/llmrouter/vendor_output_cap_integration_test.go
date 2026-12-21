@@ -54,20 +54,37 @@ func (v *capVendor) sentCaps() []any {
 
 const chatAnswer = `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
 
-// gpt is OpenAI's GPT-6 Luna at a vendor that keeps the max_output_tokens it is sent.
-func gpt(t *testing.T) (Provider, *capVendor) {
-	server := newCapVendor(t, "max_output_tokens", responsesAnswer)
+// gptOn is OpenAI's GPT-6 Luna at server.
+func gptOn(t *testing.T, server *httptest.Server) Provider {
 	provider, err := Started(openai.New(openai.Options{Model: gptModel, APIKey: "test", BaseURL: server.URL}))
 	require.NoError(t, err)
-	return provider, server
+	return provider
+}
+
+// geminiOn is Gemini 4 Neon at server.
+func geminiOn(t *testing.T, server *httptest.Server) Provider {
+	provider, err := Started(gemini.New(gemini.Options{Model: geminiModel, APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return provider
+}
+
+// mistralOn is Mistral Medium at server.
+func mistralOn(t *testing.T, server *httptest.Server) Provider {
+	provider, err := Started(mistral.New(mistral.Options{Model: mistralModel, APIKey: "test", BaseURL: server.URL}))
+	require.NoError(t, err)
+	return provider
+}
+
+// gpt is GPT-6 Luna at a vendor that keeps the max_output_tokens it is sent.
+func gpt(t *testing.T) (Provider, *capVendor) {
+	server := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	return gptOn(t, server.Server), server
 }
 
 // geminiNeon is Gemini 4 Neon at a vendor that keeps the max_completion_tokens it is sent.
 func geminiNeon(t *testing.T) (Provider, *capVendor) {
 	server := newCapVendor(t, "max_completion_tokens", chatAnswer)
-	provider, err := Started(gemini.New(gemini.Options{Model: geminiModel, APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return provider, server
+	return geminiOn(t, server.Server), server
 }
 
 // cacheWritePrice is $5 a million input tokens, $10 a million cache write tokens and $25 a million
@@ -286,10 +303,8 @@ func TestAnotherChatCompletionsVendorIsSentNoOutputCapUnderAPerRequestCap(t *tes
 	owner := trialOwner(t, money, 50_000_000)
 	capRequests(t, money, owner, 800_000)
 	server := newCapVendor(t, "max_completion_tokens", chatAnswer)
-	provider, err := Started(mistral.New(mistral.Options{Model: mistralModel, APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
 
-	stream, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+	stream, err := pricedSession(t, money, owner, mistralOn(t, server.Server), opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 
 	require.NoError(t, err)
 	require.EqualValues(t, 102_405, money.Enforcer.Held(owner.Attribution.OrganizationID).BalanceMicros)

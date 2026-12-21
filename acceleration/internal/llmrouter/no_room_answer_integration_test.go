@@ -3,25 +3,22 @@
 package llmrouter_test
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 )
 
-// A request whose every model is out of room is answered as a direct request whose prompt costs
-// the per-request cap is: a 402 system_limit_reached.
-func TestARequestWhoseEveryModelIsOutOfRoomIsAnswered402SystemLimitReached(t *testing.T) {
-	answer := refusal.RefusedRequest(llmrouter.RefusedForNoRoom(t))
+// A model fails at its vendor and its only fallback has no room for output. The caller is answered
+// as when there is no fallback at all: a plain error, which the API turns into a 500, and not a 402
+// system_limit_reached.
+func TestAFallbackWithNoRoomIsAnsweredAsNoFallbackIs(t *testing.T) {
+	withNoRoomFallback, withNoFallback := llmrouter.AnswersOfAFailingModel(t)
 
 	var api apierr.APIError
-	require.ErrorAs(t, answer, &api)
-	require.Equal(t, http.StatusPaymentRequired, api.Status())
-	require.Equal(t, errcode.SystemLimitReached, api.Code)
-	require.Equal(t, "the tier's per-request cost limit leaves no room for a response after the prompt", api.Message)
+	require.NotErrorAs(t, refusal.RefusedRequest(withNoFallback), &api, "the answer with no fallback is no APIError")
+	require.NotErrorAs(t, refusal.RefusedRequest(withNoRoomFallback), &api)
 }

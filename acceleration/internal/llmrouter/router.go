@@ -226,11 +226,12 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				failed = append(failed, candidate.Config)
 				continue
 			}
-			fitted, err := child.fittedChild(params, admissionOf(ctx))
-			var stream *llm.Stream
-			if err == nil {
-				stream, err = child.create(ctx, fitted)
+			fitted, room := child.fittedChild(params, admissionOf(ctx))
+			if !room {
+				session.releaseChild(child)
+				continue
 			}
+			stream, err := child.create(ctx, fitted)
 			if err != nil {
 				session.releaseChild(child)
 				failures = append(failures, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))

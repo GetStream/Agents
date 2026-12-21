@@ -11,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
@@ -20,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing/failovertest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -53,8 +53,9 @@ var priceyPrice = routing.Price{PerMillionInputTokens: 1_000_000, PerMillionOutp
 // pays for 10 output tokens after the prompt, fewer than the 16 GPT takes.
 var tinyRoomPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 80_000}
 
-// cheapPrice is $5 a million input tokens and $1 a million output tokens: the most GPT writes
-// costs 128 micros, so a hedged reply held for it leaves the balance for the hedge to be asked.
+// cheapPrice is $5 a million input tokens and $1 a million output tokens. The most GPT writes,
+// 128,000 tokens, costs about 128,000 micros, which a balance of 300,005 pays for, so a hedged
+// reply is admitted and its hedge is asked.
 var cheapPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 1}
 
 // refusing is a vendor that answers every request with a 404, so a session on it fails over.
@@ -92,32 +93,25 @@ type vendorModel struct {
 }
 
 func gptAt(t *testing.T, server *httptest.Server, price routing.Price) vendorModel {
-	provider, err := Started(openai.New(openai.Options{Model: gptModel, APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return vendorModel{provider: openai.ProviderName, model: gptModel, price: price, by: provider}
+	return vendorModel{provider: openai.ProviderName, model: gptModel, price: price, by: gptOn(t, server)}
 }
 
 func geminiAt(t *testing.T, server *httptest.Server, price routing.Price) vendorModel {
-	provider, err := Started(gemini.New(gemini.Options{Model: geminiModel, APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return vendorModel{provider: gemini.ProviderName, model: geminiModel, price: price, by: provider}
+	return vendorModel{provider: gemini.ProviderName, model: geminiModel, price: price, by: geminiOn(t, server)}
 }
 
 func mistralAt(t *testing.T, server *httptest.Server, price routing.Price) vendorModel {
-	provider, err := Started(mistral.New(mistral.Options{Model: mistralModel, APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return vendorModel{provider: mistral.ProviderName, model: mistralModel, price: price, by: provider}
+	return vendorModel{provider: mistral.ProviderName, model: mistralModel, price: price, by: mistralOn(t, server)}
 }
 
 func claudeAt(t *testing.T, server *claudeServer, model string, price routing.Price) vendorModel {
-	provider, err := Started(anthropic.New(anthropic.Options{Model: model, APIKey: "test", BaseURL: server.URL}))
-	require.NoError(t, err)
-	return vendorModel{provider: anthropic.ProviderName, model: model, price: price, by: provider}
+	return vendorModel{provider: anthropic.ProviderName, model: model, price: price, by: claudeOn(t, server, model)}
 }
 
-// routed starts a session of the real router on the first of models, the others the other
-// candidates of its target, for owner's organization through the real enforcer. A reply that says
-// nothing for hedge is asked of the next candidate too; zero hedges nothing.
+// routed starts a session of the real router for owner's organization, through the real enforcer.
+// The first of models is the session's own model and the rest are the other candidates of its
+// target. A reply that says nothing for hedge is asked of the next candidate too; a hedge of 0
+// turns that off.
 func routed(t *testing.T, money *policytest.Money, owner routing.Owner, hedge time.Duration, models ...vendorModel) *Session {
 	registry := NewRegistry()
 	byModel := map[string]Provider{}
@@ -159,7 +153,8 @@ func asked(t *testing.T, session *Session, params llm.ResponseParams) {
 	drain(stream)
 }
 
-// transfer is a tool the passed-over model would ignore.
+// transfer is a tool. A response that offers tools is asked of the other candidates before a model
+// that ignores tools.
 var transfer = []llm.Tool{{Name: "transfer", Description: "Transfers the call", Parameters: map[string]any{"type": "object"}}}
 
 // A fallback is sent the caller's response fitted to its own model: what that model's prices
@@ -254,8 +249,8 @@ func TestAGPTFallbackOfAClaudeIsNeverSentMoreThanItsModelWrites(t *testing.T) {
 	require.Equal(t, []any{128_000.0}, responses.sentCaps())
 }
 
-// A Claude that fails over to another Claude at the same prices hands on the cap it was fitted
-// to, as it did before a fallback was fitted again.
+// A Claude that fails over to another Claude at the same prices is sent the cap its parent was
+// fitted to.
 func TestAClaudeFallbackOfAClaudeIsSentTheCapItsParentWasFitted(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := cappedOwner(t, money, tightRequestCap)
@@ -314,8 +309,8 @@ func TestAFallbackOfAnUnfundedOrganizationIsFittedToItsBalanceToo(t *testing.T) 
 	require.Equal(t, []float64{6_000}, claudeVendor.sentCaps(), "16,000 is what the per-request cap pays for")
 }
 
-// A model that ignores tools is passed over for the other candidates when a response offers
-// them, so the candidate is the first model asked, before the session's own.
+// A response that offers tools is asked of the other candidates before a model that ignores them.
+// The candidate is therefore asked first, before the session's own model.
 
 func TestAClaudeCandidateAskedBeforeAGPTIsSentTheOutputItsOwnPricesAfford(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
@@ -370,7 +365,7 @@ func TestACandidateAskedBeforeAGPTWithNoPerRequestCapIsSentItsDefaultCap(t *test
 }
 
 // A reply that says nothing for 20 ms is asked of the other candidate as well. That candidate is
-// sent the caller's response fitted to its own model, and the session's own model the cap
+// sent the caller's response fitted to its own model. The session's own model is sent the cap
 // fitted to it.
 
 const hedgeAfter = 20 * time.Millisecond
@@ -444,8 +439,8 @@ func TestAHedgedRepliesOwnAttemptIsSentTheCapFittedToItsModel(t *testing.T) {
 	require.Equal(t, []any{32_000.0}, responses.sentCaps())
 }
 
-// A fallback or hedge model whose prices leave no room for output under the per-request cap is
-// not asked, since nothing refuses it later as the session's own model is.
+// A fallback or hedge model whose prices leave no room for output under the per-request cap is not
+// asked. The session's own model is refused by its reservation instead.
 
 // askedForAnswer asks session for the response params describe and returns the text the caller
 // reads, or the error it is answered with.
@@ -497,11 +492,12 @@ func TestAClaudeFallbackWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T)
 	require.Zero(t, childSessions(session), "the fallback's session is let go of")
 }
 
-func TestARequestWhoseEveryModelIsOutOfRoomIsRefusedForThePerRequestCap(t *testing.T) {
+func TestAFallbackWithNoRoomLeavesTheSessionsOwnFailureAsTheAnswer(t *testing.T) {
 	_, _, err := fallbackOutOfRoom(t)
 
-	require.ErrorIs(t, err, policy.ErrSystemLimit)
-	require.Equal(t, errcode.SystemLimitReached, policy.Code(err))
+	require.ErrorContains(t, err, "model_not_found", "the failure of the model that was asked")
+	require.ErrorContains(t, err, "no other model is available")
+	require.NotErrorIs(t, err, policy.ErrSystemLimit)
 }
 
 func TestAGPTFallbackWithFewerThanItsMinimumOutputTokensAffordableIsNotAsked(t *testing.T) {
@@ -512,7 +508,7 @@ func TestAGPTFallbackWithFewerThanItsMinimumOutputTokensAffordableIsNotAsked(t *
 
 	_, err := askedForAnswer(t, session, llm.ResponseParams{})
 
-	require.ErrorIs(t, err, policy.ErrSystemLimit)
+	require.ErrorContains(t, err, "no other model is available")
 	require.Empty(t, responses.sentCaps(), "the 10 tokens the cap pays for are fewer than GPT takes")
 }
 
@@ -522,6 +518,7 @@ func TestACandidateAfterOneWithNoRoomIsAskedWithItsOwnFit(t *testing.T) {
 	skipped, asked := newClaudeServer(t), newClaudeServer(t)
 	session := routed(t, money, owner, 0,
 		gptAt(t, refusing(t), opusPrice), claudeAt(t, skipped, sonnetModel, priceyPrice), claudeAt(t, asked, haikuModel, dearPrice))
+	failovers := failovertest.Of(t, anthropic.ProviderName)
 
 	answer, err := askedForAnswer(t, session, llm.ResponseParams{})
 
@@ -529,6 +526,7 @@ func TestACandidateAfterOneWithNoRoomIsAskedWithItsOwnFit(t *testing.T) {
 	require.Equal(t, "hi", answer)
 	require.Empty(t, skipped.sentCaps())
 	require.Equal(t, []float64{16_000}, asked.sentCaps())
+	require.Equal(t, failovers, failovertest.Of(t, anthropic.ProviderName), "a vendor that was not asked did not fail")
 }
 
 func TestAClaudeHedgeWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
