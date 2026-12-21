@@ -946,14 +946,15 @@ the model writes: 64,000 tokens for Claude, 128,000 for OpenAI's models and 65,5
 For Claude and OpenAI, the part of the prompt that they may write to their cache is counted at the
 cache-write rate. On a tier with a per-request cost limit, the model is sent, and the reservation
 holds, as many output tokens as the rest of that limit pays for after the prompt, but never more
-than the model writes. For an organization with no paid credit, its balance limits that output too.
-A response whose limit or balance leaves room for fewer than the 16 output tokens that OpenAI
-requires as a minimum is refused. A Claude, OpenAI or Gemini fallback or hedge model is sent the
-output cap that the limit, and for an organization with no paid credit its balance, pays for on
-that model, not the cap fitted for the first model. The router knows the most a model writes only
-for these three vendors, so a fallback or hedge model of any other vendor is sent the cap the caller
-set, or none. A Claude, OpenAI or Gemini fallback or hedge model that the limit or the balance
-leaves no room for is not asked.
+than the model writes. On that tier, for an organization with no paid credit, its balance limits
+that output too. On that tier, a response whose limit or balance leaves room for fewer than the 16
+output tokens that OpenAI requires as a minimum is refused. On that tier, a Claude, OpenAI or
+Gemini fallback or hedge model is sent the output cap that the limit, and for an organization with
+no paid credit its balance, pays for on that model, not the cap fitted for the first model. The
+router knows the most a model writes only for these three vendors, so a fallback or hedge model of
+any other vendor is sent the cap the caller set, or none. On that tier, a Claude, OpenAI or Gemini
+fallback or hedge model that the limit or the balance leaves no room for is not asked. On a tier
+with no per-request cost limit, the model is sent only the cap the caller set, or none.
 
 Telephony asks the same admission: buying a number, placing or transferring a call, and every
 text an agent sends or answers on a line. Whatever a phone vendor charges for is billed work,
