@@ -60,21 +60,25 @@ func (e *filmedEdge) shows(participant stt.Participant, data string) {
 // onlooker is somebody in the call besides the caller.
 var onlooker = stt.Participant{ID: "onlooker", UserID: "onlooker"}
 
-// joinFilmed joins a speech-to-speech agent on a call that carries video, over a model that
-// takes images unless blind.
+// joinFilmed joins a speech-to-speech agent with video on, on a call that carries video, over
+// a model that takes images unless blind. Like GPT-Live, the model sees only in a session
+// opened for video.
 func (s *AgentSuite) joinFilmed(blind bool) (*filmedEdge, *seeingSTS) {
-	model := &seeingSTS{stubSTS: newStubSTS(""), blind: blind}
+	model := &seeingSTS{stubSTS: newStubSTS("")}
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	models := stsrouter.NewRegistry()
-	models.Register("openai", func(routing.Spec) (sts.STS, error) { return model, nil })
+	models.Register("openai", func(spec routing.Spec) (sts.STS, error) {
+		model.blind = blind || !spec.Video
+		return model, nil
+	})
 	conversing, err := stsrouter.New(stsrouter.Options{Config: config[routing.STS], Registry: models, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.T().Cleanup(conversing.Close)
 
 	s.edge = newLoopbackEdge()
 	edge := &filmedEdge{loopbackEdge: s.edge, frames: make(chan InboundFrame, 8)}
-	s.agent, err = New(Options{CustomerID: "acme", Edge: edge, STS: conversing, STSTarget: "openai/gpt-realtime-2"})
+	s.agent, err = New(Options{CustomerID: "acme", Edge: edge, STS: conversing, STSTarget: "openai/gpt-realtime-2", Video: true})
 	s.Require().NoError(err)
 	s.events = collect(s.agent)
 	s.T().Cleanup(func() { _ = s.agent.Close() })

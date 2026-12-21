@@ -811,6 +811,7 @@ func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, fai
 		LanguageHints: a.options.LanguageHints,
 		Failed:        failed,
 		Tools:         tools,
+		Video:         a.options.Video,
 		Options: options.STS{
 			Instructions:     instructions,
 			Voice:            s.Voice,

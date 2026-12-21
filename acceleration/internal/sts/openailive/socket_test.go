@@ -399,24 +399,42 @@ func (s *OpenAILiveSocketSuite) TestATypedTurnGoesToTheBackendAndAPromptToTheLiv
 	s.Equal("Greet the caller.", commentary["content"])
 }
 
-func (s *OpenAILiveSocketSuite) TestAFrameGoesToTheBackendAsAnImageWithoutAskingForAReply() {
+// The live model sees only over WebRTC, so a socket session sends a frame nowhere rather than
+// billing video it never showed.
+func (s *OpenAILiveSocketSuite) TestASocketSessionRefusesAFrameAndSendsNothing() {
 	fake := newFakeLive("")
 	defer fake.close()
 	provider, conn := s.connect(fake, Options{})
 	defer s.hangUp(provider, conn)
 
-	s.Require().NoError(provider.SendFrame(llm.ImagePart{MIME: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}))
+	s.ErrorIs(provider.SendFrame(llm.ImagePart{MIME: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}), sts.ErrNoImages)
 	s.Require().NoError(provider.SendText("What do you see?", sts.Participant{ID: "alice"}))
 
-	framed := s.nextFrame(conn)
-	s.Equal("response.item.create", framed["type"])
-	s.Equal(map[string]any{
-		"type":    "message",
-		"role":    "user",
-		"content": []any{map[string]any{"type": "input_image", "image_url": "data:image/png;base64,iVBORw=="}},
-	}, framed["item"])
 	typed := s.nextFrame(conn)
-	s.Equal("response.item.create", typed["type"], "a frame alone must not start a backend response")
+	s.Equal("response.item.create", typed["type"])
+	s.Equal("input_text", typed["item"].(map[string]any)["content"].([]any)[0].(map[string]any)["type"], "the first frame up is the typed turn")
+
+	s.Require().NoError(conn.WriteJSON(serverEvent{Type: eventUsageUpdated, Usage: &sessionUsage{Seconds: 3}}))
+	var usage sts.SessionUsage
+	s.awaitEvent(provider, func(event sts.Event) bool {
+		typed, ok := event.(sts.SessionUsage)
+		usage = typed
+		return ok
+	})
+	s.False(usage.Video, "no frame was shown, so the seconds are audio")
+}
+
+// A model that does not see has nothing to show on a video track, so it is opened on the
+// socket even when the session will send video.
+func (s *OpenAILiveSocketSuite) TestGPTLive1StaysOnTheSocketWhenAskedForVideo() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Model: "gpt-live-1", Video: true})
+	defer s.hangUp(provider, conn)
+
+	start := <-fake.starts
+	s.Equal("session.start", start["type"])
+	s.Equal("gpt-live-1", start["session"].(map[string]any)["model"])
 }
 
 // A Live session injects an append at a point on a clock that only input audio advances, so

@@ -976,4 +976,3 @@ func (s *OpenAILiveSuite) TestCloseFlushesBufferedInputTranscriptAsIncomplete() 
 	s.Equal(sts.CaptureIncomplete, final.CaptureStatus)
 	s.True(final.GroupClosed)
 }
-
