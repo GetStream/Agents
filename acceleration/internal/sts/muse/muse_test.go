@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -189,4 +190,42 @@ func (s *MuseSuite) TestABackendStepWithNoUsageIsLoggedByItsStep() {
 
 	s.Contains(logged.String(), "a backend step reported no usage")
 	s.Contains(logged.String(), "step=dlg_1/0")
+}
+
+// handle hands each server frame to the provider, in order, and returns what it emitted.
+func (s *MuseSuite) handle(provider *STS, raw ...string) []sts.Event {
+	for _, line := range raw {
+		event, body, ok := decode([]byte(line))
+		s.Require().True(ok, line)
+		provider.handleMessage(event, body)
+	}
+	var events []sts.Event
+	for {
+		select {
+		case event := <-provider.Events():
+			events = append(events, event)
+		default:
+			return events
+		}
+	}
+}
+
+// TestAReplyAfterABlockedTurnMeasuresNoTimeToFirstByte: a turn Meta's safety checks block gets
+// no reply, so the stop it heard does not time the reply that comes next.
+func (s *MuseSuite) TestAReplyAfterABlockedTurnMeasuresNoTimeToFirstByte() {
+	provider := s.provider(Options{})
+	s.handle(provider,
+		`{"type":"input_audio_buffer.speech_stopped","event_id":"e1","message":{"type":"input_audio_buffer.speech_stopped","item_id":"i1"}}`)
+	// A stale stop would then time the reply at a millisecond or more, not at a few microseconds.
+	time.Sleep(2 * time.Millisecond)
+	events := s.handle(provider,
+		`{"type":"safety_violation","event_id":"e2","message":{"type":"safety_violation","violation_type":"PROMPT"}}`,
+		`{"type":"response.created","event_id":"e3","message":{"type":"response.created","response":{"id":"r1"}}}`,
+		`{"type":"response.output_audio.delta","event_id":"e4","message":{"type":"response.output_audio.delta","response_id":"r1","delta":"AAAAAA=="}}`,
+		`{"type":"response.done","event_id":"e5","message":{"type":"response.done","response":{"id":"r1","status":"completed"}}}`,
+	)
+
+	complete := of[sts.ResponseComplete](events)
+	s.Require().Len(complete, 1)
+	s.Zero(complete[0].TimeToFirstByteMs)
 }

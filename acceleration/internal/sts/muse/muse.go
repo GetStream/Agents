@@ -619,6 +619,10 @@ func (s *STS) Prompt(text string) error {
 	if _, err := s.running(); err != nil {
 		return err
 	}
+	// The reply a prompt asks for answers nobody's wait, even after a turn that got none.
+	s.mu.Lock()
+	s.heardAt = time.Time{}
+	s.mu.Unlock()
 	if len(text) > maxPromptBytes {
 		s.logger.Warn("a prompt was cut to the size Meta takes in one item", "bytes", len(text))
 		text = cut(text, maxPromptBytes)
@@ -929,6 +933,10 @@ func (s *STS) handleMessage(event envelope, body message) {
 	case eventResponseDone:
 		s.done(body.Response)
 	case eventSafetyViolation:
+		// A blocked turn gets no reply, so the next reply does not answer the stop it heard.
+		s.mu.Lock()
+		s.heardAt = time.Time{}
+		s.mu.Unlock()
 		s.emitter.Send(sts.Error{Provider: ProviderName, Model: s.options.Model, ResponseID: s.currentID(),
 			Err: fmt.Errorf("muse: Meta's safety checks blocked the %s", strings.ToLower(body.ViolationType)), Context: "safety"})
 	case eventDelegationToolCall:
