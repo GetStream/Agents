@@ -702,6 +702,7 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	enteredAt := time.Now()
 	ctx, span := tracer.Start(ctx, "llm.create")
 	defer span.End()
+	caller := params
 	// The limit is reserved here rather than only checked when the session was opened, because
 	// a session answers many turns and concurrent turns share the same daily allowance.
 	quotaHold, err := s.reserveQuota(ctx, params)
@@ -726,7 +727,8 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 			return nil, stack.Wrap(admission.Spend)
 		}
 		// Admitted, the response's money is set aside before the provider is asked, so the
-		// other routers count it while it is generated.
+		// other routers count it while it is generated. The cap it is fitted to is this
+		// model's: a fallback or a hedge child is sent the params as the caller sent them.
 		params = s.fitted(params, admission)
 		if ctx, err = s.reserve(ctx, params, admission.Unfunded); err != nil {
 			return nil, stack.Wrap(err)
@@ -740,14 +742,16 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	}
 	open := s.create
 	if s.hedges(params) {
-		open = s.hedged
+		open = func(ctx context.Context, fitted llm.ResponseParams) (*llm.Stream, error) {
+			return s.hedged(ctx, fitted, caller)
+		}
 	}
 	// Measured once per request, up to its first attempt: a hedge or a fallback starts later by
 	// design, which is not the router's own time.
 	routing.ObserveLLMStage(s.config, routing.StageRouter, time.Since(enteredAt))
 	passedOver := s.passesOver(params)
 	if passedOver {
-		if alternate, err := s.fallback(ctx, params); err == nil {
+		if alternate, err := s.fallback(ctx, caller); err == nil {
 			handed = true
 			return screened(ctx, alternate, verdict), nil
 		}
@@ -765,7 +769,7 @@ func (s *Session) Create(ctx context.Context, params llm.ResponseParams) (*llm.S
 	if errors.As(err, &apiError) && apiError.StatusCode < 500 && apiError.StatusCode != 401 && apiError.StatusCode != 402 && apiError.StatusCode != 403 && apiError.StatusCode != 404 && apiError.StatusCode != 408 && apiError.StatusCode != 429 {
 		return nil, stack.Wrap(err)
 	}
-	alternate, fallbackErr := s.fallback(ctx, params)
+	alternate, fallbackErr := s.fallback(ctx, caller)
 	if fallbackErr != nil {
 		return nil, stack.Wrap(routing.Join(fmt.Errorf("for the model %q, %w", s.config.Name(), err), fallbackErr))
 	}
