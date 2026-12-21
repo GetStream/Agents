@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 const (
@@ -543,6 +544,25 @@ func TestAClaudeHedgeWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
 	require.Equal(t, []any{32_000.0}, original.sentCaps(), "the original goes on alone")
 	require.Empty(t, claudeVendor.sentCaps())
 	require.Zero(t, childSessions(session), "the hedge's session is let go of")
+}
+
+// A request that was never asked twice is not tagged as a hedged one.
+func TestARowOfAHedgeThatWasNotAskedIsNotTaggedHedged(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	original := newCapVendor(t, "max_output_tokens", responsesAnswer)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, original.Server, 10*hedgeAfter), opusPrice), claudeAt(t, newClaudeServer(t), sonnetModel, priceyPrice))
+
+	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose})
+	require.NoError(t, err)
+
+	var rows []store.Request
+	require.Eventually(t, func() bool {
+		rows = nil
+		require.NoError(t, money.Store.GlobalDB().NewSelect().Model(&rows).Where("customer_id = ?", owner.CustomerID).Scan(t.Context()))
+		return len(rows) == 1
+	}, 5*time.Second, 10*time.Millisecond, "the original's row is recorded")
+	require.NotContains(t, rows[0].Attributes, routing.AttributeHedge)
 }
 
 func TestAClaudeCandidateAskedBeforeAGPTWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
