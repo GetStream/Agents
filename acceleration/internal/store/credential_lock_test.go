@@ -412,13 +412,16 @@ func (s *StoreSuite) TestTwoIntegerCredentialLocksStayApartFromChangeFeedAndSing
 	var seqCalled bool
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT last_value, is_called FROM data_changes_seq_seq").Scan(&seqLast, &seqCalled))
-	defer func() {
-		_, err := s.store.GlobalDB().ExecContext(s.ctx,
+	s.T().Cleanup(func() {
+		_, err := s.store.GlobalDB().ExecContext(context.WithoutCancel(s.ctx),
 			"SELECT setval('data_changes_seq_seq', ?, ?)", seqLast, seqCalled)
 		s.Require().NoError(err)
-	}()
-	_, err := s.store.GlobalDB().ExecContext(s.ctx, "SELECT setval('data_changes_seq_seq', 100, true)")
-	s.Require().NoError(err)
+	})
+	setSeq := func(val int64) {
+		_, err := s.store.GlobalDB().ExecContext(s.ctx, "SELECT setval('data_changes_seq_seq', ?, true)", val)
+		s.Require().NoError(err)
+	}
+	setSeq(100)
 
 	router := s.router()
 	credKey := credentialLockKey(credentialLockNamespace, "acme-app", "conn-watermark")
@@ -434,22 +437,40 @@ func (s *StoreSuite) TestTwoIntegerCredentialLocksStayApartFromChangeFeedAndSing
 	auxConn, err := router.GlobalDB().Conn(s.ctx)
 	s.Require().NoError(err)
 	defer func() { _ = auxConn.Close() }()
-	_, err = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((-1)::integer, (-1)::integer)")
-	s.Require().NoError(err)
-	defer func() {
-		_, _ = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((-1)::integer, (-1)::integer)")
-	}()
+	holdAdvisory := func(classID, objID int32) func() {
+		_, err := auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((?)::integer, (?)::integer)", classID, objID)
+		s.Require().NoError(err)
+		return sync.OnceFunc(func() {
+			_, _ = auxConn.ExecContext(context.WithoutCancel(s.ctx),
+				"SELECT pg_advisory_unlock((?)::integer, (?)::integer)", classID, objID)
+		})
+	}
+	defer holdAdvisory(-1, -1)()
 
 	watermark, err := s.store.changeWatermark(s.ctx)
 	s.Require().NoError(err)
 	s.Equal(int64(100), watermark, "changeWatermark ignores credential locks and high-classid locks")
 
-	// Hold a low-classid objsubid = 2 lock like record_data_change takes.
-	_, err = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((0)::integer, (42)::integer)")
+	// Check the exact classid::bigint < advisoryLockClassBase boundary with a matching sequence value.
+	setSeq(4611686018427387914)
+	releaseBase := holdAdvisory(int32(advisoryLockClassBase), 1)
+	defer releaseBase()
+	watermark, err = s.store.changeWatermark(s.ctx)
 	s.Require().NoError(err)
-	defer func() {
-		_, _ = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((0)::integer, (42)::integer)")
-	}()
+	s.Equal(int64(4611686018427387914), watermark, "changeWatermark excludes classid equal to advisoryLockClassBase")
+
+	releaseBelow := holdAdvisory(int32(advisoryLockClassBase-1), 5)
+	defer releaseBelow()
+	watermark, err = s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(4611686014132420613), watermark, "changeWatermark includes classid one below advisoryLockClassBase")
+
+	releaseBelow()
+	releaseBase()
+	setSeq(100)
+
+	// Hold a low-classid objsubid = 2 lock like record_data_change takes.
+	defer holdAdvisory(0, 42)()
 	watermark, err = s.store.changeWatermark(s.ctx)
 	s.Require().NoError(err)
 	s.Equal(int64(42), watermark, "changeWatermark still honors low-classid objsubid 2 locks")
