@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,9 +137,9 @@ const maxItemBytes = 1000
 // eight and one from the last (2026-12-21).
 const maxPromptItems = 8
 
-// cutMarker ends a prompt cut to what maxPromptItems hold, so the model can tell the text
-// stops short.
-const cutMarker = " [cut]"
+// cutMarker starts a prompt whose start was dropped to fit maxPromptItems, so the model can
+// tell the text is not whole.
+const cutMarker = "[cut] "
 
 // secondsEvery is how often an open session reports its seconds so far, so a router that
 // stops before the close has billed all but the last of them.
@@ -705,34 +706,43 @@ func (s *STS) carryOn(delegationID string) error {
 }
 
 // split cuts text into at most count pieces of at most limit bytes each, which join back to
-// the text. Each piece ends at the last whitespace that fits, or on a rune boundary where
-// there is none. Text that the last piece cannot hold is cut with the marker, and shortened
-// says so.
+// the text. Pieces are taken from the end, each starting at the first whitespace that lets it
+// fit, or on a rune boundary where there is none. Text the first piece cannot hold is dropped
+// from the start, behind the marker, and shortened says so.
+// Why: callers append what is new to a prompt (agent.native sends its instructions, which the
+// session already holds, then a background task's update; telephony and voicemail append a
+// summary), so the end is what the reply must hear.
 func split(text string, limit, count int) (pieces []string, shortened bool) {
 	for len(text) > limit {
 		if len(pieces) == count-1 {
-			return append(pieces, cut(text, limit)), true
+			pieces, shortened = append(pieces, cutHead(text, limit)), true
+			break
 		}
-		end := limit
-		for end > 0 && !utf8.RuneStart(text[end]) {
-			end--
+		start := len(text) - limit
+		for start < len(text) && !utf8.RuneStart(text[start]) {
+			start++
 		}
-		if space := strings.LastIndexFunc(text[:end], unicode.IsSpace); space > 0 {
-			end = space
+		if space := strings.IndexFunc(text[start:], unicode.IsSpace); space > 0 {
+			start += space
 		}
-		pieces = append(pieces, text[:end])
-		text = text[end:]
+		pieces = append(pieces, text[start:])
+		text = text[:start]
 	}
-	return append(pieces, text), false
+	if !shortened {
+		pieces = append(pieces, text)
+	}
+	slices.Reverse(pieces)
+	return pieces, shortened
 }
 
-// cut shortens text to at most limit bytes, the marker included, on a rune boundary.
-func cut(text string, limit int) string {
-	end := limit - len(cutMarker)
-	for end > 0 && !utf8.RuneStart(text[end]) {
-		end--
+// cutHead shortens text to at most limit bytes, the marker included, by dropping its start on
+// a rune boundary.
+func cutHead(text string, limit int) string {
+	start := len(text) - (limit - len(cutMarker))
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
 	}
-	return text[:end] + cutMarker
+	return cutMarker + text[start:]
 }
 
 // Interrupt cancels the reply in flight. Meta trims the reply in the conversation itself, so

@@ -59,8 +59,8 @@ What the table is saying:
   and the router refuses a session whose backend `meta` does not price. It takes no caller
   message, so it does not declare `text`; `Prompt` works anyway, as an instruction to the
   model. Meta refuses an instruction over 1,024 tokens, so a long prompt goes up as up to
-  eight instructions of at most 1,000 bytes, which the model acts on together, and is cut
-  past that. It does not declare `endpointing` either: 200 and 1000 ms of the delay Meta
+  eight instructions of at most 1,000 bytes, which the model acts on together; past that
+  its start is dropped, since callers append what is new at the end. It does not declare `endpointing` either: 200 and 1000 ms of the delay Meta
   documents ended a probed turn at the same time, and nothing echoes it back, so whether
   it takes effect could not be confirmed.
 - **Only one of them reads the words.** `semantic_turns` is a term because a caller who

@@ -405,18 +405,19 @@ func (s *MuseSocketSuite) TestAPromptOfAThousandBytesIsOneInstruction() {
 	s.Equal([]string{text}, s.instructions(conn))
 
 	s.Require().NoError(provider.Prompt(text + "s"))
-	s.Equal([]string{strings.TrimSuffix(text, " "), " s"}, s.instructions(conn))
+	s.Equal([]string{"word", strings.TrimPrefix(text, "word") + "s"}, s.instructions(conn))
 }
 
 // TestAPromptPastEightInstructionsIsCutWithAMarker: eight instructions is the most one Prompt
-// sends, so a text that needs more is cut in the last of them, which says it stops short.
+// sends, so a text that needs more loses its start, where an app's instructions are, and keeps
+// its end, where an app appends what is new; the first instruction says it is not whole.
 func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
 	fake := newFakeMeta(sessionCreated)
 	logged := &lockedLog{}
 	provider, conn := s.connect(fake, Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
 	defer provider.Close()
 
-	text := strings.Repeat("天気は晴れ。", 1000)
+	text := strings.Repeat("天気は晴れ。", 1000) + "The task finished: the order shipped."
 	s.Require().NoError(provider.Prompt(text))
 	items := s.instructions(conn)
 	s.Require().Len(items, 8)
@@ -424,9 +425,10 @@ func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
 		s.LessOrEqual(len(item), 1000)
 		s.True(utf8.ValidString(item))
 	}
-	last := items[len(items)-1]
-	s.True(strings.HasSuffix(last, cutMarker))
-	s.True(strings.HasPrefix(text, strings.Join(items[:len(items)-1], "")+strings.TrimSuffix(last, cutMarker)))
+	first := items[0]
+	s.True(strings.HasPrefix(first, cutMarker))
+	s.True(strings.HasSuffix(text, strings.TrimPrefix(first, cutMarker)+strings.Join(items[1:], "")))
+	s.True(strings.HasSuffix(strings.Join(items[1:], ""), "The task finished: the order shipped."), "the appended update is kept whole")
 	s.Contains(logged.String(), promptCutWarning)
 }
 
