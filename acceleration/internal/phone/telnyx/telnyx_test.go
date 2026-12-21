@@ -274,6 +274,16 @@ func (s *TelnyxSuite) TestASecureSipAddressIsDialledAsSipOverTLS() {
 	s.Equal("sip:queue@pbx.example.com;transport=tls", s.seen.body["To"])
 }
 
+func (s *TelnyxSuite) TestASipAddressWithAnIPHostIsNotSentToTelnyx() {
+	placing := s.outbound()
+	placing.To = "sip:queue@10.0.0.5"
+
+	_, err := s.provider.Dial(s.ctx, placing)
+
+	s.ErrorIs(err, phone.ErrInvalid)
+	s.Nil(s.seen.body, "nothing is sent to Telnyx")
+}
+
 func (s *TelnyxSuite) TestCallsShareTheirNumbersTrunk() {
 	s.Equal(phone.StreamLegShared, phone.StreamLegOf(s.provider))
 }

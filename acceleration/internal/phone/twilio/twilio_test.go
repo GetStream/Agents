@@ -661,6 +661,17 @@ func (s *TwilioSuite) TestASecureSipAddressIsDialledAsSipOverTLS() {
 	s.Equal("sip:queue@pbx.example.com;transport=tls", s.seen.form.Get("To"))
 }
 
+func (s *TwilioSuite) TestASipAddressWithAnIPHostIsNotSentToTwilio() {
+	_, err := s.provider.Dial(s.ctx, phone.Outbound{
+		From:   "+15125551234",
+		To:     "sip:queue@10.0.0.5",
+		Bridge: phone.Bridge{URI: "sip:trunk-7@sip.stream-io-api.com"},
+	})
+
+	s.ErrorIs(err, phone.ErrInvalid)
+	s.Empty(s.seen.method, "nothing is sent to Twilio")
+}
+
 func (s *TwilioSuite) TestCallsShareTheirNumbersTrunk() {
 	s.Equal(phone.StreamLegShared, phone.StreamLegOf(s.provider))
 }

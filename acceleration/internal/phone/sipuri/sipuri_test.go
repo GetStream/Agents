@@ -49,8 +49,18 @@ func (s *SIPURISuite) TestAnotherSchemeIsRefused() {
 }
 
 func (s *SIPURISuite) TestAnAddressOverTheVendorLimitIsRefused() {
-	long := "sip:" + strings.Repeat("q", MaxLength) + "@pbx.example.com"
-	s.Contains(Problem(long), "255 characters or fewer")
+	of := func(length int) string {
+		const host = "@pbx.example.com"
+		return "sip:" + strings.Repeat("q", length-len("sip:")-len(host)) + host
+	}
+	s.Empty(Problem(of(MaxLength)), "an address of exactly 255 characters is taken")
+	s.Contains(Problem(of(MaxLength+1)), "255 characters or fewer")
+}
+
+func (s *SIPURISuite) TestAUserWithACharacterThatMustBeEscapedIsRefused() {
+	for _, mark := range []string{"<", ">", `"`, "%", " ", "\t", "[", "]", "{", "}", "|", `\`, "^", "`", "#"} {
+		s.Contains(Problem("sip:que"+mark+"ue@pbx.example.com"), "with a user and a host", "%q", mark)
+	}
 }
 
 func (s *SIPURISuite) TestOnlyASipSchemeIsASipAddress() {

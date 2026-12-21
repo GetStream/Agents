@@ -3,9 +3,12 @@
 package phone
 
 import (
+	"time"
+
 	"github.com/nyaruka/phonenumbers"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // finnish is a number in a country the deployment's vendor accounts do not call.
@@ -208,4 +211,37 @@ func (s *AppsSuite) TestATransferToASipAddressOnAnIPAddressIsRefused() {
 
 	s.ErrorIs(err, ErrInvalid)
 	s.Empty(s.vendor.dialed.To)
+}
+
+func (s *AppsSuite) TestOnlyTelnyxAndTwilioNumbersTransferToASipAddress() {
+	s.ownApp()
+	for vendor, dials := range map[string]bool{"telnyx": true, "twilio": true, "plivo": false, "vonage": false} {
+		s.Run(vendor, func() {
+			number := &stub{vendor: vendor, leg: StreamLegShared}
+			registry := NewRegistry(s.config())
+			registry.Register(vendor, func() (Provider, error) { return number, nil })
+			for _, name := range s.credentials(vendor) {
+				s.T().Setenv(name, "set")
+			}
+			service, err := NewService(ServiceOptions{Registry: registry, Store: s.store, Apps: s.apps, PublicURL: "https://router.example"})
+			s.Require().NoError(err)
+			e164 := aNumber()
+			s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{
+				E164: e164, Vendor: vendor, Country: "US", CustomerID: s.customer, PurchasedAt: time.Now().UTC(),
+			}))
+
+			_, err = service.Transfer(s.ctx, TransferRequest{
+				Owner: routing.Owner{CustomerID: s.customer}, From: e164, To: "sips:queue@pbx.example.com",
+				CallID: "call-1", StreamApp: 4242,
+			})
+
+			if dials {
+				s.Require().NoError(err)
+				s.Equal("sips:queue@pbx.example.com", number.dialed.To)
+				return
+			}
+			s.ErrorIs(err, ErrInvalid)
+			s.Empty(number.dialed.To, "nothing is dialled from a number on another vendor")
+		})
+	}
 }

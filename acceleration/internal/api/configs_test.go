@@ -3841,7 +3841,8 @@ func (s *ConfigsSuite) TestANumberCannotTakeTheNameOfAStoredSipDestination() {
 		"sip_destinations": []any{sipDestination("Sales", "sip:queue@pbx.example.com")},
 	}}})
 
-	// The SIP list is kept by an update that leaves it out, so a number can clash with it.
+	// An update that leaves out sip_destinations keeps the stored list, so a number with the name
+	// of a stored SIP destination must still be refused.
 	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"calls": map[string]any{"transfer": map[string]any{
 			"destinations": []any{map[string]any{"name": " sales ", "number": "+15550001111"}}}}})
@@ -3877,6 +3878,52 @@ func (s *ConfigsSuite) TestASipAddressThatAVendorMustNotDialIsRefusedAtItsField(
 			s.Contains(failure, problem)
 		})
 	}
+}
+
+func (s *ConfigsSuite) TestEverySipDestinationIsCheckedNotOnlyTheFirst() {
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": []any{
+			sipDestination("Queue", "sip:queue@pbx.example.com"), sipDestination("Lab", "sip:lab@10.0.0.5"),
+		}}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(refusal.ExceptionFields, "calls.transfer.sip_destinations.1.sip_uri")
+	s.NotContains(refusal.ExceptionFields, "calls.transfer.sip_destinations.0.sip_uri")
+}
+
+func (s *ConfigsSuite) TestTwoSipDestinationsCannotShareAName() {
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": []any{
+			sipDestination("Queue", "sip:queue@pbx.example.com"), sipDestination(" queue ", "sip:desk@pbx.example.com"),
+		}}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "sip_destinations[1].name")
+}
+
+func (s *ConfigsSuite) TestASipDestinationIsStoredWithoutSpacesAroundItsNameAndWhen() {
+	created := s.createConfig(map[string]any{"name": "support", "calls": map[string]any{"transfer": map[string]any{
+		"sip_destinations": []any{map[string]any{"name": " Queue ", "sip_uri": "sip:queue@pbx.example.com", "when": " broken "}},
+	}}})
+
+	stored := s.readCalls(created.Id)["transfer"].(map[string]any)["sip_destinations"].([]any)[0].(map[string]any)
+	s.Equal("Queue", stored["name"])
+	s.Equal("broken", stored["when"])
+}
+
+func (s *ConfigsSuite) TestAConfigTakesTwentySipDestinationsAndRefusesTwentyOne() {
+	list := func(count int) []any {
+		destinations := make([]any, count)
+		for i := range destinations {
+			destinations[i] = sipDestination(fmt.Sprintf("Queue %d", i), fmt.Sprintf("sip:queue%d@pbx.example.com", i))
+		}
+		return destinations
+	}
+	s.createConfig(map[string]any{"name": "twenty", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": list(20)}}})
+
+	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "twenty-one", "calls": map[string]any{"transfer": map[string]any{"sip_destinations": list(21)}}})
+	s.Equal(http.StatusBadRequest, status)
 }
 
 func (s *ConfigsSuite) TestASipDestinationNeedsAnAddress() {
