@@ -6,7 +6,7 @@ The `core.CredentialStore` that keeps a connection's credential state in Postgre
 
 ```
 Update(ref, fn)
-  1. lock     pg_try_advisory_lock(839, key(customer, id)) on a lock pool connection, kept if it
+  1. lock     pg_try_advisory_lock((key)::bigint) on a lock pool connection, kept if it
               got the lock; otherwise the connection goes back, pause 5ms doubling to 100ms, retry
               until ctx is done
   2. load     the live row, on that connection
@@ -57,9 +57,9 @@ COMMIT                     <- released         UPDATE  credentials at revision +
 
 T6 does all its work in one transaction, so the lock can end with it. Here the checkpoint has to be visible to every other router before the refresh token leaves, which means it commits while the lock is still needed: a transaction-level lock would be released by that commit. "Once acquired at session level, an advisory lock is held until explicitly released or the session ends", and session-level requests "do not honor transaction semantics" ([explicit-locking, Advisory Locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS)). Because it outlives transactions, it is held on one dedicated `db.Conn` and released in a defer; an unlock that fails closes the connection, which ends the session and the lock.
 
-The key is the two-integer form `(839, first 4 bytes of SHA-256(customer NUL id))`. Postgres keeps the one-bigint and two-integer key spaces apart ("these two key spaces do not overlap", [functions-admin, Advisory Lock Functions](https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)), and every other advisory lock in the repository takes one bigint, so no credential lock can be a T6 or agent-log lock.
+The key is a single 64-bit `bigint` (`objsubid = 1`). We take the first 8 bytes of SHA-256 over the domain prefix `accelerate:advisory-lock:v1\x00`, the 4-byte namespace (`839` for credentials, `846` for OAuth clients, `872` for provider apps, `3659` for use-case settles), and the length-prefixed customer and resource IDs (`credentialLockKey`). Postgres keeps the one-bigint (`objsubid = 1`) and two-integer (`objsubid = 2`, used by `record_data_change`) key spaces apart ([functions-admin, Advisory Lock Functions](https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADVISORY-LOCKS)). Hashing with a domain prefix into 64 bits avoids systematic overlap with `hashtextextended` locks, though both share the `objsubid = 1` key space.
 
-The second key is 32 bits because the two-integer form is what buys that separation, and its first half is the namespace. So two connections can share a key, which costs contention, never correctness: the lock only orders callbacks, and each callback writes its own row under its own compare-and-swap. With keys uniform over 2^32 values, a lock taken while k others are held shares a key with one of them with probability about (k-1)/2^32, 2.3e-7 for k = 1000; a table of a million connections has about 116 colliding pairs (n(n-1)/2 / 2^32), and a pair waits only when both are locked at once (`credentialLockKey`).
+A 64-bit key still allows rare hash collisions. A collision only causes contention, because each callback writes its row under compare-and-swap. With keys spread uniformly over 2^64 values, a lock taken while k others are held shares a key with probability about (k-1)/2^64 (about 5.4e-17 for k = 1000).
 
 ## Rules
 

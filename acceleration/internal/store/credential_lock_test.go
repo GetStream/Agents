@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/uptrace/bun"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
 
@@ -24,16 +26,21 @@ func (s *StoreSuite) router() *Store {
 	return router
 }
 
-// credentialLocks counts the advisory locks in this database under the credential namespace, held
-// (granted) or waited for, as pg_locks shows a two-integer key: classid the first key and
-// objsubid 2 (https://www.postgresql.org/docs/current/view-pg-locks.html).
-func (s *StoreSuite) credentialLocks(granted bool) int {
+// credentialLocks counts the single-bigint advisory locks (objsubid = 1) in this database, held
+// (granted) or waited for, optionally restricted to the given 64-bit keys
+// (https://www.postgresql.org/docs/current/view-pg-locks.html).
+func (s *StoreSuite) credentialLocks(granted bool, keys ...int64) int {
 	var count int
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `
+	query := `
 SELECT count(*) FROM pg_locks
-WHERE locktype = 'advisory' AND classid = ? AND objsubid = 2 AND granted = ?
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
-		credentialLockNamespace, granted).Scan(&count))
+WHERE locktype = 'advisory' AND objsubid = 1 AND granted = ?
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
+	args := []any{granted}
+	if len(keys) > 0 {
+		query += ` AND ((classid::bigint << 32) | objid::bigint) IN (?)`
+		args = append(args, bun.In(keys))
+	}
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, query, args...).Scan(&count))
 	return count
 }
 
@@ -289,7 +296,7 @@ func (s *StoreSuite) TestLockedCallbacksOnOneConnectionNeverOverlapAcrossRouters
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 	s.Require().NoError(err)
 	s.Equal(1+routers, stored.Revision, "every router saw the revision the one before it committed")
-	s.Zero(s.credentialLocks(true), "every lock is released")
+	s.Zero(s.credentialLocks(true, credentialLockKey(credentialLockNamespace, "acme-app", connection.ID)), "every lock is released")
 }
 
 func (s *StoreSuite) TestACheckpointIsCommittedWhileTheLockIsStillHeld() {
@@ -305,7 +312,7 @@ func (s *StoreSuite) TestACheckpointIsCommittedWhileTheLockIsStillHeld() {
 			seen, err := other.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 			s.Require().NoError(err)
 			s.Equal(ConnectionNeedsReauthorization, seen.Status, "another router reads the checkpoint at once")
-			s.Equal(1, s.credentialLocks(true), "and the lock is still held")
+			s.Equal(1, s.credentialLocks(true, credentialLockKey(credentialLockNamespace, "acme-app", connection.ID)), "and the lock is still held")
 
 			locked.Revision++
 			locked.Status = ConnectionConnected
@@ -354,33 +361,70 @@ func (s *StoreSuite) TestAWriteThatSkippedTheLockCannotBeOverwrittenByTheLockedC
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 }
 
-// lowestKeyConnection is a connection id whose credential lock key, for the customer acme-app, is the
-// lowest int32. It was found by trying ids in order.
-const lowestKeyConnection = "0000000000000000000000008b4bfaf1"
-
-// A connection whose lock key is the lowest int32 is locked and unlocked like any other. The lock
-// statements put that key in parentheses. Without them, Postgres reads -2147483648::integer as
-// -(2147483648::integer), which is out of range.
-func (s *StoreSuite) TestAConnectionWhoseLockKeyIsTheLowestInt32IsLockedAndUnlocked() {
-	s.Require().Equal(int32(math.MinInt32), credentialLockKey("acme-app", lowestKeyConnection))
-	connection := s.connection("acme-app", nil)
-	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_connections SET id = ? WHERE id = ?",
-		lowestKeyConnection, connection.ID)
-	s.Require().NoError(err)
+// A lock key equal to math.MinInt64 must be wrapped in parentheses in SQL because Postgres parses
+// -9223372036854775808::bigint as -(9223372036854775808::bigint) and rejects it as out of range.
+func (s *StoreSuite) TestALockKeyOfMinInt64IsLockedAndUnlocked() {
 	router := s.router()
+	for _, shared := range []bool{false, true} {
+		conn, err := router.locks.Conn(s.ctx)
+		s.Require().NoError(err)
+		locked, err := tryAdvisoryLock(s.ctx, conn, math.MinInt64, shared)
+		s.Require().NoError(err)
+		s.Require().True(locked)
+		s.Equal(1, s.credentialLocks(true, math.MinInt64), "pg_locks shows MinInt64 at objsubid 1")
+		releaseCredentialLock(s.ctx, conn, math.MinInt64, shared)
+		s.Zero(s.credentialLocks(true, math.MinInt64), "the MinInt64 lock is released")
+		s.Equal(1, router.locks.Stats().OpenConnections, "the unlock returned the connection to the pool")
+		s.Zero(router.locks.Stats().InUse)
+	}
+}
 
-	locked := 0
-	err = router.ConnectorConnections.WithLocked(s.ctx, "acme-app", lowestKeyConnection,
+func (s *StoreSuite) TestTwoTenantsThatCollidedIn32BitsLockIndependently() {
+	first := s.connection("tenant-0", nil)
+	second := s.connection("tenant-1", nil)
+	const idA, idB = "conn-13586", "conn-18767"
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_connections SET id = ? WHERE id = ?", idA, first.ID)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_connections SET id = ? WHERE id = ?", idB, second.ID)
+	s.Require().NoError(err)
+	first.ID, second.ID = idA, idB
+	release := s.holding(first)
+	defer release()
+
+	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+	keyA := credentialLockKey(credentialLockNamespace, first.CustomerID, first.ID)
+	keyB := credentialLockKey(credentialLockNamespace, second.CustomerID, second.ID)
+	err = s.router().ConnectorConnections.WithLocked(ctx, second.CustomerID, second.ID,
 		func(*ConnectorConnection, func() error) (bool, error) {
-			locked = s.credentialLocks(true)
+			s.Equal(2, s.credentialLocks(true, keyA, keyB), "both 64-bit locks are held at once")
 			return false, nil
 		})
-
 	s.Require().NoError(err)
-	s.Equal(1, locked, "the callback runs under the lock")
-	s.Zero(s.credentialLocks(true), "the lock is given back")
-	s.Equal(1, router.locks.Stats().OpenConnections,
-		"the unlock succeeded, so the lock's connection went back to the pool and was not closed")
+}
+
+func (s *StoreSuite) TestSingleBigintLocksStayApartFromTwoIntegerChangeFeedLocks() {
+	router := s.router()
+	conn, err := router.locks.Conn(s.ctx)
+	s.Require().NoError(err)
+	locked, err := tryAdvisoryLock(s.ctx, conn, -1, false)
+	s.Require().NoError(err)
+	s.Require().True(locked)
+	defer releaseCredentialLock(s.ctx, conn, -1, false)
+
+	watermark, err := s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.GreaterOrEqual(watermark, int64(0), "changeWatermark ignores objsubid 1 locks")
+
+	twoIntConn, err := router.GlobalDB().Conn(s.ctx)
+	s.Require().NoError(err)
+	defer func() { _ = twoIntConn.Close() }()
+	_, err = twoIntConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((?)::integer, (?)::integer)", credentialLockNamespace, int32(42))
+	s.Require().NoError(err)
+	defer func() {
+		_, _ = twoIntConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((?)::integer, (?)::integer)", credentialLockNamespace, int32(42))
+	}()
+	s.Equal(1, s.credentialLocks(true, -1), "two-integer locks do not appear under objsubid 1")
 }
 
 func (s *StoreSuite) TestAnotherConnectionsLockDoesNotWait() {
@@ -967,6 +1011,10 @@ func (s *StoreSuite) TestOAuthClientSharedLocksRunConcurrently() {
 		}
 	}
 	s.Equal(2, router.clientLocks.Stats().InUse)
+	credCtx, credCancel := context.WithTimeout(ctx, time.Second)
+	defer credCancel()
+	s.Require().NoError(s.router().withCredentialLock(credCtx, "acme-app", "github", func(bun.Conn) error { return nil }),
+		"an OAuth client lock does not block the credential lock for the same ids")
 	unblock()
 	for range 2 {
 		s.Require().NoError(<-done)

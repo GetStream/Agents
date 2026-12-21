@@ -330,23 +330,35 @@ func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDRe
 // hasOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
 // lock (846) for connector, either exclusively or (while an exclusive lock is held) shared.
 func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
-	sum := sha256.Sum256([]byte(s.customerID() + "\x00" + connector))
-	raw := binary.BigEndian.Uint32(sum[:4])
-	key := int32(raw)
+	const domain = "accelerate:advisory-lock:v1\x00"
+	const namespace uint32 = 846
+	customer := s.customerID()
+	buf := make([]byte, 0, len(domain)+4+8+len(customer)+8+len(connector))
+	buf = append(buf, domain...)
+	buf = binary.BigEndian.AppendUint32(buf, namespace)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(len(customer)))
+	buf = append(buf, customer...)
+	buf = binary.BigEndian.AppendUint64(buf, uint64(len(connector)))
+	buf = append(buf, connector...)
+	sum := sha256.Sum256(buf)
+	raw := binary.BigEndian.Uint64(sum[:8])
+	key := int64(raw)
+	classID := int64(raw >> 32)
+	objID := int64(uint32(raw))
 	var waiting bool
 	err := s.store.GlobalDB().QueryRowContext(context.Background(), `SELECT EXISTS (
 		SELECT 1 FROM pg_locks h JOIN pg_stat_activity a ON a.datname = current_database() AND a.pid <> h.pid
-		WHERE h.locktype = 'advisory' AND h.granted AND h.classid = 846 AND h.objsubid = 2
+		WHERE h.locktype = 'advisory' AND h.granted AND h.objsubid = 1
 			AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			AND h.objid = ?::oid
+			AND h.classid = ?::oid AND h.objid = ?::oid
 			AND NOT EXISTS (
 				SELECT 1 FROM pg_locks g
-				WHERE g.pid = a.pid AND g.locktype = 'advisory' AND g.granted AND g.classid = 846 AND g.objsubid = 2
-					AND g.database = h.database AND g.objid = h.objid
+				WHERE g.pid = a.pid AND g.locktype = 'advisory' AND g.granted AND g.objsubid = 1
+					AND g.database = h.database AND g.classid = h.classid AND g.objid = h.objid
 			)
-			AND (a.query = format('SELECT pg_try_advisory_lock((846)::integer, (%s)::integer)', ?::integer)
-				OR (h.mode = 'ExclusiveLock' AND a.query = format('SELECT pg_try_advisory_lock_shared((846)::integer, (%s)::integer)', ?::integer))))`,
-		int64(raw), key, key).Scan(&waiting)
+			AND (a.query = format('SELECT pg_try_advisory_lock((%s)::bigint)', ?::bigint)
+				OR (h.mode = 'ExclusiveLock' AND a.query = format('SELECT pg_try_advisory_lock_shared((%s)::bigint)', ?::bigint))))`,
+		classID, objID, key, key).Scan(&waiting)
 	return err == nil && waiting
 }
 

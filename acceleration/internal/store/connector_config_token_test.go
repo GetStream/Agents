@@ -171,7 +171,7 @@ func (s *StoreSuite) TestProviderAppLocksOnOneAppNeverOverlapAcrossRouters() {
 		s.NoError(err)
 	}
 	s.False(overlapped.Load(), "two routers managed one customer's app at once")
-	s.Zero(s.providerAppLocks(), "every lock is released")
+	s.Zero(s.providerAppLocks(credentialLockKey(providerAppLockNamespace, "acme-app", "slack")), "every lock is released")
 }
 
 func (s *StoreSuite) TestAnotherCustomersProviderAppLockDoesNotWait() {
@@ -222,16 +222,10 @@ func (s *StoreSuite) TestAProviderAppLockIsNotAConnectionsCredentialLock() {
 	s.NoError(err, "the same two ids in the credential namespace are another lock")
 }
 
-// providerAppLocks counts the advisory locks held in this database under the provider app
-// namespace, as credentialLocks does for credential locks.
-func (s *StoreSuite) providerAppLocks() int {
-	var count int
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `
-SELECT count(*) FROM pg_locks
-WHERE locktype = 'advisory' AND classid = ? AND objsubid = 2 AND granted
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
-		providerAppLockNamespace).Scan(&count))
-	return count
+// providerAppLocks counts the single-bigint advisory locks held in this database for the given
+// keys, as credentialLocks does for credential locks.
+func (s *StoreSuite) providerAppLocks(keys ...int64) int {
+	return s.credentialLocks(true, keys...)
 }
 
 func (s *StoreSuite) TestConnectorConfigTokenQueryBudgets() {
