@@ -307,9 +307,6 @@ type Session struct {
 	idle             voiceIdle
 	// endCall ends the call at Stream when TimeoutAlone, TimeoutMaxDuration, or TimeoutIdle ends the session.
 	endCall func(ctx context.Context, spec Spec) error
-	// callParticipants queries Stream's Video API before ending a call for TimeoutAlone.
-	callParticipants CallParticipants
-	alone            aloneTimings
 	// end ends this session when its timeout is reached (Manager.end).
 	end func(EndReason)
 	// ended is why the session ended, the first reason given (noteEnd).
@@ -2222,7 +2219,7 @@ func (s *Session) close() error {
 		s.unwatched = nil
 	}
 	s.mu.Unlock()
-	s.stopAllAlone()
+	s.retireRuns()
 	s.checked(false)
 	// A card waiting for the caller waits no longer (awaitCaller).
 	s.hearCaller("")
