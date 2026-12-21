@@ -948,7 +948,7 @@ rate. On a tier with a per-request cost limit, the model is sent, and the reserv
 output the rest of that limit pays for after the prompt, never more than the model writes. For an
 organization with no paid credit, its balance limits that output too. A response whose limit or
 balance leaves room for fewer than the 16 output tokens OpenAI takes is refused. A fallback or
-hedge model is sent the request as the caller sent it, without the cap fitted for the first model.
+hedge model is sent the output cap the limit pays for on that model, not the one fitted for the first model.
 
 Telephony asks the same admission: buying a number, placing or transferring a call, and every
 text an agent sends or answers on a line. Whatever a phone vendor charges for is billed work,
