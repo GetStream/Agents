@@ -29,7 +29,7 @@ const (
 	mistralModel = "mistral-medium-latest"
 	opusModel    = "claude-opus-5"
 	sonnetModel  = "claude-sonnet-5"
-	haikuModel   = "claude-haiku-5"
+	haikuModel   = "claude-haiku-6"
 )
 
 // A per-request cap of 10,000,000 micros pays for more output than any model writes, so the
