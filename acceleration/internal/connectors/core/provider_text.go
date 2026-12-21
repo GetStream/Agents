@@ -128,6 +128,9 @@ const redactedURL = "<url>"
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is
 // `Post "https://crm.example": EOF`.
 func KeepHosts(text string) string {
+	if !strings.ContainsAny(text, ":/%\\") {
+		return text
+	}
 	matches := anyURL.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
