@@ -248,6 +248,7 @@ const (
 	malformedMIMELineReason         = "malformed MIME header line"
 	malformedMIMEMissingColonReason = "malformed MIME header: missing colon"
 	unsupportedTEReason             = "unsupported transfer encoding"
+	tooManyTEReason                 = "too many transfer encodings"
 	malformedHTTPResponseReason     = "malformed HTTP response"
 	malformedHTTPStatusReason       = "malformed HTTP status code"
 	malformedHTTPVersionReason      = "malformed HTTP version"
@@ -430,6 +431,7 @@ func (s *LoggedErrorHostsSuite) TestHTTP1MalformedResponseLinesAreOmittedFromLog
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: secret-len\r\n\r\n", badContentLengthReason, "secret-len")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\n", invalidEmptyContentLengthReason, `""`)
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: secret-te\r\n\r\n", unsupportedTEReason, "secret-te")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: secrettr\r\n\r\n", tooManyTEReason, "secrettr")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Length\r\n\r\n0\r\n\r\n", badTrailerKeyReason, "Content-Length")
 }
 
@@ -579,6 +581,7 @@ func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepPr
 	)
 
 	s.assertCollapsedPrefix(unsupportedTEReason, colonDelim, quoteDelim)
+	s.assertCollapsedPrefix(tooManyTEReason, colonDelim, quoteDelim)
 	s.assertCollapsedPrefix(malformedHTTPResponseReason, quoteDelim, colonDelim)
 	s.assertCollapsedPrefix(malformedHTTPStatusReason, quoteDelim, colonDelim)
 	s.assertCollapsedPrefix(malformedHTTPVersionReason, quoteDelim, colonDelim)
@@ -590,6 +593,8 @@ func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepPr
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedHTTPStatusReason + ` "bad: ` + malformedMIMELineReason + `: x"`)}))
 	s.Equal(outerErrorPrefix+unsupportedTEReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + unsupportedTEReason + `: "` + malformedHTTPResponseReason + ` \"x\""`)}))
+	s.Equal(outerErrorPrefix+tooManyTEReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + tooManyTEReason + `: "` + malformedHTTPResponseReason + ` \"x\""`)}))
 	s.Equal(outerErrorPrefix+malformedMIMELineReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedMIMELineReason + `: "` + badContentLengthReason + ` \"x\""`)}))
 	s.Equal(malformedHTTPResponseReason,

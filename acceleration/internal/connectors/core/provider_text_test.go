@@ -885,19 +885,25 @@ func (s *LoggedMessageSuite) TestAMessageOfOneKiBIsKeptWhole() {
 const (
 	loggedMsgHTTP1Broken = "net/http: HTTP/1.x transport connection broken: "
 	loggedMsgMIMELine    = "malformed MIME header line"
+	loggedMsgTooManyTE   = "too many transfer encodings"
+	loggedMsgProseSuffix = " from peer"
 )
 
 func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreCollapsedInLoggedMessage() {
 	const (
-		rawMimeSuffix  = `: "Location: /path\x7f/secret-tok=1"`
-		statusReason   = "malformed HTTP status code"
-		unreachedMsg   = "http: crm__search: the API could not be reached"
-		crmEndpoint    = "https://crm.example/v2/mcp?access_token="
-		crmPostPrefix  = `Post "https://crm.example": `
-		badSecretQuote = ` "BAD_SECRET"`
+		rawMimeSuffix   = `: "Location: /path\x7f/secret-tok=1"`
+		rawTooManyTE    = `: ["chunked" "secrettr"]`
+		statusReason    = "malformed HTTP status code"
+		unreachedMsg    = "http: crm__search: the API could not be reached"
+		crmEndpoint     = "https://crm.example/v2/mcp?access_token="
+		crmPostPrefix   = `Post "https://crm.example": `
+		sseFailedPrefix = "standalone SSE request failed (session ID: s2): "
+		badSecretQuote  = ` "BAD_SECRET"`
 	)
 
 	s.Equal(loggedMsgMIMELine, core.LoggedMessage(errors.New(loggedMsgMIMELine+rawMimeSuffix), nil))
+	s.Equal(loggedMsgTooManyTE, core.LoggedMessage(errors.New(loggedMsgTooManyTE+rawTooManyTE), nil))
+	s.Equal(loggedMsgTooManyTE+loggedMsgProseSuffix, core.LoggedMessage(errors.New(loggedMsgTooManyTE+loggedMsgProseSuffix), nil))
 
 	unreached := &core.UnreachedError{
 		Message: unreachedMsg,
@@ -905,10 +911,21 @@ func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreColl
 	}
 	s.Equal(unreachedMsg+": "+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgMIMELine, core.LoggedMessage(unreached, nil))
 
-	flattened := fmt.Errorf("standalone SSE request failed (session ID: s2): %v",
+	unreachedTE := &core.UnreachedError{
+		Message: unreachedMsg,
+		Err:     &url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgTooManyTE + rawTooManyTE)},
+	}
+	s.Equal(unreachedMsg+": "+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgTooManyTE, core.LoggedMessage(unreachedTE, nil))
+
+	flattened := fmt.Errorf(sseFailedPrefix+"%v",
 		&url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgMIMELine + rawMimeSuffix)})
-	s.Equal("standalone SSE request failed (session ID: s2): "+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgMIMELine,
+	s.Equal(sseFailedPrefix+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgMIMELine,
 		core.LoggedMessage(flattened, nil))
+
+	flattenedTE := fmt.Errorf(sseFailedPrefix+"%v",
+		&url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgTooManyTE + rawTooManyTE)})
+	s.Equal(sseFailedPrefix+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgTooManyTE,
+		core.LoggedMessage(flattenedTE, nil))
 
 	statusErr := errors.New(`Post "` + crmEndpoint + queryToken + `": ` + loggedMsgHTTP1Broken + statusReason + badSecretQuote)
 	s.Equal(crmPostPrefix+loggedMsgHTTP1Broken+statusReason, core.LoggedMessage(statusErr, nil))
@@ -919,6 +936,11 @@ func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreColl
 }
 
 func (s *LoggedMessageSuite) TestHTTP1MalformedHeaderIsOmittedFromLoggedMessage() {
+	s.assertHTTP1ResponseOmitted("HTTP/1.1 302 Found\r\nLocation: /path\x7f/secret-tok=1\r\nContent-Length: 0\r\n\r\n", loggedMsgMIMELine, "secret-tok=1", "Location")
+	s.assertHTTP1ResponseOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: secrettr\r\n\r\n", loggedMsgTooManyTE, "secrettr")
+}
+
+func (s *LoggedMessageSuite) assertHTTP1ResponseOmitted(rawResponse, wantReason string, hidden ...string) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)
 	defer ln.Close()
@@ -933,7 +955,7 @@ func (s *LoggedMessageSuite) TestHTTP1MalformedHeaderIsOmittedFromLoggedMessage(
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		_, _ = bufio.NewReader(conn).ReadString('\n')
-		_, _ = conn.Write([]byte("HTTP/1.1 302 Found\r\nLocation: /path\x7f/secret-tok=1\r\nContent-Length: 0\r\n\r\n"))
+		_, _ = conn.Write([]byte(rawResponse))
 	}()
 
 	req, err := http.NewRequestWithContext(s.T().Context(), http.MethodPost, "http://"+ln.Addr().String()+"/tok?s=1", nil)
@@ -944,7 +966,8 @@ func (s *LoggedMessageSuite) TestHTTP1MalformedHeaderIsOmittedFromLoggedMessage(
 	s.Require().Error(err)
 
 	logged := core.LoggedMessage(err, nil)
-	s.Equal(fmt.Sprintf(`Post "http://%s": %s%s`, ln.Addr().String(), loggedMsgHTTP1Broken, loggedMsgMIMELine), logged)
-	s.NotContains(logged, "secret-tok=1")
-	s.NotContains(logged, "Location")
+	s.Equal(fmt.Sprintf(`Post "http://%s": %s%s`, ln.Addr().String(), loggedMsgHTTP1Broken, wantReason), logged)
+	for _, secret := range hidden {
+		s.NotContains(logged, secret)
+	}
 }

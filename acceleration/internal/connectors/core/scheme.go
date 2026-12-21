@@ -379,6 +379,7 @@ var malformedHTTPResponsePrefixes = []collapsedErrorPrefix{
 	{fixed: "malformed MIME header line", delim: ":"},
 	{fixed: "malformed MIME header: missing colon", delim: ":"},
 	{fixed: "unsupported transfer encoding", delim: ":"},
+	{fixed: "too many transfer encodings", delim: ":"},
 	{fixed: "malformed HTTP response", delim: ` "`},
 	{fixed: "malformed HTTP status code", delim: ` "`},
 	{fixed: "malformed HTTP version", delim: ` "`},
