@@ -190,8 +190,8 @@ func (s *Session) maxDurationExpired(gen uint64) {
 	}
 }
 
-// setIdlePresent resets the idle timer when a person joins or leaves. In an empty phone call,
-// setIdlePresent stops the timer, because phone timeouts end that call.
+// setIdlePresent resets the idle timer when a person joins or leaves, and stops the timer in an
+// empty phone call, because phone timeouts end that call.
 func (s *Session) setIdlePresent(present bool) {
 	phone := s.phoneSession(s.Spec())
 	s.mu.Lock()
