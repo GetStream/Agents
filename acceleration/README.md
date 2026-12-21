@@ -1143,6 +1143,7 @@ target. The agent's `llm` field and its optional `subagent` do not select that b
 | `openai/gpt-live-1.2`                     | high-quality | the open session: $0.05/min + backend tokens |
 | `openai/gpt-live-1`                       | high-quality | the open session: $0.05/min + backend tokens |
 | `fish/realtime-1-mini`                    | high-quality | the open session: $1.20 an hour              |
+| `muse/muse-realtime-voice-1.0`            | low-latency  | the open session: $1.20 an hour              |
 
 The vendors price audio in, audio out and text at different rates, and where a vendor reports
 its tokens by modality (OpenAI Realtime, Gemini Live) each is priced at its own rate in

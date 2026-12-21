@@ -600,6 +600,61 @@ stt:
         trains_on_data: unknown
         retention: unspecified
 
+    # Inworld's Realtime STT-1.5, launched 2026-12-17
+    # (https://docs.inworld.ai/release-notes/stt, read 2026-12-17). The same socket, session
+    # config and 30 languages as inworld-stt-1, with SAVA as its turn detector: a live probe
+    # on 2026-12-17 opened it with endOfTurnConfidenceThreshold and inworldSttV1Config, which
+    # it range-checks, and settled the turn on the 480 ms of silence asked for.
+    #
+    # $0.10 an audio hour on every plan, which is the rate below. Speaker diarization and
+    # Voice Profile are billed per second on top, and this provider turns neither on.
+    # Artificial Analysis has not measured it yet, so it has no benchmark line.
+    - provider: inworld
+      model: inworld-stt-1.5
+      description: "Inworld's newest streaming transcriber, with SAVA turn detection, at $0.10 an audio hour."
+      languages:
+        [
+          ar,
+          cs,
+          da,
+          de,
+          el,
+          en,
+          es,
+          fa,
+          fi,
+          fil,
+          fr,
+          hi,
+          hu,
+          id,
+          it,
+          ja,
+          ko,
+          mk,
+          ms,
+          nl,
+          pl,
+          pt,
+          ro,
+          ru,
+          sv,
+          th,
+          tr,
+          vi,
+          yue,
+          zh,
+        ]
+      realtime: true
+      tier: low-latency
+      # The same two fields inworld-stt-1 is reached through: prompts for keyterms, and
+      # minEndOfTurnSilenceWhenConfident for the silence a caller asking for endpointing means.
+      supports: [keyterms, endpointing]
+      # Inworld's account, so the same answer as inworld-stt-1 above.
+      data_policy:
+        trains_on_data: unknown
+        retention: unspecified
+
     # Scribe v2 Realtime, the streaming half of Scribe. The batch model below the fold in
     # the recording path is the more capable one - it diarises up to 32 speakers, tags
     # audio events and covers more languages - and this one is built for the 150ms a live
@@ -1482,9 +1537,10 @@ stt:
     # Deepgram; then AssemblyAI's 3.7 Realtime-Agent, built for voice agents and more
     # accurate than Flux on the Artificial Analysis streaming board (3.2% against 5.9% word
     # error rate, 101 ms to a final transcript); then Ink 2, whose migration guide is written
-    # from that exact model, then Inworld, then Nemotron on Together, the cheapest of them by
-    # a factor of six. Health orders the members behind the pin, which is what naming a
-    # group means.
+    # from that exact model, then Inworld's STT-1.5, which replaced STT-1 here on 2026-12-17
+    # as the more accurate of the two, then Nemotron on Together, the cheapest of
+    # them by a factor of six. Health orders the members behind the pin, which is what naming
+    # a group means.
     stt-fast:
       title: Speed
       description: "Stream's pick for a live call: Deepgram Flux first, then AssemblyAI 3.7, Ink 2, Inworld and Nemotron as failover."
@@ -1496,7 +1552,7 @@ stt:
         - deepgram/flux-general-multi
         - assemblyai/assemblyai-stt-3-7-realtime-agent
         - cartesia/ink-2
-        - inworld/inworld-stt-1
+        - inworld/inworld-stt-1.5
         - together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b
 
     # Accurate: the same live path, ordered by how well it hears rather than how quickly.
@@ -3524,6 +3580,322 @@ sts:
       supports: [semantic_turns, tools, text, input_transcript, output_transcript]
       data_policy:
         trains_on_data: "yes"
+        retention: unspecified
+
+    # Meta's Muse Realtime Voice (2026-12-17), at wss://api.meta.ai/v1/voice/realtime. Its
+    # events are OpenAI Realtime's inside an envelope of Meta's own, and its first frame
+    # carries the key and fixes the session. On the shared fixture it started answering
+    # 0.7 to 0.8 seconds after the caller stopped. It ends a turn by its own detector, whose
+    # delay setting did not move the end of a turn, and stops its reply when the caller
+    # speaks. It calls no tool itself: it hands work to the application's own agent without
+    # the tool's name or arguments, or to a Muse reasoning model billed by the token, so it
+    # is offered here with neither, and answers from what it knows. It takes no typed turn
+    # from a user and does not see. A voice is an ID from Meta's table, each made for one
+    # language; an ID Meta lacks speaks in jade. It is $0.02 a minute of open session,
+    # silence included, billed per second from the handshake to the socket's close on this
+    # side's clock, since Meta report no count (dev.meta.ai/docs/pricing-rate-limits, read
+    # 2026-12-17). The same account as Muse Voice Transcribe: Meta say content sent in
+    # Standard mode, the only mode on the Model API, is not used to train, and publish no
+    # retention window.
+    - provider: muse
+      model: muse-realtime-voice-1.0
+      description: "Meta's Muse Realtime Voice: over 280 voices in 11 languages, billed by the hour the session is open. Calls no tools and cannot see."
+      languages: [de, en, es, fr, hi, it, ja, ko, ms, pt, zh]
+      voices:
+        - { id: jade, name: Jade, description: "English (US), rounded, smooth", gender: female, default: true }
+        - { id: album, name: Album, description: "English (US), mid-range, pleasant", gender: female }
+        - { id: almanac, name: Almanac, description: "English (US), mid-low, wise", gender: male }
+        - { id: amber, name: Amber, description: "English (US), nasal, warm", gender: male }
+        - { id: anchor, name: Anchor, description: "English (US), deep, resolute", gender: male }
+        - { id: anthem, name: Anthem, description: "English (US), alert, resonant", gender: male }
+        - { id: apricot, name: Apricot, description: "English (US), mid-range, warm", gender: female }
+        - { id: aspen, name: Aspen, description: "English (US), high, nervous", gender: male }
+        - { id: autumn, name: Autumn, description: "English (US), mid-range, warm", gender: male }
+        - { id: balloon, name: Balloon, description: "English (US), mid-range, nasal", gender: male }
+        - { id: banner, name: Banner, description: "English (US), deep, resolute", gender: male }
+        - { id: barometer, name: Barometer, description: "English (US), nasal, stoic", gender: male }
+        - { id: basalt, name: Basalt, description: "English (US), nasal, scratchy", gender: female }
+        - { id: basket, name: Basket, description: "English (US), low, calm", gender: male }
+        - { id: bay, name: Bay, description: "English (US), mid-range, friendly", gender: female }
+        - { id: bell, name: Bell, description: "English (US), composed, bright", gender: female }
+        - { id: bicycle, name: Bicycle, description: "English (US), thin, calm", gender: male }
+        - { id: birch, name: Birch, description: "English (US), mid-range, earnest", gender: male }
+        - { id: blanket, name: Blanket, description: "English (US), mid-range, gentle", gender: female }
+        - { id: blues, name: Blues, description: "English (US), mid-range, resonant", gender: male }
+        - { id: brass, name: Brass, description: "English (US), mid-range, professional", gender: male }
+        - { id: bronze, name: Bronze, description: "English (US), deep, rich", gender: male }
+        - { id: brush, name: Brush, description: "English (US), mid-range, gentle", gender: male }
+        - { id: cabin, name: Cabin, description: "English (US), mid-range, stoic", gender: male }
+        - { id: canoe, name: Canoe, description: "English (US), mid-range, grainy", gender: male }
+        - { id: canyon, name: Canyon, description: "English (US), deep, resonant", gender: male }
+        - { id: cape, name: Cape, description: "English (US), mid-low, exuberant", gender: male }
+        - { id: cello, name: Cello, description: "English (US), high, throaty", gender: female }
+        - { id: ceramic, name: Ceramic, description: "English (US), mid-low, velvety", gender: male }
+        - { id: chess, name: Chess, description: "English (US), mid-range, dry", gender: female }
+        - { id: citrus, name: Citrus, description: "English (US), high, bright", gender: male }
+        - { id: clarinet, name: Clarinet, description: "English (US), mid-range, nasal", gender: male }
+        - { id: clay, name: Clay, description: "English (US), sympathetic, earthy", gender: female }
+        - { id: clef, name: Clef, description: "English (US), wry, wiry", gender: male }
+        - { id: cliff, name: Cliff, description: "English (US), smooth, stoic", gender: male }
+        - { id: clock, name: Clock, description: "English (US), thin, stoic", gender: male }
+        - { id: coast, name: Coast, description: "English (US), mid-range, casual", gender: male }
+        - { id: coat, name: Coat, description: "English (US), mid-range, sympathetic", gender: male }
+        - { id: cobalt, name: Cobalt, description: "English (US), bright, brassy", gender: female }
+        - { id: coffee, name: Coffee, description: "English (US), mid-low, rich", gender: male }
+        - { id: concerto, name: Concerto, description: "English (US), mid-range, rich", gender: male }
+        - { id: copper, name: Copper, description: "English (US), velvety, warm", gender: male }
+        - { id: crimson, name: Crimson, description: "English (US), mid-range, intense", gender: female }
+        - { id: crown, name: Crown, description: "English (US), tender, husky", gender: male }
+        - { id: cup, name: Cup, description: "English (US), deep, warm", gender: male }
+        - { id: cymbal, name: Cymbal, description: "English (US), dark, professional", gender: female }
+        - { id: dawn, name: Dawn, description: "English (US), high, encouraging", gender: male }
+        - { id: daylight, name: Daylight, description: "English (US), very deep, bright", gender: male }
+        - { id: denim, name: Denim, description: "English (US), very deep, leathery", gender: male }
+        - { id: desert, name: Desert, description: "English (US), grainy, gentle", gender: male }
+        - { id: diamond, name: Diamond, description: "English (US), composed, monotone", gender: male }
+        - { id: dome, name: Dome, description: "English (US), deep, clear", gender: male }
+        - { id: drum, name: Drum, description: "English (US), deep, tender", gender: male }
+        - { id: dusk, name: Dusk, description: "English (US), low, dark", gender: female }
+        - { id: easel, name: Easel, description: "English (US), composed, smooth", gender: female }
+        - { id: emerald, name: Emerald, description: "English (US), earnest, sandy", gender: male }
+        - { id: evergreen, name: Evergreen, description: "English (US), mid-range, soothing", gender: male }
+        - { id: felt, name: Felt, description: "English (US), low, tender", gender: male }
+        - { id: fern, name: Fern, description: "English (US), velvety, cheerful", gender: male }
+        - { id: fireplace, name: Fireplace, description: "English (US), mid-low, smoky", gender: male }
+        - { id: flagpole, name: Flagpole, description: "English (US), high, stoic", gender: male }
+        - { id: flare, name: Flare, description: "English (US), mid-range, clear", gender: female }
+        - { id: flint, name: Flint, description: "English (US), flinty, rough", gender: male }
+        - { id: flute, name: Flute, description: "English (US), earnest, nasal", gender: male }
+        - { id: forest, name: Forest, description: "English (US), smooth, wise", gender: male }
+        - { id: fort, name: Fort, description: "English (US), very deep, resolute", gender: male }
+        - { id: fountain, name: Fountain, description: "English (US), mid-range, friendly", gender: female }
+        - { id: frost, name: Frost, description: "English (US), resolute, crisp", gender: male }
+        - { id: garden, name: Garden, description: "English (US), mid-range, gentle", gender: male }
+        - { id: gate, name: Gate, description: "English (US), mid-range, confident", gender: female }
+        - { id: glider, name: Glider, description: "English (US), authoritative, clear", gender: male }
+        - { id: gold, name: Gold, description: "English (US), mid-range, confident", gender: male }
+        - { id: groove, name: Groove, description: "English (US), mid-range, nasal", gender: male }
+        - { id: grove, name: Grove, description: "English (US), smooth, smoky", gender: male }
+        - { id: guitar, name: Guitar, description: "English (US), sympathetic, wiry", gender: female }
+        - { id: hammock, name: Hammock, description: "English (US), clear, calm", gender: male }
+        - { id: harp, name: Harp, description: "English (US), deep, resonant", gender: female }
+        - { id: haven, name: Haven, description: "English (US), airy, comforting", gender: male }
+        - { id: haze, name: Haze, description: "English (US), full, airy", gender: male }
+        - { id: hazel, name: Hazel, description: "English (US), low, warm", gender: male }
+        - { id: hearth, name: Hearth, description: "English (US), mid-range, smoky", gender: male }
+        - { id: heather, name: Heather, description: "English (US), deep, husky", gender: male }
+        - { id: hill, name: Hill, description: "English (US), high, wise", gender: female }
+        - { id: holly, name: Holly, description: "English (US), deep, wry", gender: male }
+        - { id: honeycomb, name: Honeycomb, description: "English (US), bright, rich", gender: male }
+        - { id: ink, name: Ink, description: "English (US), low, professional", gender: female }
+        - { id: iris, name: Iris, description: "English (US), composed, buzzy", gender: female }
+        - { id: iron, name: Iron, description: "English (US), deep, serious", gender: male }
+        - { id: island, name: Island, description: "English (US), mid-range, curious", gender: female }
+        - { id: ivy, name: Ivy, description: "English (US), mid-low, wry", gender: male }
+        - { id: jazz, name: Jazz, description: "English (US), deep, nasal", gender: male }
+        - { id: kettle, name: Kettle, description: "English (US), mid-range, warm", gender: male }
+        - { id: ladder, name: Ladder, description: "English (US), mid-range, clear", gender: male }
+        - { id: lake, name: Lake, description: "English (US), mid-range, soothing", gender: male }
+        - { id: landmark, name: Landmark, description: "English (US), deep, wry", gender: male }
+        - { id: lantern, name: Lantern, description: "English (US), mid-range, earnest", gender: female }
+        - { id: laurel, name: Laurel, description: "English (US), rich, honeyed", gender: male }
+        - { id: leaf, name: Leaf, description: "English (US), earnest, wiry", gender: female }
+        - { id: leather, name: Leather, description: "English (US), deep, smooth", gender: male }
+        - { id: legend, name: Legend, description: "English (US), rich, warm", gender: male }
+        - { id: letter, name: Letter, description: "English (US), sincere, husky", gender: female }
+        - { id: linden, name: Linden, description: "English (US), low, calm", gender: male }
+        - { id: linen, name: Linen, description: "English (US), deep, dry", gender: male }
+        - { id: lyric, name: Lyric, description: "English (US), low, full", gender: female }
+        - { id: mandolin, name: Mandolin, description: "English (US), high, velvety", gender: male }
+        - { id: marina, name: Marina, description: "English (US), airy, friendly", gender: female }
+        - { id: medal, name: Medal, description: "English (US), eager, excited", gender: female }
+        - { id: medley, name: Medley, description: "English (US), mid-range, bright", gender: male }
+        - { id: melody, name: Melody, description: "English (US), deep, cheerful", gender: male }
+        - { id: meridian, name: Meridian, description: "English (US), deep, composed", gender: male }
+        - { id: merino, name: Merino, description: "English (US), mid-range, tender", gender: female }
+        - { id: midnight, name: Midnight, description: "English (US), deep, dark", gender: male }
+        - { id: molecule, name: Molecule, description: "English (US), mid-range, curious", gender: female }
+        - { id: moon, name: Moon, description: "English (US), deep, dark", gender: male }
+        - { id: moss, name: Moss, description: "English (US), mid-range, soothing", gender: male }
+        - { id: mountain, name: Mountain, description: "English (US), mid-range, delighted", gender: male }
+        - { id: mural, name: Mural, description: "English (US), mid-range, rounded", gender: female }
+        - { id: nebula, name: Nebula, description: "English (US), mid-range, airy", gender: male }
+        - { id: nickel, name: Nickel, description: "English (US), resolute, brassy", gender: female }
+        - { id: nocturne, name: Nocturne, description: "English (US), deep, gentle", gender: male }
+        - { id: north, name: North, description: "English (US), low, cheerful", gender: female }
+        - { id: oak, name: Oak, description: "English (US), booming, rounded", gender: male }
+        - { id: oasis, name: Oasis, description: "English (US), rich, gentle", gender: male }
+        - { id: ocean, name: Ocean, description: "English (US), mid-range, full", gender: male }
+        - { id: olive, name: Olive, description: "English (US), very deep, woody", gender: male }
+        - { id: opal, name: Opal, description: "English (US), bright, rounded", gender: female }
+        - { id: orbit, name: Orbit, description: "English (US), low, dark", gender: male }
+        - { id: orchid, name: Orchid, description: "English (US), mid-range, thin", gender: male }
+        - { id: palette, name: Palette, description: "English (US), low, smooth", gender: female }
+        - { id: peak, name: Peak, description: "English (US), gravelly, stoic", gender: male }
+        - { id: pearl, name: Pearl, description: "English (US), deep, smooth", gender: male }
+        - { id: pen, name: Pen, description: "English (US), rounded, professional", gender: male }
+        - { id: pendulum, name: Pendulum, description: "English (US), low, calm", gender: male }
+        - { id: piano, name: Piano, description: "English (US), high, smoky", gender: male }
+        - { id: pillar, name: Pillar, description: "English (US), mid-range, airy", gender: female }
+        - { id: planet, name: Planet, description: "English (US), mid-range, cheerful", gender: male }
+        - { id: plateau, name: Plateau, description: "English (US), mid-range, pleasant", gender: female }
+        - { id: poppy, name: Poppy, description: "English (US), mid-range, warm", gender: female }
+        - { id: prairie, name: Prairie, description: "English (US), rich, open", gender: male }
+        - { id: puzzle, name: Puzzle, description: "English (US), wry, grainy", gender: female }
+        - { id: quartz, name: Quartz, description: "English (US), deep, grainy", gender: male }
+        - { id: rain, name: Rain, description: "English (US), mid-range, light", gender: female }
+        - { id: rapids, name: Rapids, description: "English (US), mid-range, energetic", gender: female }
+        - { id: reef, name: Reef, description: "English (US), deep, smooth", gender: male }
+        - { id: rhythm, name: Rhythm, description: "English (US), resonant, theatrical", gender: male }
+        - { id: ridge, name: Ridge, description: "English (US), low, wise", gender: male }
+        - { id: river, name: River, description: "English (US), low, soothing", gender: female }
+        - { id: rowan, name: Rowan, description: "English (US), velvety, airy", gender: male }
+        - { id: ruler, name: Ruler, description: "English (US), mid-range, clear", gender: male }
+        - { id: sail, name: Sail, description: "English (US), mid-low, smoky", gender: male }
+        - { id: sand, name: Sand, description: "English (US), full, gritty", gender: male }
+        - { id: sapphire, name: Sapphire, description: "English (US), gravelly, raspy", gender: female }
+        - { id: satellite, name: Satellite, description: "English (US), warm, rich", gender: male }
+        - { id: saxophone, name: Saxophone, description: "English (US), deep, smoky", gender: female }
+        - { id: sienna, name: Sienna, description: "English (US), bright, earthy", gender: female }
+        - { id: silk, name: Silk, description: "English (US), high, velvety", gender: male }
+        - { id: silver, name: Silver, description: "English (US), resonant, professional", gender: male }
+        - { id: skyline, name: Skyline, description: "English (US), dark, smoky", gender: female }
+        - { id: snow, name: Snow, description: "English (US), mid-high, light", gender: female }
+        - { id: solstice, name: Solstice, description: "English (US), low, calm", gender: male }
+        - { id: sonata, name: Sonata, description: "English (US), rich, soothing", gender: male }
+        - { id: spire, name: Spire, description: "English (US), mid-low, resolute", gender: female }
+        - { id: stamp, name: Stamp, description: "English (US), mid-range, clear", gender: male }
+        - { id: star, name: Star, description: "English (US), bright, fascinated", gender: male }
+        - { id: station, name: Station, description: "English (US), very deep, announcer", gender: male }
+        - { id: statue, name: Statue, description: "English (US), deep, stoic", gender: male }
+        - { id: steel, name: Steel, description: "English (US), clear, steely", gender: male }
+        - { id: stone, name: Stone, description: "English (US), resolute, dense", gender: male }
+        - { id: summer, name: Summer, description: "English (US), low, cheerful", gender: male }
+        - { id: sun, name: Sun, description: "English (US), cheerful, sunny", gender: male }
+        - { id: tambourine, name: Tambourine, description: "English (US), mid-range, bright", gender: female }
+        - { id: teal, name: Teal, description: "English (US), mid-range, bright", gender: female }
+        - { id: tent, name: Tent, description: "English (US), clear, warm", gender: male }
+        - { id: terrace, name: Terrace, description: "English (US), smooth, resonant", gender: male }
+        - { id: thistle, name: Thistle, description: "English (US), mid-range, gravelly", gender: male }
+        - { id: thunder, name: Thunder, description: "English (US), mid-range, light", gender: female }
+        - { id: tide, name: Tide, description: "English (US), rich, soothing", gender: male }
+        - { id: timber, name: Timber, description: "English (US), resolute, weathered", gender: male }
+        - { id: tower, name: Tower, description: "English (US), low, stoic", gender: male }
+        - { id: trail, name: Trail, description: "English (US), low, rich", gender: male }
+        - { id: truck, name: Truck, description: "English (US), deep, gravelly", gender: male }
+        - { id: tuba, name: Tuba, description: "English (US), nasal, playful", gender: male }
+        - { id: tugboat, name: Tugboat, description: "English (US), deep, gravelly", gender: male }
+        - { id: tulip, name: Tulip, description: "English (US), clear, warm", gender: female }
+        - { id: turbine, name: Turbine, description: "English (US), deep, raspy", gender: male }
+        - { id: tweed, name: Tweed, description: "English (US), deep, tender", gender: male }
+        - { id: valley, name: Valley, description: "English (US), very deep, composed", gender: male }
+        - { id: velvet, name: Velvet, description: "English (US), calm, plush", gender: male }
+        - { id: vinyl, name: Vinyl, description: "English (US), high, smoky", gender: male }
+        - { id: violin, name: Violin, description: "English (US), mid-range, clear", gender: male }
+        - { id: wagon, name: Wagon, description: "English (US), earnest, husky", gender: male }
+        - { id: walnut, name: Walnut, description: "English (US), deep, professional", gender: male }
+        - { id: waltz, name: Waltz, description: "English (US), mid-range, smooth", gender: female }
+        - { id: wave, name: Wave, description: "English (US), high, composed", gender: female }
+        - { id: whistle, name: Whistle, description: "English (US), brisk, bright", gender: male }
+        - { id: wind, name: Wind, description: "English (US), mid-range, light", gender: male }
+        - { id: winter, name: Winter, description: "English (US), sympathetic, crisp", gender: male }
+        - { id: wool, name: Wool, description: "English (US), earnest, plush", gender: male }
+        - { id: zenith, name: Zenith, description: "English (US), mid-range, convincing", gender: female }
+        - { id: bonfire, name: Bonfire, description: "Chinese (China), gentle, gravelly", gender: male }
+        - { id: chamomile, name: Chamomile, description: "Chinese (China), low, gentle", gender: female }
+        - { id: facet, name: Facet, description: "Chinese (China), mid-low, composed", gender: female }
+        - { id: lounge, name: Lounge, description: "Chinese (China), rounded, relaxed", gender: male }
+        - { id: seashore, name: Seashore, description: "Chinese (China), mid-range, friendly", gender: female }
+        - { id: summit, name: Summit, description: "Chinese (China), deep, calm", gender: male }
+        - { id: sunrise, name: Sunrise, description: "Chinese (China), mid-range, friendly", gender: male }
+        - { id: cedar, name: Cedar, description: "French (France), gentle, warm", gender: male }
+        - { id: cove, name: Cove, description: "French (France), deep, reassuring", gender: female }
+        - { id: flannel, name: Flannel, description: "French (France), gentle, husky", gender: female }
+        - { id: redwood, name: Redwood, description: "French (France), deep, calm", gender: male }
+        - { id: slate, name: Slate, description: "French (France), mid-low, businesslike", gender: male }
+        - { id: snowfall, name: Snowfall, description: "French (France), mid-low, composed", gender: female }
+        - { id: bedrock, name: Bedrock, description: "German (Germany), deep, calm", gender: male }
+        - { id: canary, name: Canary, description: "German (Germany), high, friendly", gender: female }
+        - { id: canopy, name: Canopy, description: "German (Germany), deep, reassuring", gender: female }
+        - { id: comet, name: Comet, description: "German (Germany), mid-range, friendly", gender: male }
+        - { id: granite, name: Granite, description: "German (Germany), mid-low, businesslike", gender: male }
+        - { id: patio, name: Patio, description: "German (Germany), mid-range, relaxed", gender: female }
+        - { id: prism, name: Prism, description: "German (Germany), mid-low, composed", gender: female }
+        - { id: sage, name: Sage, description: "German (Germany), gentle, husky", gender: female }
+        - { id: spruce, name: Spruce, description: "German (Germany), gentle, warm", gender: male }
+        - { id: atlas, name: Atlas, description: "Hindi (India), mid-low, businesslike", gender: male }
+        - { id: flash, name: Flash, description: "Hindi (India), mid-range, bright", gender: male }
+        - { id: glacier, name: Glacier, description: "Hindi (India), deep, calm", gender: male }
+        - { id: lakeshore, name: Lakeshore, description: "Hindi (India), rounded, friendly", gender: male }
+        - { id: lighthouse, name: Lighthouse, description: "Hindi (India), deep, reassuring", gender: female }
+        - { id: nimbus, name: Nimbus, description: "Hindi (India), low, gentle", gender: female }
+        - { id: rainfall, name: Rainfall, description: "Hindi (India), mid-range, friendly", gender: female }
+        - { id: ripple, name: Ripple, description: "Hindi (India), mid-low, composed", gender: female }
+        - { id: sequoia, name: Sequoia, description: "Hindi (India), gentle, gravelly", gender: male }
+        - { id: starlight, name: Starlight, description: "Hindi (India), high, friendly", gender: female }
+        - { id: boulder, name: Boulder, description: "Italian (Italy), mid-low, composed", gender: male }
+        - { id: moonlight, name: Moonlight, description: "Italian (Italy), mid-low, composed", gender: female }
+        - { id: andes, name: Andes, description: "Japanese (Japan), low, resonant", gender: male }
+        - { id: cinder, name: Cinder, description: "Japanese (Japan), low, gravelly", gender: male }
+        - { id: hawk, name: Hawk, description: "Japanese (Japan), low, cool", gender: male }
+        - { id: lamp, name: Lamp, description: "Japanese (Japan), mid-range, bright", gender: female }
+        - { id: magnolia, name: Magnolia, description: "Japanese (Japan), mid-low, gentle", gender: female }
+        - { id: orchard, name: Orchard, description: "Japanese (Japan), mid-high, airy", gender: female }
+        - { id: pier, name: Pier, description: "Japanese (Japan), mid-low, gravelly", gender: male }
+        - { id: podium, name: Podium, description: "Japanese (Japan), mid-range, announcer", gender: male }
+        - { id: robin, name: Robin, description: "Japanese (Japan), mid-high, bright", gender: male }
+        - { id: spring, name: Spring, description: "Japanese (Japan), mid-range, nurturing", gender: female }
+        - { id: swan, name: Swan, description: "Japanese (Japan), mid-range, gentle", gender: male }
+        - { id: bison, name: Bison, description: "Korean (South Korea), deep, composed", gender: male }
+        - { id: cocoon, name: Cocoon, description: "Korean (South Korea), deep, reassuring", gender: female }
+        - { id: crystal, name: Crystal, description: "Korean (South Korea), mid-low, composed", gender: female }
+        - { id: graphite, name: Graphite, description: "Korean (South Korea), mid-low, businesslike", gender: male }
+        - { id: hillside, name: Hillside, description: "Korean (South Korea), rounded, relaxed", gender: male }
+        - { id: kite, name: Kite, description: "Korean (South Korea), high, friendly", gender: female }
+        - { id: lakeside, name: Lakeside, description: "Korean (South Korea), mid-range, relaxed", gender: female }
+        - { id: maple, name: Maple, description: "Korean (South Korea), calm, gravelly", gender: male }
+        - { id: plume, name: Plume, description: "Korean (South Korea), gentle, husky", gender: female }
+        - { id: skateboard, name: Skateboard, description: "Korean (South Korea), mid-range, friendly", gender: male }
+        - { id: bolt, name: Bolt, description: "Malay (Malaysia), mid-range, friendly", gender: male }
+        - { id: chrome, name: Chrome, description: "Malay (Malaysia), mid-low, businesslike", gender: male }
+        - { id: cobblestone, name: Cobblestone, description: "Malay (Malaysia), gentle, gravelly", gender: male }
+        - { id: cottage, name: Cottage, description: "Malay (Malaysia), rounded, relaxed", gender: male }
+        - { id: sunlight, name: Sunlight, description: "Malay (Malaysia), mid-range, friendly", gender: female }
+        - { id: alloy, name: Alloy, description: "Portuguese (Brazil), mid-low, businesslike", gender: male }
+        - { id: aquamarine, name: Aquamarine, description: "Portuguese (Brazil), mid-low, composed", gender: female }
+        - { id: bluebird, name: Bluebird, description: "Portuguese (Brazil), high, friendly", gender: female }
+        - { id: breeze, name: Breeze, description: "Portuguese (Brazil), gentle, husky", gender: female }
+        - { id: countryside, name: Countryside, description: "Portuguese (Brazil), mid-range, relaxed", gender: male }
+        - { id: courtyard, name: Courtyard, description: "Portuguese (Brazil), rounded, relaxed", gender: female }
+        - { id: elm, name: Elm, description: "Portuguese (Brazil), gentle, gravelly", gender: male }
+        - { id: sandstone, name: Sandstone, description: "Portuguese (Brazil), grainy, relaxed", gender: female }
+        - { id: scooter, name: Scooter, description: "Portuguese (Brazil), mid-range, friendly", gender: male }
+        - { id: clover, name: Clover, description: "Portuguese (Portugal), gentle, husky", gender: female }
+        - { id: fieldstone, name: Fieldstone, description: "Portuguese (Portugal), gentle, gravelly", gender: male }
+        - { id: firework, name: Firework, description: "Portuguese (Portugal), mid-range, friendly", gender: male }
+        - { id: fjord, name: Fjord, description: "Portuguese (Portugal), deep, calm", gender: male }
+        - { id: marble, name: Marble, description: "Portuguese (Portugal), mid-low, businesslike", gender: male }
+        - { id: mint, name: Mint, description: "Portuguese (Portugal), mid-low, composed", gender: female }
+        - { id: riverbank, name: Riverbank, description: "Portuguese (Portugal), rounded, friendly", gender: male }
+        - { id: tangerine, name: Tangerine, description: "Portuguese (Portugal), high, friendly", gender: female }
+        - { id: woodland, name: Woodland, description: "Portuguese (Portugal), deep, reassuring", gender: female }
+        - { id: dove, name: Dove, description: "Spanish (Mexico), gentle, husky", gender: female }
+        - { id: monument, name: Monument, description: "Spanish (Mexico), deep, calm", gender: male }
+        - { id: quill, name: Quill, description: "Spanish (Mexico), mid-low, businesslike", gender: male }
+        - { id: skylark, name: Skylark, description: "Spanish (Mexico), high, friendly", gender: female }
+        - { id: cirrus, name: Cirrus, description: "Spanish (Spain), mid-low, composed", gender: female }
+        - { id: cornerstone, name: Cornerstone, description: "Spanish (Spain), mid-low, businesslike", gender: male }
+        - { id: gravel, name: Gravel, description: "Spanish (Spain), gentle, warm", gender: male }
+        - { id: juniper, name: Juniper, description: "Spanish (Spain), gentle, husky", gender: female }
+        - { id: rocket, name: Rocket, description: "Spanish (Spain), mid-range, friendly", gender: male }
+        - { id: seaside, name: Seaside, description: "Spanish (Spain), rounded, relaxed", gender: male }
+        - { id: shelter, name: Shelter, description: "Spanish (Spain), deep, reassuring", gender: female }
+        - { id: sunshine, name: Sunshine, description: "Spanish (Spain), high, relaxed", gender: female }
+      realtime: true
+      tier: low-latency
+      supports: [input_transcript, output_transcript]
+      data_policy:
+        trains_on_data: "no"
         retention: unspecified
 
   # A title offers a shortcut to someone picking a model, in the order written here, so

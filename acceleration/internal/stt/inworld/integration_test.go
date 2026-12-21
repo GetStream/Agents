@@ -17,26 +17,33 @@ import (
 // the vocabulary it declares that the shared contract has no place for.
 type InworldIntegrationSuite struct {
 	sttsuite.Suite
+	model string
 }
 
+// TestInworldIntegrationSuite runs once per model router.yaml routes to, since both take the
+// same session config and a field one of them stopped reading would only show on its own run.
 func TestInworldIntegrationSuite(t *testing.T) {
-	suite.Run(t, &InworldIntegrationSuite{Suite: sttsuite.Suite{
-		New: func() stt.STT {
-			provider, err := New(Options{})
-			require.NoError(t, err)
-			return provider
-		},
-		Requires: []string{"INWORLD_API_KEY"},
-		// Ending the turn and the stream makes the server transcribe what it was holding.
-		SettlesOnClose: true,
-	}})
+	for _, model := range []string{DefaultModel, "inworld-stt-1"} {
+		t.Run(model, func(t *testing.T) {
+			suite.Run(t, &InworldIntegrationSuite{model: model, Suite: sttsuite.Suite{
+				New: func() stt.STT {
+					provider, err := New(Options{Model: model})
+					require.NoError(t, err)
+					return provider
+				},
+				Requires: []string{"INWORLD_API_KEY"},
+				// Ending the turn and the stream makes the server transcribe what it was holding.
+				SettlesOnClose: true,
+			}})
+		})
+	}
 }
 
 // TestKeytermsAreAcceptedByTheSession covers the custom vocabulary, which this API calls
 // prompts. The gateway refuses a malformed term outright rather than ignoring it, so a
 // transcript coming back at all is the assertion.
 func (s *InworldIntegrationSuite) TestKeytermsAreAcceptedByTheSession() {
-	provider, err := New(Options{Keyterms: []string{"Mia"}})
+	provider, err := New(Options{Model: s.model, Keyterms: []string{"Mia"}})
 	s.Require().NoError(err)
 	s.Start(provider)
 	defer s.Hangup(provider)
@@ -49,6 +56,7 @@ func (s *InworldIntegrationSuite) TestKeytermsAreAcceptedByTheSession() {
 // wants before acting on that. Moving both must not cost the end of what was said.
 func (s *InworldIntegrationSuite) TestATighterTurnBoundaryStillSettlesTheSameTurn() {
 	provider, err := New(Options{
+		Model:                        s.model,
 		EndOfTurnConfidenceThreshold: 0.7,
 		MinEndOfTurnSilenceMs:        480,
 	})
