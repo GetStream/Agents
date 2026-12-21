@@ -402,6 +402,44 @@ func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
 	s.True(strings.HasPrefix(text, strings.Join(items[:len(items)-1], "")+strings.TrimSuffix(last, cutMarker)))
 }
 
+// TestAPromptKeepsTheCallersStopForTheReplyThatAnswersThem: an app may prompt between the
+// caller's stop and the reply Meta gives them, and that reply still times the caller's wait.
+func (s *MuseSocketSuite) TestAPromptKeepsTheCallersStopForTheReplyThatAnswersThem() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"input_audio_buffer.speech_stopped","event_id":"e1","message":{"type":"input_audio_buffer.speech_stopped","item_id":"i1"}}`)))
+	for event := range provider.Events() {
+		if _, ok := event.(sts.SpeechStopped); ok {
+			break
+		}
+	}
+	// The wait is at least this long, where a stop the Prompt cleared reports 0.
+	time.Sleep(2 * time.Millisecond)
+	s.Require().NoError(provider.Prompt("Tell the caller you are checking."))
+	for _, frame := range []string{
+		`{"type":"response.created","event_id":"e2","message":{"type":"response.created","response":{"id":"r1"}}}`,
+		`{"type":"response.output_audio.delta","event_id":"e3","message":{"type":"response.output_audio.delta","response_id":"r1","delta":"AAAAAA=="}}`,
+		`{"type":"response.done","event_id":"e4","message":{"type":"response.done","response":{"id":"r1","status":"completed"}}}`,
+	} {
+		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(frame)))
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-provider.Events():
+			if complete, ok := event.(sts.ResponseComplete); ok {
+				s.GreaterOrEqual(complete.TimeToFirstByteMs, 2.0)
+				return
+			}
+		case <-deadline:
+			s.FailNow("the reply was never settled")
+		}
+	}
+}
+
 // TestARefusedEventReachesTheCallerWithMetasCode: Meta refuses an event with an error frame
 // that names no event of ours and keeps the session open, so the refusal is reported as it
 // comes rather than dropped.

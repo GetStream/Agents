@@ -216,7 +216,7 @@ func (s *MuseSuite) TestAReplyAfterABlockedTurnMeasuresNoTimeToFirstByte() {
 	provider := s.provider(Options{})
 	s.handle(provider,
 		`{"type":"input_audio_buffer.speech_stopped","event_id":"e1","message":{"type":"input_audio_buffer.speech_stopped","item_id":"i1"}}`)
-	// A stale stop would then time the reply at a millisecond or more, not at a few microseconds.
+	// A stale stop would then time the reply at 2 ms or more, where a cleared one reports 0.
 	time.Sleep(2 * time.Millisecond)
 	events := s.handle(provider,
 		`{"type":"safety_violation","event_id":"e2","message":{"type":"safety_violation","violation_type":"PROMPT"}}`,
