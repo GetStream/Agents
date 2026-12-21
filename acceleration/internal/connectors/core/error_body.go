@@ -260,7 +260,7 @@ func redactionFromMax(found []string, maxLen int) redaction {
 			return r[idx].text
 		}
 		if formIdx == nil {
-			formIdx = make(map[string]int, min(max(24, len(entries)*8), 4096))
+			formIdx = make(map[string]int, max(24, min(len(entries), 512)*8))
 		}
 		if charge {
 			derivedBytes += formCost(form)
