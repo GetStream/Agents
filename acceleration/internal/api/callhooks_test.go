@@ -1076,6 +1076,23 @@ func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberIsNotDispatched() {
 	s.nothingReaches(worker.Calls(), "a detached number was answered")
 }
 
+func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberOnTheCustomersOwnTrunkIsEnded() {
+	// The carrier keeps the line's password after a detach, so nothing stops its callers.
+	s.answerable()
+	s.numberVendor = "sip_trunk"
+	s.hold("default", s.callID)
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "sip_trunk"}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.Detach(s.e164)
+	}))
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.True(s.refused(), "a caller of a detached number is left in a call nobody answers")
+	_, live := s.router.sessions.Get(s.callID, session.Owner{CustomerID: s.customerID()})
+	s.False(live)
+}
+
 func (s *CallHooksSuite) TestATamperedCallEventIsRefused() {
 	body := s.arriving("default:" + s.callID)
 	signature := sign(body, suiteStreamSecret)

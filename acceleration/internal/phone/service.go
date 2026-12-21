@@ -970,6 +970,11 @@ type Attached struct {
 	Bridge  Bridge
 }
 
+// LogValue logs the bridge without its password, as Bridge.LogValue does.
+func (a Attached) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("trunk", a.TrunkID), slog.String("route", a.RouteID), slog.Any("bridge", a.Bridge))
+}
+
 // NumberKey is the custom field an inbound call carries the number it rang under, which is
 // how the call that arrives is traced back to the number: its name is the session's.
 const NumberKey = "phone_number"
@@ -1096,7 +1101,9 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 			}
 			return attached, nil
 		}
-		if !errors.Is(err, store.ErrNoStoredBridge) {
+		// A number on the customer's own trunk is never given a trunk of its own, whose rule
+		// would let the carrier that holds its password name the call.
+		if !errors.Is(err, store.ErrNoStoredBridge) || held.Vendor == SIPTrunkVendor {
 			return Attached{}, stack.Wrap(err)
 		}
 		// Attached before its trunk's password was kept, so its trunk cannot be shared: it is

@@ -3,9 +3,12 @@ package phone
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -16,6 +19,22 @@ import (
 // vendor named in the call id header, or, for a caller with none, a fresh call of their own.
 // Stream refuses the leg when the template is written as {{#if}}…{{else}}{{uuid}}{{/if}}.
 const lineCallTemplate = "{{x_stream_call_id}}{{#unless x_stream_call_id}}{{uuid}}{{/unless}}"
+
+// callTemplate is lineCallTemplate read from the header, as Stream names a header for a
+// template: lower case, with "_" for "-". Empty is lineCallTemplate.
+func callTemplate(header string) string {
+	if header == "" {
+		return lineCallTemplate
+	}
+	name := strings.ReplaceAll(strings.ToLower(header), "-", "_")
+	return "{{" + name + "}}{{#unless " + name + "}}{{uuid}}{{/unless}}"
+}
+
+// newCallIDHeader is a header name nobody can guess, for a line whose password a customer's
+// carrier is given: a leg that does not send it lands in a new call of its own.
+func newCallIDHeader() string {
+	return "X-Line-" + rand.Text()
+}
 
 // trunkCapacity is how many numbers Stream lets one trunk have.
 const trunkCapacity = 50
@@ -41,6 +60,11 @@ type TrunkLine struct {
 	RouteID string
 	// Bridge is the trunk's address for the number, with its password opened.
 	Bridge Bridge
+}
+
+// LogValue logs the bridge without its password, as Bridge.LogValue does.
+func (l TrunkLine) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("trunk", l.TrunkID), slog.String("route", l.RouteID), slog.Any("bridge", l.Bridge))
 }
 
 // line puts a held number on a trunk it shares with the customer's other numbers of the
@@ -79,6 +103,13 @@ func (s *Service) lineOnce(ctx context.Context, stream *Stream, pin int64, held 
 		trunks, err := tx.Trunks()
 		if err != nil {
 			return err
+		}
+		// A customer's carrier gets the password of a line on its own trunk, so no rule on such
+		// a line may let the sender name the call.
+		if held.Vendor == SIPTrunkVendor {
+			if trunks, err = s.hideCallIDHeaders(ctx, stream, tx, trunks); err != nil {
+				return err
+			}
 		}
 		joined = &joining{e164: held.E164}
 		if held.StreamTrunkID != "" {
@@ -191,6 +222,10 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 			return TrunkLine{}, err
 		}
 		joined.trunkID = id
+		var header string
+		if held.Vendor == SIPTrunkVendor {
+			header = newCallIDHeader()
+		}
 		sealed, err := s.sealTrunkPassword(ctx, held.CustomerID, id, bridge.Password, trunkAAD(held.CustomerID, id))
 		if err != nil {
 			return TrunkLine{}, stack.Wrap(fmt.Errorf("phone: seal the password of trunk %s: %w", id, err))
@@ -199,7 +234,7 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 		trunk = store.StreamTrunk{
 			ID: id, Numbers: []string{held.E164}, BridgeURI: bridge.URI, BridgeUsername: bridge.Username,
 			BridgePasswordSealed: sealed.Blob, BridgePasswordKEKVersion: sealed.KEKVersion,
-			BridgePasswordDataKeyVersion: sealed.DataKeyVersion,
+			BridgePasswordDataKeyVersion: sealed.DataKeyVersion, CallIDHeader: header,
 		}
 	}
 
@@ -207,7 +242,7 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 		Name:          "phone-" + held.E164,
 		TrunkIDs:      []string{trunk.ID},
 		CalledNumbers: []string{held.E164},
-		CallID:        lineCallTemplate,
+		CallID:        callTemplate(trunk.CallIDHeader),
 		CallType:      defaultCallType,
 		Custom:        map[string]string{NumberKey: held.E164},
 	})
@@ -216,7 +251,8 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 	}
 	joined.routeID = routeID
 
-	bridge, err := Bridge{URI: trunk.BridgeURI, Username: trunk.BridgeUsername, Password: password}.WithNumber(held.E164)
+	bridge, err := Bridge{URI: trunk.BridgeURI, Username: trunk.BridgeUsername, Password: password,
+		CallIDHeader: trunk.CallIDHeader}.WithNumber(held.E164)
 	if err != nil {
 		return TrunkLine{}, err
 	}
@@ -227,6 +263,45 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 		return TrunkLine{}, err
 	}
 	return TrunkLine{TrunkID: trunk.ID, RouteID: routeID, Bridge: bridge}, nil
+}
+
+// hideCallIDHeaders gives each trunk that has none a header name of its own, and has the
+// rule of every number on it read the call id from that header only. A rule Stream no longer
+// has is skipped: the number's next line makes it again.
+func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) ([]store.StreamTrunk, error) {
+	trunks = slices.Clone(trunks)
+	for i, trunk := range trunks {
+		if trunk.CallIDHeader != "" || trunk.Own {
+			continue
+		}
+		header := newCallIDHeader()
+		for _, e164 := range trunk.Numbers {
+			number, err := tx.Number(e164)
+			if err != nil {
+				return nil, err
+			}
+			if number.StreamRouteID == "" {
+				continue
+			}
+			err = stream.UpdateRoute(ctx, number.StreamRouteID, Route{
+				Name:          "phone-" + e164,
+				TrunkIDs:      []string{trunk.ID},
+				CalledNumbers: []string{e164},
+				CallID:        callTemplate(header),
+				CallType:      cmp.Or(number.StreamCallType, defaultCallType),
+				Custom:        map[string]string{NumberKey: e164},
+			})
+			if err != nil && !notFound(err) {
+				return nil, err
+			}
+		}
+		trunk.CallIDHeader = header
+		if err := tx.UpsertTrunk(trunk); err != nil {
+			return nil, err
+		}
+		trunks[i] = trunk
+	}
+	return trunks, nil
 }
 
 // forgetLostTrunk drops the row of a shared trunk Stream no longer has, so the number
@@ -450,7 +525,8 @@ func (s *Service) lineOn(ctx context.Context, trunk store.StreamTrunk, e164, rou
 	}
 	s.resealStoredTrunkPassword(ctx, trunk.CustomerID, trunk.ID, password, trunk.BridgePasswordSealed,
 		trunk.BridgePasswordKEKVersion, trunk.BridgePasswordDataKeyVersion, trunkAAD(trunk.CustomerID, trunk.ID))
-	bridge, err := Bridge{URI: trunk.BridgeURI, Username: trunk.BridgeUsername, Password: password}.WithNumber(e164)
+	bridge, err := Bridge{URI: trunk.BridgeURI, Username: trunk.BridgeUsername, Password: password,
+		CallIDHeader: trunk.CallIDHeader}.WithNumber(e164)
 	if err != nil {
 		return TrunkLine{}, err
 	}

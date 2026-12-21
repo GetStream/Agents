@@ -11,6 +11,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // SIPTrunksSuite covers customers' own SIP trunks over HTTP. Every test makes its own app,
@@ -25,8 +29,29 @@ func TestSIPTrunksSuite(t *testing.T) {
 
 func (s *SIPTrunksSuite) SetupSuite() {
 	s.phoneOnChat = true
+	config, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	for i, vendor := range config.Vendors {
+		if vendor.Vendor == inboundOnlyVendor {
+			config.Vendors[i].Credentials, config.Vendors[i].Implemented = nil, true
+		}
+	}
+	registry := vendors.Registry(config)
+	registry.Register(inboundOnlyVendor, func() (phone.Provider, error) { return inboundOnly{}, nil })
+	s.phoneVendors = registry
 	s.RouterSuite.SetupSuite()
 }
+
+// inboundOnlyVendor is a vendor the router declares and the suite stands in for with
+// inboundOnly, so a number bought from a vendor can be attached without reaching one.
+const inboundOnlyVendor = "bics"
+
+// inboundOnly takes every number it is told to send to a bridge. The suite calls nothing else
+// of it.
+type inboundOnly struct{ phone.Provider }
+
+func (inboundOnly) ConfigureInbound(context.Context, phone.Inbound) error { return nil }
+func (inboundOnly) Vendor() string                                        { return inboundOnlyVendor }
 
 func (s *SIPTrunksSuite) SetupTest() {
 	s.useApp(s.data.createApp())
@@ -287,6 +312,20 @@ func (s *SIPTrunksSuite) TestTheTrunkPasswordOfANumberIsGivenOnlyByTheAttachThat
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil, &again))
 	s.Equal(attached.SipUri, again.SipUri)
 	s.Equal(attached.SipUsername, again.SipUsername)
+}
+
+func (s *SIPTrunksSuite) TestABoughtNumberIsAttachedWithoutTheTrunkCredentials() {
+	number := e164()
+	s.Require().NoError(s.store.PhoneNumbers.Insert(context.Background(), &store.PhoneNumber{
+		E164: number, Vendor: inboundOnlyVendor, Country: "US", CustomerID: s.customerID(), PurchasedAt: time.Now().UTC(),
+	}))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/phone/numbers/"+number+"/attach", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.Contains(string(payload), `"sip_uri"`)
+	s.NotContains(string(payload), "sip_username", "the vendor is given the trunk, never the customer")
+	s.NotContains(string(payload), "sip_password", "the vendor is given the trunk, never the customer")
 }
 
 func (s *SIPTrunksSuite) TestAnAttachedTrunkNumberCanBeAnsweredByAnAgent() {

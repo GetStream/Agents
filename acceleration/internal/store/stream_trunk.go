@@ -39,8 +39,12 @@ type StreamTrunk struct {
 	// Own is a trunk made for its one number, before trunks were shared or without a key to
 	// seal a shared one's password. Its password is sealed to the number, no other number
 	// joins it, and a line adopts it into the group as a shared one.
-	Own       bool      `bun:"own,notnull"`
-	CreatedAt time.Time `bun:"created_at,nullzero,notnull,default:current_timestamp"`
+	Own bool `bun:"own,notnull"`
+	// CallIDHeader is the SIP header the rules of the trunk's numbers read the call id from.
+	// Empty is X-Stream-Call-Id, which every sender can set: a trunk whose password is given to
+	// a customer's carrier has a name only the router knows, so the carrier cannot name a call.
+	CallIDHeader string    `bun:"call_id_header,notnull"`
+	CreatedAt    time.Time `bun:"created_at,nullzero,notnull,default:current_timestamp"`
 }
 
 // Validate refuses a trunk the table would refuse.
@@ -195,6 +199,8 @@ func (t *TrunkGroupTx) UpsertTrunk(trunk StreamTrunk) error {
 		Set("bridge_password_kek_version = EXCLUDED.bridge_password_kek_version").
 		Set("bridge_password_data_key_version = EXCLUDED.bridge_password_data_key_version").
 		Set("own = EXCLUDED.own").
+		// A save that names no header keeps the stored one, since the rules at Stream read it.
+		Set("call_id_header = COALESCE(NULLIF(EXCLUDED.call_id_header, ''), st.call_id_header)").
 		Where("st.customer_id = EXCLUDED.customer_id").
 		Where("st.vendor = EXCLUDED.vendor").
 		Where("st.stream_app_pk IS NOT DISTINCT FROM EXCLUDED.stream_app_pk").

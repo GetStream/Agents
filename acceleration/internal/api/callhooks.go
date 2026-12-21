@@ -230,6 +230,18 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 			return true
 		}
 		number, err = s.store.NumberRungInApp(r.Context(), origin.scope(), rung)
+		// A number on the customer's own trunk keeps its line after a detach, for its calls out,
+		// and the customer's carrier can still send calls to it, so such a call is ended rather
+		// than left with nobody answering.
+		if err != nil {
+			if detached, lookup := s.store.DetachedOwnTrunkNumberInApp(r.Context(), origin.scope(), rung); lookup == nil {
+				noteRefusal(w, errNumberNotAttached.Code)
+				s.refuseArrivingCall(r.Context(), detached, callType, callID, event.SessionID,
+					"refused an arriving call to a number on the customer's own trunk that is not attached",
+					"call", event.CallCid, "app_id", detached.CustomerID, "number", detached.E164)
+				return true
+			}
+		}
 	} else {
 		number, err = s.store.NumberByCallInApp(r.Context(), origin.scope(), callType, callID)
 	}

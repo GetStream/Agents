@@ -123,6 +123,25 @@ func (s *Store) NumberRungInApp(ctx context.Context, scope AppScope, e164 string
 	return PhoneNumber{}, ErrAmbiguousHook
 }
 
+// DetachedOwnTrunkNumberInApp is a number on a customer's own trunk that is lined in one app
+// but not attached. Its line takes calls from whoever holds the line's password, so a call
+// that rings it is not answered. It matches ErrNoNumber when the app has no such number.
+func (s *Store) DetachedOwnTrunkNumberInApp(ctx context.Context, scope AppScope, e164 string) (PhoneNumber, error) {
+	var held []PhoneNumber
+	if err := s.global.NewSelect().Model(&held).ColumnExpr("pn.*").
+		Where("e164 = ?", e164).Where("vendor = ?", sipTrunkVendor).Where("stream_trunk_id IS NOT NULL").
+		Where("attached_at IS NULL").Where("released_at IS NULL").ApplyQueryBuilder(scope.where).Limit(20).Scan(ctx); err != nil {
+		return PhoneNumber{}, fmt.Errorf("store: detached own-trunk number: %w", err)
+	}
+	switch customers(held, func(n PhoneNumber) string { return n.CustomerID }) {
+	case 0:
+		return PhoneNumber{}, numberNotHeld{fmt.Sprintf("store: no detached number %s on an own trunk", e164)}
+	case 1:
+		return held[0], nil
+	}
+	return PhoneNumber{}, ErrAmbiguousHook
+}
+
 // HeldCall is a call and the agent config its session ran under, empty for a call whose
 // session is gone.
 type HeldCall struct {
