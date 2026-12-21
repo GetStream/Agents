@@ -2356,6 +2356,7 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionWithUnreadableKeyStillDelet
 	lines := s.logged.lines(deleteTokenReadWarnLog, id)
 	s.Require().Len(lines, 1)
 	s.Contains(lines[0], "level=WARN")
+	s.Contains(lines[0], "app_id="+s.customerID())
 	s.Contains(lines[0], "error=")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil))
 }
