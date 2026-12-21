@@ -243,8 +243,9 @@ func (e singleWrapStub) Error() string { return e.msg }
 func (e singleWrapStub) Unwrap() error { return e.err }
 
 const (
-	http1BrokenPrefix       = "net/http: HTTP/1.x transport connection broken: "
-	malformedMIMELineReason = "malformed MIME header line"
+	http1BrokenPrefix          = "net/http: HTTP/1.x transport connection broken: "
+	malformedMIMEInitialReason = "malformed MIME header initial line"
+	malformedMIMELineReason    = "malformed MIME header line"
 )
 
 type LoggedErrorHostsSuite struct {
@@ -405,7 +406,7 @@ func (s *LoggedErrorHostsSuite) TestHTTP1MalformedHeadersAreOmittedFromLoggedErr
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 302 Found\r\nLocation: /path\x7f/secret-tok=1\r\nContent-Length: 0\r\n\r\n", malformedMIMELineReason, "secret-tok=1")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBadHeader secret-tok=2\r\nContent-Length: 0\r\n\r\n", "malformed MIME header: missing colon", "secret-tok=2")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBAD\x7fHEADER: secret-tok=3\r\nContent-Length: 0\r\n\r\n", malformedMIMELineReason, "secret-tok=3")
-	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\n Bad: secret-tok=4\r\nContent-Length: 0\r\n\r\n", "malformed MIME header initial line", "secret-tok=4")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\n Bad: secret-tok=4\r\nContent-Length: 0\r\n\r\n", malformedMIMEInitialReason, "secret-tok=4")
 }
 
 func (s *LoggedErrorHostsSuite) assertHTTP1HeaderOmitted(rawResponse, wantReason, secret string) {
@@ -518,4 +519,6 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header initial line: "malformed MIME header line: secret"`)}))
 	s.Equal("outer malformed MIME header: missing colon",
 		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header: missing colon: "malformed MIME header line: secret"`)}))
+	s.Equal(malformedMIMEInitialReason,
+		LoggedError(hostsLoggedStub{errors.New(`malformed MIME header initial line: "secret-tok=6; malformed MIME header line: x"`)}))
 }
