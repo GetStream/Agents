@@ -50,7 +50,7 @@ func TestUsesOverrideKeyAndBaseURL(t *testing.T) {
 }
 
 // askWithEffort sends one request naming effort to a model behind a fake Mistral, and returns
-// the reasoning_effort the request carried, empty when it carried none.
+// the reasoning_effort the request carried, absent when it carried none.
 func askWithEffort(t *testing.T, model, effort string) (string, error) {
 	t.Helper()
 	var sent string
