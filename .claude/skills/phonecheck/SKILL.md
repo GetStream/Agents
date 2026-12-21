@@ -117,6 +117,8 @@ bash -c 'set -a; . <env file>; set +a; python3 -I <scratchpad>/router-auth.py <a
 | buy | `POST /v1/phone/numbers` with `-H 'Content-Type: application/json' -d '{"vendor":"<v>","e164":"<n>","country":"US","tags":{"purpose":"phonecheck"}}'` | `.e164`, `.vendor`, `.monthly_cost_micros` |
 | attach | `-X POST /v1/phone/numbers/<n>/attach` with `-H 'Content-Type: application/json' -d '{}'` | `.trunk_id`, `.sip_uri` |
 | release | `-X DELETE /v1/phone/numbers/<n>` with `-o /dev/null -w '%{http_code}\n'`, no `jq` | `204` |
+| remove agent | `-X DELETE /v1/phone/numbers/<n>/agent` with `-o /dev/null -w '%{http_code}\n'`, no `jq`. Keep `/agent`: without it this is release | `204` |
+| set agent | `-X PUT /v1/phone/numbers/<n>/agent` with `-H 'Content-Type: application/json' -d '{"agent":"<agent name>"}'` | `.e164` |
 
 `monthly_cost_micros` is millionths of a dollar. An error is `{"error":{…}}`: keep
 `.error.code`, `.error.message`, as above.
@@ -186,9 +188,9 @@ Rules for these numbers:
   number bought this run.
 - A has an agent, and the router answers a number with an agent itself: it never sends that
   call to phonecheck's worker. So an inbound phonecheck test on A first removes A's agent with
-  `DELETE /v1/phone/numbers/<A>/agent` (see "Router numbers: the router's API"; A stays
-  attached). Write that in the state file before, and cleanup sets the agent back
-  (`getstream agents numbers connect <A> --agent phonecheck`).
+  "remove agent" (see "Router numbers: the router's API"; A stays attached). Write that and the
+  agent's name (`phonecheck`) in the state file before, and cleanup sets the agent back with
+  "set agent".
 - Only one number of the customer may be attached for an inbound test (see 1.5). A is that
   number; an inbound test on another number needs A's calls stopped first
   (`getstream agents numbers disconnect <A>`). Write that in the state file before, and cleanup
@@ -208,9 +210,11 @@ Rules for these numbers:
 One call from A to B, ended with `getstream agents calls end`. A works only on the router whose
 database holds it; on another router, use the agent number bought for the run (section 1, step 6)
 in place of A. Run the router behind your own public tunnel with `ROUTER_PUBLIC_URL` set to it,
-point the Stream app's call hook at the tunnel (`go run ./cmd/phone hooks -url <tunnel URL>`),
-and set up the CLI as "Twilio and the CLI on a local router" says. A's voice URL plays no part:
-an outbound call carries its own TwiML.
+point the Stream app's call hook at the tunnel as "Do" step 1 does
+(`go run ./cmd/phone hooks -url <tunnel URL>`, with the `.env`'s own `STREAM_API_KEY` and
+`STREAM_API_SECRET`, not the local key the CLI uses), and set up the CLI as "Twilio and the CLI on a local router" says. A's voice URL plays no part:
+an outbound call carries its own TwiML. The hook is app-wide: while it is up, the local router
+also gets the app's other call events. Write it in the state file; cleanup step 2 removes it.
 
 This places one billed call. Show it and wait for the human's yes, as Approve says.
 
@@ -235,16 +239,20 @@ Place one call only. If a step fails, stop, keep the outputs, and do not call ag
   sells a number only when that service runs and the organization has credit that is not trial
   credit. Trial credit cannot buy numbers. Without `ROUTER_USAGE_URL`, the router books nothing
   and the purchase goes ahead.
-- Start the usage service in the background, as the router is started:
+- Before you start the usage service, check that nothing listens on `:8070`:
+  `lsof -nP -iTCP:8070 -sTCP:LISTEN`. If something does (for example the compose stack's own
+  usage service), show it and ask; never record or stop that process. Otherwise start it in the
+  background, as the router is started:
   `bash -c 'set -o pipefail; set -a; . <env file>; set +a; cd acceleration && go run ./cmd/usage 2>&1 | tee -a <scratchpad>/usage.log'`.
   Once it listens, write its process id (`lsof -tiTCP:8070 -sTCP:LISTEN`) to the state file;
-  cleanup stops it. It listens on `:8070` and needs a `usage` database in the local Postgres. It reads `USAGE_POSTGRES_DSN` and
+  cleanup stops only that process. It listens on `:8070` and needs a `usage` database in the local Postgres. It reads `USAGE_POSTGRES_DSN` and
   `USAGE_INGEST_TOKEN` (the router's `ROUTER_USAGE_TOKEN` must match it), and its management
   API answers 404 unless `USAGE_MANAGE_KEY` is set.
 - To add credit to a local organization, call the usage service's management API:
   `POST /v1/manage/accounts/<organization id>/credits`, with the headers `X-Manage-Key`,
   `X-Stream-Actor-Id` and `Idempotency-Key`, and the body `{"kind":"grant","amount_micros":…}`.
-  The organization id is the first line `router keys create` prints (`organization  <id>`). Grant a few times the
+  The organization id is the first line `router keys create` prints (`organization  <id>`). Read
+  only that line, `sed -n 1p <scratchpad>/local-key.txt`, since the same file holds the secret. Grant a few times the
   `monthly_cost_micros` that the `search` request in "Router numbers: the router's API" returns
   (`getstream agents numbers search` shows it as PRICE): the router books more than that price when
   it buys.
@@ -253,7 +261,8 @@ Place one call only. If a step fails, stop, keep the outputs, and do not call ag
 - Make a local key for the app, with the app id the human gave (see the state file). The command
   prints the key and the secret once, so send its output straight to a file with mode 0600:
   `bash -c 'set -a; . <env file>; set +a; cd acceleration && umask 077 && go run ./cmd/router keys create --app-id <app id> > <scratchpad>/local-key.txt'`.
-  Read the key and the secret from that file into the environment, and never print them.
+  Read the key and the secret from that file into the environment, and never print them. Write
+  the file's path in the state file: cleanup deletes it.
 - In this mode the wizard's own requests to the router use `router-auth.py` with no argument
   (an HS256 token) and `?api_key=$STREAM_API_KEY` on the URL, with `STREAM_API_KEY` and
   `STREAM_API_SECRET` set to the local key and secret. A noauth token is refused.
@@ -352,7 +361,7 @@ Show ONE summary and wait for an explicit yes:
 - account changes: hooks pointed at a tunnel URL (app-wide: while it is up the local router
   also gets the Stream app's other call events; it gets no new-message events, since the router
   writes no message hook and Stream Chat delivers messages to its shard's router); any stale hook URL
-  to remove; numbers to attach; Twilio voice URLs to set; the Telnyx person app's voice URL,
+  to remove; numbers to attach; A's agent removed, or A disconnected; Twilio voice URLs to set; the Telnyx person app's voice URL,
   with the numbers on that app listed (it changes all of them);
 - for each person number whose voice setting is `other` (it points at some other app or
   webhook), say plainly: while the test runs, real calls to that number reach the test script
@@ -431,7 +440,8 @@ it lists, in reverse:
 
 1. Put back each voice URL, method and Telnyx `connection_id`. For the standing numbers, undo
    only what the state file lists: a disconnected A is connected again
-   (`getstream agents numbers connect <A> --agent phonecheck`), and B's voice URL goes back to
+   (`getstream agents numbers connect <A> --agent phonecheck`), an A whose agent was removed gets
+   it back ("set agent"), and B's voice URL goes back to
    its test script. A's voice URL stays on your tunnel (see "Standing test numbers").
 2. `go run ./cmd/phone hooks -remove <tunnel URL>`; check with `go run ./cmd/phone hooks` that it
    is gone.
@@ -448,7 +458,8 @@ it lists, in reverse:
    state file, then their background tasks. Check that nothing is left:
    `pgrep -x phonecheck`, `pgrep -f 'cloudflared tunnel --url http://localhost:8080'`,
    `lsof -tiTCP:8080 -sTCP:LISTEN` and, if the usage service ran, `lsof -tiTCP:8070 -sTCP:LISTEN`
-   each print nothing.
+   each print nothing. If the state file lists a local key file, delete it (`rm <scratchpad>/local-key.txt`):
+   it holds a live secret.
 
 If a run was killed hard, a call may still be up and the state file says what is left to undo;
 tell the human its path.
