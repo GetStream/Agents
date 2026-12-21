@@ -305,22 +305,24 @@ func (s *Service) storeCallIDHeaders(ctx context.Context, group store.TrunkGroup
 	})
 }
 
-// hideCallIDHeaders gives each shared trunk without a call id header a random one. It then
-// updates every rule of the group that is not recorded as reading its trunk's header, such as
-// one an older router made. A missing rule is skipped: nothing in a line makes it again.
+// errHeaderlessTrunk is hideCallIDHeaders' error for a shared trunk of a hidden group that has no
+// call id header.
+var errHeaderlessTrunk = errors.New("a shared trunk of the group has no call id header")
+
+// hideCallIDHeaders updates every rule of the group that is not recorded as reading its trunk's
+// call id header, such as one an older router made. A missing rule is skipped: nothing in a line
+// makes it again.
 func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) ([]store.StreamTrunk, error) {
-	trunks = slices.Clone(trunks)
 	headers := make(map[string]string, len(trunks))
-	for i, trunk := range trunks {
+	for _, trunk := range trunks {
 		if trunk.Own {
 			continue
 		}
+		// A trunk an older router made since storeCallIDHeaders ran has no header. Storing one here,
+		// beside the rule updates, would roll back with them, so the line fails and the next line
+		// stores it first.
 		if trunk.CallIDHeader == "" {
-			trunk.CallIDHeader = newCallIDHeader()
-			if err := tx.UpsertTrunk(trunk); err != nil {
-				return nil, err
-			}
-			trunks[i] = trunk
+			return nil, stack.Wrap(fmt.Errorf("phone: trunk %s has no call id header yet: %w", trunk.ID, errHeaderlessTrunk))
 		}
 		headers[trunk.ID] = trunk.CallIDHeader
 	}

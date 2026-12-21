@@ -1120,7 +1120,7 @@ func (s *CallHooksSuite) TestADetachedOwnTrunkNumberIsNotDispatchedToTheCustomer
 	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
 
 	s.nothingReaches(worker.Calls(), "a detached own-trunk number was answered")
-	s.Contains(s.thisTest(), "not attached")
+	s.Contains(s.thisTest(), "refused an arriving call to a number on the customer's own trunk that is not attached")
 }
 
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedBoughtNumberIsNotEnded() {

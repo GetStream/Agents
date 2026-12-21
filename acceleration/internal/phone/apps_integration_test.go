@@ -1621,7 +1621,7 @@ func (s *AppsSuite) olderLine() (trunkCall, string, string, string) {
 			CallID: lineCallTemplate, CallType: callType, Custom: map[string]string{NumberKey: e164},
 		}))
 		_, err = s.store.GlobalDB().ExecContext(s.ctx,
-			"UPDATE phone_numbers SET stream_call_type = ?, hidden_route_id = NULL WHERE id = ?", callType, held.ID)
+			"UPDATE phone_numbers SET stream_call_type = ? WHERE id = ?", callType, held.ID)
 		s.Require().NoError(err)
 	}
 	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE stream_trunks SET call_id_header = '' WHERE id = ?", trunks[0])
@@ -1730,6 +1730,124 @@ func (s *AppsSuite) TestHidingTheHeaderOfALineLeavesARuleWhoseTrunkRowIsGone() {
 	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, second)
 	s.Require().NoError(err)
 	s.Empty(held.HiddenRouteID)
+}
+
+// templateOf is the call id template of the rule.
+func (s *AppsSuite) templateOf(routeID string) string {
+	template, _ := s.deployment.Rule(routeID)["direct_routing_configs"].(map[string]any)["call_id"].(string)
+	return template
+}
+
+// routeWrites counts the updates of routing rules the deployment's app was sent.
+func (s *AppsSuite) routeWrites() (puts int) {
+	for _, request := range s.deployment.Requests(s.deployment.Key) {
+		if request.Method == http.MethodPut && strings.Contains(request.Path, "inbound_routing_rules") {
+			puts++
+		}
+	}
+	return puts
+}
+
+// hiddenGroup is two own-trunk numbers of the customer on one trunk, the first attached and the
+// second lined by a call out, and the trunk's call id header.
+func (s *AppsSuite) hiddenGroup() (call trunkCall, first, second, trunkID, header string) {
+	call = s.dialsTrunks(StreamLegShared)
+	first, second = aNumber(), aNumber()
+	for _, e164 := range []string{first, second} {
+		s.Require().NoError(s.addOnATrunk(call, s.customer, e164))
+	}
+	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
+	s.Require().NoError(err)
+	_, err = call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: second, To: "+15550001111"})
+	s.Require().NoError(err)
+	trunks := s.deployment.Trunks()
+	s.Require().Len(trunks, 1)
+	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, trunks[0])
+	s.Require().NoError(err)
+	s.Require().NotEmpty(trunk.CallIDHeader)
+	return call, first, second, trunks[0], trunk.CallIDHeader
+}
+
+func (s *AppsSuite) TestANumberThatJoinedAHiddenGroupIsNotRewrittenByTheNextLine() {
+	call, first, _, _, _ := s.hiddenGroup()
+	before := s.routeWrites()
+
+	_, err := call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: first, To: "+15550001111"})
+
+	s.Require().NoError(err)
+	s.Equal(before, s.routeWrites(), "a rule recorded as hidden is not sent to Stream again")
+}
+
+func (s *AppsSuite) TestAVendorNumbersAttachKeepsItsRuleOnXStreamCallID() {
+	s.sealed()
+
+	attached, err := s.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: s.e164})
+
+	s.Require().NoError(err)
+	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, attached.TrunkID)
+	s.Require().NoError(err)
+	s.Empty(trunk.CallIDHeader, "a vendor's trunk sends the call id in the x-stream-call-id URI parameter, which Stream reads as X-Stream-Call-Id")
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, s.e164)
+	s.Require().NoError(err)
+	s.Equal(lineCallTemplate, s.templateOf(held.StreamRouteID))
+	s.Empty(held.HiddenRouteID)
+}
+
+func (s *AppsSuite) TestASecondCallOutOfAGroupNeverAttachedStillSendsXStreamCallID() {
+	call := s.dialsTrunks(StreamLegShared)
+	number := aNumber()
+	s.Require().NoError(s.addOnATrunk(call, s.customer, number))
+	for range 2 {
+		_, err := call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: number, To: "+15550001111"})
+		s.Require().NoError(err)
+	}
+
+	trunks := s.deployment.Trunks()
+	s.Require().Len(trunks, 1)
+	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, trunks[0])
+	s.Require().NoError(err)
+	s.Empty(trunk.CallIDHeader, "no carrier holds this line's password")
+	s.Empty(call.vendor.dialed.Bridge.CallIDHeader)
+	s.Equal(lineCallTemplate, s.templateOf(s.routeOf(number)))
+}
+
+func (s *AppsSuite) TestANumberWhoseTrunkIsLostJoinsANewTrunkWithAHiddenHeader() {
+	call, first, second, trunkID, _ := s.hiddenGroup()
+	stream := NewStreamFromClient(s.deployment.Client)
+	for _, e164 := range []string{first, second} {
+		s.Require().NoError(stream.DeleteRoute(s.ctx, s.routeOf(e164)))
+	}
+	s.Require().NoError(stream.DeleteTrunk(s.ctx, trunkID))
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "DELETE FROM stream_trunks WHERE id = ?", trunkID)
+	s.Require().NoError(err)
+
+	again, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: second})
+
+	s.Require().NoError(err)
+	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, again.TrunkID)
+	s.Require().NoError(err)
+	s.NotEmpty(trunk.CallIDHeader)
+	s.ruleReadsTheCallIDFrom(s.routeOf(second), trunk.CallIDHeader)
+}
+
+func (s *AppsSuite) TestALineOfAHiddenGroupFailsOnATrunkThatHasNoHeaderYet() {
+	call, _, second, trunkID, _ := s.hiddenGroup()
+	// What a trunk an older router made between the two steps of a line looks like.
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE stream_trunks SET call_id_header = '' WHERE id = ?", trunkID)
+	s.Require().NoError(err)
+	group := store.TrunkGroup{CustomerID: s.customer, Vendor: SIPTrunkVendor}
+	stream := NewStreamFromClient(s.deployment.Client)
+	before := s.templateOf(s.routeOf(second))
+
+	err = s.store.StreamTrunks.InGroup(s.ctx, group, func(ctx context.Context, tx *store.TrunkGroupTx) error {
+		trunks, err := tx.Trunks()
+		s.Require().NoError(err)
+		_, err = call.service.hideCallIDHeaders(ctx, stream, tx, trunks)
+		return err
+	})
+
+	s.ErrorIs(err, errHeaderlessTrunk, "a header stored beside the rule updates rolls back with them")
+	s.Equal(before, s.templateOf(s.routeOf(second)))
 }
 
 func (s *AppsSuite) TestEveryCustomersLineHasACallIDHeaderOfItsOwn() {
