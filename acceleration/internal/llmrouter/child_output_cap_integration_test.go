@@ -58,12 +58,19 @@ var tinyRoomPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputToke
 // reply is admitted and its hedge is asked.
 var cheapPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 1}
 
+const (
+	// refusedCode is the code of the 404 a refusing vendor answers with.
+	refusedCode = "model_not_found"
+	// noOtherModel is what the router answers when no fallback is left to ask.
+	noOtherModel = "no other model is available"
+)
+
 // refusing is a vendor that answers every request with a 404, so a session on it fails over.
 func refusing(t *testing.T) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":{"message":"no","type":"invalid_request_error","code":"model_not_found"}}`))
+		_, _ = w.Write([]byte(`{"error":{"message":"no","type":"invalid_request_error","code":"` + refusedCode + `"}}`))
 	}))
 	t.Cleanup(server.Close)
 	return server
@@ -495,8 +502,8 @@ func TestAClaudeFallbackWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T)
 func TestAFallbackWithNoRoomLeavesTheSessionsOwnFailureAsTheAnswer(t *testing.T) {
 	_, _, err := fallbackOutOfRoom(t)
 
-	require.ErrorContains(t, err, "model_not_found", "the failure of the model that was asked")
-	require.ErrorContains(t, err, "no other model is available")
+	require.ErrorContains(t, err, refusedCode, "the failure of the model that was asked")
+	require.ErrorContains(t, err, noOtherModel)
 	require.NotErrorIs(t, err, policy.ErrSystemLimit)
 }
 
@@ -508,7 +515,7 @@ func TestAGPTFallbackWithFewerThanItsMinimumOutputTokensAffordableIsNotAsked(t *
 
 	_, err := askedForAnswer(t, session, llm.ResponseParams{})
 
-	require.ErrorContains(t, err, "no other model is available")
+	require.ErrorContains(t, err, noOtherModel)
 	require.Empty(t, responses.sentCaps(), "the 10 tokens the cap pays for are fewer than GPT takes")
 }
 
@@ -552,7 +559,7 @@ func TestAHedgeWithNoRoomLeavesTheOriginalsFailureAsTheAnswer(t *testing.T) {
 
 	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose})
 
-	require.ErrorContains(t, err, "model_not_found", "the failure of the original")
+	require.ErrorContains(t, err, refusedCode, "the failure of the original")
 	require.NotErrorIs(t, err, policy.ErrSystemLimit)
 	require.Empty(t, claudeVendor.sentCaps())
 }
