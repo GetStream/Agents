@@ -1100,8 +1100,9 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		needsClientLock = oauth2code.UsesCustomerClient(sealed.State) || (isCustom && definition.Manifest.RevokeOnDelete) ||
 			(len(connection.CredentialsSealed) > 0 && connection.Client.Registration == core.ClientCustomer)
 		if !needsClientLock && isCustom && len(connection.CredentialsSealed) > 0 && connection.DefinitionRevision != sealed.DefinitionRevision {
-			// A reconnect leaving a revoke_on_delete revision still revokes the old grant, so it
-			// holds lock 846 to block forced connector deletes.
+			// We check the stored connection revision read before the lock here. We hold OAuth
+			// client lock 846 when it differs because reconnecting off a revoke_on_delete revision
+			// still revokes the old grant.
 			previousDef, prevErr := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
 			if prevErr != nil {
 				switch {
@@ -1110,7 +1111,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 						"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID,
 						"revision", connection.DefinitionRevision, "error", prevErr)
 				case errors.Is(prevErr, context.Canceled):
-					// The caller disconnected, so stop quietly without logging an error.
+					// We stop quietly without logging an error because the caller disconnected.
 				default:
 					s.logger.ErrorContext(ctx, consentPrevDefinitionReadLog,
 						"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID,
@@ -1129,8 +1130,8 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		if outcome == consentConnected && previous.Credentials.Scheme != "" &&
 			(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
 			!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
-			// We revoke the replaced grant here (before lock 846 releases) so a forced connector
-			// delete cannot drop its definition revision first.
+			// We revoke the replaced grant before releasing OAuth client lock 846 because a forced
+			// connector delete can drop that grant's definition revision first.
 			s.revokeAtProvider(ctx, connection, previous, "reconnect")
 		}
 	}
@@ -1168,7 +1169,8 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	if outcome != consentConnected {
 		return outcome
 	}
-	// Release lock 846 before reconciling subscriptions so a delete does not wait on them.
+	// We release OAuth client lock 846 before reconciling subscriptions because a connector delete
+	// does not need to wait on them.
 	s.reconcileMCPEvents(ctx, row.CustomerID, row.ConnectionID, sealed.ConnectorID)
 	return consentConnected
 }

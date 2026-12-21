@@ -477,8 +477,8 @@ func (s *Server) getConnection(ctx context.Context, request *connectionRequest) 
 		toConnectionClient(connection.Client), toLastValidation(connection))}, nil
 }
 
-// deleteTokenReadWarnLog is logged when deleteConnection falls back to deleting a row after
-// reading its tokens fails before the credentials callback runs.
+// deleteTokenReadWarnLog warns operators that deleteConnection removed a connection without
+// revoking its tokens because an unavailable key blocked reading them before the callback ran.
 const deleteTokenReadWarnLog = "could not read a connection's tokens before its delete"
 
 // errConnectionDeleted tells pgsealed to skip stale-key rewraps and data-key reseals after
@@ -502,8 +502,8 @@ func (s *Server) deleteConnection(ctx context.Context, request *deleteConnection
 	// Unforced, the store locks the connection and then checks for a binding in the statement
 	// that deletes. A config save locks the connections it binds while it writes, so of a
 	// bind and a delete one always waits for the other and sees it.
-	// We read tokens and delete the row under credential lock 839 so a consent finishing at the
-	// same time cannot commit fresh credentials after our read.
+	// We read tokens and delete the row under credential lock 839 because an in-flight consent can
+	// commit credentials after our read.
 	if s.credentials == nil {
 		err = deleteRow()
 	} else {

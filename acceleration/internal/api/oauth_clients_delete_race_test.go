@@ -2196,8 +2196,8 @@ func (s *AuthorizationsSuite) TestDeletingAPendingConnectionAfterConcurrentConse
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
 	awaitWithin(s, tokenEntered, "consent did not finish /token exchange")
 
-	// Let deleteConnection read the pending row first, then pause until consent commits its grant
-	// so deleteConnection enters lock 839 with empty pre-lock CredentialsSealed.
+	// We pause deleteConnection after reading the pending row until consent commits because we
+	// want deleteConnection to enter lock 839 with empty pre-lock CredentialsSealed.
 	s.afterSelectOnce(`FROM "connector_connections"`, func() {
 		unblockToken()
 		awaitWithin(s, recordEntered, "consent did not commit credentials before delete acquired lock 839")
@@ -2239,7 +2239,8 @@ func (s *AuthorizationsSuite) TestConsentRevokesNewlyMintedGrantWhenConnectionIs
 	unblockToken()
 	awaitWithin(s, revokeEntered, "consent did not revoke newly minted grant after delete")
 
-	// Forced connector delete must block on lock 846 until deleted_connection revoke completes.
+	// Forced connector delete must block on lock 846 until the deleted_connection revocation
+	// finishes because deleting early drops the connector definitions.
 	forcedDeleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() { forcedDeleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
 	s.awaitOAuthClientWaiter(connector)
@@ -2627,7 +2628,8 @@ func (s *AuthorizationsSuite) TestSameRevisionDCRReconnectWithoutRevokeOnDeleteS
 	reads := s.definitionReads.during(connector, func() {
 		s.connect(id)
 	})
-	// begin and completeConsent each read latest and sealed rev 1; no extra previous-revision read runs.
+	// We expect 4 definition reads because begin and completeConsent each read latest and rev 1
+	// without an extra previous-revision lookup.
 	s.Equal(int64(4), reads)
 }
 
@@ -2747,7 +2749,8 @@ func (s *AuthorizationsSuite) TestRev1ToRev2DCRReconnectErrorOrInvalidCodeSkipsP
 		dupCB.RawQuery = qDup.Encode()
 		s.Equal(s.landing(id, consentFailed), s.finishCallbackWithin(bDup, dupCB))
 	})
-	// Each callback reads latest + sealed rev 2 inside begin and completeConsent, never rev 1.
+	// We expect 8 reads because both callbacks read latest and rev 2 in begin and completeConsent
+	// and skip rev 1 on error or duplicate code.
 	s.Equal(int64(8), reads)
 }
 
