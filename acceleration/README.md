@@ -2871,6 +2871,14 @@ refusal.
 Each alert's Sentry message follows its name with a plain-words line of what it means and what to
 check first; the line is not in the fingerprint, so rewording it keeps the alert's Sentry issue.
 
+The router's metering loop also sends `connector_tool_changed` (warn) when a provider changes a tool of a
+built-in connector. A session or a validate finds such a tool when the provider lists it with another
+schema digest than the connection pinned or the config granted. The alert's item is the connector and the
+tool, such as `notion/notion-search`. Each item is sent at most once an hour per router.
+`router_connector_tool_changed_total{connector,tool}` counts every time a session or a validate finds one.
+A custom connector's tools are not counted, since the app's own server names them. Routing the alert to
+a person is a Sentry rule on the `usage_alert` tag, set up outside this repository.
+
 Each alerts loop, the router's two and the service's, adds to the counter
 `router_alert_holds_total{alert,level}` on its process's `/metrics` at every check (every 15 s),
 so a monitor outside Sentry can page on `level="page"`. A condition that holds adds 1 at a

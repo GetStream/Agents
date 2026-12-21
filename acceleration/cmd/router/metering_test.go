@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
@@ -103,4 +105,16 @@ func (s *RefusalAlertsSuite) TestAMem0RefusalAndARefusedKeySendNoAlertButAreStil
 	s.Equal(1.0, keypooltest.Refused(s.T(), keyVar, "quota_exceeded"), "the key's refusal is still counted")
 	s.NotContains(s.fingerprints(), "usage_mem0_refused:test:search/429")
 	s.NotContains(s.fingerprints(), "usage_key_refused:test:"+keyVar+"/quota_exceeded")
+}
+
+// TestAChangedBuiltInToolIsSentToSentry: the metering alerts the router starts include the
+// changed-tool alert, so a tool a session or a validate counts reaches Sentry.
+func (s *RefusalAlertsSuite) TestAChangedBuiltInToolIsSentToSentry() {
+	connector := "changed" + strings.ToLower(rand.Text())
+	stop := startMeteringAlerts(context.Background(), "router/test", "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	toolchanges.Count(connector, []string{"search"})
+	stop()
+
+	s.Contains(s.fingerprints(), "usage_connector_tool_changed:test:"+connector+"/search")
 }

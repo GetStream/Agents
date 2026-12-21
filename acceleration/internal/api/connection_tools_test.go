@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -1592,6 +1593,67 @@ func (s *ConnectionToolsSuite) TestAGrantLackingAScopeIsReportedBeforeAChangedTo
 	s.Equal(validationNeedsScopes, string(validation.Status))
 	s.Equal(codeScopeRequired, validation.Code)
 	s.Empty(validation.ChangedTools)
+}
+
+// TestAValidateCountsEachChangedToolOfABuiltIn: the provider lists echo and fail at another
+// digest than their pins, so each is counted for the built-in's alert, and the validate answers
+// as it does for a custom connector.
+func (s *ConnectionToolsSuite) TestAValidateCountsEachChangedToolOfABuiltIn() {
+	id := s.builtInConnected()
+	s.pin(id, map[string]string{"fail": "pinned-before-it-changed", "echo": "pinned-before-it-changed"})
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsReapproval, string(validation.Status))
+	s.Equal(codeToolSchemaChanged, validation.Code)
+	s.Equal([]string{"echo", "fail"}, validation.ChangedTools)
+	s.Equal(map[string]map[string]any{
+		s.builtinID + "/echo": {"value": 1.0, "increase": 1.0},
+		s.builtinID + "/fail": {"value": 1.0, "increase": 1.0},
+	}, toolChangesOf(s.builtinID))
+}
+
+// TestAValidateCountsNoToolThatDidNotChange: echo is pinned at the digest the provider lists,
+// and the provider does not list gone, so neither is a change to review.
+func (s *ConnectionToolsSuite) TestAValidateCountsNoToolThatDidNotChange() {
+	id := s.builtInConnected()
+	s.validate(id)
+	s.pin(id, map[string]string{"echo": s.listedDigests(id)["echo"], "gone": "pinned-when-it-was-listed"})
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.ChangedTools)
+	s.Empty(toolChangesOf(s.builtinID))
+}
+
+func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfACustomConnector() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+
+	validation := s.validate(id)
+
+	s.Equal([]string{"echo"}, validation.ChangedTools)
+	s.Empty(toolChangesOf(s.get(id).ConnectorID))
+}
+
+// builtInConnected is a bearer connection of the app to a new built-in at the fake.
+func (s *ConnectionToolsSuite) builtInConnected() string {
+	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	return id
+}
+
+// toolChangesOf is what the changed-tool alert holds now for connector's tools. The counter is
+// the process's, so a test reads only a connector of its own.
+func toolChangesOf(connector string) map[string]map[string]any {
+	held := map[string]map[string]any{}
+	for item, numbers := range toolchanges.Alert(time.Hour).Items(time.Now()) {
+		if strings.HasPrefix(item, connector+"/") {
+			held[item] = numbers
+		}
+	}
+	return held
 }
 
 // pin pins the connection's tools at digests for its current grant, as a session does.
