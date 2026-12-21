@@ -215,7 +215,7 @@ func (s *SafetyLimitsSuite) TestASilentPersonsCallEndsAtTheIdleTimeoutAlthoughTh
 	})
 }
 
-// The voice can play a reply for a long time after the model has written it. The test runs
+// The voice can play a reply for a long time after the model writes it. The test runs
 // in a synctest bubble, so the 10 s idle timeout passes at once.
 func (s *SafetyLimitsSuite) TestTheSpeechOfAReplyResetsTheIdleTimer() {
 	outer := s.T()

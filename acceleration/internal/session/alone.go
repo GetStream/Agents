@@ -40,9 +40,10 @@ type voiceIdle struct {
 	// expires, the session ends with TimeoutIdle if present is true, and with TimeoutAlone if
 	// present is false.
 	present bool
-	// replyTurn is the turn of the last reply (Responding). The speech of the agent resets the
-	// timer only in this turn. A line that the agent says unasked, such as a question if the
-	// person is still there, has no Responding, so it does not reset the timer.
+	// replyTurn is the turn ID of the last Responding event. The speech of the agent resets the
+	// timer only in this turn. The agent can speak a line without a request, for example to ask
+	// if the person is still there. This line has no Responding event. It does not reset the
+	// timer.
 	replyTurn  string
 	responding bool
 	tools      int
