@@ -871,13 +871,7 @@ func applyAllForms(text string, forms []redactionForm) string {
 			}
 			if nextPos[i] < pos {
 				var rel int
-				if f.prefix {
-					rel = indexPrefixHead(text[pos:], f)
-				} else if f.hexMask != nil && f.unmaskedHex > 0 {
-					rel, foldCache = searchFoldForm(text, pos, f, foldCache, i)
-				} else {
-					rel = indexExactForm(text[pos:], f)
-				}
+				rel, foldCache = searchFormAt(text, pos, f, foldCache, i)
 				if rel < 0 {
 					nextPos[i] = -2
 					continue
@@ -887,10 +881,7 @@ func applyAllForms(text string, forms []redactionForm) string {
 			if bestPos >= 0 && nextPos[i] > bestPos {
 				continue
 			}
-			candLen := len(f.text)
-			if f.prefix {
-				candLen = extendPrefix(text, nextPos[i], f)
-			}
+			candLen := formMatchLen(text, nextPos[i], f)
 			if bestPos < 0 || nextPos[i] < bestPos || candLen > bestLen {
 				bestPos, bestLen = nextPos[i], candLen
 			}
@@ -898,18 +889,63 @@ func applyAllForms(text string, forms []redactionForm) string {
 		if bestPos < 0 {
 			break
 		}
+		bestEnd := bestPos + bestLen
+		// We merge every overlapping span iteratively so later or re-matching forms cannot leak tails past bestEnd.
+		for {
+			extended := false
+			for i, f := range forms {
+				for nextPos[i] >= 0 && nextPos[i] < bestEnd {
+					candEnd := nextPos[i] + formMatchLen(text, nextPos[i], f)
+					if candEnd > bestEnd {
+						bestEnd = candEnd
+						extended = true
+						break
+					}
+					if candEnd == bestEnd {
+						break
+					}
+					var rel int
+					rel, foldCache = searchFormAt(text, candEnd, f, foldCache, i)
+					if rel < 0 {
+						nextPos[i] = -2
+						break
+					}
+					nextPos[i] = candEnd + rel
+				}
+			}
+			if !extended {
+				break
+			}
+		}
 		if out.Cap() == 0 {
 			out.Grow(len(text))
 		}
 		out.WriteString(text[pos:bestPos])
 		out.WriteString(redacted)
-		pos = bestPos + bestLen
+		pos = bestEnd
 	}
 	if out.Cap() == 0 {
 		return text
 	}
 	out.WriteString(text[pos:])
 	return out.String()
+}
+
+func searchFormAt(text string, pos int, f redactionForm, cache map[int]*foldSearch, idx int) (int, map[int]*foldSearch) {
+	if f.prefix {
+		return indexPrefixHead(text[pos:], f), cache
+	}
+	if f.hexMask != nil && f.unmaskedHex > 0 {
+		return searchFoldForm(text, pos, f, cache, idx)
+	}
+	return indexExactForm(text[pos:], f), cache
+}
+
+func formMatchLen(text string, pos int, f redactionForm) int {
+	if f.prefix {
+		return extendPrefix(text, pos, f)
+	}
+	return len(f.text)
 }
 
 func searchFoldForm(text string, pos int, f redactionForm, cache map[int]*foldSearch, idx int) (int, map[int]*foldSearch) {

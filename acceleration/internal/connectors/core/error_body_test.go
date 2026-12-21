@@ -864,8 +864,7 @@ func (s *ErrorBodySuite) TestApplyAllFormsRetainsVerifiedCreditAndUsesDirectNTT(
 	matchSeg := strings.Repeat(advUpperUnit, 1000) + advUpperTail
 	chunk := falseHead + pfxLead + matchSeg
 	body := strings.Repeat("x", 524_288) + strings.Repeat(chunk, 30)
-	wantChunk := falseHead + "[redacted]F" + strings.Repeat(advUpperUnit, 999) + advUpperTail
-	want := strings.Repeat("x", 524_288) + strings.Repeat(wantChunk, 30)
+	wantChunk := falseHead + redacted
 
 	var cache map[int]*foldSearch
 	rel, cache := searchFoldForm(body, 0, fExact, cache, 0)
@@ -886,12 +885,16 @@ func (s *ErrorBodySuite) TestApplyAllFormsRetainsVerifiedCreditAndUsesDirectNTT(
 	s.GreaterOrEqual(rel3, 0)
 	s.Equal(verifiedAtNTT, cache[0].verified)
 
+	applyFalseHead := strings.Repeat(advUpperUnit, 2500)
+	applyChunk := applyFalseHead + pfxLead + matchSeg
+	applyBody := strings.Repeat("x", 524_288) + chunk + strings.Repeat(applyChunk, 29)
+	applyWant := strings.Repeat("x", 524_288) + wantChunk + strings.Repeat(applyFalseHead+redacted, 29)
 	var got string
 	allocBytes, _ := measureAlloc(func() {
-		got = r.apply(body, true)
+		got = r.apply(applyBody, true)
 	})
-	s.Equal(want, got)
-	s.Less(allocBytes, uint64(len(body)+(512<<10)))
+	s.Equal(applyWant, got)
+	s.Less(allocBytes, uint64(len(applyBody)+(512<<10)))
 }
 
 func (s *ErrorBodySuite) TestSingleOneByteInputIsNotRedacted() {
@@ -914,6 +917,27 @@ func (s *ErrorBodySuite) TestPlainEightKiBSecretsDoNotExhaustBudgetForLaterEscap
 	plainInputs = append(plainInputs, escCred)
 	pForms := redactionFrom(plainInputs)
 	s.Equal("err [redacted]", pForms.apply("err "+url.QueryEscape(escCred), true))
+}
+
+func (s *ErrorBodySuite) TestApplyAllFormsMergesOverlappingPrefixAndExactSpansWithoutLeakingTails() {
+	// A 16-byte prefix match merges an overlapping exact form because advancing past the prefix alone leaks the tail.
+	const overlapPrefix = "abcdefghijklmnopZqqqqqqqqqqqqqqqq"
+	s.Equal(redacted, redactionFromMax([]string{overlapPrefix, "klmnopQRSTUVWXYZ0123"}, 20).apply("abcdefghijklmnopQRSTUVWXYZ0123", true))
+	s.Equal(redacted+"XXXX", redactionFromMax([]string{overlapPrefix}, 20).apply("abcdefghijklmnopXXXX", true))
+
+	// A prefix extending past 16 bytes merges with a later exact form starting before the extended end.
+	s.Equal(redacted, redactionFromMax([]string{"aaaaa0123456789a", "0123456789abcdefghijXXXXX", "ghij_0123456789a"}, 24).apply("aaaaa0123456789abcdefghij_0123456789a", true))
+
+	// Chained 3-way overlaps in reverse form order iterate until bestEnd stabilizes.
+	s.Equal(redacted, redactionFromMax([]string{"STUVWXYZ_0123456789", "abcdefQRSTUVWXYZ", "0123456789abcdefZZZqqqqqq"}, 20).apply("0123456789abcdefQRSTUVWXYZ_0123456789", true))
+
+	// A form matching at index 0 and twice more inside an extended span merges through the final match without leaking its tail.
+	const head16 = "0123456789abcdef"
+	bridge := "cdefXX" + head16 + "YY0123456789ab"
+	s.Equal(redacted, redactionFromMax([]string{head16, bridge, "unused-prefix-" + strings.Repeat("p", 30)}, 40).apply(head16+"XX"+head16+"YY"+head16, true))
+
+	// Adjacent non-overlapping matches stay separate rather than merging across bestEnd.
+	s.Equal(redacted+redacted, redactionFromMax([]string{head16 + "QQQQZ", "klmnopqrstuvwxyz"}, 20).apply(head16+"klmnopqrstuvwxyz", true))
 }
 
 func measureAlloc(fn func()) (uint64, uint64) {
