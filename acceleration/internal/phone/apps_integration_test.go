@@ -1792,9 +1792,45 @@ func (s *AppsSuite) TestACallThroughACustomersTrunkLandsInItsSessionsCallThrough
 	rule := s.deployment.Rule(rules[0])
 	s.Equal([]any{from}, rule["called_numbers"])
 	s.Equal([]any{trunks[0]}, rule["trunk_ids"])
-	header := call.vendor.dialed.Bridge.CallIDHeader
-	s.True(strings.HasPrefix(header, "X-"), "Stream reads only X- and P- headers")
-	s.ruleReadsTheCallIDFrom(rules[0], header)
+	// No number of the group is attached, so no carrier has the password, and an older router
+	// placing calls on the line still sends X-Stream-Call-Id.
+	s.Empty(call.vendor.dialed.Bridge.CallIDHeader)
+	s.Equal(lineCallTemplate, rule["direct_routing_configs"].(map[string]any)["call_id"], "the leg lands in the call its header names")
+}
+
+func (s *AppsSuite) TestACallFromAnOwnTrunkNumberWhoseRuleAnOlderRouterMadeIsPutOnTheHiddenHeader() {
+	call := s.dialsTrunks(StreamLegShared)
+	first, second := aNumber(), aNumber()
+	for _, e164 := range []string{first, second} {
+		s.Require().NoError(s.addOnATrunk(call, s.customer, e164))
+	}
+	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
+	s.Require().NoError(err)
+	_, err = call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: second, To: "+15550001111"})
+	s.Require().NoError(err)
+	trunks := s.deployment.Trunks()
+	s.Require().Len(trunks, 1)
+	// What an older router does when it lines the number: a new rule that reads
+	// X-Stream-Call-Id, recorded as the number's rule.
+	stream := NewStreamFromClient(s.deployment.Client)
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, second)
+	s.Require().NoError(err)
+	s.Require().NoError(stream.DeleteRoute(s.ctx, held.StreamRouteID))
+	older, err := stream.CreateRoute(s.ctx, Route{
+		Name: "phone-" + second, TrunkIDs: trunks, CalledNumbers: []string{second},
+		CallID: lineCallTemplate, CallType: defaultCallType, Custom: map[string]string{NumberKey: second},
+	})
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE phone_numbers SET stream_route_id = ? WHERE e164 = ? AND released_at IS NULL", older, second)
+	s.Require().NoError(err)
+
+	_, err = call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: second, To: "+15550001111"})
+
+	s.Require().NoError(err)
+	trunk, err := s.store.StreamTrunks.Get(s.ctx, s.customer, trunks[0])
+	s.Require().NoError(err)
+	s.ruleReadsTheCallIDFrom(older, trunk.CallIDHeader)
+	s.Equal(trunk.CallIDHeader, call.vendor.dialed.Bridge.CallIDHeader, "the router's own leg lands in its call")
 }
 
 // ruleReadsTheCallIDFrom checks that the rule takes the call id from header and not from
@@ -3563,7 +3599,7 @@ func (s *AppsSuite) lineFor(customer, e164 string) (TrunkLine, error) {
 	s.Require().NoError(err)
 	stream, pin, err := s.service.streamFor(s.ctx, customer)
 	s.Require().NoError(err)
-	return s.service.line(s.ctx, stream, pin, held)
+	return s.service.line(s.ctx, stream, pin, held, false)
 }
 
 func (s *AppsSuite) TestTwoNumbersOfOneVendorShareATrunk() {
@@ -4889,7 +4925,7 @@ func (s *AppsSuite) TestMoreNumbersLiningAtOnceThanThePoolHasConnectionsAllLine(
 			if !s.NoError(err) {
 				return
 			}
-			_, err = s.service.line(ctx, stream, pin, held)
+			_, err = s.service.line(ctx, stream, pin, held, false)
 			s.NoError(err)
 		})
 	}

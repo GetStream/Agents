@@ -199,8 +199,7 @@ func (t *TrunkGroupTx) UpsertTrunk(trunk StreamTrunk) error {
 		Set("bridge_password_kek_version = EXCLUDED.bridge_password_kek_version").
 		Set("bridge_password_data_key_version = EXCLUDED.bridge_password_data_key_version").
 		Set("own = EXCLUDED.own").
-		// A save that names no header keeps the stored one, since the rules at Stream read it.
-		Set("call_id_header = COALESCE(NULLIF(EXCLUDED.call_id_header, ''), st.call_id_header)").
+		Set("call_id_header = EXCLUDED.call_id_header").
 		Where("st.customer_id = EXCLUDED.customer_id").
 		Where("st.vendor = EXCLUDED.vendor").
 		Where("st.stream_app_pk IS NOT DISTINCT FROM EXCLUDED.stream_app_pk").
@@ -255,6 +254,35 @@ func (t *TrunkGroupTx) SetLine(e164, trunkID, routeID string) error {
 		Where("released_at IS NULL").
 		Exec(t.ctx)
 	return t.heldOne(result, err, e164, "set line")
+}
+
+// SetHiddenRoute records that the number's rule, routeID, reads its trunk's call id header.
+func (t *TrunkGroupTx) SetHiddenRoute(e164, routeID string) error {
+	result, err := t.tx.NewUpdate().Model((*PhoneNumber)(nil)).
+		Set("hidden_route_id = ?", routeID).
+		Where("customer_id = ?", t.group.CustomerID).
+		Where("vendor = ?", t.group.Vendor).
+		Where("e164 = ?", e164).
+		Where("released_at IS NULL").
+		Exec(t.ctx)
+	return t.heldOne(result, err, e164, "set hidden route")
+}
+
+// OpenRules are the group's numbers whose rule is not recorded as reading its trunk's call id
+// header, oldest first.
+func (t *TrunkGroupTx) OpenRules() ([]PhoneNumber, error) {
+	var open []PhoneNumber
+	err := t.tx.NewSelect().Model(&open).
+		ApplyQueryBuilder(t.where).
+		Where("stream_route_id IS NOT NULL").
+		Where("hidden_route_id IS DISTINCT FROM stream_route_id").
+		Where("released_at IS NULL").
+		OrderExpr("id").
+		Scan(t.ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: open rules: %w", err))
+	}
+	return open, nil
 }
 
 // ClearLine takes a number held in the group off its trunk and rule.

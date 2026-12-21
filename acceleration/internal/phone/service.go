@@ -1097,7 +1097,7 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	}
 
 	if s.sealer != nil {
-		line, err := s.line(ctx, stream, pin, held)
+		line, err := s.line(ctx, stream, pin, held, true)
 		// The carrier of a number on the customer's own trunk signs in with the line's password, and
 		// only this attach gives it. Refuse the attach when the line has none.
 		if err == nil && held.Vendor == SIPTrunkVendor && line.Bridge.Password == "" {
@@ -2279,7 +2279,7 @@ func (s *Service) sharedLine(ctx context.Context, stream *Stream, pin int64, pro
 			return TrunkLine{}, false, err
 		}
 	}
-	line, err := s.line(ctx, stream, pin, held)
+	line, err := s.line(ctx, stream, pin, held, false)
 	if errors.Is(err, ErrNoSealer) || errors.Is(err, store.ErrNoStoredBridge) ||
 		errors.Is(err, errLinedElsewhere) || errors.Is(err, errRoutedElsewhere) {
 		return TrunkLine{}, false, nil

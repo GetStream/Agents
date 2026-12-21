@@ -1079,18 +1079,38 @@ func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberIsNotDispatched() {
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberOnTheCustomersOwnTrunkIsEnded() {
 	// The carrier keeps the line's password after a detach, so it can still send calls to the line.
 	s.answerable()
-	s.numberVendor = "sip_trunk"
-	s.hold("default", s.callID)
-	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "sip_trunk"}
-	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		return tx.Detach(s.e164)
-	}))
+	s.detachOnItsOwnTrunk()
 
 	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
 
 	s.True(s.refused(), "a caller of a detached number is left in a call nobody answers")
 	_, live := s.router.sessions.Get(s.callID, session.Owner{CustomerID: s.customerID()})
 	s.False(live)
+}
+
+// detachOnItsOwnTrunk holds the test's number on the customer's own trunk, lined and detached.
+func (s *CallHooksSuite) detachOnItsOwnTrunk() {
+	s.numberVendor = "sip_trunk"
+	s.hold("default", s.callID)
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "sip_trunk"}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.Detach(s.e164)
+	}))
+}
+
+func (s *CallHooksSuite) TestAnArrivingCallToADetachedBoughtNumberIsNotEnded() {
+	// The vendor stops sending a detached number's callers, so a call that still arrives is left
+	// to the vendor, as before.
+	s.answerable()
+	s.hold("default", s.callID)
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.Detach(s.e164)
+	}))
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumber())
+
+	s.False(s.refused())
 }
 
 func (s *CallHooksSuite) TestATamperedCallEventIsRefused() {
