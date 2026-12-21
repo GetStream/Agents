@@ -102,21 +102,29 @@ func (s *Service) lineOnce(ctx context.Context, stream *Stream, pin int64, held 
 			}
 			if !trunks[i].Own {
 				trunk, password, err := s.repairPassword(ctx, stream, tx, trunks[i], held.Vendor)
-				if err != nil {
+				if !notFound(err) && !errors.Is(err, errNoSIPTrunk) {
+					if err != nil {
+						return err
+					}
+					line, err = s.lineWith(ctx, trunk, password, held.E164, held.StreamRouteID)
 					return err
 				}
-				line, err = s.lineWith(ctx, trunk, password, held.E164, held.StreamRouteID)
-				return err
+				// Stream no longer has the trunk, so the number goes on another one, as a join does.
+				if err := s.forgetLostTrunk(ctx, stream, tx, held, trunks[i].ID, err); err != nil {
+					return err
+				}
+				trunks = slices.Delete(slices.Clone(trunks), i, i+1)
+			} else {
+				line, err = s.adopt(ctx, stream, tx, held, trunks[i], joined)
+				if !errors.Is(err, errTrunkLost) {
+					return err
+				}
+				// Nothing at Stream answers the number any more, so it joins as a new one would.
+				if err := tx.DeleteTrunk(trunks[i].ID); err != nil {
+					return err
+				}
+				trunks = slices.Delete(slices.Clone(trunks), i, i+1)
 			}
-			line, err = s.adopt(ctx, stream, tx, held, trunks[i], joined)
-			if !errors.Is(err, errTrunkLost) {
-				return err
-			}
-			// Nothing at Stream answers the number any more, so it joins as a new one would.
-			if err := tx.DeleteTrunk(trunks[i].ID); err != nil {
-				return err
-			}
-			trunks = slices.Delete(slices.Clone(trunks), i, i+1)
 		}
 		line, err = s.join(ctx, stream, tx, trunks, held, joined)
 		return err
@@ -184,6 +192,7 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 				return TrunkLine{}, err
 			}
 			password = fresh
+			s.logger.InfoContext(ctx, "gave a trunk stored with no password a new one", "app_id", trunk.CustomerID, "trunk", trunk.ID)
 		}
 		switch {
 		case notFound(err) || errors.Is(err, errNoSIPTrunk):
@@ -344,13 +353,25 @@ func (s *Service) adopt(ctx context.Context, stream *Stream, tx *store.TrunkGrou
 	if err != nil {
 		return TrunkLine{}, err
 	}
-	err = tx.UpsertTrunk(store.StreamTrunk{
-		ID: held.StreamTrunkID, BridgeURI: own.BridgeURI, BridgeUsername: own.BridgeUsername,
+	trunk := store.StreamTrunk{
+		ID: held.StreamTrunkID, CustomerID: held.CustomerID, Numbers: own.Numbers,
+		BridgeURI: own.BridgeURI, BridgeUsername: own.BridgeUsername,
 		BridgePasswordSealed: sealed.Blob, BridgePasswordKEKVersion: sealed.KEKVersion,
 		BridgePasswordDataKeyVersion: sealed.DataKeyVersion,
-	})
-	if err != nil {
+	}
+	if err := tx.UpsertTrunk(trunk); err != nil {
 		return TrunkLine{}, err
+	}
+	// A number attached on a trunk of its own while the router stored Stream's empty answer has
+	// no password, and the trunk is now a shared one, which repairPassword fixes.
+	if password == "" {
+		_, password, err = s.repairPassword(ctx, stream, tx, trunk, held.Vendor)
+		if notFound(err) || errors.Is(err, errNoSIPTrunk) {
+			return TrunkLine{}, stack.Wrap(fmt.Errorf("phone: line %s: %w", held.E164, errTrunkLost))
+		}
+		if err != nil {
+			return TrunkLine{}, err
+		}
 	}
 	bridge, err := Bridge{URI: own.BridgeURI, Username: own.BridgeUsername, Password: password}.WithNumber(held.E164)
 	if err != nil {

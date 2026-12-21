@@ -145,3 +145,73 @@ func (s *AppsSuite) TestRepairingATrunksPasswordKeepsItsName() {
 	s.Require().NoError(err)
 	s.Equal(name, s.deployment.TrunkName(before.ID))
 }
+
+// ownTrunkWithNoPassword puts the suite's number on a trunk of its own whose stored password is
+// empty, and answers the trunk's id.
+func (s *AppsSuite) ownTrunkWithNoPassword() string {
+	s.sealed()
+	_, attached, bridge := s.onItsOwnTrunk()
+	sealed, err := s.service.sealer.SealWithAAD("", bridgeAAD(s.customer, s.e164))
+	s.Require().NoError(err)
+	group := store.TrunkGroup{CustomerID: s.customer, StreamAppPK: attached.StreamAppPK, Vendor: s.vendor.vendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.UpsertTrunk(store.StreamTrunk{
+			ID: attached.TrunkID, BridgeURI: bridge.URI, BridgeUsername: bridge.Username,
+			BridgePasswordSealed: sealed, BridgePasswordKEKVersion: s.service.sealer.CurrentVersion(), Own: true,
+		})
+	}))
+	return attached.TrunkID
+}
+
+func (s *AppsSuite) TestAnInboundCallToANumberOnATrunkStoredWithNoPasswordGetsTheTrunksPassword() {
+	s.emptiedPassword()
+
+	bridge, err := s.service.InboundBridge(s.ctx, s.vendor.vendor, s.e164)
+
+	s.Require().NoError(err)
+	atStream, _ := s.deployment.TrunkAuth(s.trunk().ID)
+	s.NotEmpty(bridge.Password)
+	s.Equal(atStream, bridge.Password)
+}
+
+func (s *AppsSuite) TestLiningANumberOnItsOwnTrunkStoredWithNoPasswordGivesTheTrunkOne() {
+	trunkID := s.ownTrunkWithNoPassword()
+
+	line, err := s.lineFor(s.customer, s.e164)
+
+	s.Require().NoError(err)
+	s.Equal(trunkID, line.TrunkID)
+	atStream, _ := s.deployment.TrunkAuth(trunkID)
+	s.NotEmpty(line.Bridge.Password)
+	s.Equal(atStream, line.Bridge.Password)
+	stored, err := s.service.trunkPassword(s.ctx, s.trunk())
+	s.Require().NoError(err)
+	s.Equal(atStream, stored)
+}
+
+func (s *AppsSuite) TestAnInboundCallToANumberOnItsOwnTrunkStoredWithNoPasswordGetsTheTrunksPassword() {
+	trunkID := s.ownTrunkWithNoPassword()
+
+	bridge, err := s.service.InboundBridge(s.ctx, s.vendor.vendor, s.e164)
+
+	s.Require().NoError(err)
+	atStream, _ := s.deployment.TrunkAuth(trunkID)
+	s.NotEmpty(bridge.Password)
+	s.Equal(atStream, bridge.Password)
+}
+
+func (s *AppsSuite) TestANumberOnATrunkStoredWithNoPasswordThatStreamLostGoesOnANewTrunk() {
+	before := s.emptiedPassword()
+	stream := NewStreamFromClient(s.deployment.Client)
+	s.Require().NoError(stream.DeleteRoute(s.ctx, s.number().StreamRouteID))
+	s.Require().NoError(stream.DeleteTrunk(s.ctx, before.ID))
+
+	line, err := s.lineFor(s.customer, s.e164)
+
+	s.Require().NoError(err)
+	s.NotEqual(before.ID, line.TrunkID)
+	atStream, _ := s.deployment.TrunkAuth(line.TrunkID)
+	s.NotEmpty(line.Bridge.Password)
+	s.Equal(atStream, line.Bridge.Password)
+	s.Equal(line.TrunkID, s.number().StreamTrunkID)
+}
