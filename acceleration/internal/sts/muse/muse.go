@@ -333,9 +333,9 @@ type STS struct {
 	clockStart time.Time
 	audioSent  time.Duration
 
-	mu          sync.Mutex
-	conn        *websocket.Conn
-	call        context.Context
+	mu   sync.Mutex
+	conn *websocket.Conn
+	call context.Context
 	// cancelStart stops a Start still dialling or waiting for the handshake, for a Close
 	// that comes first.
 	cancelStart context.CancelFunc
