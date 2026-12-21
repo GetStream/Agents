@@ -5,6 +5,7 @@ use (
 	./acceleration/cmd/phonecheck
 	./examples/routers/chorus_asr_example
 	./examples/routers/stt_realtime_example
+	./examples/video_agents/show_and_tell
 	./examples/voice_agents/assistant/backend
 	./examples/voice_agents/assistant/configure
 	./examples/voice_agents/demo/backend
