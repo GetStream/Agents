@@ -544,6 +544,19 @@ func TestAClaudeHedgeWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
 	require.Zero(t, childSessions(session), "the hedge's session is let go of")
 }
 
+func TestAHedgeWithNoRoomLeavesTheOriginalsFailureAsTheAnswer(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, refusing(t), 10*hedgeAfter), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
+
+	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose})
+
+	require.ErrorContains(t, err, "model_not_found", "the failure of the original")
+	require.NotErrorIs(t, err, policy.ErrSystemLimit)
+	require.Empty(t, claudeVendor.sentCaps())
+}
+
 // A request that was never asked twice is not tagged as a hedged one.
 func TestARowOfAHedgeThatWasNotAskedIsNotTaggedHedged(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
