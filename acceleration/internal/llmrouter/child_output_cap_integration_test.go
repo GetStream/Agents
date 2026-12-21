@@ -58,6 +58,10 @@ var tinyRoomPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputToke
 // reply is admitted and its hedge is asked.
 var cheapPrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 1}
 
+// scarcePrice is $5 a million input tokens and $400,000 a million output tokens: tightRequestCap
+// pays for 2 output tokens after the prompt, and a balance of 300,005 micros for none.
+var scarcePrice = routing.Price{PerMillionInputTokens: 5, PerMillionOutputTokens: 400_000}
+
 const (
 	// refusedCode is the code of the 404 a refusing vendor answers with.
 	refusedCode = "model_not_found"
@@ -701,36 +705,38 @@ func TestAClaudeFallbackOfAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsNot
 	require.Empty(t, claudeVendor.sentCaps(), "16,000 is what the per-request cap pays for, which the balance does not")
 }
 
+// The balance is 300,005 micros, which the original's response holds 128,005 of: what is left
+// keeps the hedge from being refused for credit before it is fitted.
 func TestAClaudeHedgeOfAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsNotAsked(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := trialOwner(t, money, thinBalance)
+	owner := trialOwner(t, money, 300_005)
 	capRequests(t, money, owner, tightRequestCap)
 	original := newCapVendor(t, "max_output_tokens", responsesAnswer)
 	claudeVendor := newClaudeServer(t)
-	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, original.Server, 10*hedgeAfter), cheapPrice), claudeAt(t, claudeVendor, opusModel, dearPrice))
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, original.Server, 10*hedgeAfter), cheapPrice), claudeAt(t, claudeVendor, opusModel, scarcePrice))
 
 	_, err := askedForAnswer(session, llm.ResponseParams{Purpose: replyPurpose})
 
 	require.NoError(t, err)
-	require.Equal(t, []any{25.0}, original.sentCaps(), "the original goes on alone, fitted to the balance")
-	require.Empty(t, claudeVendor.sentCaps())
+	require.Equal(t, []any{128_000.0}, original.sentCaps(), "the original goes on alone")
+	require.Empty(t, claudeVendor.sentCaps(), "2 tokens is what the per-request cap pays for, which the balance does not")
 }
 
 func TestAClaudeCandidateAskedBeforeAGPTOfAnUnfundedOrganizationWhoseBalanceAffordsNoOutputIsNotAsked(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	owner := trialOwner(t, money, 140)
+	owner := trialOwner(t, money, 300_005)
 	capRequests(t, money, owner, tightRequestCap)
 	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
 	claudeVendor := newClaudeServer(t)
 	parent := gptAt(t, responses.Server, cheapPrice)
 	parent.ignoresTools = true
-	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, opusModel, dearPrice))
+	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, opusModel, scarcePrice))
 
 	_, err := askedForAnswer(session, llm.ResponseParams{Tools: transfer})
 
 	require.NoError(t, err)
 	require.Empty(t, claudeVendor.sentCaps())
-	require.Len(t, responses.sentCaps(), 1, "the session's own model answers")
+	require.Equal(t, []any{128_000.0}, responses.sentCaps(), "the session's own model answers, fitted as when nothing was passed over")
 }
 
 // A balance below the per-request limit that pays for fewer than the 16 output tokens GPT takes
