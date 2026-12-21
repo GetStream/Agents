@@ -566,6 +566,7 @@ func (s *Store) changeWatermark(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("store: change watermark: %w", err)
 	}
 	var held sql.NullInt64
+	// We filter classid::bigint < ? because SHA-256 advisory locks reserve 0x40000000..0x7fffffff in objsubid = 2.
 	if err := s.global.QueryRowContext(ctx, `
 SELECT MIN((classid::bigint << 32) | objid::bigint) FROM pg_locks
 WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint < ?
