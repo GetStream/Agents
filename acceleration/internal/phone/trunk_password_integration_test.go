@@ -215,3 +215,15 @@ func (s *AppsSuite) TestANumberOnATrunkStoredWithNoPasswordThatStreamLostGoesOnA
 	s.Equal(atStream, line.Bridge.Password)
 	s.Equal(line.TrunkID, s.number().StreamTrunkID)
 }
+
+func (s *AppsSuite) TestAnInboundCallToANumberOnItsOwnTrunkWithAPasswordLeavesTheTrunkAsItIs() {
+	s.sealed()
+	_, attached, own := s.onItsOwnTrunk()
+	s.deployment.Fail("PUT", "/sip/inbound_routing_rules/"+attached.RouteID)
+
+	bridge, err := s.service.InboundBridge(s.ctx, s.vendor.vendor, s.e164)
+
+	s.Require().NoError(err)
+	s.Equal(own.Password, bridge.Password)
+	s.True(s.trunk().Own, "the call does not adopt the trunk")
+}
