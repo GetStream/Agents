@@ -90,3 +90,20 @@ func TestConnectorOAuthClientValidateChecksProviderAppIDLengthBeforePattern(t *t
 	require.Equal(t, "provider_app_id", invalid.Field)
 	require.Equal(t, "is longer than 2048 characters", invalid.Reason)
 }
+
+func TestConnectorOAuthClientValidateRejectsMultibyteProviderAppIDWithinRuneLimit(t *testing.T) {
+	id := strings.Repeat("é", 1500)
+	require.LessOrEqual(t, len([]rune(id)), maxProviderAppIDLength)
+	require.Greater(t, len(id), maxProviderAppIDLength)
+	client := &ConnectorOAuthClient{
+		CustomerID:    "acme-app",
+		ConnectorID:   "acme_chat",
+		Registration:  core.ClientManaged,
+		ClientID:      "created",
+		ProviderAppID: id,
+	}
+	var invalid *ValidationError
+	require.ErrorAs(t, client.Validate(), &invalid)
+	require.Equal(t, "provider_app_id", invalid.Field)
+	require.Equal(t, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment", invalid.Reason)
+}

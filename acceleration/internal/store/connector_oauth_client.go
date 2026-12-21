@@ -342,7 +342,7 @@ func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connecto
 // and a provider app id that is one path segment of its events URL.
 func (c *ConnectorOAuthClient) Validate() error {
 	const providerAppIDField = "provider_app_id"
-	return validate("connector oauth client").
+	v := validate("connector oauth client").
 		required("customer_id", c.CustomerID).
 		required("connector_id", c.ConnectorID).
 		check(slices.Contains(oauthClientRegistrations, c.Registration), "registration",
@@ -355,10 +355,13 @@ func (c *ConnectorOAuthClient) Validate() error {
 		check(c.Registration != core.ClientManaged || c.ProviderAppID != "", providerAppIDField,
 			"is required for a managed client").
 		// We cap length before matching the pattern so oversized input skips regex scanning.
-		maxLength(providerAppIDField, c.ProviderAppID, maxProviderAppIDLength).
+		maxLength(providerAppIDField, c.ProviderAppID, maxProviderAppIDLength)
+	if v.err == nil {
 		// RFC 3986 section 3.3: a dot segment would be removed from the events URL it is in.
-		check(c.ProviderAppID == "" || providerAppIDPattern.MatchString(c.ProviderAppID) && c.ProviderAppID != "." && c.ProviderAppID != "..",
-			providerAppIDField, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment").
+		v.check(c.ProviderAppID == "" || providerAppIDPattern.MatchString(c.ProviderAppID) && c.ProviderAppID != "." && c.ProviderAppID != "..",
+			providerAppIDField, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment")
+	}
+	return v.
 		check((len(c.SigningSecretSealed) == 0) == (c.SigningKEKVersion == 0) && c.SigningKEKVersion >= 0, "signing_kek_version",
 			"is 1 or more for a sealed signing secret and 0 without one").
 		check(len(c.SigningSecretSealed) == 0 || c.ProviderAppID != "", providerAppIDField,
