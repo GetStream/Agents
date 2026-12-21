@@ -42,8 +42,9 @@ func Is(to string) bool {
 // A host must be a name, but that is not an egress check: a name can resolve to a private address.
 func Problem(address string) string {
 	const example = "for example sips:queue@pbx.example.com"
-	if len(address) > MaxLength {
-		return "must be a SIP address of 255 characters or fewer"
+	// The vendor gets the dialed form, and a sips: address grows by ;transport=tls on the way.
+	if len(Dialed(address)) > MaxLength {
+		return "must be a SIP address of 255 characters or fewer, counting the ;transport=tls that a sips: address is sent with"
 	}
 	_, rest, ok := scheme(address)
 	if !ok {

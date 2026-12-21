@@ -57,6 +57,17 @@ func (s *SIPURISuite) TestAnAddressOverTheVendorLimitIsRefused() {
 	s.Contains(Problem(of(MaxLength+1)), "255 characters or fewer")
 }
 
+func (s *SIPURISuite) TestASecureAddressIsMeasuredAsItIsSentToTheVendor() {
+	const host = "@pbx.example.com"
+	secure := "sips:" + strings.Repeat("a", 234) + host
+	plain := "sip:" + strings.Repeat("a", 235) + host
+	s.Require().Len(secure, MaxLength)
+	s.Require().Len(plain, MaxLength)
+
+	s.Contains(Problem(secure), "255 characters or fewer", "sent as sip: with ;transport=tls, it is 268 characters")
+	s.Empty(Problem(plain))
+}
+
 func (s *SIPURISuite) TestAUserWithACharacterThatMustBeEscapedIsRefused() {
 	for _, mark := range []string{"<", ">", `"`, "%", " ", "\t", "[", "]", "{", "}", "|", `\`, "^", "`", "#"} {
 		s.Contains(Problem("sip:que"+mark+"ue@pbx.example.com"), "with a user and a host", "%q", mark)
