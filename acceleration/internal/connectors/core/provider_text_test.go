@@ -883,16 +883,18 @@ func (s *LoggedMessageSuite) TestAMessageOfOneKiBIsKeptWhole() {
 }
 
 const (
-	loggedMsgHTTP1Broken = "net/http: HTTP/1.x transport connection broken: "
-	loggedMsgMIMELine    = "malformed MIME header line"
-	loggedMsgTooManyTE   = "too many transfer encodings"
-	loggedMsgProseSuffix = " from peer"
+	loggedMsgHTTP1Broken           = "net/http: HTTP/1.x transport connection broken: "
+	loggedMsgMIMELine              = "malformed MIME header line"
+	loggedMsgTooManyTE             = "too many transfer encodings"
+	loggedMsgMultipleContentLength = "http: message cannot contain multiple Content-Length headers"
+	loggedMsgProseSuffix           = " from peer"
 )
 
 func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreCollapsedInLoggedMessage() {
 	const (
 		rawMimeSuffix   = `: "Location: /path\x7f/secret-tok=1"`
 		rawTooManyTE    = `: ["chunked" "secrettr"]`
+		rawMultipleCL   = `; got ["secretion" "5"]`
 		statusReason    = "malformed HTTP status code"
 		unreachedMsg    = "http: crm__search: the API could not be reached"
 		crmEndpoint     = "https://crm.example/v2/mcp?access_token="
@@ -904,6 +906,8 @@ func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreColl
 	s.Equal(loggedMsgMIMELine, core.LoggedMessage(errors.New(loggedMsgMIMELine+rawMimeSuffix), nil))
 	s.Equal(loggedMsgTooManyTE, core.LoggedMessage(errors.New(loggedMsgTooManyTE+rawTooManyTE), nil))
 	s.Equal(loggedMsgTooManyTE+loggedMsgProseSuffix, core.LoggedMessage(errors.New(loggedMsgTooManyTE+loggedMsgProseSuffix), nil))
+	s.Equal(loggedMsgMultipleContentLength, core.LoggedMessage(errors.New(loggedMsgMultipleContentLength+rawMultipleCL), nil))
+	s.Equal(loggedMsgMultipleContentLength+loggedMsgProseSuffix, core.LoggedMessage(errors.New(loggedMsgMultipleContentLength+loggedMsgProseSuffix), nil))
 
 	unreached := &core.UnreachedError{
 		Message: unreachedMsg,
@@ -917,6 +921,12 @@ func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreColl
 	}
 	s.Equal(unreachedMsg+": "+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgTooManyTE, core.LoggedMessage(unreachedTE, nil))
 
+	unreachedCL := &core.UnreachedError{
+		Message: unreachedMsg,
+		Err:     &url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgMultipleContentLength + rawMultipleCL)},
+	}
+	s.Equal(unreachedMsg+": "+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgMultipleContentLength, core.LoggedMessage(unreachedCL, nil))
+
 	flattened := fmt.Errorf(sseFailedPrefix+"%v",
 		&url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgMIMELine + rawMimeSuffix)})
 	s.Equal(sseFailedPrefix+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgMIMELine,
@@ -926,6 +936,11 @@ func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreColl
 		&url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgTooManyTE + rawTooManyTE)})
 	s.Equal(sseFailedPrefix+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgTooManyTE,
 		core.LoggedMessage(flattenedTE, nil))
+
+	flattenedCL := fmt.Errorf(sseFailedPrefix+"%v",
+		&url.Error{Op: "Post", URL: crmEndpoint + queryToken, Err: errors.New(loggedMsgHTTP1Broken + loggedMsgMultipleContentLength + rawMultipleCL)})
+	s.Equal(sseFailedPrefix+crmPostPrefix+loggedMsgHTTP1Broken+loggedMsgMultipleContentLength,
+		core.LoggedMessage(flattenedCL, nil))
 
 	statusErr := errors.New(`Post "` + crmEndpoint + queryToken + `": ` + loggedMsgHTTP1Broken + statusReason + badSecretQuote)
 	s.Equal(crmPostPrefix+loggedMsgHTTP1Broken+statusReason, core.LoggedMessage(statusErr, nil))
@@ -938,6 +953,7 @@ func (s *LoggedMessageSuite) TestMalformedMIMEHeaderAndHTTPResponseErrorsAreColl
 func (s *LoggedMessageSuite) TestHTTP1MalformedHeaderIsOmittedFromLoggedMessage() {
 	s.assertHTTP1ResponseOmitted("HTTP/1.1 302 Found\r\nLocation: /path\x7f/secret-tok=1\r\nContent-Length: 0\r\n\r\n", loggedMsgMIMELine, "secret-tok=1", "Location")
 	s.assertHTTP1ResponseOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: secrettr\r\n\r\n", loggedMsgTooManyTE, "secrettr")
+	s.assertHTTP1ResponseOmitted("HTTP/1.1 200 OK\r\nContent-Length: secretion\r\nContent-Length: 5\r\n\r\n", loggedMsgMultipleContentLength, "secretion")
 }
 
 func (s *LoggedMessageSuite) assertHTTP1ResponseOmitted(rawResponse, wantReason string, hidden ...string) {

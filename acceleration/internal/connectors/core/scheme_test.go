@@ -254,6 +254,7 @@ const (
 	malformedHTTPVersionReason      = "malformed HTTP version"
 	badContentLengthReason          = "bad Content-Length"
 	invalidEmptyContentLengthReason = "invalid empty Content-Length"
+	multipleContentLengthReason     = "http: message cannot contain multiple Content-Length headers"
 	badTrailerKeyReason             = "bad trailer key"
 	idpEndpointURL                  = "https://idp.example/tok?s=1"
 	loggedIDPPrefix                 = `Post "https://idp.example": `
@@ -430,6 +431,7 @@ func (s *LoggedErrorHostsSuite) TestHTTP1MalformedResponseLinesAreOmittedFromLog
 	s.assertHTTP1HeaderOmitted("SECRET_PROTO/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", malformedHTTPVersionReason, "SECRET_PROTO/1.1")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: secret-len\r\n\r\n", badContentLengthReason, "secret-len")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: \r\n\r\n", invalidEmptyContentLengthReason, `""`)
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nContent-Length: secretion\r\nContent-Length: 5\r\n\r\n", multipleContentLengthReason, "secretion")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: secret-te\r\n\r\n", unsupportedTEReason, "secret-te")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: secrettr\r\n\r\n", tooManyTEReason, "secrettr")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: Content-Length\r\n\r\n0\r\n\r\n", badTrailerKeyReason, "Content-Length")
@@ -578,6 +580,7 @@ func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepPr
 	const (
 		colonDelim = ":"
 		quoteDelim = ` "`
+		gotDelim   = "; got ["
 	)
 
 	s.assertCollapsedPrefix(unsupportedTEReason, colonDelim, quoteDelim)
@@ -587,18 +590,25 @@ func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepPr
 	s.assertCollapsedPrefix(malformedHTTPVersionReason, quoteDelim, colonDelim)
 	s.assertCollapsedPrefix(badContentLengthReason, quoteDelim, colonDelim)
 	s.assertCollapsedPrefix(invalidEmptyContentLengthReason, quoteDelim, colonDelim)
+	s.assertCollapsedPrefix(multipleContentLengthReason, gotDelim, colonDelim)
 	s.assertCollapsedPrefix(badTrailerKeyReason, quoteDelim, colonDelim)
 
+	s.Equal(multipleContentLengthReason+"; got error",
+		LoggedError(hostsLoggedStub{errors.New(multipleContentLengthReason + "; got error")}))
 	s.Equal(outerErrorPrefix+malformedHTTPStatusReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedHTTPStatusReason + ` "bad: ` + malformedMIMELineReason + `: x"`)}))
 	s.Equal(outerErrorPrefix+unsupportedTEReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + unsupportedTEReason + `: "` + malformedHTTPResponseReason + ` \"x\""`)}))
 	s.Equal(outerErrorPrefix+tooManyTEReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + tooManyTEReason + `: "` + malformedHTTPResponseReason + ` \"x\""`)}))
+	s.Equal(outerErrorPrefix+multipleContentLengthReason,
+		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + multipleContentLengthReason + gotDelim + `["bad: ` + tooManyTEReason + `: x"]`)}))
 	s.Equal(outerErrorPrefix+malformedMIMELineReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedMIMELineReason + `: "` + badContentLengthReason + ` \"x\""`)}))
 	s.Equal(malformedHTTPResponseReason,
 		LoggedError(hostsLoggedStub{errors.New(malformedHTTPResponseReason + ` "secret; ` + malformedMIMELineReason + `: x"`)}))
+	s.Equal(multipleContentLengthReason,
+		LoggedError(hostsLoggedStub{errors.New(multipleContentLengthReason + gotDelim + `["secret; ` + malformedMIMELineReason + `: x"]`)}))
 }
 
 func (s *LoggedErrorHostsSuite) assertCollapsedPrefix(reason, delim, wrongDelim string) {

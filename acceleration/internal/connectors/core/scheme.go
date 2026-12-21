@@ -385,6 +385,7 @@ var malformedHTTPResponsePrefixes = []collapsedErrorPrefix{
 	{fixed: "malformed HTTP version", delim: ` "`},
 	{fixed: "bad Content-Length", delim: ` "`},
 	{fixed: "invalid empty Content-Length", delim: ` "`},
+	{fixed: "http: message cannot contain multiple Content-Length headers", delim: "; got ["},
 	{fixed: "bad trailer key", delim: ` "`},
 }
 
