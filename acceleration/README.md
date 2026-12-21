@@ -948,9 +948,12 @@ cache-write rate. On a tier with a per-request cost limit, the model is sent, an
 holds, as many output tokens as the rest of that limit pays for after the prompt, but never more
 than the model writes. For an organization with no paid credit, its balance limits that output too.
 A response whose limit or balance leaves room for fewer than the 16 output tokens that OpenAI
-requires as a minimum is refused. A fallback or hedge model is sent the output cap that the limit
-pays for on that model, not the cap fitted for the first model. A fallback or hedge model with no
-room under the limit is not asked.
+requires as a minimum is refused. A Claude, OpenAI or Gemini fallback or hedge model is sent the
+output cap that the limit, and for an organization with no paid credit its balance, pays for on
+that model, not the cap fitted for the first model. The router knows the most a model writes only
+for these three vendors, so a fallback or hedge model of any other vendor is sent the cap the caller
+set, or none. A fallback or hedge model that the limit or the balance leaves no room for is not
+asked.
 
 Telephony asks the same admission: buying a number, placing or transferring a call, and every
 text an agent sends or answers on a line. Whatever a phone vendor charges for is billed work,
