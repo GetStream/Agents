@@ -243,9 +243,10 @@ func (e singleWrapStub) Error() string { return e.msg }
 func (e singleWrapStub) Unwrap() error { return e.err }
 
 const (
-	http1BrokenPrefix          = "net/http: HTTP/1.x transport connection broken: "
-	malformedMIMEInitialReason = "malformed MIME header initial line"
-	malformedMIMELineReason    = "malformed MIME header line"
+	http1BrokenPrefix               = "net/http: HTTP/1.x transport connection broken: "
+	malformedMIMEInitialReason      = "malformed MIME header initial line"
+	malformedMIMELineReason         = "malformed MIME header line"
+	malformedMIMEMissingColonReason = "malformed MIME header: missing colon"
 )
 
 type LoggedErrorHostsSuite struct {
@@ -372,39 +373,41 @@ func (s *LoggedErrorHostsSuite) TestHostOnlyURLOrRejectsInvalidEmptyDelimiterAnd
 
 func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsAreCollapsedWithoutClobberingSiblings() {
 	const (
-		rawLine    = `malformed MIME header line: "Location: /path\x7f/secret-tok=1"`
-		rawInitial = `malformed MIME header initial line: "BAD\x7fsecret-tok=2"`
-		rawMissing = `malformed MIME header: missing colon: "BadHeader secret-tok=3"`
+		endpointURL  = "https://idp.example/tok?s=1"
+		loggedPrefix = `Post "https://idp.example": `
+		rawLine      = malformedMIMELineReason + `: "Location: /path\x7f/secret-tok=1"`
+		rawInitial   = malformedMIMEInitialReason + `: "BAD\x7fsecret-tok=2"`
+		rawMissing   = malformedMIMEMissingColonReason + `: "BadHeader secret-tok=3"`
 	)
-	wrappedLine := &url.Error{Op: "Post", URL: "https://idp.example/tok?s=1", Err: fmt.Errorf("net/http: HTTP/1.x transport connection broken: %w", textproto.ProtocolError(rawLine))}
-	s.Equal(`Post "https://idp.example": net/http: HTTP/1.x transport connection broken: malformed MIME header line`, LoggedError(hostsLoggedStub{wrappedLine}))
+	wrappedLine := &url.Error{Op: "Post", URL: endpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawLine))}
+	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{wrappedLine}))
 
-	wrappedInitial := &url.Error{Op: "Post", URL: "https://idp.example/tok?s=1", Err: fmt.Errorf("net/http: HTTP/1.x transport connection broken: %w", textproto.ProtocolError(rawInitial))}
-	s.Equal(`Post "https://idp.example": net/http: HTTP/1.x transport connection broken: malformed MIME header initial line`, LoggedError(hostsLoggedStub{wrappedInitial}))
+	wrappedInitial := &url.Error{Op: "Post", URL: endpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawInitial))}
+	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMEInitialReason, LoggedError(hostsLoggedStub{wrappedInitial}))
 
-	wrappedMissing := &url.Error{Op: "Post", URL: "https://idp.example/tok?s=1", Err: fmt.Errorf("net/http: HTTP/1.x transport connection broken: %w", textproto.ProtocolError(rawMissing))}
-	s.Equal(`Post "https://idp.example": net/http: HTTP/1.x transport connection broken: malformed MIME header: missing colon`, LoggedError(hostsLoggedStub{wrappedMissing}))
+	wrappedMissing := &url.Error{Op: "Post", URL: endpointURL, Err: fmt.Errorf(http1BrokenPrefix+"%w", textproto.ProtocolError(rawMissing))}
+	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMEMissingColonReason, LoggedError(hostsLoggedStub{wrappedMissing}))
 
-	directLine := &url.Error{Op: "Post", URL: "https://idp.example/tok?s=1", Err: textproto.ProtocolError(rawLine)}
-	s.Equal(`Post "https://idp.example": malformed MIME header line`, LoggedError(hostsLoggedStub{directLine}))
+	directLine := &url.Error{Op: "Post", URL: endpointURL, Err: textproto.ProtocolError(rawLine)}
+	s.Equal(loggedPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{directLine}))
 
-	flatHTTP1 := &url.Error{Op: "Post", URL: "https://idp.example/tok?s=1", Err: errors.New(http1BrokenPrefix + rawLine)}
-	s.Equal(`Post "https://idp.example": net/http: HTTP/1.x transport connection broken: malformed MIME header line`, LoggedError(hostsLoggedStub{flatHTTP1}))
+	flatHTTP1 := &url.Error{Op: "Post", URL: endpointURL, Err: errors.New(http1BrokenPrefix + rawLine)}
+	s.Equal(loggedPrefix+http1BrokenPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{flatHTTP1}))
 
-	s.Equal(`malformed MIME header line`, LoggedError(hostsLoggedStub{fmt.Errorf("%w", textproto.ProtocolError(rawLine))}))
+	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{fmt.Errorf("%w", textproto.ProtocolError(rawLine))}))
 
 	joined := errors.Join(textproto.ProtocolError(rawLine), errors.New("dial timeout"))
-	s.Equal("malformed MIME header line\ndial timeout", LoggedError(hostsLoggedStub{joined}))
-	s.Equal("Post \"https://idp.example\": malformed MIME header line\ndial timeout", LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: "https://idp.example/tok?s=1", Err: joined}}))
+	s.Equal(malformedMIMELineReason+"\ndial timeout", LoggedError(hostsLoggedStub{joined}))
+	s.Equal(loggedPrefix+malformedMIMELineReason+"\ndial timeout", LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: endpointURL, Err: joined}}))
 
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{errors.New(malformedMIMELineReason)}))
-	s.Equal(`malformed MIME header lineX`, LoggedError(hostsLoggedStub{errors.New("malformed MIME header lineX")}))
-	s.Equal(`net/http: HTTP/1.x transport connection broken: unexpected EOF`, LoggedError(hostsLoggedStub{errors.New(http1BrokenPrefix + "unexpected EOF")}))
+	s.Equal(malformedMIMELineReason+"X", LoggedError(hostsLoggedStub{errors.New(malformedMIMELineReason + "X")}))
+	s.Equal(http1BrokenPrefix+"unexpected EOF", LoggedError(hostsLoggedStub{errors.New(http1BrokenPrefix + "unexpected EOF")}))
 }
 
 func (s *LoggedErrorHostsSuite) TestHTTP1MalformedHeadersAreOmittedFromLoggedError() {
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 302 Found\r\nLocation: /path\x7f/secret-tok=1\r\nContent-Length: 0\r\n\r\n", malformedMIMELineReason, "secret-tok=1")
-	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBadHeader secret-tok=2\r\nContent-Length: 0\r\n\r\n", "malformed MIME header: missing colon", "secret-tok=2")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBadHeader secret-tok=2\r\nContent-Length: 0\r\n\r\n", malformedMIMEMissingColonReason, "secret-tok=2")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBAD\x7fHEADER: secret-tok=3\r\nContent-Length: 0\r\n\r\n", malformedMIMELineReason, "secret-tok=3")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\n Bad: secret-tok=4\r\nContent-Length: 0\r\n\r\n", malformedMIMEInitialReason, "secret-tok=4")
 }
@@ -534,12 +537,17 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 	}
 	s.Equal(loggedPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{nonLeafEOF}))
 
-	s.Equal("outer malformed MIME header line",
-		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header line: "malformed MIME header initial line: secret"`)}))
-	s.Equal("outer malformed MIME header initial line",
-		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header initial line: "malformed MIME header line: secret"`)}))
-	s.Equal("outer malformed MIME header: missing colon",
-		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header: missing colon: "malformed MIME header line: secret"`)}))
+	const (
+		outerPrefix  = "outer "
+		quotedColon  = `: "`
+		secretSuffix = `: secret"`
+	)
+	s.Equal(outerPrefix+malformedMIMELineReason,
+		LoggedError(hostsLoggedStub{errors.New(outerPrefix + malformedMIMELineReason + quotedColon + malformedMIMEInitialReason + secretSuffix)}))
+	s.Equal(outerPrefix+malformedMIMEInitialReason,
+		LoggedError(hostsLoggedStub{errors.New(outerPrefix + malformedMIMEInitialReason + quotedColon + malformedMIMELineReason + secretSuffix)}))
+	s.Equal(outerPrefix+malformedMIMEMissingColonReason,
+		LoggedError(hostsLoggedStub{errors.New(outerPrefix + malformedMIMEMissingColonReason + quotedColon + malformedMIMELineReason + secretSuffix)}))
 	s.Equal(malformedMIMEInitialReason,
-		LoggedError(hostsLoggedStub{errors.New(`malformed MIME header initial line: "secret-tok=6; malformed MIME header line: x"`)}))
+		LoggedError(hostsLoggedStub{errors.New(malformedMIMEInitialReason + `: "secret-tok=6; ` + malformedMIMELineReason + `: x"`)}))
 }
