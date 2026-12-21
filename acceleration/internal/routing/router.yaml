@@ -3253,18 +3253,18 @@ sts:
     # (sunset 2027-06-01). Served by the Live API over WebSockets at /v1/live/sessions, where
     # it listens and speaks at once and hands reasoning and tools to a Responses backend
     # (gpt-5.6-terra unless overwrites name another in backend_model). Overwrites also accept
-    # speech_eagerness (low, medium, high) and include_input_audio (bool). Live video and
-    # standby are WebRTC-only on OpenAI's side, so over this WebSocket a frame goes to the
-    # backend's context as an input_image item, which the backend sees when the live model
-    # delegates. Active audio is $0.05 a minute of session, billed per second as the session
-    # reports them, with backend Responses tokens billed separately on top
-    # (developers.openai.com/api/docs/pricing, read 2026-12-18). OpenAI publish no language
+    # speech_eagerness (low, medium, high) and include_input_audio (bool). Live video input
+    # and standby are WebRTC-only on OpenAI's side, so a session that sends video is opened
+    # over WebRTC, where the live model sees the frames as H.264, and every other session stays
+    # on the WebSocket. Active audio is $0.05 a minute of session, and $0.07 with video ($0.05 audio
+    # plus $0.02 video), billed per second as the session reports them, with backend Responses
+    # tokens billed separately on top (developers.openai.com/api/docs/pricing, read 2026-12-21). OpenAI publish no language
     # list, so these are the languages its 48 built-in voices are named for: Arabic, German,
     # English, Spanish, French, Hindi, Japanese, Korean, Portuguese, Turkish and Mandarin.
     # OpenAI do not train on API traffic; Live API retention is unknown.
     - provider: openai
       model: gpt-live-1.2
-      description: "OpenAI's full-duplex Live voice model, replacing GPT-Live-1 at the same active audio rate. Keeps talking while a tool runs and sees images through its backend; backend tokens are billed on top."
+      description: "OpenAI's full-duplex Live voice model, replacing GPT-Live-1 at the same active audio rate. Keeps talking while a tool runs and sees the caller's video; backend tokens are billed on top."
       languages: [ar, de, en, es, fr, hi, ja, ko, pt, tr, zh]
       voices:
         - { id: marin, name: Marin, description: "Warm, natural", default: true }

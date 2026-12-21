@@ -238,6 +238,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 			Tell:         tell,
 			History:      append(a.replayLocked(), named(said)),
 			Documents:    a.pinnedLocked(),
+			Images:       a.framesLocked(ready.Participant),
 			Note:         note,
 			Generation:   a.speculated,
 			NoTools:      asking == overAgent,
@@ -424,7 +425,10 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		return false, spec.id
 	}
 	a.heardLocked(drained)
-	a.keepTurnLocked(ready.Participant, ready.Said(), 0, nil, false)
+	// The reply speaks with the frames it was started with, and a reply after its tools sees
+	// those too.
+	a.keepTurnLocked(ready.Participant, ready.Said(), 0, spec.turn.Images, false)
+	a.dropFramesLocked(ready.Participant.ID)
 	spec.adoptedID = ready.ID
 	if spec.turn.ID != ready.ID {
 		// Rekey under a.mu before speakingTurn = ready.ID becomes visible, so an immediate
@@ -520,6 +524,7 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 			Tell:         tell,
 			History:      append(a.replayLocked(), named(said)),
 			Documents:    a.pinnedLocked(),
+			Images:       a.framesLocked(ready.Participant),
 			Note:         joinNotes(extraNote, a.duplex.Note(0)),
 			Generation:   a.speculated,
 		},

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
@@ -89,6 +90,9 @@ type Options struct {
 	// Keypad has the edge listen for the keys pressed in the call. With the keypad off, the edge hears
 	// no key.
 	Keypad bool
+	// Video has the edge hand the agent still frames of the cameras and shared screens in the
+	// call. Nil sees none.
+	Video *Video
 
 	// clientOptions are the SDK's, for a test to point the client at a coordinator of its own.
 	clientOptions []rtc.Option
@@ -126,6 +130,12 @@ type Edge struct {
 	quality *mediaQuality
 	// keys carries the keys a person on the phone presses.
 	keys *emit.Emitter[agent.KeyPress]
+	// frames carries still frames of the cameras and screens in the call, and framesLeft is how
+	// many more the session may have.
+	frames     *emit.Emitter[agent.InboundFrame]
+	framesLeft atomic.Int64
+	// subscriptions has the tracks to forward sent to the SFU again.
+	subscriptions chan struct{}
 
 	client *rtc.Client
 	call   *rtc.Call
@@ -150,6 +160,9 @@ type Edge struct {
 	hungUp map[string]bool
 	// droppedKey is whether a key was dropped on a full queue. Only the first drop is logged.
 	droppedKey bool
+	// tracks are the tracks published in the call that the edge subscribes to, when it sees
+	// video.
+	tracks map[publishedTrack]struct{}
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -176,6 +189,10 @@ func New(options Options) (*Edge, error) {
 		options.Logger = slog.Default()
 	}
 
+	if video := options.Video; video != nil && (video.Every <= 0 || video.MaxFrames <= 0) {
+		return nil, stack.Wrap(errors.New("streamedge: video needs a time between frames and a number of frames"))
+	}
+
 	var echo *echocancel.Call
 	if options.EchoCancellation != nil {
 		if options.EchoCancellation.From == nil {
@@ -187,12 +204,13 @@ func New(options Options) (*Edge, error) {
 		}
 	}
 
-	return &Edge{
+	edge := &Edge{
 		options:   options,
 		logger:    options.Logger.With("call", options.CallType+":"+options.CallID),
 		inbound:   emit.New[agent.InboundAudio](audioBuffer),
 		attending: emit.New[agent.Attendance](attendanceBuffer),
 		keys:      emit.New[agent.KeyPress](keysBuffer),
+		frames:    emit.New[agent.InboundFrame](videoBuffer),
 		speaker:   newSpeaker(options.Logger, echo),
 		echo:      echo,
 		quality:   newMediaQuality(),
@@ -200,8 +218,15 @@ func New(options Options) (*Edge, error) {
 		present:   map[string]string{},
 		people:    map[string]stt.Participant{},
 		hungUp:    map[string]bool{},
+		tracks:    map[publishedTrack]struct{}{},
 		leftDone:  make(chan struct{}),
-	}, nil
+
+		subscriptions: make(chan struct{}, 1),
+	}
+	if options.Video != nil {
+		edge.framesLeft.Store(int64(options.Video.MaxFrames))
+	}
+	return edge, nil
 }
 
 // publisherPeer publishes without the SFU's TURN servers. The router reaches the SFU directly,
@@ -212,7 +237,7 @@ var publisherPeer = pc.PeerConfig{Config: webrtc.Configuration{ICEServers: []web
 
 // Join connects, joins the call with the agent's audio track, and watches who is in it.
 // The SFU auto-subscribes every participant to audio tracks on both the fast and legacy
-// join flows, so no separate subscription RPC is needed.
+// join flows, so no separate subscription RPC is needed unless the edge sees video.
 func (e *Edge) Join(ctx context.Context) error {
 	started := time.Now()
 	e.ctx = ctx
@@ -252,6 +277,7 @@ func (e *Edge) Join(ctx context.Context) error {
 	// this is reported once rather than not at all.
 	e.watchAttendance()
 	e.reportPresent(joined.GetCallState())
+	e.watchTracks(ctx, joined.GetCallState())
 
 	flow := call.JoinFlow()
 	e.logger.Info("call connection timing", "signaling_ms", signalingMs,
@@ -279,7 +305,7 @@ func (e *Edge) Join(ctx context.Context) error {
 // joinCall signals the join of call. A refusal for an account or a server that runs no video
 // is also agent.ErrNoVideo.
 func (e *Edge) joinCall(ctx context.Context, call *rtc.Call, info *sfu_models.TrackInfo, voice webrtc.TrackLocal) (*sfu_events.JoinResponse, error) {
-	joined, err := call.Join(ctx,
+	options := []rtc.JoinOption{
 		rtc.WithJoinFlow(rtc.JoinFlowFast),
 		// Published in the join: with the fast flow the publisher offer rides FastJoin; a
 		// legacy fallback adds it right after the join.
@@ -289,7 +315,12 @@ func (e *Edge) joinCall(ctx context.Context, call *rtc.Call, info *sfu_models.Tr
 		rtc.WithAudioReceiveSlots(audioReceiveSlots),
 		rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
 			e.listen(remote)
-		})), rtc.WithPublisherPeerConfiguration(publisherPeer))
+		})), rtc.WithPublisherPeerConfiguration(publisherPeer),
+	}
+	if e.options.Video != nil {
+		options = append(options, rtc.WithPreferredSubscribeOptions(subscribeVP8...))
+	}
+	joined, err := call.Join(ctx, options...)
 	if err != nil {
 		if videoOff(err) {
 			err = noVideo{err}
@@ -410,6 +441,7 @@ func (e *Edge) leave() error {
 	e.inbound.Close()
 	e.attending.Close()
 	e.keys.Close()
+	e.frames.Close()
 
 	// Read before the call is left, while the outgoing connection still holds its ICE totals.
 	var publisher *webrtc.PeerConnection
@@ -559,6 +591,7 @@ func (e *Edge) voiceTrack(info *sfu_models.TrackInfo) (*track.Local, error) {
 // that never arrives.
 func (e *Edge) listen(remote rtc.OnTrackReceived) {
 	if remote.TrackType != sfu_models.TrackType_TRACK_TYPE_AUDIO {
+		e.watch(remote)
 		return
 	}
 	// Subscribing skips the agent's own user, but the SFU forwards what it forwards. A
@@ -570,13 +603,7 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 		return
 	}
 
-	participant := stt.Participant{
-		ID:     string(remote.ParticipantID.SessionID),
-		UserID: string(remote.ParticipantID.UserID),
-	}
-	if remote.Participant != nil {
-		participant.Name = remote.Participant.Name
-	}
+	participant := participantOf(remote)
 
 	codec := remote.Track.Codec().RTPCodecCapability
 	stream := e.quality.inbound(remote.Track, codec.ClockRate)
@@ -612,6 +639,18 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 		}()
 		e.hearFrames(reader, stream, participant, stop)
 	})
+}
+
+// participantOf is who sends remote.
+func participantOf(remote rtc.OnTrackReceived) stt.Participant {
+	participant := stt.Participant{
+		ID:     string(remote.ParticipantID.SessionID),
+		UserID: string(remote.ParticipantID.UserID),
+	}
+	if remote.Participant != nil {
+		participant.Name = remote.Participant.Name
+	}
+	return participant
 }
 
 // hear hands one participant's decoded audio to the agent until the track ends or stop is
@@ -730,9 +769,13 @@ func (e *Edge) echoLine(participant stt.Participant) *echocancel.Line {
 }
 
 // trackPublished reports who published a track as arriving. Audio tracks are auto-subscribed
-// by the SFU, so no subscription RPC is needed here.
+// by the SFU, so audio needs no subscription RPC; an edge that sees video subscribes to the
+// track (watchTracks).
 func (e *Edge) trackPublished(published *sfu_events.TrackPublished) {
 	e.publishedBy(published)
+	e.mu.Lock()
+	e.publishedLocked(published.GetUserId(), published.GetSessionId(), published.GetType(), true)
+	e.mu.Unlock()
 }
 
 // watchAttendance reports arrivals and departures.
@@ -800,6 +843,7 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
 		delete(e.people, participant.GetSessionId())
+		e.departedLocked(participant.GetSessionId())
 		if _, stays := e.personLocked(participant.GetUserId()); !stays {
 			e.hungUp[participant.GetUserId()] = true
 		}

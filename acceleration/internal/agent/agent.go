@@ -644,6 +644,9 @@ type Agent struct {
 	// turnImages are the images that last thing came with, kept the same way, so the reply
 	// after a tool still sees what it was asked about. The next turn drops them.
 	turnImages []llm.ImagePart
+	// frames are the latest frame each participant showed since their last turn, of their
+	// camera and of their screen, for that turn to show the model (takeFramesLocked).
+	frames map[frameSource]llm.ImagePart
 	// turnSaid is the last turn's words as its replies are sent them while turnImages go
 	// with them, and turnKept the same words as history keeps them, with the note of its
 	// photos.
@@ -887,6 +890,7 @@ func New(options Options) (*Agent, error) {
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
+		frames:           map[frameSource]llm.ImagePart{},
 		abandoned:        map[string]struct{}{},
 		toldInterrupts:   map[string]struct{}{},
 		heard:            map[string]*utterance{},
@@ -1068,6 +1072,16 @@ func (a *Agent) Join(ctx context.Context) error {
 		if keypad, ok := a.options.Edge.(Keypad); ok && a.options.Keypad != nil {
 			a.running.Add(1)
 			goroutine.Go(a.ctx, func() { a.consumeKeys(keypad) })
+		}
+		// A speech-to-speech model reads the frames here and a cascade in its own turns, and only
+		// one of them reads the channel, so neither misses a frame the other took.
+		if video, ok := a.options.Edge.(VideoEdge); ok {
+			a.running.Add(1)
+			if a.native() {
+				goroutine.Go(a.ctx, func() { a.consumeVideo(video) })
+			} else {
+				goroutine.Go(a.ctx, func() { a.consumeFrames(video) })
+			}
 		}
 	}
 
@@ -1979,6 +1993,7 @@ func (a *Agent) attend(attendance Attendance) {
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
+	a.dropFramesLocked(attendance.Participant.ID)
 	// A leave can come with no join before it, and still says the user has no session.
 	delete(a.sessionsLocked(attendance.Participant.UserID), attendance.Participant.ID)
 	listener := a.listeners[attendance.Participant.ID]
@@ -3013,6 +3028,9 @@ func (a *Agent) respondTurn(
 	// is not taken for a question still playing.
 	if !listened.typed || callerTyped(sender, scheduled) {
 		a.heardLocked(drained)
+	}
+	if !listened.typed {
+		images = a.takeFramesLocked(participant)
 	}
 	said := participant
 	switch {
