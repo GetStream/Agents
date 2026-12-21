@@ -118,7 +118,7 @@ func (s *Service) lineOnce(ctx context.Context, stream *Stream, pin int64, held 
 		hide := held.Vendor == SIPTrunkVendor &&
 			(attaching || slices.ContainsFunc(trunks, func(t store.StreamTrunk) bool { return t.CallIDHeader != "" }))
 		if hide {
-			if trunks, err = s.hideCallIDHeaders(ctx, stream, tx, trunks); err != nil {
+			if err := s.hideCallIDHeaders(ctx, stream, tx, trunks); err != nil {
 				return err
 			}
 		}
@@ -312,23 +312,24 @@ var errHeaderlessTrunk = errors.New("a shared trunk of the group has no call id 
 // hideCallIDHeaders updates every rule of the group that is not recorded as reading its trunk's
 // call id header, such as one an older router made. A missing rule is skipped: nothing in a line
 // makes it again.
-func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) ([]store.StreamTrunk, error) {
+func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) error {
 	headers := make(map[string]string, len(trunks))
 	for _, trunk := range trunks {
 		if trunk.Own {
 			continue
 		}
-		// A trunk an older router made since storeCallIDHeaders ran has no header. Storing one here,
-		// beside the rule updates, would roll back with them, so the line fails and the next line
-		// stores it first.
+		// A trunk made since storeCallIDHeaders ran has no header: an older router made it, or a
+		// call out of another number of the group made the group's first trunk while this attach
+		// ran. Storing one here, beside the rule updates, would roll back with them, so the line
+		// fails and the next line stores it first.
 		if trunk.CallIDHeader == "" {
-			return nil, stack.Wrap(fmt.Errorf("phone: trunk %s has no call id header yet: %w", trunk.ID, errHeaderlessTrunk))
+			return stack.Wrap(fmt.Errorf("phone: trunk %s has no call id header yet: %w", trunk.ID, errHeaderlessTrunk))
 		}
 		headers[trunk.ID] = trunk.CallIDHeader
 	}
 	open, err := tx.OpenRules()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, number := range open {
 		header, shared := headers[number.StreamTrunkID]
@@ -347,13 +348,13 @@ func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *sto
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := tx.SetHiddenRoute(number.E164, number.StreamRouteID); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return trunks, nil
+	return nil
 }
 
 // forgetLostTrunk drops the row of a shared trunk Stream no longer has, so the number

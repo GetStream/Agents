@@ -1654,6 +1654,18 @@ func (s *AppsSuite) TestAttachingANumberOnALineMadeBeforeItsHeaderWasHiddenHides
 	s.Equal(trunk.CallIDHeader, call.vendor.dialed.Bridge.CallIDHeader, "the router's own legs still name their call")
 }
 
+func (s *AppsSuite) TestARuleTheHideUpdatedIsNotSentAgainByTheNextLine() {
+	call, first, second, _ := s.olderLine()
+	_, err := call.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: first})
+	s.Require().NoError(err)
+	before := s.routeWrites()
+
+	_, err = call.service.Call(s.ctx, CallRequest{Owner: routing.Owner{CustomerID: s.customer}, From: second, To: "+15550001111"})
+
+	s.Require().NoError(err)
+	s.Equal(before, s.routeWrites(), "a rule recorded as hidden is not sent to Stream again")
+}
+
 func (s *AppsSuite) TestHidingTheHeaderOfALineChangesNothingElseInItsRules() {
 	call, first, second, _ := s.olderLine()
 	before := s.deployment.Rule(s.routeOf(second))
@@ -1842,8 +1854,7 @@ func (s *AppsSuite) TestALineOfAHiddenGroupFailsOnATrunkThatHasNoHeaderYet() {
 	err = s.store.StreamTrunks.InGroup(s.ctx, group, func(ctx context.Context, tx *store.TrunkGroupTx) error {
 		trunks, err := tx.Trunks()
 		s.Require().NoError(err)
-		_, err = call.service.hideCallIDHeaders(ctx, stream, tx, trunks)
-		return err
+		return call.service.hideCallIDHeaders(ctx, stream, tx, trunks)
 	})
 
 	s.ErrorIs(err, errHeaderlessTrunk, "a header stored beside the rule updates rolls back with them")
