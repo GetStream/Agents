@@ -368,10 +368,7 @@ func LoggedError(err error) string {
 // errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
 const unparseableLocation = "failed to parse Location header"
 
-// http1BrokenPrefix is net/http's wrapper around HTTP/1.x response read errors (transport.go:2407).
-const http1BrokenPrefix = "net/http: HTTP/1.x transport connection broken: "
-
-// malformedMIMEHeaderPrefixes lists Go net/textproto ProtocolError prefixes that quote raw header lines.
+// malformedMIMEHeaderPrefixes lists net/textproto errors we collapse because their suffixes quote raw header lines that can hold secrets.
 var malformedMIMEHeaderPrefixes = []string{
 	"malformed MIME header initial line",
 	"malformed MIME header line",
@@ -379,14 +376,16 @@ var malformedMIMEHeaderPrefixes = []string{
 }
 
 func collapseMalformedMIMEHeader(text string) (string, bool) {
-	prefix, rest := "", text
-	if trimmed, ok := strings.CutPrefix(text, http1BrokenPrefix); ok {
-		prefix, rest = http1BrokenPrefix, trimmed
-	}
+	bestIdx := -1
+	bestLen := 0
 	for _, p := range malformedMIMEHeaderPrefixes {
-		if strings.HasPrefix(rest, p+":") {
-			return prefix + p, true
+		if idx := strings.Index(text, p+":"); idx >= 0 && (bestIdx < 0 || idx < bestIdx) {
+			bestIdx = idx
+			bestLen = len(p)
 		}
+	}
+	if bestIdx >= 0 {
+		return text[:bestIdx+bestLen], true
 	}
 	return text, false
 }
@@ -450,6 +449,9 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 			if strings.HasPrefix(inner, unparseableLocation+" ") {
 				inner = unparseableLocation
 			}
+			if fixed, ok := collapseMalformedMIMEHeader(inner); ok {
+				inner = fixed
+			}
 		}
 		sanitized := fmt.Sprintf("%s %q: %s", u.Op, hostOnlyURL(u.URL), inner)
 		*out = append(*out, urlReplacement{raw: u.Error(), sanitized: sanitized})
@@ -457,16 +459,28 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 	}
 	switch wrapped := err.(type) {
 	case interface{ Unwrap() []error }:
+		walked := false
 		for _, child := range wrapped.Unwrap() {
-			collectURLErrors(child, out)
+			if child != nil {
+				walked = true
+				collectURLErrors(child, out)
+			}
+		}
+		if walked {
+			return
 		}
 	case interface{ Unwrap() error }:
-		collectURLErrors(wrapped.Unwrap(), out)
-	default:
-		// Collapsing only leaf errors keeps sibling errors in errors.Join intact.
-		raw := err.Error()
-		if fixed, ok := collapseMalformedMIMEHeader(raw); ok {
-			*out = append(*out, urlReplacement{raw: raw, sanitized: fixed})
+		if child := wrapped.Unwrap(); child != nil {
+			before := len(*out)
+			collectURLErrors(child, out)
+			if len(*out) > before {
+				return
+			}
 		}
+	}
+	// Collapsing only when no child produced a replacement keeps siblings in errors.Join intact.
+	raw := err.Error()
+	if fixed, ok := collapseMalformedMIMEHeader(raw); ok {
+		*out = append(*out, urlReplacement{raw: raw, sanitized: fixed})
 	}
 }

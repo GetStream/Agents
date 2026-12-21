@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -229,6 +230,16 @@ type multiWrapStub struct {
 func (e multiWrapStub) Error() string   { return e.msg }
 func (e multiWrapStub) Unwrap() []error { return e.errs }
 
+type singleWrapStub struct {
+	msg string
+	err error
+}
+
+func (e singleWrapStub) Error() string { return e.msg }
+func (e singleWrapStub) Unwrap() error { return e.err }
+
+const http1BrokenPrefix = "net/http: HTTP/1.x transport connection broken: "
+
 type LoggedErrorHostsSuite struct {
 	suite.Suite
 }
@@ -387,6 +398,7 @@ func (s *LoggedErrorHostsSuite) TestHTTP1MalformedHeadersAreOmittedFromLoggedErr
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 302 Found\r\nLocation: /path\x7f/secret-tok=1\r\nContent-Length: 0\r\n\r\n", "malformed MIME header line", "secret-tok=1")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBadHeader secret-tok=2\r\nContent-Length: 0\r\n\r\n", "malformed MIME header: missing colon", "secret-tok=2")
 	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\nBAD\x7fHEADER: secret-tok=3\r\nContent-Length: 0\r\n\r\n", "malformed MIME header line", "secret-tok=3")
+	s.assertHTTP1HeaderOmitted("HTTP/1.1 200 OK\r\n Bad: secret-tok=4\r\nContent-Length: 0\r\n\r\n", "malformed MIME header initial line", "secret-tok=4")
 }
 
 func (s *LoggedErrorHostsSuite) assertHTTP1HeaderOmitted(rawResponse, wantReason, secret string) {
@@ -448,4 +460,53 @@ func (s *LoggedErrorHostsSuite) TestEndpointErrorRedactsOuterAndInnerErrorsAndHa
 		Err:      textproto.ProtocolError(`malformed MIME header line: "Location: secret-1"`),
 	}
 	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: malformed MIME header line`, LoggedError(mimeErr))
+
+	flatInner := &EndpointError{
+		Endpoint: "https://idp.example/mcp?secret=2",
+		Err:      fmt.Errorf("oauth2code: %v", textproto.ProtocolError(`malformed MIME header line: "Location: secret-2"`)),
+	}
+	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: oauth2code: malformed MIME header line`, LoggedError(flatInner))
+}
+
+func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrappersAndEarliestPrefix() {
+	const (
+		rawLine      = `malformed MIME header line: "Location: /path\x7f/secret-tok=5"`
+		collapsed    = "malformed MIME header line"
+		endpointURL  = "https://idp.example/oauth?tok=1"
+		siblingText  = "upstream timeout"
+		oauthPrefix  = "oauth2code: "
+		loggedPrefix = `Post "https://idp.example": `
+	)
+
+	s.Equal(collapsed, LoggedError(hostsLoggedStub{singleWrapStub{msg: rawLine}}))
+	s.Equal(collapsed, LoggedError(hostsLoggedStub{multiWrapStub{msg: rawLine}}))
+	s.Equal(collapsed, LoggedError(hostsLoggedStub{multiWrapStub{msg: rawLine, errs: []error{nil}}}))
+	s.Equal(collapsed, LoggedError(hostsLoggedStub{singleWrapStub{msg: rawLine + ": EOF", err: io.EOF}}))
+	pctVErr := fmt.Errorf("%s%v", oauthPrefix, textproto.ProtocolError(rawLine))
+	s.Equal(oauthPrefix+collapsed, LoggedError(hostsLoggedStub{pctVErr}))
+	s.Equal(http1BrokenPrefix+http1BrokenPrefix+collapsed, LoggedError(hostsLoggedStub{errors.New(http1BrokenPrefix + http1BrokenPrefix + rawLine)}))
+
+	joinedPctV := errors.Join(pctVErr, errors.New(siblingText))
+	s.Equal(oauthPrefix+collapsed+"\n"+siblingText, LoggedError(hostsLoggedStub{joinedPctV}))
+	s.Equal(loggedPrefix+oauthPrefix+collapsed+"\n"+siblingText, LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: endpointURL, Err: joinedPctV}}))
+
+	innerURL := &url.Error{Op: "Get", URL: "https://other.example/p?t=1", Err: errors.New("eof")}
+	nonLeafURL := &url.Error{
+		Op:  "Post",
+		URL: endpointURL,
+		Err: singleWrapStub{msg: rawLine + ": " + innerURL.Error(), err: innerURL},
+	}
+	s.Equal(loggedPrefix+collapsed, LoggedError(hostsLoggedStub{nonLeafURL}))
+
+	nonLeafEOF := &url.Error{
+		Op:  "Post",
+		URL: endpointURL,
+		Err: singleWrapStub{msg: rawLine + ": eof", err: io.EOF},
+	}
+	s.Equal(loggedPrefix+collapsed, LoggedError(hostsLoggedStub{nonLeafEOF}))
+
+	s.Equal("outer malformed MIME header line",
+		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header line: "malformed MIME header initial line: secret"`)}))
+	s.Equal("outer malformed MIME header: missing colon",
+		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header: missing colon: "malformed MIME header line: secret"`)}))
 }
