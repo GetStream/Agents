@@ -45,7 +45,7 @@ skill asks what to test, sets it up, runs, reports and puts things back.
 - **State file.** `<scratchpad>/phonecheck-state.md`. Write a line right after each change, and
   before a change write the values needed to undo it: vendor, number, vendor id, old voice URL
   and method (person numbers only, and only as "Voice URLs" allows), old `connection_id`,
-  tunnel URL, hooks added, router and tunnel process ids. A section "bought this run" lists
+  tunnel URL, hooks added, router, usage service and tunnel process ids. A section "bought this run" lists
   numbers the skill bought. No secrets in it. Cleanup reads it.
 - **Never touch a number the skill did not buy.** It attaches and releases only numbers listed
   under "bought this run". An existing number is used as it is. The one exception is the
@@ -145,13 +145,21 @@ bash -c 'set -a; . <env file>; set +a; m="AC…${TWILIO_ACCOUNT_SID: -6}"; echo 
 If it differs, stop and warn the human: that `.env` is not the test account, and the numbers
 below are not in it.
 
+A test that uses B also needs phonecheck's Twilio person side in the test account, since B is
+there. Run the same check on `TWILIO_PERSON_ACCOUNT_SID`, and stop the same way if it differs or
+is not set:
+
+```bash
+bash -c 'set -a; . <env file>; set +a; m="AC…${TWILIO_PERSON_ACCOUNT_SID: -6}"; echo "$m"; [ "$m" = "AC…adf24d" ] && [ -n "$TWILIO_PERSON_AUTH_TOKEN" ] || { echo "WARNING: the Twilio person account is not the test account; set TWILIO_PERSON_ACCOUNT_SID and TWILIO_PERSON_AUTH_TOKEN to it; stop"; exit 1; }'
+```
+
 **Full number and SID.** After the guard passes, read them from the account: list its numbers
 and match the last 4 digits. The command appends the match to the state file and prints only
 how many numbers matched, so neither value reaches the screen. Run it once for each number,
 with `<last 4>` its last 4 digits:
 
 ```bash
-bash -c 'set -a; . <env file>; set +a; printf "user = \"%s:%s\"\n" "$TWILIO_ACCOUNT_SID" "$TWILIO_AUTH_TOKEN" | curl -sS -K - "https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/IncomingPhoneNumbers.json?PageSize=100" | jq -r --arg l4 <last 4> ".incoming_phone_numbers[] | select(.phone_number | endswith(\$l4)) | \"standing \(\$l4): \(.phone_number) \(.sid)\"" | tee -a <scratchpad>/phonecheck-state.md | wc -l'
+bash -c 'set -a; . <env file>; set +a; printf "user = \"%s:%s\"\n" "$TWILIO_ACCOUNT_SID" "$TWILIO_AUTH_TOKEN" | curl -sS -K - "https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/IncomingPhoneNumbers.json?PageSize=1000" | jq -r --arg l4 <last 4> ".incoming_phone_numbers[] | select(.phone_number | endswith(\$l4)) | \"standing \(\$l4): \(.phone_number) \(.sid)\"" | tee -a <scratchpad>/phonecheck-state.md | wc -l'
 ```
 
 It prints `1`. Any other count means the account changed: stop and tell the human.
@@ -176,6 +184,11 @@ Rules for these numbers:
   There, buy an agent number for the run (section 1, step 6) and use it in place of A in the
   recipe and in the rules about attaching and disconnecting. Release it at cleanup, as for any
   number bought this run.
+- A has an agent, and the router answers a number with an agent itself: it never sends that
+  call to phonecheck's worker. So an inbound phonecheck test on A first removes A's agent with
+  `DELETE /v1/phone/numbers/<A>/agent` (see "Router numbers: the router's API"; A stays
+  attached). Write that in the state file before, and cleanup sets the agent back
+  (`getstream agents numbers connect <A> --agent phonecheck`).
 - Only one number of the customer may be attached for an inbound test (see 1.5). A is that
   number; an inbound test on another number needs A's calls stopped first
   (`getstream agents numbers disconnect <A>`). Write that in the state file before, and cleanup
@@ -195,8 +208,9 @@ Rules for these numbers:
 One call from A to B, ended with `getstream agents calls end`. A works only on the router whose
 database holds it; on another router, use the agent number bought for the run (section 1, step 6)
 in place of A. Run the router behind your own public tunnel with `ROUTER_PUBLIC_URL` set to it,
-point the voice URL of A (or of the bought number) there, and set up the CLI as "Twilio and the
-CLI on a local router" says.
+point the Stream app's call hook at the tunnel (`go run ./cmd/phone hooks -url <tunnel URL>`),
+and set up the CLI as "Twilio and the CLI on a local router" says. A's voice URL plays no part:
+an outbound call carries its own TwiML.
 
 This places one billed call. Show it and wait for the human's yes, as Approve says.
 
@@ -221,24 +235,25 @@ Place one call only. If a step fails, stop, keep the outputs, and do not call ag
   sells a number only when that service runs and the organization has credit that is not trial
   credit. Trial credit cannot buy numbers. Without `ROUTER_USAGE_URL`, the router books nothing
   and the purchase goes ahead.
-- Start the usage service with `go run ./cmd/usage`, with the same `.env`. It listens on `:8070`
-  and needs a `usage` database in the local Postgres. It reads `USAGE_POSTGRES_DSN` and
+- Start the usage service in the background, as the router is started:
+  `bash -c 'set -o pipefail; set -a; . <env file>; set +a; cd acceleration && go run ./cmd/usage 2>&1 | tee -a <scratchpad>/usage.log'`.
+  Once it listens, write its process id (`lsof -tiTCP:8070 -sTCP:LISTEN`) to the state file;
+  cleanup stops it. It listens on `:8070` and needs a `usage` database in the local Postgres. It reads `USAGE_POSTGRES_DSN` and
   `USAGE_INGEST_TOKEN` (the router's `ROUTER_USAGE_TOKEN` must match it), and its management
   API answers 404 unless `USAGE_MANAGE_KEY` is set.
 - To add credit to a local organization, call the usage service's management API:
   `POST /v1/manage/accounts/<organization id>/credits`, with the headers `X-Manage-Key`,
   `X-Stream-Actor-Id` and `Idempotency-Key`, and the body `{"kind":"grant","amount_micros":…}`.
-  The organization id is the first line `router keys create` prints (`organization  <id>`), and
-  the router logs it as `organization=` when it refuses a purchase. Grant a few times the
+  The organization id is the first line `router keys create` prints (`organization  <id>`). Grant a few times the
   `monthly_cost_micros` that the `search` request in "Router numbers: the router's API" returns
   (`getstream agents numbers search` shows it as PRICE): the router books more than that price when
   it buys.
 - To drive a local router with the `getstream` CLI, run the router with
   `ROUTER_AUTH_MODE=api_key`.
-- Make a local key for the app. From `acceleration/`, with the `.env` loaded, run
-  `go run ./cmd/router keys create --app-id <app id>`, with the app id the human gave (see the
-  state file). It prints the secret once. Write the key
-  and the secret straight into a file with mode 0600 and never print them.
+- Make a local key for the app, with the app id the human gave (see the state file). The command
+  prints the key and the secret once, so send its output straight to a file with mode 0600:
+  `bash -c 'set -a; . <env file>; set +a; cd acceleration && umask 077 && go run ./cmd/router keys create --app-id <app id> > <scratchpad>/local-key.txt'`.
+  Read the key and the secret from that file into the environment, and never print them.
 - In this mode the wizard's own requests to the router use `router-auth.py` with no argument
   (an HS256 token) and `?api_key=$STREAM_API_KEY` on the URL, with `STREAM_API_KEY` and
   `STREAM_API_SECRET` set to the local key and secret. A noauth token is refused.
@@ -428,10 +443,12 @@ it lists, in reverse:
    number blocks inbound tests on other numbers. A kept Twilio router number keeps its voice
    URL on the closed tunnel: its calls fail until the router is reachable there again, so say
    so.
-4. Stop any phonecheck run left (`pkill -INT -x phonecheck`), then the tunnel, then the router:
-   `kill <id>` for each process id in the state file, then their background tasks. Check that
-   nothing is left: `pgrep -x phonecheck`, `pgrep -f 'cloudflared tunnel --url http://localhost:8080'`
-   and `lsof -tiTCP:8080 -sTCP:LISTEN` each print nothing.
+4. Stop any phonecheck run left (`pkill -INT -x phonecheck`), then the tunnel, then the router,
+   then the usage service if the state file lists it: `kill <id>` for each process id in the
+   state file, then their background tasks. Check that nothing is left:
+   `pgrep -x phonecheck`, `pgrep -f 'cloudflared tunnel --url http://localhost:8080'`,
+   `lsof -tiTCP:8080 -sTCP:LISTEN` and, if the usage service ran, `lsof -tiTCP:8070 -sTCP:LISTEN`
+   each print nothing.
 
 If a run was killed hard, a call may still be up and the state file says what is left to undo;
 tell the human its path.
