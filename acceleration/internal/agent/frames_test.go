@@ -2,6 +2,7 @@ package agent
 
 import (
 	"sync"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -43,8 +44,7 @@ func (s *AgentSuite) shows(video chan InboundFrame, participant stt.Participant,
 	}, "the agent never took the frame")
 }
 
-// imagesIn are the images a request shows the model, as their bytes, with the caption each
-// went with.
+// imagesIn are the images a request shows the model, as their bytes.
 func imagesIn(request llm.ResponseParams) []string {
 	var shown []string
 	for _, message := range request.Input {
@@ -224,4 +224,18 @@ func (s *AgentSuite) TestWhatAParticipantShowedIsForgottenWhenTheyLeave() {
 		defer s.agent.mu.Unlock()
 		s.Empty(s.agent.frames)
 	})
+}
+
+// A speech-to-speech model is shown the call by its own session, so the turns of a cascaded
+// agent must not read the frames out from under it.
+func (s *AgentSuite) TestASpeechToSpeechAgentLeavesTheFramesUnread() {
+	video := make(chan InboundFrame, 8)
+	peer := s.joinNativeWith(func(o *Options) {
+		o.Edge = videoEdge{loopbackEdge: s.edge, video: video, close: &sync.Once{}}
+	})
+	s.nativeFrame(peer, "session.update")
+
+	video <- InboundFrame{Participant: stt.Participant{ID: "alice"}, Image: llm.ImagePart{MIME: "image/jpeg", Data: []byte("alice's face")}}
+
+	s.Never(func() bool { return len(video) == 0 }, 200*time.Millisecond, 10*time.Millisecond)
 }
