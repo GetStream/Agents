@@ -118,6 +118,20 @@ type Usage struct {
 	VendorCostMicros int64
 }
 
+// Audio is raw audio to evaluate directly, without transcribing it first.
+//
+// Exactly one of Data (raw audio bytes) or URI (an HTTPS or provider file URI) carries
+// the audio, alongside its MIME type (for example "audio/wav" or "audio/mp3"). Only
+// multimodal decision models accept Audio; text-only providers refuse a request that
+// carries it rather than silently ignoring it.
+type Audio struct {
+	Data       []byte
+	URI        string
+	MIMEType   string
+	Channels   int
+	SampleRate int
+}
+
 // Request is a piece of state and everything worth asking about it.
 //
 // Every question is asked at once on purpose. They are answered independently and cannot
@@ -127,8 +141,12 @@ type Usage struct {
 // what applies.
 type Request struct {
 	// State is what the questions are about: a string for plain text, or anything that
-	// marshals to JSON for something with parts a question can name.
+	// marshals to JSON for something with parts a question can name. May be nil when
+	// Audio carries the input on its own.
 	State any
+	// Audio is raw audio attached alongside or instead of State, for multimodal decision
+	// models such as Gemini Decision 2.
+	Audio []Audio
 	// Questions are keyed by ids of the caller's own choosing, which is how the answers
 	// come back. An id is for code and is not part of what is asked, so a question has to
 	// carry its whole meaning in its instructions.
@@ -139,6 +157,22 @@ type Request struct {
 func (r Request) Validate() error {
 	if len(r.Questions) == 0 {
 		return stack.Wrap(errors.New("questions must have 1 item or more"))
+	}
+	for i, audio := range r.Audio {
+		if strings.TrimSpace(audio.MIMEType) == "" {
+			return stack.Wrap(fmt.Errorf("audio[%d] mime_type must not be empty", i))
+		}
+		hasData := len(audio.Data) > 0
+		hasURI := strings.TrimSpace(audio.URI) != ""
+		if hasData == hasURI {
+			return stack.Wrap(fmt.Errorf("audio[%d] must set exactly one of data or uri", i))
+		}
+		if audio.Channels < 0 {
+			return stack.Wrap(fmt.Errorf("audio[%d] channels must not be negative", i))
+		}
+		if audio.SampleRate < 0 {
+			return stack.Wrap(fmt.Errorf("audio[%d] sample_rate must not be negative", i))
+		}
 	}
 	for id, question := range r.Questions {
 		if strings.TrimSpace(question.Instructions) == "" {
