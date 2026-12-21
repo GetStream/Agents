@@ -1091,13 +1091,14 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	// We take the shared OAuth client lock so deletes wait for consents on customer clients and
-	// revoke_on_delete custom connectors. Callbacks with an error or without a single non-empty
-	// code skip the lock because they never exchange a code.
+	// We take the shared OAuth client lock so deletes wait for consents on customer clients, stored
+	// customer-client grants, and revoke_on_delete custom connectors. Callbacks with an error or
+	// without a single non-empty code skip the lock because they never exchange a code.
 	isCustom := strings.HasPrefix(connection.ConnectorID, store.CustomPrefix)
 	needsClientLock := false
 	if sealed.Scheme == oauth2code.Name && query.Get("error") == "" && len(query["code"]) == 1 && query["code"][0] != "" {
-		needsClientLock = oauth2code.UsesCustomerClient(sealed.State) || (isCustom && definition.Manifest.RevokeOnDelete)
+		needsClientLock = oauth2code.UsesCustomerClient(sealed.State) || (isCustom && definition.Manifest.RevokeOnDelete) ||
+			(len(connection.CredentialsSealed) > 0 && connection.Client.Registration == core.ClientCustomer)
 		if !needsClientLock && isCustom && len(connection.CredentialsSealed) > 0 && connection.DefinitionRevision != sealed.DefinitionRevision {
 			// A reconnect leaving a revoke_on_delete revision still revokes the old grant, so it
 			// holds lock 846 to block forced connector deletes.

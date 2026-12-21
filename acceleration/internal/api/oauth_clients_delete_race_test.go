@@ -2750,3 +2750,65 @@ func (s *AuthorizationsSuite) TestRev1ToRev2DCRReconnectErrorOrInvalidCodeSkipsP
 	// Each callback reads latest + sealed rev 2 inside begin and completeConsent, never rev 1.
 	s.Equal(int64(8), reads)
 }
+
+func (s *AuthorizationsSuite) TestOperatorReconnectReplacingCustomerGrantHoldsOAuthClientLockUntilRevoke() {
+	connector := s.operatorCustomerRevokingConnector()
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	s.withFakeClient(connector)
+	s.connect(id)
+	firstStored, firstManifest := s.held(id)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	beforeRevoked := len(s.provider.Revoked())
+	entered, unblock := s.pauseFirstRevoke()
+	defer unblock()
+
+	consentDone := make(chan string, 1)
+	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
+	awaitWithin(s, entered, "operator reconnect did not enter revokeAtProvider")
+
+	deleted := make(chan *httptest.ResponseRecorder, 1)
+	go func() { deleted <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector)) }()
+	s.awaitOAuthClientWaiter(connector)
+	s.Empty(deleted)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+	unblock()
+
+	s.Equal(s.landing(id, consentConnected), awaitWithin(s, consentDone, "operator reconnect did not finish after releasing revoke"))
+	delAnswer := awaitWithin(s, deleted, "client delete did not finish after operator reconnect released lock 846")
+	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[beforeRevoked:])
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.assertStoredClientRegistration(id, core.ClientOperator)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestBuiltinOperatorReconnectFromOperatorGrantSkipsOAuthClientLock() {
+	connector := s.operatorCustomerRevokingConnector()
+	id := s.appConnection(connector)
+	s.connect(id)
+	b, callback := s.startedCallback(id)
+	s.boundForcedDelete(150 * time.Millisecond)
+	s.boundRevoke(150 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	s.Equal(s.landing(id, consentConnected), s.finishCallbackWithin(b, callback))
+	s.assertStoredClientRegistration(id, core.ClientOperator)
+}
+
+func (s *AuthorizationsSuite) TestBuiltinOperatorConsentOnPendingRowWithCustomerClientRecordSkipsOAuthClientLock() {
+	connector := s.operatorCustomerRevokingConnector()
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	s.Require().NoError(s.store.ConnectorConnections.SetClient(context.Background(), s.customerID(), id,
+		store.ConnectorConnectionClient{Registration: core.ClientCustomer, ClientID: s.provider.ClientID}))
+	s.boundForcedDelete(150 * time.Millisecond)
+	s.boundRevoke(150 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	s.Equal(s.landing(id, consentConnected), s.finishCallbackWithin(b, callback))
+	s.assertStoredClientRegistration(id, core.ClientOperator)
+}
