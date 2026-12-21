@@ -57,11 +57,12 @@ func askWithEffort(t *testing.T, model, effort string) (string, error) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
-		var request struct {
-			ReasoningEffort string `json:"reasoning_effort"`
-		}
+		var request map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(body, &request))
-		sent = request.ReasoningEffort
+		sent = absent
+		if raw, ok := request["reasoning_effort"]; ok {
+			require.NoError(t, json.Unmarshal(raw, &sent))
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"391\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
@@ -82,10 +83,17 @@ func askWithEffort(t *testing.T, model, effort string) (string, error) {
 	return sent, err
 }
 
+// absent is what askWithEffort reports when the request carries no reasoning_effort.
+const absent = "<absent>"
+
 func TestMistral5FlashThinksAtLowUnlessAskedOtherwise(t *testing.T) {
 	sent, err := askWithEffort(t, "mistral-5-flash", "")
 	require.NoError(t, err)
 	require.Equal(t, "low", sent)
+
+	sent, err = askWithEffort(t, "mistral-5-flash", "low")
+	require.NoError(t, err)
+	require.Equal(t, "low", sent, "its default can be asked for by name")
 
 	sent, err = askWithEffort(t, "mistral-5-flash", "max")
 	require.NoError(t, err)
@@ -110,6 +118,12 @@ func TestMistralLargeThinksAtItsOwnDefaultOfHigh(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "high", sent)
 
+	for _, effort := range []string{"low", "medium", "high"} {
+		sent, err = askWithEffort(t, "mistral-large-latest", effort)
+		require.NoError(t, err)
+		require.Equal(t, effort, sent)
+	}
+
 	_, err = askWithEffort(t, "mistral-large-latest", "max")
 	require.ErrorContains(t, err, "reasoning_effort")
 }
@@ -117,5 +131,5 @@ func TestMistralLargeThinksAtItsOwnDefaultOfHigh(t *testing.T) {
 func TestAModelThatDeclaresNoEffortsIsSentNone(t *testing.T) {
 	sent, err := askWithEffort(t, "mistral-small-latest", "")
 	require.NoError(t, err)
-	require.Empty(t, sent)
+	require.Equal(t, absent, sent, "no reasoning_effort at all, not an empty one")
 }
