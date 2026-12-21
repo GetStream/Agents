@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/suite"
@@ -294,6 +295,48 @@ func (s *MuseSocketSuite) TestAPromptIsADeveloperInstructionAndAReply() {
 		"content": []any{map[string]any{"type": "input_text", "text": "Greet the caller."}},
 	}, item["message"].(map[string]any)["item"])
 	s.Equal(eventResponseCreate, s.next(conn, true)["type"])
+}
+
+// TestAPromptOverMetasItemLimitGoesUpCutWithAMarker: Meta refuses an instruction over 1,024
+// tokens and still runs the reply asked for after it, so the text is cut to a size that cannot
+// be over, on a whole character.
+func (s *MuseSocketSuite) TestAPromptOverMetasItemLimitGoesUpCutWithAMarker() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Prompt(strings.Repeat("天気は晴れ。", 1000)))
+	item := s.next(conn, true)
+	s.Equal(eventItemCreate, item["type"])
+	content := item["message"].(map[string]any)["item"].(map[string]any)["content"].([]any)
+	text := content[0].(map[string]any)["text"].(string)
+	s.LessOrEqual(len(text), maxPromptBytes)
+	s.True(utf8.ValidString(text), "the cut falls between characters")
+	s.True(strings.HasSuffix(text, cutMarker))
+	s.True(strings.HasPrefix(text, "天気は晴れ。天気"))
+	s.Equal(eventResponseCreate, s.next(conn, true)["type"])
+}
+
+// TestARefusedEventReachesTheCallerWithMetasCode: Meta refuses an event with an error frame
+// that names no event of ours and keeps the session open, so the refusal is reported as it
+// comes rather than dropped.
+func (s *MuseSocketSuite) TestARefusedEventReachesTheCallerWithMetasCode() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"message":{"error":{"param":"item.content[0].text","code":"string_above_max_length",`+
+			`"message":"Invalid 'item.content[0].text': string too long.","type":"invalid_request_error"},"type":"error"},`+
+			`"type":"error","event_id":"evt-1"}`)))
+	for event := range provider.Events() {
+		if failed, ok := event.(sts.Error); ok {
+			s.Contains(failed.Err.Error(), "string_above_max_length")
+			s.False(failed.Fatal, "Meta keeps the session open after a refused event")
+			return
+		}
+	}
+	s.FailNow("the events ended before the error")
 }
 
 // TestOutputsGoUpInTheOrderTheCallsCameOnceTheStepIsOver: Meta takes a step's outputs in the

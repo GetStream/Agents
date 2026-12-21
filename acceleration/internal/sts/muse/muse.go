@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -120,6 +121,17 @@ const (
 	fillAfter    = 200 * time.Millisecond
 	samplePeriod = time.Second / SampleRate
 )
+
+// maxPromptBytes bounds the text of a Prompt, cut marker included.
+// Why: Meta refuses an instruction over 1,024 tokens with string_above_max_length and still
+// runs the response.create after it, so the model speaks without the instruction. A token
+// spans at least one byte, so 1,024 bytes are never more than 1,024 tokens in any script:
+// English measured about 4.4 bytes a token, and dense CJK with digits about 1.3 (probed
+// 2026-12-21).
+const maxPromptBytes = 1024
+
+// cutMarker ends a prompt cut to maxPromptBytes, so the model can tell the text stops short.
+const cutMarker = " [cut]"
 
 // closeGrace bounds how long the final events of a closing session wait for a consumer.
 const closeGrace = 2 * time.Second
@@ -564,6 +576,10 @@ func (s *STS) Prompt(text string) error {
 	if _, err := s.running(); err != nil {
 		return err
 	}
+	if len(text) > maxPromptBytes {
+		s.logger.Warn("a prompt was cut to the size Meta takes in one item", "bytes", len(text))
+		text = cut(text, maxPromptBytes)
+	}
 	if err := s.send(eventItemCreate, map[string]any{"item": map[string]any{
 		"type":    "instruction",
 		"role":    "developer",
@@ -600,7 +616,9 @@ func (s *STS) Answer(callID string, output string, err error) error {
 }
 
 // carryOn sends a step's outputs and lets the backend continue, once the step is over and
-// every call in it has an output.
+// every call in it has an output. The outputs go up whole, since Meta's 1,024-token item limit
+// does not hold for them: a 100 KB output went up in one item and the backend read it as about
+// 24,000 input tokens (probed 2026-12-21).
 func (s *STS) carryOn(delegationID string) error {
 	s.mu.Lock()
 	open := s.steps[delegationID]
@@ -628,6 +646,15 @@ func (s *STS) carryOn(delegationID string) error {
 		}
 	}
 	return s.send(eventDelegationResponseStart, nil)
+}
+
+// cut shortens text to at most limit bytes, the marker included, on a rune boundary.
+func cut(text string, limit int) string {
+	end := limit - len(cutMarker)
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + cutMarker
 }
 
 // Interrupt cancels the reply in flight. Meta trims the reply in the conversation itself, so
