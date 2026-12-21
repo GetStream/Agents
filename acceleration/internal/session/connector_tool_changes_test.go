@@ -53,17 +53,23 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedToolChangedSinceItsPinIsCount
 	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, s.toolChanges(s.connectorID))
 }
 
-func (s *AttachConnectorsSuite) TestAToolAConfigGrantsAtAnOldDigestIsCounted() {
+// TestEachToolAConfigGrantsAtAnOldDigestIsCounted: the config granted secret and whoami at a
+// digest the provider no longer lists, so each is its own alert.
+func (s *AttachConnectorsSuite) TestEachToolAConfigGrantsAtAnOldDigestIsCounted() {
 	s.builtIn()
-	stale := s.fixed("crm", s.connection("", "primary"), "secret", "whoami")
+	stale := s.fixed("crm", s.connection("", "primary"), "secret", "whoami", "slow")
+	stale.Tools[0].SchemaDigest = staleDigest
 	stale.Tools[1].SchemaDigest = staleDigest
 
 	_, tools, unavailable, err := s.attach(s.spec(s.config(stale), "", nil))
 
 	s.Require().NoError(err)
-	s.Equal([]string{"crm__secret"}, names(tools))
+	s.Equal([]string{"crm__slow"}, names(tools))
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
-	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, s.toolChanges(s.connectorID))
+	s.Equal(map[string]map[string]any{
+		s.connectorID + "/secret": {"value": 1.0, "increase": 1.0},
+		s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0},
+	}, s.toolChanges(s.connectorID))
 }
 
 // TestAChangedToolOfACustomConnectorIsNotCounted: the app's own server names its tools, so a
