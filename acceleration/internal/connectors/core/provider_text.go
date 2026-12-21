@@ -17,7 +17,7 @@ const DescriptionBytes = 256
 
 // LoggedDescription is a provider's error_description (RFC 6749 sections 4.1.2.1 and 5.2) as a
 // log line has it: each secret is replaced by [redacted], every URL KeepHosts matches is reduced
-// to its host or "<url>", and the text is cut to DescriptionBytes at a UTF-8 boundary. secrets are what
+// to its scheme and host, //host, or "<url>", and the text is cut to DescriptionBytes at a UTF-8 boundary. secrets are what
 // the request carried that the provider may echo, such as the refresh token and the client
 // secret; one of a byte or none is left alone, as redactionOf leaves it.
 //
@@ -73,7 +73,7 @@ func LoggedMessage(err error, redact func(string) string) string {
 
 // LoggedBody is the start of a 4xx's or a 5xx's body (Exchange.ErrorBody, already redacted) as
 // a log line has it: without the UTF-8 sequence its 1 KiB cut may end inside, with every URL
-// KeepHosts matches reduced to its host or "<url>", at most maxErrorExcerpt bytes.
+// KeepHosts matches reduced to its scheme and host, //host, or "<url>", at most maxErrorExcerpt bytes.
 func LoggedBody(body string) string {
 	return quote.CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
 }
@@ -90,10 +90,8 @@ const (
 	protoRelDelim = `(?:` + slashSep + `|` + querySep + `|` + hashSep + `|` + atSep + `)`
 )
 
-// anyURL matches scheme://, mailto:, single-slash file:/, and protocol-relative URLs with literal,
-// JSON backslash, JSON Unicode, or percent-encoded separators in one pass so rewritten output is
-// never matched again. Matching stops at ASCII whitespace or an unescaped quote except when a
-// split /, ?, or # tail follows immediately.
+// anyURL matches scheme://, //, mailto:, and file:/ URLs in one pass so KeepHosts never re-scans rewritten text.
+// Matching crosses spaces or quotes before /, ?, or # because trailing parts can leak.
 var anyURL = regexp.MustCompile(`(?i)` +
 	`(?P<scheme>(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)` + colonSep + slashSep + `{2}` + urlTail + `)(?P<stail>` + splitTail + `)?` +
 	`|(?P<obound>^|\\[nrt]|[^a-z0-9+.-])(?P<opaque>(?:mailto` + colonSep + `|file` + colonSep + slashSep + `)` + urlTail + `(?:` + splitTail + `)?)` +
@@ -117,11 +115,11 @@ var onlySlashes = regexp.MustCompile(`(?i)^` + slashSep + `+$`)
 // unparsed URLs can leak secrets.
 const redactedURL = "<url>"
 
-// KeepHosts strips userinfo, paths, queries, and fragments from scheme:// and protocol-relative
-// URLs (literal or encoded) because those parts can carry tokens. Invalid, nested-encoded, or
-// split-tail URLs, mailto: URIs, and single-slash file:/ URIs become "<url>". Other opaque URIs
-// stay unchanged, and matching stops at ASCII whitespace or an unescaped quote unless a tail
-// starting with /, ?, or # follows immediately. Use HostOnlyURLOr for structured URL values.
+// KeepHosts keeps only scheme://host or //host on URLs in free-form text because userinfo,
+// paths, queries, and fragments can carry tokens. KeepHosts replaces invalid URLs, URLs split
+// across spaces or quotes, mailto: URIs, and single-slash file:/ URIs with "<url>". Use
+// HostOnlyURLOr for a single structured URL because KeepHosts leaves unmatched text and other
+// opaque URIs intact.
 //
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is
 // `Post "https://crm.example": EOF`.
@@ -253,8 +251,8 @@ func unescapeSlashes(raw string) string {
 	return b.String()
 }
 
-// hasPercentEncodedSeparator skips literal :// and // URLs after unescapeSlashes because
-// decoding percent escapes in those hosts would hide unsafe host bytes from url.Parse.
+// hasPercentEncodedSeparator returns false for literal :// and // URLs because decoding
+// percent escapes in their hosts hides unsafe bytes from url.Parse.
 func hasPercentEncodedSeparator(raw string) bool {
 	if strings.HasPrefix(raw, "//") {
 		return false
