@@ -205,10 +205,7 @@ func (s *ShardedStoreSuite) TestACampaignOneShardSettlesIsNotSettledByAnotherAtO
 	ran := false
 	s.Require().NoError(s.store.UseCases.WithSettleLock(s.ctx, useCase, func() error {
 		expectedKey := credentialLockKey(settleLockNamespace, useCase.CustomerID, useCase.ID)
-		var count int
-		s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = (?)::integer::oid AND objid = (?)::integer::oid`,
-			expectedKey.classID, expectedKey.objID).Scan(&count))
-		s.Equal(1, count, "settle lock is held under settleLockNamespace")
+		s.Equal(1, s.credentialLocks(true, expectedKey), "settle lock is held under settleLockNamespace")
 		s.Require().NoError(s.other.UseCases.WithSettleLock(s.ctx, useCase, func() error {
 			ran = true
 			return nil
