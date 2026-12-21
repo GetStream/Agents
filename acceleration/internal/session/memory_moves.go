@@ -228,5 +228,5 @@ func (m *Manager) memoryMovePacing() MemoryMovePacing {
 // wildcardMemoryUser reports whether a memory user id holds "*", which the memory store reads
 // as any value in a filter.
 func wildcardMemoryUser(userID string) bool {
-	return strings.Contains(userID, "*")
+	return strings.Contains(userID, memory.Wildcard)
 }
