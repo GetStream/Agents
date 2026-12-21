@@ -1,0 +1,67 @@
+package agent
+
+import (
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+)
+
+// frameSource is what one participant shows: their camera, or their shared screen.
+type frameSource struct {
+	participant string
+	screen      bool
+}
+
+// frameCaptions tell the model what a frame without a caption of its own is, as it goes
+// with the words its participant said.
+var frameCaptions = map[bool]string{
+	false: "[their camera as they said this]",
+	true:  "[their shared screen as they said this]",
+}
+
+// consumeFrames keeps the latest frame of each camera and screen in the call, so a turn
+// shows the model what its participant shows as they speak, and nothing older.
+func (a *Agent) consumeFrames(video VideoEdge) {
+	defer a.running.Done()
+
+	for frame := range video.Video() {
+		a.mu.Lock()
+		a.frames[frameSource{participant: frame.Participant.ID, screen: frame.ScreenShare}] = frame.Image
+		a.mu.Unlock()
+	}
+}
+
+// framesLocked are the frames a turn of participant's shows the model: the latest of their
+// camera, then of their screen. A model that takes no images is shown none. Agent.mu must be
+// held.
+func (a *Agent) framesLocked(participant stt.Participant) []llm.ImagePart {
+	if a.llm == nil || !a.llm.Capabilities().Accepts(llm.ModalityImage) {
+		return nil
+	}
+	var shown []llm.ImagePart
+	for _, screen := range []bool{false, true} {
+		frame, ok := a.frames[frameSource{participant: participant.ID, screen: screen}]
+		if !ok {
+			continue
+		}
+		if frame.Caption == "" {
+			frame.Caption = frameCaptions[screen]
+		}
+		shown = append(shown, frame)
+	}
+	return shown
+}
+
+// takeFramesLocked is framesLocked for the turn being answered, which they go with alone, as a
+// photo does (keepTurnLocked). They are taken, so a later turn shows only frames that came
+// after, and a camera turned off is not shown as it last was. Agent.mu must be held.
+func (a *Agent) takeFramesLocked(participant stt.Participant) []llm.ImagePart {
+	shown := a.framesLocked(participant)
+	a.dropFramesLocked(participant.ID)
+	return shown
+}
+
+// dropFramesLocked forgets what a participant showed. Agent.mu must be held.
+func (a *Agent) dropFramesLocked(participantID string) {
+	delete(a.frames, frameSource{participant: participantID})
+	delete(a.frames, frameSource{participant: participantID, screen: true})
+}
