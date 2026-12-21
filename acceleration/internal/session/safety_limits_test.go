@@ -296,7 +296,8 @@ func (s *SafetyLimitsSuite) TestAVoiceCallNobodyJoinsEndsAsAloneAtTheIdleTimeout
 }
 
 // The test runs in a synctest bubble, so the 10 s idle timeout passes at once. The window
-// ends before the agent checks in after 30 s of silence, which would reset the timer.
+// ends before 30 s of silence. At 30 s of silence, the agent asks if the person is still
+// there, and this question resets the timer.
 func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLastPersonLeaves() {
 	outer := s.T()
 	synctest.Test(outer, func(t *testing.T) {
@@ -325,7 +326,8 @@ func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLas
 }
 
 // The test runs in a synctest bubble, so the 10 s idle timeout passes at once. The window
-// ends before the agent checks in after 30 s of silence, which would reset the timer.
+// ends before 30 s of silence. At 30 s of silence, the agent asks if the person is still
+// there, and this question resets the timer.
 func (s *SafetyLimitsSuite) TestAnEmptyVoiceCallEndsAsIdleAFullIdleTimeoutAfterAPersonJoins() {
 	outer := s.T()
 	synctest.Test(outer, func(t *testing.T) {
