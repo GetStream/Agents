@@ -139,13 +139,17 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 // customer's record names ErrProviderAppTaken. client.StreamAppPK is the pin of a new record;
 // on return it is the pin the record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
+	return r.upsertAt(ctx, client, time.Now().UTC().Truncate(time.Microsecond))
+}
+
+func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorOAuthClient, now time.Time) (created bool, err error) {
 	client.SecretSealed = orEmpty(client.SecretSealed)
 	client.SigningSecretSealed = orEmpty(client.SigningSecretSealed)
 	if err := client.Validate(); err != nil {
 		return false, stack.Wrap(err)
 	}
 	// Truncated to what Postgres keeps, so the created_at an insert returns equals it.
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now = now.UTC().Truncate(time.Microsecond)
 	var createdAt, updatedAt time.Time
 	var pin sql.NullInt64
 	var inserted bool

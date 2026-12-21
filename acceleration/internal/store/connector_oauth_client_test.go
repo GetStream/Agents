@@ -224,6 +224,33 @@ func (s *StoreSuite) TestUpsertReportsUpdateViaXmaxWhenUpdatedAtMatchesCreatedAt
 	s.True(rotated.CreatedAt.Equal(rotated.UpdatedAt))
 }
 
+func (s *StoreSuite) TestUpsertReportsUpdateViaXmaxWhenUpsertRunsInSameMicrosecondAsInsert() {
+	s.oauthConnector("github", everyPreregistration)
+	t0 := s.base
+	first := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: "client-1", AuthMethod: core.AuthClientSecretBasic,
+		SecretSealed: []byte("sealed secret"), KEKVersion: 1,
+	}
+	created, err := s.store.ConnectorOAuthClients.upsertAt(s.ctx, first, t0)
+	s.Require().NoError(err)
+	s.True(created)
+	s.True(first.CreatedAt.Equal(t0), "got %s want %s", first.CreatedAt, t0)
+	s.True(first.UpdatedAt.Equal(t0), "got %s want %s", first.UpdatedAt, t0)
+
+	rotated := &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "github", Registration: core.ClientCustomer,
+		ClientID: first.ClientID, AuthMethod: core.AuthClientSecretPost,
+		SecretSealed: []byte("rotated secret"), KEKVersion: 2,
+	}
+	created, err = s.store.ConnectorOAuthClients.upsertAt(s.ctx, rotated, t0)
+	s.Require().NoError(err)
+	s.False(created)
+	s.True(rotated.CreatedAt.Equal(t0), "got %s want %s", rotated.CreatedAt, t0)
+	wantUpdatedAt := t0.Add(time.Microsecond)
+	s.True(rotated.UpdatedAt.Equal(wantUpdatedAt), "got %s want %s", rotated.UpdatedAt, wantUpdatedAt)
+}
+
 func (s *StoreSuite) TestUpsertUsesCurrentTimeWhenExistingUpdatedAtIsInThePast() {
 	first := s.oauthClient("acme-app", "github", nil)
 	past := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
