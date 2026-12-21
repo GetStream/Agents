@@ -952,8 +952,8 @@ requires as a minimum is refused. A Claude, OpenAI or Gemini fallback or hedge m
 output cap that the limit, and for an organization with no paid credit its balance, pays for on
 that model, not the cap fitted for the first model. The router knows the most a model writes only
 for these three vendors, so a fallback or hedge model of any other vendor is sent the cap the caller
-set, or none. A fallback or hedge model that the limit or the balance leaves no room for is not
-asked.
+set, or none. A Claude, OpenAI or Gemini fallback or hedge model that the limit or the balance
+leaves no room for is not asked.
 
 Telephony asks the same admission: buying a number, placing or transferring a call, and every
 text an agent sends or answers on a line. Whatever a phone vendor charges for is billed work,
