@@ -194,6 +194,11 @@ func conflictingDocument(source string, body SyncAgentRequest, stored []store.Kn
 		}
 		return "knowledge " + source
 	}
+	// A file nobody stores any more, deleted since the last sync, is nothing the sync would
+	// take away: the directory and the base agree that it is gone.
+	if !held {
+		return ""
+	}
 	return "knowledge " + source + ", which this directory no longer has"
 }
 

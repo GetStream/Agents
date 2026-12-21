@@ -516,6 +516,28 @@ func (s *SyncSuite) TestAPageDeletedSinceTheLastSyncDoesNotRefuseACheckedSync() 
 	s.False(synced.Unchanged, "a page nobody stores any more is nothing the sync would take away")
 }
 
+func (s *SyncSuite) TestAFileDeletedSinceTheLastSyncDoesNotRefuseACheckedSyncThatDropsIt() {
+	s.sync(map[string]any{"name": "librarian", "hash": "v1",
+		"knowledge": []map[string]string{
+			{"source": "pricing.md", "text": "# Pricing\n\nA penny."},
+			{"source": "refunds.md", "text": "# Refunds\n\nThirty days."},
+		}})
+	for _, document := range s.documents("librarian") {
+		if document.Source == "refunds.md" {
+			s.Require().Equal(http.StatusNoContent,
+				s.serverClient.do(http.MethodDelete, "/v1/agents/knowledge/documents/"+document.Id, nil, nil))
+		}
+	}
+
+	synced := s.sync(map[string]any{"name": "librarian", "hash": "v2", "check_changes": true,
+		"knowledge": []map[string]string{{"source": "pricing.md", "text": "# Pricing\n\nA penny."}}})
+
+	s.False(synced.Unchanged, "a file nobody stores any more is nothing the sync would take away")
+	listed := s.documents("librarian")
+	s.Require().Len(listed, 1)
+	s.Equal("pricing.md", listed[0].Source)
+}
+
 func (s *SyncSuite) TestASyncLeavesThePagesOfAnotherKnowledgeBaseAlone() {
 	other := s.subscribePage("docs", "https://example.com/elsewhere")
 	s.indexedPages("docs", 1)
