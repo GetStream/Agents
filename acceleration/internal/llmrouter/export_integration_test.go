@@ -18,6 +18,6 @@ func AnswersOfAFailingModel(t *testing.T) (withNoRoomFallback, withNoFallback er
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := cappedOwner(t, money, tightRequestCap)
 	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice))
-	_, withNoFallback = askedForAnswer(t, session, llm.ResponseParams{})
+	_, withNoFallback = askedForAnswer(session, llm.ResponseParams{})
 	return withNoRoomFallback, withNoFallback
 }

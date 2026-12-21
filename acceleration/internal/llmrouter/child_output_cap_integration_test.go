@@ -451,7 +451,7 @@ func TestAHedgedRepliesOwnAttemptIsSentTheCapFittedToItsModel(t *testing.T) {
 
 // askedForAnswer asks session for the response params describe and returns the text the caller
 // reads, or the error it is answered with.
-func askedForAnswer(t *testing.T, session *Session, params llm.ResponseParams) (string, error) {
+func askedForAnswer(session *Session, params llm.ResponseParams) (string, error) {
 	params.ID = "r1"
 	params.Input = prompt()
 	// The deadline keeps a hedge that never answers from hanging the test: it fails with the
@@ -492,7 +492,7 @@ func fallbackOutOfRoom(t *testing.T) (*claudeServer, *Session, error) {
 	owner := cappedOwner(t, money, tightRequestCap)
 	claudeVendor := newClaudeServer(t)
 	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
-	_, err := askedForAnswer(t, session, llm.ResponseParams{})
+	_, err := askedForAnswer(session, llm.ResponseParams{})
 	return claudeVendor, session, err
 }
 
@@ -517,7 +517,7 @@ func TestAGPTFallbackWithFewerThanItsMinimumOutputTokensAffordableIsNotAsked(t *
 	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
 	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), gptAt(t, responses.Server, tinyRoomPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{})
+	_, err := askedForAnswer(session, llm.ResponseParams{})
 
 	require.ErrorContains(t, err, noOtherModel)
 	require.Empty(t, responses.sentCaps(), "the 10 tokens the cap pays for are fewer than GPT takes")
@@ -531,7 +531,7 @@ func TestACandidateAfterOneWithNoRoomIsAskedWithItsOwnFit(t *testing.T) {
 		gptAt(t, refusing(t), opusPrice), claudeAt(t, skipped, sonnetModel, priceyPrice), claudeAt(t, asked, haikuModel, dearPrice))
 	failovers := failovertest.Of(t, anthropic.ProviderName)
 
-	answer, err := askedForAnswer(t, session, llm.ResponseParams{})
+	answer, err := askedForAnswer(session, llm.ResponseParams{})
 
 	require.NoError(t, err)
 	require.Equal(t, "hi", answer)
@@ -547,7 +547,7 @@ func TestAClaudeHedgeWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
 	claudeVendor := newClaudeServer(t)
 	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, original.Server, 10*hedgeAfter), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose})
+	_, err := askedForAnswer(session, llm.ResponseParams{Purpose: replyPurpose})
 
 	require.NoError(t, err)
 	require.Equal(t, []any{32_000.0}, original.sentCaps(), "the original goes on alone")
@@ -561,7 +561,7 @@ func TestAHedgeWithNoRoomLeavesTheOriginalsFailureAsTheAnswer(t *testing.T) {
 	claudeVendor := newClaudeServer(t)
 	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, refusing(t), 10*hedgeAfter), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose})
+	_, err := askedForAnswer(session, llm.ResponseParams{Purpose: replyPurpose})
 
 	require.ErrorContains(t, err, refusedCode, "the failure of the original")
 	require.NotErrorIs(t, err, policy.ErrSystemLimit)
@@ -599,7 +599,7 @@ func TestARowOfAHedgeThatWasNotAskedIsNotTaggedHedged(t *testing.T) {
 	original := newCapVendor(t, "max_output_tokens", responsesAnswer)
 	session := routed(t, money, owner, hedgeAfter, gptAt(t, slowed(t, original.Server, 10*hedgeAfter), opusPrice), claudeAt(t, newClaudeServer(t), sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose})
+	_, err := askedForAnswer(session, llm.ResponseParams{Purpose: replyPurpose})
 	require.NoError(t, err)
 
 	var rows []store.Request
@@ -620,7 +620,7 @@ func TestAClaudeCandidateAskedBeforeAGPTWhosePromptCostsThePerRequestCapIsNotAsk
 	parent.ignoresTools = true
 	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{Tools: transfer})
+	_, err := askedForAnswer(session, llm.ResponseParams{Tools: transfer})
 
 	require.NoError(t, err)
 	require.Empty(t, claudeVendor.sentCaps())
@@ -636,7 +636,7 @@ func TestAFallbackWithNoRoomIsSentTheCapTheCallerSet(t *testing.T) {
 	claudeVendor := newClaudeServer(t)
 	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{MaxOutputTokens: 7_000})
+	_, err := askedForAnswer(session, llm.ResponseParams{MaxOutputTokens: 7_000})
 
 	require.NoError(t, err)
 	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
@@ -648,7 +648,7 @@ func TestAGPTFallbackWithNoRoomIsSentTheCapTheCallerSet(t *testing.T) {
 	responses := newCapVendor(t, "max_output_tokens", responsesAnswer)
 	session := routed(t, money, owner, 0, claudeAt(t, &claudeServer{Server: refusing(t)}, opusModel, opusPrice), gptAt(t, responses.Server, tinyRoomPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{MaxOutputTokens: 7_000})
+	_, err := askedForAnswer(session, llm.ResponseParams{MaxOutputTokens: 7_000})
 
 	require.NoError(t, err)
 	require.Equal(t, []any{7_000.0}, responses.sentCaps())
@@ -660,7 +660,7 @@ func TestAHedgeWithNoRoomIsSentTheCapTheCallerSet(t *testing.T) {
 	claudeVendor := newClaudeServer(t)
 	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{Purpose: replyPurpose, MaxOutputTokens: 7_000})
+	_, err := askedForAnswer(session, llm.ResponseParams{Purpose: replyPurpose, MaxOutputTokens: 7_000})
 
 	require.NoError(t, err)
 	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
@@ -674,7 +674,7 @@ func TestACandidateAskedBeforeAGPTWithNoRoomIsSentTheCapTheCallerSet(t *testing.
 	parent.ignoresTools = true
 	session := routed(t, money, owner, 0, parent, claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 
-	_, err := askedForAnswer(t, session, llm.ResponseParams{Tools: transfer, MaxOutputTokens: 7_000})
+	_, err := askedForAnswer(session, llm.ResponseParams{Tools: transfer, MaxOutputTokens: 7_000})
 
 	require.NoError(t, err)
 	require.Equal(t, []float64{7_000}, claudeVendor.sentCaps())
