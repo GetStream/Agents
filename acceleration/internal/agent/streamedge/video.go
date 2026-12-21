@@ -87,8 +87,8 @@ type publishedTrack struct {
 	kind              sfu_models.TrackType
 }
 
-// seen reports whether the edge subscribes to tracks of kind.
-func seen(kind sfu_models.TrackType) bool {
+// subscribes reports whether the edge subscribes to tracks of kind.
+func subscribes(kind sfu_models.TrackType) bool {
 	switch kind {
 	case sfu_models.TrackType_TRACK_TYPE_AUDIO, sfu_models.TrackType_TRACK_TYPE_VIDEO, sfu_models.TrackType_TRACK_TYPE_SCREEN_SHARE:
 		return true
@@ -126,7 +126,7 @@ func (e *Edge) watchTracks(ctx context.Context, state *sfu_models.CallState) {
 
 // publishedLocked notes a track published or unpublished. The caller holds e.mu.
 func (e *Edge) publishedLocked(userID, sessionID string, kind sfu_models.TrackType, published bool) {
-	if e.options.Video == nil || userID == e.options.User.ID || !seen(kind) {
+	if e.options.Video == nil || userID == e.options.User.ID || !subscribes(kind) {
 		return
 	}
 	track := publishedTrack{userID: userID, sessionID: sessionID, kind: kind}
