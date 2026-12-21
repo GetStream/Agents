@@ -1,0 +1,193 @@
+//go:build integration
+
+package api
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+)
+
+// Every config write refuses a binding that grants a tool by name when the app's scope subset for the
+// connector cuts that tool, since a session would not offer it.
+
+// narrowableConnector defines a custom connector of the app whose scopes it may narrow, and
+// returns its id. echo needs chat:write, fail channels:read, wide groups:read and channels:read,
+// and admin a scope scopes.list does not hold.
+func (s *ConfigsSuite) narrowableConnector() string {
+	id := "custom_n" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(`
+id: ` + id + `
+revision: 1
+name: Narrowable
+endpoints:
+  authorize: https://8.8.8.8/authorize
+  token: https://8.8.8.8/token
+  mcp: https://8.8.8.8/mcp
+schemes: [oauth2_code]
+client:
+  registration: [customer]
+scopes:
+  list: [chat:write, channels:read, groups:read]
+  narrowable: true
+tool_sources:
+  - kind: mcp
+    endpoint: mcp
+    tools:
+      - name: echo
+        needs_scopes: [chat:write]
+      - name: fail
+        needs_scopes: [channels:read]
+      - name: wide
+        needs_scopes: [groups:read, channels:read]
+      - name: admin
+        needs_scopes: [admin]
+`))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return id
+}
+
+// askFor sets the scopes the app asks for at connector.
+func (s *ConfigsSuite) askFor(connector string, scopes ...string) {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector), map[string]any{"scopes": scopes}, nil))
+}
+
+// cutRefusal is the refusal of the binding named crm to connector, granting fail and wide under a
+// subset of chat:write.
+func cutRefusal(connector string) string {
+	return `the connector binding "crm" grants tools that need scopes the app does not ask for at the connector "` + connector +
+		`": remove "fail", "wide" from tools, or add "channels:read", "groups:read" with PUT /v1/agents/connectors/` + connector + `/scopes`
+}
+
+// TestACreateRefusesABindingToToolsTheScopeSubsetCuts: the refusal is about the second binding,
+// so exception_fields names that one.
+func (s *ConfigsSuite) TestACreateRefusesABindingToToolsTheScopeSubsetCuts() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "support",
+		"connectors": []map[string]any{sessionGranting(connector, "inbox", "echo"), sessionGranting(connector, "crm", "fail", "echo", "wide")}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorTypeInvalidRequest, failure.Type)
+	s.Equal("invalid_request", failure.Code)
+	s.Equal(cutRefusal(connector), failure.Message)
+	s.Equal(map[string]string{"connectors.1.tools": cutRefusal(connector)}, failure.ExceptionFields)
+}
+
+func (s *ConfigsSuite) TestAFixedBindingToToolsTheScopeSubsetCutsIsRefused() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+	fixed := fixedLinear("crm", s.connectionTo(connector, ""))
+	fixed["connector_id"] = connector
+	fixed["tools"] = []map[string]any{{"name": "fail", "schema_digest": toolDigest}, {"name": "wide", "schema_digest": toolDigest}}
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "connectors": []map[string]any{fixed}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
+}
+
+// TestAScopeSubsetKeepsTheBindingsItDoesNotCut: a tool the subset holds, a tool the manifest
+// names no scopes for, and a binding that grants the connector's tools by pattern are all saved.
+func (s *ConfigsSuite) TestAScopeSubsetKeepsTheBindingsItDoesNotCut() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+	every := sessionBinding("every", connector)
+
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{
+		sessionGranting(connector, "inbox", "echo", "open"), every,
+	}})
+
+	bindings := value(s.read(created.Id).Connectors)
+	s.Require().Len(bindings, 2)
+	s.Equal([]ConnectorToolGrant{{Name: "echo"}, {Name: "open"}}, bindings[0].Tools)
+	s.Equal(&[]string{"*"}, bindings[1].ToolPatterns)
+}
+
+func (s *ConfigsSuite) TestAScopeSubsetForAnotherConnectorCutsNothing() {
+	connector, other := s.narrowableConnector(), s.narrowableConnector()
+	s.askFor(other, "chat:write")
+
+	s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail", "wide")}})
+}
+
+// TestWithNoScopeSubsetEveryToolScopesListHoldsIsSaved is the control: with no subset, a save
+// checks scopes.list only, as it did before.
+func (s *ConfigsSuite) TestWithNoScopeSubsetEveryToolScopesListHoldsIsSaved() {
+	connector := s.narrowableConnector()
+
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "echo", "fail", "wide")}})
+
+	s.Equal([]ConnectorToolGrant{{Name: "echo"}, {Name: "fail"}, {Name: "wide"}}, value(s.read(created.Id).Connectors)[0].Tools)
+}
+
+// TestAToolOutsideScopesListKeepsItsRefusalUnderAScopeSubset: the refusal for a scope no consent
+// asks for comes first and keeps its text.
+func (s *ConfigsSuite) TestAToolOutsideScopesListKeepsItsRefusalUnderAScopeSubset() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail", "admin")}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`the connector "`+connector+`" does not request the scopes "admin" that the tool "admin" of the connector binding "crm" needs`, failure)
+}
+
+// TestReplacingPatchingOrSyncingInAToolTheScopeSubsetCutsIsRefused: a config saved before the
+// subset keeps its binding, and a replace or a patch that sends the binding again is refused.
+func (s *ConfigsSuite) TestReplacingPatchingOrSyncingInAToolTheScopeSubsetCutsIsRefused() {
+	connector := s.narrowableConnector()
+	binding := sessionGranting(connector, "crm", "fail", "wide")
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{binding}})
+	s.askFor(connector, "chat:write")
+
+	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
+
+	status, failure = s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{binding}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
+
+	status, failure = s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "imported", "hash": "v1", "connectors": []map[string]any{binding}})
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
+
+	s.Equal(created.Connectors, s.read(created.Id).Connectors)
+}
+
+// TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnderAScopeSubset: require_approval grants
+// nothing, so the subset does not judge it, and the answer stays the one for an entry that matches no tool.
+func (s *ConfigsSuite) TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnderAScopeSubset() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+	binding := sessionGranting(connector, "crm", "echo")
+	binding["require_approval"] = []string{"fail"}
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`validation failed: the require_approval entry "fail" of the connector binding "crm" matches no tool of the binding (body)`, failure)
+}
+
+// TestAScopeSubsetThatCannotBeReadFailsTheSave: a save that cannot tell whether the subset cuts a
+// tool stores nothing.
+func (s *ConfigsSuite) TestAScopeSubsetThatCannotBeReadFailsTheSave() {
+	connector := s.narrowableConnector()
+	s.failQueries("connector_scope_subsets")
+
+	status := s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail")}}, nil)
+
+	s.Equal(http.StatusInternalServerError, status)
+}

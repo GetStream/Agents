@@ -1080,7 +1080,8 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 }
 
 // unboundConnectors returns the first binding the app cannot use (a connector it cannot see, a fixed connection that is not
-// its live one), with the reason. Its error is a store failure, noWABA, or (unless stored holds the binding) bindingOwnerRefusal.
+// its live one), with the reason. Its error is a store failure, noWABA, subsetCutGrant, or (unless stored holds the binding)
+// bindingOwnerRefusal.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
 	groups *[]ToolGroup, stored []store.ConnectorBinding, cache definitionCache) (string, bool, error) {
 	if bindings == nil {
@@ -1097,6 +1098,13 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 		}
 		if message, ok := leftOutGrant(binding, definition.Manifest); !ok {
 			return message, false, nil
+		}
+		subset, err := s.store.ConnectorScopeSubsets.Asked(ctx, customerID, binding.ConnectorId, definition.Manifest.Scopes)
+		if err != nil {
+			return "", false, err
+		}
+		if refusal, ok := subsetCutGrant(index, binding, definition.Manifest, subset); !ok {
+			return "", false, refusal
 		}
 		if refusal, ok := bindingOwnerRefusal(index, binding, definition.Manifest); !ok && !holdsBinding(stored, binding) {
 			return "", false, refusal
@@ -1266,6 +1274,36 @@ func leftOutGrant(binding AgentConnectorBinding, manifest core.Manifest) (string
 		}
 	}
 	return "", true
+}
+
+// subsetCutGrant refuses a binding that grants tools by name when they need a scope that the app's subset
+// for the connector leaves out, since a session would not offer them. It names all such tools in one answer.
+func subsetCutGrant(index int, binding AgentConnectorBinding, manifest core.Manifest, subset []string) (APIError, bool) {
+	source := core.MCPSource(manifest.ToolSources)
+	if source == nil {
+		return APIError{}, true
+	}
+	asked := manifest.Scopes.Asked(subset)
+	var tools, scopes []string
+	for _, tool := range binding.Tools {
+		if outside := source.UnaskedScopes(asked, tool.Name); len(outside) > 0 {
+			tools = append(tools, tool.Name)
+			scopes = append(scopes, outside...)
+		}
+	}
+	if len(tools) == 0 {
+		return APIError{}, true
+	}
+	slices.Sort(scopes)
+	message := fmt.Sprintf("the connector binding %q grants tools that need scopes the app does not ask for at the connector %q: "+
+		"remove %s from tools, or add %s with %s", quote.Value(binding.Name), quote.Value(binding.ConnectorId),
+		quotedList(tools), quotedList(slices.Compact(scopes)), scopesOperation(binding.ConnectorId))
+	return invalidRequest(message).WithExceptionFields(map[string]string{toolsField(index): message}), false
+}
+
+// toolsField is the exception_fields key of the tools of the binding at index.
+func toolsField(index int) string {
+	return fmt.Sprintf("connectors.%d.tools", index)
 }
 
 // sandboxBindingsComplaint refuses a binding with sandbox set that the config cannot honour:
@@ -3037,7 +3075,7 @@ func (s *Server) toollessBindingRefusal(ctx context.Context, customerID string, 
 		const rule = "must not be empty: set tools or tool_patterns"
 		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
 			Message: fmt.Sprintf("the connector binding %q allows no tools: set tools or tool_patterns", quote.Value(binding.Name))}.
-			WithExceptionFields(map[string]string{fmt.Sprintf("connectors.%d.tools", index): rule}), true, nil
+			WithExceptionFields(map[string]string{toolsField(index): rule}), true, nil
 	}
 	return APIError{}, false, nil
 }
