@@ -215,34 +215,46 @@ func (s *SafetyLimitsSuite) TestASilentPersonsCallEndsAtTheIdleTimeoutAlthoughTh
 	})
 }
 
-// The voice can play a reply for a long time after the model writes it. The test runs
-// in a synctest bubble, so the 10 s idle timeout passes at once.
-func (s *SafetyLimitsSuite) TestTheSpeechOfAReplyResetsTheIdleTimer() {
-	outer := s.T()
-	synctest.Test(outer, func(t *testing.T) {
-		s.SetT(t)
-		defer s.SetT(outer)
-		manager, _ := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
+// The voice can play a line for a long time after the line starts, so the idle timeout counts
+// from the end of the line. The test runs in a synctest bubble, so the 10 s timeout passes at once.
+func (s *SafetyLimitsSuite) TestTheSpeechOfAReplyOrOfAScriptedLineResetsTheIdleTimer() {
+	cases := []struct {
+		name   string
+		starts []Event
+	}{
+		{name: "reply", starts: []Event{agent.Responding{TurnID: "turn-1"}, agent.Responded{TurnID: "turn-1"}}},
+		{name: "scripted line", starts: []Event{agent.Said{TurnID: "turn-1", Purpose: agent.PurposeGreeting}}},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			outer := s.T()
+			synctest.Test(outer, func(t *testing.T) {
+				s.SetT(t)
+				defer s.SetT(outer)
+				manager, _ := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
 
-		created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
-			MaxDurationSeconds:    intPtr(0),
-			MaxIdleTimeoutSeconds: intPtr(10),
-		}))
-		s.Require().NoError(err)
+				created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+					MaxDurationSeconds:    intPtr(0),
+					MaxIdleTimeoutSeconds: intPtr(10),
+				}))
+				s.Require().NoError(err)
 
-		created.observeIdle(agent.Responding{TurnID: "turn-1"})
-		created.observeIdle(agent.Responded{TurnID: "turn-1"})
-		time.Sleep(8 * time.Second)
-		created.observeIdle(agent.Spoke{TurnID: "turn-1"})
+				for _, event := range tc.starts {
+					created.observeIdle(event)
+				}
+				time.Sleep(8 * time.Second)
+				created.observeIdle(agent.Spoke{TurnID: "turn-1"})
 
-		time.Sleep(9 * time.Second)
-		synctest.Wait()
-		s.Equal(Live, created.State(), "a full idle timeout must start when the voice ends the reply")
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		s.Equal(Ended, created.State())
-		s.Equal(TimeoutIdle, created.EndReason())
-	})
+				time.Sleep(9 * time.Second)
+				synctest.Wait()
+				s.Equal(Live, created.State(), "a full idle timeout must start when the line ends")
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				s.Equal(Ended, created.State())
+				s.Equal(TimeoutIdle, created.EndReason())
+			})
+		})
+	}
 }
 
 func (s *SafetyLimitsSuite) TestAVoiceSessionWithAConnectedParticipantEndsWhenIdle() {
@@ -352,12 +364,19 @@ func (s *SafetyLimitsSuite) TestAVoiceCallNobodyJoinsEndsAsAloneAtTheIdleTimeout
 		MaxIdleTimeoutSeconds: intPtr(60),
 	}))
 	s.Require().NoError(err)
+
+	var endCallCalled atomic.Bool
+	created.endCall = func(_ context.Context, _ Spec) error {
+		endCallCalled.Store(true)
+		return nil
+	}
 	setTestIdleTimeout(created, 80*time.Millisecond)
 
 	s.Require().Eventually(func() bool {
 		return created.State() == Ended
 	}, 2*time.Second, 10*time.Millisecond)
 	s.Equal(TimeoutAlone, created.EndReason())
+	s.True(endCallCalled.Load(), "the Stream call must end too")
 }
 
 // The test runs in a synctest bubble, so the 10 s idle timeout passes at once.

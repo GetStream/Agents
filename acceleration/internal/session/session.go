@@ -2335,6 +2335,10 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 	// was stopped or started again (swap) by then, which moves the session off held. On a call
 	// nobody but the agent was ever in, the session ends as alone, because its caller never came.
 	if s.current() == held && !s.closingNow() && s.EndReason() == "" {
+		// The idle timer stops, so the end reason of the session comes from the hangup timeout below.
+		s.mu.Lock()
+		s.idle.reset()
+		s.mu.Unlock()
 		if s.aloneAtLeave(run) {
 			s.setTimeout(hangupTimeout, TimeoutAlone, held)
 		} else {

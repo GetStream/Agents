@@ -92,11 +92,11 @@ func (s *SafetyLimitsSuite) waitForParticipant(events <-chan Event, userID strin
 }
 
 func (s *SafetyLimitsSuite) TestOnARealCallAVoiceSessionThatNobodyJoinsEndsAsAloneAtTheIdleTimeout() {
+	started := time.Now()
 	created, _ := s.startOnARealCall()
 
-	s.Never(func() bool { return created.State() == Ended }, realCallIdleTimeout-time.Second, 50*time.Millisecond,
-		"the session must not end before the idle timeout")
-	s.Require().Eventually(func() bool { return created.State() == Ended }, 10*time.Second, 20*time.Millisecond)
+	s.Require().Eventually(func() bool { return created.State() == Ended }, 15*time.Second, 20*time.Millisecond)
+	s.GreaterOrEqual(time.Since(started), realCallIdleTimeout, "the session must not end before the idle timeout")
 	s.Equal(TimeoutAlone, created.EndReason())
 }
 

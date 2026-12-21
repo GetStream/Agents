@@ -36,14 +36,11 @@ func (t *armedTimer) current(gen uint64) bool {
 type voiceIdle struct {
 	timeout time.Duration
 	active  bool
-	// present is set while a participant other than the agent is in the call. When the timer
-	// expires, the session ends with TimeoutIdle if present is true, and with TimeoutAlone if
-	// present is false.
+	// present is true while a person is in the call, so an expired timer ends the session as
+	// idle.
 	present bool
-	// replyTurn is the turn ID of the last Responding event. The speech of the agent resets the
-	// timer only in this turn. The agent can speak a line without a request, for example to ask
-	// if the person is still there. This line has no Responding event. It does not reset the
-	// timer.
+	// replyTurn is the turn of the last reply or scripted line, so an agent question without a
+	// prompt does not reset the timer.
 	replyTurn  string
 	responding bool
 	tools      int
@@ -106,8 +103,8 @@ func (s *Session) startVoiceLimits(run *presence, spec Spec) {
 	if run == nil {
 		return
 	}
-	// The code holds run.mu until setIdlePresent returns. Thus observe takes a join or a leave
-	// either before this read of run.people or after this call.
+	// run.mu stays locked until setIdlePresent returns, so observe cannot handle a person who
+	// joins or leaves after the code reads run.people.
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	if run.retired {
@@ -193,12 +190,8 @@ func (s *Session) maxDurationExpired(gen uint64) {
 	}
 }
 
-// setIdlePresent records whether a participant other than the agent is in the call or on a direct
-// audio socket. It also enables or disables the voice idle timer. The timer runs while somebody
-// is present, and also while nobody is, so that an empty call ends too. A phone session is the
-// exception. While nobody is in its call, the start timeout and the hangup timeout end the
-// session. A full timeout starts when the first participant joins and when the last participant
-// leaves. A second participant who joins does not reset it.
+// setIdlePresent resets the idle timer when a person joins or leaves. In an empty phone call,
+// setIdlePresent stops the timer, because phone timeouts end that call.
 func (s *Session) setIdlePresent(present bool) {
 	phone := s.phoneSession(s.Spec())
 	s.mu.Lock()
@@ -250,6 +243,8 @@ func (s *Session) observeIdle(event Event) {
 	switch e := event.(type) {
 	case agent.Responding:
 		s.idle.responding = true
+		s.idle.replyTurn = e.TurnID
+	case agent.Said:
 		s.idle.replyTurn = e.TurnID
 	case agent.Responded:
 		if e.TurnID != s.idle.replyTurn {
