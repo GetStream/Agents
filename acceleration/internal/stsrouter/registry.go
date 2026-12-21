@@ -37,6 +37,7 @@ func DefaultRegistry() *Registry {
 			Backend:           settings.BackendModel,
 			SpeechEagerness:   settings.SpeechEagerness,
 			IncludeInputAudio: settings.IncludeInputAudio,
+			Video:             spec.Video,
 			Logger:            spec.Logger,
 		})
 	})

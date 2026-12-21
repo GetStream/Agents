@@ -222,6 +222,9 @@ type Options struct {
 	Duplex         DuplexOptions
 	VideoSource    string
 	VideoMaxFrames int
+	// Video says the edge hands over what the participants show, so a speech-to-speech session
+	// is opened able to see it.
+	Video bool
 
 	// SpeculativeReplies starts the reply to a settled turn while the flow controller is
 	// still deciding whether it was meant for the agent, and holds it until the ruling says

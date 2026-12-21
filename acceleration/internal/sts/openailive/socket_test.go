@@ -399,6 +399,44 @@ func (s *OpenAILiveSocketSuite) TestATypedTurnGoesToTheBackendAndAPromptToTheLiv
 	s.Equal("Greet the caller.", commentary["content"])
 }
 
+// The live model sees only over WebRTC, so a socket session sends a frame nowhere rather than
+// billing video it never showed.
+func (s *OpenAILiveSocketSuite) TestASocketSessionRefusesAFrameAndSendsNothing() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer s.hangUp(provider, conn)
+
+	s.ErrorIs(provider.SendFrame(llm.ImagePart{MIME: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}), sts.ErrNoImages)
+	s.Require().NoError(provider.SendText("What do you see?", sts.Participant{ID: "alice"}))
+
+	typed := s.nextFrame(conn)
+	s.Equal("response.item.create", typed["type"])
+	s.Equal("input_text", typed["item"].(map[string]any)["content"].([]any)[0].(map[string]any)["type"], "the first frame up is the typed turn")
+
+	s.Require().NoError(conn.WriteJSON(serverEvent{Type: eventUsageUpdated, Usage: &sessionUsage{Seconds: 3}}))
+	var usage sts.SessionUsage
+	s.awaitEvent(provider, func(event sts.Event) bool {
+		typed, ok := event.(sts.SessionUsage)
+		usage = typed
+		return ok
+	})
+	s.False(usage.Video, "no frame was shown, so the seconds are audio")
+}
+
+// A model that does not see has nothing to show on a video track, so it is opened on the
+// socket even when the session will send video.
+func (s *OpenAILiveSocketSuite) TestGPTLive1StaysOnTheSocketWhenAskedForVideo() {
+	fake := newFakeLive("")
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{Model: "gpt-live-1", Video: true})
+	defer s.hangUp(provider, conn)
+
+	start := <-fake.starts
+	s.Equal("session.start", start["type"])
+	s.Equal("gpt-live-1", start["session"].(map[string]any)["model"])
+}
+
 // A Live session injects an append at a point on a clock that only input audio advances, so
 // nothing appended is spoken until silence carries the session there.
 func (s *OpenAILiveSocketSuite) TestSilenceCarriesTheSessionClockUntilTheModelSpeaks() {

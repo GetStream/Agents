@@ -139,11 +139,9 @@ func (s *OpenAILiveSuite) TestNewRefusesUnknownSpeechEagerness() {
 
 func (s *OpenAILiveSuite) TestWhatTheModelCannotDoItRefuses() {
 	provider := s.newProvider()
-	s.ErrorIs(provider.SendFrame(llm.ImagePart{MIME: "image/jpeg", Data: []byte{1}}), sts.ErrNoImages)
 	s.ErrorIs(provider.SetInstructions("x"), sts.ErrInstructionsFixed)
 
 	capabilities := provider.Capabilities()
-	s.False(capabilities.Accepts("image"))
 	s.False(capabilities.SemanticTurns, "there is no detector to ask for")
 	s.False(capabilities.Endpointing, "there is no silence timer to tune")
 	s.False(capabilities.InstructionsMidSession)
@@ -151,6 +149,15 @@ func (s *OpenAILiveSuite) TestWhatTheModelCannotDoItRefuses() {
 	s.True(capabilities.Tools)
 	s.True(capabilities.Text)
 	s.Equal(SampleRate, provider.SampleRate())
+}
+
+func (s *OpenAILiveSuite) TestGPTLive1RefusesFrames() {
+	provider, err := New(Options{APIKey: "test-key", Model: "gpt-live-1", Logger: slog.New(slog.DiscardHandler)})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = provider.Close() })
+
+	s.ErrorIs(provider.SendFrame(llm.ImagePart{MIME: "image/jpeg", Data: []byte{1}}), sts.ErrNoImages)
+	s.False(provider.Capabilities().Accepts("image"))
 }
 
 func (s *OpenAILiveSuite) TestTheCallerIsTakenToHaveStoppedAtTheLastWordHeard() {
@@ -969,4 +976,3 @@ func (s *OpenAILiveSuite) TestCloseFlushesBufferedInputTranscriptAsIncomplete() 
 	s.Equal(sts.CaptureIncomplete, final.CaptureStatus)
 	s.True(final.GroupClosed)
 }
-

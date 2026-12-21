@@ -242,7 +242,7 @@ func (s *STSRouterSuite) TestOpenAIServesLiveAndRealtimeModelsFromOneName() {
 		s.Equal(model, live.Model())
 		s.False(live.Capabilities().SemanticTurns, "the Live API has no turn detector to tune")
 		s.True(live.Capabilities().FullDuplex, "the Live API can listen while producing audio")
-		s.False(live.Capabilities().Accepts("image"), "the Live API over WebSocket does not see")
+		s.Equal(model == "gpt-live-1.2", live.Capabilities().Accepts("image"), "only GPT-Live-1.2 takes frames")
 	}
 
 	_, err := registry.Build("openai", routing.Spec{
