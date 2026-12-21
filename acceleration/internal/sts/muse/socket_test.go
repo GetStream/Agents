@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -547,5 +548,45 @@ func (s *MuseSocketSuite) TestAServerDropMidReplySettlesItBillsTheSecondsAndFail
 		case <-deadline:
 			s.FailNow("the drop was never reported")
 		}
+	}
+}
+
+// TestCloseReturnsWhileAWriteIsStuckOnAServerThatStoppedReading: a write to a server that
+// reads nothing blocks once the socket's buffers fill, and Close must not wait behind it.
+func (s *MuseSocketSuite) TestCloseReturnsWhileAWriteIsStuckOnAServerThatStoppedReading() {
+	fake := newFakeMeta(sessionCreated)
+	provider, err := s.start(fake, Options{})
+	s.Require().NoError(err)
+	<-fake.conns // the server reads nothing from here on
+
+	var written atomic.Int64
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		second := audio.PcmData{Samples: make([]int16, sts.InputSampleRate), SampleRate: sts.InputSampleRate, Channels: 1}
+		for provider.ProcessAudio(second, sts.Participant{}) == nil {
+			written.Add(1)
+		}
+	}()
+	s.Eventually(func() bool {
+		before := written.Load()
+		time.Sleep(200 * time.Millisecond)
+		return written.Load() == before
+	}, 10*time.Second, time.Millisecond, "the writes never filled the socket")
+
+	closed := make(chan struct{})
+	go func() {
+		_ = provider.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closeGrace + time.Second):
+		s.FailNow("Close waited behind the stuck write")
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the stuck write never ended")
 	}
 }

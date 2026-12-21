@@ -700,10 +700,12 @@ func (s *STS) Close() error {
 
 	close(s.stopFill)
 	if conn != nil {
-		s.writeMu.Lock()
-		_ = conn.SetWriteDeadline(time.Now().Add(closeGrace))
-		_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-		s.writeMu.Unlock()
+		// The close frame goes through WriteControl, which may run beside another write, so a
+		// write that the server stopped reading does not hold Close on writeMu: the frame gives
+		// up at its deadline and closing the connection ends the stuck write. Both errors are
+		// dropped, since the session is over whether the server hears of it or not.
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+			time.Now().Add(closeGrace))
 		_ = conn.Close()
 	}
 	deadline := time.Now().Add(closeGrace)
