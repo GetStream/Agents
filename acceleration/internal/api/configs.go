@@ -2244,7 +2244,7 @@ type AgentConfigRequest struct {
 	Review             *AgentReview             `json:"review,omitempty" doc:"How the router reviews a finished call of this agent. If you do not set it in an update, the stored instructions do not change."`
 	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. If you do not set it in an update, the stored groups do not change."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"The settings that let the agent schedule tasks for its users. An update changes only the fields of this object that you set."`
-	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool."`
+	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."`
 	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Safety limits on concurrent sessions, voice session duration, and voice idle timeout. If you do not set it in an update, the stored limits do not change. If you set it, it replaces all stored limits. With an empty object, the router resets every limit to its default."`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How the router sends the conversation history to the model when a session of this agent continues the conversation. Each field that you set has priority over the policies of the app and the organization. An update changes only the fields of this object that you set."`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that decides when the agent speaks (the floor) in the sessions of this agent, and the maximum wait after the caller stops. By default, the router uses its own rules. An empty object has the same effect. If you do not set it in an update, the stored value does not change."`
@@ -2823,7 +2823,7 @@ type AgentCalls struct {
 }
 
 func (*AgentCalls) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The tools of an agent on a phone call: end the call, press keys, hear keys and transfer. A tool that you set replaces all stored settings of that tool."
+	schema.Description = "The tools of an agent on a phone call: end the call, press keys, hear keys and transfer. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."
 	return schema
 }
 

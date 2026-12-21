@@ -427,7 +427,7 @@ type TransferSettings struct {
 type SipTransferDestination struct {
 	Name   string `json:"name"`
 	SipURI string `json:"sip_uri"`
-	// When tells the agent when to transfer here.
+	// When is the condition for the agent to transfer to this destination.
 	When string `json:"when,omitempty"`
 	// Warm announces the caller to the person answering before connecting them.
 	Warm bool `json:"warm,omitempty"`

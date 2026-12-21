@@ -1708,8 +1708,8 @@ type TransferCallRequest struct {
 	To        string             `json:"to" doc:"The phone number of the person to add to the call. To transfer to a SIP address, set it as sip_uri in a SIP destination of the agent config."`
 }
 
-// Validate refuses a SIP address in to, which only a transfer destination of an agent config can
-// name.
+// Validate refuses a SIP address in to, since only a transfer destination of an agent config can
+// hold one.
 func (r *TransferCallRequest) Validate(context.Context) error {
 	if !sipuri.Is(r.To) {
 		return nil

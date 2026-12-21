@@ -154,8 +154,8 @@ type EndDeferred struct{ Reason string }
 
 func (e *EndDeferred) Error() string { return "agent: hanging up is put off: " + e.Reason }
 
-// Destination is a number or a SIP address the agent may hand the caller to, which the model
-// asks for by Name and never sees.
+// Destination is a number or a SIP address the agent may transfer the caller to. The model asks
+// for it by Name and never sees the number or address.
 type Destination struct {
 	Name   string
 	Number string
@@ -1140,8 +1140,8 @@ func (a *Agent) refusedTransfer(record []llm.Message, call llm.ToolCall, told st
 	if len(a.options.Destinations) > 0 {
 		return "", false
 	}
-	// A SIP address has no digits for the checks below to find, and the operator names one only
-	// as a destination.
+	// A SIP address has no digits, so the number checks below cannot find it. The operator can
+	// name one only as a destination.
 	var arguments transferArguments
 	if call.Name == toolTransfer && json.Unmarshal([]byte(call.Arguments), &arguments) == nil && sipuri.Is(arguments.To) {
 		return sipTransferResult, true

@@ -1,6 +1,6 @@
 // Package sipuri reads a SIP address that a call can be transferred to, such as
-// sips:queue@pbx.example.com. It is apart from package phone so that what phone imports, the
-// 10DLC gate and the agent among them, can ask too.
+// sips:queue@pbx.example.com. It is its own package so that the packages that phone imports,
+// such as the 10DLC gate and the agent, can use it without an import cycle.
 package sipuri
 
 import (
@@ -9,17 +9,23 @@ import (
 	"strings"
 )
 
-// Country is what a leg to a SIP address is recorded and priced under in place of a country,
-// since a vendor prices it the same wherever the host is.
+// Country is the country code recorded and priced for a leg to a SIP address, since a vendor
+// prices such a leg the same for every host.
 const Country = "SIP"
 
-// MaxLength is the longest address a vendor takes: Twilio refuses a SIP URI over 255 characters
-// (https://www.twilio.com/docs/voice/twiml/sip).
+// MaxLength is the longest address a vendor takes, since Twilio refuses a SIP URI over 255
+// characters.
 const MaxLength = 255
 
+// The two schemes of a SIP address, in lower case.
+const (
+	sipScheme  = "sip:"
+	sipsScheme = "sips:"
+)
+
 var (
-	// user is the user part, in the characters RFC 3261 allows unescaped and with none of the
-	// marks that start a password, a port, a parameter or a header.
+	// user matches the user part of an address: the characters RFC 3261 allows without
+	// escaping, minus the marks that start a password, a port, a parameter or a header.
 	user = regexp.MustCompile(`^[A-Za-z0-9\-_.!~*'()&=+$,/]+$`)
 	// hostName is a DNS name with a top-level label of letters, so a number such as 10.0.0.5
 	// is never read as a name.
@@ -29,11 +35,13 @@ var (
 // Is reports whether to is written as a SIP address, good or not. A phone number never is.
 func Is(to string) bool {
 	lower := strings.ToLower(strings.TrimSpace(to))
-	return strings.HasPrefix(lower, "sip:") || strings.HasPrefix(lower, "sips:")
+	return strings.HasPrefix(lower, sipScheme) || strings.HasPrefix(lower, sipsScheme)
 }
 
 // Problem says what is wrong with address for a caller to fix, or "" when a vendor may dial it.
-// A host must be a name, since an IP address could reach a private network.
+// A host must be a name, so that an address cannot name a private range directly. A name can
+// still resolve to a private address: what keeps the router's network out of reach is that
+// only Telnyx and Twilio dial the address, from their own network (sipVendors in package phone).
 func Problem(address string) string {
 	const example = "for example sips:queue@pbx.example.com"
 	if len(address) > MaxLength {
@@ -62,18 +70,17 @@ func Problem(address string) string {
 	return ""
 }
 
-// Dialed is what a vendor is asked to dial for to. A sips: address is sent as sip: over TLS,
-// since that is how Twilio and Telnyx write TLS (https://www.twilio.com/docs/voice/twiml/sip).
-// Anything else is returned as it is.
+// Dialed is the address a vendor is asked to dial for to. A sips: address is sent as sip: with
+// ;transport=tls, since Twilio writes TLS that way. Any other address is returned as it is.
 func Dialed(to string) string {
 	secure, rest, ok := scheme(to)
 	switch {
 	case !ok:
 		return to
 	case secure:
-		return "sip:" + rest + ";transport=tls"
+		return sipScheme + rest + ";transport=tls"
 	default:
-		return "sip:" + rest
+		return sipScheme + rest
 	}
 }
 
@@ -87,10 +94,10 @@ func Secure(to string) bool {
 func scheme(address string) (secure bool, rest string, ok bool) {
 	lower := strings.ToLower(address)
 	switch {
-	case strings.HasPrefix(lower, "sips:"):
-		return true, address[len("sips:"):], true
-	case strings.HasPrefix(lower, "sip:"):
-		return false, address[len("sip:"):], true
+	case strings.HasPrefix(lower, sipsScheme):
+		return true, address[len(sipsScheme):], true
+	case strings.HasPrefix(lower, sipScheme):
+		return false, address[len(sipScheme):], true
 	}
 	return false, "", false
 }

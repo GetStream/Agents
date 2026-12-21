@@ -711,7 +711,8 @@ func (s *AgentSuite) TestASipAddressTheModelWritesIsNeverDialled() {
 			s.onFakeClock(func() {
 				s.onACall()
 				s.join(false)
-				// Even an address the operator wrote is not dialled: only a SIP destination is.
+				// The agent does not dial a SIP address that the model writes, even one the operator
+				// wrote in the prompt, since only a SIP destination is dialled.
 				s.agent.prompt = "Hand callers who want a person to sips:queue@pbx.example.com."
 				s.model.reply = []string{"Putting you through."}
 				s.asksFor("transfer", fmt.Sprintf(`{"to":%q}`, to))
@@ -721,7 +722,7 @@ func (s *AgentSuite) TestASipAddressTheModelWritesIsNeverDialled() {
 				s.says(participant, "Please put me through to a person")
 
 				ran := s.awaitToolRan()
-				s.Contains(ran.Result, "SIP destinations")
+				s.Contains(ran.Result, "SIP destination")
 				s.Empty(s.line.attempted(), "a SIP address the model wrote was dialled")
 				s.never(s.left, "the agent left a call it never transferred")
 			})

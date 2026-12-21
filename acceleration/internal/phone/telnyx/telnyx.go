@@ -258,14 +258,13 @@ func (p *Provider) ConfigureInbound(ctx context.Context, inbound phone.Inbound) 
 // StreamLeg is the number's own line, with the call id on the leg.
 func (p *Provider) StreamLeg() phone.StreamLeg { return phone.StreamLegShared }
 
-// Dial places a call to a SIP address, which for an agent is the Stream trunk. Stream's
-// SIP is inbound only, so the vendor originates and the agent is already waiting on it.
-// dialsSIPS is whether Telnyx is asked to call a sips: address, as sip: with ;transport=tls.
-// Telnyx documents a SIP URI in To of a TeXML call but no transport for it
-// (https://developers.telnyx.com/api-reference/texml-rest-commands/create-a-connection-scoped-texml-call), so
-// false refuses sips: on Telnyx numbers if a call shows that Telnyx does not take it.
+// dialsSIPS says whether Telnyx is asked to call a sips: address, sent as sip: with
+// ;transport=tls. Telnyx documents no transport for a SIP URI in a TeXML call, so set it to
+// false to refuse sips: on Telnyx numbers if a call shows that Telnyx does not take it.
 const dialsSIPS = true
 
+// Dial places a call to a SIP address, which for an agent is the Stream trunk. Stream's
+// SIP is inbound only, so the vendor originates and the agent is already waiting on it.
 func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dialed, error) {
 	if err := outbound.Validate(); err != nil {
 		return phone.Dialed{}, stack.Wrap(fmt.Errorf("telnyx: %w", err))

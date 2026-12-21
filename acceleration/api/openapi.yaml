@@ -550,7 +550,7 @@ components:
           type: object
       type: object
     AgentCalls:
-      description: 'The tools of an agent on a phone call: end the call, press keys, hear keys and transfer. A tool that you set replaces all stored settings of that tool.'
+      description: 'The tools of an agent on a phone call: end the call, press keys, hear keys and transfer. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations.'
       properties:
         end_call:
           $ref: '#/components/schemas/EndCallSettings'
@@ -927,7 +927,7 @@ components:
           type: array
         calls:
           $ref: '#/components/schemas/AgentCalls'
-          description: 'The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool.'
+          description: 'The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations.'
         channels:
           $ref: '#/components/schemas/AgentChannels'
           description: 'The lines where the agent answers in addition to Stream Chat: a WhatsApp number, a number for text messages or an iMessage line. Connect each line with POST /v1/agents/channels first.'
@@ -2794,7 +2794,7 @@ components:
           minimum: 0
           type: integer
         countries:
-          description: The destination countries allowed, as ISO 3166-1 alpha-2 codes. Absent or empty allows any; in overrides, a non-empty list replaces the tier's.
+          description: The destination countries allowed, as ISO 3166-1 alpha-2 codes. Absent or empty allows any; in overrides, a non-empty list replaces the tier's. A call transferred to a SIP address is not checked against it, since a SIP address has no country.
           items:
             type: string
           nullable: true
@@ -11515,7 +11515,7 @@ components:
           type: string
         calls:
           $ref: '#/components/schemas/AgentCalls'
-          description: 'The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool.'
+          description: 'The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations.'
         channels:
           $ref: '#/components/schemas/AgentChannels'
           description: 'The lines where the agent answers in addition to Stream Chat: a WhatsApp number, a number for text messages or an iMessage line. The agent answers on a line only after you connect it with POST /v1/agents/channels. For a line that is not connected, the response has a warning.'

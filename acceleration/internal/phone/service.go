@@ -2536,7 +2536,7 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 	}
 	if sip {
 		if !slices.Contains(sipVendors, held.Vendor) {
-			return Dialed{}, stack.Wrap(Invalid(fmt.Errorf("a SIP address can be called only from a number on %s, and the number %q is on %q",
+			return Dialed{}, stack.Wrap(Invalid(fmt.Errorf("a SIP address can be called only from a number on %s, and the number %q is on %q: use a number on one of them",
 				quote.OneOf(sipVendors), request.From, held.Vendor)))
 		}
 	} else if err := called(held.Vendor, request.To); err != nil {
