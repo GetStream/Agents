@@ -16,9 +16,8 @@ import (
 const DescriptionBytes = 256
 
 // LoggedDescription is a provider's error_description (RFC 6749 sections 4.1.2.1 and 5.2) as a
-// log line has it: each of secrets replaced by [redacted], every literal or encoded scheme:// URL
-// reduced to its scheme and host or "<url>" (KeepHosts), cut to DescriptionBytes at a UTF-8
-// boundary. secrets are what
+// log line has it: each of secrets replaced by [redacted], every URL KeepHosts matches reduced to
+// its host or "<url>", and cut to DescriptionBytes at a UTF-8 boundary. secrets are what
 // the request carried that the provider may echo, such as the refresh token and the client
 // secret; one of a byte or none is left alone, as redactionOf leaves it.
 //
@@ -41,8 +40,8 @@ const MessageBytes = 1 << 10
 // or the JSON-RPC error's text, or the refusal's reason (session's dispatcher.recheck), and
 // for an UnreachedError its Message followed by its Err's text. Empty for nil.
 //
-// Every literal or encoded scheme:// URL in it reduces to its scheme and host or "<url>", since
-// its userinfo, path or query can carry a token. The text is searched rather than a *url.Error
+// Every URL KeepHosts matches reduces to its scheme and host, //host, or "<url>", since its
+// userinfo, path or query can carry a token. The text is searched rather than a *url.Error
 // unwrapped: the MCP SDK also flattens one into text with %v, where errors.As no longer finds it
 // (go-sdk v1.8.0 mcp/streamable.go:2174 and :2560), and a connector's endpoints are all https
 // (internal/connectors/core/AGENTS.md, «Untrusted values cannot steer a request»). It is then
@@ -73,34 +72,98 @@ func LoggedMessage(err error, redact func(string) string) string {
 }
 
 // LoggedBody is the start of a 4xx's or a 5xx's body (Exchange.ErrorBody, already redacted) as
-// a log line has it: without the UTF-8 sequence its 1 KiB cut may end inside, with every literal
-// or encoded scheme:// URL reduced to its scheme and host or "<url>" (KeepHosts), at most
-// maxErrorExcerpt bytes.
+// a log line has it: without the UTF-8 sequence its 1 KiB cut may end inside, with every URL
+// KeepHosts matches reduced to its host or "<url>", at most maxErrorExcerpt bytes.
 func LoggedBody(body string) string {
 	return quote.CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
 }
 
-// anyURL matches literal, JSON-escaped, or percent-encoded (including mixed) separators and digit-only schemes.
-// Matching stops at ASCII whitespace or an unescaped quote because error strings escape \" and \\.
-var anyURL = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)(?::|%3a)(?:\\?/|%2f){2}(?:\\[^\s]|[^\s"\\])+`)
+const (
+	colonSep      = `(?::|%(?:25)*3a|\\+u003a)`
+	slashSep      = `(?:\\*/|%(?:25)*2f|\\+u002f)`
+	querySep      = `(?:\?|%(?:25)*3f|\\+u003f)`
+	hashSep       = `(?:#|%(?:25)*23|\\+u0023)`
+	atSep         = `(?:@|%(?:25)*40|\\+u0040)`
+	urlTail       = `(?:\\[^\s]|[^\s"\\])+`
+	splitTail     = `(?:(?:\s+|")(?:` + slashSep + `|` + querySep + `|` + hashSep + `)` + urlTail + `)+`
+	protoRelDelim = `(?:` + slashSep + `|` + querySep + `|` + hashSep + `|` + atSep + `)`
+)
+
+// anyURL matches scheme://, mailto:, single-slash file:/, and protocol-relative URLs with literal,
+// JSON backslash, JSON Unicode, or percent-encoded separators in one pass so rewritten output is
+// never matched again. Matching stops at ASCII whitespace or an unescaped quote except when a
+// split /, ?, or # tail follows immediately.
+var anyURL = regexp.MustCompile(`(?i)` +
+	`(?P<scheme>(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)` + colonSep + slashSep + `{2}` + urlTail + `)(?P<stail>` + splitTail + `)?` +
+	`|(?P<obound>^|[^a-z0-9+.-])(?P<opaque>(?:mailto` + colonSep + `|file` + colonSep + slashSep + `)` + urlTail + `)` +
+	`|(?P<pbound>^|[^a-z0-9+.:/%\\-])(?P<proto>` + slashSep + `{2}(?:\\[^\s]|[^\s"\\])+?` + protoRelDelim + `(?:\\[^\s]|[^\s"\\])*)(?P<ptail>` + splitTail + `)?`,
+)
+
+var (
+	idxScheme = anyURL.SubexpIndex("scheme")
+	idxSTail  = anyURL.SubexpIndex("stail")
+	idxOBound = anyURL.SubexpIndex("obound")
+	idxOpaque = anyURL.SubexpIndex("opaque")
+	idxPBound = anyURL.SubexpIndex("pbound")
+	idxProto  = anyURL.SubexpIndex("proto")
+	idxPTail  = anyURL.SubexpIndex("ptail")
+)
+
+// onlySlashes skips comment dividers such as //// that contain no host or target text.
+var onlySlashes = regexp.MustCompile(`(?i)^` + slashSep + `+$`)
 
 // redactedURL replaces any URL that fails decoding, parsing, or host checks because keeping
 // unparsed URLs can leak secrets.
 const redactedURL = "<url>"
 
-// KeepHosts replaces literal or encoded scheme:// URLs with their scheme://host because userinfo,
-// paths, and queries can carry tokens. URLs that fail decoding, parsing, or host checks become
-// "<url>". Opaque URIs without "://" stay unchanged in free-form text, and matching stops at
-// ASCII whitespace or an unescaped quote. Use HostOnlyURLOr for structured URL values.
+// KeepHosts strips userinfo, paths, queries, and fragments from scheme:// and protocol-relative
+// URLs (literal or encoded) because those parts can carry tokens. Invalid, nested-encoded, or
+// split-tail URLs, mailto: URIs, and single-slash file:/ URIs become "<url>". Other opaque URIs
+// stay unchanged, and matching stops at ASCII whitespace or an unescaped quote unless a tail
+// starting with /, ?, or # follows immediately. Use HostOnlyURLOr for structured URL values.
 //
 // Example: `Post "https://crm.example/mcp?access_token=x": EOF` is
 // `Post "https://crm.example": EOF`.
 func KeepHosts(text string) string {
-	return anyURL.ReplaceAllStringFunc(text, origin)
+	matches := anyURL.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		switch {
+		case m[2*idxScheme] != -1:
+			if m[2*idxSTail] != -1 {
+				b.WriteString(redactedURL)
+			} else {
+				b.WriteString(origin(text[m[2*idxScheme]:m[2*idxScheme+1]]))
+			}
+		case m[2*idxOpaque] != -1:
+			b.WriteString(text[m[2*idxOBound]:m[2*idxOBound+1]])
+			b.WriteString(redactedURL)
+		default:
+			raw := text[m[2*idxProto]:m[2*idxProto+1]]
+			b.WriteString(text[m[2*idxPBound]:m[2*idxPBound+1]])
+			switch {
+			case onlySlashes.MatchString(raw):
+				b.WriteString(text[m[2*idxProto]:m[1]])
+			case m[2*idxPTail] != -1:
+				b.WriteString(redactedURL)
+			default:
+				b.WriteString(origin(raw))
+			}
+		}
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
-// origin returns raw's normalized scheme://host without userinfo, path, query, or fragment.
-// Failed decoding, parsing, or host checks return "<url>" because raw URLs can leak secrets.
+// origin returns raw's normalized scheme://host (or //host for protocol-relative URLs) without
+// userinfo, path, query, or fragment. Failed checks return "<url>" because raw URLs leak secrets.
 func origin(raw string) string {
 	normalized := unescapeSlashes(raw)
 	if hasPercentEncodedSeparator(normalized) {
@@ -113,6 +176,9 @@ func origin(raw string) string {
 	parsed, err := url.Parse(normalized)
 	if err != nil || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
 		return redactedURL
+	}
+	if parsed.Scheme == "" {
+		return "//" + parsed.Host
 	}
 	return parsed.Scheme + "://" + parsed.Host
 }
@@ -183,9 +249,12 @@ func unescapeSlashes(raw string) string {
 	return b.String()
 }
 
-// hasPercentEncodedSeparator reports whether raw's scheme separator uses %3A or %2F after
-// unescapeSlashes, because literal :// URLs must not have percent escapes decoded before url.Parse.
+// hasPercentEncodedSeparator skips literal :// and // URLs after unescapeSlashes because
+// decoding percent escapes in those hosts would hide unsafe host bytes from url.Parse.
 func hasPercentEncodedSeparator(raw string) bool {
+	if strings.HasPrefix(raw, "//") {
+		return false
+	}
 	i := strings.IndexAny(raw, ":%")
 	return i >= 0 && !strings.HasPrefix(raw[i+1:], "//")
 }

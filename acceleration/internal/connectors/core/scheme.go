@@ -354,7 +354,10 @@ func LoggedError(err error) string {
 		return written.LoggedText()
 	}
 	if refused, ok := errors.AsType[*EndpointError](err); ok {
-		return KeepHosts(err.Error()) + ": " + refused.Err.Error()
+		if refused.Err == nil {
+			return keepHostsInError(err)
+		}
+		return keepHostsInError(err) + ": " + keepHostsInError(refused.Err)
 	}
 	if _, ok := errors.AsType[HostsLogged](err); ok {
 		return keepHostsInError(err)
@@ -365,18 +368,41 @@ func LoggedError(err error) string {
 // errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
 const unparseableLocation = "failed to parse Location header"
 
+// http1BrokenPrefix is net/http's wrapper around HTTP/1.x response read errors (transport.go:2407).
+const http1BrokenPrefix = "net/http: HTTP/1.x transport connection broken: "
+
+// malformedMIMEHeaderPrefixes are Go net/textproto ProtocolError prefixes that quote raw header lines.
+var malformedMIMEHeaderPrefixes = []string{
+	"malformed MIME header initial line",
+	"malformed MIME header line",
+	"malformed MIME header: missing colon",
+}
+
+func collapseMalformedMIMEHeader(text string) (string, bool) {
+	prefix, rest := "", text
+	if trimmed, ok := strings.CutPrefix(text, http1BrokenPrefix); ok {
+		prefix, rest = http1BrokenPrefix, trimmed
+	}
+	for _, p := range malformedMIMEHeaderPrefixes {
+		if strings.HasPrefix(rest, p+":") {
+			return prefix + p, true
+		}
+	}
+	return text, false
+}
+
 // HostOnlyURLOr reduces raw to scheme://host capped at quote.Limit, or returns fallback, because
-// paths, queries, userinfo, opaque URLs, and unsafe host bytes can leak secrets.
+// paths, queries, userinfo, opaque URLs, and unsafe or invalid hostnames can leak secrets.
 func HostOnlyURLOr(raw, fallback string) string {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" || hasUnsafeHost(parsed.Host) {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Opaque != "" || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
 		return fallback
 	}
 	return quote.Value(parsed.Scheme + "://" + parsed.Host)
 }
 
 func hostOnlyURL(raw string) string {
-	return HostOnlyURLOr(raw, "<url>")
+	return HostOnlyURLOr(raw, redactedURL)
 }
 
 // hasUnsafeHost rejects %, ", \, spaces, and non-printable runes because parsed hosts can carry decoded IPv6 zones, quote escapes, or invisible separators.
@@ -411,6 +437,9 @@ func replaceURLErrors(text string, err error) string {
 }
 
 func collectURLErrors(err error, out *[]urlReplacement) {
+	if err == nil {
+		return
+	}
 	if u, ok := err.(*url.Error); ok {
 		if u == nil {
 			return
@@ -433,5 +462,11 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 		}
 	case interface{ Unwrap() error }:
 		collectURLErrors(wrapped.Unwrap(), out)
+	default:
+		// Collapsing only leaf errors keeps sibling errors in errors.Join intact.
+		raw := err.Error()
+		if fixed, ok := collapseMalformedMIMEHeader(raw); ok {
+			*out = append(*out, urlReplacement{raw: raw, sanitized: fixed})
+		}
 	}
 }
