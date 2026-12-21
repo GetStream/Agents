@@ -52,10 +52,7 @@ func (v *capVendor) sentCaps() []any {
 	return append([]any(nil), v.caps...)
 }
 
-const (
-	responsesAnswer = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\"}}\n\n"
-	chatAnswer      = `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
-)
+const chatAnswer = `data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
 
 // gpt is OpenAI's GPT-6 Luna at a vendor that keeps the max_output_tokens it is sent.
 func gpt(t *testing.T) (Provider, *capVendor) {
