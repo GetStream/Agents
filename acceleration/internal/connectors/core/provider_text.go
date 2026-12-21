@@ -85,7 +85,8 @@ const (
 	hashSep       = `(?:#|%(?:25)*23|\\+u0023)`
 	atSep         = `(?:@|%(?:25)*40|\\+u0040)`
 	urlTail       = `(?:\\[^\s]|[^\s"\\])+`
-	splitTail     = `(?:(?:\s+|")(?:` + slashSep + `|` + querySep + `|` + hashSep + `)` + urlTail + `)+`
+	nonSlashTail  = `(?:[^\s"\\/%]|%(?:25)*(?:[^2\s"\\]|2[^5f\s"\\])|(?:\\\\)*\\[^\s/\\u]|(?:\\\\)+[^\s"\\/u]|\\+u(?:[^\s"\\0]|0(?:[^\s"\\0]|0(?:[^\s"\\2]|2[^\s"\\f]))))(?:\\[^\s]|[^\s"\\])*`
+	splitTail     = `(?:(?:\s+|")(?:` + slashSep + `+` + nonSlashTail + `|(?:` + querySep + `|` + hashSep + `)` + urlTail + `))+`
 	protoRelDelim = `(?:` + slashSep + `|` + querySep + `|` + hashSep + `|` + atSep + `)`
 )
 
@@ -95,8 +96,8 @@ const (
 // split /, ?, or # tail follows immediately.
 var anyURL = regexp.MustCompile(`(?i)` +
 	`(?P<scheme>(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)` + colonSep + slashSep + `{2}` + urlTail + `)(?P<stail>` + splitTail + `)?` +
-	`|(?P<obound>^|[^a-z0-9+.-])(?P<opaque>(?:mailto` + colonSep + `|file` + colonSep + slashSep + `)` + urlTail + `)` +
-	`|(?P<pbound>^|[^a-z0-9+.:/\\-])(?P<proto>` + slashSep + `{2}(?:\\[^\s]|[^\s"\\])+?` + protoRelDelim + `(?:\\[^\s]|[^\s"\\])*)(?P<ptail>` + splitTail + `)?`,
+	`|(?P<obound>^|\\[nrt]|[^a-z0-9+.-])(?P<opaque>(?:mailto` + colonSep + `|file` + colonSep + slashSep + `)` + urlTail + `(?:` + splitTail + `)?)` +
+	`|(?P<pbound>^|\\[nrt]|[^a-z0-9+.:/\\-])(?P<proto>` + slashSep + `{2}(?:\\[^\s]|[^\s"\\])+?` + protoRelDelim + `(?:\\[^\s]|[^\s"\\])*)(?P<ptail>` + splitTail + `)?`,
 )
 
 var (
@@ -149,7 +150,10 @@ func KeepHosts(text string) string {
 			b.WriteString(text[m[2*idxPBound]:m[2*idxPBound+1]])
 			switch {
 			case onlySlashes.MatchString(raw):
-				b.WriteString(text[m[2*idxProto]:m[1]])
+				b.WriteString(raw)
+				if m[2*idxPTail] != -1 {
+					b.WriteString(KeepHosts(text[m[2*idxPTail]:m[2*idxPTail+1]]))
+				}
 			case m[2*idxPTail] != -1:
 				b.WriteString(redactedURL)
 			default:
@@ -174,7 +178,7 @@ func origin(raw string) string {
 		normalized = unescapeURLDelimiters(normalized)
 	}
 	parsed, err := url.Parse(normalized)
-	if err != nil || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
+	if err != nil || strings.EqualFold(parsed.Scheme, "mailto") || hasUnsafeHost(parsed.Host) || hasInvalidHostname(parsed.Host, parsed.Hostname()) {
 		return redactedURL
 	}
 	if parsed.Scheme == "" {
