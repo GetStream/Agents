@@ -648,3 +648,33 @@ func (s *MuseSocketSuite) TestAnErrorOutsideTheEnvelopeMidSessionReachesTheCalle
 	}
 	s.FailNow("the events ended before the error")
 }
+
+// TestADropWithNobodyReadingStillLetsCloseEndTheEvents: when the server drops a session whose
+// events nobody reads, its final seconds wait on the consumer, and Close must still close the
+// events rather than wait behind that report.
+func (s *MuseSocketSuite) TestADropWithNobodyReadingStillLetsCloseEndTheEvents() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	openFor(provider, 10*time.Second)
+
+	// Connected and ResponseStarted, then errors, leave one free slot, which the settled
+	// reply takes, so the final seconds of the drop wait on the consumer.
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"response.created","event_id":"e","message":{"type":"response.created","response":{"id":"resp-1"}}}`)))
+	for range sts.EmitterBuffer - 3 {
+		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+			`{"type":"error","event_id":"e","message":{"type":"error","error":{"code":"c","message":"m"}}}`)))
+	}
+	s.Require().NoError(conn.WriteMessage(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "")))
+	s.Eventually(func() bool {
+		blocked, _ := provider.emitter.Blocked()
+		return blocked
+	}, 5*time.Second, 10*time.Millisecond, "the final seconds of the drop never waited on the consumer")
+
+	s.Require().NoError(provider.Close())
+	s.Eventually(func() bool {
+		blocked, _ := provider.emitter.Blocked()
+		return !blocked
+	}, closeGrace+time.Second, 10*time.Millisecond, "Close left the report waiting")
+}

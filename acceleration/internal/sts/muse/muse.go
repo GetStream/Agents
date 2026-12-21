@@ -361,7 +361,9 @@ type STS struct {
 	closed      bool
 	openedAt    time.Time
 	finalBilled bool
-	// billMu orders the seconds reports, so none follows the final one or a larger count.
+	// billMu orders the seconds reports, so none follows the final one or a larger count: the
+	// router reads a count smaller than the last as a session started over and bills all of
+	// it again.
 	billMu       sync.Mutex
 	secondsEvery time.Duration
 	stopFill     chan struct{}
@@ -1177,22 +1179,27 @@ func (s *STS) reportSeconds() {
 // given up on when nobody reads it by then.
 func (s *STS) billed(final bool, deadline time.Time) {
 	s.billMu.Lock()
-	defer s.billMu.Unlock()
 	s.mu.Lock()
 	opened, reported := s.openedAt, s.finalBilled
 	s.finalBilled = reported || final
 	s.mu.Unlock()
 	if opened.IsZero() || reported {
+		s.billMu.Unlock()
 		return
 	}
 	seconds := time.Since(opened).Seconds()
 	if !final {
+		defer s.billMu.Unlock()
 		if seconds < 1 {
 			return
 		}
 		s.emitter.SendWithin(sts.SessionUsage{Seconds: int64(seconds)}, closeGrace)
 		return
 	}
+	// The final report is sent with billMu released, since finalBilled already stops any
+	// report after it, and a final one blocked on a consumer that stopped reading must not
+	// keep Close from closing the emitter, which is what lets it go.
+	s.billMu.Unlock()
 	event := sts.SessionUsage{Seconds: int64(math.Ceil(seconds)), Final: true}
 	if deadline.IsZero() {
 		s.emitter.Send(event)
