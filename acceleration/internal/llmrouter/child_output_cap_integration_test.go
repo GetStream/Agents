@@ -454,7 +454,11 @@ func TestAHedgedRepliesOwnAttemptIsSentTheCapFittedToItsModel(t *testing.T) {
 func askedForAnswer(t *testing.T, session *Session, params llm.ResponseParams) (string, error) {
 	params.ID = "r1"
 	params.Input = prompt()
-	stream, err := session.Create(context.Background(), params)
+	// The deadline keeps a hedge that never answers from hanging the test: it fails with the
+	// deadline error instead.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stream, err := session.Create(ctx, params)
 	if err != nil {
 		return "", err
 	}
@@ -562,6 +566,30 @@ func TestAHedgeWithNoRoomLeavesTheOriginalsFailureAsTheAnswer(t *testing.T) {
 	require.ErrorContains(t, err, refusedCode, "the failure of the original")
 	require.NotErrorIs(t, err, policy.ErrSystemLimit)
 	require.Empty(t, claudeVendor.sentCaps())
+}
+
+// A hedge with no room must come back as an error, since the race would wait on an empty stream
+// and panic when it reads it.
+func TestAHedgeWithNoRoomIsAnErrorNotAnEmptyStream(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := cappedOwner(t, money, tightRequestCap)
+	claudeVendor := newClaudeServer(t)
+	session := routed(t, money, owner, hedgeAfter, gptAt(t, silent(t), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
+	admission, err := money.Enforcer.Admit(t.Context(), owner)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), admissionKey{}, admission), 30*time.Second)
+	defer cancel()
+	second := &hedgeAttempt{hedging: &hedging{id: "r1"}}
+
+	stream, release, err := session.askAnother(ctx, llm.ResponseParams{ID: "r1", Input: prompt(), Purpose: replyPurpose}, second)
+
+	require.ErrorContains(t, err, "no room under the per-request limit")
+	require.Nil(t, stream)
+	require.Nil(t, release)
+	_, _, hedged := second.outcome()
+	require.False(t, hedged, "a request nobody was asked again is not marked as hedged")
+	require.Empty(t, claudeVendor.sentCaps())
+	require.Zero(t, childSessions(session), "the hedge's session is let go of")
 }
 
 // A request that was never asked twice is not tagged as a hedged one.
