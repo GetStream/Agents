@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"time"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -22,12 +24,12 @@ var frameCaptions = map[bool]string{
 // model what its participant shows as they speak, and nothing older.
 func (a *Agent) keepFrame(frame InboundFrame) {
 	a.mu.Lock()
-	a.frames[frameSource{participant: frame.Participant.ID, screen: frame.ScreenShare}] = frame.Image
+	a.frames[frameSource{participant: frame.Participant.ID, screen: frame.ScreenShare}] = frame
 	a.mu.Unlock()
 }
 
 // framesLocked are the frames a turn of participant's shows the model: the latest of their
-// camera, then of their screen. A model that takes no images is shown none. Agent.mu must be
+// camera, then of their screen, unless it expired. A model that takes no images is shown none. Agent.mu must be
 // held.
 func (a *Agent) framesLocked(participant stt.Participant) []llm.ImagePart {
 	if a.llm == nil || !a.llm.Capabilities().Accepts(llm.ModalityImage) {
@@ -35,16 +37,22 @@ func (a *Agent) framesLocked(participant stt.Participant) []llm.ImagePart {
 	}
 	var shown []llm.ImagePart
 	for _, screen := range []bool{false, true} {
-		frame, ok := a.frames[frameSource{participant: participant.ID, screen: screen}]
-		if !ok {
+		kept, ok := a.frames[frameSource{participant: participant.ID, screen: screen}]
+		if !ok || expired(kept, time.Now()) {
 			continue
 		}
+		frame := kept.Image
 		if frame.Caption == "" {
 			frame.Caption = frameCaptions[screen]
 		}
 		shown = append(shown, frame)
 	}
 	return shown
+}
+
+// expired reports whether frame no longer shows what its participant shows.
+func expired(frame InboundFrame, now time.Time) bool {
+	return !frame.Expires.IsZero() && !now.Before(frame.Expires)
 }
 
 // takeFramesLocked is framesLocked for the turn being answered, which they go with alone, as a

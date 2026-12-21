@@ -291,7 +291,8 @@ func (s *StreamEdgeSuite) TestTheEdgeSubscribesToCamerasAndScreensWithTheAudio()
 	s.Len(subscribed, 3)
 	s.Nil(subscribed[sfu_models.TrackType_TRACK_TYPE_AUDIO])
 	s.Equal(videoDimension, subscribed[sfu_models.TrackType_TRACK_TYPE_VIDEO])
-	s.Equal(videoDimension, subscribed[sfu_models.TrackType_TRACK_TYPE_SCREEN_SHARE])
+	s.GreaterOrEqual(int(subscribed[sfu_models.TrackType_TRACK_TYPE_SCREEN_SHARE].GetWidth()), maxFrameWidth,
+		"a screen is asked for on a layer as wide as the frames handed over, so its text can be read")
 }
 
 func (s *StreamEdgeSuite) TestAnAudioTrackPublishedWhileTheEdgeJoinedStaysSubscribed() {

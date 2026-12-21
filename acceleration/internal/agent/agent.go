@@ -649,7 +649,7 @@ type Agent struct {
 	turnImages []llm.ImagePart
 	// frames are the latest frame each participant showed since their last turn, of their
 	// camera and of their screen, for that turn to show the model (takeFramesLocked).
-	frames map[frameSource]llm.ImagePart
+	frames map[frameSource]InboundFrame
 	// turnSaid is the last turn's words as its replies are sent them while turnImages go
 	// with them, and turnKept the same words as history keeps them, with the note of its
 	// photos.
@@ -893,7 +893,7 @@ func New(options Options) (*Agent, error) {
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
-		frames:           map[frameSource]llm.ImagePart{},
+		frames:           map[frameSource]InboundFrame{},
 		abandoned:        map[string]struct{}{},
 		toldInterrupts:   map[string]struct{}{},
 		heard:            map[string]*utterance{},

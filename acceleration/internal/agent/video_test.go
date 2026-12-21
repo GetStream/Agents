@@ -96,6 +96,24 @@ func (s *AgentSuite) TestASpeechToSpeechModelSeesWhatTheCallerShows() {
 	s.Equal([][]byte{[]byte("the caller's kitchen"), []byte("the caller's fridge")}, model.frames())
 }
 
+func (s *AgentSuite) TestAModelSeesTheCallersSharedScreenRatherThanTheirCamera() {
+	edge, model := s.joinFilmed(false)
+	frame := func(screen bool, data string, expires time.Time) InboundFrame {
+		return InboundFrame{Participant: caller, ScreenShare: screen, Expires: expires,
+			Image: llm.ImagePart{MIME: "image/jpeg", Data: []byte(data), Video: true}}
+	}
+
+	edge.frames <- frame(true, "the caller's slides", time.Now().Add(time.Second))
+	edge.frames <- frame(false, "the caller's face", time.Now().Add(time.Minute))
+	s.Eventually(func() bool { return len(edge.frames) == 0 }, settleFor, time.Millisecond)
+	time.Sleep(time.Second)
+	edge.frames <- frame(false, "the caller's face again", time.Now().Add(time.Minute))
+
+	s.Eventually(func() bool { return len(model.frames()) == 2 }, settleFor, time.Millisecond)
+	s.Equal([][]byte{[]byte("the caller's slides"), []byte("the caller's face again")}, model.frames(),
+		"the camera is seen again once the screen's frame expired")
+}
+
 func (s *AgentSuite) TestAModelThatHearsTheCallerSeesNobodyElse() {
 	edge, model := s.joinFilmed(false)
 	s.speak(caller)

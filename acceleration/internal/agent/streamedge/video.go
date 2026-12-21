@@ -62,6 +62,10 @@ const (
 	// maxFrameWidth is the widest frame handed over. A shared screen is sent at its full size,
 	// and a model sees no more in a wider picture than it is billed for.
 	maxFrameWidth = 1280
+	// resubscribeAfter is the first pause before a failed subscription update is sent again,
+	// and maxResubscribeAfter the longest.
+	resubscribeAfter    = time.Second
+	maxResubscribeAfter = 30 * time.Second
 	// jpegQuality is the quality frames are encoded at.
 	jpegQuality = 80
 )
@@ -70,6 +74,10 @@ const (
 // several layers (simulcast) forwards the one nearest it, so a key frame costs the sender a
 // small picture rather than its largest.
 var videoDimension = &sfu_models.VideoDimension{Width: 640, Height: 360}
+
+// screenDimension is the layer asked for of a shared screen, whose text is unreadable on the
+// small layer a camera is seen on. A frame wider than maxFrameWidth is scaled down after.
+var screenDimension = &sfu_models.VideoDimension{Width: 1920, Height: 1080}
 
 // subscribeVP8 asks the SFU for VP8 on cameras and screens, the one codec the edge decodes.
 var subscribeVP8 = []*sfu_models.SubscribeOption{
@@ -124,6 +132,22 @@ func (e *Edge) watchTracks(ctx context.Context, state *sfu_models.CallState) {
 	goroutine.Go(ctx, func() { e.subscribe(ctx) })
 }
 
+// noteTracks notes each track published from the start of the join, when the edge sees video.
+// The join's call state lists only the tracks published before it, and a subscription update
+// names every track to forward, so one published while the edge joined would never be seen and,
+// if it is audio, would stop being forwarded.
+func (e *Edge) noteTracks(call *rtc.Call) func() {
+	if e.options.Video == nil {
+		return func() {}
+	}
+	return rtc.HandleCallEvent(call, func(event *sfu_events.SfuEvent_TrackPublished) {
+		published := event.TrackPublished
+		e.mu.Lock()
+		e.publishedLocked(published.GetUserId(), published.GetSessionId(), published.GetType(), true)
+		e.mu.Unlock()
+	})
+}
+
 // publishedLocked notes a track published or unpublished. The caller holds e.mu.
 func (e *Edge) publishedLocked(userID, sessionID string, kind sfu_models.TrackType, published bool) {
 	if e.options.Video == nil || userID == e.options.User.ID || !subscribes(kind) {
@@ -163,17 +187,29 @@ func (e *Edge) resubscribe() {
 // It runs apart from the SFU's events, since an update is a round trip and the events wait on
 // their handlers.
 func (e *Edge) subscribe(ctx context.Context) {
+	// A refused or lost update leaves the SFU on the tracks of the one before, so it is sent
+	// again after a pause that doubles each time, unless a change sends it sooner.
+	var pause time.Duration
+	var again <-chan time.Time
 	for {
 		select {
 		case <-e.subscriptions:
+		case <-again:
 		case <-e.leftDone:
 			return
 		case <-ctx.Done():
 			return
 		}
+		again = nil
 		if err := e.call.SubscribeToTracks(ctx, e.subscribed()...); err != nil {
-			e.logger.Warn("could not subscribe to the cameras and screens in the call", "error", err)
+			if pause == 0 {
+				e.logger.Warn("could not subscribe to the cameras and screens in the call", "error", err)
+			}
+			pause = min(max(2*pause, resubscribeAfter), maxResubscribeAfter)
+			again = time.After(pause)
+			continue
 		}
+		pause = 0
 	}
 }
 
@@ -191,6 +227,9 @@ func (e *Edge) subscribed() []*signal_rpc.TrackSubscriptionDetails {
 				continue
 			}
 			subscription.Dimension = videoDimension
+			if track.kind == sfu_models.TrackType_TRACK_TYPE_SCREEN_SHARE {
+				subscription.Dimension = screenDimension
+			}
 		}
 		details = append(details, subscription)
 	}
@@ -286,8 +325,17 @@ func (e *Edge) see(track rtpSource, askKeyFrame func(), participant stt.Particip
 			Participant: participant,
 			ScreenShare: screen,
 			Image:       llm.ImagePart{MIME: "image/jpeg", Data: encoded, Video: true},
+			Expires:     now.Add(staleAfter(e.options.Video.Every)),
 		})
 	}
+}
+
+// staleAfter is how long a frame shows its track without a newer one: a few intervals, and at
+// least a few seconds, since each frame waits on a key frame asked for over the network. A
+// track still sending has a newer frame by then, so a frame older than this is of a camera or
+// screen turned off.
+func staleAfter(every time.Duration) time.Duration {
+	return max(3*every, 3*time.Second)
 }
 
 // handOver puts a frame on Video, within the frames the session is allowed.

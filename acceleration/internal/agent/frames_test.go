@@ -2,6 +2,7 @@ package agent
 
 import (
 	"sync"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -35,11 +36,16 @@ func (s *AgentSuite) showsVideo() chan InboundFrame {
 
 // shows sends a frame of what participant shows, and waits until the agent holds it.
 func (s *AgentSuite) shows(video chan InboundFrame, participant stt.Participant, screen bool, data string) {
-	video <- InboundFrame{Participant: participant, ScreenShare: screen, Image: llm.ImagePart{MIME: "image/jpeg", Data: []byte(data)}}
+	s.showsUntil(video, participant, screen, data, time.Time{})
+}
+
+// showsUntil is shows for a frame that expires.
+func (s *AgentSuite) showsUntil(video chan InboundFrame, participant stt.Participant, screen bool, data string, expires time.Time) {
+	video <- InboundFrame{Participant: participant, ScreenShare: screen, Image: llm.ImagePart{MIME: "image/jpeg", Data: []byte(data)}, Expires: expires}
 	s.eventually(func() bool {
 		s.agent.mu.Lock()
 		defer s.agent.mu.Unlock()
-		return string(s.agent.frames[frameSource{participant: participant.ID, screen: screen}].Data) == data
+		return string(s.agent.frames[frameSource{participant: participant.ID, screen: screen}].Image.Data) == data
 	}, "the agent never took the frame")
 }
 
@@ -118,6 +124,25 @@ func (s *AgentSuite) TestATurnShowsTheSpeakersCameraAndScreenButNotAnotherPartic
 			}
 		}
 		s.Equal([]string{frameCaptions[false], frameCaptions[true]}, captions, "the model is told a camera from a screen")
+	})
+}
+
+func (s *AgentSuite) TestATurnDoesNotShowACameraTurnedOffSinceItsLastFrame() {
+	s.onFakeClock(func() {
+		s.sees = true
+		video := s.showsVideo()
+		s.join(true)
+		alice := stt.Participant{ID: "alice"}
+		s.speak(alice)
+
+		s.showsUntil(video, alice, false, "alice's face", time.Now().Add(3*time.Second))
+		s.showsUntil(video, alice, true, "alice's spreadsheet", time.Now().Add(time.Minute))
+		time.Sleep(5 * time.Second)
+		s.says(alice, "what do you make of this?")
+
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "the caller was never answered")
+		s.Equal([]string{"alice's spreadsheet"}, imagesIn(s.model.requests()[0]),
+			"the camera sent nothing newer once its frame expired, so it was turned off")
 	})
 }
 

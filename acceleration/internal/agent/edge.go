@@ -51,6 +51,10 @@ type InboundFrame struct {
 	ScreenShare bool
 	// Image is the frame, encoded as JPEG, ready to hand to a model that sees.
 	Image llm.ImagePart
+	// Expires is when the frame no longer shows what its participant shows, unless a newer one
+	// of the same camera or screen came: a camera or screen turned off sends no frame to say
+	// so. Zero is never.
+	Expires time.Time
 }
 
 // VideoEdge is an edge that also carries what the participants show. Frames come already
