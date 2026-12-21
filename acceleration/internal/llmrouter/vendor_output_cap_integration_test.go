@@ -96,11 +96,24 @@ func TestAnUncappedGPTOrGeminiResponseIsReservedForWhatTheModelMayWrite(t *testi
 		session := pricedSession(t, money, owner, provider, routing.Price{PerMillionOutputTokens: 1})
 
 		_, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+
 		require.ErrorIs(t, err, policy.ErrNoCredits)
 		require.Empty(t, server.sentCaps(), "the capVendor is never asked")
+	}
+}
+
+// The same 6,000 micros pay for the 5,000 tokens the caller asked for, so that response is
+// admitted and sent as it is.
+func TestAGPTOrGeminiResponseWithACapTheCreditCoversIsAdmitted(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	for _, model := range []func(*testing.T) (Provider, *capVendor){gpt, geminiNeon} {
+		owner := trialOwner(t, money, 6_000)
+		provider, server := model(t)
+		session := pricedSession(t, money, owner, provider, routing.Price{PerMillionOutputTokens: 1})
 
 		stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r2", Input: prompt(), MaxOutputTokens: 5_000})
-		require.NoError(t, err, "a cap the credit covers is admitted")
+
+		require.NoError(t, err)
 		drain(stream)
 		require.Equal(t, []any{5_000.0}, server.sentCaps())
 	}
