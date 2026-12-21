@@ -4895,8 +4895,9 @@ llm:
     # inference location. The EU endpoint costs 10% more than the list price of $0.21 in,
     # $0.025 cached and $0.60 out per 1M tokens (docs.mistral.ai/inference/pricing and
     # docs.mistral.ai/inference/regional-inference, read 2026-12-21).
-    # A public preview may be updated silently, retired on a month's notice and repriced,
-    # so check the price again before relying on it. Mistral's terms (4.3) let it train on
+    # A public preview is priced as a released model, but Mistral may update it silently
+    # and retire it on a month's notice (docs.mistral.ai/inference/model-lifecycle), so
+    # check it again before relying on it. Mistral's terms (4.3) let it train on
     # what a preview model is sent, whatever the opt-out, so it is reached only by name.
     - provider: mistral
       model: mistral-5-flash
