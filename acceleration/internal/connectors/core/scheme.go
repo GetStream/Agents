@@ -371,7 +371,7 @@ const unparseableLocation = "failed to parse Location header"
 // http1BrokenPrefix is net/http's wrapper around HTTP/1.x response read errors (transport.go:2407).
 const http1BrokenPrefix = "net/http: HTTP/1.x transport connection broken: "
 
-// malformedMIMEHeaderPrefixes are Go net/textproto ProtocolError prefixes that quote raw header lines.
+// malformedMIMEHeaderPrefixes lists Go net/textproto ProtocolError prefixes that quote raw header lines.
 var malformedMIMEHeaderPrefixes = []string{
 	"malformed MIME header initial line",
 	"malformed MIME header line",

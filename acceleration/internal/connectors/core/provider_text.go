@@ -16,8 +16,8 @@ import (
 const DescriptionBytes = 256
 
 // LoggedDescription is a provider's error_description (RFC 6749 sections 4.1.2.1 and 5.2) as a
-// log line has it: each of secrets replaced by [redacted], every URL KeepHosts matches reduced to
-// its host or "<url>", and cut to DescriptionBytes at a UTF-8 boundary. secrets are what
+// log line has it: each secret is replaced by [redacted], every URL KeepHosts matches is reduced
+// to its host or "<url>", and the text is cut to DescriptionBytes at a UTF-8 boundary. secrets are what
 // the request carried that the provider may echo, such as the refresh token and the client
 // secret; one of a byte or none is left alone, as redactionOf leaves it.
 //
