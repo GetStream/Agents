@@ -230,6 +230,10 @@ type multiWrapStub struct {
 func (e multiWrapStub) Error() string   { return e.msg }
 func (e multiWrapStub) Unwrap() []error { return e.errs }
 
+type hostsMultiWrapStub struct{ multiWrapStub }
+
+func (hostsMultiWrapStub) LoggedWithHostsOnly() {}
+
 type singleWrapStub struct {
 	msg string
 	err error
@@ -481,8 +485,8 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 	)
 
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{singleWrapStub{msg: rawLine}}))
-	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{multiWrapStub{msg: rawLine}}))
-	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{multiWrapStub{msg: rawLine, errs: []error{nil}}}))
+	s.Equal(malformedMIMELineReason, LoggedError(hostsMultiWrapStub{multiWrapStub{msg: rawLine}}))
+	s.Equal(malformedMIMELineReason, LoggedError(hostsMultiWrapStub{multiWrapStub{msg: rawLine, errs: []error{nil}}}))
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{singleWrapStub{msg: rawLine + ": EOF", err: io.EOF}}))
 	pctVErr := fmt.Errorf("%s%v", oauthPrefix, textproto.ProtocolError(rawLine))
 	s.Equal(oauthPrefix+malformedMIMELineReason, LoggedError(hostsLoggedStub{pctVErr}))
@@ -510,6 +514,8 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 
 	s.Equal("outer malformed MIME header line",
 		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header line: "malformed MIME header initial line: secret"`)}))
+	s.Equal("outer malformed MIME header initial line",
+		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header initial line: "malformed MIME header line: secret"`)}))
 	s.Equal("outer malformed MIME header: missing colon",
 		LoggedError(hostsLoggedStub{errors.New(`outer malformed MIME header: missing colon: "malformed MIME header line: secret"`)}))
 }

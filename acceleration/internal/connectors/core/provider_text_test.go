@@ -736,6 +736,8 @@ func (s *LoggedMessageSuite) TestKeepHostsReplacesSplitURLTailsAndPreservesNorma
 	s.Equal(`<url>`, core.KeepHosts(`https://evil.example \/\/secret`))
 	s.Equal(`<url>`, core.KeepHosts(`https://evil.example /%2f%3ftok=1`))
 	s.Equal(`<url>`, core.KeepHosts(`https://evil.example /\u003ftok=1`))
+	s.Equal(`{"a":"<url>"}`, core.KeepHosts(`{"a":"https://evil.example /\"secret"}`))
+	s.Equal(`{"a":"<url>"}`, core.KeepHosts(`{"a":"https://evil.example /\\asecret"}`))
 	s.Equal(`<url>`, core.KeepHosts(`https://evil.example %253ftok=1`))
 	s.Equal(`<url>`, core.KeepHosts(`https://evil.example \\u003ftok=1`))
 	s.Equal(`<url>`, core.KeepHosts(`https://evil.example %2523frag`))
