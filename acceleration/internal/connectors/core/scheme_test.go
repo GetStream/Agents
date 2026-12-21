@@ -257,6 +257,7 @@ const (
 	idpEndpointURL                  = "https://idp.example/tok?s=1"
 	loggedIDPPrefix                 = `Post "https://idp.example": `
 	outerErrorPrefix                = "outer "
+	proseSuffix                     = " from peer"
 )
 
 type LoggedErrorHostsSuite struct {
@@ -410,6 +411,8 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsAreCollapsedWithout
 
 	s.Equal(malformedMIMELineReason, LoggedError(hostsLoggedStub{errors.New(malformedMIMELineReason)}))
 	s.Equal(malformedMIMELineReason+"X", LoggedError(hostsLoggedStub{errors.New(malformedMIMELineReason + "X")}))
+	s.Equal(malformedMIMEInitialReason+proseSuffix, LoggedError(hostsLoggedStub{errors.New(malformedMIMEInitialReason + proseSuffix)}))
+	s.Equal(malformedMIMEMissingColonReason+proseSuffix, LoggedError(hostsLoggedStub{errors.New(malformedMIMEMissingColonReason + proseSuffix)}))
 	s.Equal(http1BrokenPrefix+"unexpected EOF", LoggedError(hostsLoggedStub{errors.New(http1BrokenPrefix + "unexpected EOF")}))
 }
 
@@ -594,10 +597,7 @@ func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepPr
 }
 
 func (s *LoggedErrorHostsSuite) assertCollapsedPrefix(reason, delim, wrongDelim string) {
-	const (
-		proseSuffix  = " from peer"
-		secretSuffix = `secret-val=1"`
-	)
+	const secretSuffix = `secret-val=1"`
 	raw := reason + delim + secretSuffix
 	s.Equal(reason, LoggedError(hostsLoggedStub{errors.New(raw)}))
 	wrapped := &url.Error{Op: "Post", URL: idpEndpointURL, Err: errors.New(http1BrokenPrefix + raw)}
