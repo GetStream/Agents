@@ -39,7 +39,11 @@ type voiceIdle struct {
 	// present is set while a participant other than the agent is in the call. When the timer
 	// expires, the session ends with TimeoutIdle if present is true, and with TimeoutAlone if
 	// present is false.
-	present    bool
+	present bool
+	// replyTurn is the turn of the last reply (Responding). The speech of the agent resets the
+	// timer only in this turn. A line that the agent says unasked, such as a question if the
+	// person is still there, has no Responding, so it does not reset the timer.
+	replyTurn  string
 	responding bool
 	tools      int
 	tasks      map[string]struct{}
@@ -54,6 +58,7 @@ func (i *voiceIdle) busy() bool {
 func (i *voiceIdle) reset() {
 	i.active = false
 	i.present = false
+	i.replyTurn = ""
 	i.responding = false
 	i.tools = 0
 	i.tasks = nil
@@ -244,7 +249,25 @@ func (s *Session) observeIdle(event Event) {
 	switch e := event.(type) {
 	case agent.Responding:
 		s.idle.responding = true
-	case agent.Responded, agent.Interrupted:
+		s.idle.replyTurn = e.TurnID
+	case agent.Responded:
+		if e.TurnID != s.idle.replyTurn {
+			return
+		}
+		s.idle.responding = false
+	case agent.Speaking:
+		if e.TurnID != s.idle.replyTurn {
+			return
+		}
+	case agent.Spoke:
+		if e.TurnID != s.idle.replyTurn {
+			return
+		}
+	case agent.ResponseDelta:
+		if e.TurnID != s.idle.replyTurn {
+			return
+		}
+	case agent.Interrupted:
 		s.idle.responding = false
 	case agent.Delegated:
 		s.idle.addTask(e.TaskID)

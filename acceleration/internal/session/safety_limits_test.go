@@ -180,6 +180,71 @@ func (s *SafetyLimitsSuite) TestATextSessionDoesNotArmVoiceSafetyTimers() {
 	created.mu.Unlock()
 }
 
+// After 30 s of silence, the agent asks if the person is still there. The test runs in a
+// synctest bubble, so the 60 s idle timeout passes at once.
+func (s *SafetyLimitsSuite) TestASilentPersonsCallEndsAtTheIdleTimeoutAlthoughTheAgentAsksIfTheyAreThere() {
+	outer := s.T()
+	synctest.Test(outer, func(t *testing.T) {
+		s.SetT(t)
+		defer s.SetT(outer)
+		manager, _ := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
+
+		created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+			MaxDurationSeconds:    intPtr(0),
+			MaxIdleTimeoutSeconds: intPtr(60),
+		}))
+		s.Require().NoError(err)
+		events, stop := created.Watch()
+		defer stop()
+
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		s.Equal(Live, created.State())
+		var checkedIn bool
+		for len(events) > 0 {
+			if responded, ok := (<-events).(agent.Responded); ok && responded.Purpose == agent.PurposeCheckIn {
+				checkedIn = true
+			}
+		}
+		s.Require().True(checkedIn, "the agent must ask if the person is still there before the timeout")
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		s.Equal(Ended, created.State(), "a question from the agent that nobody answers must not reset the idle timer")
+		s.Equal(TimeoutIdle, created.EndReason())
+	})
+}
+
+// The voice can play a reply for a long time after the model has written it. The test runs
+// in a synctest bubble, so the 10 s idle timeout passes at once.
+func (s *SafetyLimitsSuite) TestTheSpeechOfAReplyResetsTheIdleTimer() {
+	outer := s.T()
+	synctest.Test(outer, func(t *testing.T) {
+		s.SetT(t)
+		defer s.SetT(outer)
+		manager, _ := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
+
+		created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+			MaxDurationSeconds:    intPtr(0),
+			MaxIdleTimeoutSeconds: intPtr(10),
+		}))
+		s.Require().NoError(err)
+
+		created.observeIdle(agent.Responding{TurnID: "turn-1"})
+		created.observeIdle(agent.Responded{TurnID: "turn-1"})
+		time.Sleep(8 * time.Second)
+		created.observeIdle(agent.Spoke{TurnID: "turn-1"})
+
+		time.Sleep(9 * time.Second)
+		synctest.Wait()
+		s.Equal(Live, created.State(), "a full idle timeout must start when the voice ends the reply")
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		s.Equal(Ended, created.State())
+		s.Equal(TimeoutIdle, created.EndReason())
+	})
+}
+
 func (s *SafetyLimitsSuite) TestAVoiceSessionWithAConnectedParticipantEndsWhenIdle() {
 	manager, _ := s.newManager(nil, stt.Participant{ID: "human-1", UserID: "alice"})
 
@@ -295,9 +360,7 @@ func (s *SafetyLimitsSuite) TestAVoiceCallNobodyJoinsEndsAsAloneAtTheIdleTimeout
 	s.Equal(TimeoutAlone, created.EndReason())
 }
 
-// The test runs in a synctest bubble, so the 10 s idle timeout passes at once. The window
-// ends before 30 s of silence. At 30 s of silence, the agent asks if the person is still
-// there, and this question resets the timer.
+// The test runs in a synctest bubble, so the 10 s idle timeout passes at once.
 func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLastPersonLeaves() {
 	outer := s.T()
 	synctest.Test(outer, func(t *testing.T) {
@@ -325,9 +388,7 @@ func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLas
 	})
 }
 
-// The test runs in a synctest bubble, so the 10 s idle timeout passes at once. The window
-// ends before 30 s of silence. At 30 s of silence, the agent asks if the person is still
-// there, and this question resets the timer.
+// The test runs in a synctest bubble, so the 10 s idle timeout passes at once.
 func (s *SafetyLimitsSuite) TestAnEmptyVoiceCallEndsAsIdleAFullIdleTimeoutAfterAPersonJoins() {
 	outer := s.T()
 	synctest.Test(outer, func(t *testing.T) {
