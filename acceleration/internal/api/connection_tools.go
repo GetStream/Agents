@@ -29,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -697,6 +698,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		specs = append(specs, core.ToolSpec{Name: instructions.Name, SchemaDigest: instructions.SchemaDigest})
 	}
 	changed := changedTools(specs, pins)
+	toolchanges.Count(connection.ConnectorID, changed)
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
 		ToolsDigest: digest, CheckedAt: &listedAt}
 	if len(missing) > 0 {

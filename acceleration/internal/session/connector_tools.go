@@ -15,6 +15,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -554,11 +555,21 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		// (AI-1394), stays a tool this session cannot run, as before. A second tools/list, only
 		// when a granted tool is not offered.
 		listed := m.listedDigests(ctx, binding.Name, resolved)
+		expected := make(map[string]string, len(grants))
+		for _, grant := range grants {
+			expected[grant.Name] = grant.SchemaDigest
+		}
+		var moved []string
 		for _, grant := range binding.Tools {
-			if _, found := listed[grant.Name]; found && slices.Contains(changed, grant.Name) {
+			if digest, found := listed[grant.Name]; found && slices.Contains(changed, grant.Name) {
 				d.leftOut[binding.Name+mcp.Separator+grant.Name] = toolLeftOutWhy(binding.Name, grant.Name, grant.SchemaDigest == "")
+				// A grant with no digest was never pinned, so there is no earlier schema to compare with.
+				if want := expected[grant.Name]; want != "" && digest != want {
+					moved = append(moved, grant.Name)
+				}
 			}
 		}
+		toolchanges.Count(binding.ConnectorID, moved)
 	}
 	return unavailableTool, nil
 }
@@ -725,6 +736,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 		}
 		grants = append(grants, core.ToolGrant{Name: name, SchemaDigest: pin})
 	}
+	toolchanges.Count(binding.ConnectorID, missed)
 	if len(missed) > 0 {
 		m.logger.Warn("a tool a pattern matches is not offered: the connection no longer lists it with the "+
 			"schema it was pinned at, validate reports it as needs_reapproval, and approving it (POST .../tools/approve) or a reconnect gives it back",
