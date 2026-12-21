@@ -163,7 +163,7 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 		if password, err = s.trunkPassword(ctx, trunk); err != nil {
 			return TrunkLine{}, err
 		}
-		// The update below sends a new password to a trunk stored with none, as repairPassword does.
+		// Send a new password in the update below when the trunk has none, as repairPassword does.
 		var fresh string
 		if password == "" && sendsPassword(s.registry, held.Vendor) {
 			fresh = rand.Text()
@@ -467,7 +467,7 @@ func (s *Service) lineOn(ctx context.Context, trunk store.StreamTrunk, e164, rou
 	return s.lineWith(ctx, trunk, password, e164, routeID)
 }
 
-// lineWith is lineOn with the trunk's password already opened.
+// lineWith is lineOn for a caller that has already decrypted the trunk's password.
 func (s *Service) lineWith(ctx context.Context, trunk store.StreamTrunk, password, e164, routeID string) (TrunkLine, error) {
 	s.resealStoredTrunkPassword(ctx, trunk.CustomerID, trunk.ID, password, trunk.BridgePasswordSealed,
 		trunk.BridgePasswordKEKVersion, trunk.BridgePasswordDataKeyVersion, trunkAAD(trunk.CustomerID, trunk.ID))
@@ -478,10 +478,8 @@ func (s *Service) lineWith(ctx context.Context, trunk store.StreamTrunk, passwor
 	return TrunkLine{TrunkID: trunk.ID, RouteID: routeID, Bridge: bridge}, nil
 }
 
-// repairPassword gives a shared trunk stored with no password a new one, at Stream and in its
-// row, and answers the trunk with it. A trunk made while the router read the password from
-// Stream's answer stored an empty one, since Stream stopped sending it, and Stream challenges
-// every call on it for a password the vendor then does not have.
+// repairPassword sets a new password, at Stream and in the row, on a shared trunk stored with none.
+// Without it Stream challenges every call on the trunk and the vendor has no password to answer.
 func (s *Service) repairPassword(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunk store.StreamTrunk, vendor string) (store.StreamTrunk, string, error) {
 	password, err := s.trunkPassword(ctx, trunk)
 	if err != nil || password != "" || !sendsPassword(s.registry, vendor) {
@@ -510,7 +508,7 @@ func (s *Service) repairPassword(ctx context.Context, stream *Stream, tx *store.
 	return trunk, password, nil
 }
 
-// withPassword is the trunk with password sealed in place of its stored one.
+// withPassword returns the trunk with password encrypted into its stored password fields.
 func (s *Service) withPassword(ctx context.Context, trunk store.StreamTrunk, password string) (store.StreamTrunk, error) {
 	sealed, err := s.sealTrunkPassword(ctx, trunk.CustomerID, trunk.ID, password, trunkAAD(trunk.CustomerID, trunk.ID))
 	if err != nil {

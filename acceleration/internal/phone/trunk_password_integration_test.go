@@ -8,8 +8,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// emptiedPassword attaches the suite's number and then stores its trunk with an empty password,
-// as a trunk made while the router read the password from Stream's answer was stored.
+// emptiedPassword attaches the suite's number, then stores its trunk with an empty password.
+// It gives a test a trunk that has no password.
 func (s *AppsSuite) emptiedPassword() store.StreamTrunk {
 	s.sealed()
 	_, err := s.service.Attach(s.ctx, Attachment{CustomerID: s.customer, E164: s.e164})
@@ -75,20 +75,73 @@ func (s *AppsSuite) TestANumberJoiningATrunkStoredWithNoPasswordGivesTheTrunkANe
 
 // A vendor that cannot send a password has a trunk with none by design: a password there would
 // make Stream challenge every call the vendor sends.
-func (s *AppsSuite) TestAnAddressOnlyVendorsTrunkLinedAgainOrJoinedStaysWithoutAPassword() {
+func (s *AppsSuite) TestAnAddressOnlyVendorsTrunkLinedAgainStaysWithoutAPassword() {
 	vonage := s.vendorOnAnAllowlist()
 	s.sealed()
 	first, err := s.lineFor(s.customer, vonage.e164)
 	s.Require().NoError(err)
 
 	again, err := s.lineFor(s.customer, vonage.e164)
-	s.Require().NoError(err)
-	joined, err := s.lineFor(s.customer, s.anotherNumber(s.customer, "vonage"))
-	s.Require().NoError(err)
 
-	s.Require().Equal(first.TrunkID, joined.TrunkID)
+	s.Require().NoError(err)
 	password, _ := s.deployment.TrunkAuth(first.TrunkID)
 	s.Empty(password)
 	s.Empty(again.Bridge.Password)
+}
+
+func (s *AppsSuite) TestANumberJoiningAnAddressOnlyVendorsTrunkLeavesItWithoutAPassword() {
+	vonage := s.vendorOnAnAllowlist()
+	s.sealed()
+	first, err := s.lineFor(s.customer, vonage.e164)
+	s.Require().NoError(err)
+
+	joined, err := s.lineFor(s.customer, s.anotherNumber(s.customer, "vonage"))
+
+	s.Require().NoError(err)
+	s.Require().Equal(first.TrunkID, joined.TrunkID)
+	password, _ := s.deployment.TrunkAuth(first.TrunkID)
+	s.Empty(password)
 	s.Empty(joined.Bridge.Password)
+}
+
+func (s *AppsSuite) TestAJoinWhoseTrunkUpdateFailsStoresNoNewPassword() {
+	before := s.emptiedPassword()
+	atStreamBefore, _ := s.deployment.TrunkAuth(before.ID)
+	s.deployment.Fail("PUT", "/sip/inbound_trunks/"+before.ID)
+	second := s.anotherNumber(s.customer, s.vendor.vendor)
+
+	_, err := s.lineFor(s.customer, second)
+
+	s.Require().Error(err)
+	atStream, _ := s.deployment.TrunkAuth(before.ID)
+	s.Equal(atStreamBefore, atStream)
+	stored, err := s.service.trunkPassword(s.ctx, s.trunk())
+	s.Require().NoError(err)
+	s.Empty(stored)
+	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, second)
+	s.Require().NoError(err)
+	s.Empty(held.StreamTrunkID, "the number is not lined")
+}
+
+func (s *AppsSuite) TestRepairingATrunksPasswordKeepsItsAddresses() {
+	before := s.emptiedPassword()
+	_, allowed := s.deployment.TrunkAuth(before.ID)
+	s.Require().NotEmpty(allowed)
+
+	_, err := s.lineFor(s.customer, s.e164)
+
+	s.Require().NoError(err)
+	_, after := s.deployment.TrunkAuth(before.ID)
+	s.Equal(allowed, after)
+}
+
+func (s *AppsSuite) TestRepairingATrunksPasswordKeepsItsName() {
+	before := s.emptiedPassword()
+	name := s.deployment.TrunkName(before.ID)
+	s.Require().NotEmpty(name)
+
+	_, err := s.lineFor(s.customer, s.e164)
+
+	s.Require().NoError(err)
+	s.Equal(name, s.deployment.TrunkName(before.ID))
 }
