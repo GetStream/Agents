@@ -520,9 +520,9 @@ func (s *Server) deleteConnection(ctx context.Context, request *deleteConnection
 		switch {
 		case errors.Is(err, errConnectionDeleted):
 			err = nil
-		case !ran && err != nil && !errors.Is(err, store.ErrNoConnectorConnection) && contextEnded(ctx) == nil:
-			// We still delete when a missing key or credential store failure stops Update before
-			// the callback runs, so a broken key cannot block deleting a connection.
+		case !ran && errors.Is(err, core.ErrKeyUnavailable) && contextEnded(ctx) == nil:
+			// We still delete the row when Update fails with an unavailable key before the callback
+			// because a missing key must not block deletion.
 			s.logger.WarnContext(ctx, deleteTokenReadWarnLog, "connection", connection.ID, "error", err)
 			err = deleteRow()
 		}

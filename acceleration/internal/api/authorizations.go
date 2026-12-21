@@ -1255,10 +1255,10 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 		state.ConnectedAt = time.Now().UTC()
 		return true, nil
 	})
-	if errors.Is(err, store.ErrNoConnectorConnection) {
+	if errors.Is(err, store.ErrNoConnectorConnection) || errors.Is(err, store.ErrConnectorConnectionChanged) {
 		s.logger.InfoContext(ctx, consentDeletedGrantLog,
 			"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
-		// We revoke the newly issued tokens here because deleteConnection removed the row while /token ran.
+		// We revoke the newly issued tokens here because a concurrent delete removed the connection before the grant could be saved.
 		s.revokeAtProvider(ctx, connection, core.CredentialState{Credentials: credentials, Metadata: account.Metadata,
 			DefinitionRevision: sealed.DefinitionRevision}, "deleted_connection")
 		return consentFailed, core.CredentialState{}, core.StoredCredentials{}

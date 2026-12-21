@@ -2292,6 +2292,30 @@ func (s *AuthorizationsSuite) TestDeletedConnectionRevokesNewlyMintedRev2GrantWh
 	s.Contains(lines[0], "error=")
 }
 
+func (s *AuthorizationsSuite) TestConsentRevokesNewlyMintedGrantWhenConnectionIsSoftDeletedBeforeSave() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	beforeRevoked := len(s.provider.Revoked())
+	s.beforeQueryOnce("AND (revision = 1) AND (deleted_at IS NULL)", func() {
+		s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), id))
+	})
+
+	location := s.finishCallbackWithin(b, callback)
+
+	s.Equal(s.landing(id, consentFailed), location)
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[beforeRevoked:])
+	s.Zero(s.grantRevokedAuditCount(id))
+	lines := s.logged.lines(consentDeletedGrantLog, id)
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=INFO")
+	s.Contains(lines[0], "app_id="+s.customerID())
+	s.Contains(lines[0], "connector="+connector)
+	s.Contains(lines[0], "error=")
+}
+
 func (s *AuthorizationsSuite) TestDeletingABoundConnectionRevokesNothingAndLogsNoReadWarning() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	id := s.appConnection(connector)
@@ -2359,6 +2383,77 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionWithUnreadableKeyStillDelet
 	s.Contains(lines[0], "app_id="+s.customerID())
 	s.Contains(lines[0], "error=")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil))
+}
+
+func (s *AuthorizationsSuite) TestDeletingAConnectionWithPreCallbackStoreErrorReturns500WithoutDeletingOrWarning() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	var seen atomic.Int32
+	s.onQueryRead(`FROM "connector_connections"`, func(ctx context.Context) context.Context {
+		if seen.Add(1) == 2 {
+			expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+			cancel()
+			return expired
+		}
+		return ctx
+	})
+
+	answer := s.serveDeleteAnswer(context.Background(), "/v1/agents/connections/"+id)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(beforeRevoke, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Zero(s.grantRevokedAuditCount(id))
+	s.Empty(s.logged.lines(deleteTokenReadWarnLog, id))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+}
+
+func (s *AuthorizationsSuite) TestDeletingABoundConnectionWithUnreadableKeyReturns409() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "binder-" + s.utils.uuid(), "connectors": []map[string]any{{"name": "crm", "connector_id": connector,
+			"connection": map[string]any{"type": "fixed", "connection_id": id}, "tools": []map[string]any{}, "tool_patterns": []string{"*"}}},
+	}, nil))
+	s.sealUnderUnknownKey(id)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+
+	answer := s.serveDeleteAnswer(context.Background(), "/v1/agents/connections/"+id)
+
+	s.Equal(http.StatusConflict, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"conflict"`)
+	s.Equal(beforeRevoke, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Zero(s.grantRevokedAuditCount(id))
+	lines := s.logged.lines(deleteTokenReadWarnLog, id)
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=WARN")
+	s.Contains(lines[0], "app_id="+s.customerID())
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+}
+
+func (s *AuthorizationsSuite) TestDeletingAConnectionWithUnreadableKeyCanceledBeforeFallbackDoesNotWarnOrDelete() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.sealUnderUnknownKey(id)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.afterSelectOnce(`FROM "connector_connections"`, func() {
+		s.afterSelectOnce(`FROM "connector_connections"`, cancel)
+	})
+
+	answer := s.serveDeleteAnswer(ctx, "/v1/agents/connections/"+id)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.Equal(beforeRevoke, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Zero(s.grantRevokedAuditCount(id))
+	s.Empty(s.logged.lines(deleteTokenReadWarnLog, id))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
 }
 
 func (s *AuthorizationsSuite) TestDeletingAConnectionCanceledWaitingForCredentialLockDoesNotDelete() {
