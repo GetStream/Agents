@@ -2186,6 +2186,32 @@ func (s *SessionSuite) TestAConversationKeptUnderAWildcardMemoryUserStillCarries
 	s.Empty(carried.Spec().Memory.UserID, "the session has no memory")
 }
 
+// A session opened without memory for a memory user id holding "*" is carried on, once it has
+// ended, from the spec it ran on, and opens its conversation again.
+func (s *SessionSuite) TestASessionOpenedWithoutMemoryForAWildcardIsCarriedOn() {
+	s.remembers = &stubMemory{}
+	s.persists()
+	first, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+		Memory:              MemorySpec{UserID: "user-*"},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(first.Close())
+
+	spec := first.Spec().Written()
+	spec.Reopened = first.CreatedAt()
+	carried, err := s.manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = carried.Close() })
+
+	s.Equal(first.Spec().ConversationID, carried.Spec().ConversationID)
+	s.Empty(carried.Spec().Memory.UserID, "the session has no memory")
+}
+
 func (s *SessionSuite) TestASandboxNobodyHasIsRefusedRatherThanIgnored() {
 	// Silently running without one would leave the subagent doing arithmetic in its head
 	// on a call whose caller asked for a sandbox precisely because that goes wrong.
