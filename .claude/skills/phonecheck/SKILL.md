@@ -117,7 +117,7 @@ bash -c 'set -a; . <env file>; set +a; python3 -I <scratchpad>/router-auth.py <a
 | buy | `POST /v1/phone/numbers` with `-H 'Content-Type: application/json' -d '{"vendor":"<v>","e164":"<n>","country":"US","tags":{"purpose":"phonecheck"}}'` | `.e164`, `.vendor`, `.monthly_cost_micros` |
 | attach | `-X POST /v1/phone/numbers/<n>/attach` with `-H 'Content-Type: application/json' -d '{}'` | `.trunk_id`, `.sip_uri` |
 | release | `-X DELETE /v1/phone/numbers/<n>` with `-o /dev/null -w '%{http_code}\n'`, no `jq` | `204` |
-| remove agent | `-X DELETE /v1/phone/numbers/<n>/agent` with `-o /dev/null -w '%{http_code}\n'`, no `jq`. Keep `/agent`: without it this is release | `204` |
+| remove agent | `-X DELETE /v1/phone/numbers/<n>/agent` with `-o /dev/null -w '%{http_code}\n'`, no `jq`. Do not drop `/agent`: without it this is release | `204` |
 | set agent | `-X PUT /v1/phone/numbers/<n>/agent` with `-H 'Content-Type: application/json' -d '{"agent":"<agent name>"}'` | `.e164` |
 
 `monthly_cost_micros` is millionths of a dollar. An error is `{"error":{…}}`: keep
@@ -161,10 +161,11 @@ how many numbers matched, so neither value reaches the screen. Run it once for e
 with `<last 4>` its last 4 digits:
 
 ```bash
-bash -c 'set -a; . <env file>; set +a; printf "user = \"%s:%s\"\n" "$TWILIO_ACCOUNT_SID" "$TWILIO_AUTH_TOKEN" | curl -sS -K - "https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/IncomingPhoneNumbers.json?PageSize=1000" | jq -r --arg l4 <last 4> ".incoming_phone_numbers[] | select(.phone_number | endswith(\$l4)) | \"standing \(\$l4): \(.phone_number) \(.sid)\"" | tee -a <scratchpad>/phonecheck-state.md | wc -l'
+bash -c 'set -o pipefail; set -a; . <env file>; set +a; printf "user = \"%s:%s\"\n" "$TWILIO_ACCOUNT_SID" "$TWILIO_AUTH_TOKEN" | curl -sS --fail-with-body -K - "https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/IncomingPhoneNumbers.json?PageSize=1000" | jq -r --arg l4 <last 4> ".incoming_phone_numbers[] | select(.phone_number | endswith(\$l4)) | \"standing \(\$l4): \(.phone_number) \(.sid)\"" | tee -a <scratchpad>/phonecheck-state.md | wc -l'
 ```
 
-It prints `1`. Any other count means the account changed: stop and tell the human.
+It prints `1`. Any other count means the account changed: stop and tell the human. A failed
+request makes the command exit non-zero: that is an API error, not a missing number.
 
 | Number | Role | Set up | What may change, and how to restore it |
 |---|---|---|---|
@@ -207,6 +208,9 @@ Rules for these numbers:
 
 ### Recipe: end a running call with the CLI
 
+This places one billed call, and its setup adds an app-wide hook. Show both and wait for the
+human's yes, as Approve says, before any step below.
+
 One call from A to B, ended with `getstream agents calls end`. A works only on the router whose
 database holds it; on another router, use the agent number bought for the run (section 1, step 6)
 in place of A. Run the router behind your own public tunnel with `ROUTER_PUBLIC_URL` set to it,
@@ -215,8 +219,6 @@ point the Stream app's call hook at the tunnel as "Do" step 1 does
 `STREAM_API_SECRET`, not the local key the CLI uses), and set up the CLI as "Twilio and the CLI on a local router" says. A's voice URL plays no part:
 an outbound call carries its own TwiML. The hook is app-wide: while it is up, the local router
 also gets the app's other call events. Write it in the state file; cleanup step 2 removes it.
-
-This places one billed call. Show it and wait for the human's yes, as Approve says.
 
 `getstream agents call`, `getstream agents calls` and `getstream agents calls end` are not on the
 CLI's main branch yet. Build the CLI from the branch of the CLI change that adds them.
@@ -252,7 +254,8 @@ Place one call only. If a step fails, stop, keep the outputs, and do not call ag
   `POST /v1/manage/accounts/<organization id>/credits`, with the headers `X-Manage-Key`,
   `X-Stream-Actor-Id` and `Idempotency-Key`, and the body `{"kind":"grant","amount_micros":…}`.
   The organization id is the first line `router keys create` prints (`organization  <id>`). Read
-  only that line, `sed -n 1p <scratchpad>/local-key.txt`, since the same file holds the secret. Grant a few times the
+  only that line, after you make the local key (below): `sed -n 1p <scratchpad>/local-key.txt`,
+  since the same file holds the secret. Grant a few times the
   `monthly_cost_micros` that the `search` request in "Router numbers: the router's API" returns
   (`getstream agents numbers search` shows it as PRICE): the router books more than that price when
   it buys.
@@ -366,9 +369,10 @@ Show ONE summary and wait for an explicit yes:
 - for each person number whose voice setting is `other` (it points at some other app or
   webhook), say plainly: while the test runs, real calls to that number reach the test script
   instead; it is put back afterwards. Recommend a number used only for tests. Never print the URL;
-- cleanup: what goes back (hooks, voice URLs, `connection_id`s, tunnel, router), what stays (the
-  bought numbers, until you say otherwise; a kept Twilio router number points at the closed
-  tunnel), and that release is asked per number afterwards.
+- cleanup: what goes back (hooks, voice URLs except A's, `connection_id`s, tunnel, router), what
+  stays (the bought numbers, until you say otherwise; a kept Twilio router number points at the
+  closed tunnel; A's voice URL stays on your tunnel, so calls to A fail until a tester points it
+  at a running router again), and that release is asked per number afterwards.
 
 No yes: nothing is bought or changed; stop the router this skill started and end.
 
@@ -457,9 +461,11 @@ it lists, in reverse:
    then the usage service if the state file lists it: `kill <id>` for each process id in the
    state file, then their background tasks. Check that nothing is left:
    `pgrep -x phonecheck`, `pgrep -f 'cloudflared tunnel --url http://localhost:8080'`,
-   `lsof -tiTCP:8080 -sTCP:LISTEN` and, if the usage service ran, `lsof -tiTCP:8070 -sTCP:LISTEN`
-   each print nothing. If the state file lists a local key file, delete it (`rm <scratchpad>/local-key.txt`):
-   it holds a live secret.
+   `lsof -tiTCP:8080 -sTCP:LISTEN` and, if this run started the usage service,
+   `lsof -tiTCP:8070 -sTCP:LISTEN` each print nothing. If the state file lists a local key file,
+   revoke the key, then delete the file, which holds its secret. Lines 2 and 3 of the file are
+   `app <id>` and `key <id>`:
+   `bash -c 'set -a; . <env file>; set +a; set -- $(sed -n 2,3p <scratchpad>/local-key.txt); cd acceleration && go run ./cmd/router keys revoke --app "$2" --key "$4"' && rm <scratchpad>/local-key.txt`.
 
 If a run was killed hard, a call may still be up and the state file says what is left to undo;
 tell the human its path.
