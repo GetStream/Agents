@@ -1073,10 +1073,15 @@ func (a *Agent) Join(ctx context.Context) error {
 			a.running.Add(1)
 			goroutine.Go(a.ctx, func() { a.consumeKeys(keypad) })
 		}
-		// A speech-to-speech model is shown the call by its own session, not by turns.
-		if video, ok := a.options.Edge.(VideoEdge); ok && !a.native() {
+		// A cascaded agent shows the call to its model on each turn; a speech-to-speech
+		// model is shown it by its own session.
+		if video, ok := a.options.Edge.(VideoEdge); ok {
 			a.running.Add(1)
-			goroutine.Go(a.ctx, func() { a.consumeFrames(video) })
+			if a.native() {
+				goroutine.Go(a.ctx, func() { a.consumeVideo(video) })
+			} else {
+				goroutine.Go(a.ctx, func() { a.consumeFrames(video) })
+			}
 		}
 	}
 
