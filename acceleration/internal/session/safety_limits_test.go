@@ -309,12 +309,12 @@ func (s *SafetyLimitsSuite) TestAVoiceCallEndsAsAloneAFullIdleTimeoutAfterTheLas
 		MaxIdleTimeoutSeconds: intPtr(60),
 	}))
 	s.Require().NoError(err)
-	setTestIdleTimeout(created, 200*time.Millisecond)
+	setTestIdleTimeout(created, 400*time.Millisecond)
 
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	latestEdge().leaves(stt.Participant{ID: "human-1", UserID: "alice"})
 
-	never(s.T(), func() bool { return created.State() == Ended }, 140*time.Millisecond, 5*time.Millisecond,
+	never(s.T(), func() bool { return created.State() == Ended }, 300*time.Millisecond, 5*time.Millisecond,
 		"the leave must start a full idle timeout")
 	s.Require().Eventually(func() bool {
 		return created.State() == Ended
@@ -330,12 +330,12 @@ func (s *SafetyLimitsSuite) TestAPersonWhoJoinsAnEmptyCallGetsAFullIdleTimeoutAn
 		MaxIdleTimeoutSeconds: intPtr(60),
 	}))
 	s.Require().NoError(err)
-	setTestIdleTimeout(created, 200*time.Millisecond)
+	setTestIdleTimeout(created, 400*time.Millisecond)
 
-	time.Sleep(120 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	latestEdge().arrives(stt.Participant{ID: "human-1", UserID: "alice"})
 
-	never(s.T(), func() bool { return created.State() == Ended }, 140*time.Millisecond, 5*time.Millisecond,
+	never(s.T(), func() bool { return created.State() == Ended }, 300*time.Millisecond, 5*time.Millisecond,
 		"the join must start a full idle timeout")
 	s.Require().Eventually(func() bool {
 		return created.State() == Ended
