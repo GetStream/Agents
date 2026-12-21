@@ -48,7 +48,10 @@ skill asks what to test, sets it up, runs, reports and puts things back.
   tunnel URL, hooks added, router and tunnel process ids. A section "bought this run" lists
   numbers the skill bought. No secrets in it. Cleanup reads it.
 - **Never touch a number the skill did not buy.** It attaches and releases only numbers listed
-  under "bought this run". An existing number is used as it is.
+  under "bought this run". An existing number is used as it is. The one exception is the
+  standing test numbers A, B and C (see "Standing test numbers"): the changes listed there may be
+  made, and each one is written to the state file before it is made, so cleanup undoes it, except
+  A's voice URL.
 
 ## Voice URLs
 
@@ -118,6 +121,137 @@ bash -c 'set -a; . <env file>; set +a; python3 -I <scratchpad>/router-auth.py <a
 `monthly_cost_micros` is millionths of a dollar. An error is `{"error":{…}}`: keep
 `.error.code`, `.error.message`, as above.
 
+## Standing test numbers (dev Twilio account)
+
+The dev Twilio account (`TWILIO_ACCOUNT_SID` in the repository root's `.env`) keeps three US
+numbers for phone tests. Here, in commits and in reports, write a number as its last 4 digits
+only, and never write a number's SID.
+
+A and C are router numbers: they work only on the router whose database bought them. Ask the
+human whether the router under test is that one. If it is not, a Twilio test buys its own agent
+number for the run (section 1, step 6) and releases it at cleanup, as for any number "bought
+this run". B is a plain Twilio number that no router knows, so it works as the person number on
+any router. Beyond that agent number, buy a Twilio number only when the human asks for one,
+through Approve.
+
+**Account guard.** The test account's SID is `AC…adf24d`. Before any Twilio step, run this
+command. It compares the last 6 characters of the `.env` value with that mask and prints only
+the mask:
+
+```bash
+bash -c 'set -a; . <env file>; set +a; m="AC…${TWILIO_ACCOUNT_SID: -6}"; echo "$m"; [ "$m" = "AC…adf24d" ] || { echo "WARNING: TWILIO_ACCOUNT_SID is not the test account; stop"; exit 1; }'
+```
+
+If it differs, stop and warn the human: that `.env` is not the test account, and the numbers
+below are not in it.
+
+**Full number and SID.** After the guard passes, read them from the account: list its numbers
+and match the last 4 digits. The command appends the match to the state file and prints only
+how many numbers matched, so neither value reaches the screen. Run it once for each number,
+with `<last 4>` its last 4 digits:
+
+```bash
+bash -c 'set -a; . <env file>; set +a; printf "user = \"%s:%s\"\n" "$TWILIO_ACCOUNT_SID" "$TWILIO_AUTH_TOKEN" | curl -sS -K - "https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/IncomingPhoneNumbers.json?PageSize=100" | jq -r --arg l4 <last 4> ".incoming_phone_numbers[] | select(.phone_number | endswith(\$l4)) | \"standing \(\$l4): \(.phone_number) \(.sid)\"" | tee -a <scratchpad>/phonecheck-state.md | wc -l'
+```
+
+It prints `1`. Any other count means the account changed: stop and tell the human.
+
+| Number | Role | Set up | What may change, and how to restore it |
+|---|---|---|---|
+| …3363 (A) | Agent number. Inbound and outbound tests, transfer to a SIP address, caller keys | Bought through one router for the test Stream app, and attached there: calls go to the agent `phonecheck`. Its voice URL is the router's `/v1/phone/hooks/twilio` on the public URL of the router that set it last | Never release it. To put the agent back: `getstream agents numbers connect <A> --agent phonecheck` |
+| …6581 (B) | Person number. Outbound tests call it | Bought through a router, then removed from that router's database, so no router lists it and phonecheck accepts it. Its voice URL (GET) is the echo twimlet in the phonecheck README's section 4 (`acceleration/cmd/phonecheck/README.md`), "README §4" below: `<Say>` one line, `<Pause length="20">`, `<Hangup/>` | Its `Pause` length, to match `-talk` (README §4). Write the old voice URL in the state file first, as "Voice URLs" says; cleanup sets README §4's URL back with `VoiceMethod=GET` (`POST …/IncomingPhoneNumbers/<sid>.json`) |
+| …4460 (C) | Own-trunk number. Inbound calls on the caller's own SIP trunk | Bought through the same router as A, not attached. Voice URL empty: reserved for a TwiML `<Dial><Sip>` with a password to a Stream SIP trunk | Set only by the own-trunk test. Keep the password out of the repository and out of reports. Restore: empty |
+
+Rules for these numbers:
+
+- The skill does not know the test Stream app's id. Where a step needs it, ask the human, and
+  write the answer in the state file for the run.
+- They are not "bought this run". Never release them, and never attach C.
+- Never buy B through a router again, and never add it to a router's numbers: phonecheck refuses
+  a person number that the router lists for the customer.
+- The person side of a Twilio test is B. Its voice URL is already README §4's script with
+  `Pause length="20"`, so with the default `-talk 20s` step 4 of "Do" changes nothing on it.
+- The rules on A below hold only on the router whose database holds A. On any other router, A
+  is unknown: calls to it are hung up, and `getstream agents call --from <A>` finds no number.
+  There, buy an agent number for the run (section 1, step 6) and use it wherever these rules
+  and the recipe say A.
+- Only one number of the customer may be attached for an inbound test (see 1.5). A is that
+  number; an inbound test on another number needs A's calls stopped first
+  (`getstream agents numbers disconnect <A>`). Write that in the state file before, and cleanup
+  connects A again (`getstream agents numbers connect <A> --agent phonecheck`).
+- To take A's calls on your local router, start your own public tunnel to the router, set
+  `ROUTER_PUBLIC_URL` to the tunnel URL, then set A's voice URL to
+  `<tunnel URL>/v1/phone/hooks/twilio` with `VoiceMethod=POST`. Write A's old voice URL class in
+  the state file first, as "Voice URLs" says. Cleanup does not restore it: it only shows the
+  class in the report, and A's voice URL stays on your tunnel.
+- Calls from A fail on a router that stores the Stream trunk without its password: Stream answers
+  Twilio's `<Dial><Sip>` with a 401 and the call ends at once.
+- No hosted router serves A. After a test, leave A's voice URL as it is: the next tester on the
+  router that holds A points it at their own tunnel.
+
+### Recipe: end a running call with the CLI
+
+One call from A to B, ended with `getstream agents calls end`. A works only on the router whose
+database holds it; on any other router, use the agent number bought for the run in place of A
+(section 1, step 6). The local router runs behind your
+own public tunnel with `ROUTER_PUBLIC_URL` set to it, A's voice URL points there (see the rules
+above), and the CLI is set up as "Twilio and the CLI on a local router" says.
+
+This places one billed call. Show it and wait for the human's yes, as Approve says.
+
+Until a CLI release has them, the CLI build must have `getstream agents call`,
+`getstream agents calls` and `getstream agents calls end`. Today they are only in an open CLI
+change, not on the CLI's main branch, so a build of main does not have them.
+`numbers connect` and `numbers disconnect` (for the rules above) are on the CLI's main branch,
+but not yet in a release.
+
+1. `getstream agents call <B> --from <A> --agent phonecheck`. It prints the session id.
+2. Wait until Twilio shows B's inbound leg `in-progress`:
+   `GET …/Calls.json` with `To=<B>` (keep `.calls[] | {direction, status, duration}`).
+3. `getstream agents calls --running`: the session shows as running.
+4. `getstream agents calls end <session>`.
+5. Check: Twilio's legs for that call are `completed` with a short `duration`, and
+   `getstream agents calls` no longer shows the session as running.
+
+Place one call only. If a step fails, stop, keep the outputs, and do not call again.
+
+## Twilio and the CLI on a local router
+
+- When the router has a usage service (`ROUTER_USAGE_URL` set, as `compose.yaml` does), it
+  sells a number only when that service runs and the organization has credit that is not trial
+  credit. Trial credit cannot buy numbers. Without `ROUTER_USAGE_URL`, the router books nothing
+  and the purchase goes ahead.
+- Start the usage service with `go run ./cmd/usage`, with the same `.env`. It listens on `:8070`
+  and needs a `usage` database in the local Postgres. It reads `USAGE_POSTGRES_DSN` and
+  `USAGE_INGEST_TOKEN` (the router's `ROUTER_USAGE_TOKEN` must match it), and its management
+  API answers 404 unless `USAGE_MANAGE_KEY` is set.
+- To add credit to a local organization, call the usage service's management API:
+  `POST /v1/manage/accounts/<organization id>/credits`, with the headers `X-Manage-Key`,
+  `X-Stream-Actor-Id` and `Idempotency-Key`, and the body `{"kind":"grant","amount_micros":…}`.
+  The organization id is the first line `router keys create` prints (`organization  <id>`), and
+  the router logs it as `organization=` when it refuses a purchase. Grant a few times the
+  `monthly_cost_micros` that the `search` request in "Router numbers: the router's API" returns
+  (`getstream agents numbers search` shows it as PRICE): the router books more than that price when
+  it buys.
+- To drive a local router with the `getstream` CLI, run the router with
+  `ROUTER_AUTH_MODE=api_key`.
+- Make a local key for the app. From `acceleration/`, with the `.env` loaded, run
+  `go run ./cmd/router keys create --app-id <app id>`, with the app id the human gave (see the
+  state file). It prints the secret once. Write the key
+  and the secret straight into a file with mode 0600 and never print them.
+- In this mode the wizard's own requests to the router use `router-auth.py` with no argument
+  (an HS256 token) and `?api_key=$STREAM_API_KEY` on the URL, with `STREAM_API_KEY` and
+  `STREAM_API_SECRET` set to the local key and secret. A noauth token is refused.
+- Give the CLI its own config. Set `agents_base: http://appkey@localhost:8080` in its
+  `.stream/config.yaml` (under a `HOME` of its own), and set `STREAM_API_KEY` and
+  `STREAM_API_SECRET` in its environment.
+- Today the CLI does not work with the router's local modes. It sends the key in an `api_key`
+  header, and the router reads only `?api_key=`. The CLI's server token has `"server": true` and
+  no `"kind": "server"`, so the router treats the CLI as a client and answers 403
+  `server_side_only`. Until the CLI is fixed, build it from source with a local patch: send the
+  key as the `api_key` query parameter as well, and add `"kind": "server"` to the claims of its
+  server token. Never commit that patch.
+
 ## 1. Ask and look
 
 Nothing here costs money or changes a vendor or Stream account. Starting a local router writes
@@ -165,7 +299,10 @@ to its database (migrations, and the router's own background work).
      detach: a second bought number for inbound needs the first one released mid-run. That
      release goes in the Approve summary.
    - `sip_trunk` numbers are not bought here. Use an existing one.
-6. **Numbers.** Existing (default) or buy new, per side.
+6. **Numbers.** Existing (default) or buy new, per side. For Twilio, use B for the person side,
+   and A for the router side on the router that holds A (see "Standing test numbers"). On any
+   other router, buy a Twilio agent number for the run and release it at cleanup. Beyond that agent number,
+   buy a Twilio number only when the human asks for one, through Approve.
    - Existing router numbers: from the chosen customer's list (step 4). An existing number used
      for inbound must already be attached and be the only attached one; used for outbound on
      Vonage, Plivo, Bird, Sinch or Bandwidth it must be unattached. If not, show it and stop. Never attach or release it.
@@ -277,7 +414,10 @@ main session. Per call, one short block:
 On every exit: success, failure, or the human stopping. Read the state file and undo only what
 it lists, in reverse:
 
-1. Put back each voice URL, method and Telnyx `connection_id`.
+1. Put back each voice URL, method and Telnyx `connection_id`. For the standing numbers, undo
+   only what the state file lists: a disconnected A is connected again
+   (`getstream agents numbers connect <A> --agent phonecheck`), and B's voice URL goes back to
+   its test script. A's voice URL stays on your tunnel (see "Standing test numbers").
 2. `go run ./cmd/phone hooks -remove <tunnel URL>`; check with `go run ./cmd/phone hooks` that it
    is gone.
 3. For each number under "bought this run", ask separately (number, vendor, attached or not):
