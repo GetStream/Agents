@@ -26,19 +26,22 @@ func (s *StoreSuite) router() *Store {
 	return router
 }
 
-// credentialLocks counts the single-bigint advisory locks (objsubid = 1) in this database, held
-// (granted) or waited for, optionally restricted to the given 64-bit keys
-// (https://www.postgresql.org/docs/current/view-pg-locks.html).
-func (s *StoreSuite) credentialLocks(granted bool, keys ...int64) int {
+// credentialLocks counts granted or waited-for two-integer advisory locks in this database.
+// The query checks pg_locks (objsubid = 2) and filters by keys when provided.
+func (s *StoreSuite) credentialLocks(granted bool, keys ...advisoryLockKey) int {
 	var count int
 	query := `
 SELECT count(*) FROM pg_locks
-WHERE locktype = 'advisory' AND objsubid = 1 AND granted = ?
+WHERE locktype = 'advisory' AND objsubid = 2 AND granted = ?
   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
 	args := []any{granted}
 	if len(keys) > 0 {
+		packed := make([]int64, len(keys))
+		for i, key := range keys {
+			packed[i] = int64(uint32(key.classID))<<32 | int64(uint32(key.objID))
+		}
 		query += ` AND ((classid::bigint << 32) | objid::bigint) IN (?)`
-		args = append(args, bun.In(keys))
+		args = append(args, bun.In(packed))
 	}
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, query, args...).Scan(&count))
 	return count
@@ -361,19 +364,20 @@ func (s *StoreSuite) TestAWriteThatSkippedTheLockCannotBeOverwrittenByTheLockedC
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 }
 
-// A lock key equal to math.MinInt64 must be wrapped in parentheses in SQL because Postgres parses
-// -9223372036854775808::bigint as -(9223372036854775808::bigint) and rejects it as out of range.
-func (s *StoreSuite) TestALockKeyOfMinInt64IsLockedAndUnlocked() {
+// math.MinInt32 objIDs need SQL parentheses because Postgres parses -2147483648::integer
+// as -(2147483648::integer) and rejects that value as out of range.
+func (s *StoreSuite) TestALockKeyWithMinInt32ObjIDIsLockedAndUnlocked() {
 	router := s.router()
+	key := advisoryLockKey{classID: int32(advisoryLockClassBase), objID: math.MinInt32}
 	for _, shared := range []bool{false, true} {
 		conn, err := router.locks.Conn(s.ctx)
 		s.Require().NoError(err)
-		locked, err := tryAdvisoryLock(s.ctx, conn, math.MinInt64, shared)
+		locked, err := tryAdvisoryLock(s.ctx, conn, key, shared)
 		s.Require().NoError(err)
 		s.Require().True(locked)
-		s.Equal(1, s.credentialLocks(true, math.MinInt64), "pg_locks shows MinInt64 at objsubid 1")
-		releaseCredentialLock(s.ctx, conn, math.MinInt64, shared)
-		s.Zero(s.credentialLocks(true, math.MinInt64), "the MinInt64 lock is released")
+		s.Equal(1, s.credentialLocks(true, key), "pg_locks shows MinInt32 objID at objsubid 2")
+		releaseCredentialLock(s.ctx, conn, key, shared)
+		s.Zero(s.credentialLocks(true, key), "the MinInt32 lock is released")
 		s.Equal(1, router.locks.Stats().OpenConnections, "the unlock returned the connection to the pool")
 		s.Zero(router.locks.Stats().InUse)
 	}
@@ -397,34 +401,81 @@ func (s *StoreSuite) TestTwoTenantsThatCollidedIn32BitsLockIndependently() {
 	keyB := credentialLockKey(credentialLockNamespace, second.CustomerID, second.ID)
 	err = s.router().ConnectorConnections.WithLocked(ctx, second.CustomerID, second.ID,
 		func(*ConnectorConnection, func() error) (bool, error) {
-			s.Equal(2, s.credentialLocks(true, keyA, keyB), "both 64-bit locks are held at once")
+			s.Equal(2, s.credentialLocks(true, keyA, keyB), "both 62-bit locks are held at once")
 			return false, nil
 		})
 	s.Require().NoError(err)
 }
 
-func (s *StoreSuite) TestSingleBigintLocksStayApartFromTwoIntegerChangeFeedLocks() {
+func (s *StoreSuite) TestTwoIntegerCredentialLocksStayApartFromChangeFeedAndSingleBigintLocks() {
+	var seqLast int64
+	var seqCalled bool
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT last_value, is_called FROM data_changes_seq_seq").Scan(&seqLast, &seqCalled))
+	defer func() {
+		_, err := s.store.GlobalDB().ExecContext(s.ctx,
+			"SELECT setval('data_changes_seq_seq', ?, ?)", seqLast, seqCalled)
+		s.Require().NoError(err)
+	}()
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "SELECT setval('data_changes_seq_seq', 100, true)")
+	s.Require().NoError(err)
+
 	router := s.router()
+	credKey := credentialLockKey(credentialLockNamespace, "acme-app", "conn-watermark")
 	conn, err := router.locks.Conn(s.ctx)
 	s.Require().NoError(err)
-	locked, err := tryAdvisoryLock(s.ctx, conn, -1, false)
+	locked, err := tryAdvisoryLock(s.ctx, conn, credKey, false)
 	s.Require().NoError(err)
 	s.Require().True(locked)
-	defer releaseCredentialLock(s.ctx, conn, -1, false)
+	defer releaseCredentialLock(s.ctx, conn, credKey, false)
+
+	// Hold an objsubid = 2 lock with classid = -1 (0xffffffff >= advisoryLockClassBase) so
+	// dropping the classid::bigint < advisoryLockClassBase filter returns -1.
+	auxConn, err := router.GlobalDB().Conn(s.ctx)
+	s.Require().NoError(err)
+	defer func() { _ = auxConn.Close() }()
+	_, err = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((-1)::integer, (-1)::integer)")
+	s.Require().NoError(err)
+	defer func() {
+		_, _ = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((-1)::integer, (-1)::integer)")
+	}()
 
 	watermark, err := s.store.changeWatermark(s.ctx)
 	s.Require().NoError(err)
-	s.GreaterOrEqual(watermark, int64(0), "changeWatermark ignores objsubid 1 locks")
+	s.Equal(int64(100), watermark, "changeWatermark ignores credential locks and high-classid locks")
 
-	twoIntConn, err := router.GlobalDB().Conn(s.ctx)
-	s.Require().NoError(err)
-	defer func() { _ = twoIntConn.Close() }()
-	_, err = twoIntConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((?)::integer, (?)::integer)", credentialLockNamespace, int32(42))
+	// Hold a low-classid objsubid = 2 lock like record_data_change takes.
+	_, err = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((0)::integer, (42)::integer)")
 	s.Require().NoError(err)
 	defer func() {
-		_, _ = twoIntConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((?)::integer, (?)::integer)", credentialLockNamespace, int32(42))
+		_, _ = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((0)::integer, (42)::integer)")
 	}()
-	s.Equal(1, s.credentialLocks(true, -1), "two-integer locks do not appear under objsubid 1")
+	watermark, err = s.store.changeWatermark(s.ctx)
+	s.Require().NoError(err)
+	s.Equal(int64(42), watermark, "changeWatermark still honors low-classid objsubid 2 locks")
+
+	// Hold an objsubid = 1 lock with the exact (classid, objid) bit pattern of OAuthClientLockKey
+	// and a hashtextextended lock; neither blocks or appears under objsubid = 2.
+	oauthKey := credentialLockKey(oauthClientLockNamespace, "acme-app", "slack")
+	packedOAuth := int64(uint32(oauthKey.classID))<<32 | int64(uint32(oauthKey.objID))
+	_, err = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_lock((?)::bigint)", packedOAuth)
+	s.Require().NoError(err)
+	defer func() {
+		_, _ = auxConn.ExecContext(s.ctx, "SELECT pg_advisory_unlock((?)::bigint)", packedOAuth)
+	}()
+	tx, err := auxConn.BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "acme-app/slack")
+	s.Require().NoError(err)
+
+	s.Zero(s.credentialLocks(true, oauthKey), "objsubid 1 locks do not appear under objsubid 2")
+	shortCtx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+	s.Require().NoError(s.router().ConnectorOAuthClients.WithOAuthClientLock(shortCtx, "acme-app", "slack", func() error { return nil }),
+		"objsubid 1 locks do not block WithOAuthClientLock")
+	s.Require().NoError(s.router().withCredentialLock(shortCtx, "acme-app", "slack", func(bun.Conn) error { return nil }),
+		"objsubid 1 locks do not block withCredentialLock")
 }
 
 func (s *StoreSuite) TestAnotherConnectionsLockDoesNotWait() {
@@ -1011,6 +1062,8 @@ func (s *StoreSuite) TestOAuthClientSharedLocksRunConcurrently() {
 		}
 	}
 	s.Equal(2, router.clientLocks.Stats().InUse)
+	s.Equal(2, s.credentialLocks(true, credentialLockKey(oauthClientLockNamespace, "acme-app", "github")),
+		"both shared OAuth client locks are held under oauthClientLockNamespace")
 	credCtx, credCancel := context.WithTimeout(ctx, time.Second)
 	defer credCancel()
 	s.Require().NoError(s.router().withCredentialLock(credCtx, "acme-app", "github", func(bun.Conn) error { return nil }),
@@ -1078,6 +1131,8 @@ func (s *StoreSuite) TestOAuthClientSharedAndExclusiveLocksBlockEachOther() {
 	// Shared lock blocks while an exclusive lock is held, then succeeds after release.
 	releaseExclusive := s.holdOAuthClientLock(router, false, "github")
 	defer releaseExclusive()
+	s.Equal(1, s.credentialLocks(true, credentialLockKey(oauthClientLockNamespace, "acme-app", "github")),
+		"exclusive OAuth client lock is held under oauthClientLockNamespace")
 	ctx2, cancel2 := context.WithTimeout(s.ctx, 200*time.Millisecond)
 	defer cancel2()
 	err = waiter.ConnectorOAuthClients.WithOAuthClientSharedLock(ctx2, "acme-app", "github", func() error {

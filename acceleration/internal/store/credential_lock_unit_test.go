@@ -9,10 +9,15 @@ import (
 )
 
 func TestCredentialLockKeyMatchesReferenceVectors(t *testing.T) {
-	require.Equal(t, int64(5805342607546319615), credentialLockKey(credentialLockNamespace, "acme-app", "slack"))
-	require.Equal(t, int64(-8778148938630731212), credentialLockKey(oauthClientLockNamespace, "acme-app", "slack"))
-	require.Equal(t, int64(-2618509720984923182), credentialLockKey(providerAppLockNamespace, "acme-app", "slack"))
-	require.Equal(t, int64(-6049925507925544827), credentialLockKey(settleLockNamespace, "acme-app", "slack"))
+	require.Equal(t, advisoryLockKey{1351661655, -230882561}, credentialLockKey(credentialLockNamespace, "acme-app", "slack"))
+	require.Equal(t, advisoryLockKey{1177403404, -2022610380}, credentialLockKey(oauthClientLockNamespace, "acme-app", "slack"))
+	require.Equal(t, advisoryLockKey{1537814344, 1070158802}, credentialLockKey(providerAppLockNamespace, "acme-app", "slack"))
+	require.Equal(t, advisoryLockKey{1812617421, -293212027}, credentialLockKey(settleLockNamespace, "acme-app", "slack"))
+
+	cClass, cObj := CredentialLockKey("acme-app", "slack")
+	require.Equal(t, advisoryLockKey{1351661655, -230882561}, advisoryLockKey{cClass, cObj})
+	oClass, oObj := OAuthClientLockKey("acme-app", "slack")
+	require.Equal(t, advisoryLockKey{1177403404, -2022610380}, advisoryLockKey{oClass, oObj})
 }
 
 func TestCredentialLockKeySeparatesNamespaces(t *testing.T) {
@@ -22,9 +27,11 @@ func TestCredentialLockKeySeparatesNamespaces(t *testing.T) {
 		providerAppLockNamespace,
 		settleLockNamespace,
 	}
-	seen := make(map[int64]int32, len(namespaces))
+	seen := make(map[advisoryLockKey]int32, len(namespaces))
 	for _, ns := range namespaces {
 		key := credentialLockKey(ns, "acme-app", "slack")
+		require.GreaterOrEqual(t, uint32(key.classID), advisoryLockClassBase)
+		require.Positive(t, key.classID)
 		prev, dup := seen[key]
 		require.False(t, dup, "namespace %d collided with %d", ns, prev)
 		seen[key] = ns
@@ -50,8 +57,8 @@ func TestCredentialLockKeySeparatesFormer32BitCollision(t *testing.T) {
 
 	keyA := credentialLockKey(credentialLockNamespace, customerA, idA)
 	keyB := credentialLockKey(credentialLockNamespace, customerB, idB)
-	require.Equal(t, int64(-5337994088685487331), keyA)
-	require.Equal(t, int64(1875696582380895511), keyB)
+	require.Equal(t, advisoryLockKey{1978376872, -2101069027}, keyA)
+	require.Equal(t, advisoryLockKey{1510461466, -1824899817}, keyB)
 	require.NotEqual(t, keyA, keyB)
-	require.NotEqual(t, int64(int32(keyA)), keyA)
+	require.NotEqual(t, keyA.objID, keyB.objID)
 }
