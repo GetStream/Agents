@@ -20,6 +20,9 @@ import (
 // are registered during a consent and live in its connection, never here.
 var oauthClientRegistrations = []core.ClientRegistrationMethod{core.ClientCustomer, core.ClientManaged, core.ClientOperator}
 
+// maxProviderAppIDLength caps provider_app_id so values stay bounded in URLs, indexes, and errors.
+const maxProviderAppIDLength = 128
+
 // providerAppIDPattern is what a provider app id may be: RFC 3986 section 2.3's unreserved
 // characters, so it is one path segment of an events URL (T38) as it is, unescaped. Slack's
 // look like A012ABCD0A0 (https://docs.slack.dev/reference/methods/apps.manifest.create).
@@ -142,8 +145,9 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 	}
 	// Truncated to what Postgres keeps, so the created_at an insert returns equals it.
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	var createdAt time.Time
+	var createdAt, updatedAt time.Time
 	var pin sql.NullInt64
+	var inserted bool
 	err = r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// A custom definition is held until the client is stored, so a delete of the connector
 		// waits and then deletes it too, or went first and leaves no definition to find
@@ -175,10 +179,13 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 			Set("signing_secret_sealed = EXCLUDED.signing_secret_sealed").
 			Set("signing_kek_version = EXCLUDED.signing_kek_version").
 			Set("signing_secret_data_key_version = EXCLUDED.signing_secret_data_key_version").
-			Set("updated_at = EXCLUDED.updated_at").
+			// Keep updated_at strictly increasing so DeleteIfUnchanged cannot match a replaced row
+			// during same-microsecond updates or backward clock skew.
+			Set("updated_at = GREATEST(EXCLUDED.updated_at, coc.updated_at + interval '1 microsecond')").
 			Where("coc.registration = EXCLUDED.registration").
-			Returning("coc.created_at, coc.stream_app_pk").
-			Scan(ctx, &createdAt, &pin)
+			// xmax is 0 only on an inserted row, so it separates insert from update even under clock skew.
+			Returning("coc.created_at, coc.updated_at, coc.stream_app_pk, coc.xmax = 0").
+			Scan(ctx, &createdAt, &updatedAt, &pin, &inserted)
 		// The conflict's WHERE kept the row, so nothing was written or returned.
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %s", ErrOAuthClientRegistration, client.ConnectorID)
@@ -196,8 +203,8 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 	if err != nil {
 		return false, stack.Wrap(err)
 	}
-	client.CreatedAt, client.UpdatedAt, client.StreamAppPK = createdAt, now, pin.Int64
-	return createdAt.Equal(now), nil
+	client.CreatedAt, client.UpdatedAt, client.StreamAppPK = createdAt, updatedAt, pin.Int64
+	return inserted, nil
 }
 
 // Get returns the customer's client for the connector, of whichever
@@ -345,6 +352,8 @@ func (c *ConnectorOAuthClient) Validate() error {
 		// The router created a managed app, so it has the id the provider gave it.
 		check(c.Registration != core.ClientManaged || c.ProviderAppID != "", "provider_app_id",
 			"is required for a managed client").
+		// We cap length before matching the pattern so oversized input skips regex scanning.
+		maxLength("provider_app_id", c.ProviderAppID, maxProviderAppIDLength).
 		// RFC 3986 section 3.3: a dot segment would be removed from the events URL it is in.
 		check(c.ProviderAppID == "" || providerAppIDPattern.MatchString(c.ProviderAppID) && c.ProviderAppID != "." && c.ProviderAppID != "..",
 			"provider_app_id", "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment").

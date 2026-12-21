@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -49,4 +50,43 @@ func TestConnectorOAuthClientValidate(t *testing.T) {
 		require.True(t, errors.As(client.Validate(), &invalid), "case %d: %s", i, tc.field)
 		require.Equal(t, tc.field, invalid.Field, "case %d", i)
 	}
+}
+
+func TestConnectorOAuthClientValidateAcceptsProviderAppIDAtMaxLength(t *testing.T) {
+	client := &ConnectorOAuthClient{
+		CustomerID:    "acme-app",
+		ConnectorID:   "acme_chat",
+		Registration:  core.ClientManaged,
+		ClientID:      "created",
+		ProviderAppID: strings.Repeat("A", 128),
+	}
+	require.NoError(t, client.Validate())
+}
+
+func TestConnectorOAuthClientValidateRejectsProviderAppIDOverMaxLength(t *testing.T) {
+	client := &ConnectorOAuthClient{
+		CustomerID:    "acme-app",
+		ConnectorID:   "acme_chat",
+		Registration:  core.ClientManaged,
+		ClientID:      "created",
+		ProviderAppID: strings.Repeat("A", 129),
+	}
+	var invalid *ValidationError
+	require.ErrorAs(t, client.Validate(), &invalid)
+	require.Equal(t, "provider_app_id", invalid.Field)
+	require.Equal(t, "is longer than 128 characters", invalid.Reason)
+}
+
+func TestConnectorOAuthClientValidateChecksProviderAppIDLengthBeforePattern(t *testing.T) {
+	client := &ConnectorOAuthClient{
+		CustomerID:    "acme-app",
+		ConnectorID:   "acme_chat",
+		Registration:  core.ClientManaged,
+		ClientID:      "created",
+		ProviderAppID: strings.Repeat("?", 129),
+	}
+	var invalid *ValidationError
+	require.ErrorAs(t, client.Validate(), &invalid)
+	require.Equal(t, "provider_app_id", invalid.Field)
+	require.Equal(t, "is longer than 128 characters", invalid.Reason)
 }

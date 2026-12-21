@@ -33,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -245,11 +246,41 @@ func (s *ConnectorProviderAppsSuite) TestInvalidIPRangeAnswersExactInvalidReques
 
 func (s *ConnectorProviderAppsSuite) TestConnectorWithMoreThanHundredEventsAnswersInvalidRequestWithoutPackagePrefix() {
 	id := s.slackConnectorWithSubscriptions(101)
+	appsBefore := len(s.slack.SlackApps())
+	rotationsBefore := s.slack.ConfigTokenRotations()
 
 	status, body := s.serverClient.call(http.MethodPut, providerAppPath(id), s.withToken("Acme"))
 
 	s.assertInvalidRequestDetail(body, status, fmt.Sprintf("the connector with ID %q subscribes to 101 events, more than Slack's limit of 100: set 100 or fewer in channel.subscriptions", id))
 	s.NotContains(string(body), "slackapps:")
+	s.Equal(appsBefore, len(s.slack.SlackApps()), "no Slack app is created")
+	s.Equal(rotationsBefore, s.slack.ConfigTokenRotations(), "no config token is rotated")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), id)
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient, "no OAuth client row is stored")
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), id)
+	s.ErrorIs(err, store.ErrNoConnectorConfigToken, "no config token row is stored")
+}
+
+func (s *ConnectorProviderAppsSuite) TestDeletedSlackAppWithLongIDBoundsIDInConflictError() {
+	s.create("Acme")
+	longAppID := "A" + strings.Repeat("x", quote.Limit+50)
+	_, err := s.store.GlobalDB().ExecContext(s.T().Context(),
+		"UPDATE connector_oauth_clients SET provider_app_id = ? WHERE customer_id = ? AND connector_id = 'slack_bot'",
+		longAppID, s.customerID())
+	s.Require().NoError(err)
+
+	status, body := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
+
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(ErrorDetail{
+		Type:    ErrorTypeConflict,
+		Code:    errcode.Conflict,
+		Message: fmt.Sprintf("Slack has no app with ID %q: delete the provider app, then create it again", quote.Value(longAppID)),
+		DocURL:  "https://getstream.io/agents/docs/api/errors/#conflict",
+	}, answered.Error)
+	s.NotContains(string(body), longAppID)
 }
 
 func (s *ConnectorProviderAppsSuite) TestOnlyTheAppsBackendMayDeleteTheProviderApp() {
