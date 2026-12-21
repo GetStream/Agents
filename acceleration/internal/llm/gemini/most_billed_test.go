@@ -3,6 +3,8 @@ package gemini
 import (
 	"strings"
 
+	"golang.org/x/oauth2"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -51,4 +53,31 @@ func (s *GeminiSuite) TestAKeyListWithNoKeyIsRefused() {
 
 	s.Error(err)
 	s.Nil(provider)
+}
+
+// differingCaps gives each model a cap of its own, so a lookup under another name shows.
+func (s *GeminiSuite) differingCaps() {
+	original := outputCaps
+	outputCaps = llm.OutputCaps{"gemini-4-neon": 1_000, "gemini-4-argon": 2_000}
+	s.T().Cleanup(func() { outputCaps = original })
+}
+
+func (s *GeminiSuite) TestTheOutputCapIsThatOfTheModelAsTheCatalogNamesIt() {
+	s.differingCaps()
+
+	s.EqualValues(1_000, s.mostBilled(billedPrompt())[pricing.OutputTokens])
+}
+
+// Vertex AI is sent the name with google/ in front, which the table does not hold.
+func (s *GeminiSuite) TestTheOutputCapOfAModelOnVertexIsThatOfTheModelAsTheCatalogNamesIt() {
+	s.differingCaps()
+	s.T().Setenv("VERTEX_PROJECT_ID", "stream-eu-test")
+	provider, err := New(Options{
+		Model:       "gemini-4-neon",
+		BaseURL:     "https://europe-west4-aiplatform.googleapis.com",
+		TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake-token"}),
+	})
+	s.Require().NoError(err)
+
+	s.EqualValues(1_000, provider.MostBilled(billedPrompt())[pricing.OutputTokens])
 }

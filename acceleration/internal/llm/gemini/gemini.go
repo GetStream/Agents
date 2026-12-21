@@ -161,7 +161,6 @@ var outputCaps = llm.OutputCaps{
 // catalog gives it, without the prefix Vertex AI adds.
 type LLM struct {
 	*openaicompat.LLM
-	model string
 }
 
 // MostBilled is the most Google may bill for one response to request. It assumes the whole
@@ -169,7 +168,7 @@ type LLM struct {
 func (l *LLM) MostBilled(request llm.ResponseParams) pricing.Quantities {
 	output := int64(request.MaxOutputTokens)
 	if output <= 0 {
-		output = outputCaps.For(l.model)
+		output = outputCaps.For(l.Model())
 	}
 	return pricing.Quantities{pricing.OutputTokens: output, pricing.InputTokens: llm.Compose(request).Total()}
 }
@@ -293,5 +292,5 @@ func bounded(compat *openaicompat.LLM, err error) (*LLM, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &LLM{LLM: compat, model: compat.Model()}, nil
+	return &LLM{LLM: compat}, nil
 }
