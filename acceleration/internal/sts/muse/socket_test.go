@@ -227,6 +227,15 @@ func (s *MuseSocketSuite) TestAVoiceMetaFellBackFromFailsTheStart() {
 	s.Contains(err.Error(), `no voice "no-such-voice"`)
 }
 
+// TestASessionCreatedWithoutTheSessionFailsAStartThatAskedForAVoice: Meta says which voice it
+// speaks in only in session.created, so one that does not say cannot be trusted with a voice.
+func (s *MuseSocketSuite) TestASessionCreatedWithoutTheSessionFailsAStartThatAskedForAVoice() {
+	fake := newFakeMeta(`{"type":"session.created","event_id":"evt-0","message":{"type":"session.created"}}`)
+	_, err := s.start(fake, Options{Voice: "rain"})
+	s.Require().Error(err)
+	s.Contains(err.Error(), `does not confirm the voice "rain"`)
+}
+
 func (s *MuseSocketSuite) TestTheCallersAudioGoesUpAt24kHz() {
 	fake := newFakeMeta(sessionCreated)
 	provider, conn := s.connect(fake, Options{})

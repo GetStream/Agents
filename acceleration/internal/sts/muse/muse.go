@@ -535,7 +535,15 @@ func (s *STS) handshake(conn *websocket.Conn) error {
 			}
 			return stack.Wrap(errors.New("muse: handshake refused"))
 		case eventSessionCreated:
-			if s.options.Voice != "" && body.Session != nil && body.Session.Audio.Output.Voice != s.options.Voice {
+			if s.options.Voice == "" {
+				return nil
+			}
+			if body.Session == nil {
+				// Meta names the voice it speaks in only here, so without it the voice asked for
+				// cannot be told from the jade it falls back to.
+				return stack.Wrap(fmt.Errorf("muse: session.created does not confirm the voice %q", quote.Value(s.options.Voice)))
+			}
+			if body.Session.Audio.Output.Voice != s.options.Voice {
 				return stack.Wrap(fmt.Errorf("muse: Meta has no voice %q", quote.Value(s.options.Voice)))
 			}
 			return nil
