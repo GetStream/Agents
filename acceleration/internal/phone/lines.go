@@ -70,8 +70,6 @@ func (l TrunkLine) LogValue() slog.Value {
 // line puts a held number on a trunk it shares with the customer's other numbers of the
 // vendor in the app, with a rule of its own, and answers it. A number already on one is
 // answered as it is. A failure leaves Stream as it found it and stores nothing.
-// An attach of a number on the customer's own trunk gives the line's password to the carrier,
-// so attaching hides the call id header of the number's group.
 func (s *Service) line(ctx context.Context, stream *Stream, pin int64, held store.PhoneNumber, attaching bool) (TrunkLine, error) {
 	var line TrunkLine
 	err := s.pastForgottenLines(ctx, stream, pin, held.E164, func() (err error) {
@@ -106,10 +104,9 @@ func (s *Service) lineOnce(ctx context.Context, stream *Stream, pin int64, held 
 		if err != nil {
 			return err
 		}
-		// A customer's carrier gets the password of a line on its own trunk once a number of the
-		// group is attached, which gives the group's trunks a call id header. From then on no
-		// rule in the group may let the sender name the call. A group never attached keeps
-		// X-Stream-Call-Id, which an older router placing calls on it sends.
+		// Once a number of the group is attached, its carrier holds the line's password, so no rule
+		// may let the sender name the call. A group never attached keeps X-Stream-Call-Id, which an
+		// older router sends.
 		hide := held.Vendor == SIPTrunkVendor &&
 			(attaching || slices.ContainsFunc(trunks, func(t store.StreamTrunk) bool { return t.CallIDHeader != "" }))
 		if hide {
@@ -276,9 +273,9 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 	return TrunkLine{TrunkID: trunk.ID, RouteID: routeID, Bridge: bridge}, nil
 }
 
-// hideCallIDHeaders gives each shared trunk without a call id header a random one, and puts
-// again every rule of the group that is not recorded as reading its trunk's header, such as one
-// an older router made. A missing rule is skipped: nothing in a line makes it again.
+// hideCallIDHeaders gives each shared trunk without a call id header a random one. It then
+// updates every rule of the group that is not recorded as reading its trunk's header, such as
+// one an older router made. A missing rule is skipped: nothing in a line makes it again.
 func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) ([]store.StreamTrunk, error) {
 	trunks = slices.Clone(trunks)
 	headers := make(map[string]string, len(trunks))

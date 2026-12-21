@@ -987,8 +987,8 @@ var ErrNoSealer = errors.New("phone: no key to seal a number's trunk password: s
 var ErrNoSealerToCall = errors.New("phone: no key to seal the trunk password the vendor fetches on answer, so the call cannot be placed: set ROUTER_DEV_KEK (local), or ROUTER_AUTH_KEK_V1_WRAPPED with ROUTER_AUTH_KMS_KEY (hosted)")
 
 // errNoLinePassword is Attach's error when the line of a number on the customer's own trunk has
-// no password for the carrier. A router that kept the empty password Stream answers with made
-// such a line.
+// no password for the carrier. A router that stored the empty password from Stream's answer
+// made such a line.
 var errNoLinePassword = errors.New("phone: the Stream trunk of the number's line has no password to give the carrier")
 
 // reattachMoveTimeout bounds the move of an attached number's voice URL that an attach of it

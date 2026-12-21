@@ -1879,8 +1879,8 @@ func (s *AppsSuite) TestACallThroughACustomersTrunkLandsInItsSessionsCallThrough
 	rule := s.deployment.Rule(rules[0])
 	s.Equal([]any{from}, rule["called_numbers"])
 	s.Equal([]any{trunks[0]}, rule["trunk_ids"])
-	// No number of the group is attached, so no carrier has the password, and an older router
-	// placing calls on the line still sends X-Stream-Call-Id.
+	// No number of the group is attached, so no carrier has the password. The line keeps
+	// X-Stream-Call-Id, which an older router sends.
 	s.Empty(call.vendor.dialed.Bridge.CallIDHeader)
 	s.Equal(lineCallTemplate, rule["direct_routing_configs"].(map[string]any)["call_id"], "the leg lands in the call its header names")
 }
@@ -1897,8 +1897,8 @@ func (s *AppsSuite) TestACallFromAnOwnTrunkNumberWhoseRuleAnOlderRouterMadeIsPut
 	s.Require().NoError(err)
 	trunks := s.deployment.Trunks()
 	s.Require().Len(trunks, 1)
-	// What an older router does when it lines the number: a new rule that reads
-	// X-Stream-Call-Id, recorded as the number's rule.
+	// An older router puts a number on its line like this: it makes a new rule that reads
+	// X-Stream-Call-Id and stores it as the number's rule.
 	stream := NewStreamFromClient(s.deployment.Client)
 	held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, second)
 	s.Require().NoError(err)

@@ -1112,8 +1112,7 @@ func (s *CallHooksSuite) TestAnArrivingCallToAReleasedNumberOnTheCustomersOwnTru
 }
 
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedBoughtNumberIsNotEnded() {
-	// The vendor stops sending a detached number's callers, so a call that still arrives is left
-	// to the vendor, as before.
+	// A vendor stops sending calls to a detached bought number, so a call that still arrives is not ended.
 	s.answerable()
 	s.hold("default", s.callID)
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
