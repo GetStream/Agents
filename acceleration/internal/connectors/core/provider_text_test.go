@@ -606,6 +606,7 @@ func (s *LoggedMessageSuite) TestKeepHostsLeavesOpaqueURIsAndNonURLSlashesUnchan
 }
 
 func (s *LoggedMessageSuite) TestKeepHostsStripsProtocolRelativeURLsAndKeepsSafeHost() {
+	s.Equal(`//host`, core.KeepHosts(`//host/`))
 	s.Equal(`//host`, core.KeepHosts(`//host/path?tok=1`))
 	s.Equal(`//host`, core.KeepHosts(`//user:pass@host/path?tok=1`))
 	s.Equal(`//host`, core.KeepHosts(`//host?tok=1`))
