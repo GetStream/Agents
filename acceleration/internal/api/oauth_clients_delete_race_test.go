@@ -2262,6 +2262,36 @@ func (s *AuthorizationsSuite) TestConsentRevokesNewlyMintedGrantWhenConnectionIs
 	s.assertConnectorDeleted(connector, []string{id})
 }
 
+func (s *AuthorizationsSuite) TestDeletedConnectionRevokesNewlyMintedRev2GrantWhenUpgradingFromNonRevokingRev1() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, false)
+	id := s.appConnection(connector)
+	s.reviseCustomDiscoveringConnector(connector, core.ClientDCR, true)
+	b, callback := s.startedCallback(id)
+	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
+	beforeRevoked := len(s.provider.Revoked())
+	tokenEntered, unblockToken := s.pauseAfterFirstTokenExchange()
+	defer unblockToken()
+
+	consentDone := make(chan string, 1)
+	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
+	awaitWithin(s, tokenEntered, "consent did not reach post-token pause")
+
+	delAnswer := s.serveDeleteAnswer(context.Background(), "/v1/agents/connections/"+id)
+	s.Require().Equal(http.StatusNoContent, delAnswer.Code, delAnswer.Body.String())
+	unblockToken()
+
+	s.Equal(s.landing(id, consentFailed), awaitWithin(s, consentDone, "consent did not finish after delete"))
+	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[beforeRevoked:])
+	s.Zero(s.grantRevokedAuditCount(id))
+	lines := s.logged.lines(consentDeletedGrantLog, id)
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=INFO")
+	s.Contains(lines[0], "app_id="+s.customerID())
+	s.Contains(lines[0], "connector="+connector)
+	s.Contains(lines[0], "error=")
+}
+
 func (s *AuthorizationsSuite) TestDeletingABoundConnectionRevokesNothingAndLogsNoReadWarning() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	id := s.appConnection(connector)
