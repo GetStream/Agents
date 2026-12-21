@@ -70,15 +70,24 @@ func geminiNeon(t *testing.T) (Provider, *capVendor) {
 	return provider, server
 }
 
+// cacheWritePrice is $5 a million input tokens, $10 a million cache write tokens and $25 a million
+// output tokens.
+var cacheWritePrice = routing.Price{PerMillionInputTokens: 5, PerMillionCacheWriteInputTokens: 10, PerMillionOutputTokens: 25}
+
 // created asks session for an uncapped response to the one-token prompt and reads it to its end.
 func created(t *testing.T, session *Session) {
-	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
+	createdFrom(t, session, prompt())
+}
+
+// createdFrom asks session for an uncapped response to input and reads it to its end.
+func createdFrom(t *testing.T, session *Session, input []llm.Message) {
+	stream, err := session.Create(context.Background(), llm.ResponseParams{ID: "r1", Input: input})
 	require.NoError(t, err)
 	drain(stream)
 }
 
-// 6,000 micros of trial credit pay for 4,096 output tokens at $1 a million, and not for the
-// 128,000 GPT may write or the 65,536 Gemini may write to a response with no cap.
+// 6,000 micros (millionths of a dollar) of trial credit pay for 4,096 output tokens at $1 a
+// million. They do not pay for the 128,000 tokens GPT may write or the 65,536 Gemini may write.
 func TestAnUncappedGPTOrGeminiResponseIsReservedForWhatTheModelMayWrite(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
 	for _, model := range []func(*testing.T) (Provider, *capVendor){gpt, geminiNeon} {
@@ -133,25 +142,43 @@ func TestAnUncappedGPTOrGeminiResponseIsNeverSentMoreThanTheModelMayWrite(t *tes
 	require.Equal(t, []any{65_536.0}, geminiServer.sentCaps())
 }
 
-// GPT takes no max_output_tokens below 16. A cap of 405 micros pays for 16 output tokens after
-// the prompt, so GPT is sent 16. A cap of 255 micros pays for 10, so the response is refused for
-// the cap and GPT is never asked. Gemini has no minimum and is sent the 10.
-func TestGPTIsNeverSentAnOutputCapBelowItsMinimum(t *testing.T) {
+// GPT takes no max_output_tokens below 16, so a cap that pays for exactly 16 tokens after the
+// 5 micros prompt sends GPT those 16.
+func TestGPTIsSentAnOutputCapOfExactlyItsMinimum(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	least, under, geminiOwner := trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000)
-	capRequests(t, money, least, 405)
-	capRequests(t, money, under, 255)
-	capRequests(t, money, geminiOwner, 255)
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 405)
 	provider, server := gpt(t)
-	geminiProvider, geminiServer := geminiNeon(t)
 
-	created(t, pricedSession(t, money, least, provider, opusPrice))
-	_, err := pricedSession(t, money, under, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r2", Input: prompt()})
-	created(t, pricedSession(t, money, geminiOwner, geminiProvider, opusPrice))
+	created(t, pricedSession(t, money, owner, provider, opusPrice))
+
+	require.Equal(t, []any{16.0}, server.sentCaps())
+}
+
+// A cap of 255 micros pays for 10 tokens after the prompt, so GPT is refused for the cap and
+// never called.
+func TestGPTIsRefusedForTheCapWhenItPaysForFewerTokensThanGPTTakes(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 255)
+	provider, server := gpt(t)
+
+	_, err := pricedSession(t, money, owner, provider, opusPrice).Create(context.Background(), llm.ResponseParams{ID: "r1", Input: prompt()})
 
 	require.ErrorIs(t, err, policy.ErrSystemLimit)
-	require.Equal(t, []any{16.0}, server.sentCaps())
-	require.Equal(t, []any{10.0}, geminiServer.sentCaps())
+	require.Empty(t, server.sentCaps(), "GPT is never called")
+}
+
+// Gemini has no minimum, so the cap that leaves GPT refused sends Gemini the 10 tokens it pays for.
+func TestGeminiIsSentAnOutputCapBelowGPTsMinimum(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 255)
+	provider, server := geminiNeon(t)
+
+	created(t, pricedSession(t, money, owner, provider, opusPrice))
+
+	require.Equal(t, []any{10.0}, server.sentCaps())
 }
 
 // A cap of 380 micros pays for 15 output tokens after the prompt, one fewer than GPT takes, so the
@@ -183,32 +210,43 @@ func TestABalanceThatPaysForLessOutputThanGPTTakesIsRefusedForCredit(t *testing.
 	require.Empty(t, server.sentCaps(), "GPT is never asked")
 }
 
-// An unfunded organization's prompt to GPT is counted at the cache write rate: 1,000 prompt
-// tokens cost 10,000 micros, which leaves exactly 31,600 output tokens under the cap. Its prompt
-// to Gemini, and a funded organization's prompt to GPT, are counted at the input rate, 5,000
-// micros, which leaves 31,800.
-func TestTheOutputGPTOrGeminiIsSentLeavesRoomForThePromptAsItIsReserved(t *testing.T) {
+// An unfunded organization's prompt to GPT counts at the cache write rate: 1,000 tokens cost
+// 10,000 micros, which leaves 31,600 output tokens under the cap.
+func TestAnUnfundedOrganizationsPromptToGPTIsCountedAtTheCacheWriteRate(t *testing.T) {
 	money := policytest.Start(t, "llmrouter_billed")
-	gptTrial, geminiTrial, funded := trialOwner(t, money, 50_000_000), trialOwner(t, money, 50_000_000), money.Owner(t, 10_000_000)
-	for _, owner := range []routing.Owner{gptTrial, geminiTrial, funded} {
-		capRequests(t, money, owner, 800_000)
-	}
-	price := routing.Price{PerMillionInputTokens: 5, PerMillionCacheWriteInputTokens: 10, PerMillionOutputTokens: 25}
-	gptProvider, gptServer := gpt(t)
-	geminiProvider, geminiServer := geminiNeon(t)
-	long := llm.ResponseParams{ID: "r1", Input: longPrompt()}
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 800_000)
+	provider, server := gpt(t)
 
-	for _, owner := range []routing.Owner{gptTrial, funded} {
-		stream, err := pricedSession(t, money, owner, gptProvider, price).Create(context.Background(), long)
-		require.NoError(t, err)
-		drain(stream)
-	}
-	stream, err := pricedSession(t, money, geminiTrial, geminiProvider, price).Create(context.Background(), long)
-	require.NoError(t, err)
-	drain(stream)
+	createdFrom(t, pricedSession(t, money, owner, provider, cacheWritePrice), longPrompt())
 
-	require.Equal(t, []any{31_600.0, 31_800.0}, gptServer.sentCaps())
-	require.Equal(t, []any{31_800.0}, geminiServer.sentCaps())
+	require.Equal(t, []any{31_600.0}, server.sentCaps())
+}
+
+// A funded organization's prompt to GPT counts at the input rate: 5,000 micros, which leaves
+// 31,800 output tokens.
+func TestAFundedOrganizationsPromptToGPTIsCountedAtTheInputRate(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := money.Owner(t, 10_000_000)
+	capRequests(t, money, owner, 800_000)
+	provider, server := gpt(t)
+
+	createdFrom(t, pricedSession(t, money, owner, provider, cacheWritePrice), longPrompt())
+
+	require.Equal(t, []any{31_800.0}, server.sentCaps())
+}
+
+// A prompt to Gemini counts at the input rate, as Google has no cache write rate: 5,000 micros,
+// which leaves 31,800 output tokens.
+func TestAnUnfundedOrganizationsPromptToGeminiIsCountedAtTheInputRate(t *testing.T) {
+	money := policytest.Start(t, "llmrouter_billed")
+	owner := trialOwner(t, money, 50_000_000)
+	capRequests(t, money, owner, 800_000)
+	provider, server := geminiNeon(t)
+
+	createdFrom(t, pricedSession(t, money, owner, provider, cacheWritePrice), longPrompt())
+
+	require.Equal(t, []any{31_800.0}, server.sentCaps())
 }
 
 // With no per-request cap, a funded organization's uncapped GPT or Gemini response is sent no
