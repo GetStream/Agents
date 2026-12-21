@@ -538,6 +538,20 @@ func (s *SyncSuite) TestAFileDeletedSinceTheLastSyncDoesNotRefuseACheckedSyncTha
 	s.Equal("pricing.md", listed[0].Source)
 }
 
+func (s *SyncSuite) TestAFileAddedToTheBaseOfAnAgentWithNoKnowledgeYetStillRefusesACheckedSync() {
+	s.sync(map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief."})
+	s.ingest("support", "added.md", "Somebody's work.")
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "support", "hash": "v2", "check_changes": true, "instructions": "Be brief.",
+		"knowledge": []map[string]string{{"source": "faq.md", "text": "Open at nine."}},
+	})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(failure, "knowledge added.md, which this directory no longer has")
+	s.Len(s.documents("support"), 1, "the file added outside the sync is kept")
+}
+
 func (s *SyncSuite) TestASyncLeavesThePagesOfAnotherKnowledgeBaseAlone() {
 	other := s.subscribePage("docs", "https://example.com/elsewhere")
 	s.indexedPages("docs", 1)
