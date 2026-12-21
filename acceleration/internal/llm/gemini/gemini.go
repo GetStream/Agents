@@ -145,9 +145,8 @@ func capabilitiesFor(model string) llm.Capabilities {
 	return withVision(modelCapabilities[best])
 }
 
-// outputCaps is what each model writes at most to one response that sets no cap, thinking
-// included: "Max output" on https://aistudio.google.com/docs/models. The router streams Chat
-// Completions, where a Gemini 4 model writes at most 65,536 tokens without a long decode.
+// outputCaps is the most each model writes to one response that sets no cap, thinking included:
+// "Max output" on https://aistudio.google.com/docs/models.
 var outputCaps = llm.OutputCaps{
 	"gemini-3.8-flash":  65_536,
 	"gemini-4-argon":    65_536,
@@ -287,7 +286,8 @@ func New(options Options) (*LLM, error) {
 	return bounded(openaicompat.New(compat))
 }
 
-// bounded wraps the client openaicompat built, so the model's output cap goes with it.
+// bounded wraps the client openaicompat built, so the LLM it returns can report the most one
+// response may bill.
 func bounded(compat *openaicompat.LLM, err error) (*LLM, error) {
 	if err != nil {
 		return nil, err
