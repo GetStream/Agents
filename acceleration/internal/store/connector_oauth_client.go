@@ -341,6 +341,7 @@ func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connecto
 // migration leaves to the store: a known registration, a provider app for a managed client,
 // and a provider app id that is one path segment of its events URL.
 func (c *ConnectorOAuthClient) Validate() error {
+	const providerAppIDField = "provider_app_id"
 	return validate("connector oauth client").
 		required("customer_id", c.CustomerID).
 		required("connector_id", c.ConnectorID).
@@ -351,16 +352,16 @@ func (c *ConnectorOAuthClient) Validate() error {
 		check((len(c.SecretSealed) == 0) == (c.KEKVersion == 0) && c.KEKVersion >= 0, "kek_version",
 			"is 1 or more for a sealed secret and 0 without one").
 		// The router created a managed app, so it has the id the provider gave it.
-		check(c.Registration != core.ClientManaged || c.ProviderAppID != "", "provider_app_id",
+		check(c.Registration != core.ClientManaged || c.ProviderAppID != "", providerAppIDField,
 			"is required for a managed client").
 		// We cap length before matching the pattern so oversized input skips regex scanning.
-		maxLength("provider_app_id", c.ProviderAppID, maxProviderAppIDLength).
+		maxLength(providerAppIDField, c.ProviderAppID, maxProviderAppIDLength).
 		// RFC 3986 section 3.3: a dot segment would be removed from the events URL it is in.
 		check(c.ProviderAppID == "" || providerAppIDPattern.MatchString(c.ProviderAppID) && c.ProviderAppID != "." && c.ProviderAppID != "..",
-			"provider_app_id", "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment").
+			providerAppIDField, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment").
 		check((len(c.SigningSecretSealed) == 0) == (c.SigningKEKVersion == 0) && c.SigningKEKVersion >= 0, "signing_kek_version",
 			"is 1 or more for a sealed signing secret and 0 without one").
-		check(len(c.SigningSecretSealed) == 0 || c.ProviderAppID != "", "provider_app_id",
+		check(len(c.SigningSecretSealed) == 0 || c.ProviderAppID != "", providerAppIDField,
 			"is required with a signing secret, which is found by its provider app").
 		done()
 }
