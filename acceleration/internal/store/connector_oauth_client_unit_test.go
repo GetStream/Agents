@@ -58,7 +58,7 @@ func TestConnectorOAuthClientValidateAcceptsProviderAppIDAtMaxLength(t *testing.
 		ConnectorID:   "acme_chat",
 		Registration:  core.ClientManaged,
 		ClientID:      "created",
-		ProviderAppID: strings.Repeat("A", 128),
+		ProviderAppID: strings.Repeat("A", 2048),
 	}
 	require.NoError(t, client.Validate())
 }
@@ -69,12 +69,12 @@ func TestConnectorOAuthClientValidateRejectsProviderAppIDOverMaxLength(t *testin
 		ConnectorID:   "acme_chat",
 		Registration:  core.ClientManaged,
 		ClientID:      "created",
-		ProviderAppID: strings.Repeat("A", 129),
+		ProviderAppID: strings.Repeat("A", 2049),
 	}
 	var invalid *ValidationError
 	require.ErrorAs(t, client.Validate(), &invalid)
 	require.Equal(t, "provider_app_id", invalid.Field)
-	require.Equal(t, "is longer than 128 characters", invalid.Reason)
+	require.Equal(t, "is longer than 2048 characters", invalid.Reason)
 }
 
 func TestConnectorOAuthClientValidateChecksProviderAppIDLengthBeforePattern(t *testing.T) {
@@ -83,10 +83,10 @@ func TestConnectorOAuthClientValidateChecksProviderAppIDLengthBeforePattern(t *t
 		ConnectorID:   "acme_chat",
 		Registration:  core.ClientManaged,
 		ClientID:      "created",
-		ProviderAppID: strings.Repeat("?", 129),
+		ProviderAppID: strings.Repeat("?", 2049),
 	}
 	var invalid *ValidationError
 	require.ErrorAs(t, client.Validate(), &invalid)
 	require.Equal(t, "provider_app_id", invalid.Field)
-	require.Equal(t, "is longer than 128 characters", invalid.Reason)
+	require.Equal(t, "is longer than 2048 characters", invalid.Reason)
 }

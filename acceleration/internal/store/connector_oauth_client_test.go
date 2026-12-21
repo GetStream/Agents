@@ -279,11 +279,26 @@ func (s *StoreSuite) TestUpsertAdvancesUpdatedAtForProviderAppOnlyRowUnderClockS
 	s.True(deleted)
 }
 
+func (s *StoreSuite) TestUpsertAcceptsProviderAppIDAtMaxLength() {
+	s.oauthConnector("acme_chat", everyPreregistration)
+	want := strings.Repeat("A", 2048)
+	created, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "acme_chat", Registration: core.ClientManaged,
+		ClientID: "created", ProviderAppID: want,
+	})
+
+	s.Require().NoError(err)
+	s.True(created)
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
+	s.Require().NoError(err)
+	s.Equal(want, found.ProviderAppID)
+}
+
 func (s *StoreSuite) TestUpsertRejectsProviderAppIDOverMaxLength() {
 	s.oauthConnector("acme_chat", everyPreregistration)
 	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
 		CustomerID: "acme-app", ConnectorID: "acme_chat", Registration: core.ClientManaged,
-		ClientID: "created", ProviderAppID: strings.Repeat("A", 129),
+		ClientID: "created", ProviderAppID: strings.Repeat("A", 2049),
 	})
 
 	var invalid *ValidationError

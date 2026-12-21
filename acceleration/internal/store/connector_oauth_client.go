@@ -20,8 +20,9 @@ import (
 // are registered during a consent and live in its connection, never here.
 var oauthClientRegistrations = []core.ClientRegistrationMethod{core.ClientCustomer, core.ClientManaged, core.ClientOperator}
 
-// maxProviderAppIDLength caps provider_app_id so values stay bounded in URLs, indexes, and errors.
-const maxProviderAppIDLength = 128
+// maxProviderAppIDLength caps provider_app_id at the published API's 2048-character limit so
+// values stay bounded in URLs, indexes, and errors.
+const maxProviderAppIDLength = 2048
 
 // providerAppIDPattern is what a provider app id may be: RFC 3986 section 2.3's unreserved
 // characters, so it is one path segment of an events URL (T38) as it is, unescaped. Slack's
