@@ -1,0 +1,347 @@
+package muse
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+)
+
+// MuseSocketSuite runs the provider against a fake of Meta's socket, which is where the
+// handshake, the audio on the wire and the order of tool outputs live.
+type MuseSocketSuite struct {
+	suite.Suite
+}
+
+func TestMuseSocketSuite(t *testing.T) {
+	suite.Run(t, new(MuseSocketSuite))
+}
+
+const sessionCreated = `{"type":"session.created","event_id":"evt-0","message":{"type":"session.created",` +
+	`"session":{"model":"muse-realtime-voice-1.0","audio":{"output":{"voice":"jade"}}}}}`
+
+// fakeMeta accepts one session, keeps its handshake and answers it with reply.
+type fakeMeta struct {
+	server     *httptest.Server
+	handshakes chan map[string]any
+	query      chan string
+	conns      chan *websocket.Conn
+}
+
+func newFakeMeta(reply string) *fakeMeta {
+	fake := &fakeMeta{
+		handshakes: make(chan map[string]any, 1),
+		query:      make(chan string, 1),
+		conns:      make(chan *websocket.Conn, 1),
+	}
+	upgrader := websocket.Upgrader{}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.query <- r.URL.RawQuery
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var handshake map[string]any
+		if err := json.Unmarshal(raw, &handshake); err != nil {
+			return
+		}
+		fake.handshakes <- handshake
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(reply)); err != nil {
+			return
+		}
+		if strings.Contains(reply, `"type":"error"`) {
+			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "Unauthorized"))
+			return
+		}
+		fake.conns <- conn
+		// The handler returning would close the connection the test still talks to.
+		select {}
+	}))
+	return fake
+}
+
+func (f *fakeMeta) endpoint() string {
+	return "ws://" + strings.TrimPrefix(f.server.URL, "http://")
+}
+
+func (s *MuseSocketSuite) start(fake *fakeMeta, options Options) (*STS, error) {
+	options.URL = fake.endpoint()
+	if options.APIKey == "" {
+		options.APIKey = "test-key"
+	}
+	options.HandshakeTimeout = 5 * time.Second
+	provider, err := New(options)
+	s.Require().NoError(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	s.T().Cleanup(cancel)
+	return provider, provider.Start(ctx)
+}
+
+// peer is the server side of a session: frames are what the provider sent, read as they come
+// so a test can wait for one without a read deadline, which would end the connection.
+type peer struct {
+	conn   *websocket.Conn
+	frames chan map[string]any
+}
+
+func (p *peer) WriteMessage(messageType int, data []byte) error {
+	return p.conn.WriteMessage(messageType, data)
+}
+
+func (s *MuseSocketSuite) connect(fake *fakeMeta, options Options) (*STS, *peer) {
+	provider, err := s.start(fake, options)
+	s.Require().NoError(err)
+	select {
+	case conn := <-fake.conns:
+		server := &peer{conn: conn, frames: make(chan map[string]any, 1024)}
+		go func() {
+			for {
+				_, raw, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				var frame map[string]any
+				if json.Unmarshal(raw, &frame) == nil {
+					server.frames <- frame
+				}
+			}
+		}()
+		return provider, server
+	case <-time.After(5 * time.Second):
+		s.FailNow("the provider never connected")
+		return nil, nil
+	}
+}
+
+// next is the next client event, skipping the audio the silence filler sends when asked to.
+func (s *MuseSocketSuite) next(conn *peer, skipAudio bool) map[string]any {
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case frame := <-conn.frames:
+			if skipAudio && frame["type"] == eventAudioAppend {
+				continue
+			}
+			return frame
+		case <-timeout:
+			s.FailNow("the provider sent nothing")
+			return nil
+		}
+	}
+}
+
+// quiet checks the provider sends nothing but audio for a while, since a step may still have
+// calls to come until Meta says it is over.
+func (s *MuseSocketSuite) quiet(conn *peer, wait time.Duration) {
+	deadline := time.After(wait)
+	for {
+		select {
+		case frame := <-conn.frames:
+			s.Require().Equal(eventAudioAppend, frame["type"], "nothing but audio goes up before the step is over")
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func (s *MuseSocketSuite) TestTheHandshakeCarriesTheBareKeyTheAudioTheVoiceAndTheBackend() {
+	fake := newFakeMeta(strings.Replace(sessionCreated, `"jade"`, `"rain"`, 1))
+	provider, _ := s.connect(fake, Options{
+		APIKey:       "secret-key",
+		Voice:        "rain",
+		Instructions: "Be brief.",
+		Tools:        []llm.Tool{{Name: "get_weather", Description: "Weather.", Parameters: map[string]any{"type": "object"}}},
+		Backend:      "muse-ember-1.0",
+	})
+	defer provider.Close()
+
+	s.Contains(<-fake.query, "session_id=")
+	handshake := <-fake.handshakes
+	s.Equal(DefaultModel, handshake["model"])
+	s.Equal(map[string]any{"access_token": "secret-key"}, handshake["authorization"], "the key goes on its own, with no Bearer")
+	session := handshake["session"].(map[string]any)
+	s.Equal("Be brief.", session["instructions"])
+	audioConfig := session["audio"].(map[string]any)
+	input := audioConfig["input"].(map[string]any)
+	output := audioConfig["output"].(map[string]any)
+	s.Equal(map[string]any{"type": "audio/pcm", "rate": float64(SampleRate)}, input["format"])
+	s.Equal(map[string]any{"type": "audio/pcm", "rate": float64(SampleRate)}, output["format"])
+	s.Equal("rain", output["voice"])
+	s.Equal(map[string]any{"create_response": true, "vad_settings": map[string]any{"type": "native_vad"}}, input["turn_detection"])
+
+	delegated := session["delegation"].(map[string]any)
+	s.Equal("RESPONSES", delegated["type"])
+	responses := delegated["responses"].(map[string]any)
+	s.Equal("muse-ember-1.0", responses["model"])
+	s.Equal(map[string]any{"effort": "low"}, responses["reasoning"])
+	s.Equal([]any{map[string]any{
+		"type": "function", "name": "get_weather", "description": "Weather.", "parameters": map[string]any{"type": "object"},
+	}}, responses["tools"])
+}
+
+func (s *MuseSocketSuite) TestASessionWithNoToolsDelegatesNothing() {
+	fake := newFakeMeta(sessionCreated)
+	provider, _ := s.connect(fake, Options{})
+	defer provider.Close()
+
+	session := (<-fake.handshakes)["session"].(map[string]any)
+	s.NotContains(session, "delegation")
+	s.NotContains(session["audio"].(map[string]any)["output"].(map[string]any), "voice", "no voice asked for is Meta's default")
+}
+
+func (s *MuseSocketSuite) TestARefusedKeyFailsTheStartWithMetasReason() {
+	fake := newFakeMeta(`{"type":"error","event_id":"","message":{"type":"error","error":{"param":"authorization.access_token",` +
+		`"code":"invalid_api_key","message":"Missing or invalid API key","type":"invalid_request_error"}}}`)
+
+	_, err := s.start(fake, Options{APIKey: "nope"})
+	s.Require().Error(err)
+	s.Contains(err.Error(), "invalid_api_key")
+}
+
+func (s *MuseSocketSuite) TestAVoiceMetaFellBackFromFailsTheStart() {
+	fake := newFakeMeta(sessionCreated)
+	_, err := s.start(fake, Options{Voice: "no-such-voice"})
+	s.Require().Error(err)
+	s.Contains(err.Error(), `no voice "no-such-voice"`)
+}
+
+func (s *MuseSocketSuite) TestTheCallersAudioGoesUpAt24kHz() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	samples := make([]int16, sts.InputSampleRate/10)
+	for i := range samples {
+		samples[i] = 1000
+	}
+	s.Require().NoError(provider.ProcessAudio(audio.PcmData{Samples: samples, SampleRate: sts.InputSampleRate, Channels: 1}, sts.Participant{}))
+
+	// The silence filler may have sent zeros first; the caller's audio is the first that is not.
+	for {
+		frame := s.next(conn, false)
+		s.Require().Equal(eventAudioAppend, frame["type"])
+		message := frame["message"].(map[string]any)
+		s.Equal(eventAudioAppend, message["type"])
+		raw, err := base64.StdEncoding.DecodeString(message["audio"].(string))
+		s.Require().NoError(err)
+		if strings.Trim(string(raw), "\x00") == "" {
+			continue
+		}
+		s.Len(raw, SampleRate/10*2, "100 ms at 24 kHz")
+		return
+	}
+}
+
+// TestSilenceFillsTheTimeTheCallerSendsNothing: Meta drops a connection that sends nothing for
+// about two minutes, so the clock is kept with silence.
+func (s *MuseSocketSuite) TestSilenceFillsTheTimeTheCallerSendsNothing() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	var silentMs float64
+	for silentMs < 500 {
+		frame := s.next(conn, false)
+		s.Require().Equal(eventAudioAppend, frame["type"])
+		raw, err := base64.StdEncoding.DecodeString(frame["message"].(map[string]any)["audio"].(string))
+		s.Require().NoError(err)
+		s.Empty(strings.Trim(string(raw), "\x00"))
+		silentMs += float64(len(raw)/2) * 1000 / SampleRate
+	}
+}
+
+func (s *MuseSocketSuite) TestInterruptCancelsTheReplyInFlightAndNothingWhenSilent() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Interrupt(0))
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"response.created","event_id":"evt-1","message":{"type":"response.created","response":{"id":"resp-1","status":"incomplete"}}}`)))
+	s.Eventually(func() bool { return provider.currentID() == "resp-1" }, 5*time.Second, 10*time.Millisecond)
+	s.Require().NoError(provider.Interrupt(1200))
+
+	frame := s.next(conn, true)
+	s.Equal(eventResponseCancel, frame["type"], "the silent interrupt sent nothing, so the cancel is the first event")
+	s.Equal(map[string]any{"type": eventResponseCancel}, frame["message"])
+}
+
+func (s *MuseSocketSuite) TestAPromptIsADeveloperInstructionAndAReply() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Prompt("Greet the caller."))
+	item := s.next(conn, true)
+	s.Equal(eventItemCreate, item["type"])
+	s.Equal(map[string]any{
+		"type": "instruction", "role": "developer",
+		"content": []any{map[string]any{"type": "input_text", "text": "Greet the caller."}},
+	}, item["message"].(map[string]any)["item"])
+	s.Equal(eventResponseCreate, s.next(conn, true)["type"])
+}
+
+// TestOutputsGoUpInTheOrderTheCallsCameOnceTheStepIsOver: Meta takes a step's outputs in the
+// order of its calls and carries on only on delegation.response.create, so answers that come
+// back out of order, and before the step has ended, are held until both are true.
+func (s *MuseSocketSuite) TestOutputsGoUpInTheOrderTheCallsCameOnceTheStepIsOver() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{Tools: []llm.Tool{{Name: "get_weather"}}})
+	defer provider.Close()
+
+	for _, call := range []string{"call_a", "call_b"} {
+		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+			`{"type":"delegation.tool_call","event_id":"e","message":{"type":"delegation.tool_call","delegation_id":"dlg_1",`+
+				`"call_id":"`+call+`","name":"get_weather","arguments":"{}"}}`)))
+	}
+	calls := 0
+	for calls < 2 {
+		if _, ok := (<-provider.Events()).(sts.ToolCall); ok {
+			calls++
+		}
+	}
+	s.Require().NoError(provider.Answer("call_b", "rain", nil))
+	s.Require().NoError(provider.Answer("call_a", "sun", nil))
+	s.quiet(conn, 300*time.Millisecond)
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"delegation.response.done","event_id":"e","message":{"type":"delegation.response.done","delegation_id":"dlg_1","status":"completed"}}`)))
+
+	first, second := s.next(conn, true), s.next(conn, true)
+	s.Equal(eventDelegationItemCreate, first["type"])
+	s.Equal(map[string]any{"type": "function_call_output", "call_id": "call_a", "output": map[string]any{"type": "text", "value": "sun"}},
+		first["message"].(map[string]any)["item"])
+	s.Equal("call_b", second["message"].(map[string]any)["item"].(map[string]any)["call_id"])
+	s.Equal(eventDelegationResponseStart, s.next(conn, true)["type"])
+	s.Error(provider.Answer("call_a", "again", nil), "an answered call takes no second answer")
+}
+
+// TestClosingReportsTheSecondsTheSessionWasOpen: Meta bills every second from the handshake
+// to the close and reports none, so the session reports them on its own clock, rounded up.
+func (s *MuseSocketSuite) TestClosingReportsTheSecondsTheSessionWasOpen() {
+	fake := newFakeMeta(sessionCreated)
+	provider, _ := s.connect(fake, Options{})
+
+	s.Require().NoError(provider.Close())
+	var usage []sts.SessionUsage
+	for event := range provider.Events() {
+		if typed, ok := event.(sts.SessionUsage); ok {
+			usage = append(usage, typed)
+		}
+	}
+	s.Equal([]sts.SessionUsage{{Seconds: 1, Final: true}}, usage)
+}
