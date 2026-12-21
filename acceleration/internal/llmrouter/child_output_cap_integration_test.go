@@ -471,25 +471,33 @@ func slowed(t *testing.T, server *httptest.Server, delay time.Duration) *httptes
 	return slow
 }
 
+// childSessions is how many sessions of other models session still holds open.
+func childSessions(session *Session) int {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return len(session.children)
+}
+
 // fallbackOutOfRoom asks for a response whose only fallback has no room for output, and returns
 // the error the caller is answered and the fallback's vendor.
-func fallbackOutOfRoom(t *testing.T) (*claudeServer, error) {
+func fallbackOutOfRoom(t *testing.T) (*claudeServer, *Session, error) {
 	money := policytest.Start(t, "llmrouter_billed")
 	owner := cappedOwner(t, money, tightRequestCap)
 	claudeVendor := newClaudeServer(t)
 	session := routed(t, money, owner, 0, gptAt(t, refusing(t), opusPrice), claudeAt(t, claudeVendor, sonnetModel, priceyPrice))
 	_, err := askedForAnswer(t, session, llm.ResponseParams{})
-	return claudeVendor, err
+	return claudeVendor, session, err
 }
 
 func TestAClaudeFallbackWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
-	claudeVendor, _ := fallbackOutOfRoom(t)
+	claudeVendor, session, _ := fallbackOutOfRoom(t)
 
 	require.Empty(t, claudeVendor.sentCaps(), "the fallback is never asked")
+	require.Zero(t, childSessions(session), "the fallback's session is let go of")
 }
 
 func TestARequestWhoseEveryModelIsOutOfRoomIsRefusedForThePerRequestCap(t *testing.T) {
-	_, err := fallbackOutOfRoom(t)
+	_, _, err := fallbackOutOfRoom(t)
 
 	require.ErrorIs(t, err, policy.ErrSystemLimit)
 	require.Equal(t, errcode.SystemLimitReached, policy.Code(err))
@@ -534,6 +542,7 @@ func TestAClaudeHedgeWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []any{32_000.0}, original.sentCaps(), "the original goes on alone")
 	require.Empty(t, claudeVendor.sentCaps())
+	require.Zero(t, childSessions(session), "the hedge's session is let go of")
 }
 
 func TestAClaudeCandidateAskedBeforeAGPTWhosePromptCostsThePerRequestCapIsNotAsked(t *testing.T) {
@@ -549,6 +558,7 @@ func TestAClaudeCandidateAskedBeforeAGPTWhosePromptCostsThePerRequestCapIsNotAsk
 
 	require.NoError(t, err)
 	require.Empty(t, claudeVendor.sentCaps())
+	require.Zero(t, childSessions(session), "the candidate's session is let go of")
 	require.Equal(t, []any{31_997.0}, responses.sentCaps(), "the session's own model answers, fitted as when nothing was passed over")
 }
 

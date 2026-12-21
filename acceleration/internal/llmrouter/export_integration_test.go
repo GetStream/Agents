@@ -8,6 +8,6 @@ import "testing"
 // under the per-request cap. The answer is checked in package llmrouter_test, which can import
 // the package that turns the error into one.
 func RefusedForNoRoom(t *testing.T) error {
-	_, err := fallbackOutOfRoom(t)
+	_, _, err := fallbackOutOfRoom(t)
 	return err
 }
