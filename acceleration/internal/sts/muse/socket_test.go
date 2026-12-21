@@ -1,12 +1,15 @@
 package muse
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -328,12 +331,34 @@ func (s *MuseSocketSuite) instructions(conn *peer) []string {
 	}
 }
 
+// lockedLog keeps what a provider logs, for a test to read while the session's goroutines may
+// still be writing to it.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+const promptCutWarning = "a prompt was cut to the instructions Meta is sent for one reply"
+
 // TestALongPromptGoesUpAsInstructionsCutAtWhitespace: Meta refuses an instruction over 1,024
 // tokens and still runs the reply asked for after it, so a long text goes up as several
 // instructions under 1,000 bytes, which Meta acts on together, split between words.
 func (s *MuseSocketSuite) TestALongPromptGoesUpAsInstructionsCutAtWhitespace() {
 	fake := newFakeMeta(sessionCreated)
-	provider, conn := s.connect(fake, Options{})
+	logged := &lockedLog{}
+	provider, conn := s.connect(fake, Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
 	defer provider.Close()
 
 	text := strings.Repeat("The clinic is open on weekdays and the parking lot is behind the building. ", 33)
@@ -347,6 +372,7 @@ func (s *MuseSocketSuite) TestALongPromptGoesUpAsInstructionsCutAtWhitespace() {
 			s.True(strings.HasPrefix(item, " "), "the text is split between words")
 		}
 	}
+	s.NotContains(logged.String(), promptCutWarning, "nothing was cut")
 }
 
 // TestAPromptWithNoWhitespaceIsSplitBetweenCharacters: a script written without spaces is
@@ -386,7 +412,8 @@ func (s *MuseSocketSuite) TestAPromptOfAThousandBytesIsOneInstruction() {
 // sends, so a text that needs more is cut in the last of them, which says it stops short.
 func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
 	fake := newFakeMeta(sessionCreated)
-	provider, conn := s.connect(fake, Options{})
+	logged := &lockedLog{}
+	provider, conn := s.connect(fake, Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
 	defer provider.Close()
 
 	text := strings.Repeat("天気は晴れ。", 1000)
@@ -400,6 +427,7 @@ func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
 	last := items[len(items)-1]
 	s.True(strings.HasSuffix(last, cutMarker))
 	s.True(strings.HasPrefix(text, strings.Join(items[:len(items)-1], "")+strings.TrimSuffix(last, cutMarker)))
+	s.Contains(logged.String(), promptCutWarning)
 }
 
 // TestAPromptKeepsTheCallersStopForTheReplyThatAnswersThem: an app may prompt between the
