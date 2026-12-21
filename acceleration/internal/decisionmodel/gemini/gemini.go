@@ -55,6 +55,9 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s: the API returned %d: %s", ProviderName, e.StatusCode, e.Body)
 }
 
+// HTTPStatus is the status the API answered with, for decisionmodel.StatusOf.
+func (e *StatusError) HTTPStatus() int { return e.StatusCode }
+
 // Unwrap says which of decisionmodel's failures this is. Google answers an overloaded or
 // failing backend with 500, 503 or 504 and says to retry all three. A 402 is a project
 // out of prepaid credit, which waiting does not fix.

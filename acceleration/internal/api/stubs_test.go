@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel/systemone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
@@ -808,6 +809,7 @@ var refusals = map[string]error{
 	"unanswerable": errors.New(`typesafe: "refund" was not answered`),
 	"rate limited": fmt.Errorf("typesafe: the API returned 429: %w", decisionmodel.ErrRateLimited),
 	"unavailable":  fmt.Errorf("typesafe: the API returned 529: %w", decisionmodel.ErrUnavailable),
+	"bad request":  &systemone.StatusError{Provider: "typesafe", StatusCode: 400, Body: "the prompt is too long"},
 }
 
 func (j *judge) Classify(_ context.Context, request decisionmodel.Request) (decisionmodel.Result, error) {
