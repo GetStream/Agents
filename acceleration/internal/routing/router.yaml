@@ -4890,16 +4890,18 @@ llm:
     # Mistral 5 Flash, open weights with about 24B of 422B parameters active, in public
     # preview. It always thinks (reasoning_effort low, high or max; none is a 400), and the
     # provider sends low unless asked: about a second to the first word of the answer in
-    # our probes, against half a second for mistral-small-latest. Priced at $0.21 in,
-    # $0.025 cached and $0.60 out per 1M tokens on api.mistral.ai, the global endpoint
-    # with no regional upcharge (docs.mistral.ai/inference/pricing, read 2026-12-21).
+    # our probes, against half a second for mistral-small-latest. It is served from
+    # api.eu.mistral.ai, Mistral's EU endpoint: the global api.mistral.ai commits to no
+    # inference location. The EU endpoint costs 10% more than the list price of $0.21 in,
+    # $0.025 cached and $0.60 out per 1M tokens (docs.mistral.ai/inference/pricing and
+    # docs.mistral.ai/inference/regional-inference, read 2026-12-21).
     # A public preview may be updated silently, retired on a month's notice and repriced,
     # so check the price again before relying on it. Mistral's terms (4.3) let it train on
     # what a preview model is sent, whatever the opt-out, so it is reached only by name.
     - provider: mistral
       model: mistral-5-flash
       region: eu
-      endpoint: https://api.mistral.ai/v1
+      endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral 5 Flash, in preview: fast and cheap, reads images and always thinks first. Mistral may train on what it is sent."
       context_window: 1048576
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
