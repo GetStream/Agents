@@ -431,13 +431,17 @@ func (s *LoggedErrorHostsSuite) TestEndpointErrorRedactsOuterAndInnerErrorsAndHa
 
 	outerURL := &url.Error{
 		Op:  "Post",
-		URL: "https://outer.example/p?tok=2",
+		URL: "/outer?tok=2",
 		Err: &EndpointError{Endpoint: "https://idp.example/mcp?secret=1", Err: errors.New("refused")},
 	}
-	s.Equal(`Post "https://outer.example": the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: refused`, LoggedError(outerURL))
+	s.Equal(`Post "<url>": the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: refused`, LoggedError(outerURL))
 
-	nilErr := &EndpointError{Endpoint: "https://idp.example/mcp?secret=1"}
-	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record`, LoggedError(nilErr))
+	nilErr := &url.Error{
+		Op:  "Post",
+		URL: "/outer-nil?tok=3",
+		Err: &EndpointError{Endpoint: "https://idp.example/mcp?secret=1"},
+	}
+	s.Equal(`Post "<url>": the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record`, LoggedError(nilErr))
 
 	mimeErr := &EndpointError{
 		Endpoint: "https://idp.example/mcp?secret=1",

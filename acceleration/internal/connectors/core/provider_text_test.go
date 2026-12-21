@@ -650,6 +650,7 @@ func (s *LoggedMessageSuite) TestKeepHostsLeavesCommentsRelativePathsAndNonURLJS
 	s.Equal(`//TODO fix later`, core.KeepHosts(`//TODO fix later`))
 	s.Equal(`//TODO:fix`, core.KeepHosts(`//TODO:fix`))
 	s.Equal(`relative a//b/c path`, core.KeepHosts(`relative a//b/c path`))
+	s.Equal(`a///b/c`, core.KeepHosts(`a///b/c`))
 	s.Equal(`dir/sub//file?k=1`, core.KeepHosts(`dir/sub//file?k=1`))
 	s.Equal(`a%2F%2Fb/c`, core.KeepHosts(`a%2F%2Fb/c`))
 	s.Equal(`foo:bar//baz/q`, core.KeepHosts(`foo:bar//baz/q`))

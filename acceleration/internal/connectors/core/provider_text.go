@@ -96,7 +96,7 @@ const (
 var anyURL = regexp.MustCompile(`(?i)` +
 	`(?P<scheme>(?:[a-z][a-z0-9+.-]*|[0-9][0-9+.-]*)` + colonSep + slashSep + `{2}` + urlTail + `)(?P<stail>` + splitTail + `)?` +
 	`|(?P<obound>^|[^a-z0-9+.-])(?P<opaque>(?:mailto` + colonSep + `|file` + colonSep + slashSep + `)` + urlTail + `)` +
-	`|(?P<pbound>^|[^a-z0-9+.:/%\\-])(?P<proto>` + slashSep + `{2}(?:\\[^\s]|[^\s"\\])+?` + protoRelDelim + `(?:\\[^\s]|[^\s"\\])*)(?P<ptail>` + splitTail + `)?`,
+	`|(?P<pbound>^|[^a-z0-9+.:/\\-])(?P<proto>` + slashSep + `{2}(?:\\[^\s]|[^\s"\\])+?` + protoRelDelim + `(?:\\[^\s]|[^\s"\\])*)(?P<ptail>` + splitTail + `)?`,
 )
 
 var (
