@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -122,15 +123,21 @@ const (
 	samplePeriod = time.Second / SampleRate
 )
 
-// maxPromptBytes bounds the text of a Prompt, cut marker included.
+// maxItemBytes bounds one developer instruction of a Prompt, cut marker included.
 // Why: Meta refuses an instruction over 1,024 tokens with string_above_max_length and still
 // runs the response.create after it, so the model speaks without the instruction. A token
-// spans at least one byte, so 1,024 bytes are never more than 1,024 tokens in any script:
-// English measured about 4.4 bytes a token, and dense CJK with digits about 1.3 (probed
-// 2026-12-21).
-const maxPromptBytes = 1024
+// spans at least one byte, so 1,000 bytes stay under 1,024 tokens in any script with room
+// for a prefix token: English measured about 4.4 bytes a token, and dense CJK with digits
+// about 1.3 (probed 2026-12-21).
+const maxItemBytes = 1000
 
-// cutMarker ends a prompt cut to maxPromptBytes, so the model can tell the text stops short.
+// maxPromptItems bounds how many instructions one Prompt sends, so a runaway text does not
+// fill the conversation. Eight is the most probed: Meta acted on a fact from the first of
+// eight and one from the last (2026-12-21).
+const maxPromptItems = 8
+
+// cutMarker ends a prompt cut to what maxPromptItems hold, so the model can tell the text
+// stops short.
 const cutMarker = " [cut]"
 
 // secondsEvery is how often an open session reports its seconds so far, so a router that
@@ -616,21 +623,25 @@ func (s *STS) SetInstructions(string) error { return stack.Wrap(sts.ErrInstructi
 func (s *STS) SetTools([]llm.Tool) error { return stack.Wrap(sts.ErrToolsFixed) }
 
 // Prompt has the model speak now, guided by the text, which is what Meta's developer
-// instruction followed by response.create is for.
+// instructions followed by response.create are for. A text too long for one instruction goes
+// up as several in a row, since Meta acts on every instruction before the response.create
+// (probed 2026-12-21).
 func (s *STS) Prompt(text string) error {
 	if _, err := s.running(); err != nil {
 		return err
 	}
-	if len(text) > maxPromptBytes {
-		s.logger.Warn("a prompt was cut to the size Meta takes in one item", "bytes", len(text))
-		text = cut(text, maxPromptBytes)
+	items, shortened := split(text, maxItemBytes, maxPromptItems)
+	if shortened {
+		s.logger.Warn("a prompt was cut to the instructions Meta is sent for one reply", "bytes", len(text))
 	}
-	if err := s.send(eventItemCreate, map[string]any{"item": map[string]any{
-		"type":    "instruction",
-		"role":    "developer",
-		"content": []map[string]string{{"type": "input_text", "text": text}},
-	}}); err != nil {
-		return err
+	for _, item := range items {
+		if err := s.send(eventItemCreate, map[string]any{"item": map[string]any{
+			"type":    "instruction",
+			"role":    "developer",
+			"content": []map[string]string{{"type": "input_text", "text": item}},
+		}}); err != nil {
+			return err
+		}
 	}
 	return s.send(eventResponseCreate, nil)
 }
@@ -691,6 +702,28 @@ func (s *STS) carryOn(delegationID string) error {
 		}
 	}
 	return s.send(eventDelegationResponseStart, nil)
+}
+
+// split cuts text into at most count pieces of at most limit bytes each, which join back to
+// the text. Each piece ends at the last whitespace that fits, or on a rune boundary where
+// there is none. Text that the last piece cannot hold is cut with the marker, and shortened
+// says so.
+func split(text string, limit, count int) (pieces []string, shortened bool) {
+	for len(text) > limit {
+		if len(pieces) == count-1 {
+			return append(pieces, cut(text, limit)), true
+		}
+		end := limit
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		if space := strings.LastIndexFunc(text[:end], unicode.IsSpace); space > 0 {
+			end = space
+		}
+		pieces = append(pieces, text[:end])
+		text = text[end:]
+	}
+	return append(pieces, text), false
 }
 
 // cut shortens text to at most limit bytes, the marker included, on a rune boundary.

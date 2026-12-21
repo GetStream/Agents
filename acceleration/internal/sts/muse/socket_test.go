@@ -312,24 +312,94 @@ func (s *MuseSocketSuite) TestAPromptIsADeveloperInstructionAndAReply() {
 	s.Equal(eventResponseCreate, s.next(conn, true)["type"])
 }
 
-// TestAPromptOverMetasItemLimitGoesUpCutWithAMarker: Meta refuses an instruction over 1,024
-// tokens and still runs the reply asked for after it, so the text is cut to a size that cannot
-// be over, on a whole character.
-func (s *MuseSocketSuite) TestAPromptOverMetasItemLimitGoesUpCutWithAMarker() {
+// instructions reads the instructions of one Prompt, up to the reply it asks for.
+func (s *MuseSocketSuite) instructions(conn *peer) []string {
+	var texts []string
+	for {
+		frame := s.next(conn, true)
+		if frame["type"] == eventResponseCreate {
+			return texts
+		}
+		s.Require().Equal(eventItemCreate, frame["type"])
+		item := frame["message"].(map[string]any)["item"].(map[string]any)
+		s.Equal("instruction", item["type"])
+		s.Equal("developer", item["role"])
+		texts = append(texts, item["content"].([]any)[0].(map[string]any)["text"].(string))
+	}
+}
+
+// TestALongPromptGoesUpAsInstructionsCutAtWhitespace: Meta refuses an instruction over 1,024
+// tokens and still runs the reply asked for after it, so a long text goes up as several
+// instructions under 1,000 bytes, which Meta acts on together, split between words.
+func (s *MuseSocketSuite) TestALongPromptGoesUpAsInstructionsCutAtWhitespace() {
 	fake := newFakeMeta(sessionCreated)
 	provider, conn := s.connect(fake, Options{})
 	defer provider.Close()
 
-	s.Require().NoError(provider.Prompt(strings.Repeat("天気は晴れ。", 1000)))
-	item := s.next(conn, true)
-	s.Equal(eventItemCreate, item["type"])
-	content := item["message"].(map[string]any)["item"].(map[string]any)["content"].([]any)
-	text := content[0].(map[string]any)["text"].(string)
-	s.LessOrEqual(len(text), maxPromptBytes)
-	s.True(utf8.ValidString(text), "the cut falls between characters")
-	s.True(strings.HasSuffix(text, cutMarker))
-	s.True(strings.HasPrefix(text, "天気は晴れ。天気"))
-	s.Equal(eventResponseCreate, s.next(conn, true)["type"])
+	text := strings.Repeat("The clinic is open on weekdays and the parking lot is behind the building. ", 33)
+	s.Require().NoError(provider.Prompt(text))
+	items := s.instructions(conn)
+	s.Require().Len(items, 3)
+	s.Equal(text, strings.Join(items, ""), "the instructions together are the whole text")
+	for i, item := range items {
+		s.LessOrEqual(len(item), 1000)
+		if i > 0 {
+			s.True(strings.HasPrefix(item, " "), "the text is split between words")
+		}
+	}
+}
+
+// TestAPromptWithNoWhitespaceIsSplitBetweenCharacters: a script written without spaces is
+// split on a rune boundary, so no instruction carries half a character.
+func (s *MuseSocketSuite) TestAPromptWithNoWhitespaceIsSplitBetweenCharacters() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	text := strings.Repeat("天気は晴れ。", 150)
+	s.Require().NoError(provider.Prompt(text))
+	items := s.instructions(conn)
+	s.Require().Len(items, 3)
+	s.Equal(text, strings.Join(items, ""))
+	for _, item := range items {
+		s.LessOrEqual(len(item), 1000)
+		s.True(utf8.ValidString(item), "the split falls between characters")
+	}
+}
+
+// TestAPromptOfAThousandBytesIsOneInstruction: the limit is on the bytes of an instruction,
+// so a text of exactly that many goes up whole and one byte more is split.
+func (s *MuseSocketSuite) TestAPromptOfAThousandBytesIsOneInstruction() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	text := strings.Repeat("word ", 200)
+	s.Require().NoError(provider.Prompt(text))
+	s.Equal([]string{text}, s.instructions(conn))
+
+	s.Require().NoError(provider.Prompt(text + "s"))
+	s.Equal([]string{strings.TrimSuffix(text, " "), " s"}, s.instructions(conn))
+}
+
+// TestAPromptPastEightInstructionsIsCutWithAMarker: eight instructions is the most one Prompt
+// sends, so a text that needs more is cut in the last of them, which says it stops short.
+func (s *MuseSocketSuite) TestAPromptPastEightInstructionsIsCutWithAMarker() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	text := strings.Repeat("天気は晴れ。", 1000)
+	s.Require().NoError(provider.Prompt(text))
+	items := s.instructions(conn)
+	s.Require().Len(items, 8)
+	for _, item := range items {
+		s.LessOrEqual(len(item), 1000)
+		s.True(utf8.ValidString(item))
+	}
+	last := items[len(items)-1]
+	s.True(strings.HasSuffix(last, cutMarker))
+	s.True(strings.HasPrefix(text, strings.Join(items[:len(items)-1], "")+strings.TrimSuffix(last, cutMarker)))
 }
 
 // TestARefusedEventReachesTheCallerWithMetasCode: Meta refuses an event with an error frame

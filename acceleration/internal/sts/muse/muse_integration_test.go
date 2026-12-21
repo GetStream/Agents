@@ -57,6 +57,25 @@ func (s *MuseIntegrationSuite) TestAPromptMakesTheModelSpeakUnasked() {
 	s.Zero(reply.Complete.TimeToFirstByteMs, "nobody was waiting for a prompted reply")
 }
 
+// TestALongPromptIsActedOnWhole: a prompt too long for one of Meta's instructions goes up as
+// several, and the model uses a fact from the first of them and one from the last.
+func (s *MuseIntegrationSuite) TestALongPromptIsActedOnWhole() {
+	provider := s.Started(stssuite.Ask{Instructions: briefly})
+	defer s.Hangup(provider)
+
+	policy := strings.Repeat("The clinic is open on weekdays, the parking lot is behind the building, and patients "+
+		"bring a photo identification card and their insurance details to every visit. ", 14)
+	s.Require().NoError(provider.Prompt("The caller's name is Priya. " + policy +
+		"The caller's appointment is on Thursday. Greet the caller by name and confirm the day of their appointment."))
+	var said strings.Builder
+	for _, piece := range s.Spoken(provider).Said {
+		said.WriteString(piece.Text)
+	}
+	heard := strings.ToLower(said.String())
+	s.Contains(heard, "priya", "the name was in the first instruction")
+	s.Contains(heard, "thursday", "the day was in the last instruction")
+}
+
 // TestAToolCallIsAnsweredAndTheBackendIsBilled: the voice hands a weather question to the
 // backend model, which calls the tool; its answer is spoken, and each step of the backend is
 // reported as a row of the meta text model that ran it.
