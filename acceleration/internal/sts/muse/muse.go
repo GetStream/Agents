@@ -158,11 +158,29 @@ type Options struct {
 }
 
 // envelope is every event, both ways: its fields are in message, whose own type repeats the
-// event's.
+// event's. Error is an error sent outside the envelope, which is read rather than lost.
 type envelope struct {
 	EventID string          `json:"event_id,omitempty"`
 	Type    string          `json:"type"`
-	Message json.RawMessage `json:"message"`
+	Message json.RawMessage `json:"message,omitempty"`
+	Error   *apiError       `json:"error,omitempty"`
+}
+
+// decode reads a server frame: its type first, then the fields in its message. ok is false
+// for a frame with no type, and for one whose message does not decode unless it is an
+// error, which is still reported, with the error sent outside the message if there is one.
+func decode(raw []byte) (event envelope, body message, ok bool) {
+	if err := json.Unmarshal(raw, &event); err != nil || event.Type == "" {
+		return event, body, false
+	}
+	decoded := len(event.Message) > 0 && json.Unmarshal(event.Message, &body) == nil
+	if event.Type == eventError {
+		if body.Error == nil {
+			body.Error = event.Error
+		}
+		return event, body, true
+	}
+	return event, body, decoded
 }
 
 // handshake is the first frame, which authenticates and configures the session.
@@ -506,12 +524,8 @@ func (s *STS) handshake(conn *websocket.Conn) error {
 		if err != nil {
 			return stack.Wrap(fmt.Errorf("muse: handshake: %w", err))
 		}
-		var event envelope
-		if err := json.Unmarshal(raw, &event); err != nil {
-			continue
-		}
-		var body message
-		if err := json.Unmarshal(event.Message, &body); err != nil {
+		event, body, ok := decode(raw)
+		if !ok {
 			continue
 		}
 		switch event.Type {
@@ -846,14 +860,9 @@ func (s *STS) readLoop(conn *websocket.Conn) {
 			s.handleReadError(err)
 			return
 		}
-		var event envelope
-		if err := json.Unmarshal(raw, &event); err != nil {
-			s.logger.Debug("undecodable frame", "error", err)
-			continue
-		}
-		var body message
-		if err := json.Unmarshal(event.Message, &body); err != nil {
-			s.logger.Debug("undecodable event", "type", event.Type, "error", err)
+		event, body, ok := decode(raw)
+		if !ok {
+			s.logger.Debug("undecodable frame", "type", event.Type)
 			continue
 		}
 		s.handleMessage(event, body)

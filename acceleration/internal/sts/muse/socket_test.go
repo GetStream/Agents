@@ -610,3 +610,32 @@ func (s *MuseSocketSuite) TestCloseStopsAStartStillWaitingForTheSession() {
 		s.FailNow("the Start went on waiting after Close")
 	}
 }
+
+// TestAnErrorOutsideTheEnvelopeFailsTheStartWithItsReason: a frame is read by its type first,
+// so an error that comes without a message still says why the session was refused.
+func (s *MuseSocketSuite) TestAnErrorOutsideTheEnvelopeFailsTheStartWithItsReason() {
+	fake := newFakeMeta(`{"type":"error","error":{"code":"invalid_api_key","message":"Missing or invalid API key",` +
+		`"type":"invalid_request_error"}}`)
+
+	_, err := s.start(fake, Options{APIKey: "nope"})
+	s.Require().Error(err)
+	s.Contains(err.Error(), "invalid_api_key")
+}
+
+// TestAnErrorOutsideTheEnvelopeMidSessionReachesTheCaller: the same holds once the session is
+// open.
+func (s *MuseSocketSuite) TestAnErrorOutsideTheEnvelopeMidSessionReachesTheCaller() {
+	fake := newFakeMeta(sessionCreated)
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(
+		`{"type":"error","error":{"code":"rate_limit_exceeded","message":"Too many requests","type":"rate_limit_error"}}`)))
+	for event := range provider.Events() {
+		if failed, ok := event.(sts.Error); ok {
+			s.Contains(failed.Err.Error(), "rate_limit_exceeded")
+			return
+		}
+	}
+	s.FailNow("the events ended before the error")
+}
