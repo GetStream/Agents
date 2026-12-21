@@ -41,3 +41,14 @@ func (s *GeminiSuite) TestEveryCatalogModelHasAnOutputCap() {
 		s.Contains(outputCaps, model)
 	}
 }
+
+// A key list with no key in it passes the check on the option and fails in the client, so New
+// returns that error and not a model with nothing behind it.
+func (s *GeminiSuite) TestAKeyListWithNoKeyIsRefused() {
+	s.T().Setenv("GOOGLE_API_KEY", "")
+
+	provider, err := New(Options{APIKey: ",", Model: "gemini-3.8-flash"})
+
+	s.Error(err)
+	s.Nil(provider)
+}
