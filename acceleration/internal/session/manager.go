@@ -516,6 +516,15 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if spec.Origin == "" {
 		return nil, stack.Wrap(errNoOrigin)
 	}
+	// Why: the memory store reads "*" in a filter as any value, so it refuses to recall, list
+	// or delete under a user id holding one (mem0 refuseWildcards), while a write still goes
+	// through. Memories kept under such an id could never be read back or deleted, so the
+	// session opens without memory instead.
+	if wildcardMemoryUser(spec.Memory.UserID) {
+		m.logger.WarnContext(ctx, `a session whose memory user id contains "*" opens without memory`,
+			"app_id", spec.CustomerID, "session", spec.ID)
+		spec.Memory = MemorySpec{}
+	}
 	began := time.Now()
 	generated := spec.ID == ""
 	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)

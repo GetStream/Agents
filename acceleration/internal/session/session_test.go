@@ -2142,6 +2142,24 @@ func (s *SessionSuite) TestARecordedSessionWritesToMemory() {
 	s.NotEmpty(s.remembers.remembered(), "a finished turn is handed to memory")
 }
 
+// The memory store cannot recall, list or delete under a user id holding "*", so a session
+// asked to remember one opens without memory rather than keep what nobody could delete.
+func (s *SessionSuite) TestASessionWhoseMemoryUserHoldsAWildcardOpensWithoutMemory() {
+	s.remembers = &stubMemory{}
+	s.manages()
+	created := s.joins(Spec{Origin: OriginBackend, Memory: MemorySpec{UserID: "user-*"}})
+	events, detach := created.Watch()
+	defer detach()
+
+	s.says(created, "I moved to Austin")
+	s.Require().NotEmpty(awaitReply(events), "the turn never finished")
+	s.Require().NoError(created.Close())
+
+	s.Empty(created.Spec().Memory.UserID, "the session has no memory")
+	s.Empty(s.remembers.scopedTo().UserID, "nothing was recalled")
+	s.Empty(s.remembers.remembered(), "nothing was written")
+}
+
 func (s *SessionSuite) TestASandboxNobodyHasIsRefusedRatherThanIgnored() {
 	// Silently running without one would leave the subagent doing arithmetic in its head
 	// on a call whose caller asked for a sandbox precisely because that goes wrong.
