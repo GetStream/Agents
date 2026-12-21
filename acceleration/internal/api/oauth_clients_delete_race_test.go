@@ -5,8 +5,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -329,45 +327,44 @@ func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDRe
 
 // hasOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
 // lock (846) for connector, either exclusively or (while an exclusive lock is held) shared.
-func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
-	const domain = "accelerate:advisory-lock:v1\x00"
-	const namespace uint32 = 846
-	customer := s.customerID()
-	buf := make([]byte, 0, len(domain)+4+8+len(customer)+8+len(connector))
-	buf = append(buf, domain...)
-	buf = binary.BigEndian.AppendUint32(buf, namespace)
-	buf = binary.BigEndian.AppendUint64(buf, uint64(len(customer)))
-	buf = append(buf, customer...)
-	buf = binary.BigEndian.AppendUint64(buf, uint64(len(connector)))
-	buf = append(buf, connector...)
-	sum := sha256.Sum256(buf)
-	raw := binary.BigEndian.Uint64(sum[:8])
-	key := int64(raw)
-	classID := int64(raw >> 32)
-	objID := int64(uint32(raw))
+func (s *AuthorizationsSuite) checkOAuthClientWaiter(connector string) (bool, error) {
+	classID, objID := store.OAuthClientLockKey(s.customerID(), connector)
 	var waiting bool
 	err := s.store.GlobalDB().QueryRowContext(context.Background(), `SELECT EXISTS (
 		SELECT 1 FROM pg_locks h JOIN pg_stat_activity a ON a.datname = current_database() AND a.pid <> h.pid
-		WHERE h.locktype = 'advisory' AND h.granted AND h.objsubid = 1
+		WHERE h.locktype = 'advisory' AND h.granted AND h.objsubid = 2
 			AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			AND h.classid = ?::oid AND h.objid = ?::oid
+			AND h.classid = (?)::integer::oid AND h.objid = (?)::integer::oid
 			AND NOT EXISTS (
 				SELECT 1 FROM pg_locks g
-				WHERE g.pid = a.pid AND g.locktype = 'advisory' AND g.granted AND g.objsubid = 1
+				WHERE g.pid = a.pid AND g.locktype = 'advisory' AND g.granted AND g.objsubid = 2
 					AND g.database = h.database AND g.classid = h.classid AND g.objid = h.objid
 			)
-			AND (a.query = format('SELECT pg_try_advisory_lock((%s)::bigint)', ?::bigint)
-				OR (h.mode = 'ExclusiveLock' AND a.query = format('SELECT pg_try_advisory_lock_shared((%s)::bigint)', ?::bigint))))`,
-		classID, objID, key, key).Scan(&waiting)
-	return err == nil && waiting
+			AND (a.query = format('SELECT pg_try_advisory_lock((%s)::integer, (%s)::integer)', (?)::integer, (?)::integer)
+				OR (h.mode = 'ExclusiveLock' AND a.query = format('SELECT pg_try_advisory_lock_shared((%s)::integer, (%s)::integer)', (?)::integer, (?)::integer))))`,
+		classID, objID, classID, objID, classID, objID).Scan(&waiting)
+	return waiting, err
+}
+
+func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
+	waiting, err := s.checkOAuthClientWaiter(connector)
+	s.Require().NoError(err)
+	return waiting
 }
 
 // awaitOAuthClientWaiter polls Postgres until another session retries the OAuth client lock (846)
 // for connector, so race tests release or cancel only after contention starts.
 func (s *AuthorizationsSuite) awaitOAuthClientWaiter(connector string) {
+	var queryErr error
 	s.Require().Eventually(func() bool {
-		return s.hasOAuthClientWaiter(connector)
+		waiting, err := s.checkOAuthClientWaiter(connector)
+		if err != nil {
+			queryErr = err
+			return true
+		}
+		return waiting
 	}, 10*time.Second, 10*time.Millisecond)
+	s.Require().NoError(queryErr)
 }
 
 func (s *AuthorizationsSuite) startedCallback(id string) (*browser, *url.URL) {
@@ -858,7 +855,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientReleasesOAuthClientLockBe
 	releaseCreds := s.holdCredentials(id)
 	defer releaseCreds()
 	unblock()
-	s.awaitCredentialWaiter()
+	s.awaitCredentialWaiter(id)
 
 	s.assertOAuthClientLockReleased(connector, "lock 846 must already be released before markRevokedOfClient")
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
@@ -1620,7 +1617,7 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteReleasesOAuthClientLockBe
 	waiting := s.deleteWaitingOn(tx)
 	_, err := tx.ExecContext(context.Background(), "SELECT pg_cancel_backend(?)", waiting)
 	s.Require().NoError(err)
-	s.awaitCredentialWaiter()
+	s.awaitCredentialWaiter(id)
 
 	s.assertOAuthClientLockReleased(connector, "lock 846 must already be released before markRevoked")
 	releaseCreds()
