@@ -26,3 +26,20 @@ func TestMistralIntegrationSuite(t *testing.T) {
 		Requires: []string{apiKeyEnvVar},
 	}})
 }
+
+// Mistral5FlashIntegrationSuite holds Mistral 5 Flash to the same behaviour. It always
+// thinks, and sends its thinking as content chunks rather than as text of the answer.
+type Mistral5FlashIntegrationSuite struct {
+	llmsuite.Suite
+}
+
+func TestMistral5FlashIntegrationSuite(t *testing.T) {
+	suite.Run(t, &Mistral5FlashIntegrationSuite{Suite: llmsuite.Suite{
+		New: func() llm.LLM {
+			provider, err := New(Options{Model: "mistral-5-flash"})
+			require.NoError(t, err)
+			return provider
+		},
+		Requires: []string{apiKeyEnvVar},
+	}})
+}

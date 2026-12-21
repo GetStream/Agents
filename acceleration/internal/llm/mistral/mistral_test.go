@@ -82,6 +82,29 @@ func askWithEffort(t *testing.T, model, effort string) (string, error) {
 	return sent, err
 }
 
+func TestMistral5FlashThinksAtLowUnlessAskedOtherwise(t *testing.T) {
+	sent, err := askWithEffort(t, "mistral-5-flash", "")
+	require.NoError(t, err)
+	require.Equal(t, "low", sent)
+
+	sent, err = askWithEffort(t, "mistral-5-flash", "max")
+	require.NoError(t, err)
+	require.Equal(t, "max", sent)
+}
+
+func TestMistral5FlashRefusesAnEffortMistralAnswersWith400(t *testing.T) {
+	for _, effort := range []string{"none", "minimal", "medium", "xhigh"} {
+		_, err := askWithEffort(t, "mistral-5-flash", effort)
+		require.ErrorContains(t, err, "reasoning_effort", effort)
+	}
+}
+
+func TestTheAliasOfMistral5FlashTakesTheSameEfforts(t *testing.T) {
+	sent, err := askWithEffort(t, "mistral-5-0-flash", "high")
+	require.NoError(t, err)
+	require.Equal(t, "high", sent)
+}
+
 func TestMistralLargeThinksAtItsOwnDefaultOfHigh(t *testing.T) {
 	sent, err := askWithEffort(t, "mistral-large-latest", "")
 	require.NoError(t, err)
