@@ -6,11 +6,11 @@ customer's own SIP trunks. Before, it refused it with a 400.
 `AttachedNumber` has two new optional fields. They are set only for a number on the customer's
 own SIP trunk:
 
-- `sip_username` (string): the username that the customer's carrier uses to answer the digest
-  challenge of the Stream trunk.
-- `sip_password` (string): the password for that challenge. It is a secret. Do not log it.
-  Only the attach that attaches the number returns it. A repeated attach of an attached
-  number, and the list of numbers, do not return it.
+- `sip_username` (string): the username that the customer's carrier uses to sign in to the
+  Stream trunk.
+- `sip_password` (string): the password for that login. It is a secret, so do not log it. The
+  response of the attach that attaches the number holds it. An attach of a number that is
+  already attached does not, and neither does the list of numbers, so save it when you get it.
 
 The customer sets their carrier to send the number's calls to `sip_uri`, with these credentials.
 

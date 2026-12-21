@@ -1002,8 +1002,8 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 	if err != nil {
 		return Attached{}, stack.Wrap(err)
 	}
-	// A number on the customer's own trunk is attached on the shared line its calls out already
-	// use, whose password is kept sealed, so it needs what those calls need.
+	// A number on the customer's own trunk uses the same setup as the calls out on that trunk,
+	// an encryption key for the sealed password and SIP trunk support, so check them first.
 	if held.Vendor == SIPTrunkVendor {
 		if err := s.sipTrunksReady(); err != nil {
 			return Attached{}, err
@@ -1055,8 +1055,8 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 		if err != nil {
 			return Attached{}, err
 		}
-		// The password is given only by the attach that made the line answer the number, so an
-		// attach asked again, as a read of the attachment, does not give it away again.
+		// An attach of a number that is already attached returns no password, since a program
+		// that attaches the same number again only needs to read the attachment.
 		attached.Bridge, err = Bridge{URI: trunk.BridgeURI, Username: trunk.BridgeUsername}.WithNumber(held.E164)
 		if err != nil {
 			return Attached{}, err
@@ -1188,8 +1188,8 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 		ConfigID: held.ConfigID,
 	}
 
-	// No vendor here sends a number on the customer's own trunk its calls: the customer points
-	// their carrier at the bridge the attach answers.
+	// No vendor is told about a number on the customer's own trunk, since the customer sets
+	// their own carrier to send calls to the SIP address that attach returns.
 	if held.Vendor != SIPTrunkVendor {
 		err := provider.ConfigureInbound(ctx, Inbound{E164: attachment.E164, Bridge: attached.Bridge, PublicURL: s.callbackURL})
 		if err != nil {

@@ -1454,9 +1454,9 @@ type SetNumberAgentRequest struct {
 type AttachedNumber struct {
 	AgentConfigId *string `json:"agent_config_id,omitempty" doc:"The ID of the agent config that answers the calls to the number. It is absent if the router dispatches the calls to a worker."`
 	RouteId       string  `json:"route_id"`
-	SipPassword   *string `json:"sip_password,omitempty" doc:"The password that your carrier uses to answer the digest challenge of the Stream trunk. Keep it secret. It is set only for a number on your own SIP trunk, and only in the response of the attach that attaches the number. A repeated attach does not return it."`
+	SipPassword   *string `json:"sip_password,omitempty" doc:"The password your carrier uses to sign in to the Stream trunk. Set it at your carrier together with sip_username. It is set only for a number on your own SIP trunk. An attach of a number that is already attached does not return it, so save it and keep it secret."`
 	SipUri        string  `json:"sip_uri" doc:"The SIP URI that the vendor sends the calls to: the Stream trunk with the number as the user part, for example sip:+15125551234@sip.stream-io-api.com. For a number on your own SIP trunk, set your carrier to send the calls to this URI."`
-	SipUsername   *string `json:"sip_username,omitempty" doc:"The username that your carrier uses to answer the digest challenge of the Stream trunk. It is set only for a number on your own SIP trunk."`
+	SipUsername   *string `json:"sip_username,omitempty" doc:"The username your carrier uses to sign in to the Stream trunk. Set it at your carrier together with sip_password. It is set only for a number on your own SIP trunk."`
 	TrunkId       string  `json:"trunk_id"`
 }
 
