@@ -1077,7 +1077,7 @@ func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberIsNotDispatched() {
 }
 
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberOnTheCustomersOwnTrunkIsEnded() {
-	// The carrier keeps the line's password after a detach, so nothing stops its callers.
+	// The carrier keeps the line's password after a detach, so it can still send calls to the line.
 	s.answerable()
 	s.numberVendor = "sip_trunk"
 	s.hold("default", s.callID)

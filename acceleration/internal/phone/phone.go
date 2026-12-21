@@ -317,13 +317,13 @@ type Bridge struct {
 	// Username and Password authenticate the vendor to the trunk.
 	Username string
 	Password string
-	// CallIDHeader is the SIP header the trunk's rules read the call id from, empty for
-	// CallIDHeader.
+	// CallIDHeader is the SIP header the trunk's rules read the call id from. Empty means
+	// X-Stream-Call-Id.
 	CallIDHeader string
 }
 
-// LogValue leaves the password and the call id header out, so a logged bridge gives
-// neither the trunk nor the call naming away.
+// LogValue leaves out the password and the call id header, so a logged bridge does not let a
+// reader use the trunk or name a call.
 func (b Bridge) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("uri", b.URI), slog.String("username", b.Username),
 		slog.Bool("call_id_header_set", b.CallIDHeader != ""))

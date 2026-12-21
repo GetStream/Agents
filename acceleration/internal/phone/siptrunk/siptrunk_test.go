@@ -418,7 +418,7 @@ func (s *SIPTrunkSuite) TestNothingIsBoughtOrPressedHere() {
 	s.EqualError(err, notSold)
 	s.EqualError(s.provider.ReleaseNumber(ctx, "+15550000301"), notSold)
 	s.EqualError(s.provider.ConfigureInbound(ctx, phone.Inbound{}),
-		"phone: a customer's own sip trunk has no carrier to configure: its customer sets it")
+		"phone: a customer's own sip trunk has no carrier to configure: the customer sets up their own carrier")
 	s.EqualError(s.provider.SendDigits(ctx, "id", "1"),
 		"the router cannot press digits on a call through your own SIP trunk")
 	s.ErrorIs(s.provider.SendDigits(ctx, "id", "1"), phone.ErrInvalid)

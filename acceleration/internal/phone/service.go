@@ -986,9 +986,9 @@ var ErrNoSealer = errors.New("phone: no key to seal a number's trunk password: s
 // fetches on answer, so a call on that vendor cannot be placed.
 var ErrNoSealerToCall = errors.New("phone: no key to seal the trunk password the vendor fetches on answer, so the call cannot be placed: set ROUTER_DEV_KEK (local), or ROUTER_AUTH_KEK_V1_WRAPPED with ROUTER_AUTH_KMS_KEY (hosted)")
 
-// errNoLinePassword is Attach's error for a number on the customer's own trunk whose line has
-// no password to give the carrier: the Stream trunk was made by a router that kept the empty
-// password Stream answers with.
+// errNoLinePassword is Attach's error when the line of a number on the customer's own trunk has
+// no password for the carrier. A router that kept the empty password Stream answers with made
+// such a line.
 var errNoLinePassword = errors.New("phone: the Stream trunk of the number's line has no password to give the carrier")
 
 // reattachMoveTimeout bounds the move of an attached number's voice URL that an attach of it
@@ -1098,8 +1098,8 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 
 	if s.sealer != nil {
 		line, err := s.line(ctx, stream, pin, held)
-		// The carrier of a number on the customer's own trunk signs in with the line's password,
-		// which only this attach gives, so a line with none to give attaches nothing.
+		// The carrier of a number on the customer's own trunk signs in with the line's password, and
+		// only this attach gives it. Refuse the attach when the line has none.
 		if err == nil && held.Vendor == SIPTrunkVendor && line.Bridge.Password == "" {
 			return Attached{}, stack.Wrap(errNoLinePassword)
 		}
@@ -1111,8 +1111,8 @@ func (s *Service) Attach(ctx context.Context, attachment Attachment) (Attached, 
 			}
 			return attached, nil
 		}
-		// A number on the customer's own trunk is never given a trunk of its own, whose rule
-		// would let the carrier that holds its password name the call.
+		// A number on the customer's own trunk never gets a trunk of its own. The rule of that trunk
+		// lets the carrier, which holds the line's password, name the call.
 		if !errors.Is(err, store.ErrNoStoredBridge) || held.Vendor == SIPTrunkVendor {
 			return Attached{}, stack.Wrap(err)
 		}

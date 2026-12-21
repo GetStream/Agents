@@ -123,9 +123,9 @@ func (s *Store) NumberRungInApp(ctx context.Context, scope AppScope, e164 string
 	return PhoneNumber{}, ErrAmbiguousHook
 }
 
-// DetachedOwnTrunkNumberInApp is a number on a customer's own trunk that is lined in one app
-// but not attached. Its line takes calls from whoever holds the line's password, so a call
-// that rings it is not answered. It matches ErrNoNumber when the app has no such number.
+// DetachedOwnTrunkNumberInApp returns the number on a customer's own trunk that has a line in this
+// app but is not attached. A call to it has no agent, as its line takes calls from whoever has the
+// line's password. The error matches ErrNoNumber when there is no such number.
 func (s *Store) DetachedOwnTrunkNumberInApp(ctx context.Context, scope AppScope, e164 string) (PhoneNumber, error) {
 	var held []PhoneNumber
 	if err := s.global.NewSelect().Model(&held).ColumnExpr("pn.*").

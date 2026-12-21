@@ -20,8 +20,8 @@ import (
 // Stream refuses the leg when the template is written as {{#if}}…{{else}}{{uuid}}{{/if}}.
 const lineCallTemplate = "{{x_stream_call_id}}{{#unless x_stream_call_id}}{{uuid}}{{/unless}}"
 
-// callTemplate is lineCallTemplate read from the header, as Stream names a header for a
-// template: lower case, with "_" for "-". Empty is lineCallTemplate.
+// callTemplate returns the rule template that takes the call id from header. Stream writes a
+// header name in a template in lower case, with "_" for "-". An empty header gives lineCallTemplate.
 func callTemplate(header string) string {
 	if header == "" {
 		return lineCallTemplate
@@ -30,8 +30,8 @@ func callTemplate(header string) string {
 	return "{{" + name + "}}{{#unless " + name + "}}{{uuid}}{{/unless}}"
 }
 
-// newCallIDHeader is a header name nobody can guess, for a line whose password a customer's
-// carrier is given: a leg that does not send it lands in a new call of its own.
+// newCallIDHeader returns a random header name. A carrier that holds the line's password cannot
+// guess it, so it cannot choose which call its leg joins.
 func newCallIDHeader() string {
 	return "X-Line-" + rand.Text()
 }
@@ -265,9 +265,8 @@ func (s *Service) join(ctx context.Context, stream *Stream, tx *store.TrunkGroup
 	return TrunkLine{TrunkID: trunk.ID, RouteID: routeID, Bridge: bridge}, nil
 }
 
-// hideCallIDHeaders gives each trunk that has none a header name of its own, and has the
-// rule of every number on it read the call id from that header only. A rule Stream no longer
-// has is skipped: the number's next line makes it again.
+// hideCallIDHeaders gives each shared trunk without a call id header a random one, and points
+// the rules of its numbers at it. A missing rule is skipped, as the number's next line creates it.
 func (s *Service) hideCallIDHeaders(ctx context.Context, stream *Stream, tx *store.TrunkGroupTx, trunks []store.StreamTrunk) ([]store.StreamTrunk, error) {
 	trunks = slices.Clone(trunks)
 	for i, trunk := range trunks {

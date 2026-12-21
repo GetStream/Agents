@@ -8,9 +8,9 @@ own SIP trunk:
 
 - `sip_username` (string): the username that the customer's carrier uses to sign in to the
   Stream trunk.
-- `sip_password` (string): the password for that login. It is a secret, so do not log it. The
-  response of the attach that attaches the number holds it. An attach of a number that is
-  already attached does not, and neither does the list of numbers, so save it when you get it.
+- `sip_password` (string): the password for that login. It is a secret, so do not log it.
+  Attaching the number returns it. Attaching it again while it is attached does not, and
+  neither does the list of numbers, so save it when you get it.
 
 The customer sets their carrier to send the number's calls to `sip_uri`, with these credentials.
 

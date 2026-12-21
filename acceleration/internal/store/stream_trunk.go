@@ -40,9 +40,9 @@ type StreamTrunk struct {
 	// seal a shared one's password. Its password is sealed to the number, no other number
 	// joins it, and a line adopts it into the group as a shared one.
 	Own bool `bun:"own,notnull"`
-	// CallIDHeader is the SIP header the rules of the trunk's numbers read the call id from.
-	// Empty is X-Stream-Call-Id, which every sender can set: a trunk whose password is given to
-	// a customer's carrier has a name only the router knows, so the carrier cannot name a call.
+	// CallIDHeader is the SIP header the rules of the trunk's numbers read the call id from. Empty
+	// means X-Stream-Call-Id. A trunk whose password goes to a customer's carrier has a random name
+	// here, so the carrier cannot choose the call.
 	CallIDHeader string    `bun:"call_id_header,notnull"`
 	CreatedAt    time.Time `bun:"created_at,nullzero,notnull,default:current_timestamp"`
 }

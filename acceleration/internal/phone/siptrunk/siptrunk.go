@@ -557,7 +557,7 @@ func (p *Provider) ReleaseNumber(context.Context, string) error { return stack.W
 // ConfigureInbound is never called for these numbers: the customer sets their own carrier to
 // send calls to the SIP address that attach returns.
 func (p *Provider) ConfigureInbound(context.Context, phone.Inbound) error {
-	return stack.Wrap(errors.New("phone: a customer's own sip trunk has no carrier to configure: its customer sets it"))
+	return stack.Wrap(errors.New("phone: a customer's own sip trunk has no carrier to configure: the customer sets up their own carrier"))
 }
 
 // SendDigits cannot work: digits travel in the audio, which does not pass through here.

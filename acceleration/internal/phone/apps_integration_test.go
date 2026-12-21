@@ -1604,8 +1604,8 @@ func (s *AppsSuite) TestAttachingANumberOnALineMadeBeforeItsHeaderWasHiddenHides
 	}
 	trunks := s.deployment.Trunks()
 	s.Require().Len(trunks, 1)
-	// What a line made before the header was hidden has: rules that read the header every
-	// sender knows, and no header stored.
+	// A line made before this change: its rules read X-Stream-Call-Id, which any sender can set,
+	// and its trunk row has no call id header.
 	stream := NewStreamFromClient(s.deployment.Client)
 	for _, e164 := range []string{first, second} {
 		held, err := s.store.PhoneNumbers.GetByE164(s.ctx, s.customer, e164)
@@ -1797,8 +1797,8 @@ func (s *AppsSuite) TestACallThroughACustomersTrunkLandsInItsSessionsCallThrough
 	s.ruleReadsTheCallIDFrom(rules[0], header)
 }
 
-// ruleReadsTheCallIDFrom checks that the rule names its call from the header alone, as Stream
-// names a header for a template, and from no header that every sender knows.
+// ruleReadsTheCallIDFrom checks that the rule takes the call id from header and not from
+// X-Stream-Call-Id. Stream writes a header in a template in lower case, with "_" for "-".
 func (s *AppsSuite) ruleReadsTheCallIDFrom(routeID, header string) {
 	s.T().Helper()
 	template, _ := s.deployment.Rule(routeID)["direct_routing_configs"].(map[string]any)["call_id"].(string)
