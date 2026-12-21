@@ -1230,7 +1230,7 @@ func (s *Service) InboundBridge(ctx context.Context, vendor, e164 string) (Bridg
 	if err != nil || bridge.Password != "" || !sendsPassword(s.registry, vendor) {
 		return bridge, err
 	}
-	// Lining the number gives a trunk stored with no password a new one, so the vendor can answer
+	// s.line gives a trunk stored with no password a new password, so the vendor can answer
 	// Stream's challenge on this call.
 	held, err := s.store.PhoneNumbers.GetByE164(ctx, stored.CustomerID, e164)
 	if err != nil {

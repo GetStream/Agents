@@ -362,8 +362,8 @@ func (s *Service) adopt(ctx context.Context, stream *Stream, tx *store.TrunkGrou
 	if err := tx.UpsertTrunk(trunk); err != nil {
 		return TrunkLine{}, err
 	}
-	// A number attached on a trunk of its own while the router stored Stream's empty answer has
-	// no password, and the trunk is now a shared one, which repairPassword fixes.
+	// A trunk of its own can hold the empty password the router once took from Stream's answer.
+	// The trunk is shared now, so repairPassword gives it a new password.
 	if password == "" {
 		_, password, err = s.repairPassword(ctx, stream, tx, trunk, held.Vendor)
 		if notFound(err) || errors.Is(err, errNoSIPTrunk) {
