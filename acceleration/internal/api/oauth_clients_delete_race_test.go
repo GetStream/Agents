@@ -325,7 +325,7 @@ func (s *AuthorizationsSuite) TestRemovingAnOperatorClientWithMatchingClientIDRe
 	s.assertNonCustomerClientDeleteReturns404(core.ClientOperator, "")
 }
 
-// hasOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
+// checkOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
 // lock (846) for connector, either exclusively or (while an exclusive lock is held) shared.
 func (s *AuthorizationsSuite) checkOAuthClientWaiter(connector string) (bool, error) {
 	classID, objID := store.OAuthClientLockKey(s.customerID(), connector)
@@ -346,6 +346,8 @@ func (s *AuthorizationsSuite) checkOAuthClientWaiter(connector string) (bool, er
 	return waiting, err
 }
 
+// hasOAuthClientWaiter reports whether Postgres shows another session retrying the OAuth client
+// lock (846) for connector, failing the test if the lookup query errors.
 func (s *AuthorizationsSuite) hasOAuthClientWaiter(connector string) bool {
 	waiting, err := s.checkOAuthClientWaiter(connector)
 	s.Require().NoError(err)
