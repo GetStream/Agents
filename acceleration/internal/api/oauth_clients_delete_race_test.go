@@ -2561,6 +2561,58 @@ func (s *AuthorizationsSuite) TestDCRReconnectFailsClosedWhenPreviousDefinitionR
 	s.Contains(lines[0], "error=")
 }
 
+func (s *AuthorizationsSuite) TestDCRReconnectLogsInfoWhenPreviousDefinitionWasDeleted() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, true)
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.reviseCustomDiscoveringConnector(connector, core.ClientDCR, false)
+	b, callback := s.startedCallback(id)
+	beforeToken := s.provider.Hits(fakeprovider.PathToken)
+	s.beforeQueryOnce("(id = '"+connector+"') AND (revision = 1) LIMIT 1", func() {
+		_, err := s.store.ConnectorDefinitions.Delete(context.Background(), s.customerID(), connector, true)
+		s.Require().NoError(err)
+	})
+
+	location := s.finishCallbackWithin(b, callback)
+
+	s.Equal(s.landing(id, consentFailed), location)
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	lines := s.logged.lines(consentPrevDefinitionReadLog, id)
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "level=INFO")
+	s.Contains(lines[0], "app_id="+s.customerID())
+	s.Contains(lines[0], "connector="+connector)
+	s.Contains(lines[0], "revision=1")
+	s.Contains(lines[0], "error=")
+}
+
+func (s *AuthorizationsSuite) TestDCRReconnectSkipsErrorLogWhenCanceledReadingPreviousDefinition() {
+	connector, _ := s.customDiscoveringConnector(core.ClientDCR, true)
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.reviseCustomDiscoveringConnector(connector, core.ClientDCR, false)
+	b, callback := s.startedCallback(id)
+	beforeToken := s.provider.Hits(fakeprovider.PathToken)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.hangUpOnQuery("(id = '"+connector+"') AND (revision = 1) LIMIT 1", cancel)
+
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, callback.String(), nil)
+	for _, cookie := range b.client.Jar.Cookies(callback) {
+		request.AddCookie(cookie)
+	}
+	recorder := httptest.NewRecorder()
+	s.server.Config.Handler.ServeHTTP(recorder, request)
+
+	s.Equal(http.StatusFound, recorder.Code)
+	s.Equal(s.landing(id, consentFailed), recorder.Header().Get("Location"))
+	s.Equal(beforeToken, s.provider.Hits(fakeprovider.PathToken))
+	s.Empty(s.logged.lines(consentPrevDefinitionReadLog, id))
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Equal(1, stored.DefinitionRevision)
+}
+
 func (s *AuthorizationsSuite) TestBuiltinOperatorReconnectFromRevokingRevisionSkipsOAuthClientLock() {
 	connector := "fakeop" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	s.builtinAtFake(connector, 1, optInRevoke)

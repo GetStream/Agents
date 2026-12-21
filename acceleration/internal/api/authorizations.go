@@ -1103,9 +1103,18 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			// holds lock 846 to block forced connector deletes.
 			previousDef, prevErr := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
 			if prevErr != nil {
-				s.logger.ErrorContext(ctx, consentPrevDefinitionReadLog,
-					"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID,
-					"revision", connection.DefinitionRevision, "error", prevErr)
+				switch {
+				case errors.Is(prevErr, store.ErrNoConnectorDefinition):
+					s.logger.InfoContext(ctx, consentPrevDefinitionReadLog,
+						"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID,
+						"revision", connection.DefinitionRevision, "error", prevErr)
+				case errors.Is(prevErr, context.Canceled):
+					// The caller disconnected, so stop quietly without logging an error.
+				default:
+					s.logger.ErrorContext(ctx, consentPrevDefinitionReadLog,
+						"app_id", row.CustomerID, "connection", row.ConnectionID, "connector", sealed.ConnectorID,
+						"revision", connection.DefinitionRevision, "error", prevErr)
+				}
 				return consentFailed
 			}
 			needsClientLock = previousDef.Manifest.RevokeOnDelete
