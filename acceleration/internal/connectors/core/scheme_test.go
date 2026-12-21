@@ -578,9 +578,10 @@ func (s *LoggedErrorHostsSuite) TestMalformedMIMEHeaderErrorsCollapseAcrossWrapp
 
 func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepProseControls() {
 	const (
-		colonDelim = ":"
-		quoteDelim = ` "`
-		gotDelim   = "; got ["
+		colonDelim             = ":"
+		quoteDelim             = ` "`
+		gotDelim               = "; got ["
+		multipleCLPartialProse = multipleContentLengthReason + "; got error"
 	)
 
 	s.assertCollapsedPrefix(unsupportedTEReason, colonDelim, quoteDelim)
@@ -593,8 +594,7 @@ func (s *LoggedErrorHostsSuite) TestMalformedHTTPResponseErrorsCollapseAndKeepPr
 	s.assertCollapsedPrefix(multipleContentLengthReason, gotDelim, colonDelim)
 	s.assertCollapsedPrefix(badTrailerKeyReason, quoteDelim, colonDelim)
 
-	s.Equal(multipleContentLengthReason+"; got error",
-		LoggedError(hostsLoggedStub{errors.New(multipleContentLengthReason + "; got error")}))
+	s.Equal(multipleCLPartialProse, LoggedError(hostsLoggedStub{errors.New(multipleCLPartialProse)}))
 	s.Equal(outerErrorPrefix+malformedHTTPStatusReason,
 		LoggedError(hostsLoggedStub{errors.New(outerErrorPrefix + malformedHTTPStatusReason + ` "bad: ` + malformedMIMELineReason + `: x"`)}))
 	s.Equal(outerErrorPrefix+unsupportedTEReason,
