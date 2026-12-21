@@ -1737,6 +1737,7 @@ TABLE stream_trunks
     bridge_password_sealed bytea NOT NULL
     bridge_uri text NOT NULL
     bridge_username text NOT NULL
+    call_id_header text NOT NULL DEFAULT ''::text
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     id text NOT NULL
