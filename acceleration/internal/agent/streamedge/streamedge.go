@@ -237,7 +237,7 @@ var publisherPeer = pc.PeerConfig{Config: webrtc.Configuration{ICEServers: []web
 
 // Join connects, joins the call with the agent's audio track, and watches who is in it.
 // The SFU auto-subscribes every participant to audio tracks on both the fast and legacy
-// join flows, so no separate subscription RPC is needed.
+// join flows, so no separate subscription RPC is needed unless the edge sees video.
 func (e *Edge) Join(ctx context.Context) error {
 	started := time.Now()
 	e.ctx = ctx
@@ -769,7 +769,8 @@ func (e *Edge) echoLine(participant stt.Participant) *echocancel.Line {
 }
 
 // trackPublished reports who published a track as arriving. Audio tracks are auto-subscribed
-// by the SFU, so no subscription RPC is needed here.
+// by the SFU, so audio needs no subscription RPC; an edge that sees video subscribes to the
+// track (watchTracks).
 func (e *Edge) trackPublished(published *sfu_events.TrackPublished) {
 	e.publishedBy(published)
 	e.mu.Lock()

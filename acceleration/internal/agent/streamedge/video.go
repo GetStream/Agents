@@ -292,8 +292,9 @@ func (e *Edge) see(track rtpSource, askKeyFrame func(), participant stt.Particip
 
 // handOver puts a frame on Video, within the frames the session is allowed.
 func (e *Edge) handOver(frame agent.InboundFrame) {
+	var left int64
 	for {
-		left := e.framesLeft.Load()
+		left = e.framesLeft.Load()
 		if left <= 0 {
 			return
 		}
@@ -305,7 +306,7 @@ func (e *Edge) handOver(frame agent.InboundFrame) {
 		e.framesLeft.Add(1)
 		return
 	}
-	if e.framesLeft.Load() == 0 {
+	if left == 1 {
 		e.logger.Info("handed over every frame the session allows", "frames", e.options.Video.MaxFrames)
 		e.resubscribe()
 	}
