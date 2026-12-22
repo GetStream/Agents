@@ -161,6 +161,16 @@ func (s *ServeSuite) TestTiersSyncDryRunPrintsWhatTheNextStartAdds() {
 	s.Equal("the next start changes no tier\n", after.String())
 }
 
+// withoutTimes is a text logger that writes to out and leaves out each line's time.
+func withoutTimes(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+		if attr.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return attr
+	}}))
+}
+
 // driftFromTheDevTiers writes a tier file with the tiers of tiers/dev.json and tier-b, and rows that differ from it:
 // tier-a as an earlier start wrote it, default as a person set it through the management API, and tier-b as a person
 // set it to the file's values. It returns the ledger, the file and the file's path.
@@ -205,18 +215,10 @@ func (s *ServeSuite) TestTiersSyncDryRunPrintsUpdatesAndFailsOnATierTheStartKeep
 func (s *ServeSuite) TestEveryStartLogsTheTiersItKeepsAndTheFirstTheTiersItUpdates() {
 	opened, file, _ := s.driftFromTheDevTiers()
 	var first, second bytes.Buffer
-	logger := func(out io.Writer) *slog.Logger {
-		return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
-			if attr.Key == slog.TimeKey {
-				return slog.Attr{}
-			}
-			return attr
-		}}))
-	}
 	var wg sync.WaitGroup
 
-	seedTiers(context.Background(), opened, file, logger(&first), &wg)
-	seedTiers(context.Background(), opened, file, logger(&second), &wg)
+	seedTiers(context.Background(), opened, file, withoutTimes(&first), &wg)
+	seedTiers(context.Background(), opened, file, withoutTimes(&second), &wg)
 	wg.Wait()
 
 	kept := `level=WARN msg="kept a tier that differs from the tier file, since a start did not write it last" ` +
@@ -229,6 +231,35 @@ func (s *ServeSuite) TestEveryStartLogsTheTiersItKeepsAndTheFirstTheTiersItUpdat
 	s.Require().NoError(err)
 	s.True(found)
 	s.Equal(file.Tiers[1], tier)
+}
+
+func (s *ServeSuite) TestTheStartLogsEveryTierItUpdatesAndEveryTierItKeeps() {
+	opened, err := ledger.Open(ledger.Options{DSN: s.dsn})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = opened.Close() })
+	names := []string{"tier-a", "tier-b", "tier-c", "tier-d"}
+	earlier := &ledger.TierFile{}
+	later := &ledger.TierFile{}
+	for _, name := range names {
+		earlier.Tiers = append(earlier.Tiers, usage.Tier{Name: name, FailMode: usage.FailOpen})
+		later.Tiers = append(later.Tiers, usage.Tier{Name: name, FailMode: usage.FailClosed})
+	}
+	_, err = opened.SyncTiers(context.Background(), earlier, "v1")
+	s.Require().NoError(err)
+	for _, name := range names[2:] {
+		_, err = opened.SetTier(context.Background(), usage.Tier{Name: name, FailMode: usage.FailOpen, Limits: usage.Limits{LowBalanceMicros: new(int64(2))}}, ledger.Actor{ID: "staff-1"})
+		s.Require().NoError(err)
+	}
+	var logged bytes.Buffer
+	var wg sync.WaitGroup
+
+	seedTiers(context.Background(), opened, later, withoutTimes(&logged), &wg)
+	wg.Wait()
+
+	s.Equal(`level=INFO msg="updated a tier to the tier file" tier=tier-a settings=[fail_mode]`+"\n"+
+		`level=INFO msg="updated a tier to the tier file" tier=tier-b settings=[fail_mode]`+"\n"+
+		`level=WARN msg="kept a tier that differs from the tier file, since a start did not write it last" tier=tier-c updated_by=staff-1 settings="[fail_mode limits.low_balance_micros]"`+"\n"+
+		`level=WARN msg="kept a tier that differs from the tier file, since a start did not write it last" tier=tier-d updated_by=staff-1 settings="[fail_mode limits.low_balance_micros]"`+"\n", logged.String())
 }
 
 // unreadableSeedAuditOfTheFirstTier seeds the tiers of tiers/dev.json, adds a seed audit of its first tier that does
@@ -276,15 +307,9 @@ func (s *ServeSuite) TestTiersSyncDryRunKeepsOnlyTheTierWhoseSeedRecordIsUnreada
 func (s *ServeSuite) TestTheStartLogsTheTierWhoseSeedRecordIsUnreadableAndSyncsTheRest() {
 	opened, changed, _ := s.unreadableSeedAuditOfTheFirstTier()
 	var logged bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
-		if attr.Key == slog.TimeKey {
-			return slog.Attr{}
-		}
-		return attr
-	}}))
 	var wg sync.WaitGroup
 
-	seedTiers(context.Background(), opened, changed, logger, &wg)
+	seedTiers(context.Background(), opened, changed, withoutTimes(&logged), &wg)
 	wg.Wait()
 
 	s.Equal(`level=INFO msg="updated a tier to the tier file" tier=`+changed.Tiers[1].Name+` settings=[fail_mode]`+"\n"+

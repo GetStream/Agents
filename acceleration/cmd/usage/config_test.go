@@ -94,3 +94,25 @@ func TestTiersSyncDryRunSaysWhenASeedRecordCouldNotBeRead(t *testing.T) {
 		"the next start keeps tier-b, which a start did not write last (updated_by: staff-2; differs: limits.sandbox)\n", out.String())
 	require.Error(t, err)
 }
+
+func TestTiersSyncDryRunNamesEveryUpdatedAndKeptTier(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printTierSync(&out, ledger.TierSync{
+		Updated: []ledger.TierChange{
+			{Name: "tier-a", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1"},
+			{Name: "tier-b", Settings: []string{"limits.channels"}, UpdatedBy: "usage v1"},
+		},
+		Kept: []ledger.TierChange{
+			{Name: "tier-c", Settings: []string{"fail_mode"}, UpdatedBy: "staff-1"},
+			{Name: "tier-d", Settings: []string{"limits.sandbox"}, UpdatedBy: "staff-2"},
+		},
+	})
+
+	require.Equal(t, "the next start updates tier-a to the tier file (differs: fail_mode)\n"+
+		"the next start updates tier-b to the tier file (differs: limits.channels)\n"+
+		"the next start keeps tier-c, which a start did not write last (updated_by: staff-1; differs: fail_mode)\n"+
+		"the next start keeps tier-d, which a start did not write last (updated_by: staff-2; differs: limits.sandbox)\n", out.String())
+	require.EqualError(t, err, "usage: the next start keeps tiers that differ from the tier file (tier-c, tier-d). "+
+		"Set them through the management API, or change the tier file to match")
+}
