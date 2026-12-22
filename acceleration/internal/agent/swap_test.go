@@ -641,3 +641,23 @@ func (s *AgentSuite) TestAMoveOffATranscriberThatFailsToStartHearsTheCallerOnThe
 		s.NotEmpty(w.listener().transcribed())
 	})
 }
+
+func (s *AgentSuite) TestAMoveOfTheModelAloneKeepsAFailingTranscriberHeldBack() {
+	s.onFakeClock(func() {
+		w := s.joinSwappable()
+		alice := stt.Participant{ID: "alice"}
+		w.deafen("stub", errors.New("stub: connect failed"))
+		s.speak(alice)
+		synctest.Wait()
+		asked := len(w.ears)
+		moved := cascadeOnStub
+		moved.LLMTarget = "other/other-model"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
+
+		s.speak(alice)
+		synctest.Wait()
+
+		s.Len(w.ears, asked, "the same target is not asked for again within listenRetry")
+		s.Len(s.hearingFailures(), 1)
+	})
+}

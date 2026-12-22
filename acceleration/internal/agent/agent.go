@@ -1916,7 +1916,7 @@ func (a *Agent) refusedToHear(participantID string, err error) (report, over boo
 	if refusedMoney(err) {
 		run = &caller.money
 	}
-	if run.since.IsZero() || now.Sub(run.last) > 2*routing.LeaseRenew {
+	if now.Sub(run.last) > 2*routing.LeaseRenew {
 		*run = failureRun{since: now}
 	}
 	report = !run.reported
@@ -1933,9 +1933,7 @@ func (a *Agent) keepRefusals(participantID string, session *sttrouter.Session) {
 	defer a.mu.Unlock()
 	_, gone := a.departed[participantID]
 	if !since.IsZero() && !gone && a.listeners[participantID] == session {
-		caller := a.unheardCallers[participantID]
-		caller.money = failureRun{since: since, last: a.now()}
-		a.unheardCallers[participantID] = caller
+		a.unheardCallers[participantID] = unheardCaller{money: failureRun{since: since, last: a.now()}}
 	}
 }
 

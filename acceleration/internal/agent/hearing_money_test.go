@@ -561,3 +561,22 @@ func (s *AgentSuite) TestTheFloorHearsOnlyTheRefusedFrameOfACallerRefusedMoney()
 		s.EqualValues(1, s.agent.audioFloor.stream("alice").Frames(), "frames asked again within listenRetry skip the floor")
 	})
 }
+
+func (s *AgentSuite) TestAMoveToAnotherTranscriberKeepsARunOfRefusalsForMoney() {
+	s.hearsOn(func(gate *gatetest.Answers) {
+		gate.Refuse(policy.ErrNoCredits)
+		s.talks(20)
+		gate.Refuse(nil)
+		s.agent.mu.Lock()
+		moved := s.agent.settingsLocked()
+		s.agent.mu.Unlock()
+		s.Require().Equal("en-low-latency", moved.STTTarget)
+		moved.STTTarget = "stub/stub-model"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
+
+		gate.Refuse(policy.ErrNoCredits)
+		s.talks(15)
+
+		s.True(s.callEnded(), "the move is no grant, so the refusals for money still began 35 seconds ago")
+	})
+}
