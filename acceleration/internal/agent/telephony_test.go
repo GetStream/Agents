@@ -812,23 +812,26 @@ func (s *AgentSuite) TestPressStillTakesDigitsTheCallerSaid() {
 // The digits pressed are often a PIN or an account number, so a press that fails logs the
 // failure without them.
 func (s *AgentSuite) TestAFailedPressLogsNoDigits() {
-	s.logs = &logLines{}
-	s.onACall()
-	s.line.sendDigitErr = errors.New("phone: no such call")
-	s.join(false)
-	s.model.reply = nil
-	s.asksFor("press", `{"digits":"9071"}`)
-	menu := stt.Participant{ID: "menu"}
-	s.speak(menu)
+	// The keys hold * and #, which no timestamp or id in the log can contain.
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		s.onACall()
+		s.line.sendDigitErr = errors.New("phone: no such call")
+		s.join(false)
+		s.model.reply = nil
+		s.asksFor("press", `{"digits":"*9071#"}`)
+		menu := stt.Participant{ID: "menu"}
+		s.speak(menu)
 
-	s.says(menu, "enter your account number")
+		s.says(menu, "enter your account number")
 
-	s.eventually(func() bool { return len(s.logs.records("a tool call came back")) == 1 }, "the press was never logged")
-	s.Equal("error", s.logs.records("a tool call came back")[0]["outcome"])
-	s.logs.mu.Lock()
-	logged := s.logs.buf.String()
-	s.logs.mu.Unlock()
-	s.NotContains(logged, "9071")
+		s.eventually(func() bool { return len(s.logs.records("a tool call came back")) == 1 }, "the press was never logged")
+		s.Equal("error", s.logs.records("a tool call came back")[0]["outcome"])
+		s.logs.mu.Lock()
+		logged := s.logs.buf.String()
+		s.logs.mu.Unlock()
+		s.NotContains(logged, "*9071#")
+	})
 }
 
 func (s *AgentSuite) TestPressingAMenuOptionDoesNotEndTheCall() {
