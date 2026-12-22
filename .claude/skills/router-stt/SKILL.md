@@ -32,10 +32,13 @@ A voice agent config is checked when it is saved, unless it has an STS model, is
 keeps the `stt` its voice sessions already used. A session is checked when it starts. An `stt`
 that is not a model or shortcut of the deployment (`live-chat-stt`), is retired, or is a vendor's
 name alone (`deepgram`) is refused with a 400 `validation_failed` that names the field that set
-it: `stt`, `model_overwrites.stt`, or the `config_id` or `agent` whose config holds it. An empty
-`stt` passes, because the router picks one. `/v1/stt/stream` and priority lists keep their own
-rules. A transcriber that fails to open for any other reason is reported once and asked for again
-at most once a second (`listenRetry`).
+it: `stt`, `model_overwrites.stt`, or the `config_id` or `agent` whose config holds it. No field
+can fix two cases, so they get a 400 `invalid_request` that names no field: the deployment's own
+default `stt` does not exist, or voice starts on a text session whose `stt` does not exist. A
+campaign call or a scheduled call is checked before the phone rings. The campaign is paused, and
+the scheduled call fails. An empty `stt` passes, because the router picks one. `/v1/stt/stream`
+and priority lists keep their own rules. A transcriber that fails to open for any other reason is
+reported once and asked for again at most once a second (`listenRetry`).
 
 ## The top five, and what each calls the same thing
 
