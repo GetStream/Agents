@@ -3,6 +3,7 @@ package sipbridge
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -116,6 +117,11 @@ func rejectingAnswer(offer []byte) []byte {
 // connection, and RFC 3261 gives a client no signal that the ACK was read.
 const holdSettle = 250 * time.Millisecond
 
+// holdTimeout bounds Stream's answer to the hold re-INVITE, which comes in well under a second.
+// Without it a re-INVITE Stream never answers holds the call until the ring timeout, and the
+// phone is never rung. A variable so tests can shorten it.
+var holdTimeout = 5 * time.Second
+
 // flowB opens the session in Stream first, because the customer trunk wants an offer in the
 // INVITE and only Stream can give us an RTP address to offer.
 func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, error) {
@@ -153,8 +159,17 @@ func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, e
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", ctx.Err()))
 	case <-settle.C:
 	}
-	if _, err := stream.Reinvite(ctx, streamSDP.build(holdOffer(placeholder))); err != nil {
+	holdCtx, cancelHold := context.WithTimeout(ctx, holdTimeout)
+	_, err = stream.Reinvite(holdCtx, streamSDP.build(holdOffer(placeholder)))
+	cancelHold()
+	if err != nil {
+		// Decided before the BYE: the dial can end while the BYE is out, and a real timeout
+		// would then lose its words.
+		timedOut := errors.Is(holdCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		hangUp(ctx, log, nil, stream)
+		if timedOut {
+			err = fmt.Errorf("stream did not answer the hold re-INVITE within %s: %w", holdTimeout, err)
+		}
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", err))
 	}
 	log.Info("stream on hold while the phone rings")
