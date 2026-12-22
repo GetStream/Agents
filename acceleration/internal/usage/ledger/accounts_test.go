@@ -204,6 +204,45 @@ func (s *LedgerSuite) TestSyncTiersLeavesTiersTheFileDoesNotName() {
 		"the built-in default never replaces a default row, and a tier only the database has stays")
 }
 
+// TestAStaffEditInFlightIsNotUndoneByTheStart holds a person's tier write open, as SetTier makes it under the tier
+// lock, while a start syncs a file that changes the same tier.
+func (s *LedgerSuite) TestAStaffEditInFlightIsNotUndoneByTheStart() {
+	file := s.seedDevTiers()
+	tx, err := s.ledger.DB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer tx.Rollback() //nolint:errcheck // a no-op once the transaction is committed
+	_, err = tx.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock(hashtext('usage tiers'))")
+	s.Require().NoError(err)
+	_, err = tx.NewUpdate().Model((*ledger.Tier)(nil)).Set("fail_mode = ?", usage.FailClosed).
+		Set("limits = ?::jsonb", `{"max_request_cost_micros": 1}`).Set("updated_by = ?", staff.ID).Where("name = ?", "tier-a").Exec(s.ctx)
+	s.Require().NoError(err)
+	changed := &ledger.TierFile{Tiers: []usage.Tier{file.Tiers[0], {Name: "tier-a", FailMode: usage.FailOpen}}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.ledger.SyncTiers(s.ctx, changed, "v2")
+		done <- err
+	}()
+	s.Require().Eventually(func() bool {
+		var waiting int
+		s.Require().NoError(s.ledger.DB().QueryRowContext(s.ctx,
+			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND query LIKE ? AND wait_event_type = 'Lock'",
+			"%tiers%").Scan(&waiting))
+		return waiting > 0
+	}, 10*time.Second, 10*time.Millisecond, "the start never waited for the person's write")
+
+	s.Require().NoError(tx.Commit())
+	select {
+	case err := <-done:
+		s.Require().NoError(err)
+	case <-time.After(10 * time.Second):
+		s.FailNow("the start did not finish after the person's write")
+	}
+
+	row := s.tierRow("tier-a")
+	s.Equal(staff.ID, row.UpdatedBy, "the person's edit stays")
+	s.Equal(usage.Tier{Name: "tier-a", FailMode: usage.FailClosed, Limits: usage.Limits{MaxRequestCostMicros: ptr(int64(1))}}, row.Contract())
+}
+
 func (s *LedgerSuite) TestPlanTierSyncIsWhatSyncTiersThenDoes() {
 	file := s.seedDevTiers()
 	s.setTier(usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen})
