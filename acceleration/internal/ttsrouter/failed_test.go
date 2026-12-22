@@ -412,6 +412,7 @@ func (s *TTSRouterSuite) TestTextTheVoiceTookBeforeTheCompletionWasReadIsASenten
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
+	provider.emitter.Send(tts.SynthesisStarted{SynthesisID: "u1", At: time.Now()})
 	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true,
 		Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
 	s.Require().Len(voice.gate.reserved, 1)
@@ -458,6 +459,24 @@ func (s *TTSRouterSuite) TestTextAfterABargeInDoesNotJoinASentenceThatWasSplitOf
 	s.Require().Len(rows, 3)
 	s.charged(rows[0], "u1", "", 5)
 	s.free(rows[1], "u1", "read")
+	s.charged(rows[2], "u1", "", 4)
+}
+
+func (s *TTSRouterSuite) TestASentenceThatWasSplitOffSettlesBeforeTheOneSaidAfterABargeIn() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "more")
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 500})
+	voice.ends(provider, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 300})
+	voice.ends(provider, tts.SynthesisComplete{Characters: 4, AudioDurationMs: 400})
+
+	rows := voice.billed()
+	s.Require().Len(rows, 3)
+	s.charged(rows[0], "u1", "", 5)
+	s.charged(rows[1], "u1", "", 3)
 	s.charged(rows[2], "u1", "", 4)
 }
 

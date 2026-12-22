@@ -627,7 +627,9 @@ func (s *TTSRouterSuite) closedAsATextGoesOut(vendor vendor, code int) store.Req
 	seen := call.closedUnseen(code)
 	_ = call.Synthesize(tts.Request{ID: "u2", Text: "bye", Final: true})
 	seen()
-	s.Equal("u1", next[tts.SynthesisComplete](call).SynthesisID)
+	// ElevenLabs settles u2 with the connection too, in either order.
+	for next[tts.SynthesisComplete](call).SynthesisID != "u1" {
+	}
 	return call.synthesis("u1")
 }
 

@@ -215,7 +215,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		err = ErrInterrupted
 	}
 	handed := &text{characters: characters, sentence: current}
-	if err == nil && !settled && characters > 0 {
+	if err == nil && characters > 0 {
 		current.texts = append(current.texts, handed)
 	}
 	s.mu.Unlock()

@@ -761,9 +761,7 @@ func (t *TTS) sendCreate(current *utterance, message clientFrame) ([]*utterance,
 	var failedConn *websocket.Conn
 	if state == connConnected && conn != nil {
 		if err := conn.WriteMessage(websocket.TextMessage, payload); err == nil {
-			t.mu.Lock()
-			current.conn, current.refusal = conn, t.refusal
-			t.mu.Unlock()
+			t.bind(current, conn)
 			return nil, nil
 		}
 		// Close the broken socket before replacing it so its read loop exits.
@@ -795,9 +793,7 @@ func (t *TTS) sendCreate(current *utterance, message clientFrame) ([]*utterance,
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		return abandoned, stack.Wrap(err)
 	}
-	t.mu.Lock()
-	current.conn, current.refusal = conn, t.refusal
-	t.mu.Unlock()
+	t.bind(current, conn)
 	return abandoned, nil
 }
 
@@ -889,6 +885,13 @@ func refusesKey(frameError any) bool {
 	return fields["code"] == float64(codePermissionDenied) &&
 		(strings.Contains(message, "API key does not exist or was deleted") ||
 			strings.Contains(message, "Invalid authorization credentials"))
+}
+
+// bind says which connection an utterance is on. That connection may have refused the key already.
+func (t *TTS) bind(current *utterance, conn *websocket.Conn) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	current.conn, current.refusal = conn, t.refusal
 }
 
 // refuse keeps that the server refused the key of conn, for what is said on it now and later.

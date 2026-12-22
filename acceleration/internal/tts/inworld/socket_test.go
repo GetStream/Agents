@@ -1681,3 +1681,22 @@ func (s *InworldSocketSuite) TestACompletionSaysThatItCountedTextThatWasNotSent(
 	}
 	s.Fail("the utterance was never settled")
 }
+
+func (s *InworldSocketSuite) TestARefusalIsKeptWhenAFlushIsReadDuringABargeIn() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	defer provider.Close()
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	provider.refuse(provider.Client(), "invalid key")
+	provider.mu.Lock()
+	provider.active["u1"].state = utteranceInterrupted
+	provider.mu.Unlock()
+
+	provider.complete("u1")
+
+	events := s.collect(provider, func(event tts.Event) bool { _, over := event.(tts.SynthesisComplete); return over })
+	failure := events[len(events)-1].(tts.SynthesisComplete).Failure
+	s.Require().NotNil(failure)
+	s.ErrorContains(failure.Err, "invalid key")
+}
