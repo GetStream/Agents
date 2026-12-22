@@ -92,8 +92,7 @@ func Resume(ctx context.Context, cfg ResumeConfig, state CallState) (*Call, erro
 		}
 	}
 
-	reg := newRegistry()
-	ua, customerClient, streamClient, srvs, err := newUA(guard, reg)
+	ua, customerClient, streamClient, srvs, err := newUA(guard)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +117,7 @@ func Resume(ctx context.Context, cfg ResumeConfig, state CallState) (*Call, erro
 		return nil, refused
 	}
 
+	reg := newRegistry()
 	reg.add(state.Customer.CallID, customer)
 	reg.add(state.Stream.CallID, stream)
 	call := newCall(ctx, customer, stream, cfg.Logger)

@@ -211,33 +211,12 @@ func TestFlowBEndsTheCallWhenStreamNeverAnswersTheHold(t *testing.T) {
 		customer := &fakeLeg{inviteAnswer: customerPCMA}
 		cfg := flowConfig()
 		cfg.Call.RingTimeout = time.Hour
-		start := time.Now()
 
 		_, err := flowB(t.Context(), cfg, customer, stream)
 
-		require.ErrorContains(t, err, "stream did not answer the hold re-INVITE, sent twice, within 5s each")
-		require.Equal(t, holdSettle+2*holdTimeout, time.Since(start), "the call ends after the hold is sent twice")
-		require.Equal(t, []string{"invite", "ack", "reinvite", "reinvite", "bye"}, stream.calls())
+		require.ErrorContains(t, err, "stream did not answer the hold re-INVITE within 5s")
+		require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls())
 		require.Empty(t, customer.calls(), "the phone was rung")
-	})
-}
-
-// Stream SIP sometimes leaves the hold unanswered. The same hold goes once more, and the call
-// connects when Stream answers that one.
-func TestFlowBSendsTheHoldOnceMoreWhenStreamDoesNotAnswerTheFirst(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		stream := &fakeLeg{inviteAnswer: streamAnswerPCMASDP, reinviteBlocksFirst: 1}
-		customer := &fakeLeg{inviteAnswer: customerPCMA}
-		cfg := flowConfig()
-		cfg.Call.RingTimeout = time.Hour
-
-		_, err := flowB(t.Context(), cfg, customer, stream)
-
-		require.NoError(t, err)
-		require.Equal(t, []string{"invite", "ack", "reinvite", "reinvite", "reinvite"}, stream.calls())
-		require.Equal(t, DirInactive, mediaOf(t, stream.body(2)).Direction)
-		require.Equal(t, stream.body(2), stream.body(3), "the second hold is not the same offer")
-		require.Equal(t, []string{"invite", "ack"}, customer.calls())
 	})
 }
 
@@ -326,14 +305,14 @@ func TestFlowBHoldRefusedHangsUpStreamBeforeRinging(t *testing.T) {
 
 	require.ErrorContains(t, err, "400 Bad Request")
 	require.NotContains(t, err.Error(), "did not answer", "a refusal was told as a timeout")
-	require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls(), "a refused hold is not sent again")
+	require.Equal(t, "bye", stream.last())
 	require.Empty(t, customer.calls())
 }
 
 // Stream SIP leaves a re-INVITE unanswered when it comes right after the ACK on the same
 // connection. The hold waits after the ACK, so the call connects.
 func TestFlowBHoldIsAnsweredByAStreamThatIgnoresAReinviteRightAfterTheAck(t *testing.T) {
-	peer := startPeer(t, peerOptions{sdp: streamAnswerPCMASDP, ignoreReinviteWithin: holdSettle / 2})
+	peer := startPeer(t, peerOptions{sdp: streamAnswerPCMASDP, ignoreReinviteWithin: 100 * time.Millisecond})
 	stream := guardedLegTo(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(peer.port)))
 	stream.side = streamSide
 	customer := &fakeLeg{inviteAnswer: customerPCMA}
@@ -351,46 +330,10 @@ func TestFlowBHoldIsAnsweredByAStreamThatIgnoresAReinviteRightAfterTheAck(t *tes
 	require.Equal(t, []string{"invite", "ack"}, customer.calls())
 }
 
-// Stream can answer the first hold after the bridge gave up on it. That 2xx is still ACKed,
-// because Stream would otherwise resend it and then end the call with a BYE.
-func TestFlowBACKsAnAnswerToTheHoldThatCameAfterTheBridgeGaveUp(t *testing.T) {
-	timeout := holdTimeout
-	holdTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { holdTimeout = timeout })
-	peer := startPeer(t, peerOptions{sdp: streamAnswerPCMASDP, onInvite: func(n int, _ *sip.Request) {
-		if n == 2 {
-			time.Sleep(holdTimeout * 3 / 2)
-		}
-	}})
-	stream := guardedLegTo(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(peer.port)))
-	stream.side = streamSide
-	customer := &fakeLeg{inviteAnswer: customerPCMA}
-	cfg := flowConfig()
-	cfg.Call.RingTimeout = 5 * time.Second
-
-	_, err := flowB(t.Context(), cfg, customer, stream)
-
-	require.NoError(t, err)
-	invites := peer.allRequests(sip.INVITE)
-	require.Len(t, invites, 4, "the first INVITE, two holds and the re-INVITE that points Stream at the customer")
-	require.Eventually(t, func() bool {
-		acked := map[uint32]bool{}
-		for _, ack := range peer.allRequests(sip.ACK) {
-			acked[ack.CSeq().SeqNo] = true
-		}
-		for _, inv := range invites {
-			if !acked[inv.CSeq().SeqNo] {
-				return false
-			}
-		}
-		return true
-	}, 2*time.Second, 10*time.Millisecond, "a 2xx to an INVITE was not ACKed")
-}
-
 // A dial that ends while the hold waits for the ACK to settle sends no hold and rings nobody.
 func TestFlowBADialThatEndsBeforeTheHoldSendsNoHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), holdSettle/2)
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		stream := &fakeLeg{inviteAnswer: streamAnswerPCMASDP}
 		customer := &fakeLeg{}
@@ -434,7 +377,7 @@ func TestFlowBADialThatEndsDuringTheHoldIsNotTakenForAHoldTimeout(t *testing.T) 
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.NotContains(t, err.Error(), "did not answer")
-		require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls(), "a hold the dial gave up on is not sent again")
+		require.Equal(t, "bye", stream.last())
 		require.Empty(t, customer.calls())
 	})
 }

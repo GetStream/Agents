@@ -127,7 +127,7 @@ func startProbe(t *testing.T) *probe {
 // guardedUA is what Dial builds for the two legs to send on, the customer's guarded by g.
 func guardedUA(t *testing.T, g guard) (ua userAgents, customer, stream *sipgo.Client) {
 	t.Helper()
-	ua, customer, stream, _, err := newUA(g, newRegistry())
+	ua, customer, stream, _, err := newUA(g)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ua.Close() })
 	return ua, customer, stream
@@ -295,24 +295,20 @@ func guardedLeg(t *testing.T, server *sipServer) *sipLeg {
 // guardedLegTo is guardedLeg to the trunk at addr.
 func guardedLegTo(t *testing.T, addr string) *sipLeg {
 	t.Helper()
-	reg := newRegistry()
-	ua, client, _, _, err := newUA(guard{allow: func(ip netip.Addr) bool { return ip.IsLoopback() }}.withDefaults(), reg)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ua.Close() })
+	_, client, _ := guardedUA(t, guard{allow: func(ip netip.Addr) bool { return ip.IsLoopback() }}.withDefaults())
 
 	host, portText, _ := net.SplitHostPort(addr)
 	port, _ := strconv.Atoi(portText)
 	target := sip.Uri{User: "+15550002222", Host: host, Port: port, UriParams: sip.NewParams()}
 	target.UriParams.Add("transport", "tcp")
-	l := &sipLeg{
+	return &sipLeg{
 		side: customerSide, client: client, ua: &sipgo.DialogUA{Client: client},
 		target: target, transport: "tcp",
-		from: sip.Uri{User: "+15550001111", Host: host},
-		to:   sip.Uri{User: "+15550002222", Host: host},
-		log:  slog.New(slog.DiscardHandler),
+		from:     sip.Uri{User: "+15550001111", Host: host},
+		to:       sip.Uri{User: "+15550002222", Host: host},
+		log:      slog.New(slog.DiscardHandler),
+		onDialog: func(string) {},
 	}
-	l.onDialog = func(id string) { reg.add(id, l) }
-	return l
 }
 
 func TestAGuardedLegCompletesACall(t *testing.T) {

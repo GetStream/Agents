@@ -7,19 +7,18 @@ import (
 
 // fakeLeg records what was asked of it and answers from its fields.
 type fakeLeg struct {
-	inviteAnswer        []byte
-	inviteErr           error
-	inviteBlocks        bool // Invite waits for ctx to end, like a phone nobody picks up
-	reinviteAnswer      []byte
-	reinviteErr         error
-	reinviteErrs        []error // consumed one per Reinvite call; nil entry or past end means reinviteErr
-	reinviteBlocks      bool    // Reinvite waits for ctx to end, like a peer that never answers
-	reinviteBlocksFirst int     // number of Reinvite calls, counted from the first, that wait for ctx to end
-	ackErr              error
-	byeErr              error
-	byeBlocks           bool // Bye waits for ctx to end, like a trunk that does not answer
-	onBye               func(ctx context.Context)
-	state               LegState
+	inviteAnswer   []byte
+	inviteErr      error
+	inviteBlocks   bool // Invite waits for ctx to end, like a phone nobody picks up
+	reinviteAnswer []byte
+	reinviteErr    error
+	reinviteErrs   []error // consumed one per Reinvite call; nil entry or past end means reinviteErr
+	reinviteBlocks bool    // Reinvite waits for ctx to end, like a peer that never answers
+	ackErr         error
+	byeErr         error
+	byeBlocks      bool // Bye waits for ctx to end, like a trunk that does not answer
+	onBye          func(ctx context.Context)
+	state          LegState
 
 	mu         sync.Mutex
 	methods    []string
@@ -51,13 +50,7 @@ func (f *fakeLeg) Ack(_ context.Context, body []byte) error {
 
 func (f *fakeLeg) Reinvite(ctx context.Context, body []byte) ([]byte, error) {
 	f.record("reinvite", body)
-	f.mu.Lock()
-	blocks := f.reinviteBlocks || f.reinvites < f.reinviteBlocksFirst
-	if blocks {
-		f.reinvites++
-	}
-	f.mu.Unlock()
-	if blocks {
+	if f.reinviteBlocks {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}

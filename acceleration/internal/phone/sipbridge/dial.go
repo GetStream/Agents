@@ -36,12 +36,12 @@ func Dial(ctx context.Context, cfg Config) (*Call, error) {
 	}
 	cfg.trunkAddr = preferIPv4(trunkIPs).Unmap()
 
-	reg := newRegistry()
-	ua, customerClient, client, srvs, err := newUA(guard, reg)
+	ua, customerClient, client, srvs, err := newUA(guard)
 	if err != nil {
 		return nil, err
 	}
 
+	reg := newRegistry()
 	customer, stream := newLegs(cfg, customerClient, client, customerURI, streamURI)
 	customer.onDialog = func(id string) { reg.add(id, customer) }
 	stream.onDialog = func(id string) { reg.add(id, stream) }
@@ -96,20 +96,13 @@ func (u userAgents) Close() error {
 
 // newUA builds what the two legs send and receive on. Requests on the customer client pass
 // guard first, and its TCP and TLS connections go only where guard allows. Each server
-// handles what the other side sends back over its leg's connections. A response no
-// transaction waits for any more goes to the leg reg finds for it.
-func newUA(guard guard, reg *registry) (ua userAgents, customerClient, streamClient *sipgo.Client, srvs []*sipgo.Server, err error) {
-	late := sipgo.WithUserAgentTransactionLayerOptions(sip.WithTransactionLayerUnhandledResponseHandler(func(res *sip.Response) {
-		if l, ok := reg.lookup(res); ok {
-			l.ackLate(res)
-		}
-	}))
-	stream, streamClient, streamSrv, err := newLegUA(late)
+// handles what the other side sends back over its leg's connections.
+func newUA(guard guard) (ua userAgents, customerClient, streamClient *sipgo.Client, srvs []*sipgo.Server, err error) {
+	stream, streamClient, streamSrv, err := newLegUA()
 	if err != nil {
 		return userAgents{}, nil, nil, nil, err
 	}
 	customer, customerClient, customerSrv, err := newLegUA(
-		late,
 		sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerTransports(sip.TransportsConfig{
 			TCP: &sip.TransportTCP{DialerCreate: guard.dialer},
 			TLS: &sip.TransportTLS{TransportTCP: &sip.TransportTCP{DialerCreate: guard.dialer}},
@@ -350,8 +343,8 @@ func (r *registry) add(callID string, l *sipLeg) {
 	r.legs[callID] = l
 }
 
-func (r *registry) lookup(msg interface{ CallID() *sip.CallIDHeader }) (*sipLeg, bool) {
-	h := msg.CallID()
+func (r *registry) lookup(req *sip.Request) (*sipLeg, bool) {
+	h := req.CallID()
 	if h == nil {
 		return nil, false
 	}
