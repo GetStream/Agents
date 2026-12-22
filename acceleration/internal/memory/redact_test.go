@@ -38,11 +38,25 @@ func (s *RedactSuite) TestCardsOfThirteenAndOfNineteenDigitsAreRemoved() {
 }
 
 func (s *RedactSuite) TestANumberSaidRightBeforeTheCardLeavesNoneOfTheCard() {
-	s.Equal("pay 6 [card number removed] now", Redact("pay 6 4111 1111 1111 1111 now"))
+	s.Equal("pay [card number removed] now", Redact("pay 6 4111 1111 1111 1111 now"))
 }
 
 func (s *RedactSuite) TestTwoCardsInOneRunAreBothRemoved() {
-	s.Equal("cards [card number removed] [card number removed]", Redact("cards 4222222222222 3782 822463 10005"))
+	s.Equal("cards [card number removed]", Redact("cards 4222222222222 3782 822463 10005"))
+}
+
+func (s *RedactSuite) TestANeighbourThatMakesALongerCardWithPartOfTheCardLeavesNoneOfIt() {
+	s.Equal("[card number removed]", Redact("4111 1111 1111 1111 78701"))
+	s.Equal("[card number removed]", Redact("4111 1111 1111 1111 4222222222226"))
+	s.Equal("[card number removed]", Redact("000006 4111 1111 1111 1111"))
+}
+
+func (s *RedactSuite) TestALongRunOfCardsIsReadInBoundedWork() {
+	said := strings.Repeat("4222222222222 ", 800)
+
+	allocs := testing.AllocsPerRun(1, func() { Redact(said) })
+
+	s.Less(allocs, 20000.0, "searching what is left on either side of each card again grows with the square of the cards")
 }
 
 func (s *RedactSuite) TestALongRunOfDigitGroupsIsReadInBoundedWork() {

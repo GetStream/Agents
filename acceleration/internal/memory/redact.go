@@ -47,51 +47,50 @@ func Redact(text string) string {
 }
 
 // redactCards replaces the card numbers in a run of digit groups, keeping the rest of the run as
-// it was written.
+// it was written. The run may hold more than a card, such as a code said right after it or a
+// number right before it, and a span joining part of the card with its neighbour can pass the
+// Luhn check too, so every group of every span of whole groups that is a card number is removed.
 func redactCards(run string) string {
 	groups := digits.FindAllStringIndex(run, -1)
-	cards := cardsIn(run, groups, 0, len(groups))
-	if len(cards) == 0 {
-		return run
+	card := make([]bool, len(groups))
+	var number []byte
+	for start := range groups {
+		number = number[:0]
+		for end := start; end < len(groups); end++ {
+			number = append(number, run[groups[end][0]:groups[end][1]]...)
+			if len(number) > 19 {
+				break
+			}
+			if len(number) >= 13 && luhn(number) {
+				for in := start; in <= end; in++ {
+					card[in] = true
+				}
+			}
+		}
 	}
+
 	var b strings.Builder
 	last := 0
-	for _, card := range cards {
-		b.WriteString(run[last:groups[card[0]][0]])
+	for at := 0; at < len(groups); at++ {
+		if !card[at] {
+			continue
+		}
+		b.WriteString(run[last:groups[at][0]])
 		b.WriteString(CardRemoved)
-		last = groups[card[1]][1]
+		for at+1 < len(groups) && card[at+1] {
+			at++
+		}
+		last = groups[at][1]
+	}
+	if last == 0 {
+		return run
 	}
 	b.WriteString(run[last:])
 	return b.String()
 }
 
-// cardsIn is the first and last group of each card number in groups[lo:hi], in order. The run
-// may hold more than a card, such as a code said right after it or a number right before it, so
-// the span of whole groups with the most digits that is a card is taken first, then the groups on
-// either side of it are searched the same way.
-func cardsIn(run string, groups [][]int, lo, hi int) [][2]int {
-	best, digitsOfBest := [2]int{-1, -1}, 0
-	for start := lo; start < hi; start++ {
-		var number []byte
-		for end := start; end < hi; end++ {
-			number = append(number, run[groups[end][0]:groups[end][1]]...)
-			if len(number) > 19 {
-				break
-			}
-			if len(number) >= 13 && len(number) > digitsOfBest && luhn(string(number)) {
-				best, digitsOfBest = [2]int{start, end}, len(number)
-			}
-		}
-	}
-	if best[0] < 0 {
-		return nil
-	}
-	cards := append(cardsIn(run, groups, lo, best[0]), best)
-	return append(cards, cardsIn(run, groups, best[1]+1, hi)...)
-}
-
 // luhn reports whether digits pass the Luhn check every card number carries.
-func luhn(digits string) bool {
+func luhn(digits []byte) bool {
 	sum := 0
 	double := false
 	for i := len(digits) - 1; i >= 0; i-- {
