@@ -90,7 +90,7 @@ func (r *ConnectorAuthorizationAttempts) Insert(ctx context.Context, attempt *Co
 
 	if _, err := r.store.global.NewDelete().Model((*ConnectorAuthorizationAttempt)(nil)).
 		Where("customer_id = ?", attempt.CustomerID).
-		Where("expires_at <= now()").
+		ApplyQueryBuilder(attemptExpired).
 		Exec(ctx); err != nil {
 		return fmt.Errorf("store: clean expired authorization attempts: %w", err)
 	}
@@ -188,7 +188,7 @@ func (r *ConnectorAuthorizationAttempts) DeleteExpired(ctx context.Context, cust
 	if _, err := r.store.global.NewDelete().Model((*ConnectorAuthorizationAttempt)(nil)).
 		Where("caa.customer_id = ?", customerID).
 		Where("caa.id = ?", id).
-		Where("caa.expires_at <= now()").
+		ApplyQueryBuilder(attemptExpired).
 		Exec(ctx); err != nil {
 		return fmt.Errorf("store: delete expired authorization attempt: %w", err)
 	}
@@ -198,13 +198,11 @@ func (r *ConnectorAuthorizationAttempts) DeleteExpired(ctx context.Context, cust
 // Prune deletes every expired attempt, with the grants they hold. Insert deletes only the expired attempts of the
 // customer it stores for, so an app that begins no new consent would keep its own for good.
 func (r *ConnectorAuthorizationAttempts) Prune(ctx context.Context) (int64, error) {
-	result, err := r.store.global.NewDelete().Model((*ConnectorAuthorizationAttempt)(nil)).
-		Where("caa.expires_at <= now()").
-		Exec(ctx)
+	removed, err := r.store.deleteInBatches(ctx, r.store.global, "connector_authorization_attempts", attemptExpiredWhere)
 	if err != nil {
-		return 0, fmt.Errorf("store: prune authorization attempts: %w", err)
+		return removed, fmt.Errorf("store: prune authorization attempts: %w", err)
 	}
-	return result.RowsAffected()
+	return removed, nil
 }
 
 // Take deletes a consumed attempt that still holds previous, the blob the caller read.
@@ -274,6 +272,15 @@ func attemptOpen(q bun.QueryBuilder) bun.QueryBuilder {
 // attemptConsumed keeps the attempts that are consumed, unexpired and for a live connection.
 func attemptConsumed(q bun.QueryBuilder) bun.QueryBuilder {
 	return attemptLive(q.Where("caa.consumed_at IS NOT NULL"))
+}
+
+// attemptExpiredWhere is the condition of an attempt whose ten minutes are over, for a delete that names
+// no alias.
+const attemptExpiredWhere = "expires_at <= now()"
+
+// attemptExpired keeps the attempts that have expired, whether consumed or not.
+func attemptExpired(q bun.QueryBuilder) bun.QueryBuilder {
+	return q.Where(attemptExpiredWhere)
 }
 
 func attemptLive(q bun.QueryBuilder) bun.QueryBuilder {

@@ -395,6 +395,29 @@ func (s *StoreSuite) TestAPruneDeletesEveryExpiredAttemptAndKeepsTheLiveOnes() {
 	s.NoError(err, "a live attempt stays")
 }
 
+// A backlog of expired attempts larger than one statement's batch is deleted whole, and the count says so.
+func (s *StoreSuite) TestAPruneDeletesABacklogOfMoreThanOneBatch() {
+	attempts := s.store.ConnectorAuthorizationAttempts
+	s.inSmallBatches()
+	var expired []string
+	for _, state := range []string{"backlog-1", "backlog-2", "backlog-3"} {
+		expired = append(expired, s.consumed(s.connection("acme-app", nil), state).ID)
+	}
+	live := s.consumed(s.connection("acme-app", nil), "backlog-live")
+	for _, id := range expired {
+		s.expire(id)
+	}
+
+	removed, err := attempts.Prune(s.ctx)
+
+	s.Require().NoError(err)
+	s.Equal(int64(3), removed)
+	for _, id := range expired {
+		s.False(s.attemptStored(id), "every expired attempt is gone, not only the first batch")
+	}
+	s.True(s.attemptStored(live.ID))
+}
+
 // A confirmation of an expired consent deletes it, but only its own app's and only once it expired.
 func (s *StoreSuite) TestDeleteExpiredDeletesOnlyTheAppsOwnExpiredAttempt() {
 	attempts := s.store.ConnectorAuthorizationAttempts
