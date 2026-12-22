@@ -274,6 +274,22 @@ func (s *PolicySuite) TestAReservationRedisAnswersLateIsRefusedAndTheFlushDelete
 	s.Empty(s.sharedField(a.Enforcer, id), "the flush deletes what the late reply wrote")
 }
 
+func (s *PolicySuite) TestARenewalForLessThatRedisAnswersLateLeavesTheFirstAmountInRedis() {
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute))
+	proxyA.held.Store(true)
+	s.Require().ErrorIs(a.Reserve(s.owner(), lease, 300_000, time.Minute), ErrSpendCheckUnavailable)
+	s.Require().EqualValues(800_000, pending(a.Enforcer, s.org), "the refused renewal keeps the first")
+	// The late script runs once the proxy lets it through, before anything this router sends after it.
+	proxyA.held.Store(false)
+	holds := a.money.settings.Holds
+	s.Require().NoError(holds.Do(s.ctx, holds.B().Ping().Build()).Error())
+
+	s.Equal("800000", s.sharedField(a.Enforcer, lease), "the late script does not write the smaller amount over the first")
+	s.ErrorIs(b.Reserve(s.owner(), newID(), 600_000, time.Minute), ErrNoCredits, "so the other router still counts 0.80")
+}
+
 func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
 	leases := []uuid.UUID{newID(), newID()}
@@ -417,6 +433,27 @@ func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
 	values, err := holdsScript.Exec(s.ctx, client, []string{key}, []string{"b"}).AsIntSlice()
 	s.Require().NoError(err)
 	s.Equal([]int64{100 + 7_000 + 400 + 700, 6}, values, "a router on the flush alone reads what the script wrote, and the expired field is gone")
+}
+
+func (s *PolicySuite) TestTheReserveScriptNeverLowersThisRoutersFieldForTheId() {
+	client := s.direct()
+	key := holdPrefix + ":{script-" + newID().String() + "}:organization"
+	s.T().Cleanup(func() { _ = client.Do(s.ctx, client.B().Del().Key(key).Build()).Error() })
+	s.Require().NoError(holdsScript.Exec(s.ctx, client, []string{key}, []string{"a", "lease", "7000:60000"}).Error())
+
+	answered, err := reserveScript.Exec(s.ctx, client, []string{key}, []string{"a", "lease", "300:1000", "10000"}).AsIntSlice()
+
+	s.Require().NoError(err)
+	s.Equal([]int64{1, 0}, answered, "the smaller renewal is admitted")
+	value, err := client.Do(s.ctx, client.B().Hget().Key(key).Field("lease:a").Build()).ToString()
+	s.Require().NoError(err)
+	micros, expires, _ := strings.Cut(value, ":")
+	s.Equal("7000", micros, "the field keeps the larger amount")
+	at, err := client.Do(s.ctx, client.B().Time().Build()).AsStrSlice()
+	s.Require().NoError(err)
+	now, _ := strconv.ParseInt(at[0], 10, 64)
+	until, _ := strconv.ParseInt(expires, 10, 64)
+	s.Greater(until, now*1000+30_000, "and the later expiry, as the first was to live a minute")
 }
 
 func (s *PolicySuite) TestAFundedReservationNeverAsksRedis() {
