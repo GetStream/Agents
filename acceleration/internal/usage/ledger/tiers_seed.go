@@ -73,29 +73,32 @@ func seedActor(release string) Actor {
 	return Actor{ID: seedActorID + " " + release}
 }
 
-// seededBy reports whether a start wrote the row last. Only such a row is updated to the tier file.
+// seededBy reports whether updated_by names a start.
 func seededBy(actor string) bool {
 	return actor == seedActorID || strings.HasPrefix(actor, seedActorID+" ")
 }
 
-// TierSync is what a start does with the tier file. A start adds the tiers that have no row and updates the rows it
-// wrote itself. It keeps a row that someone changed through the management API, since a restart must not undo that
-// change, and reports it instead.
+// TierSync is what a start does with the tier file. It adds the tiers that have no row and updates the rows a start
+// wrote. It keeps a row that someone changed through the management API and reports it, since a restart must not undo
+// that change. A row edited in the database directly is kept the same way. A kept row that equals the file again is
+// taken back, so the file manages it from then on.
 type TierSync struct {
-	// Added are the names of the tiers added.
+	// Added lists the names of the tiers that were added.
 	Added []string
-	// Updated are the tiers updated to the tier file.
+	// Updated lists the tiers that were updated to match the tier file.
 	Updated []TierChange
-	// Kept are the tiers that differ from the tier file and were left as they are.
+	// TakenBack lists the names of the tiers that a start did not write last but that equal the tier file.
+	TakenBack []string
+	// Kept lists the tiers that differ from the tier file and were left unchanged.
 	Kept []TierChange
 }
 
 // TierChange is a tier whose row differs from the tier file.
 type TierChange struct {
 	Name string
-	// Settings are the names of the settings that differ, such as fail_mode or limits.channels. They hold no values.
+	// Settings lists the names of the settings that differ, such as fail_mode or limits.channels, without their values.
 	Settings []string
-	// UpdatedBy is who wrote the row last.
+	// UpdatedBy is the row's updated_by.
 	UpdatedBy string
 }
 
@@ -105,9 +108,10 @@ type tierWrite struct {
 	before *Tier
 }
 
-// planTiers compares the tier file, which may be nil, with the rows. The built-in default tier counts only when
-// neither has a default tier, so it never changes a row.
-func planTiers(file *TierFile, rows []Tier) (TierSync, []tierWrite, error) {
+// planTiers compares the tier file (nil means no file) with the rows. It adds the built-in default tier only when
+// neither has a default, so the built-in tier never changes a row. seeded holds, by tier, the row the newest
+// seed_tier audit recorded.
+func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier) (TierSync, []tierWrite, error) {
 	have := make(map[string]Tier, len(rows))
 	for _, row := range rows {
 		have[row.Name] = row
@@ -129,36 +133,55 @@ func planTiers(file *TierFile, rows []Tier) (TierSync, []tierWrite, error) {
 			writes = append(writes, tierWrite{tier: tier})
 			continue
 		}
-		settings, err := differingSettings(tier, row)
+		settings, err := differingSettings(tier, row.Contract())
 		if err != nil {
 			return TierSync{}, nil, err
 		}
-		if len(settings) == 0 {
-			continue
+		owned, err := startWroteLast(row, seeded)
+		if err != nil {
+			return TierSync{}, nil, err
 		}
-		change := TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy}
-		if !seededBy(row.UpdatedBy) {
-			plan.Kept = append(plan.Kept, change)
-			continue
+		switch {
+		case len(settings) == 0 && owned:
+		case len(settings) == 0:
+			plan.TakenBack = append(plan.TakenBack, tier.Name)
+			writes = append(writes, tierWrite{tier: row.Contract(), before: &row})
+		case owned:
+			plan.Updated = append(plan.Updated, TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy})
+			writes = append(writes, tierWrite{tier: tier, before: &row})
+		default:
+			plan.Kept = append(plan.Kept, TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy})
 		}
-		plan.Updated = append(plan.Updated, change)
-		writes = append(writes, tierWrite{tier: tier, before: &row})
 	}
 	return plan, writes, nil
 }
 
-// differingSettings names the settings the row stores differently from the tier. It compares what SetTier would store,
-// so the order of keys in the file never counts.
-func differingSettings(tier usage.Tier, row Tier) ([]string, error) {
+// startWroteLast reports whether a start wrote the row last. updated_by alone cannot tell, since an edit made in the
+// database directly keeps it, so the row must also hold what the newest seed_tier audit of the tier recorded.
+func startWroteLast(row Tier, seeded map[string]Tier) (bool, error) {
+	if !seededBy(row.UpdatedBy) {
+		return false, nil
+	}
+	last, found := seeded[row.Name]
+	if !found {
+		return false, nil
+	}
+	settings, err := differingSettings(last.Contract(), row.Contract())
+	return len(settings) == 0, err
+}
+
+// differingSettings names the settings that b stores differently from a. It compares what SetTier would store, so the
+// order of keys in the file never counts, and it ignores the differences no reader of a setting acts on (compared).
+func differingSettings(a, b usage.Tier) ([]string, error) {
 	var settings []string
-	if tier.FailMode != row.FailMode {
+	if a.FailMode != b.FailMode {
 		settings = append(settings, "fail_mode")
 	}
-	want, err := limitSettings(tier.Limits)
+	want, err := limitSettings(compared(a.Limits))
 	if err != nil {
 		return nil, err
 	}
-	have, err := limitSettings(row.Limits)
+	have, err := limitSettings(compared(b.Limits))
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +200,38 @@ func differingSettings(tier usage.Tier, row Tier) ([]string, error) {
 	return settings, nil
 }
 
-// limitSettings is each setting of the compacted limits as JSON, by name.
+// compared is the limits as the comparison reads them. Every reader of countries and allowed_models only asks whether
+// a value is in the list, so their order is sorted away. A max_request_cost_micros or a spend hard limit of 0 is left
+// out, since every reader of them takes 0 as no limit.
+func compared(limits usage.Limits) usage.Limits {
+	limits = limits.Compact()
+	if cost := limits.MaxRequestCostMicros; cost != nil && *cost == 0 {
+		limits.MaxRequestCostMicros = nil
+	}
+	if spend := limits.SpendHardLimit; spend != nil {
+		limits.SpendHardLimit = &usage.SpendHardLimit{DailyMicros: unlessZero(spend.DailyMicros), MonthlyMicros: unlessZero(spend.MonthlyMicros)}
+	}
+	limits.AllowedModels = slices.Sorted(slices.Values(limits.AllowedModels))
+	if limits.Channels != nil {
+		channels := make(map[string]usage.ChannelLimits, len(limits.Channels))
+		for name, channel := range limits.Channels {
+			channel.Countries = slices.Sorted(slices.Values(channel.Countries))
+			channels[name] = channel
+		}
+		limits.Channels = channels
+	}
+	return limits.Compact()
+}
+
+// unlessZero is the amount, or nil when it is 0.
+func unlessZero(amount *int64) *int64 {
+	if amount != nil && *amount == 0 {
+		return nil
+	}
+	return amount
+}
+
+// limitSettings returns the compacted limits as a map from each setting name to its JSON.
 func limitSettings(limits usage.Limits) (map[string]json.RawMessage, error) {
 	data, err := json.Marshal(limits.Compact())
 	if err != nil {
@@ -190,9 +244,30 @@ func limitSettings(limits usage.Limits) (map[string]json.RawMessage, error) {
 	return settings, nil
 }
 
-// SyncTiers brings the tier rows in line with the tier file, which may be nil, as planTiers decides: it adds the
-// tiers with no row and updates the differing rows it wrote itself. Each write is audited as seeded by the release.
-// Every replica syncs as it starts, one at a time.
+// tierState reads the tier rows and, by tier, the row that the newest seed_tier audit recorded.
+func tierState(ctx context.Context, db bun.IDB) ([]Tier, map[string]Tier, error) {
+	var rows []Tier
+	if err := db.NewSelect().Model(&rows).Scan(ctx); err != nil {
+		return nil, nil, err
+	}
+	var audits []ManageAudit
+	if err := db.NewSelect().Model(&audits).Where("action = ?", ActionSeedTier).Order("id").Scan(ctx); err != nil {
+		return nil, nil, err
+	}
+	seeded := make(map[string]Tier, len(audits))
+	for _, audit := range audits {
+		var row Tier
+		if err := json.Unmarshal(audit.After, &row); err != nil {
+			return nil, nil, fmt.Errorf("audit %d: %w", audit.ID, err)
+		}
+		seeded[row.Name] = row
+	}
+	return rows, seeded, nil
+}
+
+// SyncTiers writes what planTiers decides (a nil file means no file): it adds the tiers with no row and updates the
+// differing rows a start wrote. Each write is audited as seeded by the release. Replicas that start together sync
+// one after another.
 func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) (TierSync, error) {
 	actor := seedActor(release)
 	var plan TierSync
@@ -200,13 +275,12 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 		if err := lockTiers(ctx, tx); err != nil {
 			return err
 		}
-		var rows []Tier
-		if err := tx.NewSelect().Model(&rows).Scan(ctx); err != nil {
+		rows, seeded, err := tierState(ctx, tx)
+		if err != nil {
 			return fmt.Errorf("ledger: sync tiers: %w", err)
 		}
 		var writes []tierWrite
-		var err error
-		if plan, writes, err = planTiers(file, rows); err != nil {
+		if plan, writes, err = planTiers(file, rows, seeded); err != nil {
 			return err
 		}
 		for _, write := range writes {
@@ -232,10 +306,10 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 
 // PlanTierSync is what SyncTiers would do now, writing nothing.
 func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) (TierSync, error) {
-	var rows []Tier
-	if err := l.db.NewSelect().Model(&rows).Scan(ctx); err != nil {
+	rows, seeded, err := tierState(ctx, l.db)
+	if err != nil {
 		return TierSync{}, fmt.Errorf("ledger: plan tier sync: %w", err)
 	}
-	plan, _, err := planTiers(file, rows)
+	plan, _, err := planTiers(file, rows, seeded)
 	return plan, err
 }

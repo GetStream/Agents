@@ -274,8 +274,11 @@ func printTierSync(out io.Writer, plan ledger.TierSync) error {
 	for _, change := range plan.Updated {
 		lines = append(lines, fmt.Sprintf("the next start updates %s to the tier file (differs: %s)", change.Name, strings.Join(change.Settings, ", ")))
 	}
+	if len(plan.TakenBack) > 0 {
+		lines = append(lines, fmt.Sprintf("the next start takes back: %s", strings.Join(plan.TakenBack, ", ")))
+	}
 	for _, change := range plan.Kept {
-		lines = append(lines, fmt.Sprintf("the next start keeps %s, which %s changed through the management API (differs: %s)",
+		lines = append(lines, fmt.Sprintf("the next start keeps %s, which a start did not write last (updated_by: %s; differs: %s)",
 			change.Name, change.UpdatedBy, strings.Join(change.Settings, ", ")))
 	}
 	if len(lines) == 0 {
@@ -294,9 +297,9 @@ func printTierSync(out io.Writer, plan ledger.TierSync) error {
 	return nil
 }
 
-// seedTiers brings the tiers in line with the tier file, and adds the built-in default tier when there is no default.
-// When the database fails it logs, and tries again every tierRetry in the background until it succeeds or ctx is
-// done: the service serves meanwhile, a tier with no row answering the built-in default.
+// seedTiers syncs the tier rows with the tier file and adds the built-in default tier when there is no default.
+// When the database fails it logs and retries every tierRetry until it works or ctx is done. Meanwhile the service
+// serves, and a tier with no row gets the built-in default.
 func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile, logger *slog.Logger, wg *sync.WaitGroup) {
 	attempt := func() bool {
 		// Bounded, so a database that hangs rather than fails does not hold the start.
@@ -315,8 +318,11 @@ func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile
 		for _, change := range synced.Updated {
 			logger.Info("updated a tier to the tier file", "tier", change.Name, "settings", change.Settings)
 		}
+		if len(synced.TakenBack) > 0 {
+			logger.Info("took back tiers that equal the tier file", "tiers", synced.TakenBack)
+		}
 		for _, change := range synced.Kept {
-			logger.Warn("kept a tier that differs from the tier file, since it was changed through the management API",
+			logger.Warn("kept a tier that differs from the tier file, since a start did not write it last",
 				"tier", change.Name, "updated_by", change.UpdatedBy, "settings", change.Settings)
 		}
 		return true

@@ -160,39 +160,49 @@ func (s *ServeSuite) TestTiersSyncDryRunPrintsWhatTheNextStartAdds() {
 	s.Equal("the next start changes no tier\n", after.String())
 }
 
-// driftFromTheDevTiers writes rows that differ from tiers/dev.json: tier-a as an earlier start wrote it, and default as
-// a person set it through the management API. It answers the ledger and the file.
-func (s *ServeSuite) driftFromTheDevTiers() (*ledger.Ledger, *ledger.TierFile) {
+// driftFromTheDevTiers writes a tier file with the tiers of tiers/dev.json and tier-b, and rows that differ from it:
+// tier-a as an earlier start wrote it, default as a person set it through the management API, and tier-b as a person
+// set it to the file's values. It returns the ledger, the file and the file's path.
+func (s *ServeSuite) driftFromTheDevTiers() (*ledger.Ledger, *ledger.TierFile, string) {
 	opened, err := ledger.Open(ledger.Options{DSN: s.dsn})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = opened.Close() })
 	file, err := ledger.ReadTierFile("../../tiers/dev.json")
 	s.Require().NoError(err)
+	tierB := usage.Tier{Name: "tier-b", FailMode: usage.FailOpen, Limits: usage.Limits{LowBalanceMicros: new(int64(5))}}
+	file.Tiers = append(file.Tiers, tierB)
+	data, err := json.Marshal(file)
+	s.Require().NoError(err)
+	path := filepath.Join(s.T().TempDir(), "tiers.json")
+	s.Require().NoError(os.WriteFile(path, data, 0o600))
 	earlier := &ledger.TierFile{Tiers: []usage.Tier{file.Tiers[0], {Name: "tier-a", FailMode: usage.FailClosed}}}
 	_, err = opened.SyncTiers(context.Background(), earlier, "v1")
 	s.Require().NoError(err)
-	_, err = opened.SetTier(context.Background(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen}, ledger.Actor{ID: "staff-1"})
-	s.Require().NoError(err)
-	return opened, file
+	for _, tier := range []usage.Tier{{Name: usage.DefaultTier, FailMode: usage.FailOpen}, tierB} {
+		_, err = opened.SetTier(context.Background(), tier, ledger.Actor{ID: "staff-1"})
+		s.Require().NoError(err)
+	}
+	return opened, file, path
 }
 
 func (s *ServeSuite) TestTiersSyncDryRunPrintsUpdatesAndFailsOnATierTheStartKeeps() {
-	s.driftFromTheDevTiers()
+	_, _, path := s.driftFromTheDevTiers()
 	var out bytes.Buffer
 
 	err := tiers(context.Background(), []string{"sync", "--dry-run"},
-		environment("USAGE_POSTGRES_DSN="+s.dsn, "USAGE_TIERS_FILE=../../tiers/dev.json"), &out)
+		environment("USAGE_POSTGRES_DSN="+s.dsn, "USAGE_TIERS_FILE="+path), &out)
 
 	s.Equal("the next start updates tier-a to the tier file "+
 		"(differs: fail_mode, limits.channels, limits.low_balance_micros, limits.sandbox, limits.spend_hard_limit)\n"+
-		"the next start keeps default, which staff-1 changed through the management API "+
-		"(differs: fail_mode, limits.channels, limits.low_balance_micros, limits.sandbox)\n", out.String())
+		"the next start takes back: tier-b\n"+
+		"the next start keeps default, which a start did not write last "+
+		"(updated_by: staff-1; differs: fail_mode, limits.channels, limits.low_balance_micros, limits.sandbox)\n", out.String())
 	s.EqualError(err, "usage: the next start keeps tiers that differ from the tier file (default). "+
 		"Set them through the management API, or change the tier file to match")
 }
 
 func (s *ServeSuite) TestEveryStartLogsTheTiersItKeepsAndTheFirstTheTiersItUpdates() {
-	opened, file := s.driftFromTheDevTiers()
+	opened, file, _ := s.driftFromTheDevTiers()
 	var first, second bytes.Buffer
 	logger := func(out io.Writer) *slog.Logger {
 		return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
@@ -208,10 +218,11 @@ func (s *ServeSuite) TestEveryStartLogsTheTiersItKeepsAndTheFirstTheTiersItUpdat
 	seedTiers(context.Background(), opened, file, logger(&second), &wg)
 	wg.Wait()
 
-	kept := `level=WARN msg="kept a tier that differs from the tier file, since it was changed through the management API" ` +
+	kept := `level=WARN msg="kept a tier that differs from the tier file, since a start did not write it last" ` +
 		`tier=default updated_by=staff-1 settings="[fail_mode limits.channels limits.low_balance_micros limits.sandbox]"` + "\n"
 	s.Equal(`level=INFO msg="updated a tier to the tier file" tier=tier-a `+
-		`settings="[fail_mode limits.channels limits.low_balance_micros limits.sandbox limits.spend_hard_limit]"`+"\n"+kept, first.String())
+		`settings="[fail_mode limits.channels limits.low_balance_micros limits.sandbox limits.spend_hard_limit]"`+"\n"+
+		`level=INFO msg="took back tiers that equal the tier file" tiers=[tier-b]`+"\n"+kept, first.String())
 	s.Equal(kept, second.String())
 	tier, found, err := opened.Tier(context.Background(), "tier-a")
 	s.Require().NoError(err)

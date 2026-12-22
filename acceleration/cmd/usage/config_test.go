@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 )
 
 func environment(variables ...string) func() []string {
@@ -69,4 +71,13 @@ func TestTiersSyncOnlyRunsDry(t *testing.T) {
 	err := tiers(context.Background(), []string{"sync"}, environment("USAGE_POSTGRES_DSN=postgres://usage"), &bytes.Buffer{})
 
 	require.EqualError(t, err, "usage: tiers sync takes --dry-run: the service syncs the tiers itself as it starts")
+}
+
+func TestTiersSyncDryRunSucceedsWhenTheStartOnlyTakesTiersBack(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printTierSync(&out, ledger.TierSync{TakenBack: []string{"tier-b", "tier-c"}})
+
+	require.NoError(t, err)
+	require.Equal(t, "the next start takes back: tier-b, tier-c\n", out.String())
 }
