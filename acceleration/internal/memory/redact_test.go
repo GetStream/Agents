@@ -137,6 +137,31 @@ func (s *RedactSuite) TestADateFarFromTheCardInTheSameMessageStays() {
 		Redact("Card 4111 1111 1111 1111. Separately, the delivery was booked for 09/29."))
 }
 
+func (s *RedactSuite) TestADateJustBeforeTheReachOfAnExpiryWordStays() {
+	said := "Our delivery is 09/29, as I told you last week; it expires soon"
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestAnExpiryWordBeforeACardStillTakesTheDateBesideIt() {
+	s.Equal("expires [expiry removed]; and the card on file is [card number removed]",
+		Redact("expires 09/29; and the card on file is 4111 1111 1111 1111"))
+}
+
+func (s *RedactSuite) TestRedactingAgainChangesNothing() {
+	once := Redact("4111 1111 1111 1111 expires 09/29 CVC card 42 09/29 09/29")
+
+	s.Equal("[card number removed] expires [expiry removed] CVC card 42 [expiry removed] 09/29", once)
+	s.Equal(once, Redact(once), "a moved memory is redacted again, and a date it kept must stay")
+}
+
+func (s *RedactSuite) TestALongRunOfExpiriesIsReadInBoundedWork() {
+	said := strings.Repeat("expires 01/01 ", 2000)
+
+	allocs := testing.AllocsPerRun(1, func() { Redact(said) })
+
+	s.Less(allocs, 100000.0, "looking for the card or the word again for each date grows with the square of the dates")
+}
+
 func (s *RedactSuite) TestTextWithoutCardDataIsUnchanged() {
 	said := "I moved to Austin in 2021 and my postcode is 78701; ticket #4521 is still open."
 	s.Equal(said, Redact(said))

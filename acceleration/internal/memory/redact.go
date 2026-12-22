@@ -2,6 +2,8 @@ package memory
 
 import (
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -109,10 +111,13 @@ func luhn(digits []byte) bool {
 
 // redactExpiries replaces the dates that sit near a removed card number or an expiry word.
 func redactExpiries(text string) string {
+	anchors := expiryAnchors(text)
 	var b strings.Builder
 	last := 0
 	for _, at := range expiryDate.FindAllStringIndex(text, -1) {
-		if !nearCard(text, at[0], at[1]) {
+		from, to := at[0]-expiryReach, at[1]+expiryReach
+		next := sort.Search(len(anchors), func(i int) bool { return anchors[i][1] > from })
+		if next == len(anchors) || anchors[next][0] >= to {
 			continue
 		}
 		b.WriteString(text[last:at[0]])
@@ -126,16 +131,16 @@ func redactExpiries(text string) string {
 	return b.String()
 }
 
-// nearCard reports whether a card number was removed, or an expiry word said, within
-// expiryReach of text[from:to].
-func nearCard(text string, from, to int) bool {
-	from, to = from-expiryReach, to+expiryReach
-	for _, words := range [][][]int{cardRemoved.FindAllStringIndex(text, -1), expiryWord.FindAllStringIndex(text, -1)} {
-		for _, at := range words {
-			if at[0] < to && at[1] > from {
-				return true
-			}
+// expiryAnchors are where text holds a removed card number or an expiry word, in order. The word
+// inside an expiry's own placeholder is not one, so text redacted again loses no other date.
+func expiryAnchors(text string) [][]int {
+	anchors := cardRemoved.FindAllStringIndex(text, -1)
+	for _, at := range expiryWord.FindAllStringIndex(text, -1) {
+		if at[0] > 0 && strings.HasPrefix(text[at[0]-1:], ExpiryRemoved) {
+			continue
 		}
+		anchors = append(anchors, at)
 	}
-	return false
+	slices.SortFunc(anchors, func(a, b []int) int { return a[0] - b[0] })
+	return anchors
 }
