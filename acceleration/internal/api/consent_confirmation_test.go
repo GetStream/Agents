@@ -856,6 +856,109 @@ func (s *ChatLoginsSuite) assertUnforcedDeleteRefusedWhenReadFails(read string) 
 	s.Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector), "the connector is still there to delete")
 }
 
+// A consent that holds its grant while the delete waits for the connector's OAuth client lock is read again under
+// the lock, so its grant is revoked with the others.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteRevokesAGrantHeldWhileItWaitsForTheLock() {
+	connector, connection, before := s.heldOnDeletedConnection()
+	consent := s.attemptIDsOn(connection)[0]
+	s.setConsumed(consent, false)
+
+	status := s.deleteConnectorUnforcedWhileLocked(connector, func() { s.setConsumed(consent, true) })
+
+	s.Equal(http.StatusNoContent, status)
+	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(connection))
+}
+
+// A binding that appears while the delete waits for the lock refuses the delete, and the delete revokes nothing.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatABindingRefusesUnderTheLockRevokesNothing() {
+	connector, connection, before := s.heldOnDeletedConnection()
+
+	status := s.deleteConnectorUnforcedWhileLocked(connector, s.restoreConfigs)
+
+	s.Equal(http.StatusConflict, status)
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(2, s.attemptsOn(connection))
+}
+
+// A delete that cannot take the connector's OAuth client lock in time answers as a forced delete does, and changes
+// nothing.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotTakeTheLockInTimeChangesNothing() {
+	connector, connection, before := s.heldOnDeletedConnection()
+	s.boundForcedDelete(300 * time.Millisecond)
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+
+	status, body := s.serverClient.call(http.MethodDelete, "/v1/agents/connectors/"+connector, nil)
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(string(body), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(2, s.attemptsOn(connection))
+	release()
+	s.Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector), "the connector is still there to delete")
+}
+
+// The held consents went while the delete waited, so it has no grant to revoke, and a caller who hangs up still stops
+// it, as before.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteWhoseHeldConsentsWentWhileItWaitedStopsWhenItsCallerHangsUp() {
+	connector, connection, before := s.heldOnDeletedConnection()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.hangUpAfterQuery(consentsOfAConnector, func() {
+		for _, consent := range s.attemptIDsOn(connection) {
+			s.setConsumed(consent, false)
+		}
+		s.hangUpAfterQuery(connectorBindings, cancel)
+	})
+	request := httptest.NewRequestWithContext(ctx, http.MethodDelete,
+		s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/connectors/"+connector), nil)
+	request.Header = s.serverClient.header.Clone()
+
+	s.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), request)
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil), "the connector stays")
+}
+
+// deleteConnectorUnforcedWhileLocked asks for the delete of connector while the test holds the connector's OAuth
+// client lock. Once the delete has read the connector's consents, it runs meanwhile, then lets the lock go. It returns
+// the delete's status.
+func (s *ChatLoginsSuite) deleteConnectorUnforcedWhileLocked(connector string, meanwhile func()) int {
+	release := s.holdOAuthClientLock(connector)
+	defer release()
+	read := make(chan struct{})
+	s.hangUpAfterQuery(consentsOfAConnector, func() { close(read) })
+	answered := make(chan int, 1)
+	go func() { answered <- s.deleteConnectorUnforced(connector) }()
+	awaitWithin(s, read, "the delete did not read the connector's consents")
+	meanwhile()
+	release()
+	return awaitWithin(s, answered, "the delete did not answer")
+}
+
+// attemptIDsOn are the ids of the consents of connection, oldest first.
+func (s *ChatLoginsSuite) attemptIDsOn(connection string) []string {
+	var ids []string
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Table("connector_authorization_attempts").Column("id").
+		Where("connection_id = ?", connection).OrderExpr("created_at, id").Scan(context.Background(), &ids))
+	return ids
+}
+
+// setConsumed marks the consent as used, as its callback does, or as not used yet.
+func (s *ChatLoginsSuite) setConsumed(consent string, used bool) {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_authorization_attempts SET consumed_at = CASE WHEN ? THEN now() END WHERE id = ?", used, consent)
+	s.Require().NoError(err)
+}
+
+// restoreConfigs undoes deleteConfigs, so the configs bind the app's connectors again.
+func (s *ChatLoginsSuite) restoreConfigs() {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE agent_configs SET deleted_at = NULL WHERE customer_id = ?", s.customerID())
+	s.Require().NoError(err)
+}
+
 // The hourly prune revokes the grant that an expired consent held, then deletes the consent.
 func (s *ChatLoginsSuite) TestThePruneRevokesTheGrantAnExpiredConsentHeld() {
 	_, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)

@@ -852,17 +852,14 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	var revoked []store.ConnectorConnection
 	var held map[string]core.CredentialState
 	var err error
+	// The lock wait and grant reads share one deadline so all pre-revoke work stays within
+	// forcedDeleteBudget. It is set when the delete waits for the lock.
+	var deadline time.Time
+	var innerErr error
+	// locked is the part of the delete that runs under the exclusive OAuth client lock.
+	var locked func() error
 	if request.Force && strings.HasPrefix(request.ID, store.CustomPrefix) {
-		// The lock wait and grant reads share one deadline so all pre-revoke work stays within
-		// forcedDeleteBudget.
-		deadline := time.Now().Add(s.forcedDeleteBudget())
-		lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
-		defer cancelLock()
-		var innerErr error
-		// We hold the exclusive OAuth client lock so active customer-client imports and consents
-		// on customer clients or revoke_on_delete custom connectors finish before we list grants.
-		// New matching imports and consents wait until the delete ends.
-		err = s.store.ConnectorOAuthClients.WithOAuthClientLock(lockCtx, customerID, request.ID, func() error {
+		locked = func() error {
 			detached := context.WithoutCancel(ctx)
 			reads, cancelReads := context.WithDeadline(detached, deadline)
 			defer cancelReads()
@@ -907,7 +904,44 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 			}
 			deleted, innerErr = s.store.ConnectorDefinitions.Delete(deleteCtx, customerID, request.ID, true)
 			return nil
-		})
+		}
+	} else if strings.HasPrefix(request.ID, store.CustomPrefix) {
+		// The delete removes the definitions that a revoke reads, and the prune could not revoke the grants that the
+		// consents of the connector's deleted connections hold without them, so the delete revokes them first. With no
+		// such grant it takes no lock, as before.
+		if unstored, _ := s.unconfirmedGrantsOf(ctx, customerID, request.ID); len(unstored) > 0 {
+			locked = func() error {
+				// A consent that held its grant while the delete waited for the lock is read again here, and so is a
+				// use that appeared meanwhile.
+				unstored, consents := s.unconfirmedGrantsOf(ctx, customerID, request.ID)
+				inUse, useErr := s.store.ConnectorDefinitions.InUse(ctx, customerID, request.ID)
+				if useErr != nil {
+					innerErr = useErr
+					return nil
+				}
+				deleteCtx := ctx
+				// A delete that its uses refuse revokes nothing.
+				if !inUse && len(unstored) > 0 {
+					ctx = context.WithoutCancel(ctx)
+					s.revokeGrants(ctx, nil, nil, afterConnectorDelete, unstored...)
+					s.deleteEndedConsents(ctx, customerID, request.ID, consents)
+					var cancelDelete context.CancelFunc
+					deleteCtx, cancelDelete = context.WithTimeout(ctx, s.forcedDeleteBudget())
+					defer cancelDelete()
+				}
+				deleted, innerErr = s.store.ConnectorDefinitions.Delete(deleteCtx, customerID, request.ID, false)
+				return nil
+			}
+		}
+	}
+	if locked != nil {
+		deadline = time.Now().Add(s.forcedDeleteBudget())
+		lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
+		defer cancelLock()
+		// We hold the exclusive OAuth client lock so active customer-client imports and consents
+		// on customer clients or revoke_on_delete custom connectors finish before we list grants.
+		// New matching imports and consents wait until the delete ends.
+		err = s.store.ConnectorOAuthClients.WithOAuthClientLock(lockCtx, customerID, request.ID, locked)
 		if err != nil {
 			if endErr := contextEnded(ctx); endErr != nil {
 				return nil, endErr
@@ -920,27 +954,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 		}
 		err = innerErr
 	} else {
-		deleteCtx := ctx
-		if strings.HasPrefix(request.ID, store.CustomPrefix) {
-			// The delete removes the definitions that a revoke reads, and the prune could not revoke the grants that the
-			// consents of the connector's deleted connections hold without them, so the delete revokes them first.
-			if unstored, consents := s.unconfirmedGrantsOf(ctx, customerID, request.ID); len(unstored) > 0 {
-				inUse, useErr := s.store.ConnectorDefinitions.InUse(ctx, customerID, request.ID)
-				if useErr != nil {
-					return nil, useErr
-				}
-				// A delete that its uses refuse revokes nothing.
-				if !inUse {
-					ctx = context.WithoutCancel(ctx)
-					s.revokeGrants(ctx, nil, nil, afterConnectorDelete, unstored...)
-					s.deleteEndedConsents(ctx, customerID, request.ID, consents)
-					var cancelDelete context.CancelFunc
-					deleteCtx, cancelDelete = context.WithTimeout(ctx, s.forcedDeleteBudget())
-					defer cancelDelete()
-				}
-			}
-		}
-		deleted, err = s.store.ConnectorDefinitions.Delete(deleteCtx, customerID, request.ID, false)
+		deleted, err = s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, false)
 	}
 	if err != nil {
 		// The connections stay, so each one whose grant was just revoked must say so.
