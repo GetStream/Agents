@@ -26,7 +26,14 @@ const (
 	transferred        = "sip-" + transferredNumber
 	transferredSession = "human-1"
 	// The person of a second transfer.
-	secondNumber = "+15125550126"
+	secondNumber  = "+15125550126"
+	secondSession = "human-2"
+)
+
+// The agent, and the person of a second transfer, as Stream lists them in a call.
+var (
+	agentIn  = chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"}
+	secondIn = chattest.Participant{UserID: "sip-" + secondNumber, UserSessionID: secondSession}
 )
 
 // cold returns a placed call after a cold transfer: the agent has left, and the person who
@@ -113,7 +120,7 @@ func (s *MeteringSuite) TestACallWithItsAgentLeftInItIsNotEnded() {
 	placed := s.cold()
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
 		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
-		chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"})
+		agentIn)
 
 	s.left(placed.CallType, placed.CallID, personSession)
 
@@ -172,10 +179,10 @@ func (s *MeteringSuite) TestAUserWithAPhonesIDButNoLegKeepsTheCall() {
 func (s *MeteringSuite) TestACallWithTwoPhonesLeftIsNotEnded() {
 	placed := s.cold()
 	s.transfer(placed.CallID, secondNumber)
-	s.joined(placed.CallType, placed.CallID, "human-2", secondNumber)
+	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
 		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
-		chattest.Participant{UserID: "sip-" + secondNumber, UserSessionID: "human-2"})
+		secondIn)
 
 	s.left(placed.CallType, placed.CallID, personSession)
 
@@ -249,7 +256,7 @@ func (s *MeteringSuite) agentLeavesLast() (Placed, chan<- time.Time) {
 	waits := s.agentWaits()
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
 		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
-		chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"})
+		agentIn)
 	s.left(placed.CallType, placed.CallID, personSession)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
 		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
@@ -321,14 +328,23 @@ func (s *MeteringSuite) TestALeaveFromAVideoCallAsksStreamNothing() {
 
 	s.otherLeft(defaultCallType, callID)
 
-	s.Never(func() bool {
-		for _, request := range s.deployment.Requests(s.deployment.Key) {
-			if strings.Contains(request.Path, callID) {
-				return true
-			}
+	s.asksNoMore(callID, 0)
+}
+
+// asked is how many requests about a call Stream got.
+func (s *MeteringSuite) asked(callID string) int {
+	asked := 0
+	for _, request := range s.deployment.Requests(s.deployment.Key) {
+		if strings.Contains(request.Path, callID) {
+			asked++
 		}
-		return false
-	}, 300*time.Millisecond, 10*time.Millisecond)
+	}
+	return asked
+}
+
+// asksNoMore checks, over a bounded time, that Stream got exactly want requests about a call.
+func (s *MeteringSuite) asksNoMore(callID string, want int) {
+	s.Never(func() bool { return s.asked(callID) != want }, 300*time.Millisecond, 10*time.Millisecond)
 }
 
 func (s *MeteringSuite) TestALeaveInARouterWithNoDatabaseStartsNoCheck() {
@@ -342,14 +358,13 @@ func (s *MeteringSuite) TestALeaveInARouterWithNoDatabaseStartsNoCheck() {
 func (s *MeteringSuite) TestAPhoneThatLeftEarlierDoesNotKeepTheCall() {
 	placed := s.cold()
 	s.transfer(placed.CallID, secondNumber)
-	s.joined(placed.CallType, placed.CallID, "human-2", secondNumber)
-	last := chattest.Participant{UserID: "sip-" + secondNumber, UserSessionID: "human-2"}
+	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession}, last)
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession}, secondIn)
 	s.left(placed.CallType, placed.CallID, personSession)
 	s.notEnded(placed.CallType, placed.CallID)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: person, UserSessionID: personSession}, last)
+		chattest.Participant{UserID: person, UserSessionID: personSession}, secondIn)
 
 	s.left(placed.CallType, placed.CallID, transferredSession)
 
@@ -527,11 +542,49 @@ func (s *MeteringSuite) TestTheCallEndsWhenATransfersLegOpensAlreadyEnded() {
 	call := s.inAnAppOfItsOwn()
 	s.joins(call, transferredSession, transferredNumber)
 	s.leaves(call, transferredSession)
-	s.joins(call, "human-2", secondNumber)
-	s.leaves(call, "human-2")
+	s.joins(call, secondSession, secondNumber)
+	s.leaves(call, secondSession)
 	call.app.PutCallParticipants(call.CallType, call.CallID, chattest.Participant{UserID: person, UserSessionID: personSession})
 
 	s.transfers(call, secondNumber)
 
 	s.True(s.endedIn(call.app))
+}
+
+// secondTry is a call whose first transfer nobody answered. The person of the second one, dialled
+// after since, is in the call, the caller has left, and the agent leaves last.
+func (s *MeteringSuite) secondTry(since time.Duration) Placed {
+	s.service.agentJoinTimeout = 0
+	placed := s.place()
+	s.answered(placed.CallType, placed.CallID, personSession)
+	s.transfer(placed.CallID, secondNumber)
+	s.clock.advance(since)
+	s.transfer(placed.CallID, transferredNumber)
+	s.joined(placed.CallType, placed.CallID, transferredSession, transferredNumber)
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
+		agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+	s.noWait()
+	return placed
+}
+
+func (s *MeteringSuite) TestAnUnansweredTransferDoesNotKeepTheCallOnceItCannotRing() {
+	placed := s.secondTry(2 * time.Minute)
+
+	s.otherLeft(placed.CallType, placed.CallID)
+
+	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
+}
+
+func (s *MeteringSuite) TestATransferThatCanStillRingKeepsTheCall() {
+	placed := s.secondTry(2*time.Minute - time.Second)
+	before := s.asked(placed.CallID)
+
+	s.otherLeft(placed.CallType, placed.CallID)
+
+	s.asksNoMore(placed.CallID, before)
+	s.notEnded(placed.CallType, placed.CallID)
 }

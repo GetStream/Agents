@@ -86,7 +86,7 @@ func (s *MeteringSuite) TestACallAnsweredWithNoAgentInItIsEndedAfterTheWait() {
 func (s *MeteringSuite) TestACallWhoseAgentLeftBeforeTheAnswerIsEndedAfterTheWait() {
 	waits := s.agentWaits()
 	placed := s.place()
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID, chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"})
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID, agentIn)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID, chattest.Participant{UserID: person, UserSessionID: personSession})
 
 	s.answered(placed.CallType, placed.CallID, personSession)
@@ -104,7 +104,7 @@ func (s *MeteringSuite) TestAnAgentThatJoinsWithinTheWaitKeepsTheCall() {
 	s.answered(placed.CallType, placed.CallID, personSession)
 
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: person, UserSessionID: personSession}, chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"})
+		chattest.Participant{UserID: person, UserSessionID: personSession}, agentIn)
 	s.waitEnds(waits)
 
 	s.checked("DEBUG", someoneElse)
@@ -128,7 +128,7 @@ func (s *MeteringSuite) keptWith(other chattest.Participant) {
 }
 
 func (s *MeteringSuite) TestACallWithARouterAgentInItContinues() {
-	s.keptWith(chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"})
+	s.keptWith(agentIn)
 }
 
 func (s *MeteringSuite) TestACallWithAnAppUserInItContinues() {

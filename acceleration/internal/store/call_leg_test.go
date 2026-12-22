@@ -1454,7 +1454,7 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 		s.Require().True(opened)
 	}
 	left := func(scope AppScope, callID string) string {
-		leg, found, err := s.store.CallLegs.LeftBehind(s.ctx, scope, "default", callID)
+		leg, found, err := s.store.CallLegs.LeftBehind(s.ctx, scope, "default", callID, s.base.Add(-2*time.Minute))
 		s.Require().NoError(err)
 		if !found {
 			return ""
@@ -1489,6 +1489,27 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 	open("rings", Inbound, "caller-4", s.base, nil)
 	open("rings", Outbound, "", s.base, nil)
 	s.Empty(left(scope, "rings"), "a second transfer still rings")
+
+	window := s.base.Add(-2 * time.Minute)
+	open("rang-out", Outbound, "caller-12", window, &later)
+	open("rang-out", Outbound, "", window, nil)
+	open("rang-out", Outbound, "human-12", s.base, nil)
+	s.Equal("human-12", left(scope, "rang-out"), "nobody answered the first transfer")
+
+	open("can-ring", Outbound, "caller-13", window, &later)
+	open("can-ring", Outbound, "", window.Add(time.Microsecond), nil)
+	open("can-ring", Outbound, "human-13", s.base, nil)
+	s.Empty(left(scope, "can-ring"), "the first transfer can still ring")
+
+	open("long-talk", Outbound, "caller-9", window.Add(-time.Hour), &later)
+	open("long-talk", Outbound, "human-9", window.Add(-time.Hour), nil)
+	s.Equal("human-9", left(scope, "long-talk"), "a phone that joined counts however long ago it was dialled")
+	open("long-talk", Outbound, "human-10", s.base, nil)
+	s.Empty(left(scope, "long-talk"), "two phones are still in the call")
+
+	open("nobody", Outbound, "caller-11", window, &later)
+	open("nobody", Outbound, "", window, nil)
+	s.Empty(left(scope, "nobody"), "no phone is left to check")
 
 	open("earlier", Outbound, "person-5", before.Add(-time.Minute), &before)
 	open("earlier", Outbound, "person-6", s.base, nil)

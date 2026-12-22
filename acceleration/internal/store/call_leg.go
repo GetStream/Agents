@@ -479,13 +479,13 @@ func (r *CallLegs) OfParticipants(ctx context.Context, scope AppScope, callType,
 	return legs, nil
 }
 
-// LeftBehind returns the only open leg of a call after a transfer, once another phone has left. A leg
-// that still rings is open too, so a call that still waits for a person is not found.
-func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, callID string) (CallLeg, bool, error) {
+// LeftBehind returns the only leg of a call after a transfer that is up or ringing, once another phone
+// has left. A leg nobody answered stops counting as ringing at ringingSince, as in CountOpen.
+func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, callID string, ringingSince time.Time) (CallLeg, bool, error) {
 	var open []CallLeg
 	err := r.store.shard.NewSelect().Model(&open).
 		Where("call_type = ?", callType).Where("call_id = ?", callID).
-		Where("ended_at IS NULL").ApplyQueryBuilder(scope.where).Scan(ctx)
+		Where("ended_at IS NULL").WhereGroup(" AND ", upOrRinging(ringingSince)).ApplyQueryBuilder(scope.where).Scan(ctx)
 	if err != nil {
 		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: open legs of a call: %w", err))
 	}
@@ -592,12 +592,17 @@ func countOpen(ctx context.Context, db bun.IDB, organizationID string, ringingSi
 		ColumnExpr("count(*) AS total").
 		ColumnExpr("count(*) FILTER (WHERE call_type = ? AND call_id = ?) AS in_call", callType, callID).
 		Where("organization_id = ?", organizationID).Where("ended_at IS NULL").
-		WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
-			return q.Where("started_at IS NOT NULL").WhereOr("dialed_at > ?", ringingSince.UTC()).
-				WhereOr("placed_at > ?", ringingSince.UTC())
-		}).
+		WhereGroup(" AND ", upOrRinging(ringingSince)).
 		Scan(ctx, &found)
 	return found, err
+}
+
+// upOrRinging selects, of the open legs, those whose phone joined or can still ring.
+func upOrRinging(ringingSince time.Time) func(*bun.SelectQuery) *bun.SelectQuery {
+	return func(q *bun.SelectQuery) *bun.SelectQuery {
+		return q.Where("started_at IS NOT NULL").WhereOr("dialed_at > ?", ringingSince.UTC()).
+			WhereOr("placed_at > ?", ringingSince.UTC())
+	}
 }
 
 // Sweep ends the legs of this shard open longer than longest at now: one whose phone

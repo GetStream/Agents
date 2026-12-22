@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -26,7 +27,7 @@ func (s *Service) OtherLeft(ctx context.Context, scope store.AppScope, callType,
 	if s.store == nil {
 		return nil
 	}
-	leg, found, err := s.store.CallLegs.LeftBehind(ctx, scope, callType, callID)
+	leg, found, err := s.store.CallLegs.LeftBehind(ctx, scope, callType, callID, s.now().Add(-dlc.RingWindow))
 	if err != nil || !found {
 		return err
 	}
