@@ -55,8 +55,8 @@ func (s *SourceSuite) TestAnApprovalComparesTheDescriptionWithTheConnectionsValu
 	masked := core.ToolApproval{Digests: []string{approved}, Masks: []string{"U0ALICE", "{metadata.user_id}"}}
 	unmasked := core.ToolApproval{Digests: []string{approved}}
 
-	s.True(Approved(s.listed("whoami"), masked))
-	s.False(Approved(s.listed("whoami"), unmasked))
+	s.True(masked.Approves(s.listed("whoami")))
+	s.False(unmasked.Approves(s.listed("whoami")))
 	s.Equal([]string{"crm__whoami"}, s.offeredWith(core.ToolGrant{Name: "whoami", SchemaDigest: otherDigest, Approval: masked}))
 	s.Empty(s.offeredWith(core.ToolGrant{Name: "whoami", SchemaDigest: otherDigest, Approval: unmasked}))
 }

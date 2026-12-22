@@ -6,8 +6,6 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,8 +155,8 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 		if err != nil {
 			continue
 		}
-		if spec := (core.ToolSpec{Name: tool.Name, Description: tool.Description, InputSchema: schema}); digest != grant.SchemaDigest && !Approved(spec, grant.Approval) {
-			if masked, err := MaskedDigest(spec, grant.Approval); err == nil && len(grant.Approval.Masks) > 0 {
+		if spec := (core.ToolSpec{Name: tool.Name, Description: tool.Description, InputSchema: schema}); digest != grant.SchemaDigest && !grant.Approval.Approves(spec) {
+			if masked, err := grant.Approval.MaskedDigest(spec); err == nil && len(grant.Approval.Masks) > 0 {
 				set.maskedDigests[tool.Name] = masked
 			}
 			continue
@@ -174,35 +172,9 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 	return set, nil
 }
 
-// ToolSchemaDigest is the SHA-256, in hex, of the JSON of a tool's name, description and input
-// schema: everything the model is shown. encoding/json writes map keys sorted, so the same
-// schema has the same digest whatever order the server sent it in. The prototype's
-// (internal/mcp/mcp.go:166-178 at cf62af0d).
+// ToolSchemaDigest is core.MCPToolDigest of tool: the digest a grant pins.
 func ToolSchemaDigest(tool *mcp.Tool) (string, error) {
-	data, err := json.Marshal(struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		InputSchema any    `json:"input_schema"`
-	}{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
-	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("the input schema of the MCP tool %q is not valid JSON", tool.Name))
-	}
-	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:]), nil
-}
-
-// Approved reports whether Stream approved spec as the provider lists it now: its digest, with
-// approval's masks applied to its description, is one of approval's digests.
-func Approved(spec core.ToolSpec, approval core.ToolApproval) bool {
-	digest, err := MaskedDigest(spec, approval)
-	return err == nil && slices.Contains(approval.Digests, digest)
-}
-
-// MaskedDigest is the digest of spec with approval's masks applied to its description: what an
-// approved digest is compared with, and so what Stream approves.
-func MaskedDigest(spec core.ToolSpec, approval core.ToolApproval) (string, error) {
-	description := strings.NewReplacer(approval.Masks...).Replace(spec.Description)
-	return ToolSchemaDigest(&mcp.Tool{Name: spec.Name, Description: description, InputSchema: spec.InputSchema})
+	return core.MCPToolDigest(tool.Name, tool.Description, tool.InputSchema)
 }
 
 // callClient is the connection's client for an opened Toolset: the same client, with a

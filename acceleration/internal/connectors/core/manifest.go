@@ -2,7 +2,9 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -557,6 +559,36 @@ func (m Manifest) Approval(name string, metadata map[string]string) ToolApproval
 		}
 	}
 	return approval
+}
+
+// Approves reports whether spec, as the provider lists it now, is one that a approves: its digest,
+// with a's masks applied to its description, is one of a's digests.
+func (a ToolApproval) Approves(spec ToolSpec) bool {
+	digest, err := a.MaskedDigest(spec)
+	return err == nil && slices.Contains(a.Digests, digest)
+}
+
+// MaskedDigest is the digest of spec with a's masks applied to its description: what an approved
+// digest is compared with, and so what Stream approves.
+func (a ToolApproval) MaskedDigest(spec ToolSpec) (string, error) {
+	return MCPToolDigest(spec.Name, strings.NewReplacer(a.Masks...).Replace(spec.Description), spec.InputSchema)
+}
+
+// MCPToolDigest is the SHA-256, in hex, of the JSON of an MCP tool's name, description and input
+// schema: everything the model is shown. encoding/json writes map keys sorted, so the same
+// schema has the same digest whatever order the server sent it in. The prototype's
+// (internal/mcp/mcp.go:166-178 at cf62af0d).
+func MCPToolDigest(name, description string, inputSchema any) (string, error) {
+	data, err := json.Marshal(struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		InputSchema any    `json:"input_schema"`
+	}{Name: name, Description: description, InputSchema: inputSchema})
+	if err != nil {
+		return "", stack.Wrap(fmt.Errorf("the input schema of the MCP tool %q is not valid JSON", name))
+	}
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // SourceKindMCP is the tool_sources[].kind of the mcp source.

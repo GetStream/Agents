@@ -1,6 +1,10 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/stretchr/testify/require"
+)
 
 // approvedDigest and otherDigest are SHA-256 digests in lowercase hex that no test tool has.
 const (
@@ -137,4 +141,93 @@ func (s *ManifestSuite) TestAToolRuleThatNamesAnHTTPToolAndApprovesNothingIsAcce
 	_, err := ParseManifest(beside("      - name: postit\n        needs_scopes: [chat:write]\n"))
 
 	s.NoError(err)
+}
+
+// whoami is a tool whose description holds the signed-in user's id, as the provider lists it.
+func whoami() ToolSpec {
+	return ToolSpec{Name: "whoami", Description: "Says who you are. Your user_id is U0ALICE.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"verbose": map[string]any{"type": "boolean"}}}}
+}
+
+// digestWithMaskedID is the digest of whoami as Stream approves it, with the placeholder in
+// place of the id.
+func digestWithMaskedID(t require.TestingT) string {
+	spec := whoami()
+	digest, err := MCPToolDigest(spec.Name, "Says who you are. Your user_id is {metadata.user_id}.", spec.InputSchema)
+	require.NoError(t, err)
+	return digest
+}
+
+// The digest of an MCP tool is the SHA-256 of the JSON of its name, description and input schema,
+// in that order and with sorted keys. The expected value is that JSON hashed outside Go:
+// printf '%s' '{"name":"echo","description":"Says hi.","input_schema":{"properties":{"text":{"type":"string"}},"type":"object"}}' | shasum -a 256.
+// Defect caught: a digest that every stored pin of the tool no longer matches.
+func (s *ManifestSuite) TestTheDigestOfAnMCPToolIsTheSHA256OfItsNameDescriptionAndSchema() {
+	digest, err := MCPToolDigest("echo", "Says hi.", map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}})
+
+	s.Require().NoError(err)
+	s.Equal("ee79a77cd7093081ccb141a068f042f7fa44932a28e04b10fa93cc612118bb3f", digest)
+}
+
+func (s *ManifestSuite) TestTheDigestOfAnMCPToolWhoseSchemaIsNotJSONNamesTheTool() {
+	_, err := MCPToolDigest("echo", "Says hi.", make(chan int))
+
+	s.EqualError(err, `the input schema of the MCP tool "echo" is not valid JSON`)
+}
+
+// A tool is approved when its description, with the connection's own id replaced, has an approved
+// digest. Defect caught: the raw description compared, which differs for every user.
+func (s *ManifestSuite) TestAnApprovalApprovesAToolWhoseMaskedDescriptionHasAnApprovedDigest() {
+	approval := ToolApproval{Digests: []string{otherDigest, digestWithMaskedID(s.T())}, Masks: []string{"U0ALICE", "{metadata.user_id}"}}
+
+	s.True(approval.Approves(whoami()))
+	s.False(ToolApproval{Digests: approval.Digests}.Approves(whoami()), "no mask, so the id stays in the description")
+	other := whoami()
+	other.Description = strings.Replace(other.Description, "U0ALICE", "U0BOB", 1)
+	s.False(approval.Approves(other), "another user's id is not the one the mask names")
+}
+
+// The digest an approval compares holds the name, the description and the input schema, so a
+// tool that differs in any of them is not approved.
+func (s *ManifestSuite) TestAnApprovalDoesNotApproveAToolThatDiffersInOneOfTheThreeParts() {
+	approval := ToolApproval{Digests: []string{digestWithMaskedID(s.T())}, Masks: []string{"U0ALICE", "{metadata.user_id}"}}
+	renamed, redescribed, reshaped := whoami(), whoami(), whoami()
+	renamed.Name = "whoareyou"
+	redescribed.Description += " It also says more."
+	reshaped.InputSchema = map[string]any{"type": "object"}
+
+	s.True(approval.Approves(whoami()))
+	s.False(approval.Approves(renamed))
+	s.False(approval.Approves(redescribed))
+	s.False(approval.Approves(reshaped))
+}
+
+// Defect caught: an approval that reads a digest it cannot compute as approved.
+func (s *ManifestSuite) TestAnApprovalApprovesNothingForASchemaThatIsNotJSON() {
+	spec := whoami()
+	spec.InputSchema = map[string]any{"bad": make(chan int)}
+
+	s.False(ToolApproval{Digests: []string{digestWithMaskedID(s.T())}}.Approves(spec))
+}
+
+func (s *ManifestSuite) TestTheMaskedDigestReplacesEveryValueTheApprovalMasks() {
+	spec := whoami()
+	spec.Description = "Team T0ACME says who you are. Your user_id is U0ALICE."
+	approval := ToolApproval{Masks: []string{"U0ALICE", "{metadata.user_id}", "T0ACME", "{metadata.team_id}"}}
+
+	digest, err := approval.MaskedDigest(spec)
+
+	s.Require().NoError(err)
+	want, err := MCPToolDigest(spec.Name, "Team {metadata.team_id} says who you are. Your user_id is {metadata.user_id}.", spec.InputSchema)
+	s.Require().NoError(err)
+	s.Equal(want, digest)
+}
+
+func (s *ManifestSuite) TestTheMaskedDigestOfAnApprovalWithNoMaskIsTheDigestOfTheToolAsListed() {
+	digest, err := ToolApproval{}.MaskedDigest(whoami())
+
+	s.Require().NoError(err)
+	want, err := MCPToolDigest("whoami", whoami().Description, whoami().InputSchema)
+	s.Require().NoError(err)
+	s.Equal(want, digest)
 }

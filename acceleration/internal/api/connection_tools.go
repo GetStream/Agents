@@ -29,7 +29,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -643,7 +642,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 		}
 		specs = append(specs, listed...)
-		if kind == mcp.Kind {
+		if kind == core.SourceKindMCP {
 			for _, spec := range listed {
 				mcpListed[spec.Name] = spec
 			}
@@ -716,7 +715,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	}
 	changed := changedTools(specs, pins, func(spec core.ToolSpec) bool {
 		listed, found := mcpListed[spec.Name]
-		return found && mcp.Approved(listed, latest.Approval(spec.Name, resolved.Metadata))
+		return found && latest.Approval(spec.Name, resolved.Metadata).Approves(listed)
 	})
 	toolchanges.Count(definition.Manifest, changed)
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,

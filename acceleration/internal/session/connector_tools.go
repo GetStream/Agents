@@ -711,7 +711,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 		}
 		for _, spec := range specs {
 			listed[spec.Name] = spec
-			if kind == mcp.Kind {
+			if kind == core.SourceKindMCP {
 				mcpListed[spec.Name] = spec
 			}
 		}
@@ -758,13 +758,13 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 		// is. Only a tool the mcp source listed can be approved, since the latest revision may name an http
 		// tool of an earlier one.
 		mcpSpec, fromMCP := mcpListed[name]
-		if pinned && pin != spec.SchemaDigest && fromMCP && mcp.Approved(mcpSpec, latest.Approval(name, connection.Metadata)) {
+		if pinned && pin != spec.SchemaDigest && fromMCP && latest.Approval(name, connection.Metadata).Approves(mcpSpec) {
 			spec, pin = mcpSpec, mcpSpec.SchemaDigest
 		}
 		if !pinned || pin != spec.SchemaDigest {
 			missed = append(missed, name)
 			if approval := latest.Approval(name, connection.Metadata); fromMCP && len(approval.Masks) > 0 {
-				if digest, err := mcp.MaskedDigest(mcpSpec, approval); err == nil {
+				if digest, err := approval.MaskedDigest(mcpSpec); err == nil {
 					maskedDigests[name] = digest
 				}
 			}
