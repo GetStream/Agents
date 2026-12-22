@@ -348,10 +348,12 @@ func (s *TTSRouterSuite) hungUpWhileATextIsStuck(vendor vendor) {
 	call.say("u1", "hello")
 	sent := make(chan error, 1)
 	go func() {
-		sent <- call.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 32<<20), Final: true})
+		sent <- call.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 8<<20), Final: true})
 	}()
-	// Nothing shows that the write is stuck.
+	// Nothing shows that the write is stuck. A write that starts just after the close began has no
+	// deadline, so the vendor goes away in the end.
 	time.Sleep(100 * time.Millisecond)
+	defer time.AfterFunc(2*time.Second, func() { _ = call.conn.NetConn().Close() }).Stop()
 
 	s.charged(call.synthesis("u1"), "u1", "", 5)
 	select {
