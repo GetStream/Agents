@@ -76,7 +76,13 @@ func (r *orderedRecorder) written() []string {
 // Respond and RespondCommand do.
 var askedTurn = persistent.Turn{ResponseID: "response-1", QuestionResponseID: "response-1"}
 
-const question = "Is invoice 7 paid?"
+const (
+	commandA = "command-a"
+	question = "Is invoice 7 paid?"
+	// The question the SessionSuite rows ask, and the answer the model gives.
+	firstQuestion = "First question"
+	paidAnswer    = "Yes, on the 3rd."
+)
 
 // heldWhileTheTurnGoesOn opens the caller's turn as Respond does and holds its row on the way
 // to the writer. While the row is held, it runs meanwhile (the turn's events, or the end of the
@@ -141,7 +147,7 @@ func (s *RecordSuite) TestAnAnswerThatArrivesWhileTheRowIsOnItsWayIsRecordedOnTh
 	writes := s.heldWhileTheTurnGoesOn(func() {
 		s.took(
 			agent.Responding{TurnID: "turn-1", Prompt: question},
-			agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."},
+			agent.Responded{TurnID: "turn-1", Text: paidAnswer},
 		)
 	})
 
@@ -199,7 +205,7 @@ func (s *RecordSuite) finishedBeforeItWasOpened(claimed persistent.Turn, ended .
 }
 
 func (s *RecordSuite) TestATurnAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
-	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn, agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."})
+	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn, agent.Responded{TurnID: "turn-1", Text: paidAnswer})
 
 	s.Equal("response-1", responseID, "the caller is handed the response its turn was recorded as")
 	s.Equal([]string{
@@ -247,7 +253,7 @@ func (s *RecordSuite) TestATurnContinuedAndAnsweredBeforeItsCallerOpenedItIsReco
 	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn,
 		agent.Responded{TurnID: "turn-1", Text: "Let me check.", PendingWork: true},
 		agent.Responding{TurnID: "turn-2", Continues: "turn-1"},
-		agent.Responded{TurnID: "turn-2", Text: "Yes, on the 3rd."},
+		agent.Responded{TurnID: "turn-2", Text: paidAnswer},
 	)
 
 	s.Equal("response-1", responseID)
@@ -262,7 +268,7 @@ func (s *RecordSuite) TestATurnContinuedAndAnsweredBeforeItsCallerOpenedItIsReco
 
 // A turn typed into a call claims no response, because a turn said aloud could be opened first and take it.
 func (s *RecordSuite) TestATurnWithNoClaimedResponseAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
-	responseID, recorder := s.finishedBeforeItWasOpened(persistent.Turn{}, agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."})
+	responseID, recorder := s.finishedBeforeItWasOpened(persistent.Turn{}, agent.Responded{TurnID: "turn-1", Text: paidAnswer})
 
 	s.Require().Len(recorder.responses, 1, "no second row asks the question again")
 	opened := recorder.responses[0].ID
@@ -294,7 +300,7 @@ func (s *RecordSuite) TestASlowAnswerIsRecordedOnTheRowItsCallerOpened() {
 	responseID, writes := s.opensThen(
 		agent.ToolStarted{TurnID: "turn-1", ID: "call-1", Tool: "invoices"},
 		agent.ToolRan{TurnID: "turn-1", ID: "call-1", Tool: "invoices", Result: "paid"},
-		agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."},
+		agent.Responded{TurnID: "turn-1", Text: paidAnswer},
 	)
 
 	s.Equal("response-1", responseID)
@@ -327,19 +333,24 @@ func (s *RecordSuite) TestATurnThatFailsAfterItsCallerOpenedItFails() {
 	}, writes)
 }
 
+// finishes waits until the turn's end reached the writer. A command reads as completed before
+// that, so the writes are what to wait on.
+func (s *SessionSuite) finishes(recorder *orderedRecorder, responseID string) {
+	s.eventually(func() bool {
+		return slices.Contains(recorder.written(), "completed "+responseID)
+	}, "the turn should finish")
+}
+
 func (s *SessionSuite) TestACommandTurnIsRecordedOnTheResponseItNames() {
 	s.persists()
 	recorder := newOrderedRecorder(false)
 	s.manager.records = recorder
 	running := s.commands()
 
-	_, responseID, err := running.RespondCommand(s.ctx, "command-a", "First question", "", nil, options.LLM{})
+	_, responseID, err := running.RespondCommand(s.ctx, commandA, firstQuestion, "", nil, options.LLM{})
 	s.Require().NoError(err)
 	s.gated.answers(1)
-	// The command reads as completed before the turn's end reaches the writer, so wait on the writes.
-	s.eventually(func() bool {
-		return slices.Contains(recorder.written(), "completed "+responseID)
-	}, "the turn should finish")
+	s.finishes(recorder, responseID)
 
 	s.Equal([]string{
 		"row " + responseID + " First question",
@@ -357,12 +368,10 @@ func (s *SessionSuite) TestAQuestionWithoutACommandIsRecordedOnTheResponseItClai
 	s.manager.records = recorder
 	running := s.textSession(true)
 
-	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
+	responseID, err := running.Respond(s.ctx, firstQuestion, nil, options.LLM{})
 	s.Require().NoError(err)
 	s.gated.answers(1)
-	s.eventually(func() bool {
-		return slices.Contains(recorder.written(), "completed "+responseID)
-	}, "the turn should finish")
+	s.finishes(recorder, responseID)
 
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
@@ -492,7 +501,7 @@ func (s *SessionSuite) TestATurnTheAgentStartsWhileARefusedCommandIsCancelledTak
 	cancelling := startsATurnWhenCancelled(s.manager)
 	running := s.commands()
 
-	_, _, err := running.RespondCommand(withNoRoomForItsFile(s.ctx), "command-a", question, "", nil, options.LLM{})
+	_, _, err := running.RespondCommand(withNoRoomForItsFile(s.ctx), commandA, question, "", nil, options.LLM{})
 
 	s.Require().ErrorIs(err, agent.ErrNoRoomForDocument)
 	s.Require().True(cancelling.started.Load(), "the agent should have started its turn while the command was cancelled")
@@ -507,10 +516,10 @@ func (s *SessionSuite) TestRespondKeepsNoClaimAndNoEndedTurnsOnceItReturned() {
 	s.manager.records = recorder
 	running := s.textSession(true)
 
-	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
+	responseID, err := running.Respond(s.ctx, firstQuestion, nil, options.LLM{})
 	s.Require().NoError(err)
 	s.gated.answers(1)
-	s.eventually(func() bool { return slices.Contains(recorder.written(), "completed "+responseID) }, "the turn should finish")
+	s.finishes(recorder, responseID)
 
 	s.holdsNothingAfterTheCaller(running)
 }
@@ -521,10 +530,10 @@ func (s *SessionSuite) TestRespondCommandKeepsNoClaimAndNoEndedTurnsOnceItReturn
 	s.manager.records = recorder
 	running := s.commands()
 
-	_, responseID, err := running.RespondCommand(s.ctx, "command-a", "First question", "", nil, options.LLM{})
+	_, responseID, err := running.RespondCommand(s.ctx, commandA, firstQuestion, "", nil, options.LLM{})
 	s.Require().NoError(err)
 	s.gated.answers(1)
-	s.eventually(func() bool { return slices.Contains(recorder.written(), "completed "+responseID) }, "the turn should finish")
+	s.finishes(recorder, responseID)
 
 	s.holdsNothingAfterTheCaller(running)
 }
@@ -566,7 +575,7 @@ func (s *SessionSuite) TestAQuestionWithoutChatAnsweredBeforeItsCallerOpenedItIs
 	running := s.textSession(false)
 	answered := s.answersWhenAsked(running, recorder)
 
-	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
+	responseID, err := running.Respond(s.ctx, firstQuestion, nil, options.LLM{})
 	s.Require().NoError(err)
 	s.True(*answered, "the agent should have answered before the question was opened")
 
