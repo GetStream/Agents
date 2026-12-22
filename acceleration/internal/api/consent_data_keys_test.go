@@ -178,6 +178,65 @@ func (s *ConsentDataKeysSuite) TestAKeyFaultAtTheCallbackEndsInTheFailedRedirect
 	s.ErrorIs(err, store.ErrNoAuthorizationAttempt, "the router that holds the key consumed it")
 }
 
+// A router that cannot open a consent's held grant while KMS is down answers a confirmation with
+// the retryable 503 and keeps the grant, so the same confirmation succeeds on the router that holds the key.
+func (s *ConsentDataKeysSuite) TestAKeyFaultAtAConfirmationIsA503AndKeepsTheGrant() {
+	warm := s.server(s.keys(true))
+	started, code, confirmer := s.held(warm)
+	s.kms.Fail(errors.New("kms: the test's outage " + rand.Text()))
+
+	_, _, err := s.server(s.keys(true)).confirmConsent(s.T().Context(), confirmer, started.ID, code)
+
+	s.Equal(errAttemptKeyUnavailable, err)
+	connection, status, err := warm.confirmConsent(s.T().Context(), confirmer, started.ID, code)
+	s.Require().NoError(err)
+	s.Equal(s.connection.ID, connection)
+	s.Equal(consentConnected, status)
+}
+
+// Only the user the consent waits for, verified and in the consent's app, can confirm it. Every
+// other caller gets the answer of a wrong code, and the grant stays for the right one.
+func (s *ConsentDataKeysSuite) TestOnlyTheUserTheConsentWaitsForCanConfirmIt() {
+	router := s.server(s.keys(true))
+	started, code, confirmer := s.held(router)
+
+	for name, by := range map[string]session.Owner{
+		"a backend acting for nobody":            {CustomerID: s.app, Kind: auth.KindServer},
+		"another user":                           {CustomerID: s.app, UserID: "user-" + rand.Text(), Kind: auth.KindAuthenticated},
+		"the user in another app":                {CustomerID: "app-" + rand.Text(), UserID: confirmer.UserID, Kind: auth.KindAuthenticated},
+		"an anonymous caller with the user's id": {CustomerID: s.app, UserID: confirmer.UserID, Kind: auth.KindAnonymous},
+	} {
+		_, _, err := router.confirmConsent(s.T().Context(), by, started.ID, code)
+		s.Equal(errNoConsentToConfirm, err, name)
+	}
+	_, _, err := router.confirmConsent(s.T().Context(), confirmer, started.ID, "")
+	s.Equal(errNoConsentToConfirm, err, "an empty code")
+
+	_, status, err := router.confirmConsent(s.T().Context(), confirmer, started.ID, code)
+	s.Require().NoError(err)
+	s.Equal(consentConnected, status)
+}
+
+// held is a consent that router began for a session's user returning to a native app, finished at
+// the provider, and the confirmation code its callback sent back.
+func (s *ConsentDataKeysSuite) held(router *Server) (Authorization, string, session.Owner) {
+	confirmer := session.Owner{CustomerID: s.app, UserID: "user-" + rand.Text(), Kind: auth.KindAuthenticated}
+	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "io.example.app:/done", "", confirmer.UserID)
+	s.Require().NoError(err)
+	answer := s.handOffAnswer(router, started)
+	var handed struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+	s.Require().NoError(json.Unmarshal(answer.Body.Bytes(), &handed))
+	callback, err := s.provider.Consent(handed.AuthorizationURL)
+	s.Require().NoError(err)
+	held := s.callback(router, callback.Query().Get("state"), answer.Result().Cookies(), callback.Query().Get("code"))
+	back, err := url.Parse(held.Header().Get("Location"))
+	s.Require().NoError(err)
+	s.Require().Equal(consentAwaitingConfirmation, back.Query().Get("status"), held.Body.String())
+	return started, back.Query().Get("confirmation_code"), confirmer
+}
+
 // The launch page and the handoff answer a key fault with fixed text, so neither the KMS error
 // nor a setting name reaches the browser, and the handoff writes nothing.
 func (s *ConsentDataKeysSuite) TestAKeyFaultAtTheLaunchPageOrTheHandoffIsA503InFixedWords() {
@@ -531,7 +590,7 @@ func (s *ConsentDataKeysSuite) keys(seal bool) *appkeys.Keys {
 
 // start is the app's backend starting a consent for the test's connection.
 func (s *ConsentDataKeysSuite) start(router *Server) Authorization {
-	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "", "")
+	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "", "", "")
 	s.Require().NoError(err)
 	return started
 }
@@ -560,11 +619,15 @@ func (s *ConsentDataKeysSuite) handOffAnswer(router *Server, started Authorizati
 	return answer
 }
 
-// callback is the provider's redirect with state and a code it never issued, in the browser
-// that holds cookies.
-func (s *ConsentDataKeysSuite) callback(router *Server, state string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+// callback is the provider's redirect with state and a code it never issued, or else the code it
+// issued, in the browser that holds cookies.
+func (s *ConsentDataKeysSuite) callback(router *Server, state string, cookies []*http.Cookie, code ...string) *httptest.ResponseRecorder {
+	issued := "made-up-" + rand.Text()
+	if len(code) > 0 {
+		issued = code[0]
+	}
 	request := httptest.NewRequest(http.MethodGet, consentPublicURL+ConnectorCallbackPath+"?"+
-		url.Values{"state": {state}, "code": {"made-up-" + rand.Text()}}.Encode(), nil)
+		url.Values{"state": {state}, "code": {issued}}.Encode(), nil)
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}

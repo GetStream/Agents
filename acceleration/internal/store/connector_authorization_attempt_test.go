@@ -318,3 +318,66 @@ func (s *StoreSuite) TestConnectorAuthorizationAttemptQueryBudgets() {
 		s.Require().NoError(err)
 	}), "Consume")
 }
+
+// TestAHeldGrantIsReadAndTakenOnlyWhileItsAttemptIsConsumedAndLive: an open attempt has no held
+// grant yet, a consumed one holds it until it is taken, expires or loses its connection.
+func (s *StoreSuite) TestAHeldGrantIsReadAndTakenOnlyWhileItsAttemptIsConsumedAndLive() {
+	attempts := s.store.ConnectorAuthorizationAttempts
+	connection := s.connection("acme-app", nil)
+	open := s.attempt(connection, "open-state")
+	held, expired, deleted := s.consumed(connection, "held-state"), s.consumed(connection, "expired-state"),
+		s.consumed(s.connection("acme-app", nil), "deleted-state")
+	s.expire(expired.ID)
+	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", deleted.ConnectionID))
+
+	for _, refused := range []ConnectorAuthorizationAttempt{open, expired, deleted} {
+		_, err := attempts.GetConsumed(s.ctx, refused.ID)
+		s.ErrorIs(err, ErrNoAuthorizationAttempt, refused.StateHash)
+		s.ErrorIs(attempts.Hold(s.ctx, refused.ID, refused.AttemptSealed, []byte("held"), 1, nil), ErrNoAuthorizationAttempt)
+		s.ErrorIs(attempts.Take(s.ctx, refused.ID, refused.AttemptSealed), ErrNoAuthorizationAttempt)
+	}
+	s.ErrorIs(attempts.Hold(s.ctx, held.ID, []byte("another blob"), []byte("held"), 1, nil), ErrNoAuthorizationAttempt)
+	s.Require().NoError(attempts.Hold(s.ctx, held.ID, held.AttemptSealed, []byte("held"), 1, nil))
+	read, err := attempts.GetConsumed(s.ctx, held.ID)
+	s.Require().NoError(err)
+	s.Equal([]byte("held"), read.AttemptSealed)
+	s.ErrorIs(attempts.Take(s.ctx, held.ID, held.AttemptSealed), ErrNoAuthorizationAttempt, "the blob it read was replaced")
+	s.Require().NoError(attempts.Take(s.ctx, held.ID, read.AttemptSealed))
+	_, err = attempts.GetConsumed(s.ctx, held.ID)
+	s.ErrorIs(err, ErrNoAuthorizationAttempt, "a taken grant is gone")
+}
+
+func (s *StoreSuite) TestConfirmationsRacingFromOneReadTakeTheGrantExactlyOnce() {
+	held := s.consumed(s.connection("acme-app", nil), "raced-state")
+
+	const confirmations = 16
+	errs := make([]error, confirmations)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			<-start
+			errs[i] = s.store.ConnectorAuthorizationAttempts.Take(s.ctx, held.ID, held.AttemptSealed)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	won := 0
+	for _, err := range errs {
+		if err == nil {
+			won++
+			continue
+		}
+		s.ErrorIs(err, ErrNoAuthorizationAttempt)
+	}
+	s.Equal(1, won)
+}
+
+// consumed stores an attempt under state and consumes it, as a callback does.
+func (s *StoreSuite) consumed(connection ConnectorConnection, state string) ConnectorAuthorizationAttempt {
+	created := s.attempt(connection, state)
+	_, err := s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, state)
+	s.Require().NoError(err)
+	return created
+}

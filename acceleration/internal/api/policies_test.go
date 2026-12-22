@@ -421,3 +421,38 @@ func (s *PoliciesSuite) TestAllowedReturnURLsAreRefusedInAUserPolicy() {
 	s.assertAllowedReturnURLsRefused(s.staff(),
 		s.customerPolicyPath(s.app.organization.ID, "user", store.UserScopeID(s.customerID(), "ann")), "a user policy")
 }
+
+func (s *PoliciesSuite) TestConsentConfirmationIsOffUntilTheAppPolicySetsIt() {
+	var read Policy
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/policies/app", nil, &read))
+	s.Nil(read.ConfirmConsents, "a policy that never set it does not have it")
+
+	s.Equal(pointerTo(true), s.put(map[string]any{"require_consent_confirmation": true}).ConfirmConsents)
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/policies/app", nil, &read))
+	s.Equal(pointerTo(true), read.ConfirmConsents)
+}
+
+// TestConsentConfirmationIsRefusedOutsideTheAppPolicy: the organization policy and a user policy
+// refuse it, and with allowed_return_urls each field gets its own refusal.
+func (s *PoliciesSuite) TestConsentConfirmationIsRefusedOutsideTheAppPolicy() {
+	for _, at := range []struct {
+		client       *testClient
+		path, policy string
+	}{
+		{s.serverClient, "/v1/policies/organization", "the organization policy"},
+		{s.staff(), s.customerPolicyPath(s.app.organization.ID, "user", store.UserScopeID(s.customerID(), "ann")), "a user policy"},
+	} {
+		path, refusal := at.path, "must be set in the app policy, not in "+at.policy
+		status, refused := at.client.failureDetail(http.MethodPut, path,
+			map[string]any{"require_consent_confirmation": false, "allowed_return_urls": []string{listedReturnURL}})
+
+		s.Equal(http.StatusBadRequest, status, path)
+		s.Equal(ErrorDetail{
+			Message: "validation failed: " + refusal + " (body.allowed_return_urls); " + refusal + " (body.require_consent_confirmation)",
+			Type:    ErrorTypeInvalidRequest, Code: "validation_failed",
+			DocURL:          "https://getstream.io/agents/docs/api/errors/#validation_failed",
+			ExceptionFields: map[string]string{"allowed_return_urls": refusal, "require_consent_confirmation": refusal},
+		}, refused, path)
+	}
+}
