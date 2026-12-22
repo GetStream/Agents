@@ -207,10 +207,10 @@ func (s *MeteringSuite) neverEnded(callType, callID string) {
 func (s *MeteringSuite) TestACallThatArrivedIsNotCheckedWhenItsCallerJoins() {
 	s.noWait()
 	callID := "call-" + uuid.NewString()
-	s.deployment.PutCallParticipants(defaultCallType, callID, chattest.Participant{UserID: "sip-+15125550125", UserSessionID: "caller-1"})
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
 	s.arrived(callID)
 
-	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
 
 	s.neverEnded(defaultCallType, callID)
 }
@@ -219,11 +219,11 @@ func (s *MeteringSuite) TestACallThatArrivedIsNotCheckedWhenItsCallerJoins() {
 func (s *MeteringSuite) TestACallThatArrivedWithItsCallerIsNotChecked() {
 	s.noWait()
 	callID := "call-" + uuid.NewString()
-	s.deployment.PutCallParticipants(defaultCallType, callID, chattest.Participant{UserID: "sip-+15125550125", UserSessionID: "caller-1"})
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
 
 	s.service.OpenLeg(s.ctx, routing.Owner{CustomerID: s.customer, Attribution: routing.Attribution{APIKey: routing.OriginPhoneInbound}},
-		store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1", ParticipantSession: "caller-1",
-			Vendor: s.vendor.vendor, Direction: store.Inbound, LocalNumber: s.e164, RemoteNumber: "+15125550125", Country: "US"}, true)
+		store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1", ParticipantSession: callerSession,
+			Vendor: s.vendor.vendor, Direction: store.Inbound, LocalNumber: s.e164, RemoteNumber: callerNumber, Country: "US"}, true)
 
 	s.neverEnded(defaultCallType, callID)
 }
