@@ -626,7 +626,7 @@ func (s *Server) applyCommand(
 			errNoApprovalWaits)
 
 	case "confirm_consent":
-		connectionID, status, err := s.confirmConsent(ctx, owner, command.AuthorizationID, command.ConfirmationCode)
+		connectionID, status, err := s.confirmConsent(ctx, found.ID(), owner, command.AuthorizationID, command.ConfirmationCode)
 		if err != nil {
 			found.ReportTo(watching, err, "consent")
 			return true

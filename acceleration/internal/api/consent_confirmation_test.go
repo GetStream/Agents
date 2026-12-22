@@ -10,6 +10,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -30,11 +32,7 @@ var refusedConfirmation = map[string]any{
 
 func (s *ChatLoginsSuite) TestAChatLoginReturningToANativeAppIsSavedOnlyOnceTheSessionConfirmsIt() {
 	s.confirmingConsents(true)
-	connector, grant := s.connector()
-	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
-	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
-	s.ask(opened.Id)
-	asked := s.loginOn(events, "")
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
 	id, connection := asked["authorization_id"].(string), asked["connection_id"].(string)
 
 	back := s.finishedElsewhere(asked)
@@ -104,11 +102,7 @@ func (s *ChatLoginsSuite) TestOnlyTheUserOfTheSessionCanConfirmItsConsent() {
 
 func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredIsRefused() {
 	s.confirmingConsents(true)
-	connector, grant := s.connector()
-	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
-	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
-	s.ask(opened.Id)
-	asked := s.loginOn(events, "")
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
 	id := asked["authorization_id"].(string)
 	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
 	_, err := s.store.GlobalDB().ExecContext(context.Background(),
@@ -119,16 +113,190 @@ func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredIsRefused() {
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
 }
 
-// The controls below expect what the existing tests of the same consents expect, now with the setting on.
+// The reply stopped before the person signed in, so no call waits for the login: the confirmation alone hands the
+// consent back, and the chat carries on.
+func (s *ChatLoginsSuite) TestAConfirmationAfterTheReplyStoppedCarriesTheChatOn() {
+	s.confirmingConsents(true)
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "interrupt"}))
+	s.Require().NoError(events.SetReadDeadline(time.Now().Add(settleFor)))
+	for {
+		var frame map[string]any
+		s.Require().NoError(events.ReadJSON(&frame))
+		if frame["type"] == "tool_ran" && frame["tool"] == loginCallTool {
+			break
+		}
+	}
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+
+	s.Equal(consentConnected, s.confirm(events, asked["authorization_id"].(string), code)["status"])
+	s.Equal(connectorEchoText, s.carryOn(events).ran["result"], "the chat carries on as after a callback")
+}
+
+// A refused confirmation is the sender's to fix, so only its socket hears of it.
+func (s *ChatLoginsSuite) TestARefusedConfirmationReachesOnlyTheSocketThatSentIt() {
+	s.confirmingConsents(true)
+	opened, events, asked := s.askedReturningTo(nativeReturnURL)
+	other := s.client.opens("/v1/agents/sessions/" + opened + "/events")
+	id := asked["authorization_id"].(string)
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+
+	s.Equal(refusedConfirmation, s.confirm(events, id, "not-"+code))
+	s.Equal("consent_confirmed", s.confirm(events, id, code)["type"])
+	s.Equal("consent_confirmed", s.consentFrameOn(other)["type"], "the other watcher saw no refusal")
+}
+
+// The connection was deleted while its grant waited, so there is nothing to store the grant in.
+func (s *ChatLoginsSuite) TestAConfirmationAfterTheConnectionWasDeletedIsRefused() {
+	s.confirmingConsents(true)
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
+	id, connection := asked["authorization_id"].(string), asked["connection_id"].(string)
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
+
+	s.Equal(refusedConfirmation, s.confirm(events, id, code))
+	_, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), connection)
+	s.ErrorIs(err, store.ErrNoConnectorConnection, "the confirmation stores no connection again")
+}
+
+// The user's other session is another conversation, so the consent of the first is not its to confirm.
+func (s *ChatLoginsSuite) TestAnotherSessionOfTheUserCannotConfirmTheConsent() {
+	s.confirmingConsents(true)
+	connector, grant := s.connector()
+	config := s.config(connector, grant)
+	opened := s.client.createSession(s.returningTo(s.session(config, nil), nativeReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+	id, connection := asked["authorization_id"].(string), asked["connection_id"].(string)
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+	second := s.client.createSession(s.session(config, nil))
+
+	s.Equal(refusedConfirmation, s.confirm(s.client.opens("/v1/agents/sessions/"+second.Id+"/events"), id, code))
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, connection).Status)
+
+	confirmed, after := s.confirmedAndCarriedOn(events, id, code)
+	s.Equal(consentConnected, confirmed["status"], "the session that asked still can")
+	s.Equal(connectorEchoText, after.ran["result"])
+}
+
+// A guest named as the session's user is another person than that user.
+func (s *ChatLoginsSuite) TestAGuestNamedAsTheUserCannotConfirmTheConsent() {
+	s.confirmingConsents(true)
+	connector, grant := s.connector()
+	config := s.config(connector, grant)
+	opened := s.client.createSession(s.returningTo(s.session(config, nil), nativeReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+	id, connection := asked["authorization_id"].(string), asked["connection_id"].(string)
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+	named := s.signedIn(auth.KindGuest, s.client.userID, guest)
+	guests := named.createSession(s.session(config, nil))
+
+	s.Equal(refusedConfirmation, s.confirm(named.opens("/v1/agents/sessions/"+guests.Id+"/events"), id, code))
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, connection).Status)
+	s.Equal(consentConnected, s.confirm(events, id, code)["status"], "the user of the session still can")
+}
+
+// A backend that watches the session acting for its user confirms as the user's device does.
+func (s *ChatLoginsSuite) TestABackendWatchingTheSessionForItsUserConfirmsTheConsent() {
+	s.confirmingConsents(true)
+	opened, events, asked := s.askedReturningTo(nativeReturnURL)
+	backend := s.serverClient.actingFor(s.client).opens("/v1/agents/sessions/" + opened + "/events")
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+
+	s.Equal(map[string]any{"type": "consent_confirmed", "authorization_id": asked["authorization_id"],
+		"connection_id": asked["connection_id"], "status": consentConnected}, s.confirm(backend, asked["authorization_id"].(string), code))
+	s.Equal(connectorEchoText, s.carryOn(events).ran["result"])
+}
+
+// The router cannot tell whether the app asked for a confirmation, so it begins no consent, and the model is told
+// the connector cannot be connected now. A later ask, once the policy reads again, begins one that waits.
+func (s *ChatLoginsSuite) TestAChatLoginIsNotBegunWhileTheAppPolicyCannotBeRead() {
+	s.confirmingConsents(true)
+	connector, grant := s.connector()
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.uncachedAppPolicy()
+	s.failFirstQueries("(scope = 'app') AND (scope_id = '"+s.customerID()+"')", 1)
+
+	s.ask(opened.Id)
+	told := s.carryOn(events).ran["result"]
+
+	s.Contains(told, `"status":"unavailable"`, "no consent was begun")
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+	s.Equal(consentAwaitingConfirmation, s.finishedElsewhere(asked).Query().Get("status"))
+}
+
+// With the setting false, a native app's login connects at the callback as on the base, and the used attempt stays
+// until it expires, as the base keeps it.
+func (s *ChatLoginsSuite) TestWithConfirmationFalseANativeChatLoginConnectsAtTheCallback() {
+	s.confirmingConsents(false)
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
+	connection := asked["connection_id"].(string)
+
+	back := s.finishedElsewhere(asked)
+
+	s.Equal(url.Values{"from": {"composer"}, "connection_id": {connection}, "status": {consentConnected}}, back.Query())
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.connectionOf(s.client, connection).Status)
+	s.Equal(1, s.attemptsOn(connection))
+	s.Equal(connectorEchoText, s.carryOn(events).ran["result"])
+}
+
+// The setting is read once, when the consent begins: turning it off mid-consent still holds the grant of a consent
+// begun with it on.
+func (s *ChatLoginsSuite) TestASettingTurnedOffAfterAConsentBeganStillHoldsItsGrant() {
+	s.confirmingConsents(true)
+	_, _, asked := s.askedReturningTo(nativeReturnURL)
+	s.requireConsentConfirmation(false)
+
+	s.Equal(consentAwaitingConfirmation, s.finishedElsewhere(asked).Query().Get("status"))
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
+}
+
+// The setting is read once, when the consent begins: turning it on mid-consent stores the grant of a consent begun
+// with it off at the callback.
+func (s *ChatLoginsSuite) TestASettingTurnedOnAfterAConsentBeganStoresItsGrantAtTheCallback() {
+	s.confirmingConsents(false)
+	_, _, asked := s.askedReturningTo(nativeReturnURL)
+	s.requireConsentConfirmation(true)
+
+	s.Equal(consentConnected, s.finishedElsewhere(asked).Query().Get("status"))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
+}
+
+// A grant the router could not hold is stored nowhere, so the router revokes it at a provider that asks for that,
+// as it does for any grant it leaves unstored.
+func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevoked() {
+	s.confirmingConsents(true)
+	connector, grant := s.connectorWith(optInRevoke)
+	s.revise(connector, func(m *core.Manifest) { m.Endpoints["revoke"] = s.provider.URL + fakeprovider.PathRevoke })
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+	b, authorize := s.handedOffElsewhere(asked)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failQueries("attempt_data_key_version = ")
+
+	back, err := url.Parse(b.finish(s.consent(authorize)).Header.Get("Location"))
+
+	s.Require().NoError(err)
+	s.Equal(consentFailed, back.Query().Get("status"))
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke), "the tokens nothing stored are revoked")
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
+	s.Contains(s.carryOn(events).ran["result"], `"status":"failed"`, "the waiting call ends")
+}
+
+// These tests expect the same results as the existing tests of the same consents, now with the setting on.
 
 func (s *ChatLoginsSuite) TestWithConfirmationOnAChatLoginReturningToAnHTTPSPageConnectsAtTheCallback() {
 	s.confirmingConsents(true)
-	connector, grant := s.connector()
-	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), appReturnURL))
-	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	_, events, asked := s.askedReturningTo(appReturnURL)
 
-	s.ask(opened.Id)
-	asked := s.loginOn(events, "")
 	page, location, _ := s.loggedIn(asked)
 
 	s.Equal(launchPageFrom(appOrigin), page)
@@ -171,11 +339,7 @@ func (s *ChatLoginsSuite) TestWithConfirmationOnABackendsConsentReturningToANati
 
 func (s *ChatLoginsSuite) TestWithConfirmationOnALoginDeniedAtTheProviderEndsAsOnBase() {
 	s.confirmingConsents(true)
-	connector, grant := s.connector()
-	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
-	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
-	s.ask(opened.Id)
-	asked := s.loginOn(events, "")
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
 	s.provider.Use(fakeprovider.ClientCredentials, fakeprovider.ConsentDenied)
 
 	back := s.finishedElsewhere(asked)
@@ -183,12 +347,18 @@ func (s *ChatLoginsSuite) TestWithConfirmationOnALoginDeniedAtTheProviderEndsAsO
 	s.Equal(url.Values{"from": {"composer"}, "connection_id": {asked["connection_id"].(string)}, "status": {consentDenied}},
 		back.Query())
 	s.Equal(conversation.AuthorizationDeclined, s.loginEndedOn(events), "the waiting call is told the person declined")
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)), "no used attempt is left that a session could read as a held grant")
 }
 
-// confirmingConsents gives the test an app of its own whose policy lists the return URLs the
-// tests send, and sets require_consent_confirmation to confirm.
+// confirmingConsents gives the test an app of its own, and sets require_consent_confirmation to confirm.
 func (s *ChatLoginsSuite) confirmingConsents(confirm bool) {
 	s.useApp(s.data.createApp())
+	s.requireConsentConfirmation(confirm)
+}
+
+// requireConsentConfirmation puts the policy of the test's app, which lists the return URLs the tests send, with
+// require_consent_confirmation set to confirm.
+func (s *ChatLoginsSuite) requireConsentConfirmation(confirm bool) {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/policies/app", map[string]any{
 		"allowed_return_urls": []string{"https://app.example/connectors/done", "io.getstream.assistant:/gmail",
 			"http://127.0.0.1/done"},
@@ -196,20 +366,51 @@ func (s *ChatLoginsSuite) confirmingConsents(confirm bool) {
 	}, nil))
 }
 
-// finishedElsewhere is the consent asked finished in a browser that opened its launch_url with
-// the token in the fragment, and where the callback sent that browser.
+// finishedElsewhere finishes the consent in a browser that opened launch_url with the token in the fragment.
+// It returns the URL that the callback sent that browser to.
 func (s *ChatLoginsSuite) finishedElsewhere(asked map[string]any) *url.URL {
-	b := newBrowser(&s.RouterSuite, s.provider)
-	b.get(asked["launch_url"].(string) + "#handoff_token=" + asked["handoff_token"].(string)).Body.Close()
-	back, err := url.Parse(b.finish(s.consent(b.handOff(s.started(asked)))).Header.Get("Location"))
+	b, authorize := s.handedOffElsewhere(asked)
+	back, err := url.Parse(b.finish(s.consent(authorize)).Header.Get("Location"))
 	s.Require().NoError(err)
 	return back
+}
+
+// handedOffElsewhere opens launch_url with the token in the fragment in a new browser, which hands the consent off.
+// It returns that browser and the provider's authorize URL it was given.
+func (s *ChatLoginsSuite) handedOffElsewhere(asked map[string]any) (*browser, string) {
+	b := newBrowser(&s.RouterSuite, s.provider)
+	b.get(asked["launch_url"].(string) + "#handoff_token=" + asked["handoff_token"].(string)).Body.Close()
+	return b, b.handOff(s.started(asked))
+}
+
+// uncachedAppPolicy writes the policy of the test's app again, as it is, so the next read of it goes to Postgres.
+// The API's own write reads the policy back, which caches it again.
+func (s *ChatLoginsSuite) uncachedAppPolicy() {
+	document, err := s.store.Policies.Get(context.Background(), store.ScopeApp, s.customerID())
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.Policies.Upsert(context.Background(),
+		&store.Policy{Scope: store.ScopeApp, ScopeID: s.customerID(), Document: document}))
+}
+
+// askedReturningTo is a session of the suite's user returning to returnURL that asked for a login, with its events
+// socket and the login it shows.
+func (s *ChatLoginsSuite) askedReturningTo(returnURL string) (string, *websocket.Conn, map[string]any) {
+	connector, grant := s.connector()
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), returnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.ask(opened.Id)
+	return opened.Id, events, s.loginOn(events, "")
 }
 
 // confirm sends confirm_consent on events, and returns its answer: consent_confirmed, or the
 // error frame of the consent.
 func (s *ChatLoginsSuite) confirm(events *websocket.Conn, id, code string) map[string]any {
 	s.Require().NoError(events.WriteJSON(map[string]any{"type": "confirm_consent", "authorization_id": id, "confirmation_code": code}))
+	return s.consentFrameOn(events)
+}
+
+// consentFrameOn is the next consent_confirmed or consent error frame on events.
+func (s *ChatLoginsSuite) consentFrameOn(events *websocket.Conn) map[string]any {
 	s.Require().NoError(events.SetReadDeadline(time.Now().Add(settleFor)))
 	for {
 		var frame map[string]any
@@ -220,8 +421,8 @@ func (s *ChatLoginsSuite) confirm(events *websocket.Conn, id, code string) map[s
 	}
 }
 
-// confirmedAndCarriedOn is confirm with the right code, and what the chat showed until the call
-// that waited for the login ran, which may be before or after consent_confirmed.
+// confirmedAndCarriedOn sends the right code and returns the answer with what the chat showed.
+// The call that waited for the login may run before or after consent_confirmed.
 func (s *ChatLoginsSuite) confirmedAndCarriedOn(events *websocket.Conn, id, code string) (map[string]any, carriedOn) {
 	s.Require().NoError(events.WriteJSON(map[string]any{"type": "confirm_consent", "authorization_id": id, "confirmation_code": code}))
 	s.Require().NoError(events.SetReadDeadline(time.Now().Add(settleFor)))

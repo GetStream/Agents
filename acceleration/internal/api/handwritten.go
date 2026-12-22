@@ -150,7 +150,7 @@ func documentHandWritten(api huma.API) {
 			"app scheme or a loopback http URL does not connect when the person signs in. The browser goes back to the " +
 			"`return_url` with the status `awaiting_confirmation`, and with `authorization_id` and `confirmation_code` in " +
 			"the query. The client of the session sends these two values in a `confirm_consent` frame. Only the user of " +
-			"the session can confirm. The router then stores the grant, and the session continues as after any login. " +
+			"the session can confirm, on a socket of that session. The router then stores the grant, and the session continues as after any login. " +
 			"Every watcher gets `consent_confirmed` with `authorization_id`, `connection_id` and `status`: \"connected\", " +
 			"\"account_mismatch\" or \"failed\". If the code is wrong or used, or the consent expired, only the socket that " +
 			"sent the frame gets an `error` frame with the `context` `consent`. A consent that nobody confirms before " +
@@ -551,7 +551,10 @@ func documentHandWritten(api huma.API) {
 			"identify an open consent, and the browser must have the cookie from the handoff. The router uses each " +
 			"consent one time. Then the router exchanges the code and sends the browser to the return_url of the " +
 			"consent, or to the dashboard if the consent has no return_url. The router adds connection_id and " +
-			"status to the query. Available statuses: \"connected\", \"denied\", \"failed\", \"account_mismatch\". " +
+			"status to the query. Available statuses: \"connected\", \"denied\", \"failed\", \"account_mismatch\", " +
+			"\"awaiting_confirmation\". With awaiting_confirmation, the router has not stored the grant yet: the query " +
+			"also has authorization_id and confirmation_code, which the client of the session sends in a confirm_consent " +
+			"frame (require_consent_confirmation in the app policy). " +
 			"With account_mismatch, the provider account is not the account of the connection, and the router " +
 			"stores no new credential. For a connector that checks the email of the owner, the first consent of a " +
 			"user-owned connection also ends with account_mismatch if the email of the provider account is not the " +

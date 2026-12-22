@@ -122,6 +122,10 @@ var errNoAttempt = invalidRequest("the consent does not exist, expired or ended:
 // from a consent of another user.
 var errNoConsentToConfirm = invalidRequest("no consent waits for this confirmation: check authorization_id and confirmation_code")
 
+// errConsentPolicyUnavailable is the answer when a session cannot begin a consent because the app policy, which says
+// whether the consent waits for a confirmation, could not be read.
+var errConsentPolicyUnavailable = unavailable("the router cannot read the app policy now: try again in a few minutes")
+
 // errAttemptKeyUnavailable is the answer when an attempt could not be opened because the app's
 // data key is unavailable. The attempt is unchanged, and the request log has the cause.
 var errAttemptKeyUnavailable = unavailable("the router cannot read the consent now: try again in a few minutes")
@@ -200,10 +204,21 @@ type attempt struct {
 	// OwnerEmail is the email address asserted by the backend when starting the consent.
 	OwnerEmail string `json:"owner_email,omitempty"`
 	// ConfirmUser is the user of the session that began the consent. When it is set, the callback keeps the grant
-	// in Held, and the grant is stored only after this user sends ConfirmationCode back.
+	// in Held, and the grant is stored only after a watcher of ConfirmSession sends ConfirmationCode back as this
+	// user, of ConfirmKind.
 	ConfirmUser      string     `json:"confirm_user,omitempty"`
+	ConfirmSession   string     `json:"confirm_session,omitempty"`
+	ConfirmKind      auth.Kind  `json:"confirm_kind,omitempty"`
 	ConfirmationCode string     `json:"confirmation_code,omitempty"`
 	Held             *heldGrant `json:"held,omitempty"`
+}
+
+// confirmation is who confirms a consent before its grant is stored: the session that began it, and that session's
+// user. The zero value is a consent whose callback stores the grant at once.
+type confirmation struct {
+	session string
+	kind    auth.Kind
+	user    string
 }
 
 // heldGrant is what the provider granted at the callback of a consent that waits for its user to confirm it.
@@ -278,7 +293,7 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 			s.logger.Error("could not record an end user's email", "app_id", connection.CustomerID, "user", connection.OwnerID, "error", err)
 		}
 	}
-	begun, err := s.consents().begin(ctx, connection, nil, returnURL, ownerEmail, "")
+	begun, err := s.consents().begin(ctx, connection, nil, returnURL, ownerEmail, confirmation{})
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +346,7 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 		if err != nil {
 			return session.Consent{}, err
 		}
-		confirmUser, err := c.confirmer(ctx, request)
+		confirm, err := c.confirmer(ctx, request)
 		if err != nil {
 			return session.Consent{}, err
 		}
@@ -341,7 +356,7 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 		// (recordFailure), and a consent from the chat has none: the session's line logs it.
 		failure := &requestFailure{}
 		begun, err := c.begin(context.WithValue(ctx, requestFailureContextKey{}, failure), connection, request.StepUp, request.ReturnURL, "",
-			confirmUser)
+			confirm)
 		if refusal, refused := errors.AsType[APIError](err); refused {
 			if failure.err != nil {
 				return session.Consent{}, refusedBecause{APIError: refusal, cause: failure.err}
@@ -356,22 +371,26 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 		return session.Consent{
 			ConnectionID: connection.ID, AuthorizationID: begun.ID, LaunchURL: begun.LaunchURL,
 			HandoffToken: begun.HandoffToken, ExpiresAt: begun.ExpiresAt, Name: definition.Manifest.Name,
+			Held: confirm.user != "",
 		}, nil
 	}
 }
 
-// confirmer is the user who must confirm the consent that request begins, or "" when the callback stores the grant
-// at once. A native app or a CLI's local page gets the browser back with no origin to check, so the app policy can
-// ask the session's own client to confirm.
-func (c consents) confirmer(ctx context.Context, request session.ConsentRequest) (string, error) {
+// confirmer is who must confirm the consent that request begins, or nobody when the callback stores the grant at once.
+// A native app or a CLI's local page has no origin to check, so the app policy can ask the session's client to confirm.
+func (c consents) confirmer(ctx context.Context, request session.ConsentRequest) (confirmation, error) {
 	if !returnsToNativeApp(request.ReturnURL) && !returnsOverHTTP(request.ReturnURL) {
-		return "", nil
+		return confirmation{}, nil
 	}
 	policy, err := c.store.Policies.Get(ctx, store.ScopeApp, request.CustomerID)
-	if err != nil || !value(policy.ConfirmConsents) {
-		return "", err
+	// No consent begins when the router cannot tell whether the app asked for a confirmation.
+	if err != nil {
+		return confirmation{}, refusedBecause{APIError: errConsentPolicyUnavailable.Because("the app policy could not be read"), cause: err}
 	}
-	return request.UserID, nil
+	if !value(policy.RequireConsentConfirmation) {
+		return confirmation{}, nil
+	}
+	return confirmation{session: request.SessionID, kind: request.UserKind, user: request.UserID}, nil
 }
 
 // refusedBecause is a refusal of a consent from the chat with the cause begin recorded for the
@@ -475,15 +494,9 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 	return connection, nil
 }
 
-// begin starts the provider's consent for connection and seals its attempt. stepUp, when set,
-// is what the provider asked for on a call of the connection (session.ConsentRequest.StepUp):
-// the attempt is a step-up that asks for that access. Its callback is any consent's
-// (finishConnectorConsent), so the grant is replaced only once the provider granted it, for
-// the same account, and a step-up denied, failed or never finished leaves the old grant as
-// it is. returnURL, when set, is checked (checkReturnURL) and sealed in the attempt. confirmUser, when set, is the
-// user who confirms the consent before its grant is stored.
-func (c consents) begin(ctx context.Context, connection store.ConnectorConnection, stepUp *core.Outcome, returnURL, ownerEmail,
-	confirmUser string) (Authorization, error) {
+// begin starts the provider's consent for connection and seals its attempt.
+func (c consents) begin(ctx context.Context, connection store.ConnectorConnection, stepUp *core.Outcome, returnURL, ownerEmail string,
+	confirm confirmation) (Authorization, error) {
 	// Checked here, not at the callback: a consent the provider cannot send back would
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
@@ -591,7 +604,7 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		return Authorization{}, err
 	}
 	var confirmationCode string
-	if confirmUser != "" {
+	if confirm.user != "" {
 		if confirmationCode, err = randomToken(handoffBytes); err != nil {
 			return Authorization{}, err
 		}
@@ -607,7 +620,9 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		State:              begun.State,
 		ReturnURL:          returnURL,
 		OwnerEmail:         ownerEmail,
-		ConfirmUser:        confirmUser,
+		ConfirmUser:        confirm.user,
+		ConfirmSession:     confirm.session,
+		ConfirmKind:        confirm.kind,
 		ConfirmationCode:   confirmationCode,
 	})
 	if err != nil {
@@ -1057,6 +1072,15 @@ func (s *Server) finishConnectorConsent(w http.ResponseWriter, r *http.Request) 
 			url.Values{"authorization_id": {row.ID}, "confirmation_code": {sealed.ConfirmationCode}})
 		return
 	}
+	// A consent that was to wait for its user and holds no grant is removed, so a session that reads its consumed
+	// attempt as a held grant (session.Consent.Held) sees it ended, as for a callback on another router.
+	if sealed.ConfirmUser != "" {
+		if err := s.store.ConnectorAuthorizationAttempts.Take(ctx, row.ID, row.AttemptSealed); err != nil &&
+			!errors.Is(err, store.ErrNoAuthorizationAttempt) {
+			s.logger.WarnContext(ctx, "could not remove a consent that holds no grant", "app_id", row.CustomerID,
+				"attempt", row.ID, "error", err)
+		}
+	}
 	s.consentEnded(ctx, row, outcome)
 	// Every outcome goes back to the same page: the backend's return_url, or else the dashboard.
 	returnTo := s.dashboardURL
@@ -1083,14 +1107,26 @@ func (s *Server) consentEnded(ctx context.Context, row store.ConnectorAuthorizat
 	}
 }
 
-// confirmConsent stores the grant that a consent holds when by is the user it waits for and code is right. It
-// returns the connection and how the consent ended, and the session that asked for the consent carries on as
-// after a callback.
-func (s *Server) confirmConsent(ctx context.Context, by session.Owner, authorizationID, code string) (string, string, error) {
+// confirmConsent stores the grant that a consent holds when by watches sessionID, the session that began the consent,
+// as that session's user, and code is right. It returns the connection and how the consent ended, and the session
+// that asked for the consent carries on as after a callback.
+func (s *Server) confirmConsent(ctx context.Context, sessionID string, by session.Owner, authorizationID, code string) (string, string, error) {
 	if s.store == nil || s.connectorSecrets == nil || s.credentials == nil {
 		return "", "", errNoConsentToConfirm
 	}
-	row, err := s.store.ConnectorAuthorizationAttempts.GetConsumed(ctx, authorizationID)
+	attempts := s.store.ConnectorAuthorizationAttempts
+	row, err := attempts.GetConsumed(ctx, authorizationID)
+	if errors.Is(err, store.ErrNoAuthorizationAttempt) {
+		// A grant held past its attempt's expiry goes now, not at the next prune.
+		if err := attempts.DeleteExpired(ctx, by.CustomerID, authorizationID); err != nil {
+			s.logger.WarnContext(ctx, "could not delete an expired consent", "app_id", by.CustomerID, "error", err)
+		}
+		return "", "", errNoConsentToConfirm
+	}
+	// The attempt of another app is not opened.
+	if err == nil && row.CustomerID != by.CustomerID {
+		return "", "", errNoConsentToConfirm
+	}
 	row, sealed, err := s.openedAttempt(ctx, row, err)
 	if errors.Is(err, store.ErrNoAuthorizationAttempt) {
 		return "", "", errNoConsentToConfirm
@@ -1103,11 +1139,12 @@ func (s *Server) confirmConsent(ctx context.Context, by session.Owner, authoriza
 	if err != nil {
 		return "", "", err
 	}
-	if sealed.Held == nil || !by.Kind.Verified() || by.CustomerID != row.CustomerID || by.UserID != sealed.ConfirmUser ||
+	if sealed.Held == nil || !by.Kind.Verified() || sessionID != sealed.ConfirmSession || by.UserID != sealed.ConfirmUser ||
+		!by.Kind.Reaches(sealed.ConfirmKind, by.UserID) ||
 		subtle.ConstantTimeCompare([]byte(code), []byte(sealed.ConfirmationCode)) != 1 {
 		return "", "", errNoConsentToConfirm
 	}
-	if err := s.store.ConnectorAuthorizationAttempts.Take(ctx, row.ID, row.AttemptSealed); err != nil {
+	if err := attempts.Take(ctx, row.ID, row.AttemptSealed); err != nil {
 		if errors.Is(err, store.ErrNoAuthorizationAttempt) {
 			return "", "", errNoConsentToConfirm
 		}
@@ -1180,7 +1217,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Error("could not resolve a connection's manifest for its consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	// The hook ran at the callback of a held grant, and the router does not keep that callback's query.
+	// The before_complete hook already ran at the callback that held this grant, and the router keeps no query to run it again.
 	if sealed.Held == nil {
 		if err := s.beforeComplete(ctx, manifest, query); err != nil {
 			s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
@@ -1307,7 +1344,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if sealed.ConfirmUser != "" && sealed.Held == nil {
-		return s.holdGrant(ctx, row, sealed, credentials, account), core.CredentialState{}, core.StoredCredentials{}
+		return s.holdGrant(ctx, row, sealed, connection, credentials, account), core.CredentialState{}, core.StoredCredentials{}
 	}
 
 	// A user-owned connection's first account must be its owner's, where the manifest asks:
@@ -1399,7 +1436,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 // holdGrant keeps the grant of a consent sealed in its attempt until the user of the session confirms it
 // (confirmConsent). The attempt still expires at its time, and the grant goes with it.
 func (s *Server) holdGrant(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt,
-	credentials core.StoredCredentials, account core.AccountInfo) string {
+	connection store.ConnectorConnection, credentials core.StoredCredentials, account core.AccountInfo) string {
 	sealed.Held = &heldGrant{Credentials: credentials, Account: account}
 	raw, err := json.Marshal(sealed)
 	if err == nil {
@@ -1415,6 +1452,9 @@ func (s *Server) holdGrant(ctx context.Context, row store.ConnectorAuthorization
 	if err != nil {
 		s.logger.ErrorContext(ctx, "could not hold a consent's grant for its user to confirm", "app_id", row.CustomerID,
 			"connection", row.ConnectionID, "connector", sealed.ConnectorID, "error", err)
+		// Nothing stores the tokens the provider just issued, so nothing could revoke them later.
+		s.revokeAtProvider(ctx, connection, core.CredentialState{Credentials: credentials, Metadata: account.Metadata,
+			DefinitionRevision: sealed.DefinitionRevision}, "unheld_consent")
 		return consentFailed
 	}
 	return consentAwaitingConfirmation
