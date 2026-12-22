@@ -90,7 +90,7 @@ type PriceLoad struct {
 // pricesLockTimeout bounds the wait for it: a load runs before a router serves, and one held
 // up by a stuck session fails and is tried again later rather than keeping the router down.
 const (
-	pricesLock        = AdvisoryXactLockSQL
+	pricesLock        = AdvisoryXactLockSQL // requires pricesLockKey as its argument
 	pricesLockTimeout = "SET LOCAL lock_timeout = '5s'"
 )
 
