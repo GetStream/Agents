@@ -265,6 +265,8 @@ type flushing struct {
 	version uint64
 	keys    []string
 	desired []string
+	// done is closed once the pass that took it lands.
+	done chan struct{}
 }
 
 // flushPass writes every hold changed since the last flush to the shared Redis, one script call
@@ -362,7 +364,12 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 		return plan
 	}
 	taken := make(map[uuid.UUID]flushing, len(m.dirty))
+	var done chan struct{}
 	for id, d := range m.dirty {
+		// A hold the shared Redis is checking is written after the check answers.
+		if m.checking[id] > 0 {
+			continue
+		}
 		var h *hold
 		acct := m.accounts[d.key]
 		if acct != nil {
@@ -392,6 +399,15 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 			plan.args = append(plan.args, field, "")
 			plan.ids = append(plan.ids, id)
 			took.keys = append(took.keys, key)
+		}
+		if len(took.keys) > 0 {
+			if done == nil {
+				done = make(chan struct{})
+			}
+			if m.flushing == nil {
+				m.flushing = map[uuid.UUID]chan struct{}{}
+			}
+			m.flushing[id], took.done = done, done
 		}
 		taken[id] = took
 	}
@@ -462,7 +478,14 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 	if m.shared == nil {
 		m.shared = map[uuid.UUID][]string{}
 	}
+	var done chan struct{}
 	for id, took := range taken {
+		if took.done != nil {
+			done = took.done
+			if m.flushing[id] == done {
+				delete(m.flushing, id)
+			}
+		}
 		written := true
 		for _, key := range took.keys {
 			if failed[key] {
@@ -488,6 +511,9 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 		if d, ok := m.dirty[id]; ok && d.version == took.version {
 			delete(m.dirty, id)
 		}
+	}
+	if done != nil {
+		close(done)
 	}
 	m.unflushedSince = time.Time{}
 	for _, d := range m.dirty {

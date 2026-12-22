@@ -273,6 +273,11 @@ type money struct {
 	shared         map[uuid.UUID][]string
 	refreshedAt    time.Time
 	flushLogged    once
+	// checking counts, by usage id, the reservations the shared Redis is checking (reserve.go),
+	// which no flush takes meanwhile; flushing is the flush pass in flight that carries each id,
+	// which such a check waits for.
+	checking map[uuid.UUID]int
+	flushing map[uuid.UUID]chan struct{}
 
 	// unfunded caps aggregate billable spend across all unfunded organizations per UTC hour/day.
 	unfunded unfundedBreaker

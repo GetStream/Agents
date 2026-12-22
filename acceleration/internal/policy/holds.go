@@ -329,13 +329,21 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	}
 	var grants []int64
 	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, &grants)
+	// shared says the hold is checked against the other routers' holds in the shared Redis rather
+	// than against what this router last read of them, and room is what this router leaves of the balance.
+	shared, room := false, int64(0)
 	if refusal == nil && spend == nil && !acct.read.IsZero() && m.billing(organization) && micros > 0 {
 		if maxCost, ok := acct.standing.Limits.MaxRequestCost(); ok && micros > maxCost {
 			spend = refusedWith(ErrSystemLimit, "the request's estimated cost of %s exceeds the tier's per-request limit of %s",
 				dollars(micros), dollars(maxCost))
 			reason = reasonMaxRequestCost
 		} else if !acct.standing.Funded {
-			available := acct.standing.BalanceMicros - acct.held - acct.remoteOrganization(organization)
+			shared = holding && m.checksShared()
+			room = acct.standing.BalanceMicros - acct.held
+			available := room
+			if !shared {
+				available -= acct.remoteOrganization(organization)
+			}
 			if micros > available {
 				spend = errNoBalance
 				reason = reasonNoCredit
@@ -376,12 +384,24 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	acct.count(held, 1)
 	m.holdOf[usageID] = organization
 	m.touch(organization, usageID, now)
+	var check *sharedCheck
+	if shared {
+		check = m.startCheck(sharedCheck{key: organization, id: usageID, held: held, room: room,
+			previous: previous, previousIn: previousIn, previousKey: previousKey})
+	}
 	m.mu.Unlock()
 	if !known {
 		m.wake()
 	}
 	if refused {
 		e.answer(organization, owner.CustomerID, refusal, spend, reason, named, seen, now)
+	}
+	if check != nil {
+		if reason, spend := m.checkShared(check); spend != nil {
+			holdsRefused.WithLabelValues(reason).Inc()
+			_, spend = e.answer(organization, owner.CustomerID, nil, spend, reason, nil, seen, now)
+			return spend
+		}
 	}
 	return nil
 }
