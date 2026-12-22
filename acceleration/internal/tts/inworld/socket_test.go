@@ -1700,3 +1700,28 @@ func (s *InworldSocketSuite) TestARefusalIsKeptWhenAFlushIsReadDuringABargeIn() 
 	s.Require().NotNil(failure)
 	s.ErrorContains(failure.Err, "invalid key")
 }
+
+func (s *InworldSocketSuite) TestAReplacementThatFailsTooDoesNotFailTheUtteranceBefore() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+	// The next connection closes unread, so a frame too big for its buffers fails.
+	go func() {
+		select {
+		case conn := <-fake.conns:
+			_ = conn.Close()
+		case <-fake.done:
+		}
+	}()
+
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: "bye", Voice: strings.Repeat("v", 8<<20)}))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		complete, over := event.(tts.SynthesisComplete)
+		return over && complete.SynthesisID == "u1"
+	})
+	s.Nil(events[len(events)-1].(tts.SynthesisComplete).Failure)
+}

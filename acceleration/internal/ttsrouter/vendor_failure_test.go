@@ -926,6 +926,29 @@ func (s *TTSRouterSuite) TestARefusalOfInworldIsKeptWhenATextFindsTheConnectionG
 	s.refusedThen(inworldVendor, aTextFindsItGone)
 }
 
+// finishedAfterARefusal: the vendor ends u1 the normal way after it refused the key.
+func (s *TTSRouterSuite) finishedAfterARefusal(vendor vendor) {
+	call := s.call(vendor)
+	call.say("u1", "hello")
+	call.vendorSays(vendor.refusal)
+	call.vendorSays(vendor.finished)
+	next[tts.SynthesisComplete](call)
+
+	s.free(call.synthesis("u1"), "u1", vendor.refusedCode)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsFinishingAfterItRefusedTheKeyIsNotCharged() {
+	s.finishedAfterARefusal(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsDialogueFinishingAfterItRefusedTheKeyIsNotCharged() {
+	s.finishedAfterARefusal(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestInworldFinishingAfterItRefusedTheKeyIsNotCharged() {
+	s.finishedAfterARefusal(inworldVendor)
+}
+
 // saidAfterARefusal: the caller says more on the connection that refused the key.
 func (s *TTSRouterSuite) saidAfterARefusal(vendor vendor) {
 	call := s.call(vendor)
@@ -974,6 +997,15 @@ func (s *TTSRouterSuite) TestARefusalOfElevenLabsDialogueDoesNotFailWhatIsSaidOn
 
 func (s *TTSRouterSuite) TestARefusalOfInworldDoesNotFailWhatIsSaidOnTheNextConnection() {
 	s.saidOnTheNextConnection(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestARefusalOfElevenLabsDialogueIsAboutEachUtteranceItFinishesAfterwards() {
+	s.refusedThen(dialogueVendor, func(call *vendorCall) {
+		for range 2 {
+			call.vendorSays(dialogueVendor.finished)
+			next[tts.SynthesisComplete](call)
+		}
+	})
 }
 
 func (s *TTSRouterSuite) TestAnErrorOfElevenLabsDialogueIsAboutItsOldestUtteranceOnly() {

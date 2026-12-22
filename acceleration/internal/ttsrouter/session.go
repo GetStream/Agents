@@ -102,7 +102,7 @@ type text struct {
 
 // split moves the texts from the i-th on to a new sentence.
 func (p *pending) split(i int) *pending {
-	next := &pending{reserved: uuid.Must(uuid.NewV7()), texts: p.texts[i:], ended: p.ended, interrupted: p.interrupted}
+	next := &pending{reserved: uuid.Must(uuid.NewV7()), texts: p.texts[i:], ended: p.ended}
 	for _, moved := range next.texts {
 		moved.sentence = next
 		next.characters += moved.characters

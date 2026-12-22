@@ -869,9 +869,11 @@ func (d *Dialogue) completeOldest() {
 	d.order = d.order[1:]
 	remaining := len(d.order)
 	shutdown := d.shutdown
+	refusal := d.refusal
 	d.mu.Unlock()
 
 	if current != nil {
+		current.tracker.Fail(refusal)
 		current.waitAnnounced(d.done)
 		d.emitter.Send(current.tracker.Complete(ProviderName, d.options.Model, false))
 	}
