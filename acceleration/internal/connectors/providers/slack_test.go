@@ -237,6 +237,11 @@ func (s *SlackSuite) TestASubsetOfReactionsWriteAloneKeepsTheReactionTool() {
 	s.Equal([]string{"slack_add_reaction", "slack_send_message_draft"}, s.offered([]string{"reactions:write"}, nil))
 }
 
+// The profile tool needs both users:read and users:read.email, so users:read alone cuts it.
+func (s *SlackSuite) TestASubsetOfUsersReadAloneCutsTheProfileTool() {
+	s.Equal([]string{"slack_send_message_draft"}, s.offered([]string{"users:read"}, nil))
+}
+
 // A grant that lacks reactions:write cuts the reaction tool even when the app's subset asks for it.
 func (s *SlackSuite) TestAGrantWithoutReactionsWriteCutsTheReactionTool() {
 	subset := []string{"chat:write", "reactions:write"}
