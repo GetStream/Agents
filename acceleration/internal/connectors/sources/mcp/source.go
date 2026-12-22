@@ -143,7 +143,7 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 		granted[grant.Name] = grant
 	}
 	set := &Toolset{session: session, timeout: b.Binding.Timeout, targets: map[string]target{},
-		instructions: strings.TrimSpace(session.InitializeResult().Instructions)}
+		instructions: strings.TrimSpace(session.InitializeResult().Instructions), maskedDigests: map[string]string{}}
 	for _, tool := range listed {
 		grant, found := granted[tool.Name]
 		if !found {
@@ -157,8 +157,10 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 		if err != nil {
 			continue
 		}
-		if digest != grant.SchemaDigest && !Approved(core.ToolSpec{Name: tool.Name, Description: tool.Description,
-			InputSchema: schema}, grant.Approval) {
+		if spec := (core.ToolSpec{Name: tool.Name, Description: tool.Description, InputSchema: schema}); digest != grant.SchemaDigest && !Approved(spec, grant.Approval) {
+			if masked, err := MaskedDigest(spec, grant.Approval); err == nil && len(grant.Approval.Masks) > 0 {
+				set.maskedDigests[tool.Name] = masked
+			}
 			continue
 		}
 		validator, err := compileSchema(schema)
@@ -192,9 +194,15 @@ func ToolSchemaDigest(tool *mcp.Tool) (string, error) {
 // Approved reports whether Stream approved spec as the provider lists it now: its digest, with
 // approval's masks applied to its description, is one of approval's digests.
 func Approved(spec core.ToolSpec, approval core.ToolApproval) bool {
-	description := strings.NewReplacer(approval.Masks...).Replace(spec.Description)
-	digest, err := ToolSchemaDigest(&mcp.Tool{Name: spec.Name, Description: description, InputSchema: spec.InputSchema})
+	digest, err := MaskedDigest(spec, approval)
 	return err == nil && slices.Contains(approval.Digests, digest)
+}
+
+// MaskedDigest is the digest of spec with approval's masks applied to its description: what an
+// approved digest is compared with, and so what Stream approves.
+func MaskedDigest(spec core.ToolSpec, approval core.ToolApproval) (string, error) {
+	description := strings.NewReplacer(approval.Masks...).Replace(spec.Description)
+	return ToolSchemaDigest(&mcp.Tool{Name: spec.Name, Description: description, InputSchema: spec.InputSchema})
 }
 
 // callClient is the connection's client for an opened Toolset: the same client, with a

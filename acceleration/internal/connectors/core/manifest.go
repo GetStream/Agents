@@ -543,18 +543,18 @@ type ToolRule struct {
 }
 
 // Approval is what m approves for the tool called name of its mcp source, for a connection whose
-// captured values are metadata. A captured value that is empty is not masked, since replacing ""
-// would write the placeholder between every two characters.
+// captured values are metadata. The masks come with the source, so they are there for a tool
+// that has no approved digest yet. A captured value that is empty is not masked, since replacing
+// "" would write the placeholder between every two characters.
 func (m Manifest) Approval(name string, metadata map[string]string) ToolApproval {
 	source := MCPSource(m.ToolSources)
 	if source == nil {
 		return ToolApproval{}
 	}
-	index := slices.IndexFunc(source.Tools, func(rule ToolRule) bool { return rule.Name == name })
-	if index < 0 {
-		return ToolApproval{}
+	var approval ToolApproval
+	if index := slices.IndexFunc(source.Tools, func(rule ToolRule) bool { return rule.Name == name }); index >= 0 {
+		approval.Digests = slices.Clone(source.Tools[index].ApprovedDigests)
 	}
-	approval := ToolApproval{Digests: slices.Clone(source.Tools[index].ApprovedDigests)}
 	for _, capture := range source.MaskedCaptures {
 		if value := metadata[capture]; value != "" {
 			approval.Masks = append(approval.Masks, value, "{metadata."+capture+"}")
@@ -1155,6 +1155,12 @@ func (m Manifest) problems() error {
 		fail("revoke_token", "%q is not one of %v", m.RevokeToken, revokeTokens)
 	}
 
+	httpTools := map[string]int{}
+	for i, source := range m.ToolSources {
+		for _, tool := range source.HTTPTools {
+			httpTools[tool.Name] = i
+		}
+	}
 	for i, source := range m.ToolSources {
 		field := fmt.Sprintf("tool_sources[%d]", i)
 		if !identifier.MatchString(source.Kind) {
@@ -1200,6 +1206,9 @@ func (m Manifest) problems() error {
 			named[tool.Name] = true
 			if len(tool.NeedsScopes) == 0 && len(tool.ApprovedDigests) == 0 {
 				fail(field+".needs_scopes", "is required when approved_digests is empty: a tool that needs no scope is left out")
+			}
+			if httpSource, found := httpTools[tool.Name]; found && len(tool.ApprovedDigests) > 0 {
+				fail(field+".approved_digests", "must be empty: %q is a tool of tool_sources[%d], an http source, and only a tool of an mcp source can be approved", tool.Name, httpSource)
 			}
 			approved := map[string]bool{}
 			for k, digest := range tool.ApprovedDigests {

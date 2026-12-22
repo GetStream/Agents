@@ -611,6 +611,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// line of a refused credential, as a session's tool call does (session.dispatcher.send).
 	observed, exchange := core.WithExchange(ctx)
 	var specs []core.ToolSpec
+	// The names the mcp source listed, the only tools Stream can approve.
+	fromMCP := map[string]bool{}
 	// What a custom connector's server says about its tools goes into the agent's instructions
 	// (session.instructionsPinned), so it is stored beside the tools and checked against its pin.
 	var said []store.ConnectorTool
@@ -640,6 +642,9 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 		}
 		specs = append(specs, listed...)
+		for _, spec := range listed {
+			fromMCP[spec.Name] = kind == mcp.Kind
+		}
 		if says {
 			said = append(said, store.ConnectorTool{Name: core.InstructionsPin, Description: text,
 				SchemaDigest: core.InstructionsDigest(text)})
@@ -706,7 +711,9 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	for _, instructions := range said {
 		specs = append(specs, core.ToolSpec{Name: instructions.Name, SchemaDigest: instructions.SchemaDigest})
 	}
-	changed := changedTools(specs, pins, latest, resolved.Metadata)
+	changed := changedTools(specs, pins, func(spec core.ToolSpec) bool {
+		return fromMCP[spec.Name] && mcp.Approved(spec, latest.Approval(spec.Name, resolved.Metadata))
+	})
 	toolchanges.Count(definition.Manifest, changed)
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
 		ToolsDigest: digest, CheckedAt: &listedAt}
@@ -786,12 +793,11 @@ func checkCredential(ctx context.Context, client *http.Client, manifest core.Res
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by
 // name, sorted. A pinned tool specs does not hold is left out: the provider dropped it, and
 // approving it again cannot bring it back, so a session not offering it is no drift to report.
-// A tool that latest approves as listed is left out too, since a session offers it.
-func changedTools(specs []core.ToolSpec, pins map[string]string, latest core.Manifest, metadata map[string]string) []string {
+// A tool that approved says Stream approved as listed is left out too, since a session offers it.
+func changedTools(specs []core.ToolSpec, pins map[string]string, approved func(core.ToolSpec) bool) []string {
 	var changed []string
 	for _, spec := range specs {
-		if pin, pinned := pins[spec.Name]; pinned && pin != spec.SchemaDigest &&
-			!mcp.Approved(spec, latest.Approval(spec.Name, metadata)) {
+		if pin, pinned := pins[spec.Name]; pinned && pin != spec.SchemaDigest && !approved(spec) {
 			changed = append(changed, spec.Name)
 		}
 	}

@@ -3,12 +3,17 @@
 package session
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing/fstest"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // The tests below open a session on a built-in connector whose provider changed whoami after
@@ -176,13 +181,104 @@ func (s *AttachConnectorsSuite) TestAnApprovalDoesNotOfferAToolThatHasNoPin() {
 	s.Empty(unavailable)
 }
 
+// TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPToolOfTheSameName: revision 1 writes postit as a tool
+// of an http source, and the connection pinned it at a digest an older router computed. Revision 2
+// has no http source and approves the mcp tools whoami and postit as listed. Only whoami, which
+// the provider changed, comes back, and the session counts nothing since postit is no change by
+// the provider.
+func (s *AttachConnectorsSuite) TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPToolOfTheSameName() {
+	s.builtInWithHTTPTool()
+	alice := s.connection("alice", "primary")
+	both := s.chosen("crm", "whoami")
+	both.Tools = append(both.Tools, store.ToolGrant{Name: "postit"})
+	named := s.spec(s.config(byName(both)), "alice", map[string]string{"crm": alice})
+	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
+	for _, spec := range []Spec{named, patterned} {
+		_, _, _, err := s.attach(spec)
+		s.Require().NoError(err)
+	}
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "postit")
+	s.Require().NoError(err)
+	s.provider.redescribe("primary", changedWhoami)
+	changed := *toolWhoami
+	changed.Description = changedWhoami
+	postit := &mcpsdk.Tool{Name: "postit", Description: "Posts a note.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}
+	s.seedRevision(2, "    tools:\n"+s.rule(&changed)+s.rule(postit), "")
+
+	for _, spec := range []Spec{named, patterned} {
+		_, tools, unavailable, err := s.attach(spec)
+		s.Require().NoError(err)
+		s.Contains(names(tools), "crm__whoami")
+		s.NotContains(names(tools), "crm__postit")
+		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
+	}
+
+	s.Empty(toolchangestest.Held(s.connectorID))
+}
+
+// TestTheWarningOfALeftOutToolHasTheDigestToApprove: the provider writes the user's id into
+// whoami's description and changes it. The warning of the named grant and of the pattern says the
+// digest with the id masked, and a revision approving that digest gives whoami back. The warning
+// has no description, and the listed digest, which has the id, is not the one it says.
+func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolHasTheDigestToApprove() {
+	const capture = "capture:\n  - name: user_id\n    from: token_response\n    path: $.user_id\n"
+	s.seedBuiltIn(func(id string, revision int) string {
+		return strings.Replace(s.crmManifest(id, revision), "{account}", "primary", 1) + capture
+	})
+	alice := s.connection("alice", "primary")
+	s.setState(alice, func(state *core.CredentialState) { state.Metadata = map[string]string{"user_id": "U0ALICE"} })
+	named := s.spec(s.config(byName(s.chosen("crm", "slow", "whoami"))), "alice", map[string]string{"crm": alice})
+	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "slow", "whoami")), "alice", map[string]string{"crm": alice})
+	for _, spec := range []Spec{named, patterned} {
+		_, _, _, err := s.attach(spec)
+		s.Require().NoError(err)
+	}
+	changed := *toolWhoami
+	changed.Description = "Says which account this is. Your user_id is U0ALICE, and now something else."
+	s.provider.redescribe("primary", changed.Description)
+	s.seedRevision(2, "    masked_captures: [user_id]\n", capture)
+	masked := changed
+	masked.Description = "Says which account this is. Your user_id is {metadata.user_id}, and now something else."
+	want, err := mcp.ToolSchemaDigest(&masked)
+	s.Require().NoError(err)
+	raw, err := mcp.ToolSchemaDigest(&changed)
+	s.Require().NoError(err)
+
+	for _, spec := range []Spec{named, patterned} {
+		manager := s.managerWith(fixtureRequestTimeout)
+		var logged bytes.Buffer
+		manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
+		s.Require().NoError(err)
+		d.Close()
+		s.Equal([]string{"crm__slow"}, names(tools))
+		s.Contains(logged.String(), `masked_digests="[whoami=`+want+`]"`)
+		s.NotContains(logged.String(), raw)
+		s.NotContains(logged.String(), "U0ALICE")
+	}
+
+	s.seedRevision(3, "    masked_captures: [user_id]\n    tools:\n"+s.rule(&masked), capture)
+	for _, spec := range []Spec{named, patterned} {
+		_, tools, unavailable, err := s.attach(spec)
+		s.Require().NoError(err)
+		s.Equal([]string{"crm__slow", "crm__whoami"}, names(tools))
+		s.Empty(unavailable)
+	}
+}
+
 // approving is the tool rule that approves whoami as listed with description.
 func (s *AttachConnectorsSuite) approving(description string) string {
 	changed := *toolWhoami
 	changed.Description = description
-	digest, err := mcp.ToolSchemaDigest(&changed)
+	return "    tools:\n" + s.rule(&changed)
+}
+
+// rule is the tool rule that approves tool as listed.
+func (s *AttachConnectorsSuite) rule(tool *mcpsdk.Tool) string {
+	digest, err := mcp.ToolSchemaDigest(tool)
 	s.Require().NoError(err)
-	return "    tools:\n      - name: whoami\n        approved_digests: [" + digest + "]\n"
+	return "      - name: " + tool.Name + "\n        approved_digests: [" + digest + "]\n"
 }
 
 // seedRevision seeds revision of the test's built-in, with source added to its MCP source and

@@ -497,6 +497,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	if binding.TimeoutMs > 0 {
 		timeout = time.Duration(binding.TimeoutMs) * time.Millisecond
 	}
+	maskedDigests := map[string]string{}
 	for _, kind := range sourceKinds(manifest) {
 		source, found := registry.ToolSources[kind]
 		if !found {
@@ -509,6 +510,9 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 			return unavailableOpenFailed, nil
 		}
 		d.toolsets = append(d.toolsets, toolset)
+		if masking, found := toolset.(interface{ MaskedDigests() map[string]string }); found {
+			maps.Copy(maskedDigests, masking.MaskedDigests())
+		}
 		offered := false
 		for _, tool := range toolset.Tools() {
 			name, found := strings.CutPrefix(tool.Name, binding.Name+mcp.Separator)
@@ -546,7 +550,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	if len(changed) > 0 {
 		m.logger.Warn("a granted tool is not offered: the connection no longer lists it with the schema it was "+
 			"granted against or pinned at, and approving it (POST .../tools/approve), a reconnect, Stream approving the new schema "+
-			"of a pinned tool in the manifest, or a config saved at its new schema gives it back", "connector", binding.Name, "connection", connection.ID, "tools", changed)
+			"of a pinned tool in the manifest, or a config saved at its new schema gives it back", append([]any{"connector", binding.Name, "connection", connection.ID, "tools", changed}, digestAttr(changed, maskedDigests)...)...)
 	}
 	if reason, err := m.sandboxGrant(ctx, binding, connection, manifest, scheme, d); err != nil || reason != "" || (len(patternMiss) == 0 && len(changed) == 0) {
 		return reason, err
@@ -691,6 +695,7 @@ const patternToolCap = 128
 func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBinding, connection store.ConnectorConnection,
 	resolved core.ResolvedBinding, latest core.Manifest) ([]core.ToolGrant, []string, string, error) {
 	listed := map[string]core.ToolSpec{}
+	fromMCP := map[string]bool{}
 	for _, kind := range sourceKinds(resolved.Manifest) {
 		source, found := m.options.Connectors.Registry.ToolSources[kind]
 		if !found {
@@ -703,7 +708,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 			return nil, nil, unavailableOpenFailed, nil
 		}
 		for _, spec := range specs {
-			listed[spec.Name] = spec
+			listed[spec.Name], fromMCP[spec.Name] = spec, kind == mcp.Kind
 		}
 	}
 	patterns := []string{}
@@ -739,16 +744,23 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 		}
 	}
 	var missed []string
+	maskedDigests := map[string]string{}
 	grants := make([]core.ToolGrant, 0, len(matched))
 	for _, name := range matched {
 		pin, pinned := pins[name]
 		spec := listed[name]
-		// The tool is granted as listed when Stream approved it, and its pin stays as it is.
-		if pinned && pin != spec.SchemaDigest && mcp.Approved(spec, latest.Approval(name, connection.Metadata)) {
+		// The tool is granted as listed when Stream approved it, and its pin stays as it is. Only a tool
+		// the mcp source listed can be approved, since the latest revision may name an http tool of an earlier one.
+		if pinned && pin != spec.SchemaDigest && fromMCP[name] && mcp.Approved(spec, latest.Approval(name, connection.Metadata)) {
 			pin = spec.SchemaDigest
 		}
 		if !pinned || pin != spec.SchemaDigest {
 			missed = append(missed, name)
+			if approval := latest.Approval(name, connection.Metadata); fromMCP[name] && len(approval.Masks) > 0 {
+				if digest, err := mcp.MaskedDigest(spec, approval); err == nil {
+					maskedDigests[name] = digest
+				}
+			}
 			continue
 		}
 		grants = append(grants, core.ToolGrant{Name: name, SchemaDigest: pin})
@@ -756,9 +768,24 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 	if len(missed) > 0 {
 		m.logger.Warn("a tool a pattern matches is not offered: the connection no longer lists it with the "+
 			"schema it was pinned at, validate reports it as needs_reapproval, and approving it (POST .../tools/approve), a reconnect or Stream approving the new schema in the manifest gives it back",
-			"connector", binding.Name, "connection", connection.ID, "tools", missed)
+			append([]any{"connector", binding.Name, "connection", connection.ID, "tools", missed}, digestAttr(missed, maskedDigests)...)...)
 	}
 	return grants, missed, "", nil
+}
+
+// digestAttr is the log attribute masked_digests, "name=digest" for each of names that digests
+// holds, so a log line says what Stream approves to give the tool back. It is nil when none.
+func digestAttr(names []string, digests map[string]string) []any {
+	var lines []string
+	for _, name := range names {
+		if digest, found := digests[name]; found {
+			lines = append(lines, name+"="+digest)
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return []any{"masked_digests", lines}
 }
 
 // pinGrants gives each of a session binding's grants that names its tool alone the digest the

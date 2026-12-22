@@ -61,6 +61,37 @@ func (s *SourceSuite) TestAnApprovalComparesTheDescriptionWithTheConnectionsValu
 	s.Empty(s.offeredWith(core.ToolGrant{Name: "whoami", SchemaDigest: otherDigest, Approval: unmasked}))
 }
 
+// TestAGrantedToolLeftOutSaysItsMaskedDigest: two granted tools changed, and the grant masks the
+// user's id. Each tool Open leaves out has the digest Stream would approve for it, with the id
+// replaced. Without masks there is none, since GET .../tools shows the tool's own digest.
+func (s *SourceSuite) TestAGrantedToolLeftOutSaysItsMaskedDigest() {
+	schema := map[string]any{"type": "object"}
+	s.provider.addTool(&mcp.Tool{Name: "whoami", Description: "Says who you are. Your user_id is U0ALICE.", InputSchema: schema})
+	s.provider.addTool(&mcp.Tool{Name: "whereami", Description: "Says where you are. Your user_id is U0ALICE.", InputSchema: schema})
+	masks := core.ToolApproval{Masks: []string{"U0ALICE", "{metadata.user_id}"}}
+	digest := func(name, description string) string {
+		digest, err := ToolSchemaDigest(&mcp.Tool{Name: name, Description: description, InputSchema: schema})
+		s.Require().NoError(err)
+		return digest
+	}
+	grants := func(approval core.ToolApproval) []core.ToolGrant {
+		return []core.ToolGrant{{Name: "whoami", SchemaDigest: otherDigest, Approval: approval}, {Name: "whereami", SchemaDigest: otherDigest, Approval: approval}}
+	}
+
+	masked, err := s.source.Open(s.ctx, s.binding(), grants(masks))
+	s.Require().NoError(err)
+	defer masked.Close()
+	plain, err := s.source.Open(s.ctx, s.binding(), grants(core.ToolApproval{}))
+	s.Require().NoError(err)
+	defer plain.Close()
+
+	s.Equal(map[string]string{
+		"whoami":   digest("whoami", "Says who you are. Your user_id is {metadata.user_id}."),
+		"whereami": digest("whereami", "Says where you are. Your user_id is {metadata.user_id}."),
+	}, masked.(*Toolset).MaskedDigests())
+	s.Empty(plain.(*Toolset).MaskedDigests())
+}
+
 // listed is the tool name as Discover lists it now.
 func (s *SourceSuite) listed(name string) core.ToolSpec {
 	specs, err := s.source.Discover(s.ctx, s.binding())

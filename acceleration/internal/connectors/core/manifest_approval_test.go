@@ -101,6 +101,35 @@ func (s *ManifestSuite) TestAToolTheManifestDoesNotNameHasNoApproval() {
 	m, err := ParseManifest(approving())
 	s.Require().NoError(err)
 
-	s.Zero(m.Approval("search", map[string]string{"user_id": "U0ALICE"}))
+	s.Equal(ToolApproval{Masks: []string{"U0ALICE", "{metadata.user_id}"}}, m.Approval("search", map[string]string{"user_id": "U0ALICE"}),
+		"no digests, and the masks the source has, so a log can say what to approve")
 	s.Zero(Manifest{}.Approval("send", map[string]string{"user_id": "U0ALICE"}))
+}
+
+// beside is a manifest whose mcp source has rule among its tools and whose http source writes the
+// tool postit.
+func beside(rule string) []byte {
+	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\n  http: https://api.example.com/api\n" +
+		"scopes:\n  list: [chat:write]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n" + rule +
+		"  - kind: http\n    endpoint: http\n    http_tools:\n      - name: postit\n        description: Posts a note.\n" +
+		"        method: GET\n        path: /postit\n        read_only: true\n")
+}
+
+// An http tool's digest holds its method and path, which the digest of an mcp tool does not, so
+// no approval fits it. Defect caught: an approval of an mcp tool offering the http tool of the
+// same name.
+func (s *ManifestSuite) TestAnApprovedDigestOnAToolOfAnHTTPSourceIsRejected() {
+	_, err := ParseManifest(beside("      - name: send\n        approved_digests: [" + approvedDigest + "]\n" +
+		"      - name: postit\n        approved_digests: [" + approvedDigest + "]\n"))
+
+	s.ErrorContains(err, `tool_sources[0].tools[1].approved_digests: must be empty: "postit" is a tool of tool_sources[1], an http source, and only a tool of an mcp source can be approved`)
+	s.NotContains(err.Error(), `tools[0]`, "send is not an http tool")
+}
+
+// The refusal is about the approval alone: a rule that gives the http tool's name scopes keeps
+// working as it did.
+func (s *ManifestSuite) TestAToolRuleThatNamesAnHTTPToolAndApprovesNothingIsAccepted() {
+	_, err := ParseManifest(beside("      - name: postit\n        needs_scopes: [chat:write]\n"))
+
+	s.NoError(err)
 }

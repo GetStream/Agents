@@ -12,6 +12,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -67,6 +68,40 @@ func (s *ConnectionToolsSuite) TestAValidateMasksTheConnectionsCapturedValueBefo
 
 	s.Equal(validationConnected, string(validation.Status))
 	s.Empty(validation.ChangedTools)
+}
+
+// TestAValidateReportsAnHTTPToolWhoseNameALaterRevisionApprovesAsChanged: revision 1 writes
+// read_thing as a tool of an http source, and revision 2 has no http source and approves an
+// mcp tool of that name at the digest of read_thing's name, description and schema. The http tool
+// is no mcp tool, so it stays changed, as on base, while echo, approved beside it, is not.
+func (s *ConnectionToolsSuite) TestAValidateReportsAnHTTPToolWhoseNameALaterRevisionApprovesAsChanged() {
+	s.connectors.ToolSources[httpsource.Kind] = httpsource.New()
+	s.T().Cleanup(func() { delete(s.connectors.ToolSources, httpsource.Kind) })
+	s.builtinID = toolchangestest.NewConnectorID()
+	manifest := strings.Replace(s.manifest(s.builtinID, 1, bearer.Name, ""), "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n  - kind: http\n    endpoint: api_base\n    http_tools:\n"+
+			"      - name: read_thing\n        description: Read a thing.\n        method: GET\n        path: /thing\n        read_only: true\n", 1)
+	manifest = strings.Replace(manifest, "endpoints:\n", "endpoints:\n  api_base: "+s.provider.URL+"\n", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {Data: []byte(manifest)}}))
+	id := s.connectionTo(s.builtinID)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.validate(id)
+	approving := map[string]string{}
+	for _, tool := range s.tools(id).Tools {
+		digest, err := mcp.ToolSchemaDigest(&mcpsdk.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
+		s.Require().NoError(err)
+		approving[tool.Name] = digest
+	}
+	s.Require().Contains(approving, "read_thing")
+	s.pin(id, map[string]string{"echo": "pinned-before-it-changed", "read_thing": "pinned-by-an-older-router"})
+	s.seedApproval(2, "", "    tools:\n      - name: echo\n        approved_digests: ["+approving["echo"]+"]\n"+
+		"      - name: read_thing\n        approved_digests: ["+approving["read_thing"]+"]\n")
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsReapproval, string(validation.Status))
+	s.Equal([]string{"read_thing"}, validation.ChangedTools)
+	s.Empty(toolchangestest.Held(s.builtinID), "an http tool is never counted, and echo is approved")
 }
 
 // seedApproval seeds revision of the suite's built-in at the fake, taking a bearer token, with
