@@ -12,6 +12,7 @@ import (
 // from: the names each package under internal/tts passes to keypool.FromEnv and os.Getenv.
 var configuration = map[string]string{
 	"BASETEN_API_KEY":    "key",
+	"BYTEDANCE_API_KEY":  "key",
 	"CARTESIA_API_KEY":   "key",
 	"ELEVENLABS_API_KEY": "key",
 	"FISH_API_KEY":       "key",

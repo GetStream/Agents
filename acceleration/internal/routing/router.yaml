@@ -1850,6 +1850,129 @@ tts:
         trains_on_data: "no"
         retention: unspecified
 
+    # Seed TTS 3.0, ByteDance's expressive flagship on the BytePlus Seed Speech
+    # bidirectional socket. Audio tags in square brackets direct emotion, delivery and
+    # vocalisations, and the socket takes incremental text while streaming base64 PCM back
+    # as it is generated. Priced at $20 per million characters pay-as-you-go
+    # (https://docs.byteplus.com/en/docs/byteplusvoice/TTS_Billing, read 2026-12-22).
+    # Its terms say customer data is not used to train the foundation models without
+    # consent; retention is described as necessary to provide the service and has no
+    # published window.
+    - provider: bytedance
+      model: dola-seed-tts-3.0
+      description: "ByteDance's Seed TTS 3.0: expressive speech with audio tags, streamed over a bidirectional socket."
+      languages:
+        [
+          af,
+          am,
+          ar,
+          as,
+          ast,
+          az,
+          be,
+          bg,
+          bn,
+          bs,
+          ca,
+          ceb,
+          ckb,
+          cs,
+          cy,
+          da,
+          de,
+          el,
+          en,
+          en-gb,
+          es,
+          es-mx,
+          et,
+          fa,
+          fi,
+          fil,
+          fr,
+          fuv,
+          gl,
+          gu,
+          ha,
+          he,
+          hi,
+          hr,
+          hu,
+          hy,
+          id,
+          ig,
+          is,
+          it,
+          ja,
+          jv,
+          ka,
+          kam,
+          kea,
+          kk,
+          km,
+          kn,
+          ko,
+          ky,
+          lb,
+          lg,
+          ln,
+          lo,
+          lt,
+          luo,
+          lv,
+          mi,
+          mk,
+          ml,
+          mn,
+          mr,
+          ms,
+          mt,
+          my,
+          ne,
+          nl,
+          no,
+          nso,
+          ny,
+          oc,
+          ory,
+          pa,
+          pl,
+          ps,
+          pt,
+          pt-br,
+          ro,
+          ru,
+          sd,
+          sk,
+          sl,
+          sn,
+          sq,
+          sr,
+          sv,
+          sw,
+          ta,
+          te,
+          tg,
+          th,
+          tr,
+          uk,
+          umb,
+          ur,
+          uz,
+          vi,
+          wo,
+          xh,
+          yo,
+          yue,
+          zh,
+          zu,
+        ]
+      realtime: true
+      tier: high-quality
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
     # Flash is the low-latency model; the WebSocket streams audio as it is generated.
     - provider: elevenlabs
       model: eleven_flash_v2_5

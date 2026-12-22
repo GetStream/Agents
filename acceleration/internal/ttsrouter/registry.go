@@ -8,6 +8,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/breeze"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/bytedance"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
@@ -21,6 +22,19 @@ import (
 // elevenlabsTTSBaseURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
 // https://api.eu.residency.elevenlabs.io) into ElevenLabs' streaming WebSocket base URL.
 func elevenlabsTTSBaseURL(baseURL string) string {
+	switch {
+	case strings.HasPrefix(baseURL, "https://"):
+		return "wss://" + strings.TrimPrefix(baseURL, "https://")
+	case strings.HasPrefix(baseURL, "http://"):
+		return "ws://" + strings.TrimPrefix(baseURL, "http://")
+	default:
+		return baseURL
+	}
+}
+
+// bytedanceTTSBaseURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
+// https://voice.eu-west.bytepluses.com) into Seed Speech's streaming WebSocket base URL.
+func bytedanceTTSBaseURL(baseURL string) string {
 	switch {
 	case strings.HasPrefix(baseURL, "https://"):
 		return "wss://" + strings.TrimPrefix(baseURL, "https://")
@@ -110,6 +124,17 @@ func DefaultRegistry() *Registry {
 	registry.Register(breeze.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
 		return breeze.New(breeze.Options{Model: spec.Model, Voice: spec.Voice, Logger: spec.Logger})
 	})
+
+	registry.Register(bytedance.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		return bytedance.New(bytedance.Options{
+			APIKey:   spec.APIKey,
+			BaseURL:  bytedanceTTSBaseURL(spec.BaseURL),
+			Model:    spec.Model,
+			VoiceID:  spec.Voice,
+			Language: firstLanguage(spec.LanguageHints),
+			Logger:   spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	registry.Register(gemini.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
 		return gemini.New(gemini.Options{
