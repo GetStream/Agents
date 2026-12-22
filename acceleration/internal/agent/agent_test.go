@@ -2111,25 +2111,16 @@ func (s *AgentSuite) TestAFrameHeardWhileALeaveIsHandledIsNotKeptForTheModel() {
 	s.earsAfter = newStubSTT()
 	s.join(true)
 	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
-	asksOnPauses := func() bool { return s.asksOnPausesOf(alice.ID) }
 	s.speak(alice)
-	s.eventually(asksOnPauses, "the audio never reached what the model hears")
-	s.agent.playoutMu.Lock()
-	held := true
-	defer func() {
-		if held {
-			s.agent.playoutMu.Unlock()
-		}
-	}()
+	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) }, "the audio never reached what the model hears")
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
 
-	s.edge.attending <- Attendance{Participant: alice, Joined: false}
-	s.eventually(func() bool { return !asksOnPauses() }, "the leave never reached the playout lock")
 	s.speak(alice)
 	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
 	s.speak(bob)
 	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
-	s.agent.playoutMu.Unlock()
-	held = false
+	release()
 
 	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
 		"the departure was never reported")
@@ -2141,6 +2132,26 @@ func (s *AgentSuite) asksOnPausesOf(participantID string) bool {
 	s.agent.mu.Lock()
 	defer s.agent.mu.Unlock()
 	return s.agent.pausesAsked[participantID]
+}
+
+// leaveHeldAtThePlayoutLock has the agent handle a participant's leave, and holds it on the
+// playout lock, which the agent takes to resume playout for them before it marks them departed.
+// The returned release lets the leave go on; calling it again does nothing.
+func (s *AgentSuite) leaveHeldAtThePlayoutLock(participant stt.Participant) (release func()) {
+	s.agent.playoutMu.Lock()
+	var once sync.Once
+	release = func() { once.Do(s.agent.playoutMu.Unlock) }
+	// A failed wait lets the leave go on, so the agent can stop when the test ends.
+	reached := false
+	defer func() {
+		if !reached {
+			release()
+		}
+	}()
+	s.edge.attending <- Attendance{Participant: participant, Joined: false}
+	s.eventually(func() bool { return !s.asksOnPausesOf(participant.ID) }, "the leave never reached the playout lock")
+	reached = true
+	return release
 }
 
 // A pause check and its ruling that come in while the agent handles their caller's leave still
@@ -2156,21 +2167,13 @@ func (s *AgentSuite) TestAPauseCheckWhileALeaveIsHandledStillDecidesTheLastTurn(
 	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) }, "the audio never reached what the model hears")
 	v.floorChecked(check)
 	v.keep(alice.ID, audiofloor.Ruled{Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Ignore, Floor: harness.Continue}, Ended: true}, Words: said, Utterance: 1})
-	s.agent.playoutMu.Lock()
-	held := true
-	defer func() {
-		if held {
-			s.agent.playoutMu.Unlock()
-		}
-	}()
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
 
-	s.edge.attending <- Attendance{Participant: alice, Joined: false}
-	s.eventually(func() bool { return !s.asksOnPausesOf(alice.ID) }, "the leave never reached the playout lock")
 	v.floorChecked(check)
 	ruling := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
 	v.keep(alice.ID, audiofloor.Ruled{Check: audiofloor.Check{Ruling: ruling, Ended: true}, Words: said, Utterance: 1})
-	s.agent.playoutMu.Unlock()
-	held = false
+	release()
 	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
 		"the departure was never reported")
 
