@@ -90,7 +90,7 @@ type PriceLoad struct {
 // pricesLockTimeout bounds the wait for it: a load runs before a router serves, and one held
 // up by a stuck session fails and is tried again later rather than keeping the router down.
 const (
-	pricesLock        = "SELECT pg_advisory_xact_lock((?)::bigint)"
+	pricesLock        = advisoryXactLockSQL
 	pricesLockTimeout = "SET LOCAL lock_timeout = '5s'"
 )
 

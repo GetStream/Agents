@@ -201,7 +201,7 @@ func (s *Store) migrate(ctx context.Context, dsn string, set migrationSet) error
 		}
 		// Released by hand: closing hands the connection back to the pool, session and lock
 		// intact. A failed unlock ends the session instead, which releases it.
-		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(($1)::bigint)", routerMigrateLockKey); err != nil {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), advisoryUnlockSQL, routerMigrateLockKey); err != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		_ = conn.Close()
@@ -307,7 +307,7 @@ func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 	pause := migrateLockFirst
 	for {
 		var locked bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(($1)::bigint)", routerMigrateLockKey).Scan(&locked); err != nil {
+		if err := conn.QueryRowContext(ctx, advisoryTryLockSQL, routerMigrateLockKey).Scan(&locked); err != nil {
 			// The lock may have been granted with the answer lost; dropping the connection
 			// ends the session, which releases it.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })

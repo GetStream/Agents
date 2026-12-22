@@ -390,7 +390,11 @@ var tiersLockKey = store.AdvisoryLockKey(0, "usage tiers")
 // transaction ends: two writers creating one tier would otherwise both read no row before
 // and audit a create, the second over the first's.
 func lockTiers(ctx context.Context, tx bun.Tx) error {
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", tiersLockKey); err != nil {
+	return lockTiersKey(ctx, tx, tiersLockKey)
+}
+
+func lockTiersKey(ctx context.Context, tx bun.Tx, key int64) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", key); err != nil {
 		return fmt.Errorf("ledger: lock tiers: %w", err)
 	}
 	return nil

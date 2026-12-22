@@ -106,7 +106,7 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 		return err
 	}
 	// Unlock by hand: closing the connection only returns it to the pool, with the lock still held.
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock(($1)::bigint)", migrateLockKey) //nolint:errcheck // the lock is freed when the session ends
+	defer unlockMigrations(context.WithoutCancel(ctx), conn, migrateLockKey) //nolint:errcheck // the lock is freed when the session ends
 
 	files, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
@@ -137,8 +137,8 @@ const migrateLockPause = 100 * time.Millisecond
 // holds a snapshot, and the holder's CREATE INDEX CONCURRENTLY waits for that snapshot forever.
 func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 	for {
-		var locked bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(($1)::bigint)", migrateLockKey).Scan(&locked); err != nil {
+		locked, err := tryLockMigrations(ctx, conn, migrateLockKey)
+		if err != nil {
 			return fmt.Errorf("ledger: migrate: lock: %w", err)
 		}
 		if locked {
@@ -150,6 +150,19 @@ func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 		case <-time.After(migrateLockPause):
 		}
 	}
+}
+
+func tryLockMigrations(ctx context.Context, conn *sql.Conn, key int64) (bool, error) {
+	var locked bool
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(($1)::bigint)", key).Scan(&locked); err != nil {
+		return false, err
+	}
+	return locked, nil
+}
+
+func unlockMigrations(ctx context.Context, conn *sql.Conn, key int64) error {
+	_, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock(($1)::bigint)", key)
+	return err
 }
 
 // Result is what one Ingest did.

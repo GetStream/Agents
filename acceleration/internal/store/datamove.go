@@ -979,7 +979,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 	// lock, so it is taken before the id is drawn and held until the statement's transaction ends.
 	locked, through, returning := "", "", ""
 	if table == "agent_logs" {
-		locked, through = "WITH locked AS (SELECT pg_advisory_xact_lock((?)::bigint)) ", "locked, "
+		locked, through = "WITH locked AS (SELECT "+advisoryXactLockExpr+") ", "locked, "
 		args = append([]any{AdvisoryLockKey(agentLogLockSeed, customerID)}, args...)
 	}
 	// A row renamed, or a skill moved to another config, is cached under what it was too. What it

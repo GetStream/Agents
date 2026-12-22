@@ -772,11 +772,24 @@ func AdvisoryLockKey(seed int64, parts ...string) int64 {
 	return int64(binary.BigEndian.Uint64(sum[:8]))
 }
 
+const (
+	// Parentheses keep Postgres from parsing math.MinInt64 as unary minus on a positive literal, which overflows bigint.
+	advisoryXactLockExpr   = "pg_advisory_xact_lock((?)::bigint)"
+	advisoryXactLockSQL    = "SELECT " + advisoryXactLockExpr
+	advisoryTryXactLockSQL = "SELECT pg_try_advisory_xact_lock((?)::bigint)"
+	advisoryTryLockSQL     = "SELECT pg_try_advisory_lock(($1)::bigint)"
+	advisoryUnlockSQL      = "SELECT pg_advisory_unlock(($1)::bigint)"
+)
+
+// lockKeyUntilCommit takes the advisory lock for key and holds it until tx ends.
+func lockKeyUntilCommit(ctx context.Context, tx bun.IDB, key int64) error {
+	_, err := tx.ExecContext(ctx, advisoryXactLockSQL, key)
+	return err
+}
+
 // lockUntilCommit takes the advisory lock for seed and parts, and holds it until tx ends.
 func lockUntilCommit(ctx context.Context, tx bun.IDB, seed int64, parts ...string) error {
-	// Parentheses keep Postgres from parsing math.MinInt64 as unary minus on a positive literal, which overflows bigint.
-	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", AdvisoryLockKey(seed, parts...))
-	return err
+	return lockKeyUntilCommit(ctx, tx, AdvisoryLockKey(seed, parts...))
 }
 
 // lockAllUntilCommit sorts and compacts keys before taking each lock in ascending order.

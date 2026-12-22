@@ -1152,8 +1152,12 @@ func (s *StoreSuite) TestMinInt64AdvisoryLockKeyWorksInPostgres() {
 	tx, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", minKey)
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, tx, minKey))
+	_, err = tx.ExecContext(s.ctx, pricesLock, minKey)
 	s.Require().NoError(err)
+	var tryXactLocked bool
+	s.Require().NoError(tx.QueryRowContext(s.ctx, advisoryTryXactLockSQL, minKey).Scan(&tryXactLocked))
+	s.True(tryXactLocked)
 	s.Require().NoError(lockAllUntilCommit(s.ctx, tx, []int64{math.MaxInt64, minKey, 0}))
 
 	var objsubid int
@@ -1165,14 +1169,20 @@ WHERE locktype = 'advisory' AND granted
 	s.Equal(1, objsubid)
 	s.Require().NoError(tx.Rollback())
 
+	ship := &ShipLock{db: s.store.global, key: minKey}
+	held, err := ship.Hold(s.ctx)
+	s.Require().NoError(err)
+	s.Require().True(held)
+	ship.Release()
+
 	conn, err := s.store.GlobalDB().DB.Conn(s.ctx)
 	s.Require().NoError(err)
 	defer conn.Close()
 	var locked bool
-	s.Require().NoError(conn.QueryRowContext(s.ctx, "SELECT pg_try_advisory_lock(($1)::bigint)", minKey).Scan(&locked))
+	s.Require().NoError(conn.QueryRowContext(s.ctx, advisoryTryLockSQL, minKey).Scan(&locked))
 	s.Require().True(locked)
 	var unlocked bool
-	s.Require().NoError(conn.QueryRowContext(s.ctx, "SELECT pg_advisory_unlock(($1)::bigint)", minKey).Scan(&unlocked))
+	s.Require().NoError(conn.QueryRowContext(s.ctx, advisoryUnlockSQL, minKey).Scan(&unlocked))
 	s.Require().True(unlocked)
 }
 

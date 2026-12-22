@@ -63,7 +63,7 @@ func (l *ShipLock) Hold(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
-	if err := l.conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(($1)::bigint)", l.key).Scan(&l.held); err != nil {
+	if err := l.conn.QueryRowContext(ctx, advisoryTryLockSQL, l.key).Scan(&l.held); err != nil {
 		// The lock may have been granted with the answer lost; ending the session releases it.
 		l.drop()
 		return false, stack.Wrap(fmt.Errorf("store: ship lock: %w", err))
@@ -88,7 +88,7 @@ func (l *ShipLock) Release() {
 	if l.held {
 		ctx, cancel := context.WithTimeout(context.Background(), shipLockTimeout)
 		defer cancel()
-		if _, err := l.conn.ExecContext(ctx, "SELECT pg_advisory_unlock(($1)::bigint)", l.key); err != nil {
+		if _, err := l.conn.ExecContext(ctx, advisoryUnlockSQL, l.key); err != nil {
 			l.drop()
 			return
 		}
