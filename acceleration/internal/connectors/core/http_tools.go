@@ -17,6 +17,9 @@ import (
 // lists (SourceRule.HTTPTools), each one HTTP request to the source's endpoint.
 const SourceKindHTTP = "http"
 
+// emptyOnHTTP is what Validate says about a field that only an mcp source reads.
+const emptyOnHTTP = "must be empty on an http source"
+
 // HTTPTool is one tool of an http source: one request, whose method and path the manifest
 // fixes and whose parameters are the values a model gives.
 type HTTPTool struct {
@@ -143,10 +146,10 @@ func checkHTTPSource(fail func(field, format string, args ...any), field string,
 		fail(field+".read_only_tools", "must be empty on an http source: set read_only on each tool")
 	}
 	if len(source.Tools) > 0 {
-		fail(field+".tools", "must be empty on an http source")
+		fail(field+".tools", emptyOnHTTP)
 	}
 	if len(source.MaskedCaptures) > 0 {
-		fail(field+".masked_captures", "must be empty on an http source")
+		fail(field+".masked_captures", emptyOnHTTP)
 	}
 	if !source.SendsOut() {
 		fail(field+".outbound", "must not be false on an http source: set read_only on each tool")
