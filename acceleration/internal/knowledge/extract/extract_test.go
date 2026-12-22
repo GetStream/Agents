@@ -209,10 +209,13 @@ func placed(left, right, bottom, top float64) responses.CharPosition {
 
 func (s *ExtractSuite) TestASpacePDFiumAddsBetweenRectsGoesWithTheCharBeforeIt() {
 	// PDFium adds a space with no box where white divides two text objects that draw none,
-	// here at the left edge of the next rect, and puts it in neither rect.
+	// here at the left edge of the next rect, and puts it in neither rect. A no-break space
+	// whose box is 0.01 high, as some fonts draw it, is in no rect either. The line break
+	// PDFium adds at the end of a line is no part of the text of a rect.
 	rects := []*responses.GetPageTextStructuredRect{
 		{PointPosition: placed(34, 50, 400, 412)},
 		{PointPosition: placed(54, 90, 400, 412)},
+		{PointPosition: placed(100, 140, 40, 52)},
 	}
 	chars := []*responses.GetPageTextStructuredChar{
 		{Text: "T", PointPosition: placed(34, 41, 400, 412)},
@@ -220,9 +223,21 @@ func (s *ExtractSuite) TestASpacePDFiumAddsBetweenRectsGoesWithTheCharBeforeIt()
 		{Text: " ", PointPosition: placed(54, 54, 400, 400)},
 		{Text: "m", PointPosition: placed(54, 66, 400, 410)},
 		{Text: "e", PointPosition: placed(66, 90, 400, 410)},
+		{Text: "\u00a0", PointPosition: placed(100, 103, 40, 40.009995)},
+		{Text: "t", PointPosition: placed(103, 140, 40, 50)},
+		{Text: "\r", PointPosition: placed(140, 140, 40, 40)},
+		{Text: "\n", PointPosition: placed(140, 140, 40, 40)},
 	}
 
-	s.Equal([]string{"To ", "me"}, rectTexts(rects, chars))
+	texts := rectTexts(rects, chars)
+	s.Equal([]string{"To ", "me\u00a0", "t"}, texts)
+}
+
+func (s *ExtractSuite) TestARunEndingInANoBreakSpaceIsAWordApartFromTheNext() {
+	s.Equal("В СЛУЧАЕ", joinRuns([]run{
+		{text: "В\u00a0", left: 34, right: 45, size: 12},
+		{text: "СЛУЧАЕ", left: 45, right: 100, size: 12},
+	}))
 }
 
 func (s *ExtractSuite) TestACharDrawnOverAnEarlierTextIsReadInItsOwnRect() {
@@ -240,7 +255,8 @@ func (s *ExtractSuite) TestACharDrawnOverAnEarlierTextIsReadInItsOwnRect() {
 		{Text: "B", PointPosition: placed(60, 68, 400, 412)},
 	}
 
-	s.Equal([]string{"AY", "Z", "B"}, rectTexts(rects, chars))
+	texts := rectTexts(rects, chars)
+	s.Equal([]string{"AY", "Z", "B"}, texts)
 }
 
 func (s *ExtractSuite) TestACharDrawnOverTheTextJustBeforeItIsReadInItsOwnRect() {
@@ -257,7 +273,8 @@ func (s *ExtractSuite) TestACharDrawnOverTheTextJustBeforeItIsReadInItsOwnRect()
 		{Text: "C", PointPosition: placed(60, 68, 400, 412)},
 	}
 
-	s.Equal([]string{"ABY", "C"}, rectTexts(rects, chars))
+	texts := rectTexts(rects, chars)
+	s.Equal([]string{"ABY", "C"}, texts)
 }
 
 func (s *ExtractSuite) TestAScannedPageIsMarkedAndCanBeDrawn() {

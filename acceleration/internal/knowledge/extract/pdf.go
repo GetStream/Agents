@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/klippa-app/go-pdfium"
 	"github.com/klippa-app/go-pdfium/enums"
@@ -254,7 +256,7 @@ func (s *pdfSession) read(index int) (pdfPage, error) {
 
 // rectTexts is the text of each rect, built from the chars inside it. PDFium builds a
 // rect from a run of chars of one text object, so each char lies inside its own rect.
-// The text PDFium gives a rect holds every char whose box touches it instead, so where
+// The text PDFium gives a rect holds every char whose box overlaps it instead, so where
 // kerning makes two glyph boxes overlap (the "V" and "e" of "Ve") the char at the edge
 // is read in both rects. Rects come in the order of their chars, so a char is looked for
 // from the rect of the char before it on: an earlier rect that it also lies inside is
@@ -275,10 +277,12 @@ func rectTexts(rects []*responses.GetPageTextStructuredRect, chars []*responses.
 			}
 		}
 		if at < 0 {
-			// A space PDFium adds between words has no box and is in no rect. It goes with
-			// the char before it, as it does in PDFium's own text of the rect.
-			if current >= 0 && char.Text == " " {
-				texts[current].WriteString(" ")
+			// A space PDFium adds between words is in no rect, and so is a space such as a
+			// no-break space whose box is shorter than generatedSize. It goes with the char
+			// before it, as it does in PDFium's own text of the rect; a line break PDFium
+			// adds does not.
+			if space, _ := utf8.DecodeRuneInString(char.Text); current >= 0 && unicode.IsSpace(space) && space != '\r' && space != '\n' {
+				texts[current].WriteString(char.Text)
 			}
 			continue
 		}
