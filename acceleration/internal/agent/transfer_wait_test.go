@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
@@ -720,6 +721,18 @@ func newTakingBackSTS() *takingBackSTS {
 	return &takingBackSTS{stubSTS: newStubSTS(""), open: map[string]bool{}}
 }
 
+// registry offers the model as OpenAI's.
+func (s *takingBackSTS) registry() *stsrouter.Registry {
+	registry := stsrouter.NewRegistry()
+	registry.Register("openai", func(routing.Spec) (sts.STS, error) {
+		if s.refused.Add(-1) >= 0 {
+			return nil, errors.New("connection refused")
+		}
+		return cmp.Or(s.next, s), nil
+	})
+	return registry
+}
+
 // loses breaks the model's session, and returns the one that takes its place.
 func (s *takingBackSTS) loses() *takingBackSTS {
 	s.next = newTakingBackSTS()
@@ -786,15 +799,8 @@ func (s *takingBackSTS) told() (prompts, answers []string, refusals int) {
 func (s *AgentSuite) ringsNative() *takingBackSTS {
 	s.onACall()
 	model := newTakingBackSTS()
-	registry := stsrouter.NewRegistry()
-	registry.Register("openai", func(routing.Spec) (sts.STS, error) {
-		if model.refused.Add(-1) >= 0 {
-			return nil, errors.New("connection refused")
-		}
-		return cmp.Or(model.next, model), nil
-	})
 	destinations := []Destination{{Name: "Sales", Number: salesNumber, Warm: true}}
-	s.joinNative(registry, Options{
+	s.joinNative(model.registry(), Options{
 		CustomerID: "acme", STSTarget: "openai/gpt-realtime-2", Telephony: s.line, Destinations: destinations,
 		Tools: harness.Tools{Tools: []harness.Tool{DestinationTransfer(destinations)}},
 	})
@@ -884,6 +890,45 @@ func (s *AgentSuite) TestANativeModelIsNotToldTheResultBeforeItAnswersACallerWho
 
 		prompts, _, _ = model.told()
 		s.Len(prompts, 1, "the model was never told that nobody answered")
+	})
+}
+
+func (s *AgentSuite) TestFinishedWorkIsNotToldToANativeCallerWhoTalksOrWaits() {
+	s.onFakeClock(func() {
+		s.subagent = newStubLLM()
+		models := llmrouter.NewRegistry()
+		models.Register("stub", func(routing.Spec) (llmrouter.Provider, error) { return s.subagent, nil })
+		reasoner, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: models})
+		s.Require().NoError(err)
+		s.T().Cleanup(reasoner.Close)
+		model := newTakingBackSTS()
+		s.joinNative(model.registry(), Options{
+			CustomerID: "acme", STSTarget: "openai/gpt-realtime-2", LLM: reasoner, SubagentTarget: "stub/stub-model",
+			Skills: harness.Skills{Skills: []harness.Skill{{Name: "think", Description: "reason", Instructions: "Solve it", Deadline: time.Minute}}},
+		})
+		model.asks("call-1", "delegate_skill", `{"skill":"think","prompt":"Work out the booking total"}`)
+		s.eventually(func() bool { return len(s.subagent.requests()) == 1 }, "the work never started")
+		time.Sleep(time.Second)
+		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
+		request := s.subagent.requests()[0]
+		s.subagent.writes(request.ID, "The total is 42 dollars.")
+		s.subagent.finishes(request.ID)
+		time.Sleep(5 * time.Second)
+		prompts, _, _ := model.told()
+		s.Empty(prompts, "the model was made to speak over the caller")
+
+		// Between two ticks, so none falls in the moment the stop is taken in.
+		time.Sleep(presenceTick / 2)
+		model.emitter.Send(sts.SpeechStopped{Participant: alice, At: time.Now()})
+		time.Sleep(time.Second)
+		prompts, _, _ = model.told()
+		s.Empty(prompts, "the model was prompted before it answered the caller")
+
+		model.replies()
+		time.Sleep(time.Second)
+		prompts, _, _ = model.told()
+		s.Require().Len(prompts, 1, "the caller was never told about the work")
+		s.Contains(prompts[0], "The total is 42 dollars.")
 	})
 }
 
