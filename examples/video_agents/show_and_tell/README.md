@@ -24,18 +24,19 @@ for `calls.video` yet, so `main.go` sends it as JSON.
 Start the router from the repo root, as `AGENTS.md` says, with these in the repo-root `.env`:
 
 ```bash
-ROUTER_AUTH_MODE=proxy # trust the customer id the example sends
-GOOGLE_API_KEY=...     # Gemini Live
-STREAM_API_KEY=...     # the Stream app the router runs in
+ROUTER_AUTH_MODE=noauth # trust the customer id the example sends
+DEVELOPMENT=true        # noauth needs it
+GOOGLE_API_KEY=...      # Gemini Live
+STREAM_API_KEY=...      # the Stream app the router runs in
 STREAM_API_SECRET=...
 ```
 
-Then:
+Then, with the id of that Stream app as the customer id (any other id cannot join its calls):
 
 ```bash
 cd examples/video_agents/show_and_tell
 STREAM_ACCELERATION_URL=http://localhost:8080 \
-STREAM_ACCELERATION_CUSTOMER_ID=examples \
+STREAM_ACCELERATION_CUSTOMER_ID=<your Stream app id> \
 go run .
 ```
 
