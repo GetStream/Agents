@@ -557,6 +557,47 @@ func (s *InworldSocketSuite) TestInvalidCredentialsAreAnInvalidKey() {
 	s.Equal(1.0, s.refusedBy(`{"error":{"code":7,"message":"Invalid authorization credentials","details":[]}}`))
 }
 
+// closedAfter is what the voice reported of two utterances sent after frame, on a socket the
+// server then closed with 1000.
+func (s *InworldSocketSuite) closedAfter(frame string) []tts.Event {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(frame)))
+	s.collect(provider, func(event tts.Event) bool { _, failed := event.(tts.Error); return failed })
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Final: true}))
+	s.Require().NoError(conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
+	return s.collect(provider, func(event tts.Event) bool { _, over := event.(tts.Disconnected); return over })
+}
+
+func (s *InworldSocketSuite) TestAnUtteranceSentOnASocketWhoseKeyWasRefusedFailsBeforeItCompletes() {
+	failed := map[string]string{}
+	completed := 0
+	for _, event := range s.closedAfter(invalidKeyFrame) {
+		switch typed := event.(type) {
+		case tts.Error:
+			failed[typed.SynthesisID] = typed.Context
+			s.False(typed.Fatal)
+			s.ErrorContains(typed.Err, "API key does not exist or was deleted")
+		case tts.SynthesisComplete:
+			s.Contains(failed, typed.SynthesisID)
+			completed++
+		}
+	}
+	s.Equal(map[string]string{"u1": "server", "u2": "server"}, failed)
+	s.Equal(2, completed)
+}
+
+func (s *InworldSocketSuite) TestAnUtteranceSentAfterAnotherErrorDoesNotFailWhenTheSocketCloses() {
+	for _, event := range s.closedAfter(`{"error":{"code":3,"message":"Invalid model","details":[]}}`) {
+		_, failed := event.(tts.Error)
+		s.False(failed)
+	}
+}
+
 func (s *InworldSocketSuite) TestAnotherPermissionDeniedIsNotAnInvalidKey() {
 	s.Zero(s.refusedBy(`{"error":{"code":7,"message":"Permission denied on model inworld-tts-1","details":[]}}`))
 }

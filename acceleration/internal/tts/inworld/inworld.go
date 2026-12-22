@@ -844,11 +844,11 @@ func (t *TTS) keepAlive() {
 }
 
 func (t *TTS) readLoop(conn *websocket.Conn) {
-	refused := false
+	var refusal error
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			t.handleReadError(conn, err)
+			t.handleReadError(conn, err, refusal)
 			return
 		}
 
@@ -857,8 +857,8 @@ func (t *TTS) readLoop(conn *websocket.Conn) {
 			t.logger.Debug("undecodable frame", "error", err)
 			continue
 		}
-		if refusesKey(message.Error) && !refused {
-			refused = true
+		if refusesKey(message.Error) && refusal == nil {
+			refusal = frameFailure(message.Error)
 			t.keys.InvalidKey(t.call)
 		}
 		t.handleMessage(message)
@@ -879,7 +879,13 @@ func refusesKey(frameError any) bool {
 			strings.Contains(message, "Invalid authorization credentials"))
 }
 
-func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
+// frameFailure is the error a session-wide error frame reports.
+func frameFailure(frameError any) error {
+	return providerfailure.Wrap(fmt.Errorf("inworld: %v", frameError))
+}
+
+// handleReadError ends a connection. refusal is the key refusal it carried, nil when there was none.
+func (t *TTS) handleReadError(conn *websocket.Conn, err, refusal error) {
 	// Serialize recovery with send: a new utterance must not write its create to
 	// the dead socket, or have a concurrent redial replace its new context.
 	// Release writeMu before emitting events so a full Events buffer cannot block writers
@@ -926,6 +932,20 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 	abandoned := t.takeConn(conn, nil)
 	t.writeMu.Unlock()
 
+	if refusal != nil {
+		// The server closes cleanly after refusing the key, so an utterance sent between the refusal
+		// and the close would otherwise look like one the caller interrupted.
+		for _, current := range abandoned {
+			current.waitAnnounced(t.done)
+			t.emitter.Send(tts.Error{
+				Provider:    ProviderName,
+				Model:       t.options.Model,
+				SynthesisID: current.tracker.ID,
+				Err:         refusal,
+				Context:     "server",
+			})
+		}
+	}
 	t.emitInterrupted(abandoned)
 
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
@@ -952,7 +972,7 @@ func (t *TTS) handleMessage(message serverFrame) {
 		t.emitter.Send(tts.Error{
 			Provider: ProviderName,
 			Model:    t.options.Model,
-			Err:      providerfailure.Wrap(fmt.Errorf("inworld: %v", message.Error)),
+			Err:      frameFailure(message.Error),
 			Context:  "server",
 			Fatal:    false,
 		})
