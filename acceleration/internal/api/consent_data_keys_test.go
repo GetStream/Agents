@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,6 +216,50 @@ func (s *ConsentDataKeysSuite) TestOnlyTheUserTheConsentWaitsForCanConfirmIt() {
 	_, status, err := router.confirmConsent(s.T().Context(), confirmer, started.ID, code)
 	s.Require().NoError(err)
 	s.Equal(consentConnected, status)
+}
+
+// Confirmations that read the held grant at the same time store it once: one connects, and each
+// other gets the answer of a used code. Three rounds of eight make reads that overlap likely.
+func (s *ConsentDataKeysSuite) TestConfirmationsAtOnceStoreTheGrantOnce() {
+	router := s.server(s.keys(true))
+	for range 3 {
+		started, code, confirmer := s.held(router)
+		statuses, errs := make([]string, 8), make([]error, 8)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Go(func() {
+				<-start
+				_, statuses[i], errs[i] = router.confirmConsent(s.T().Context(), confirmer, started.ID, code)
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		s.ElementsMatch([]string{consentConnected, "", "", "", "", "", "", ""}, statuses)
+		s.ElementsMatch([]error{nil, errNoConsentToConfirm, errNoConsentToConfirm, errNoConsentToConfirm,
+			errNoConsentToConfirm, errNoConsentToConfirm, errNoConsentToConfirm, errNoConsentToConfirm}, errs)
+	}
+}
+
+// A consent that the backend began holds no grant, so its callback leaves nothing to confirm, even
+// for a backend acting for nobody with an empty code.
+func (s *ConsentDataKeysSuite) TestAConsentWithoutConfirmationHasNothingToConfirm() {
+	router := s.server(s.keys(true))
+	started := s.start(router)
+	answer := s.handOffAnswer(router, started)
+	var handed struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+	s.Require().NoError(json.Unmarshal(answer.Body.Bytes(), &handed))
+	callback, err := s.provider.Consent(handed.AuthorizationURL)
+	s.Require().NoError(err)
+	finished := s.callback(router, callback.Query().Get("state"), answer.Result().Cookies(), callback.Query().Get("code"))
+	s.Require().Contains(finished.Header().Get("Location"), "status="+consentConnected)
+
+	_, _, err = router.confirmConsent(s.T().Context(), session.Owner{CustomerID: s.app, Kind: auth.KindServer}, started.ID, "")
+
+	s.Equal(errNoConsentToConfirm, err)
 }
 
 // held is a consent that router began for a session's user returning to a native app, finished at

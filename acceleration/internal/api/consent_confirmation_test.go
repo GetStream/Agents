@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -48,11 +49,12 @@ func (s *ChatLoginsSuite) TestAChatLoginReturningToANativeAppIsSavedOnlyOnceTheS
 	s.Equal(refusedConfirmation, s.confirm(events, id, "not-"+code))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, connection).Status)
 
-	confirmed, ran := s.confirmedAndCarriedOn(events, id, code)
+	confirmed, after := s.confirmedAndCarriedOn(events, id, code)
 	s.Equal(map[string]any{"type": "consent_confirmed", "authorization_id": id, "connection_id": connection,
 		"status": consentConnected}, confirmed)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.connectionOf(s.client, connection).Status)
-	s.Equal(connectorEchoText, ran["result"], "the chat carries on as after any login")
+	s.Equal(connectorEchoText, after.ran["result"], "the chat carries on as after any login")
+	s.Equal([]string{"connected"}, after.statuses, "the button says the login is done")
 	connectedAt := s.connectedAt(connection)
 
 	s.Equal(refusedConfirmation, s.confirm(events, id, code), "a consent is confirmed once")
@@ -180,6 +182,7 @@ func (s *ChatLoginsSuite) TestWithConfirmationOnALoginDeniedAtTheProviderEndsAsO
 
 	s.Equal(url.Values{"from": {"composer"}, "connection_id": {asked["connection_id"].(string)}, "status": {consentDenied}},
 		back.Query())
+	s.Equal(conversation.AuthorizationDeclined, s.loginEndedOn(events), "the waiting call is told the person declined")
 }
 
 // confirmingConsents gives the test an app of its own whose policy lists the return URLs the
@@ -217,23 +220,44 @@ func (s *ChatLoginsSuite) confirm(events *websocket.Conn, id, code string) map[s
 	}
 }
 
-// confirmedAndCarriedOn is confirm with the right code, and the tool_ran of the call that waited
-// for the login, which may arrive before or after consent_confirmed.
-func (s *ChatLoginsSuite) confirmedAndCarriedOn(events *websocket.Conn, id, code string) (map[string]any, map[string]any) {
+// confirmedAndCarriedOn is confirm with the right code, and what the chat showed until the call
+// that waited for the login ran, which may be before or after consent_confirmed.
+func (s *ChatLoginsSuite) confirmedAndCarriedOn(events *websocket.Conn, id, code string) (map[string]any, carriedOn) {
 	s.Require().NoError(events.WriteJSON(map[string]any{"type": "confirm_consent", "authorization_id": id, "confirmation_code": code}))
 	s.Require().NoError(events.SetReadDeadline(time.Now().Add(settleFor)))
-	var confirmed, ran map[string]any
-	for confirmed == nil || ran == nil {
+	var confirmed map[string]any
+	var seen carriedOn
+	for confirmed == nil || seen.ran == nil {
 		var frame map[string]any
 		s.Require().NoError(events.ReadJSON(&frame))
 		switch {
 		case frame["type"] == "consent_confirmed" || frame["type"] == "error" && frame["context"] == "consent":
 			confirmed = frame
 		case frame["type"] == "tool_ran" && frame["tool"] == loginCallTool:
-			ran = frame
+			seen.ran = frame
+		case frame["type"] == "conversation_updated" && loginIn(frame, "connected") != nil && len(seen.statuses) == 0:
+			seen.statuses = append(seen.statuses, "connected")
 		}
 	}
-	return confirmed, ran
+	return confirmed, seen
+}
+
+// loginEndedOn is the authorization status of the step of loginCallTool once its login ended.
+func (s *ChatLoginsSuite) loginEndedOn(events *websocket.Conn) string {
+	s.Require().NoError(events.SetReadDeadline(time.Now().Add(settleFor)))
+	for {
+		var frame map[string]any
+		s.Require().NoError(events.ReadJSON(&frame))
+		message, _ := frame["message"].(map[string]any)
+		parts, _ := message["parts"].([]any)
+		for _, part := range parts {
+			step, _ := part.(map[string]any)
+			authorization, _ := step["authorization"].(map[string]any)
+			if step["name"] == loginCallTool && step["status"] == "cancelled" {
+				return authorization["status"].(string)
+			}
+		}
+	}
 }
 
 // connectedAt is when the connection's grant was stored.
