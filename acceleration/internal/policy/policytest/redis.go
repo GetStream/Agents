@@ -32,7 +32,7 @@ type Redis struct {
 // SharedHolds is a Redis through a proxy of the test's own that the enforcer shares holds
 // through, flushing every 10 ms, reading the others' every 50 ms and refusing billable work once
 // a hold has waited a minute, so a flush a loaded machine holds up refuses nothing; a test of that
-// refusal sets its own FlushMaxLag. It skips the test without ROUTER_REDIS_ADDR.
+// refusal sets its own FlushMaxLag, and FundedFlushMaxLag for a funded owner. It skips the test without ROUTER_REDIS_ADDR.
 func SharedHolds(t testing.TB) (*Redis, func(*policy.Settings)) {
 	t.Helper()
 	target := os.Getenv("ROUTER_REDIS_ADDR")

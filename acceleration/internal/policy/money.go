@@ -1104,7 +1104,7 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return ErrSuspended, nil, reasonSuspended, nil
 	}
 	// An organization with paid credit is trusted from memory for longer than a trial one.
-	if m.unshared(now, m.billing(key) && !acct.read.IsZero() && acct.standing.Funded) {
+	if m.unshared(now, billing && acct.standing.Funded) {
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {

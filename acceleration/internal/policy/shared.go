@@ -21,8 +21,9 @@ import (
 )
 
 // ErrSpendCheckUnavailable is billable work refused because what this router holds could not
-// be shared with the other routers for Settings.FlushMaxLag: admitting more would let an
-// organization spend on every router at once unseen. Work that costs nothing is still admitted.
+// be shared with the other routers for Settings.FlushMaxLag (FundedFlushMaxLag for a funded
+// organization): admitting more would let an organization spend on every router at once unseen.
+// Work that costs nothing is still admitted.
 var ErrSpendCheckUnavailable = errors.New("the router cannot check the spend now: try again later")
 
 // errUnshared is the refusal of billable work while holds go unshared.
@@ -76,7 +77,7 @@ var (
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
 		Name:      "holds_unflushed_oldest_seconds",
-		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work of unfunded organizations is refused, and of funded ones past 5 minutes",
+		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work of unfunded organizations is refused",
 	}, unflushedOldest)
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
@@ -140,7 +141,7 @@ func (m *money) touch(key string, id uuid.UUID, now time.Time) {
 func (m *money) unshared(now time.Time, funded bool) bool {
 	lag := m.settings.FlushMaxLag
 	if funded {
-		lag = max(lag, m.settings.FundedFlushMaxLag)
+		lag = m.settings.FundedFlushMaxLag
 	}
 	return m.settings.Holds != nil && !m.unflushedSince.IsZero() && now.Sub(m.unflushedSince) > lag
 }
@@ -276,7 +277,8 @@ type flushing struct {
 // per key pipelined in one round trip, and every HoldRefresh reads the keys in use that had
 // nothing to write. Each call answers what the other routers hold under the key, which is what
 // admission counts as theirs from then on. A flush that fails keeps the holds to write again,
-// and admission goes on from memory until they have waited FlushMaxLag.
+// and admission goes on from memory until they have waited FlushMaxLag (FundedFlushMaxLag for a
+// funded organization).
 func (m *money) flushPass(ctx context.Context) {
 	m.unfunded.sync(ctx)
 	now := time.Now()
@@ -342,7 +344,7 @@ func (m *money) flushPass(ctx context.Context) {
 		if m.flushLogged.due(logEvery) {
 			m.enforcer.logger.Error("could not share holds with the other routers, admitting from memory",
 				"keys", len(failed), "unflushed_for", m.unflushedFor(time.Now()).Round(time.Millisecond),
-				"max_lag", m.settings.FlushMaxLag, "error", firstErr)
+				"max_lag", m.settings.FlushMaxLag, "funded_max_lag", m.settings.FundedFlushMaxLag, "error", firstErr)
 		}
 	}
 }

@@ -150,18 +150,16 @@ type LimitHit struct {
 
 // Defaults of Settings.
 const (
-	defaultFresh       = 5 * time.Second
-	defaultSpendEvery  = time.Second
-	defaultSumEvery    = 10 * time.Second
-	defaultMaxStale    = time.Minute
-	defaultFirstRead   = 250 * time.Millisecond
-	defaultIdle        = 10 * time.Minute
-	defaultPendingTTL  = 10 * time.Minute
-	defaultFlushEvery  = 50 * time.Millisecond
-	defaultHoldRefresh = time.Second
-	defaultFlushMaxLag = 10 * time.Second
-	// defaultFundedFlushMaxLag bounds what a funded organization may spend unseen by the other
-	// routers while the shared Redis is down.
+	defaultFresh             = 5 * time.Second
+	defaultSpendEvery        = time.Second
+	defaultSumEvery          = 10 * time.Second
+	defaultMaxStale          = time.Minute
+	defaultFirstRead         = 250 * time.Millisecond
+	defaultIdle              = 10 * time.Minute
+	defaultPendingTTL        = 10 * time.Minute
+	defaultFlushEvery        = 50 * time.Millisecond
+	defaultHoldRefresh       = time.Second
+	defaultFlushMaxLag       = 10 * time.Second
 	defaultFundedFlushMaxLag = 5 * time.Minute
 )
 

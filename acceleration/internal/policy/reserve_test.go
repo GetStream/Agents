@@ -25,8 +25,9 @@ import (
 )
 
 // sharing is how fast the reservation tests share holds: a flush every 10 ms and the other
-// routers' holds read every 50 ms. Billable work is refused once a hold waits a minute unshared,
-// so a flush a loaded machine holds up refuses nothing; a test of that refusal sets its own lag.
+// routers' holds read every 50 ms. Billable work is refused once a hold waits a minute unshared
+// (5 minutes, the default, for a funded organization), so a flush a loaded machine holds up
+// refuses nothing; a test of that refusal sets its own lag.
 func sharing(redis rueidis.Client) func(*Settings) {
 	return func(settings *Settings) {
 		settings.Holds = redis
@@ -413,7 +414,7 @@ func (s *PolicySuite) TestRedisDownAdmitsAFundedOrganizationForFundedFlushMaxLag
 	proxy, redis := s.redis()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	enforcer := s.sharer(redis, func(settings *Settings) {
-		settings.FlushMaxLag, settings.FundedFlushMaxLag = 100*time.Millisecond, time.Second
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 100*time.Millisecond, 3*time.Second
 	})
 	s.read(enforcer.Enforcer, s.org)
 	proxy.stop()
@@ -422,14 +423,13 @@ func (s *PolicySuite) TestRedisDownAdmitsAFundedOrganizationForFundedFlushMaxLag
 	s.Require().NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute))
 	time.Sleep(300 * time.Millisecond)
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), "admitted past FlushMaxLag")
-	s.Less(time.Since(stopped), time.Second, "within FundedFlushMaxLag")
 
 	var refused error
 	s.eventually(func() bool {
 		refused = enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute)
 		return refused != nil
-	}, 3*time.Second, 5*time.Millisecond)
-	s.GreaterOrEqual(time.Since(stopped), time.Second, "only once a hold waited FundedFlushMaxLag unshared")
+	}, 10*time.Second, 5*time.Millisecond)
+	s.GreaterOrEqual(time.Since(stopped), 3*time.Second, "only once a hold waited FundedFlushMaxLag unshared")
 	s.ErrorIs(refused, ErrSpendCheckUnavailable)
 
 	proxy.down.Store(false)

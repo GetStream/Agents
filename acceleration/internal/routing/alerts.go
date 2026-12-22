@@ -29,7 +29,7 @@ const (
 	// pendingSlowSeconds is how long a row may wait to be written before Postgres is too slow.
 	pendingSlowSeconds = 60
 	// holdsUnflushedSeconds is how long a change to a hold may wait to be shared with the other
-	// routers before the router refuses billable work, which customers then see.
+	// routers before the router refuses unfunded organizations' billable work; funded ones later.
 	holdsUnflushedSeconds = 10
 )
 
@@ -64,7 +64,7 @@ func Alerts(limit time.Duration) []alerts.Condition {
 			Summary: "usage rows keep failing to write to Postgres and none was written; they wait in memory, and a crash loses them"},
 		// Past this, billable work of unfunded organizations is answered 503 spend_check_unavailable.
 		{Name: "holds_flush_failing", Level: alerts.Page, Check: aboveFor(unflushedHoldsSeconds, holdsUnflushedSeconds, 0, "unflushed_oldest_seconds"),
-			Summary: "spend holds are not reaching the other routers, so billable requests of unfunded organizations are refused with 503 spend_check_unavailable, and of funded ones after 5 minutes"},
+			Summary: "spend holds are not reaching the other routers, so billable requests of unfunded organizations are refused with 503 spend_check_unavailable, and of funded ones later"},
 		{Name: "ship_stale", Level: alerts.Page, Check: aboveFor(unshippedOldest, shipStaleSeconds, shipStaleFor, "oldest_unshipped_started_seconds_ago"),
 			Summary: "usage rows are not reaching the usage service, so the balances it keeps are stale"},
 		// One alert per app, so each is its own Sentry issue.
