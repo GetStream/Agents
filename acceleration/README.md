@@ -2797,14 +2797,18 @@ a string producers send on every event; the service assigns none. Its row holds 
 hard limit per UTC day and calendar month (0 or absent is none), per-channel counts,
 recipients, countries and concurrency, sandbox bounds, and a low-balance threshold. A tier
 string with no row gets the `default` row's, which cannot be deleted. The code names no tier
-but `default`: the rows are data. At start the service brings the tiers in line with an
-operator's tier file (`USAGE_TIERS_FILE`). It adds the file's tiers that the database lacks,
-then a built-in `default` (fail closed, nothing else) if there is still none. It updates a tier
-that differs from the file when a start wrote that row last. A tier that someone changed
-through the management API keeps its values, since a restart must not undo that change: the
-start logs a warning with the tier, who changed it and which settings differ. A tier that only
-the database has is left alone. `tiers/dev.json` holds made-up tiers for the local stack and
-the tests.
+but `default`: the rows are data. At start the service compares its tiers with an operator's
+tier file (`USAGE_TIERS_FILE`). It adds each tier of the file that the database lacks, then a
+built-in `default` (fail closed, nothing else) if there is still none. It updates a tier that
+differs from the file only when the service itself wrote that tier last. A tier that someone
+changed through the management API keeps its values, because a restart must not undo that
+change. For such a tier the start logs a warning with the tier, who changed it and which
+settings differ. A tier that only the database has is left alone. A tier edited in the database
+directly is kept the same way, and its warning names the row's `updated_by`. To hand a tier
+back to the file, make the file and the tier equal: the next start takes it back, and later
+changes to the file reach it again. The comparison ignores the order of `countries` and
+`allowed_models`, and a `max_request_cost_micros` or spend hard limit of 0, since none of them
+changes what is allowed. `tiers/dev.json` holds made-up tiers for the local stack and the tests.
 
 ```bash
 go run ./cmd/usage tiers check --file tiers/dev.json   # exits non-zero on the first error
