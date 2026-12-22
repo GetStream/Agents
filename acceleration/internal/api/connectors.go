@@ -811,13 +811,14 @@ func (s *Server) forcedDeleteBudget() time.Duration {
 	return forcedDeleteWait
 }
 
-// forcedDeleteRanOut notes whether the bound of a forced delete's reads has passed, and logs it.
+// forcedDeleteRanOut notes whether the bound of a delete's reads has passed, and logs it. A forced delete and an
+// unforced one that waits for the lock share the bound.
 func (s *Server) forcedDeleteRanOut(ctx, reads context.Context, connector string) bool {
 	deadline, _ := reads.Deadline()
 	if time.Now().Before(deadline) {
 		return false
 	}
-	s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
+	s.logger.WarnContext(ctx, "a connector delete gave up reading the connector's grants",
 		"connector", quote.Value(connector), "wait", s.forcedDeleteBudget())
 	return true
 }

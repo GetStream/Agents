@@ -47,6 +47,8 @@ var handoffToken = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 type ChatLoginsSuite struct {
 	RouterSuite
 	provider *fakeprovider.Server
+	// logged is what the router logged.
+	logged *lockedLog
 	// token is an access token the fake issued, for the twin connection that lists echo's
 	// schema digest. Synthetic, fresh per suite.
 	token string
@@ -75,6 +77,8 @@ func (s *ChatLoginsSuite) SetupSuite() {
 	}
 	s.connectorHTTP = s.provider.Client()
 	s.publicURL, s.dashboardURL = consentPublicURL, consentDashboard
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	s.token = issuedToken(&s.RouterSuite, s.provider)
 }

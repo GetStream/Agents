@@ -798,11 +798,11 @@ func (s *AuthorizationsSuite) onQueryRead(marker string, act func(context.Contex
 	s.T().Cleanup(func() { s.grantReads.hook.Store(nil) })
 }
 
-// giveUpLines are the log lines that say a forced delete of connector gave up reading its grants.
+// giveUpLines are the log lines that say a delete of connector gave up reading its grants.
 func (s *AuthorizationsSuite) giveUpLines(connector string) []string {
 	var lines []string
 	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, "a forced connector delete gave up reading the connector's grants") &&
+		if strings.Contains(line, "a connector delete gave up reading the connector's grants") &&
 			strings.Contains(line, "connector="+connector) {
 			lines = append(lines, line)
 		}
