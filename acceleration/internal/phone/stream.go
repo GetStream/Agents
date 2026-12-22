@@ -495,8 +495,7 @@ func (s *Stream) PressSIP(ctx context.Context, callType, callID string, press SI
 		case http.StatusForbidden:
 			return stack.Wrap(fmt.Errorf("%w: %s:%s", ErrSIPPressOff, callType, callID))
 		}
-		// Stream's message is never kept, so no text of Stream's answer can bring the digits
-		// into a log.
+		// Stream's message is dropped because it can hold the digits, and this error goes to the log.
 		return stack.Wrap(fmt.Errorf("phone: press digits on a sip participant of %s:%s: stream answered %d with code %d",
 			callType, callID, refused.StatusCode, refused.Code))
 	}

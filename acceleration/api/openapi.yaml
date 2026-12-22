@@ -25728,7 +25728,7 @@ paths:
       summary: Place a phone call
   /v1/phone/calls/{vendor_call_id}/digits:
     post:
-      description: Presses digits on an outbound call that the router placed, for example to get through a menu. Use the vendor_call_id that the router returned when it placed the call. If the router cannot press digits on calls of the vendor, the response is a 400. For a Twilio or sip_trunk call, if the person has not answered yet, the response is a 409. A client device cannot call it.
+      description: Presses digits on an outbound call that the router placed, for example to get through a menu. Use the vendor_call_id that the router returned when it placed the call. If the router cannot press digits on calls of the vendor, the response is a 400. If the person has not answered a Twilio or sip_trunk call yet, the response is a 409. A client device cannot call it.
       operationId: pressPhoneDigits
       parameters:
         - in: path

@@ -130,7 +130,7 @@ func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
 }
 
 // Stream's status and code decide the error, never its text: a 400 with code 147 and a 429 can
-// be sent again, a 403 is Stream SIP off for this call, a 404 is a phone not in the call.
+// be sent again, a 403 means Stream SIP is off for this call, a 404 is a phone not in the call.
 func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatusAndCode() {
 	for name, refusal := range map[string]struct {
 		refusal chattest.Refusal
@@ -177,8 +177,8 @@ func (s *OutcomeSuite) TestAnyOtherRefusalOfAPressIsNotOneTheCallerCanAct() {
 	s.NotContains(err.Error(), "90718")
 }
 
-// An answer of Stream's that the router does not know keeps only its status and code, so a
-// message that holds the digits never reaches a log.
+// An unknown answer of Stream keeps only its status and code, because its message can hold the
+// digits and the error goes to the log.
 func (s *OutcomeSuite) TestAnUnknownStreamAnswerKeepsNoTextOfStreams() {
 	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
 	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
