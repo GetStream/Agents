@@ -18,11 +18,19 @@ import (
 	"github.com/stretchr/testify/suite"
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
@@ -1044,6 +1052,72 @@ func (s *RunnerSuite) TestACampaignWhoseSessionCouldNotOpenPausesBeforeRinging()
 	contact, _ := s.contact(campaign, "+15550000001")
 	s.Equal(store.Enrolled, contact.Stage)
 	s.Equal(0, contact.Attempt, "the attempt is unused")
+}
+
+// hearing is a session manager whose stt router routes one live model and the shortcut a session
+// defaults to, for the dialer's check before it rings. It joins no call.
+func (s *RunnerSuite) hearing() *session.Manager {
+	logger := slog.New(slog.DiscardHandler)
+	models := routing.ModalityConfig{
+		Providers: []routing.ProviderConfig{{Provider: "stub", Model: "live", Languages: []string{"en"}, Realtime: true}},
+		Aliases:   map[string]routing.Alias{"en-low-latency": {Languages: []string{"en"}, RequireRealtime: true}},
+	}
+	transcriber, err := sttrouter.New(sttrouter.Options{Config: models, Registry: sttrouter.NewRegistry(), Logger: logger})
+	s.Require().NoError(err)
+	s.T().Cleanup(transcriber.Close)
+	reasoner, err := llmrouter.New(llmrouter.Options{Config: models, Registry: llmrouter.NewRegistry(), Logger: logger})
+	s.Require().NoError(err)
+	s.T().Cleanup(reasoner.Close)
+	manager, err := session.NewManager(session.ManagerOptions{Logger: logger, LLM: reasoner, STT: transcriber,
+		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, logger),
+		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
+			return nil, errors.New("no call is joined here")
+		}})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(manager.Shutdown()) })
+	return manager
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBeforeRinging() {
+	// The phone is nil: a call placed would panic, so nobody is rung.
+	runner, err := New(Options{
+		Store: s.store, Dialer: NewPhoneDialer(nil, s.hearing(), s.store, slog.New(slog.DiscardHandler)),
+		Transcripts: s.transcripts, Classifier: s.classifier, Owner: "router-p", Now: s.clock.now, Logger: slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+	campaign := s.leavingAMessageWith(store.AgentConfig{Models: store.AgentModels{STT: "live-chat-stt"}}, VoicemailHangUp)
+
+	s.tick(runner)
+
+	paused := s.campaignNow(campaign)
+	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
+	s.Equal("session_refused", paused.PausedReason)
+	contact, _ := s.contact(campaign, "+15550000001")
+	s.Equal(store.Enrolled, contact.Stage)
+	s.Equal(0, contact.Attempt, "the attempt is unused")
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigLeavesTheSTTToTheRouterIsRung() {
+	// Telephony is suspended, so a call that reaches the phone service fails before any vendor.
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(s.ctx, &store.TelephonySuspension{
+		CustomerID: s.customerID, Reason: "fraud", SuspendedBy: "ops@getstream.io",
+	}))
+	phones, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	service, err := phone.NewService(phone.ServiceOptions{Registry: phone.NewRegistry(phones), Store: s.store})
+	s.Require().NoError(err)
+	dialer := NewPhoneDialer(service, s.hearing(), s.store, slog.New(slog.DiscardHandler))
+	campaign := s.leavingAMessageWith(store.AgentConfig{}, VoicemailHangUp)
+	contacts, err := s.store.CampaignContacts.Select(s.ctx, campaign.ID, store.ContactFilter{Limit: 1})
+	s.Require().NoError(err)
+	sequence, err := ParseSequence(campaign.Sequence)
+	s.Require().NoError(err)
+
+	dialed, err := dialer.Dial(s.ctx, Dial{Campaign: campaign, Contact: contacts[0], Step: sequence.First()})
+
+	s.Require().NoError(err)
+	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, dialed, "the call reached the phone service")
 }
 
 func (s *RunnerSuite) TestASpeechToSpeechConfigIsOnlyRefusedAVoicemailMessage() {

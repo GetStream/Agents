@@ -713,6 +713,26 @@ func (s *ScheduledTasksSuite) TestACallThatWasPlacedIsNotGivenBackWhenItFails() 
 	s.Len(s.sink.to(rung), 1, "an attempt after the one that rang rings nobody")
 }
 
+func (s *ScheduledTasksSuite) TestACallWhoseConfigNamesAnSTTThatDoesNotExistIsNotPlaced() {
+	s.placingCalls()
+	task := s.silentTask([]string{"phone"})
+	ctx := context.Background()
+	config, err := s.store.AgentConfigs.Get(ctx, task.CustomerID, task.ConfigID)
+	s.Require().NoError(err)
+	// Stored as a config saved before the stt was checked.
+	config.Models.STT = madeUpSTT
+	s.Require().NoError(s.store.AgentConfigs.Update(ctx, &config))
+	rung := s.numberRungFor(task)
+
+	run, err := s.deliverNow(task, time.Now(), "")
+
+	failure := s.failure(err)
+	s.Equal(scheduling.ReasonFailed, failure.Reason)
+	s.True(failure.Final, "every attempt would be refused the same session")
+	s.Empty(s.sink.to(rung), "nobody was rung")
+	s.Empty(run.SessionID, "the call nobody was rung on was given back")
+}
+
 func (s *ScheduledTasksSuite) TestACallBusyBeforeItsSessionOpensIsNotAnswered() {
 	s.placingCalls()
 	reported := make(chan error, 1)
