@@ -184,10 +184,21 @@ func (s *ConfigsSuite) TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnder
 // tool stores nothing.
 func (s *ConfigsSuite) TestAScopeSubsetThatCannotBeReadFailsTheSave() {
 	connector := s.narrowableConnector()
-	s.failQueries("connector_scope_subsets")
+	s.failQueries(subsetTable)
 
 	status := s.serverClient.do(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail")}}, nil)
 
 	s.Equal(http.StatusInternalServerError, status)
+}
+
+// TestABindingThatNamesNoToolsIsSavedWhenTheScopeSubsetCannotBeRead is the control: only tools
+// granted by name can be cut, so such a binding never reads the subset, as before.
+func (s *ConfigsSuite) TestABindingThatNamesNoToolsIsSavedWhenTheScopeSubsetCannotBeRead() {
+	connector := s.narrowableConnector()
+	s.failQueries(subsetTable)
+
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionBinding("every", connector)}})
+
+	s.Equal(&[]string{"*"}, value(s.read(created.Id).Connectors)[0].ToolPatterns)
 }

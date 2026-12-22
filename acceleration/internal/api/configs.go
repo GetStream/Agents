@@ -1099,12 +1099,14 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 		if message, ok := leftOutGrant(binding, definition.Manifest); !ok {
 			return message, false, nil
 		}
-		subset, err := s.store.ConnectorScopeSubsets.Asked(ctx, customerID, binding.ConnectorId, definition.Manifest.Scopes)
-		if err != nil {
-			return "", false, err
-		}
-		if refusal, ok := subsetCutGrant(index, binding, definition.Manifest, subset); !ok {
-			return "", false, refusal
+		if len(binding.Tools) > 0 {
+			subset, err := s.store.ConnectorScopeSubsets.Asked(ctx, customerID, binding.ConnectorId, definition.Manifest.Scopes)
+			if err != nil {
+				return "", false, err
+			}
+			if refusal, ok := subsetCutGrant(index, binding, definition.Manifest, subset); !ok {
+				return "", false, refusal
+			}
 		}
 		if refusal, ok := bindingOwnerRefusal(index, binding, definition.Manifest); !ok && !holdsBinding(stored, binding) {
 			return "", false, refusal
