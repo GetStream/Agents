@@ -268,8 +268,8 @@ func (e *Enforcer) accountOf(owner routing.Owner) string {
 // vendor (Release). For most accounts it answers from memory: the hold counts at once in this
 // process and reaches the other routers with the next flush, and nothing waits on Redis. An
 // organization with no paid credit waits one round trip in enforce with a shared Redis, since
-// its balance is a hard edge: the Redis checks the hold against every router's and writes it in
-// the same step (reserve.go). A Redis that does not answer within reserveTimeout refuses it as
+// its balance is a hard edge: Redis checks the hold against every router's and writes it in the
+// same step (reserve.go). A Redis that does not answer within reserveTimeout refuses it as
 // unchecked (ErrSpendCheckUnavailable). A nil answer is the admission.
 //
 // It checks what Admit checks for billable work, in the same order, counting every hold, the
@@ -333,7 +333,7 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	var grants []int64
 	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, &grants)
 	// shared says the hold is checked against the other routers' holds in the shared Redis rather
-	// than against what this router last read of them, and room is what this router leaves of the balance.
+	// than against what this router last read of them. room is the balance less this router's holds.
 	shared, room := false, int64(0)
 	if refusal == nil && spend == nil && !acct.read.IsZero() && m.billing(organization) && micros > 0 {
 		if maxCost, ok := acct.standing.Limits.MaxRequestCost(); ok && micros > maxCost {

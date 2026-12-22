@@ -18,7 +18,7 @@ import (
 )
 
 // unfundedPair is two routers sharing holds through Redis, each through a proxy of its own, for
-// an organization whose only credit is balance of trial credit, which each has read.
+// an organization whose only credit is the given balance of trial credit, which each has read.
 func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a, b *reading, proxyA *redisProxy) {
 	s.usage().Trial(s.T(), s.org, balance)
 	proxyA, redisA := s.redis()

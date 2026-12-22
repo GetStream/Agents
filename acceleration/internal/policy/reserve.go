@@ -20,15 +20,15 @@ var reserveSource string
 
 var reserveScript = redisscript.New(reserveSource)
 
-// reserveTimeout bounds a reservation's round trip to the shared Redis. It is half a flush's,
-// since the call waits for it before its work starts.
+// reserveTimeout bounds a reservation's round trip to the shared Redis. It is half of
+// flushTimeout because a call waits on it before its work starts.
 const reserveTimeout = flushTimeout / 2
 
 // reasonHoldsUnchecked is the refusal of a reservation the shared Redis did not answer in time.
 const reasonHoldsUnchecked = "holds_unchecked"
 
 // sharedCheck is a reservation of an organization with no paid credit while the shared Redis
-// checks it: the hold already counted here, the room this router leaves of the balance, the
+// checks it: the hold already counted here, the balance less this router's other holds, the
 // hold it replaced, and the flush pass in flight that carries the same usage id, if any.
 type sharedCheck struct {
 	key         string
@@ -60,9 +60,10 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 }
 
 // checkShared runs the reservation's check in the shared Redis, once a flush pass that carries
-// the same usage id has landed, so that pass cannot write an older amount over it. Admitted, the
-// hold stays as counted. Refused, or unanswered within reserveTimeout, it is given back as a
-// refused reservation is, and the reason and the refusal are returned.
+// the same usage id has landed, so that pass cannot write an older amount over it. When Redis
+// admits it, the hold stays as counted. When Redis refuses it or does not answer within
+// reserveTimeout, the hold is given back as a refused reservation is, and the reason and the
+// refusal are returned.
 func (m *money) checkShared(c *sharedCheck) (string, error) {
 	ctx, cancel := context.WithTimeout(m.ctx, reserveTimeout)
 	defer cancel()
@@ -85,8 +86,8 @@ func (m *money) checkShared(c *sharedCheck) (string, error) {
 	if m.checking[c.id]--; m.checking[c.id] <= 0 {
 		delete(m.checking, c.id)
 	}
-	// The script may have written the field whatever its answer, so the next flush deletes it or
-	// writes over it what this router holds.
+	// The script may have written the field even when no answer came back, so the next flush
+	// deletes it or writes what this router holds.
 	if m.shared == nil {
 		m.shared = map[uuid.UUID][]string{}
 	}
