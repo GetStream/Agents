@@ -29,17 +29,19 @@ func (s *AgentSuite) TestAnAgentWhoseTranscriberDoesNotExistIsRefusedOnceWhenItJ
 }
 
 func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistIsRefusedAndLeavesTheSessionAsItWas() {
-	w := s.joinSwappable()
-	alice := stt.Participant{ID: "alice"}
-	before := cascadeOnStub
-	before.STTTarget = madeUpSTT
+	s.onFakeClock(func() {
+		w := s.joinSwappable()
+		alice := stt.Participant{ID: "alice"}
+		before := cascadeOnStub
+		before.STTTarget = madeUpSTT
 
-	err := s.agent.SetSettings(s.ctx, before)
+		err := s.agent.SetSettings(s.ctx, before)
 
-	_, unknown := errors.AsType[*UnknownSTTError](err)
-	s.True(unknown, "%v", err)
-	s.hears(w, alice, "hello", 1)
-	s.Zero(countOf[ModelsChanged](s.reported()))
+		_, unknown := errors.AsType[*UnknownSTTError](err)
+		s.True(unknown, "%v", err)
+		s.hears(w, alice, "hello", 1)
+		s.Zero(countOf[ModelsChanged](s.reported()))
+	})
 }
 
 func (s *AgentSuite) TestAMoveOffSpeechToSpeechOntoATranscriberThatDoesNotExistIsRefused() {
