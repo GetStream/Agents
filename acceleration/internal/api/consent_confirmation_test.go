@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -645,6 +646,10 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorWhoseConsentsCannotBeRead
 // consent reads or revokes before it.
 const connectorLiveConnections = "SELECT EXISTS (SELECT"
 
+// connectorBindings is in the query that reads the agent configs that bind a connector, the last read of the check
+// whether a connector is in use.
+const connectorBindings = "binding ->> 'connector_id'"
+
 // heldOnDeletedConnection is a revoking connector whose one connection was deleted after two sessions' consents held
 // a grant each, and whose configs were deleted too, so nothing keeps an unforced delete of the connector off. It
 // returns the connector, the connection and the length of the fake provider's revoke log.
@@ -726,6 +731,26 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsHoldNoGra
 	s.Equal(1, s.attemptsOn(connection), "the consent that held nothing waits for the prune, as before")
 }
 
+// A caller who hangs up once the delete found its grants does not stop it: the grants are revoked, the consents are
+// deleted and the connector goes.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteWhoseCallerHangsUpAfterItsReadsStillDeletesTheConnector() {
+	connector, connection, before := s.heldOnDeletedConnection()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.hangUpAfterQuery(connectorBindings, cancel)
+	request := httptest.NewRequestWithContext(ctx, http.MethodDelete,
+		s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/connectors/"+connector), nil)
+	request.Header = s.serverClient.header.Clone()
+	recorder := httptest.NewRecorder()
+
+	s.server.Config.Handler.ServeHTTP(recorder, request)
+
+	s.Equal(http.StatusNoContent, recorder.Code)
+	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(connection))
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+}
+
 // The connector's consents cannot be read, so their grants are not revoked, and the connector is deleted all the same.
 func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsCannotBeReadStillDeletesIt() {
 	connector, _, before := s.heldOnDeletedConnection()
@@ -736,11 +761,22 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsCannotBeR
 	s.Empty(s.provider.Revoked()[before:])
 }
 
-// The delete cannot tell whether the connector is in use, so it refuses with a 500 before it revokes anything or
+// The delete cannot read whether a live connection keeps the connector, so it refuses with a 500 before it revokes or
 // changes anything.
-func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotReadTheUsesOfTheConnectorChangesNothing() {
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotReadTheConnectionsOfTheConnectorChangesNothing() {
+	s.assertUnforcedDeleteRefusedWhenReadFails(connectorLiveConnections)
+}
+
+// The delete cannot read whether a binding keeps the connector, so it refuses with a 500 before it revokes or changes
+// anything.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotReadTheBindingsOfTheConnectorChangesNothing() {
+	s.assertUnforcedDeleteRefusedWhenReadFails(connectorBindings)
+}
+
+// assertUnforcedDeleteRefusedWhenReadFails fails the first read that contains read, and asks for the delete.
+func (s *ChatLoginsSuite) assertUnforcedDeleteRefusedWhenReadFails(read string) {
 	connector, connection, before := s.heldOnDeletedConnection()
-	s.failFirstQueries(connectorLiveConnections, 1)
+	s.failFirstQueries(read, 1)
 
 	s.Equal(http.StatusInternalServerError, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
 
@@ -919,7 +955,7 @@ func (s *ChatLoginsSuite) TestThePruneThatEndsAfterAFailedDeleteNamesBothCauses(
 	s.Equal(2, s.attemptsOn(first["connection_id"].(string))+s.attemptsOn(second["connection_id"].(string)))
 	_, err = s.router.PruneExpiredConsents(context.Background())
 	s.Require().NoError(err)
-	s.Zero(s.attemptsOn(first["connection_id"].(string)) + s.attemptsOn(second["connection_id"].(string)),
+	s.Zero(s.attemptsOn(first["connection_id"].(string))+s.attemptsOn(second["connection_id"].(string)),
 		"the next prune deletes the consents, which no other test's prune may find")
 }
 

@@ -198,7 +198,7 @@ func (r *ConnectorAuthorizationAttempts) ExpiredConsumed(ctx context.Context, li
 }
 
 // ConsumedOfConnector reads the used attempts, expired or not, of the customer's connections to connectorID, live or
-// deleted, which a forced ConnectorDefinitions.Delete leaves with no definition to revoke a grant with. Each may hold one.
+// deleted, which a ConnectorDefinitions.Delete leaves with no definition to revoke a grant with. Each may hold one.
 func (r *ConnectorAuthorizationAttempts) ConsumedOfConnector(ctx context.Context, customerID, connectorID string) ([]ConnectorAuthorizationAttempt, error) {
 	connections := r.store.global.NewSelect().Model((*ConnectorConnection)(nil)).Column("cc.id").
 		Where("cc.customer_id = ?", customerID).

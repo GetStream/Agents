@@ -1548,7 +1548,7 @@ func (s *Server) revokeConsentGrant(ctx context.Context, row store.ConnectorAuth
 }
 
 // unconfirmedGrantsOf reads the grants that the used consents of the customer's connections to connectorID hold for
-// their users to confirm, for a forced delete of the connector, and those consents. A read that fails is logged and
+// their users to confirm, for the delete of the connector, and those consents. A read that fails is logged and
 // the delete goes on, as a failed revoke does not stop it.
 func (s *Server) unconfirmedGrantsOf(ctx context.Context, customerID, connectorID string) ([]unstoredGrant, []store.ConnectorAuthorizationAttempt) {
 	used, err := s.store.ConnectorAuthorizationAttempts.ConsumedOfConnector(ctx, customerID, connectorID)
