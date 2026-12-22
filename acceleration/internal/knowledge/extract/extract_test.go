@@ -172,6 +172,70 @@ func (s *ExtractSuite) TestTwoColumnsAreReadOneAfterTheOther() {
 	s.Less(strings.Index(text, "left column"), strings.Index(text, "right column"))
 }
 
+func (s *ExtractSuite) TestAKernedPairAtTheStartOfALineIsReadOnce() {
+	// A browser printed this page: PDFium cuts the kerned "Ve" of the heading and "To" of
+	// the last paragraph into rects of their own and reads them again in the rect beside.
+	text := s.page(s.extract("kerned-pairs.pdf"), 1)
+
+	s.Equal("# Vexhollow warranty\n\n"+
+		"Backpacks have a lifetime warranty against manufacturing defects.\n\n"+
+		"Jackets have a 3-year warranty. Sleeping bags have a 5-year warranty.\n\n"+
+		"To make a claim, send proof of purchase with form WQ-7 from the warranty page.\n\n"+
+		"Damage from normal wear and tear is not covered.", text)
+}
+
+// laidOut is the Markdown of a page holding only the runs given.
+func (s *ExtractSuite) laidOut(runs ...run) string {
+	pages := layoutPages([]pdfPage{{runs: runs, width: 612, height: 792}})
+	s.Require().Len(pages, 1)
+	return pages[0].Text
+}
+
+// onLine is a run of body text on the line whose baseline is at bottom.
+func onLine(text string, left, right, bottom float64) run {
+	return run{text: text, left: left, right: right, top: bottom + 10, bottom: bottom, size: 12}
+}
+
+func (s *ExtractSuite) TestARunThatTheRunOverlappingItRepeatsIsReadOnce() {
+	s.Equal("Send the form to Wavelength Ltd. by post.", s.laidOut(
+		onLine("Send the form to ", 34, 120, 400),
+		onLine("Wa", 120, 138, 400),
+		onLine("Wavelength Ltd. by post.", 136.5, 260, 400),
+	), "a repeated pair in the middle of a line")
+	s.Equal("Today the store opens at nine.", s.laidOut(
+		onLine("T", 34, 41, 400),
+		onLine("Today the store opens at nine.", 40.5, 200, 400),
+	), "a repeated letter at the start of a line")
+}
+
+func (s *ExtractSuite) TestALineWhoseRepeatedRunIsMergedStillStartsAtItsFirstGlyph() {
+	// The second item's first rect holds "- Wa"; the rect beside it starts 24 points to the
+	// right, which is past where an item counts as nested under the one above.
+	s.Equal("- Apples are washed\n- Wavelengths are measured", s.laidOut(
+		onLine("- Apples are washed", 34, 150, 400),
+		onLine("- Wa", 34, 60, 386),
+		onLine("- Wavelengths are measured", 58, 200, 386),
+	))
+}
+
+func (s *ExtractSuite) TestRunsThatOverlapButSayDifferentThingsAreBothRead() {
+	s.Equal("Very well, the claim is accepted.", s.laidOut(
+		onLine("Ve", 34, 50.5, 400),
+		onLine("ry well, the claim is accepted.", 49.4, 220, 400),
+	))
+	s.Equal("Total Tax: 4.50", s.laidOut(
+		onLine("Total ", 34, 64, 400),
+		onLine("Tax: 4.50", 63.6, 110, 400),
+	), "a run that opens with the same letter as the one before")
+}
+
+func (s *ExtractSuite) TestAWordRepeatedWithWhiteBeforeItIsReadTwice() {
+	s.Equal("To To make a claim, write to us.", s.laidOut(
+		onLine("To ", 34, 41, 400),
+		onLine("To make a claim, write to us.", 44, 200, 400),
+	))
+}
+
 func (s *ExtractSuite) TestAScannedPageIsMarkedAndCanBeDrawn() {
 	document := s.extract("scanned.pdf")
 
