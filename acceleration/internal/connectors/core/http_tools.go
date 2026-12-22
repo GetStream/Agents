@@ -145,6 +145,9 @@ func checkHTTPSource(fail func(field, format string, args ...any), field string,
 	if len(source.Tools) > 0 {
 		fail(field+".tools", "must be empty on an http source")
 	}
+	if len(source.MaskedCaptures) > 0 {
+		fail(field+".masked_captures", "must be empty on an http source")
+	}
 	if !source.SendsOut() {
 		fail(field+".outbound", "must not be false on an http source: set read_only on each tool")
 	}
