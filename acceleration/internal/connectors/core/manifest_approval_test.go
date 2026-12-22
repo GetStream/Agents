@@ -51,7 +51,7 @@ func (s *ManifestSuite) TestAToolWithApprovedDigestsNeedsNoScope() {
 	s.NoError(err)
 }
 
-func (s *ManifestSuite) TestAToolWithNeitherScopesNorApprovedDigestsIsRejected() {
+func (s *ManifestSuite) TestAToolWithApprovedDigestsEmptyAndNoScopesIsRejected() {
 	_, err := ParseManifest(toolSource("      - name: send\n"))
 	s.ErrorContains(err, `tool_sources[0].tools[0].needs_scopes: is required when approved_digests is empty: a tool that needs no scope is left out`)
 }
