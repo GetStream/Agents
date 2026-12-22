@@ -218,6 +218,57 @@ func (s *SandboxGrantsSuite) TestAConsentEndedOnAnotherRouterShowsNoNewOne() {
 	s.Equal([]int{1, 1}, []int{begun, cards})
 }
 
+// TestAHeldConsentNobodyConfirmedIsFollowedByANewOne: the callback held alice's grant for her to confirm, which uses
+// her attempt up. Nobody confirmed it before it expired, so it ended as an unfinished consent ends, and the next run
+// shows a new one.
+func (s *SandboxGrantsSuite) TestAHeldConsentNobodyConfirmedIsFollowedByANewOne() {
+	s.daytonaAPI()
+	box, d, seen, mine := s.lateChat(true, "alice", expiringHeld)
+	s.held(d)
+	_, err := box.Run(s.ctx, "print(1)", nil)
+	s.Require().NoError(err)
+
+	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
+	s.Require().NoError(err)
+	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
+	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm"}, bindings(afterExpiry.Unconnected))
+	begun, cards, _ := seen.counts()
+	s.Equal([]int{2, 2}, []int{begun, cards})
+}
+
+// TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne: the callback on another router ended alice's consent without
+// holding a grant, and removed its used attempt. Her session's watch reads the attempt gone: once the consent
+// expired, the next run shows no new one, as for a consent that holds nothing.
+func (s *SandboxGrantsSuite) TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne() {
+	s.daytonaAPI()
+	box, d, seen, mine := s.lateChat(true, "alice", expiringHeld)
+	s.held(d)
+	_, err := box.Run(s.ctx, "print(1)", nil)
+	s.Require().NoError(err)
+
+	used, err := s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ConnectorAuthorizationAttempts.Take(s.ctx, used.ID, used.AttemptSealed))
+	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
+	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm"}, bindings(afterExpiry.Unconnected))
+	begun, cards, _ := seen.counts()
+	s.Equal([]int{1, 1}, []int{begun, cards})
+}
+
+// expiringHeld is alice's consent on mine whose grant the callback holds for her to confirm, expiring after a poll
+// and a half of the watch.
+func expiringHeld(mine string) Consent {
+	held := card(mine, time.Now().Add(testLoginPoll+testLoginPoll/2))
+	held.Held = true
+	return held
+}
+
 // TestAConsentConnectedAfterItsAttemptWasUsedUpCarriesOn: the callback on another router used
 // up alice's attempt, a poll of the watch lands before the token exchange stores the
 // connection, then it is stored. The watch has not stopped: the session carries on once, and

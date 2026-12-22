@@ -94,7 +94,7 @@ func (d *dispatcher) stepUp(ctx context.Context, r route, turnID string, asked c
 	consent, err := s.consents(ctx, ConsentRequest{
 		CustomerID: d.spec.CustomerID, ConnectorID: r.binding.ConnectorID,
 		UserID: d.spec.Caller.UserID, ConnectionID: r.connection.ID, StepUp: &asked,
-		ReturnURL: d.spec.ReturnURL,
+		ReturnURL: d.spec.ReturnURL, SessionID: d.spec.ID, UserKind: d.spec.CallerKind,
 	})
 	if err != nil {
 		s.logger.Warn("could not begin a step-up consent", "connector", r.binding.Name, "error", core.LoggedError(err))

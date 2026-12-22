@@ -1813,6 +1813,26 @@ func (s *ConnectorLoginSuite) TestALoginNotFinishedInTimeEndsTheCall() {
 	s.Equal(persistent.AuthorizationExpired, s.endedOf("call-1"))
 }
 
+// A consent whose grant waits for alice to confirm it, which nobody confirms in time, ends the call as an unfinished
+// consent does, and the next call asks again with a new consent.
+func (s *ConnectorLoginSuite) TestAHeldLoginNobodyConfirmedEndsTheCallAndTheNextCallAsksAgain() {
+	mine := s.pending("alice", "primary")
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM",
+		ExpiresAt: time.Now().Add(300 * time.Millisecond), Held: true}
+	d := s.held()
+
+	got := s.answerOf(s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`))
+
+	s.Require().NoError(got.err)
+	s.Contains(got.said, `"status":"expired"`)
+	s.Equal(persistent.AuthorizationExpired, s.endedOf("call-1"))
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice-2", Name: "CRM",
+		ExpiresAt: time.Now().Add(10 * time.Minute), Held: true}
+	s.callInBackground(s.ctx, d, "call-2", "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().Eventually(func() bool { return s.stepOf("call-2") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.Equal(2, s.begins, "the next call begins a new consent")
+}
+
 // The callback ran on another router, so nothing is handed back here. The waiting call reads
 // the connection again and carries on.
 func (s *ConnectorLoginSuite) TestALoginFinishedOnAnotherRouterIsPickedUpWhileTheCallWaits() {
