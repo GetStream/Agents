@@ -532,8 +532,8 @@ func (s *AgentSuite) TestTextOnItsWayWhenAVoiceLostDropsAHeldReplyIsNotSentToThe
 		s.logs = &logLines{}
 		s.join(true)
 		s.replacement = newStubTTS(true)
-		// The test says the text in place of the model consumer, so it holds back the turn's last
-		// event until the end, and the consumer cannot reset the turn while the test speaks.
+		// This test calls say itself, in place of the model consumer. It holds back every reply's
+		// completion until the end, so the consumer cannot reset the turn while say runs.
 		completion := make(chan struct{})
 		defer close(completion)
 		s.model.mu.Lock()
