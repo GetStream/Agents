@@ -909,6 +909,35 @@ func (s *StoreSuite) TestSlackRevisionSixteenMarksRevisionsTenToFifteenOutdatedA
 	s.Equal([]string{"reactions:write"}, core.MCPSource(latest.Manifest.ToolSources).UnaskedScopes(core.ScopePolicy{}, "slack_add_reaction"))
 }
 
+// The shipped slack.yaml (revision 17) only masks user_id for the approved digests, which a session
+// and a validate read from the latest revision, so a connection on 16 stays current. Defect caught:
+// masked_captures read as a change to what a connection reads.
+func (s *StoreSuite) TestSlackRevisionSeventeenLeavesAConnectionOnSixteenCurrent() {
+	seven, err := os.ReadFile("testdata/slack-revision-7.yaml")
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: seven}}))
+	s.seedSlackRevisions(8, 10, 11, 12, 13, 14, 15, 16)
+	pinned := []ConnectorConnection{pinnedTo("slack 15", "slack", 15), pinnedTo("slack 16", "slack", 16)}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(DefinitionStatus{Status: DefinitionCurrent}, statuses["slack 16"])
+	shipped, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: shipped}}))
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
+	s.Require().NoError(err)
+	s.Equal(17, latest.Revision)
+	s.Equal([]string{"user_id"}, core.MCPSource(latest.Manifest.ToolSources).MaskedCaptures)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(map[string]DefinitionStatus{"slack 15": {Status: DefinitionOutdated}, "slack 16": {Status: DefinitionCurrent}}, statuses)
+	sixteen, err := s.store.ConnectorDefinitions.Get(s.ctx, "acme-app", "slack", 16)
+	s.Require().NoError(err)
+	s.Empty(core.MCPSource(sixteen.Manifest.ToolSources).MaskedCaptures)
+}
+
 // seedSlackRevisions seeds slack.yaml at each revision from its stored copy in testdata.
 func (s *StoreSuite) seedSlackRevisions(revisions ...int) {
 	for _, revision := range revisions {
