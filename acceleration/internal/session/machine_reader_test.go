@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -92,7 +93,7 @@ func (s *SessionSuite) shortens(bound *time.Duration, to time.Duration) {
 // answers answer when asked who picked up.
 func (s *SessionSuite) readsWhoPicksUp(message, answer string) *Session {
 	s.who = &whoModel{answer: answer}
-	s.phones = s.telephonyFor(nil)
+	s.phones = s.telephonyFor(nil, nil)
 	s.manages()
 	spec := leavesVoicemail(message)
 	spec.Phone.Vendor = phone.SIPTrunkVendor
@@ -101,8 +102,9 @@ func (s *SessionSuite) readsWhoPicksUp(message, answer string) *Session {
 	return created
 }
 
-// telephonyFor is a phone service whose only vendor, telnyx, is provider when one is given.
-func (s *SessionSuite) telephonyFor(provider phone.Provider) *phone.Service {
+// telephonyFor is a phone service whose only vendor, telnyx, is provider when one is given, with
+// numbers read from db when one is given.
+func (s *SessionSuite) telephonyFor(provider phone.Provider, db *store.Store) *phone.Service {
 	config, err := phone.DefaultConfig()
 	s.Require().NoError(err)
 	for i := range config.Vendors {
@@ -114,7 +116,7 @@ func (s *SessionSuite) telephonyFor(provider phone.Provider) *phone.Service {
 	if provider != nil {
 		registry.Register("telnyx", func() (phone.Provider, error) { return provider, nil })
 	}
-	telephony, err := phone.NewService(phone.ServiceOptions{Registry: registry, Logger: slog.New(slog.DiscardHandler)})
+	telephony, err := phone.NewService(phone.ServiceOptions{Registry: registry, Store: db, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	return telephony
 }
@@ -276,7 +278,7 @@ func (s *SessionSuite) TestTheReaderStopsOnceAPersonWasFoundAnotherWay() {
 func (s *SessionSuite) TestACallWhoseVendorCannotBeToldIsNotRead() {
 	s.shortens(&greetingQuiet, 2*testTimeout)
 	s.who = &whoModel{answer: "machine"}
-	s.phones = s.telephonyFor(nil) // no store: the number's vendor cannot be read
+	s.phones = s.telephonyFor(nil, nil) // no store: the number's vendor cannot be read
 	s.manages()
 	spec := leavesVoicemail(machineMessage)
 	spec.Phone.Number = "+15550000300"
@@ -298,7 +300,7 @@ func (s *SessionSuite) TestACallWhoseVendorCannotBeToldIsNotRead() {
 func (s *SessionSuite) TestAnotherParticipantsWordsAreNotRead() {
 	s.shortens(&greetingQuiet, 2*testTimeout)
 	s.who = &whoModel{answer: "machine"}
-	s.phones = s.telephonyFor(nil)
+	s.phones = s.telephonyFor(nil, nil)
 	s.manages()
 	spec := leavesVoicemail(machineMessage)
 	spec.Phone.Vendor = phone.SIPTrunkVendor
@@ -336,7 +338,7 @@ func (s *SessionSuite) TestTwoAnswersThatCannotTellMakeTheCallerAPerson() {
 
 func (s *SessionSuite) TestACallWhoseVendorReportsWhoPicksUpIsNotRead() {
 	s.who = &whoModel{answer: "machine"}
-	s.phones = s.telephonyFor(reporting{})
+	s.phones = s.telephonyFor(reporting{}, nil)
 	s.manages()
 	spec := leavesVoicemail(machineMessage)
 	spec.Phone.Vendor = "telnyx"
@@ -510,7 +512,7 @@ func (s *MachineReaderSuite) TestALateSettledTurnDoesNotPutOffTheGreetingsEnd() 
 func (s *SessionSuite) TestACallThatWasNotPlacedIsNotRead() {
 	s.shortens(&greetingQuiet, 2*testTimeout)
 	s.who = &whoModel{answer: "machine"}
-	s.phones = s.telephonyFor(nil)
+	s.phones = s.telephonyFor(nil, nil)
 	s.manages()
 	spec := inbound()
 	spec.Voicemail = &VoicemailPlan{Message: machineMessage}

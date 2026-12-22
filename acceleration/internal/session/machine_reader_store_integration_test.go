@@ -4,7 +4,6 @@ package session
 
 import (
 	"fmt"
-	"log/slog"
 	"math/rand/v2"
 	"os"
 
@@ -27,17 +26,7 @@ func (s *SessionSuite) TestTheStoredNumbersVendorDecidesWhetherTheRouterReadsThe
 	number := fmt.Sprintf("+1555%07d", rand.IntN(10_000_000))
 	s.Require().NoError(db.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: number, Vendor: phone.SIPTrunkVendor, CustomerID: "acme"}))
 
-	config, err := phone.DefaultConfig()
-	s.Require().NoError(err)
-	for i := range config.Vendors {
-		if config.Vendors[i].Vendor == "telnyx" {
-			config.Vendors[i].Credentials = nil
-		}
-	}
-	registry := phone.NewRegistry(config)
-	registry.Register("telnyx", func() (phone.Provider, error) { return reporting{}, nil })
-	s.phones, err = phone.NewService(phone.ServiceOptions{Registry: registry, Store: db, Logger: slog.New(slog.DiscardHandler)})
-	s.Require().NoError(err)
+	s.phones = s.telephonyFor(reporting{}, db)
 	s.who = &whoModel{answer: "machine"}
 	s.manages()
 	spec := leavesVoicemail(machineMessage)
