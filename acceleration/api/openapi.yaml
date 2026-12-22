@@ -17355,6 +17355,8 @@ paths:
 
         With force, the router deletes the connections of the connector as a forced delete of a connection does, and drops their credentials at once. The bindings do not change. Before the delete, bound_by in a get of the connector lists them. With revoke_on_delete, a forced delete first revokes the grant of each connection at the provider. Each forced delete first reads the grants to revoke. If that read fails, nothing changes and the response is a 500, also when no revision sets revoke_on_delete. If the router cannot read all grants in time, nothing changes and the response is a 503. Then send the request again. If the router cannot read the tokens of a connection, the response is a 500. Then delete that connection first, and then the connector. That delete revokes nothing, so the grant at the provider does not end. If an agent config binds the connection, delete the connection with force=true.
 
+        Without force, a consent can still hold a grant for its user to confirm after its connection is deleted. The delete then revokes that grant first, as a forced delete does, and ends the consent. If the router cannot lock the connector's OAuth client in time for this, nothing changes and the response is a 503. Then send the request again.
+
         You can create a connector with the same ID again, from revision 1. A client device cannot call it.
       operationId: deleteConnector
       parameters:
