@@ -221,7 +221,7 @@ func (r *ConnectorAuthorizationAttempts) ConsumedOf(ctx context.Context, custome
 	if err := r.store.global.NewSelect().Model(&attempts).
 		Where("caa.customer_id = ?", customerID).
 		Where("caa.connection_id = ?", connectionID).
-		Where("caa.consumed_at IS NOT NULL").
+		Where(attemptUsedWhere).
 		Scan(ctx); err != nil {
 		return nil, fmt.Errorf("store: used authorization attempts: %w", err)
 	}
@@ -249,7 +249,7 @@ func (r *ConnectorAuthorizationAttempts) consumedOfLive(ctx context.Context, cus
 	var attempts []ConnectorAuthorizationAttempt
 	if err := r.store.global.NewSelect().Model(&attempts).
 		Where("caa.connection_id IN (?)", connections).
-		Where("caa.consumed_at IS NOT NULL").
+		Where(attemptUsedWhere).
 		Scan(ctx); err != nil {
 		return nil, fmt.Errorf("store: used authorization attempts of live connections: %w", err)
 	}
@@ -350,9 +350,12 @@ func attemptOpen(q bun.QueryBuilder) bun.QueryBuilder {
 	return attemptLive(q.Where("caa.consumed_at IS NULL"))
 }
 
+// attemptUsedWhere is the condition of an attempt that a callback used.
+const attemptUsedWhere = "caa.consumed_at IS NOT NULL"
+
 // attemptConsumed keeps the attempts that are consumed, unexpired and for a live connection.
 func attemptConsumed(q bun.QueryBuilder) bun.QueryBuilder {
-	return attemptLive(q.Where("caa.consumed_at IS NOT NULL"))
+	return attemptLive(q.Where(attemptUsedWhere))
 }
 
 // attemptUnusedExpiredWhere and attemptUsedExpiredWhere are the conditions of an attempt whose ten minutes are over,
