@@ -464,6 +464,50 @@ func (r *CallLegs) HasParticipant(ctx context.Context, scope AppScope, callType,
 	return known, nil
 }
 
+// OfParticipants returns the legs of the call, open or ended, whose phone is one of participants.
+func (r *CallLegs) OfParticipants(ctx context.Context, scope AppScope, callType, callID string, participants []string) ([]CallLeg, error) {
+	if len(participants) == 0 {
+		return nil, nil
+	}
+	var legs []CallLeg
+	err := r.store.shard.NewSelect().Model(&legs).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("participant_session IN (?)", bun.In(participants)).ApplyQueryBuilder(scope.where).Scan(ctx)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("store: call legs of participants: %w", err))
+	}
+	return legs, nil
+}
+
+// LeftBehind returns the only open leg of a call after a transfer, once another phone has left. A leg
+// that still rings is open too, so a call that still waits for a person is not found.
+func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, callID string) (CallLeg, bool, error) {
+	var open []CallLeg
+	err := r.store.shard.NewSelect().Model(&open).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("ended_at IS NULL").ApplyQueryBuilder(scope.where).Scan(ctx)
+	if err != nil {
+		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: open legs of a call: %w", err))
+	}
+	if len(open) != 1 {
+		return CallLeg{}, false, nil
+	}
+	// A phone that left before the open leg was dialled was in an earlier call with the same id.
+	left := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("participant_session <> ''").Where("ended_at >= ?", open[0].DialedAt).
+		ApplyQueryBuilder(scope.where)
+	if open[0].Direction == Inbound {
+		// Two callers of one number can share a call, so only a leg that the router dialled shows a transfer.
+		left = left.Where("direction = ?", Outbound)
+	}
+	found, err := left.Exists(ctx)
+	if err != nil {
+		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: ended legs of a call: %w", err))
+	}
+	return open[0], found, nil
+}
+
 // EndParticipant ends the open leg of a phone that left a call, at at (falling back to now
 // if at precedes started_at), and returns it.
 func (r *CallLegs) EndParticipant(ctx context.Context, scope AppScope, callType, callID, participant string,

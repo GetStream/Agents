@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
@@ -439,6 +441,39 @@ func (s *TelephonyBillingSuite) TestAJoinOrLeaveTheDatabaseCouldNotTakeIsAnswere
 	s.Equal(http.StatusServiceUnavailable, s.participant("joined", callID, "sip-+15125550123", "phone-1"))
 	s.Equal(http.StatusServiceUnavailable, s.participant("left", callID, "sip-+15125550123", "phone-1"))
 	s.Equal(http.StatusOK, s.participant("joined", callID, "agent-1", "agent-session"), "nobody's minutes ride on the agent")
+	s.Equal(http.StatusOK, s.participant("left", callID, "agent-1", "agent-session"), "nor on the agent's leave")
+}
+
+// Stream tells the router that the agent left through the same hook, and the agent has no leg.
+func (s *TelephonyBillingSuite) TestAnAgentLeavingLastAfterATransferEndsTheCall() {
+	config, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	service, err := phone.NewService(phone.ServiceOptions{
+		Registry: vendors.Registry(config), Store: s.store, Recorder: s.phoneRecorder, Now: s.clock.now, Gate: s.gate,
+		Stream: phone.NewStreamFromClient(s.chat.Client), Logger: slog.New(slog.DiscardHandler), AgentJoinTimeout: time.Millisecond,
+	})
+	s.Require().NoError(err)
+	kept := s.router.phone
+	s.router.phone = service
+	s.T().Cleanup(func() { s.router.phone = kept })
+	callID, now := s.utils.uuid(), s.clock.now()
+	for session, ended := range map[string]*time.Time{"phone-1": &now, "phone-2": nil} {
+		_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{CustomerID: s.customerID(), CallType: "default", CallID: callID,
+			ParticipantSession: session, Vendor: "telnyx", Direction: store.Outbound, DialedAt: now, StartedAt: &now, EndedAt: ended})
+		s.Require().NoError(err)
+	}
+	s.chat.PutCallParticipants("default", callID, chattest.Participant{UserID: "sip-+15125550124", UserSessionID: "phone-2"})
+	ended := func() bool {
+		return slices.ContainsFunc(s.chat.Requests(s.chat.Key), func(request chattest.Request) bool {
+			return strings.HasSuffix(request.Path, "/video/call/default/"+callID+"/mark_ended")
+		})
+	}
+
+	s.Require().Equal(http.StatusOK, s.participant("joined", callID, "agent-1", "agent-session"))
+	s.Never(ended, 300*time.Millisecond, 10*time.Millisecond, "a join starts no check")
+	s.Require().Equal(http.StatusOK, s.participant("left", callID, "agent-1", "agent-session"))
+
+	s.Eventually(ended, settleFor, 10*time.Millisecond)
 }
 
 func (s *TelephonyBillingSuite) TestALegOfACountryWithNoRateIsBillableWorkWithNoPrice() {

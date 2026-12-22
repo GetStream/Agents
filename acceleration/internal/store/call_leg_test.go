@@ -1440,3 +1440,61 @@ CREATE TRIGGER refuse_home BEFORE INSERT ON call_homes FOR EACH ROW EXECUTE FUNC
 	_, err = s.store.CallLegs.GetByToken(s.ctx, token)
 	s.Error(err, "the leg was kept")
 }
+
+func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
+	app, scope := int64(7), AppScope{App: 7}
+	open := func(callID, direction, phone string, dialed time.Time, ended *time.Time) {
+		leg := CallLeg{CustomerID: "app", StreamAppPK: app, CallType: "default", CallID: callID, StreamSessionID: "sfu-" + phone,
+			ParticipantSession: phone, Vendor: "telnyx", Direction: direction, DialedAt: dialed, EndedAt: ended}
+		if phone != "" {
+			leg.StartedAt = &dialed
+		}
+		opened, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		s.Require().True(opened)
+	}
+	left := func(scope AppScope, callID string) string {
+		leg, found, err := s.store.CallLegs.LeftBehind(s.ctx, scope, "default", callID)
+		s.Require().NoError(err)
+		if !found {
+			return ""
+		}
+		return leg.ParticipantSession
+	}
+	later, before := s.base.Add(time.Minute), s.base.Add(-time.Minute)
+
+	s.Equal(1, s.countQueries(func() { s.Empty(left(scope, "video")) }), "a call with no phone costs one read")
+
+	open("caller-left", Inbound, "caller-1", s.base, &later)
+	open("caller-left", Outbound, "human-1", s.base, nil)
+	s.Equal(2, s.countQueries(func() { s.Equal("human-1", left(scope, "caller-left")) }))
+	app = 8
+	open("caller-left", Outbound, "person-1", s.base, nil)
+	app = 7
+	s.Equal("human-1", left(scope, "caller-left"), "another app's call of the same id adds no leg")
+	s.Empty(left(AppScope{App: 8}, "caller-left"), "nobody left that app's call")
+
+	open("human-left", Outbound, "human-2", s.base, &later)
+	open("human-left", Inbound, "caller-2", s.base, nil)
+	s.Equal("caller-2", left(scope, "human-left"))
+
+	open("no-transfer", Outbound, "person-3", s.base, nil)
+	s.Empty(left(scope, "no-transfer"))
+
+	open("unanswered", Outbound, "", s.base, &later)
+	open("unanswered", Outbound, "person-9", s.base, nil)
+	s.Empty(left(scope, "unanswered"), "nobody answered the other leg")
+
+	open("rings", Outbound, "human-4", s.base, &later)
+	open("rings", Inbound, "caller-4", s.base, nil)
+	open("rings", Outbound, "", s.base, nil)
+	s.Empty(left(scope, "rings"), "a second transfer still rings")
+
+	open("earlier", Outbound, "person-5", before.Add(-time.Minute), &before)
+	open("earlier", Outbound, "person-6", s.base, nil)
+	s.Empty(left(scope, "earlier"), "the other phone was in an earlier call")
+
+	open("two-callers", Inbound, "caller-7", s.base, &later)
+	open("two-callers", Inbound, "caller-8", s.base, nil)
+	s.Empty(left(scope, "two-callers"), "two callers are no transfer")
+}

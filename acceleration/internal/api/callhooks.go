@@ -592,7 +592,8 @@ func extractPhoneCaller(event callEvent) phoneCaller {
 
 // phoneJoinedOrLeft starts the leg of a phone that joined a call, which is when a placed call
 // or a transfer was answered, and ends and bills the leg of one that left. Anybody else coming
-// and going, as every participant of every video call in the app does, changes nothing. It
+// and going, as every participant of every video call in the app does, changes no leg, but a
+// call after a transfer ends soon after they leave if only one phone is still in it. It
 // reports false when the join or leave could not be recorded, which loses the leg's minutes
 // unless Stream delivers it again.
 func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType string, event callEvent) bool {
@@ -609,6 +610,12 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 		s.logger.Warn("could not record that the call hook delivers participant events", "call", event.CallCid, "error", err)
 	}
 	if !event.Participant.phone() {
+		if eventType == getstream.EventTypeCallSessionParticipantLeft {
+			// No minutes are lost when this fails, so Stream is not asked to deliver the leave again.
+			if err := s.phone.OtherLeft(r.Context(), origin.scope(), callType, callID); err != nil {
+				s.logger.WarnContext(r.Context(), "could not check who is left in the call; the call continues", "call", event.CallCid, "error", err)
+			}
+		}
 		return true
 	}
 	participant := event.Participant.UserSessionID

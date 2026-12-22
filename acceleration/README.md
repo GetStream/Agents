@@ -3214,7 +3214,8 @@ the answered leg lands somewhere an agent can be waiting. The response says whic
 is, and an agent that is not in it hears nothing when the person picks up. After
 `phone.agent_join_timeout` (10 s by default) from the answer, the router asks Stream who is in
 the call. If only the person is there, it ends the call. If Stream does not answer, the call
-continues. `0` turns this check off.
+continues. The router makes the same check when the agent leaves a call after a transfer and one
+phone is left. `0` turns both checks off.
 
 Vendors do not agree on what a call can be asked for, so a provider declares which terms its
 API can express and a call naming one it cannot is refused rather than placed without it. A

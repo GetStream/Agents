@@ -32,7 +32,12 @@ const (
 func (s *MeteringSuite) agentWaits() chan<- time.Time {
 	waits := make(chan time.Time)
 	s.service.agentJoinTimeout = 10 * time.Second
-	s.service.agentWait = func(time.Duration) <-chan time.Time { return waits }
+	s.service.agentWait = func(wait time.Duration) <-chan time.Time {
+		if wait != 10*time.Second {
+			return nil
+		}
+		return waits
+	}
 	return waits
 }
 
@@ -72,7 +77,7 @@ func (s *MeteringSuite) TestACallAnsweredWithNoAgentInItIsEndedAfterTheWait() {
 
 	s.checked("INFO", noAgent)
 	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
-	s.Contains(s.logs.String(), "session_id="+placed.CallID)
+	s.Contains(s.logs.String(), "call="+placed.CallType+":"+placed.CallID)
 	s.Contains(s.logs.String(), "vendor_call_id="+s.vendor.called)
 	s.Contains(s.logs.String(), "waited=10s")
 }
