@@ -839,7 +839,9 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	}
 	// A model that keeps asking for a refused transfer must stop, even with no limit on tool rounds.
 	follows = follows || noPerson && a.toolRounds < maxToolRounds
-	a.resolveToolLocked(requested.Call, parts, hold, ctx.Err() != nil)
+	// The model may still read "still running" for a transfer whose person has joined, so it is told.
+	dropped := ctx.Err() != nil && !errors.Is(err, errIntroductionCut)
+	a.resolveToolLocked(requested.Call, parts, hold, dropped)
 	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
 	}
@@ -1186,6 +1188,10 @@ var errCallerNotAsked = harness.Correctable(errors.New("nobody answered your las
 // errTooManyUnreached refuses a warm transfer after maxUnreached of them reached nobody.
 var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers on this call did not reach a person, so you cannot "+
 	"start another one. Offer the caller something else", maxUnreached))
+
+// errIntroductionCut says that the person has joined, but speech cut the introduction short.
+var errIntroductionCut = harness.Correctable(errors.New("the person you transferred the caller to is on the call, but your " +
+	"introduction was interrupted"))
 
 // alwaysTold are the failures of a transfer that earn a reply in a follow-up turn too, where a
 // transfer normally earns none (followsTool). Without one the caller hears only silence.
@@ -1607,6 +1613,9 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
 			return "The caller has been transferred and you have left the call.", true, nil
 		}
+		if a.ctx.Err() == nil {
+			return "", false, errIntroductionCut
+		}
 		return "", false, fmt.Errorf("agent: finish the handover summary: %w", err)
 	}
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
@@ -1792,7 +1801,8 @@ func (a *Agent) press(ctx context.Context, call llm.ToolCall) (string, bool, err
 // result, and added once they are.
 //
 // A call answered with stillRunning and then cancelled was dropped, and what it returned
-// is nothing anybody is waiting for.
+// is nothing anybody is waiting for. A transfer whose person has joined is not dropped
+// (errIntroductionCut).
 func (a *Agent) resolveToolLocked(call llm.ToolCall, parts []llm.ContentPart, hold *toolHold, cancelled bool) {
 	message := llm.Message{
 		Role:       llm.ToolResult,

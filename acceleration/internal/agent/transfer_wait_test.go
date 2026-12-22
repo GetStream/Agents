@@ -39,6 +39,9 @@ const (
 	tooManyUnreached = "That did not work: 3 transfers on this call did not reach a person, so you cannot start another one. " +
 		"Offer the caller something else. Tell the caller, in your own words."
 
+	introductionCut = "That did not work: the person you transferred the caller to is on the call, " +
+		"but your introduction was interrupted. Tell the caller, in your own words."
+
 	coldTransfer = `{"destination":"Support"}`
 
 	supportNumber         = "+15550002222"
@@ -747,6 +750,121 @@ func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
 		s.edge.holdSpeech(false)
 		s.never(s.left, "the agent left while the caller talked to it")
 	})
+}
+
+// introducesOver has the person answer, and returns once the summary is being said.
+func (s *AgentSuite) introducesOver() {
+	s.edge.holdSpeech(true)
+	s.speak(human)
+	s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
+}
+
+// wasToldOnce checks that the history says once that the introduction was interrupted.
+func (s *AgentSuite) wasToldOnce() {
+	told := 0
+	for _, m := range s.history() {
+		if strings.HasSuffix(m.Content, introductionCut) {
+			told++
+		}
+		s.NotContains(m.Content, salesNumber)
+	}
+	s.Equal(1, told, "the model was not told once that the person is on the call")
+}
+
+func (s *AgentSuite) TestAModelLearnsThatThePersonIsOnWhenTheSummaryIsTalkedOver() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.introducesOver()
+
+		s.says(alice, "wait, one more thing")
+
+		s.awaitToolRan()
+		s.edge.holdSpeech(false)
+		time.Sleep(time.Minute)
+		s.wasToldOnce()
+		s.Empty(unanswered(s.history()))
+		s.Len(s.model.requests(), 2, "the interruption earned more than its own reply")
+	})
+}
+
+func (s *AgentSuite) TestAModelToldTheTransferStillRunsLearnsThatThePersonIsOnWhenTheSummaryIsTalkedOver() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		time.Sleep(5 * time.Second)
+		s.says(alice, "hello? are you there?")
+		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.introducesOver()
+
+		s.says(human, "hello, this is Bob from sales")
+
+		s.awaitToolRan()
+		s.edge.holdSpeech(false)
+		time.Sleep(time.Minute)
+		s.True(s.inHistory(fmt.Sprintf(lateResult, "transfer", "call-1")+"\n"+introductionCut), "the model still believes the phone rings")
+		s.wasToldOnce()
+		s.Empty(unanswered(s.history()))
+		s.Len(s.model.requests(), 3, "the interruption earned more than its own reply")
+		s.False(s.left(), "the agent left while they talked to it")
+	})
+}
+
+func (s *AgentSuite) TestATransferInterruptedBeforeAnybodyAnswersSaysNothingOfAPerson() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.says(alice, "hello? are you there?")
+		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		before := s.history()
+
+		s.agent.Interrupt()
+
+		s.awaitToolRan()
+		time.Sleep(time.Minute)
+		s.Equal(before, s.history())
+	})
+}
+
+func (s *AgentSuite) TestAnAgentClosedWhileItIntroducesAddsNoResult() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.says(alice, "hello? are you there?")
+		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.introducesOver()
+
+		s.Require().NoError(s.agent.Close())
+
+		s.False(s.inHistory(introductionCut))
+		s.False(s.inHistory(fmt.Sprintf(lateResult, "transfer", "call-1")))
+	})
+}
+
+func (s *AgentSuite) TestANativeHistorySaysThePersonIsOnWhenTheIntroductionIsCut() {
+	for name, spoke := range map[string]bool{"the caller spoke during the ring": true, "nobody spoke during the ring": false} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				model := s.ringsNative()
+				if spoke {
+					model.takesBack("call-1")
+					time.Sleep(time.Second)
+				}
+				s.speak(human)
+				s.eventually(func() bool { prompts, _, _ := model.told(); return len(prompts) == 1 }, "the human was never introduced")
+
+				if spoke {
+					s.agent.Interrupt()
+				} else {
+					model.takesBack("call-1")
+				}
+
+				s.awaitToolRan()
+				time.Sleep(time.Minute)
+				s.wasToldOnce()
+				prompts, answers, refusals := model.told()
+				s.Len(prompts, 1, "the model was made to speak again")
+				s.Empty(answers)
+				s.Zero(refusals)
+			})
+		})
+	}
 }
 
 // The interrupt comes before the first word of the summary is spoken, so the agent is quiet at once.
