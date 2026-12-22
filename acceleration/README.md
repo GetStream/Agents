@@ -923,7 +923,11 @@ transcription still running, and one whose lease was refused once still runs. A 
 leaves, or is not asked for in a minute, starts again. An agent's next turn is refused by its LLM's
 reservation meanwhile. A reservation is a
 hold under the usage id its row will carry, checked in the order above and answered from
-memory; a refusal asks no vendor and records no row. The row settles it at its cost, and a
+memory; a refusal asks no vendor and records no row. An organization with no paid credit is the
+exception when limits are enforced and holds are shared: each reservation waits one round trip,
+in which Redis checks it against every router's holds and writes it in the same step, so two
+routers never both reserve the same credit. If Redis does not answer within 500 ms, the
+reservation is refused with 503 `spend_check_unavailable` and `Retry-After: 5`. The row settles it at its cost, and a
 reservation never recorded expires (2 minutes, 90 s for a lease). Holds are shared through
 the deployment's Redis (`ROUTER_REDIS_ADDR`): every 50 ms each router writes what changed to
 one hash per subject (`hold:{<org>}:<subject>`, and `hold:{<org>}:grant:<id>` per grant), and
