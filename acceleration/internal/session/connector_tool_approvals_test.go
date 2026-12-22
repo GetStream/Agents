@@ -287,10 +287,230 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedPinThatStillMatchesTheListedT
 	s.Equal(whoamiOverHTTP, tools[index].Description)
 }
 
+// The tests below pin Alice's whoami at the digest of the http source's whoami, which an mcp
+// source lists a tool of the same name beside. The pin is a tool the connection lists, so the
+// session offers that tool, whichever source the manifest names first and whether or not
+// revision 2 approves the mcp source's whoami. The grant is of the name alone, or by a pattern.
+func (s *AttachConnectorsSuite) TestANamedGrantPinnedAtTheHTTPToolIsOfferedThatToolWhateverStreamApprovedBeforeTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(false, false, true, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantPinnedAtTheHTTPToolIsOfferedThatToolWhateverStreamApprovedAfterTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(true, false, true, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolPinnedAtTheHTTPToolIsOfferedThatToolWhateverStreamApprovedBeforeTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(false, true, true, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolPinnedAtTheHTTPToolIsOfferedThatToolWhateverStreamApprovedAfterTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(true, true, true, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantPinnedAtTheHTTPToolIsOfferedThatToolWhenStreamApprovedNothingBeforeTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(false, false, false, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantPinnedAtTheHTTPToolIsOfferedThatToolWhenStreamApprovedNothingAfterTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(true, false, false, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolPinnedAtTheHTTPToolIsOfferedThatToolWhenStreamApprovedNothingBeforeTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(false, true, false, "").Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolPinnedAtTheHTTPToolIsOfferedThatToolWhenStreamApprovedNothingAfterTheHTTPSource() {
+	s.Equal(whoamiOverHTTP, s.whoamiOffered(true, true, false, "").Description)
+}
+
+// The four tests below pin whoami at the digest of the mcp source's whoami, with no approval. The
+// pin is a tool the connection lists, so the session offers the mcp tool whichever source comes last.
+func (s *AttachConnectorsSuite) TestANamedGrantPinnedAtTheMCPToolIsOfferedThatToolBeforeTheHTTPSource() {
+	s.Equal(toolWhoami.Description, s.whoamiOffered(false, false, false, s.mcpWhoamiDigest()).Description)
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantPinnedAtTheMCPToolIsOfferedThatToolAfterTheHTTPSource() {
+	s.Equal(toolWhoami.Description, s.whoamiOffered(true, false, false, s.mcpWhoamiDigest()).Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolPinnedAtTheMCPToolIsOfferedThatToolBeforeTheHTTPSource() {
+	s.Equal(toolWhoami.Description, s.whoamiOffered(false, true, false, s.mcpWhoamiDigest()).Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolPinnedAtTheMCPToolIsOfferedThatToolAfterTheHTTPSource() {
+	s.Equal(toolWhoami.Description, s.whoamiOffered(true, true, false, s.mcpWhoamiDigest()).Description)
+}
+
+// TestEachNamedGrantTakesItsOwnApproval: whoami is pinned at the http source's digest, and slow and
+// echo at a digest no tool has. Revision 2 approves the mcp source's whoami, slow and echo as listed.
+// The session offers the http whoami, and slow and echo at their approvals, with one tools/list for
+// the rule, so it runs for each grant and not for the first or the last only.
+func (s *AttachConnectorsSuite) TestEachNamedGrantTakesItsOwnApproval() {
+	s.builtInListingWhoamiTwice(false)
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "slow", "whoami", "echo"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.pinAt(alice, s.listedOverHTTP("whoami").SchemaDigest, "whoami")
+	s.stalePins(alice, "slow", "echo")
+	s.seedRevision(2, "    tools:\n"+s.rule(toolWhoami)+s.rule(toolSlow)+s.rule(toolEcho), "")
+	before := len(s.provider.sent("primary"))
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"crm__slow", "crm__whoami", "crm__echo"}, names(tools))
+	s.Empty(unavailable)
+	index := slices.IndexFunc(tools, func(tool harness.Tool) bool { return tool.Name == "crm__whoami" })
+	s.Equal(whoamiOverHTTP, tools[index].Description)
+	s.Equal([]string{"server/discover", "tools/list", "server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+}
+
+// The two tests below are the controls of the rule above: a manifest whose mcp source is its only
+// one, or an approval with no digest, lists the provider's tools once for a session, as before
+// the rule. A manifest with an http source and an approved digest lists them twice, since the
+// session has to know what the http source lists.
+func (s *AttachConnectorsSuite) TestANamedGrantOnAnMCPSourceAloneListsTheToolsOnce() {
+	s.builtIn()
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "slow"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.stalePins(alice, "whoami")
+	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+	before := len(s.provider.sent("primary"))
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Contains(names(tools), "crm__whoami")
+	s.Equal([]string{"server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantWhoseToolHasNoApprovedDigestListsTheToolsOnce() {
+	s.builtInListingWhoamiTwice(false)
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "slow"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	before := len(s.provider.sent("primary"))
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Contains(names(tools), "crm__whoami")
+	s.Equal([]string{"server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantOfAToolWithAnApprovedDigestBesideAnHTTPSourceListsTheToolsTwice() {
+	s.builtInListingWhoamiTwice(false)
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "slow"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+	before := len(s.provider.sent("primary"))
+
+	_, _, _, err = s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"server/discover", "tools/list", "server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+}
+
+// TestAToolListThatFailsLeavesTheBindingUnavailable: the first tools/list the session sends fails,
+// for a named grant that reads the list to apply the rule and for a pattern that reads it to match.
+// The binding is unavailable for that session, and the next one opens it.
+func (s *AttachConnectorsSuite) TestAToolListThatFailsForANamedGrantLeavesTheBindingUnavailable() {
+	s.builtInListingWhoamiTwice(false)
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "slow"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.stalePins(alice, "whoami")
+	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+	s.provider.failTheNextList("primary")
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Empty(tools)
+	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableOpenFailed}}, unavailable)
+	_, tools, unavailable, err = s.attach(spec)
+	s.Require().NoError(err)
+	s.Contains(names(tools), "crm__whoami")
+	s.Empty(unavailable)
+}
+
+func (s *AttachConnectorsSuite) TestAToolListThatFailsForAPatternLeavesTheBindingUnavailable() {
+	s.builtInListingWhoamiTwice(false)
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.provider.failTheNextList("primary")
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Empty(tools)
+	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableOpenFailed}}, unavailable)
+}
+
+// The two tests below open a binding whose manifest names an http source that the router has no
+// tool source for. The binding is unavailable and nothing is pinned, since the session cannot
+// list every source.
+func (s *AttachConnectorsSuite) TestANamedGrantOfAManifestWhoseSourceKindTheRouterLacksPinsNothing() {
+	s.builtInListingWhoamiTwice(false)
+	delete(s.registry.ToolSources, httpsource.Kind)
+	alice := s.connection("alice", "primary")
+
+	_, tools, unavailable, err := s.attach(s.spec(s.config(byName(s.chosen("crm", "whoami", "slow"))), "alice", map[string]string{"crm": alice}))
+
+	s.Require().NoError(err)
+	s.Empty(tools)
+	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableOpenFailed}}, unavailable)
+	s.Zero(s.pinnedTools(alice))
+}
+
+func (s *AttachConnectorsSuite) TestAPatternOfAManifestWhoseSourceKindTheRouterLacksPinsNothing() {
+	s.builtInListingWhoamiTwice(false)
+	delete(s.registry.ToolSources, httpsource.Kind)
+	alice := s.connection("alice", "primary")
+
+	_, tools, unavailable, err := s.attach(s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice}))
+
+	s.Require().NoError(err)
+	s.Empty(tools)
+	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableOpenFailed}}, unavailable)
+	s.Zero(s.pinnedTools(alice))
+}
+
+// pinnedTools is how many tools of the connection are pinned: the server's instructions are not a tool.
+func (s *AttachConnectorsSuite) pinnedTools(connection string) int {
+	var pinned int
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Table("connector_tool_pins").ColumnExpr("count(*)").
+		Where("connection_id = ?", connection).Where("tool_name <> ?", core.InstructionsPin).Scan(s.ctx, &pinned))
+	return pinned
+}
+
+// mcpWhoamiDigest is the digest of whoami as the mcp source lists it.
+func (s *AttachConnectorsSuite) mcpWhoamiDigest() string {
+	digest, err := mcp.ToolSchemaDigest(toolWhoami)
+	s.Require().NoError(err)
+	return digest
+}
+
 // whoamiOfferedAfterApproving runs the scenario above and returns the whoami tool the session
 // offers. The grant is of the name alone, or by the pattern * when patterned. It fails when the
 // session leaves whoami out.
 func (s *AttachConnectorsSuite) whoamiOfferedAfterApproving(httpFirst, patterned bool) harness.Tool {
+	return s.whoamiOffered(httpFirst, patterned, true, staleDigest)
+}
+
+// whoamiOffered is the whoami tool the session offers when Alice's pin of it is pin, which is the
+// digest of the http source's whoami when pin is empty, and revision 2 approves the mcp source's
+// whoami as listed when approve is true. It fails when the session leaves whoami out.
+func (s *AttachConnectorsSuite) whoamiOffered(httpFirst, patterned, approve bool, pin string) harness.Tool {
 	s.builtInListingWhoamiTwice(httpFirst)
 	alice := s.connection("alice", "primary")
 	config := byName(s.chosen("crm", "whoami", "slow"))
@@ -300,15 +520,20 @@ func (s *AttachConnectorsSuite) whoamiOfferedAfterApproving(httpFirst, patterned
 	spec := s.spec(s.config(config), "alice", map[string]string{"crm": alice})
 	_, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
-	s.stalePins(alice, "whoami")
-	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+	if pin == "" {
+		pin = s.listedOverHTTP("whoami").SchemaDigest
+	}
+	s.pinAt(alice, pin, "whoami")
+	if approve {
+		s.seedRevision(2, s.approving(toolWhoami.Description), "")
+	}
 
 	_, tools, _, err := s.attach(spec)
 
 	s.Require().NoError(err)
 	index := slices.IndexFunc(tools, func(tool harness.Tool) bool { return tool.Name == "crm__whoami" })
 	s.Require().GreaterOrEqual(index, 0, "the session left whoami out")
-	s.Equal(staleDigest, s.pinOf(alice, "whoami").SchemaDigest, "the pin stays as it is")
+	s.Equal(pin, s.pinOf(alice, "whoami").SchemaDigest, "the pin stays as it is")
 	return tools[index]
 }
 
@@ -334,8 +559,13 @@ func (s *AttachConnectorsSuite) builtInListingWhoamiTwice(httpFirst bool) {
 // stalePins pins the connection's tools at a digest no tool has, as if the provider had changed
 // them since the pin was made.
 func (s *AttachConnectorsSuite) stalePins(connection string, tools ...string) {
+	s.pinAt(connection, staleDigest, tools...)
+}
+
+// pinAt pins the connection's tools at digest.
+func (s *AttachConnectorsSuite) pinAt(connection, digest string, tools ...string) {
 	_, err := s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", staleDigest, connection, bun.In(tools))
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", digest, connection, bun.In(tools))
 	s.Require().NoError(err)
 }
 

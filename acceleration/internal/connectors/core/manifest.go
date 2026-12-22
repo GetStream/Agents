@@ -575,6 +575,22 @@ func (l MCPListed) Add(kind string, specs []ToolSpec) {
 	}
 }
 
+// ListedDigests are the schema digests that the sources of a connection list for each tool name,
+// whichever kind of source lists it.
+type ListedDigests map[string][]string
+
+// Add records specs, which one source listed.
+func (l ListedDigests) Add(specs []ToolSpec) {
+	for _, spec := range specs {
+		l[spec.Name] = append(l[spec.Name], spec.SchemaDigest)
+	}
+}
+
+// Lists reports whether a source lists the tool called name at digest.
+func (l ListedDigests) Lists(name, digest string) bool {
+	return slices.Contains(l[name], digest)
+}
+
 // ApprovedSpec returns the spec of the tool called name as listed says the mcp source lists it,
 // and true, when m approves it for a connection whose captured values are metadata. m is the
 // connector's latest manifest.

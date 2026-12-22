@@ -334,3 +334,22 @@ func (s *ManifestSuite) TestThereIsNoMaskedDigestWithoutAMaskedValueOrAToolTheMC
 	_, masked = m.MaskedDigest(listedBy(SourceKindMCP, whoami()), "slow", map[string]string{"user_id": "U0ALICE"})
 	s.False(masked, "the mcp source lists no tool of that name")
 }
+
+// Defect caught: a digest list that keeps only the first tool of a source, or the tools of one
+// source, so a pin that another source lists is taken for one that nothing lists.
+func (s *ManifestSuite) TestTheDigestsASourcesListAreKeptForEveryToolOfEverySource() {
+	listed := ListedDigests{}
+	listed.Add([]ToolSpec{{Name: "echo", SchemaDigest: "e1"}, {Name: "whoami", SchemaDigest: "m1"}})
+	listed.Add([]ToolSpec{{Name: "post", SchemaDigest: "p1"}, {Name: "whoami", SchemaDigest: "h1"}})
+
+	s.True(listed.Lists("whoami", "m1"))
+	s.True(listed.Lists("whoami", "h1"))
+	s.True(listed.Lists("echo", "e1"))
+	s.True(listed.Lists("post", "p1"))
+	s.False(listed.Lists("echo", "p1"), "a digest of another tool")
+	s.False(listed.Lists("whoami", "e1"), "a digest of another tool")
+	s.False(listed.Lists("other", "m1"), "a tool nothing lists")
+	s.False(ListedDigests{}.Lists("whoami", ""))
+	listed.Add([]ToolSpec{{Name: "", SchemaDigest: "n1"}})
+	s.False(listed.Lists("whoami", "n1"), "a digest of a tool with no name")
+}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -539,6 +540,20 @@ func (p *accountsProvider) hideFromTheNextList(account, name string) {
 				return &kept, nil
 			}
 			return result, err
+		}
+	})
+}
+
+// failTheNextList has account's server answer its next tools/list with an error, and later ones as
+// they were, until forget rebuilds the server.
+func (p *accountsProvider) failTheNextList(account string) {
+	var failed atomic.Bool
+	p.servers[account].AddReceivingMiddleware(func(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+		return func(ctx context.Context, method string, request mcpsdk.Request) (mcpsdk.Result, error) {
+			if method == "tools/list" && failed.CompareAndSwap(false, true) {
+				return nil, errors.New("the provider cannot list its tools")
+			}
+			return next(ctx, method, request)
 		}
 	})
 }
