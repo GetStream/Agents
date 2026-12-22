@@ -89,8 +89,8 @@ type Usage struct {
 	InputTokensDetails  InputTokensDetails
 	OutputTokens        int64
 	OutputTokensDetails OutputTokensDetails
-	// TotalTokens is the provider's own total where it sends one, else input and output
-	// added up. A total the two do not add up to, either way, is billed wrong: the adapter needs a fix.
+	// TotalTokens is the provider's own total, 0 from a provider that sends none. A total the
+	// input and output do not add up to is billed wrong: the adapter needs a fix.
 	TotalTokens int64
 	// OutputUnfinished is an OutputTokens counted before the response ended, by a provider
 	// that reports its output only once it is done: Anthropic's message_start. A response cut
