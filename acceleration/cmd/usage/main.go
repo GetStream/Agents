@@ -232,7 +232,7 @@ func tiers(ctx context.Context, args []string, environ func() []string, out io.W
 		return err
 	case "sync":
 		if !*dryRun {
-			return errors.New("usage: tiers sync takes --dry-run: the service adds the tiers itself as it starts")
+			return errors.New("usage: tiers sync takes --dry-run: the service syncs the tiers itself as it starts")
 		}
 		loaded, err := read(environ)
 		if err != nil {

@@ -68,5 +68,5 @@ func TestTiersCheckNamesTheFileAndTheTierOfItsFirstError(t *testing.T) {
 func TestTiersSyncOnlyRunsDry(t *testing.T) {
 	err := tiers(context.Background(), []string{"sync"}, environment("USAGE_POSTGRES_DSN=postgres://usage"), &bytes.Buffer{})
 
-	require.ErrorContains(t, err, "takes --dry-run")
+	require.EqualError(t, err, "usage: tiers sync takes --dry-run: the service syncs the tiers itself as it starts")
 }
