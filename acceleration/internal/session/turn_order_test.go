@@ -324,10 +324,10 @@ func (s *SessionSuite) TestACommandTurnIsRecordedOnTheResponseItNames() {
 	_, responseID, err := running.RespondCommand(s.ctx, "command-a", "First question", "", nil, options.LLM{})
 	s.Require().NoError(err)
 	s.gated.answers(1)
+	// The command reads as completed before the turn's end reaches the writer, so wait on the writes.
 	s.eventually(func() bool {
-		receipt, err := running.Command("command-a")
-		return err == nil && receipt.State == "completed"
-	}, "the command should finish")
+		return slices.Contains(recorder.written(), "completed "+responseID)
+	}, "the turn should finish")
 
 	s.Equal([]string{
 		"row " + responseID + " First question",
