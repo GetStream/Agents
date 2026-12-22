@@ -76,8 +76,28 @@ func (s *RedactSuite) TestACardWrittenWithDotsIsRemoved() {
 	s.Equal("card [card number removed].", Redact("card 4111.1111.1111.1111."))
 }
 
-func (s *RedactSuite) TestACodeSaidRightAfterTheCardStaysOutOfTheCardButTheCardGoes() {
-	s.Equal("it's [card number removed] 737", Redact("it's 4111 1111 1111 1111 737"))
+func (s *RedactSuite) TestACodeSaidRightAfterTheCardGoesWithIt() {
+	s.Equal("it's [card number removed] [code removed]", Redact("it's 4111 1111 1111 1111 737"))
+}
+
+func (s *RedactSuite) TestACodeSaidWithoutItsWordAfterTheCardAndExpiryIsRemoved() {
+	s.Equal("card [card number removed], [expiry removed], [code removed]", Redact("card 4111 1111 1111 1111, 09/29, 737"))
+	s.Equal("card [card number removed] [expiry removed] [code removed].", Redact("card 4111 1111 1111 1111 09/29 1234."))
+}
+
+func (s *RedactSuite) TestANumberAfterACardAcrossOtherWordsStays() {
+	s.Equal("card [card number removed] and room 737", Redact("card 4111 1111 1111 1111 and room 737"))
+}
+
+func (s *RedactSuite) TestACardWrittenWithEachSeparatorIsRemoved() {
+	for _, separator := range []string{"  ", "\t", "\u00a0", "\u202f", "\u2013", "\u2014", " - ", " \u2013 "} {
+		s.Equalf("card [card number removed] ok", Redact("card 4111"+separator+"1111"+separator+"1111"+separator+"1111 ok"), "separator %q", separator)
+	}
+}
+
+func (s *RedactSuite) TestACardSplitAcrossLinesStays() {
+	said := "lines 4111\n1111\n1111\n1111"
+	s.Equal(said, Redact(said))
 }
 
 func (s *RedactSuite) TestAnOrderNumberThatFailsTheLuhnCheckStays() {
@@ -111,7 +131,6 @@ func (s *RedactSuite) TestAnExpiryWhoseYearTheCardTakesIsStillRemoved() {
 func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheDigits() {
 	s.Equal("cvv [code removed]", Redact("cvv 123"))
 	s.Equal("CVV2: [code removed]", Redact("CVV2: 4321"))
-	s.Equal("the CID is [code removed]", Redact("the CID is 1234"))
 	s.Equal("Security code - [code removed]", Redact("Security code - 987"))
 	s.Equal("my cvc code is [code removed]", Redact("my cvc code is 042"))
 	s.Equal("CVC2 [code removed]", Redact("CVC2 123"))
@@ -119,6 +138,22 @@ func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheD
 	s.Equal("CVC, [code removed]", Redact("CVC, 737"))
 	s.Equal("my CVC is: [code removed]", Redact("my CVC is: 737"))
 	s.Equal("my security code is: [code removed]", Redact("my security code is: 737"))
+	s.Equal("CSC [code removed], CVN [code removed]", Redact("CSC 737, CVN 738"))
+	s.Equal("verification code [code removed]", Redact("verification code 737"))
+	s.Equal("CVC number [code removed]", Redact("CVC number 737"))
+	s.Equal("CVC ([code removed])", Redact("CVC (737)"))
+	s.Equal(`{"cvc":"[code removed]"}`, Redact(`{"cvc":"737"}`))
+	s.Equal("cvv='[code removed]'", Redact("cvv='737'"))
+}
+
+func (s *RedactSuite) TestACIDNearACardIsItsCode() {
+	s.Equal("amex [card number removed] CID [code removed]", Redact("amex 3782 822463 10005 CID 1234"))
+}
+
+func (s *RedactSuite) TestACIDFarFromAnyCardIsSomeOtherId() {
+	said := "CID 1234 is the customer id, and CID: 4821 the channel"
+	s.Equal(said, Redact(said))
+	s.Equal("CID 1234 is the customer id that paid with [card number removed]", Redact("CID 1234 is the customer id that paid with 4111 1111 1111 1111"))
 }
 
 func (s *RedactSuite) TestANumberAfterACodeWordThatIsNoCodeStays() {

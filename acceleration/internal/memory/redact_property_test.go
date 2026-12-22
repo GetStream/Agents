@@ -3,7 +3,6 @@ package memory
 import (
 	"fmt"
 	"math/rand/v2"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -24,9 +23,6 @@ func TestRedactPropertySuite(t *testing.T) {
 func (s *RedactPropertySuite) SetupTest() {
 	s.random = rand.New(rand.NewPCG(5360, 2026))
 }
-
-// leftDigits is a run of digits as the output writes it, joined the way a card number is.
-var leftDigits = regexp.MustCompile(`\d+(?:[ .-]\d+)*`)
 
 func (s *RedactPropertySuite) TestNoFourDigitsOfACardSurviveWhateverIsSaidAroundIt() {
 	for range 5000 {
@@ -110,7 +106,8 @@ func (s *RedactPropertySuite) written(card string) string {
 	if s.random.IntN(5) == 0 {
 		return card
 	}
-	separator := []string{" ", "-", "."}[s.random.IntN(3)]
+	separators := []string{" ", "-", ".", "  ", "\t", "\u00a0", "\u202f", "\u2013", "\u2014", " - "}
+	separator := separators[s.random.IntN(len(separators))]
 	var groups []string
 	for rest := card; rest != ""; {
 		size := min(len(rest), 1+s.random.IntN(6))
@@ -150,8 +147,8 @@ func (s *RedactPropertySuite) digits(n int) string {
 	return string(number)
 }
 
-// joined says pieces one after another, each joined to the last by one of joiners, and returns it with what it says around the cards: the
-// same text with each card replaced by a word.
+// joined says pieces one after another, each joined to the last by one of joiners, and returns
+// it with what it says around the cards: the same text with each card replaced by a word.
 func (s *RedactPropertySuite) joined(pieces, cards, joiners []string) (string, string) {
 	written := map[string]bool{}
 	for _, card := range cards {
@@ -165,7 +162,7 @@ func (s *RedactPropertySuite) joined(pieces, cards, joiners []string) (string, s
 			around.WriteString(joiner)
 		}
 		said.WriteString(piece)
-		if written[strings.NewReplacer(" ", "", "-", "", ".", "").Replace(piece)] {
+		if written[digitsOf(piece)] {
 			around.WriteString("card")
 			continue
 		}
@@ -178,11 +175,21 @@ func (s *RedactPropertySuite) joined(pieces, cards, joiners []string) (string, s
 // row.
 func quadsOf(text string) map[string]bool {
 	quads := map[string]bool{}
-	for _, run := range leftDigits.FindAllString(text, -1) {
-		number := strings.NewReplacer(" ", "", "-", "", ".", "").Replace(run)
+	for _, run := range digitRun.FindAllString(text, -1) {
+		number := digitsOf(run)
 		for at := 0; at+4 <= len(number); at++ {
 			quads[number[at:at+4]] = true
 		}
 	}
 	return quads
+}
+
+// digitsOf is the digits of text, in order.
+func digitsOf(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, text)
 }

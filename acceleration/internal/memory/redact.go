@@ -15,13 +15,21 @@ const (
 )
 
 var (
-	// digitRun is digits in groups joined by single spaces, dashes or dots, as a card number is
-	// written. A slash joins nothing, so a date beside a card starts a run of its own at the slash.
-	digitRun = regexp.MustCompile(`\d+(?:[ .-]\d+)*`)
+	// digitRun is digits in groups as a card number is written: joined by one or two spaces, tabs
+	// or no-break spaces, or by a dot, a hyphen, an en dash or an em dash with at most one space on
+	// each side. A slash or a newline joins nothing, so a date beside a card starts a run of its own
+	// at the slash.
+	digitRun = regexp.MustCompile(`\d+(?:(?:[ \t\x{00A0}\x{202F}]{1,2}|[ \t\x{00A0}\x{202F}]?[.\x{2013}\x{2014}-][ \t\x{00A0}\x{202F}]?)\d+)*`)
 	// digits is one group of a run.
 	digits = regexp.MustCompile(`\d+`)
 	// securityCode is a card's security code after the word for it, which is kept.
-	securityCode = regexp.MustCompile(`(?i)\b(cvc2?|cvv2?|cid|security code)((?:\s*(?:code|is|:|-|=|,))*\s*)\d{3,4}\b`)
+	securityCode = regexp.MustCompile(`(?i)\b(cvc2?|cvv2?|csc|cvn|security code|verification code)` + codeConnectors + `\d{3,4}\b`)
+	// cardID is a code after "CID", which is also how a customer or channel id is named, so it is
+	// a code only near a removed card.
+	cardID = regexp.MustCompile(`(?i)\b(cid)` + codeConnectors + `\d{3,4}\b`)
+	// bareCode is 3 or 4 digits said after a removed card or expiry with only spaces or commas
+	// between, as a code is when its word is left out ("4111 1111 1111 1111, 09/29, 737").
+	bareCode = regexp.MustCompile(`(` + regexp.QuoteMeta(CardRemoved) + `|` + regexp.QuoteMeta(ExpiryRemoved) + `)([ ,]+)\d{3,4}\b`)
 	// expiryDate is a month and a year as a card's expiry is written.
 	expiryDate = regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])\s?/\s?(?:20\d{2}|\d{2})\b`)
 	// expiryWord is a word that says the date beside it is an expiry.
@@ -33,6 +41,10 @@ var (
 	// cardRemoved is the placeholder a card number was replaced with.
 	cardRemoved = regexp.MustCompile(regexp.QuoteMeta(CardRemoved))
 )
+
+// codeConnectors is what may stand between a code's word and its digits, in any number and order,
+// as in `CVC is: 737`, `CVC (737)` or `"cvc":"737"`.
+const codeConnectors = `((?:\s*(?:code|number|is|:|-|=|,|\(|"|'))*\s*)`
 
 // expiryReach is how far, in bytes, a date may sit from a card number or an expiry word to be
 // taken for the card's expiry, so a date said elsewhere in the same message stays as it is.
@@ -54,7 +66,31 @@ func Redact(text string) string {
 	// Expiries go before codes, since a code's placeholder is longer than its digits and would
 	// move a date after it out of expiryReach.
 	text = redactExpiries(text)
+	text = bareCode.ReplaceAllString(text, "${1}${2}"+CodeRemoved)
+	text = redactCardIDs(text)
 	return securityCode.ReplaceAllString(text, "${1}${2}"+CodeRemoved)
+}
+
+// redactCardIDs replaces the digits after "CID" that sit within expiryReach of a removed card.
+func redactCardIDs(text string) string {
+	cards := cardRemoved.FindAllStringIndex(text, -1)
+	if len(cards) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, at := range cardID.FindAllStringSubmatchIndex(text, -1) {
+		from, to := at[0]-expiryReach, at[1]+expiryReach
+		next := sort.Search(len(cards), func(i int) bool { return cards[i][1] > from })
+		if next == len(cards) || cards[next][0] >= to {
+			continue
+		}
+		b.WriteString(text[last:at[5]])
+		b.WriteString(CodeRemoved)
+		last = at[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // redactRuns replaces the card numbers in each run of digit groups in text, keeping the rest of
