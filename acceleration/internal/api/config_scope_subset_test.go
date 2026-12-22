@@ -78,9 +78,9 @@ func (s *ConfigsSuite) TestACreateRefusesABindingToToolsTheScopeSubsetCuts() {
 	s.Equal(map[string]string{"connectors.1.tools": cutRefusal(connector)}, failure.ExceptionFields)
 }
 
-// TestACreateRefusesACutBindingThatComesBeforeOneTheSubsetKeeps: the refusal is about the first
+// TestACreateRefusesACutBindingThatComesBeforeOneTheScopeSubsetKeeps: the refusal is about the first
 // binding, so exception_fields names that one.
-func (s *ConfigsSuite) TestACreateRefusesACutBindingThatComesBeforeOneTheSubsetKeeps() {
+func (s *ConfigsSuite) TestACreateRefusesACutBindingThatComesBeforeOneTheScopeSubsetKeeps() {
 	connector := s.narrowableConnector()
 	s.askFor(connector, "chat:write")
 
