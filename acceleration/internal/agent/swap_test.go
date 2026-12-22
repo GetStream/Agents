@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"testing/synctest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -94,6 +95,15 @@ type swappable struct {
 	// refuses is the error a provider's conversation models answer with, so a test can
 	// offer a model that a session opens onto but that never replies.
 	refuses map[string]error
+	// deaf is the error a provider's transcribers fail to start with.
+	deaf map[string]error
+}
+
+// deafen makes every transcriber opened on a provider from now on fail to start with err.
+func (w *swappable) deafen(provider string, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deaf[provider] = err
 }
 
 // refuse makes every conversation model opened on a provider from now on answer with err.
@@ -158,6 +168,7 @@ func (s *AgentSuite) joinSwappable() *swappable {
 		models:  map[string][]*stubLLM{},
 		voices:  map[string][]*stubTTS{},
 		refuses: map[string]error{},
+		deaf:    map[string]error{},
 	}
 	logger := slog.New(slog.DiscardHandler)
 
@@ -186,6 +197,7 @@ func (s *AgentSuite) joinSwappable() *swappable {
 			opened := newStubSTT()
 			w.mu.Lock()
 			defer w.mu.Unlock()
+			opened.startErr = w.deaf[provider]
 			w.ears = append(w.ears, opened)
 			return opened, nil
 		})
@@ -608,4 +620,24 @@ func (s *AgentSuite) TestAQuestionTypedWhileTheToolsChangeIsCutOffWhenTheAgentLe
 	phase := s.agent.turnPhaseLocked()
 	s.agent.mu.Unlock()
 	s.Equal(turnIdle, phase, "the turn that was never answered is not left generating")
+}
+
+func (s *AgentSuite) TestAMoveOffATranscriberThatFailsToStartHearsTheCallerOnTheNextFrame() {
+	s.onFakeClock(func() {
+		w := s.joinSwappable()
+		alice := stt.Participant{ID: "alice"}
+		w.deafen("stub", errors.New("stub: connect failed"))
+		s.speak(alice)
+		synctest.Wait()
+		s.Require().Len(s.hearingFailures(), 1)
+		moved := cascadeOnStub
+		moved.STTTarget = "other/other-model"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
+
+		s.speak(alice)
+		synctest.Wait()
+
+		s.True(s.listening(alice.ID), "the new target is tried on the next frame, not a second later")
+		s.NotEmpty(w.listener().transcribed())
+	})
 }

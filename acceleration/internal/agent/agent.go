@@ -1853,6 +1853,9 @@ func (a *Agent) consumeEdge() {
 			continue
 		}
 		a.audioFloor.heard(inbound)
+		if errors.Is(err, errRetrying) {
+			continue
+		}
 		opened := err == nil
 		if opened {
 			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
@@ -2036,11 +2039,13 @@ func (a *Agent) attend(attendance Attendance) {
 	})
 }
 
-// errDeparted is listen refusing a participant who has left the call, and errUnheard one whose
-// transcriber failed to open less than listenRetry ago.
+// errDeparted is listen refusing a participant who has left the call, errUnheard one whose
+// transcriber was refused for money less than listenRetry ago, and errRetrying one whose
+// transcriber failed to open for another reason less than listenRetry ago.
 var (
 	errDeparted = errors.New("agent: participant left")
 	errUnheard  = errors.New("agent: the participant's transcriber was just refused")
+	errRetrying = errors.New("agent: the participant's transcriber just failed to open")
 )
 
 // departedGrace is how long audio from a participant who left is dropped, counted from the
@@ -2093,9 +2098,14 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 		a.mu.Unlock()
 		return existing, nil
 	}
-	if caller := a.unheardCallers[participant.ID]; caller.money.retrying(a.now()) || caller.other.retrying(a.now()) {
+	caller := a.unheardCallers[participant.ID]
+	if caller.money.retrying(a.now()) {
 		a.mu.Unlock()
 		return nil, errUnheard
+	}
+	if caller.other.retrying(a.now()) {
+		a.mu.Unlock()
+		return nil, errRetrying
 	}
 	target := a.options.STTTarget
 	ctx := a.ctxLocked()

@@ -5850,6 +5850,22 @@ func (s *AgentSuite) TestATranscriberThatStartsAgainHearsTheCallerWithinASecond(
 	})
 }
 
+func (s *AgentSuite) TestTheFloorHearsEveryFrameOfACallerWhoseTranscriberFailsToStart() {
+	s.onFakeClock(func() {
+		s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+		s.join(true)
+		s.ears.failStart(errors.New("stub: connect failed"))
+
+		for range 50 {
+			s.speak(stt.Participant{ID: "alice"})
+		}
+		synctest.Wait()
+
+		s.EqualValues(50, s.agent.audioFloor.stream("alice").Frames(), "the floor still times the caller's pauses")
+		s.Len(s.hearingFailures(), 1)
+	})
+}
+
 // buildTranscribing builds an agent whose transcriber is pinned to target, over a config
 // that also declares the batch model stub/batch.
 func (s *AgentSuite) buildTranscribing(target string) (*Agent, *atomic.Int64) {

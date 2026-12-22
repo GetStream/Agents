@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing/gatetest"
@@ -544,5 +545,19 @@ func (s *AgentSuite) TestRefusalsForMoneyBetweenOtherFailuresEndTheCallAndAreRep
 		s.Require().Len(failures, 2, "each kind of failure is reported once, not on each switch")
 		s.ErrorIs(failures[0], policy.ErrNoCredits)
 		s.ErrorContains(failures[1], "gate: the spend could not be checked")
+	})
+}
+
+func (s *AgentSuite) TestTheFloorHearsOnlyTheRefusedFrameOfACallerRefusedMoney() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.hearsOn(func(gate *gatetest.Answers) {
+		gate.Refuse(policy.ErrNoCredits)
+
+		for range 50 {
+			s.speak(stt.Participant{ID: "alice"})
+		}
+		synctest.Wait()
+
+		s.EqualValues(1, s.agent.audioFloor.stream("alice").Frames(), "frames asked again within listenRetry skip the floor")
 	})
 }

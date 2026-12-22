@@ -156,6 +156,14 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 	a.options.LLMFallbacks = next.LLMFallbacks
 	a.options.ControllerTarget = next.ControllerTarget
 	a.options.STTTarget = next.STTTarget
+	if next.STTTarget != current.STTTarget {
+		// The new target may open where the old one failed, so each participant tries it on their
+		// next frame.
+		for id, caller := range a.unheardCallers {
+			caller.other = failureRun{}
+			a.unheardCallers[id] = caller
+		}
+	}
 	a.options.TTSTarget = next.TTSTarget
 	a.options.STSTarget = next.STSTarget
 	a.options.SubagentTarget = next.SubagentTarget
