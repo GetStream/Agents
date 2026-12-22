@@ -154,14 +154,14 @@ func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 
 func tryLockMigrations(ctx context.Context, conn *sql.Conn, key int64) (bool, error) {
 	var locked bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock(($1)::bigint)", key).Scan(&locked); err != nil {
+	if err := conn.QueryRowContext(ctx, store.AdvisoryTryLockSQL, key).Scan(&locked); err != nil {
 		return false, err
 	}
 	return locked, nil
 }
 
 func unlockMigrations(ctx context.Context, conn *sql.Conn, key int64) error {
-	_, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock(($1)::bigint)", key)
+	_, err := conn.ExecContext(ctx, store.AdvisoryUnlockSQL, key)
 	return err
 }
 

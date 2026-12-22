@@ -778,16 +778,18 @@ func AdvisoryLockKey(seed int64, parts ...string) int64 {
 
 const (
 	// Parentheses keep Postgres from parsing math.MinInt64 as unary minus on a positive literal, which overflows bigint.
+	// AdvisoryXactLockSQL uses bun's placeholder for transaction locks, while AdvisoryLockSQL, AdvisoryTryLockSQL, and AdvisoryUnlockSQL use $1 for raw *sql.Conn sessions.
 	advisoryXactLockExpr   = "pg_advisory_xact_lock((?)::bigint)"
-	advisoryXactLockSQL    = "SELECT " + advisoryXactLockExpr
+	AdvisoryXactLockSQL    = "SELECT " + advisoryXactLockExpr
 	advisoryTryXactLockSQL = "SELECT pg_try_advisory_xact_lock((?)::bigint)"
-	advisoryTryLockSQL     = "SELECT pg_try_advisory_lock(($1)::bigint)"
-	advisoryUnlockSQL      = "SELECT pg_advisory_unlock(($1)::bigint)"
+	AdvisoryLockSQL        = "SELECT pg_advisory_lock(($1)::bigint)"
+	AdvisoryTryLockSQL     = "SELECT pg_try_advisory_lock(($1)::bigint)"
+	AdvisoryUnlockSQL      = "SELECT pg_advisory_unlock(($1)::bigint)"
 )
 
 // lockKeyUntilCommit takes the advisory lock for key and holds it until tx ends.
 func lockKeyUntilCommit(ctx context.Context, tx bun.IDB, key int64) error {
-	_, err := tx.ExecContext(ctx, advisoryXactLockSQL, key)
+	_, err := tx.ExecContext(ctx, AdvisoryXactLockSQL, key)
 	return err
 }
 

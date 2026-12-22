@@ -399,7 +399,7 @@ func lockTiers(ctx context.Context, tx bun.Tx) error {
 }
 
 func lockTiersKey(ctx context.Context, tx bun.Tx, key int64) error {
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", key); err != nil {
+	if _, err := tx.ExecContext(ctx, store.AdvisoryXactLockSQL, key); err != nil {
 		return fmt.Errorf("ledger: lock tiers: %w", err)
 	}
 	return nil

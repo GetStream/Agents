@@ -930,10 +930,10 @@ func (s *StoreSuite) TestARouterWaitingToMigrateDoesNotHoldUpTheOneMigrating() {
 	holder, err := s.store.GlobalDB().DB.Conn(s.ctx)
 	s.Require().NoError(err)
 	defer holder.Close()
-	_, err = holder.ExecContext(s.ctx, "SELECT pg_advisory_lock(($1)::bigint)", routerMigrateLockKey)
+	_, err = holder.ExecContext(s.ctx, AdvisoryLockSQL, routerMigrateLockKey)
 	s.Require().NoError(err)
 	unlock := sync.OnceFunc(func() {
-		_, err := holder.ExecContext(s.ctx, advisoryUnlockSQL, routerMigrateLockKey)
+		_, err := holder.ExecContext(s.ctx, AdvisoryUnlockSQL, routerMigrateLockKey)
 		s.Require().NoError(err)
 	})
 	defer unlock()
@@ -1170,10 +1170,15 @@ WHERE locktype = 'advisory' AND granted
 	s.Require().NoError(err)
 	defer conn.Close()
 	var locked bool
-	s.Require().NoError(conn.QueryRowContext(s.ctx, advisoryTryLockSQL, minKey).Scan(&locked))
+	s.Require().NoError(conn.QueryRowContext(s.ctx, AdvisoryTryLockSQL, minKey).Scan(&locked))
 	s.Require().True(locked)
 	var unlocked bool
-	s.Require().NoError(conn.QueryRowContext(s.ctx, advisoryUnlockSQL, minKey).Scan(&unlocked))
+	s.Require().NoError(conn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
+	s.Require().True(unlocked)
+
+	_, err = conn.ExecContext(s.ctx, AdvisoryLockSQL, minKey)
+	s.Require().NoError(err)
+	s.Require().NoError(conn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
 	s.Require().True(unlocked)
 }
 
