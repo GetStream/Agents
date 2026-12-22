@@ -889,7 +889,17 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotTakeTheLockInTimeChanges
 	release := s.holdOAuthClientLock(connector)
 	defer release()
 
-	status, body := s.serverClient.call(http.MethodDelete, "/v1/agents/connectors/"+connector, nil)
+	type answer struct {
+		status int
+		body   string
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		status, body := s.serverClient.call(http.MethodDelete, "/v1/agents/connectors/"+connector, nil)
+		answered <- answer{status, string(body)}
+	}()
+	got := awaitWithin(s, answered, "the delete did not answer at the bound of a forced delete")
+	status, body := got.status, []byte(got.body)
 
 	s.Equal(http.StatusServiceUnavailable, status)
 	s.Contains(string(body), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
