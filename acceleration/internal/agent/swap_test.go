@@ -312,9 +312,9 @@ func (s *AgentSuite) movesTheSTTToOther() {
 }
 
 // holdSettling holds each open of a transcriber, once it has returned, just before the agent
-// records its failure or keeps the session, until release is called. reached is closed when the
-// first open gets there.
-func (s *AgentSuite) holdSettling() (reached <-chan struct{}, release func()) {
+// records its failure or keeps the session, until release is called. reached waits until the
+// first open gets there, and fails the test if none does.
+func (s *AgentSuite) holdSettling() (reached func(), release func()) {
 	arrived, gate := make(chan struct{}), make(chan struct{})
 	arrive := sync.OnceFunc(func() { close(arrived) })
 	s.agent.mu.Lock()
@@ -323,7 +323,14 @@ func (s *AgentSuite) holdSettling() (reached <-chan struct{}, release func()) {
 		<-gate
 	}
 	s.agent.mu.Unlock()
-	return arrived, sync.OnceFunc(func() { close(gate) })
+	reached = func() {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			s.FailNow("no open of a transcriber returned")
+		}
+	}
+	return reached, sync.OnceFunc(func() { close(gate) })
 }
 
 // heardOn is the stt provider the participant's transcriber is open on, or "" when none is.
@@ -722,7 +729,7 @@ func (s *AgentSuite) TestAMoveJustBeforeAFailedOpenIsRecordedHearsTheCallerOnThe
 		reached, release := s.holdSettling()
 		defer release()
 		s.speak(alice)
-		<-reached
+		reached()
 		s.movesTheSTTToOther()
 		release()
 		synctest.Wait()
@@ -763,7 +770,7 @@ func (s *AgentSuite) TestAMoveJustBeforeAnOpenedTranscriberIsKeptHearsTheCallerO
 		reached, release := s.holdSettling()
 		defer release()
 		s.speak(alice)
-		<-reached
+		reached()
 		old := w.listener()
 		s.movesTheSTTToOther()
 		release()
@@ -785,7 +792,7 @@ func (s *AgentSuite) TestTheFloorHearsTheFrameWhoseTranscriberAMoveOvertook() {
 		reached, release := s.holdSettling()
 		defer release()
 		s.speak(alice)
-		<-reached
+		reached()
 		s.movesTheSTTToOther()
 		release()
 		synctest.Wait()
@@ -803,7 +810,7 @@ func (s *AgentSuite) TestAMoveWhileTwoCallersOpensFailHearsBothOnTheNewTarget() 
 		defer release()
 		s.speak(alice)
 		s.speak(bob)
-		<-reached
+		reached()
 		s.movesTheSTTToOther()
 		release()
 		synctest.Wait()
