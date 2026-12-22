@@ -86,8 +86,8 @@ const usageText = `usage: usage [command]
   openapi                  write the API's OpenAPI document to ` + specPath + `, or to the path given
   healthcheck              exit 0 when the service on USAGE_ADDR is healthy, for a container's health check
   tiers check --file PATH  check a tier file, and exit non-zero on its first error
-  tiers sync --dry-run     print what the next start would change in the tiers, and exit non-zero when a tier
-                           differs from the file and the start would keep it (USAGE_POSTGRES_DSN, USAGE_TIERS_FILE)
+  tiers sync --dry-run     print what the next start would change in the tiers, and exit non-zero when the start would keep
+                           a tier that differs from the file or that it cannot read (USAGE_POSTGRES_DSN, USAGE_TIERS_FILE)
 
 The service reads its settings from the environment:
 
@@ -265,7 +265,7 @@ func tiers(ctx context.Context, args []string, environ func() []string, out io.W
 }
 
 // printTierSync prints what the next start would change in the tiers. It fails when the start would keep a tier that
-// differs from the file, so a deploy step can stop on it.
+// differs from the file or that it cannot read, so a deploy step can stop on it.
 func printTierSync(out io.Writer, plan ledger.TierSync) error {
 	var lines []string
 	if len(plan.Added) > 0 {

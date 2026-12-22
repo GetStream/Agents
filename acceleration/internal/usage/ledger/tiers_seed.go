@@ -92,11 +92,11 @@ type TierSync struct {
 	Updated []TierChange
 	// TakenBack lists the names of the tiers that a start did not write last but that equal the tier file.
 	TakenBack []string
-	// Kept lists the tiers that differ from the tier file and were left unchanged.
+	// Kept lists the tiers that were left unchanged: those that differ from the tier file, and those the start could not read to compare.
 	Kept []TierChange
 }
 
-// TierChange is a tier whose row differs from the tier file.
+// TierChange is a tier whose row differs from the tier file, or that the start could not read.
 type TierChange struct {
 	Name string
 	// Settings lists the names of the settings that differ, such as fail_mode or limits.channels, without their values.
