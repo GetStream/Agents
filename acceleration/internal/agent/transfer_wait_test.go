@@ -436,13 +436,19 @@ func (s *AgentSuite) TestAColdTransferNeedsNoWordFromTheCallerAfterAnUnansweredO
 }
 
 func (s *AgentSuite) TestAModelThatKeepsTransferringDialsOnceWhileTheCallerIsSilent() {
-	for name, limit := range map[string]int{"default tool rounds": 0, "no limit on tool rounds": -1} {
+	for name, row := range map[string]struct{ limit, requests int }{
+		"default tool rounds":            {0, 9},
+		"no limit on tool rounds":        {-1, 9},
+		"a limit below the default":      {3, 4},
+		"a limit just below the default": {7, 8},
+		"a limit above the default":      {12, 9},
+	} {
 		s.Run(name, func() {
-			s.toolRoundLimit = limit
+			s.toolRoundLimit = row.limit
 			s.onFakeClock(func() {
 				s.keepsTransferring()
 				s.model.mu.Lock()
-				// A model takes time to answer, and with no limit on tool rounds only the model ends the chain.
+				// The model takes time to answer, and stops after 30 requests if nothing else stops it.
 				s.model.takes, s.model.callsUntil = time.Second, 30
 				s.model.mu.Unlock()
 
@@ -452,9 +458,62 @@ func (s *AgentSuite) TestAModelThatKeepsTransferringDialsOnceWhileTheCallerIsSil
 				s.False(s.left(), "the agent left the caller alone")
 				s.True(s.spokenText("I am still here."), "the caller was left in silence")
 				s.False(s.agent.Busy(), "the model never stopped")
+				s.Len(s.model.requests(), row.requests)
 			})
 		})
 	}
+}
+
+func (s *AgentSuite) TestARefusedTransferIsToldAgainOnceTheCallerSpeaks() {
+	s.onFakeClock(func() {
+		s.toolRoundLimit = -1
+		s.keepsTransferring()
+		s.model.mu.Lock()
+		s.model.takes, s.model.callsUntil = time.Second, 60
+		s.model.mu.Unlock()
+		time.Sleep(5 * time.Minute)
+		s.Len(s.model.requests(), 9)
+
+		s.says(alice, "please try again")
+		time.Sleep(5 * time.Minute)
+
+		s.Len(s.model.requests(), 18)
+		s.Len(s.line.attempted(), 2)
+	})
+}
+
+func (s *AgentSuite) TestALookupIsStillAnsweredWithoutEndWhenToolRoundsHaveNoLimit() {
+	s.onFakeClock(func() {
+		s.ownsTools("nothing found, look again")
+		s.toolRoundLimit = -1
+		s.join(true)
+		s.model.reply = []string{"Looking."}
+		s.model.keepCalling, s.model.callsUntil, s.model.takes = true, 30, time.Second
+		s.asksFor("lookup_order", `{}`)
+		s.speak(alice)
+		s.says(alice, "find my order")
+
+		time.Sleep(5 * time.Minute)
+
+		s.Len(s.model.requests(), 30)
+	})
+}
+
+func (s *AgentSuite) TestANativeModelThatKeepsTransferringIsMadeToAnswer() {
+	s.onFakeClock(func() {
+		s.toolRoundLimit = -1
+		model := s.ringsNative()
+		model.calls.Lock()
+		model.keepsAsking = true
+		model.calls.Unlock()
+
+		time.Sleep(10 * time.Minute)
+
+		_, answers, _ := model.told()
+		s.Len(answers, 8)
+		s.Len(s.line.attempted(), 1)
+		s.False(s.left(), "the agent left the caller alone")
+	})
 }
 
 func (s *AgentSuite) TestASessionDialsThreeWarmTransfersThatReachNobody() {
@@ -732,6 +791,9 @@ type takingBackSTS struct {
 	refusals int
 	// promptErr, if set, is what a prompt fails with.
 	promptErr error
+	// keepsAsking makes the model answer each result with a new transfer, unless it is asked to
+	// call no tool.
+	keepsAsking bool
 	// next is the session opened once this one is lost.
 	next *takingBackSTS
 	// refused is how many times a new session is refused first.
@@ -797,7 +859,24 @@ func (s *takingBackSTS) Answer(id, output string, _ error) error {
 	}
 	delete(s.open, id)
 	s.answers = append(s.answers, output)
+	if s.keepsAsking {
+		id = fmt.Sprintf("again-%d", len(s.answers))
+		time.AfterFunc(time.Second, func() { s.asks(id, "transfer", warmTransfer) })
+	}
 	return nil
+}
+
+func (s *takingBackSTS) AnswersWithoutTools() bool {
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	return s.keepsAsking
+}
+
+func (s *takingBackSTS) AnswerWithoutTools(id, output string, err error) error {
+	s.calls.Lock()
+	s.keepsAsking = false
+	s.calls.Unlock()
+	return s.Answer(id, output, err)
 }
 
 func (s *takingBackSTS) Prompt(text string) error {
@@ -823,7 +902,8 @@ func (s *AgentSuite) ringsNative() *takingBackSTS {
 	destinations := []Destination{{Name: "Sales", Number: salesNumber, Warm: true}}
 	s.joinNative(model.registry(), Options{
 		CustomerID: "acme", STSTarget: "openai/gpt-realtime-2", Telephony: s.line, Destinations: destinations,
-		Tools: harness.Tools{Tools: []harness.Tool{DestinationTransfer(destinations)}},
+		MaxToolRounds: s.toolRoundLimit,
+		Tools:         harness.Tools{Tools: []harness.Tool{DestinationTransfer(destinations)}},
 	})
 	s.speak(alice)
 	s.eventually(func() bool {

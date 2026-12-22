@@ -830,13 +830,15 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		reported = toolTold{err}
 		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
 	}
-	follows = follows || slices.ContainsFunc(alwaysTold, func(told error) bool { return errors.Is(err, told) })
+	noPerson := slices.ContainsFunc(alwaysTold, func(told error) bool { return errors.Is(err, told) })
 	result := llm.TextOf(parts)
 	a.mu.Lock()
 	closing := a.closed
 	if hold == nil {
 		hold = a.toolHolds[requested.Call.ID]
 	}
+	// A model that keeps asking for a refused transfer must stop, even with no limit on tool rounds.
+	follows = follows || noPerson && a.toolRounds < maxToolRounds
 	a.resolveToolLocked(requested.Call, parts, hold, ctx.Err() != nil)
 	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
@@ -893,7 +895,8 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 			a.mu.Lock()
 			a.nativeAwaiting = true
 			// A call refused past the limit opens no round of its own, so the reply it came in stays refused.
-			answers := refusal == errToolRoundsSpent || a.nativeToolRoundLocked(requested.Round)
+			answers := refusal == errToolRoundsSpent || a.nativeToolRoundLocked(requested.Round) ||
+				noPerson && a.toolRounds >= maxToolRounds
 			a.mu.Unlock()
 			// The reply after the turn's last tool round must answer, as the cascade's does
 			// (respondAfterTool). A model that cannot be asked that has its next calls refused.
@@ -1054,10 +1057,11 @@ func toolOutcome(cancelled, failed, refused, answered bool) string {
 // Pressing at a menu does not: the digits are the whole point of the tool and the menu is
 // what answers next, so talking over it would be talking to nobody. A transfer asked for
 // in a reply to a tool does not either, so a broken one cannot keep the line open by
-// retrying itself. The caller is still told why no person is coming (alwaysTold). Other tools
-// chain, a lookup leading to the lookup it needed, and are always followed: a result nobody
-// speaks is the answer lost. A reply that has chained maxToolRounds times is made to answer
-// instead (respondAfterTool).
+// retrying itself. The caller is still told why no person is coming (alwaysTold), unless
+// maxToolRounds replies to tools were made since they last spoke. Other tools chain, a lookup
+// leading to the lookup it needed, and are always followed: a result nobody speaks is the
+// answer lost. A reply that has chained maxToolRounds times is made to answer instead
+// (respondAfterTool).
 func (a *Agent) followsTool(requested harness.ToolRequested) bool {
 	switch {
 	case requested.Call.Name == toolPress:
