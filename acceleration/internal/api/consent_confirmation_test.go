@@ -905,21 +905,9 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotTakeTheLockInTimeChanges
 	s.Contains(string(body), `"the router could not read all connections of the connector with ID \"`+connector+`\" in time: try again"`)
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
-	s.Len(s.warnedGaveUpReading(connector), 1)
+	s.Len(s.logged.gaveUpReading(connector), 1)
 	release()
 	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), connectorStillThere)
-}
-
-// warnedGaveUpReading are the log lines that say a delete of connector gave up reading its grants.
-func (s *ChatLoginsSuite) warnedGaveUpReading(connector string) []string {
-	var found []string
-	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, `msg="a connector delete gave up reading the connector's grants"`) &&
-			strings.Contains(line, " connector="+connector+" ") {
-			found = append(found, line)
-		}
-	}
-	return found
 }
 
 // The held consents went while the delete waited, so it has no grant to revoke, and a caller who hangs up still stops
