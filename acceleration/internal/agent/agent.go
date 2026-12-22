@@ -1882,20 +1882,25 @@ func (a *Agent) consumeEdge() {
 // listenRetry is how often a transcriber that failed to open is asked for again.
 const listenRetry = time.Second
 
-// unheardCaller is a participant whose transcriber failed to open: the first of the failures in
-// a row and the last, its own lease's included when it ended refused for money. Refused for
-// money for routing.LeaseRenew, the participant is not heard, as when two renewals of a lease in
-// a row are refused. One not asked for in two renewals is no longer the same run.
+// unheardCaller records a participant whose transcriber failed to open. A refusal for money and
+// any other failure each have their own run, so one kind of failure never starts, restarts or
+// ends a run of the other.
 type unheardCaller struct {
+	money, other failureRun
+}
+
+// failureRun records when a run of failures began (`since`) and when it last failed (`last`). Two
+// failures belong to one run when they are less than two lease renewals (`routing.LeaseRenew`)
+// apart. A lease that ended refused for money (`keepRefusals`) counts as part of the run.
+type failureRun struct {
 	since, last time.Time
-	// money is set for a run of refusals for money. A run of other failures never ends the call.
-	money bool
-	// reported is set once a failure to open one was reported.
+	// reported is true once the first failure of the run has been reported.
 	reported bool
 }
 
-// refusedToHear counts a participant's transcriber that failed to open. report is whether it is
-// the first failure of the run, and over whether the run has lasted too long.
+// refusedToHear records a failure to open the participant's transcriber. report is true for the
+// first failure of a run. over is true when the organization is suspended or the run has lasted
+// `routing.LeaseRenew`.
 func (a *Agent) refusedToHear(participantID string, err error) (report, over bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1903,17 +1908,18 @@ func (a *Agent) refusedToHear(participantID string, err error) (report, over boo
 		return false, false
 	}
 	now := a.now()
-	money := refusedMoney(err)
-	caller, refused := a.unheardCallers[participantID]
-	// A refusal for money after other failures starts a run of its own, so the time spent on
-	// those failures does not count toward ending the call, and its reason is reported.
-	if !refused || now.Sub(caller.last) > 2*routing.LeaseRenew || caller.money != money {
-		caller = unheardCaller{since: now, money: money}
+	caller := a.unheardCallers[participantID]
+	run := &caller.other
+	if refusedMoney(err) {
+		run = &caller.money
 	}
-	report = !caller.reported
-	caller.last, caller.reported = now, true
+	if run.since.IsZero() || now.Sub(run.last) > 2*routing.LeaseRenew {
+		*run = failureRun{since: now}
+	}
+	report = !run.reported
+	run.last, run.reported = now, true
 	a.unheardCallers[participantID] = caller
-	return report, errors.Is(err, policy.ErrSuspended) || now.Sub(caller.since) >= routing.LeaseRenew
+	return report, errors.Is(err, policy.ErrSuspended) || now.Sub(run.since) >= routing.LeaseRenew
 }
 
 // keepRefusals has a transcriber a participant is opened next go on from the refusals of the one
@@ -1924,8 +1930,15 @@ func (a *Agent) keepRefusals(participantID string, session *sttrouter.Session) {
 	defer a.mu.Unlock()
 	_, gone := a.departed[participantID]
 	if !since.IsZero() && !gone && a.listeners[participantID] == session {
-		a.unheardCallers[participantID] = unheardCaller{since: since, last: a.now(), money: true}
+		caller := a.unheardCallers[participantID]
+		caller.money = failureRun{since: since, last: a.now()}
+		a.unheardCallers[participantID] = caller
 	}
+}
+
+// retrying is true while a reported failure of the run is less than listenRetry old.
+func (r failureRun) retrying(now time.Time) bool {
+	return r.reported && now.Sub(r.last) < listenRetry
 }
 
 // hearsAnyone reports whether anyone on the call has a transcriber still running: one refused
@@ -2080,7 +2093,7 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 		a.mu.Unlock()
 		return existing, nil
 	}
-	if caller, refused := a.unheardCallers[participant.ID]; refused && caller.reported && a.now().Sub(caller.last) < listenRetry {
+	if caller := a.unheardCallers[participant.ID]; caller.money.retrying(a.now()) || caller.other.retrying(a.now()) {
 		a.mu.Unlock()
 		return nil, errUnheard
 	}

@@ -515,3 +515,34 @@ func (s *AgentSuite) TestFailuresThatAreNotAboutMoneyDoNotHurryTheEndOfACallRefu
 		s.ErrorIs(failures[1], policy.ErrNoCredits)
 	})
 }
+
+func (s *AgentSuite) TestAFailureThatIsNotAboutMoneyDoesNotRestartARunOfRefusalsForMoney() {
+	s.hearsOn(func(gate *gatetest.Answers) {
+		gate.Refuse(policy.ErrNoCredits)
+		s.talks(10)
+		gate.Refuse(errors.New("gate: the spend could not be checked"))
+		s.talks(1)
+		gate.Refuse(policy.ErrNoCredits)
+		s.talks(21)
+
+		s.True(s.callEnded(), "refused money for routing.LeaseRenew with one other failure in it, the call ends")
+		s.Len(s.hearingFailures(), 2, "each kind of failure is reported once")
+	})
+}
+
+func (s *AgentSuite) TestRefusalsForMoneyBetweenOtherFailuresEndTheCallAndAreReportedOncePerKind() {
+	s.hearsOn(func(gate *gatetest.Answers) {
+		for range 12 {
+			gate.Refuse(policy.ErrNoCredits)
+			s.talks(4)
+			gate.Refuse(errors.New("gate: the spend could not be checked"))
+			s.talks(1)
+		}
+
+		s.True(s.callEnded(), "the refusals for money began more than routing.LeaseRenew ago")
+		failures := s.hearingFailures()
+		s.Require().Len(failures, 2, "each kind of failure is reported once, not on each switch")
+		s.ErrorIs(failures[0], policy.ErrNoCredits)
+		s.ErrorContains(failures[1], "gate: the spend could not be checked")
+	})
+}
