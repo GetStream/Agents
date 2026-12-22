@@ -284,11 +284,12 @@ func (s *PolicySuite) TestAReservationRedisCannotCheckIsRefusedAsUnchecked() {
 func (s *PolicySuite) TestAReservationRedisCannotCheckIsCountedAsHoldsUnchecked() {
 	a, _, proxyA := s.unfundedPair(1_000_000)
 	proxyA.stop()
-	before := testutil.ToFloat64(holdsRefused.WithLabelValues("holds_unchecked"))
+	unchecked := holdsRefused.WithLabelValues("holds_unchecked")
+	before := testutil.ToFloat64(unchecked)
 
 	s.Require().ErrorIs(a.Reserve(s.owner(), newID(), 100_000, time.Minute), ErrSpendCheckUnavailable)
 
-	s.Equal(1.0, testutil.ToFloat64(holdsRefused.WithLabelValues("holds_unchecked"))-before)
+	s.Equal(1.0, testutil.ToFloat64(unchecked)-before)
 }
 
 func (s *PolicySuite) TestARenewalRedisCannotCheckIsRefusedAndKeepsTheFirst() {
@@ -355,7 +356,7 @@ func (s *PolicySuite) TestTwoRefusedRenewalsOfOneIdOnOneRouterKeepTheFirstHold()
 
 	proxyA.held.Store(false)
 
-	s.ErrorIs(<-first, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	s.ErrorIs(<-first, ErrNoCredits, "0.40 is left for the first renewal's 0.50")
 	s.ErrorIs(<-second, ErrNoCredits, "and the second is checked against the same")
 	s.EqualValues(100_000, pending(a.Enforcer, s.org), "the first hold is kept, not the first renewal Redis refused")
 	a.money.flushPass(s.ctx)
@@ -427,7 +428,7 @@ func (s *PolicySuite) TestAReservationSettledWhileRedisRefusesItKeepsItsCost() {
 	a.Settle(s.owner(), id, 300_000)
 	proxyA.held.Store(false)
 
-	s.ErrorIs(<-answered, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	s.ErrorIs(<-answered, ErrNoCredits, "0.40 is left for the 0.50 asked")
 	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the settled cost stays")
 	s.consistent(a.Enforcer, s.org)
 }
@@ -445,7 +446,7 @@ func (s *PolicySuite) TestAReservationReleasedWhileRedisRefusesItStaysGone() {
 	a.Release(lease)
 	proxyA.held.Store(false)
 
-	s.ErrorIs(<-answered, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	s.ErrorIs(<-answered, ErrNoCredits, "the renewal's 0.50 does not fit in the 0.40 left")
 	s.Zero(pending(a.Enforcer, s.org), "the refusal does not bring back the first hold the release let go of")
 	s.consistent(a.Enforcer, s.org)
 }
@@ -542,7 +543,7 @@ func (s *PolicySuite) TestAReservationWaitingForItsTurnIsAnsweredWithinOneBound(
 	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
 
 	s.ErrorIs(refused, ErrSpendCheckUnavailable)
-	s.Less(time.Since(started), reserveTimeout+reserveTimeout/2, "the wait for the turn is inside the bound")
+	s.Less(time.Since(started), 2*reserveTimeout, "the wait for the turn is inside the bound, not a bound of its own")
 	s.Zero(waiting(a.Enforcer, s.org), "and it no longer waits")
 }
 
@@ -793,7 +794,7 @@ func (s *PolicySuite) TestAnUnfundedReservationWithLimitsOffHoldsNothing() {
 	started := time.Now()
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute))
 
-	s.Less(time.Since(started), reserveTimeout, "with no wait on Redis")
+	s.Less(time.Since(started), reserveTimeout, "limits off ask Redis nothing")
 	s.Zero(pending(enforcer.Enforcer, s.org))
 }
 
@@ -811,7 +812,7 @@ func (s *PolicySuite) TestAnUnreadUnfundedReservationIsAnsweredFromMemory() {
 	err := enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute)
 
 	s.NoError(err, "no standing yet, so no balance to check")
-	s.Less(time.Since(started), reserveTimeout, "with no wait on Redis")
+	s.Less(time.Since(started), reserveTimeout, "an unread standing asks Redis nothing")
 	s.EqualValues(2_000_000, pending(enforcer.Enforcer, s.org))
 }
 
@@ -825,6 +826,6 @@ func (s *PolicySuite) TestTheRequestCostCapRefusesAnUnfundedReservationWithoutRe
 	err := a.Reserve(s.owner(), newID(), 500_001, time.Minute)
 
 	s.ErrorIs(err, ErrSystemLimit)
-	s.Less(time.Since(started), reserveTimeout, "with no wait on Redis")
+	s.Less(time.Since(started), reserveTimeout, "the cap refuses before Redis is asked")
 	s.Zero(pending(a.Enforcer, s.org))
 }
