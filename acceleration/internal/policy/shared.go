@@ -489,9 +489,7 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 		if !written {
 			// Some keys may have taken it: each is let go of when it no longer should.
 			for _, key := range took.desired {
-				if !slices.Contains(m.shared[id], key) {
-					m.shared[id] = append(m.shared[id], key)
-				}
+				m.mayHold(id, key)
 			}
 			continue
 		}
@@ -513,6 +511,17 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 		if m.unflushedSince.IsZero() || d.since.Before(m.unflushedSince) {
 			m.unflushedSince = d.since
 		}
+	}
+}
+
+// mayHold notes, under m.mu, that key may hold this router's field for id, so a flush lets go of
+// it once the hold no longer should be there.
+func (m *money) mayHold(id uuid.UUID, key string) {
+	if m.shared == nil {
+		m.shared = map[uuid.UUID][]string{}
+	}
+	if !slices.Contains(m.shared[id], key) {
+		m.shared[id] = append(m.shared[id], key)
 	}
 }
 

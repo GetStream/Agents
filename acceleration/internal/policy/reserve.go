@@ -4,7 +4,6 @@ import (
 	"context"
 	_ "embed"
 	"errors"
-	"slices"
 	"strconv"
 	"time"
 
@@ -164,12 +163,7 @@ func (m *money) checkShared(ctx context.Context, c *sharedCheck) (string, error)
 	}
 	// The script may have written the field even when no answer came back, so the next flush
 	// deletes it or writes what this router holds.
-	if m.shared == nil {
-		m.shared = map[uuid.UUID][]string{}
-	}
-	if !slices.Contains(m.shared[c.id], hash) {
-		m.shared[c.id] = append(m.shared[c.id], hash)
-	}
+	m.mayHold(c.id, hash)
 	if err == nil && written {
 		return "", nil
 	}
