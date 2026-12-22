@@ -459,8 +459,8 @@ func (s *WriterSuite) TestALostRowIsLoggedSoItCanBeReplayed() {
 	}
 	s.Require().NotEqual(uuid.Nil, lost.request.UsageID)
 
-	// Two rows are lost, one by enqueue and one by the first stage, and either can be logged
-	// first, so the lost row is found by its id.
+	// The second and third rows are both lost, and their lines can be logged in either order,
+	// so the test finds the third row's line by its id.
 	var logged []string
 	s.Require().Eventually(func() bool {
 		for _, match := range lostRow.FindAllStringSubmatch(s.logs.String(), -1) {
