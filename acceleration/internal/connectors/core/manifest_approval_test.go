@@ -335,6 +335,78 @@ func (s *ManifestSuite) TestThereIsNoMaskedDigestWithoutAMaskedValueOrAToolTheMC
 	s.False(masked, "the mcp source lists no tool of that name")
 }
 
+// beyondTheFirst is a manifest whose first source is mcp and whose second is of kind, with rule
+// as the second source's fields after its endpoint. Manifest.Approval reads only the first mcp
+// source.
+func beyondTheFirst(kind, rule string) []byte {
+	return minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\n  http: https://api.example.com/api\nscopes:\n  list: [chat:write]\n" +
+		"capture:\n  - name: user_id\n    from: token_response\n    path: $.user_id\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n      - name: send\n        needs_scopes: [chat:write]\n" +
+		"  - kind: " + kind + "\n    endpoint: mcp\n" + rule)
+}
+
+const (
+	maskingUserID = "    masked_captures: [user_id]\n"
+	approvingFind = "    tools:\n      - name: first\n        needs_scopes: [chat:write]\n      - name: find\n        approved_digests: [" + approvedDigest + "]\n"
+)
+
+// A source that Manifest.Approval does not read, which is every source but the first one of kind
+// mcp, is refused masked_captures and approved_digests, since they would change nothing.
+// Defect caught: a rule that Stream wrote in a manifest and that no session ever applies.
+func (s *ManifestSuite) TestMaskedCapturesOnASourceOfAnotherKindAreRejected() {
+	_, err := ParseManifest(beyondTheFirst("search", maskingUserID))
+
+	s.ErrorContains(err, `tool_sources[1].masked_captures: must be empty on a source of kind "search": only the first mcp source takes it`)
+}
+
+func (s *ManifestSuite) TestApprovedDigestsOnASourceOfAnotherKindAreRejected() {
+	_, err := ParseManifest(beyondTheFirst("search", approvingFind))
+
+	s.ErrorContains(err, `tool_sources[1].tools[1].approved_digests: must be empty on a source of kind "search": only the first mcp source takes it`)
+	s.NotContains(err.Error(), "tools[0]", "the tool that approves nothing is fine")
+}
+
+func (s *ManifestSuite) TestMaskedCapturesOnASecondMCPSourceAreRejected() {
+	_, err := ParseManifest(beyondTheFirst(SourceKindMCP, maskingUserID))
+
+	s.ErrorContains(err, `tool_sources[1].masked_captures: must be empty on a source of kind "mcp": only the first mcp source takes it`)
+}
+
+func (s *ManifestSuite) TestApprovedDigestsOnASecondMCPSourceAreRejected() {
+	_, err := ParseManifest(beyondTheFirst(SourceKindMCP, approvingFind))
+
+	s.ErrorContains(err, `tool_sources[1].tools[1].approved_digests: must be empty on a source of kind "mcp": only the first mcp source takes it`)
+}
+
+// A second source with no approval is as accepted as it was, and the first mcp source takes both
+// fields wherever the manifest names it.
+func (s *ManifestSuite) TestASourceBeyondTheFirstThatApprovesNothingIsAccepted() {
+	for _, kind := range []string{"search", SourceKindMCP} {
+		_, err := ParseManifest(beyondTheFirst(kind, "    tools:\n      - name: find\n        needs_scopes: [chat:write]\n"))
+		s.NoError(err, kind)
+	}
+}
+
+func (s *ManifestSuite) TestTheFirstMCPSourceTakesApprovalsWhateverSourcePrecedesIt() {
+	m, err := ParseManifest(minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [chat:write]\n" +
+		"capture:\n  - name: user_id\n    from: token_response\n    path: $.user_id\n" +
+		"tool_sources:\n  - kind: search\n    endpoint: mcp\n  - kind: mcp\n    endpoint: mcp\n" + maskingUserID +
+		"    tools:\n      - name: send\n        approved_digests: [" + approvedDigest + "]\n"))
+
+	s.Require().NoError(err)
+	s.Equal(ToolApproval{Digests: []string{approvedDigest}, Masks: []string{"U0ALICE", "{metadata.user_id}"}},
+		m.Approval("send", map[string]string{"user_id": "U0ALICE"}))
+}
+
+// An http source has its own refusal of the same fields, which is the one it says.
+func (s *ManifestSuite) TestAnHTTPSourceIsRefusedMaskedCapturesInItsOwnWords() {
+	_, err := ParseManifest(beyondTheFirst(SourceKindHTTP, maskingUserID+"    http_tools:\n      - name: postit\n        description: Posts a note.\n"+
+		"        method: GET\n        path: /postit\n        read_only: true\n"))
+
+	s.ErrorContains(err, `tool_sources[1].masked_captures: must be empty on an http source`)
+	s.NotContains(err.Error(), "only the first mcp source")
+}
+
 // Defect caught: a digest list that keeps only the first tool of a source, or the tools of one
 // source, so a pin that another source lists is taken for one that nothing lists.
 func (s *ManifestSuite) TestTheDigestsASourcesListAreKeptForEveryToolOfEverySource() {

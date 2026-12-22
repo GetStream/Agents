@@ -839,6 +839,10 @@ var (
 	revokeTokens = []string{RevokeTokenAccess}
 )
 
+// firstMCPOnly is what Validate says about approved_digests or masked_captures on a source that
+// Manifest.Approval does not read, which is every source but the first one of kind mcp.
+const firstMCPOnly = "must be empty on a source of kind %q: only the first mcp source takes it"
+
 // namedTwice is what Validate says about a name that a list holds twice.
 const namedTwice = "%q is named twice"
 
@@ -1314,6 +1318,16 @@ func (m Manifest) problems() error {
 			}
 		} else if len(source.HTTPTools) > 0 {
 			fail(field+".http_tools", "is set only on a source of kind %s", SourceKindHTTP)
+		}
+		if source.Kind != SourceKindHTTP && MCPSource(m.ToolSources) != &m.ToolSources[i] {
+			if len(source.MaskedCaptures) > 0 {
+				fail(field+".masked_captures", firstMCPOnly, source.Kind)
+			}
+			for j, tool := range source.Tools {
+				if len(tool.ApprovedDigests) > 0 {
+					fail(fmt.Sprintf("%s.tools[%d].approved_digests", field, j), firstMCPOnly, source.Kind)
+				}
+			}
 		}
 		masked := map[string]bool{}
 		for j, capture := range source.MaskedCaptures {
