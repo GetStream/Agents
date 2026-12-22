@@ -318,10 +318,11 @@ func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
 		s.Require().NoError(err)
 		return answered
 	}
-	holds("b", "u1", "300:60000", "fold", "200:60000", "gone", "5000:1")
+	holds("b", "u1", "300:60000", "fold", "200:60000")
 	holds("c", "u2", "100:60000")
 	holds("a", "mine", "7000:60000")
-	time.Sleep(5 * time.Millisecond)
+	// A field that expired in 1970, which only this script's next call may drop.
+	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(key).FieldValue().FieldValue("gone:b", "5000:1").Build()).Error())
 
 	s.Equal([]int64{0, 600}, reserve("new", "401", 1_000), "the other routers' 600 leave 400; this router's own field is its room's")
 	s.Equal([]int64{1, 600}, reserve("new", "400", 1_000), "an estimate equal to what is left is written")
