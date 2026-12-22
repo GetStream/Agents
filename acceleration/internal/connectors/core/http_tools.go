@@ -143,7 +143,7 @@ func CheckHTTPSource(source SourceRule) error {
 // write while saying they read. field names the source.
 func checkHTTPSource(fail func(field, format string, args ...any), field string, source SourceRule) {
 	if len(source.ReadOnlyTools) > 0 {
-		fail(field+".read_only_tools", "must be empty on an http source: set read_only on each tool")
+		fail(field+".read_only_tools", emptyOnHTTP+": set read_only on each tool")
 	}
 	if len(source.Tools) > 0 {
 		fail(field+".tools", emptyOnHTTP)
