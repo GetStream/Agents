@@ -21,8 +21,9 @@ var reserveSource string
 var reserveScript = redisscript.New(reserveSource)
 
 // reserveTimeout bounds a reservation's round trip to the shared Redis. It is half of
-// flushTimeout because a call waits on it before its work starts.
-const reserveTimeout = flushTimeout / 2
+// flushTimeout because a call waits on it before its work starts. A variable only so a timing test
+// can lengthen it (export_test.go).
+var reserveTimeout = flushTimeout / 2
 
 // reasonHoldsUnchecked is the refusal of a reservation the shared Redis did not answer in time.
 const reasonHoldsUnchecked = "holds_unchecked"

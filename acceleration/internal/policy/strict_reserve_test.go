@@ -35,6 +35,32 @@ func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a,
 // to Redis.
 func manualFlush(settings *Settings) { settings.FlushEvery = time.Hour }
 
+// longBound is the bound the timing tests give a reservation: a slow machine that pauses the test
+// for half a second does not use it up. A test that calls lengthenBound is in SequentialTests.
+const longBound = 3 * time.Second
+
+// lengthenBound gives each reservation of the test longBound, and puts the default back after it.
+func (s *PolicySuite) lengthenBound() {
+	s.T().Cleanup(SetReserveTimeout(longBound))
+}
+
+// reserveTimed reserves, and answers the error and how long the reservation took, measured around
+// the call itself, so a paused test goroutine does not count against the bound.
+func (s *PolicySuite) reserveTimed(a *reading, id uuid.UUID, micros int64) <-chan timedAnswer {
+	answered := make(chan timedAnswer, 1)
+	go func() {
+		started := time.Now()
+		err := a.Reserve(s.owner(), id, micros, time.Minute)
+		answered <- timedAnswer{err: err, took: time.Since(started)}
+	}()
+	return answered
+}
+
+type timedAnswer struct {
+	err  error
+	took time.Duration
+}
+
 // race has each router try to reserve units of unit, all starting together, and says how many
 // were admitted and how many were refused because Redis did not check them in time.
 func (s *PolicySuite) race(routers []*reading, units int, unit int64) (admitted, unchecked int64) {
@@ -230,7 +256,8 @@ func (s *PolicySuite) TestTheReserveScriptCountsTheSameWorkOnAnotherRouterOnce()
 }
 
 func (s *PolicySuite) TestAnotherRouterSeesTheEstimateUntilTheSettledCostIsFlushed() {
-	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	// A pending settled cost is dropped after PendingTTL, so a pause of the test must not outlive it.
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush, func(settings *Settings) { settings.PendingTTL = time.Minute })
 	id := newID()
 	s.Require().NoError(a.Reserve(s.owner(), id, 500_000, time.Minute))
 
@@ -352,6 +379,7 @@ func (s *PolicySuite) TestARenewalForLessThatRedisAnswersLateLeavesTheFirstAmoun
 }
 
 func (s *PolicySuite) TestTwoRefusedRenewalsOfOneIdOnOneRouterKeepTheFirstHold() {
+	s.lengthenBound()
 	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
 	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
 	lease := newID()
@@ -544,15 +572,17 @@ func (s *PolicySuite) TestAReservationWaitingForItsTurnIsRefusedWhenTheEnforcerS
 }
 
 func (s *PolicySuite) TestAReservationWaitingForItsTurnIsAnsweredWithinOneBound() {
+	s.lengthenBound()
 	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
 	s.holdTurn(a, proxyA)
 	defer proxyA.held.Store(false)
 
-	started := time.Now()
-	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
+	got := <-s.reserveTimed(a, newID(), 100_000)
 
-	s.ErrorIs(refused, ErrSpendCheckUnavailable)
-	s.Less(time.Since(started), 2*reserveTimeout, "the wait for the turn is inside the bound, not a bound of its own")
+	s.ErrorIs(got.err, ErrSpendCheckUnavailable)
+	// A reservation that waited a whole bound for the turn and then took one more for its script
+	// answers after two.
+	s.Less(got.took, longBound*3/2, "the wait for the turn is inside the bound, not a bound of its own")
 	s.Zero(waiting(a.Enforcer, s.org), "and it no longer waits")
 }
 
@@ -623,22 +653,45 @@ func (s *PolicySuite) TestATurnIsForgottenOnceNoReservationWantsIt() {
 }
 
 func (s *PolicySuite) TestTheWaitForAPassAndTheScriptShareOneBound() {
+	s.lengthenBound()
 	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
 	lease := newID()
 	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
 	plans, taken := a.money.planFlush(time.Now())
-	started := time.Now()
-	answered := make(chan error, 1)
-	go func() { answered <- a.Reserve(s.owner(), lease, 400_000, time.Minute) }()
+	answered := s.reserveTimed(a, lease, 400_000)
 	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
-	time.Sleep(reserveTimeout * 7 / 10)
+	time.Sleep(longBound * 7 / 10)
 
 	proxyA.held.Store(true)
 	defer proxyA.held.Store(false)
 	a.money.landFlush(plans, taken, map[string]int64{}, nil)
 
-	s.ErrorIs(<-answered, ErrSpendCheckUnavailable)
-	s.Less(time.Since(started), reserveTimeout+reserveTimeout/2, "the script gets what is left of the bound, not a bound of its own")
+	got := <-answered
+	s.ErrorIs(got.err, ErrSpendCheckUnavailable)
+	// The script gets the 0.3 of the bound that is left and answers after one bound. With a bound
+	// of its own it would answer after 1.7.
+	s.Less(got.took, longBound*135/100, "the script gets what is left of the bound, not a bound of its own")
+}
+
+// A reservation that gets its turn late has the rest of its bound for the script.
+func (s *PolicySuite) TestAReservationThatGetsItsTurnLateHasTheRestOfItsBoundForTheScript() {
+	s.lengthenBound()
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	s.holdTurn(a, proxyA)
+	defer proxyA.held.Store(false)
+	// The holder gives up at its own bound; this one waits for it, then its script hangs too.
+	time.Sleep(longBound * 3 / 10)
+
+	got := <-s.reserveTimed(a, newID(), 100_000)
+
+	s.ErrorIs(got.err, ErrSpendCheckUnavailable)
+	// The turn comes after 0.7 of the bound, so the script has 0.3: the answer is after one bound.
+	// With a bound of its own for the script it would come after 1.7.
+	s.Less(got.took, longBound*135/100, "the turn wait and the script share one bound")
+}
+
+func (s *PolicySuite) TestTheBoundOfAReservationIsHalfAFlushTimeout() {
+	s.Equal(500*time.Millisecond, reserveTimeout)
 }
 
 func (s *PolicySuite) TestAReservationTheScriptRefusesLeavesNoTraceOfItsId() {
@@ -672,6 +725,57 @@ func (s *PolicySuite) TestARefusedRenewalPutsBackAHoldOfTheAppsOwnAccount() {
 	s.Equal("100000", s.heldIn(alone.CustomerID, a.Enforcer, lease), "and stays in Redis after the flush")
 	a.Release(lease)
 	s.Zero(pending(a.Enforcer, appAccount(alone.CustomerID)), "and a release lets go of it there")
+}
+
+// A pass that landed leaves nothing for a later check of the same id to wait on.
+func (s *PolicySuite) TestALandedFlushLeavesNoPassBehind() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	id := newID()
+	s.Require().NoError(a.Reserve(s.owner(), id, 100_000, time.Minute))
+	a.Release(id)
+
+	a.money.flushPass(s.ctx)
+
+	a.money.mu.Lock()
+	defer a.money.mu.Unlock()
+	s.Empty(a.money.flushing, "no id keeps a pass that landed")
+}
+
+// A flush whose answer is lost may still have written the field, so a release later deletes it.
+func (s *PolicySuite) TestAFieldAFailedFlushMayHaveWrittenIsDeletedOnRelease() {
+	s.usage().Credit(s.T(), s.org, 1_000_000)
+	proxy, redis := s.redis()
+	a := s.sharer(redis, manualFlush)
+	id := newID()
+	s.Require().NoError(a.Reserve(s.owner(), id, 100_000, time.Minute))
+	proxy.held.Store(true)
+	a.money.flushPass(s.ctx)
+	proxy.held.Store(false)
+	s.eventually(func() bool { return s.sharedField(a.Enforcer, id) == "100000" }, 2*time.Second, 5*time.Millisecond,
+		"the flush's write landed after its answer was given up")
+
+	a.Release(id)
+	a.money.flushPass(s.ctx)
+
+	s.Empty(s.sharedField(a.Enforcer, id), "the release reaches Redis")
+}
+
+// The turn is one per organization: a turn that is held never delays another organization.
+func (s *PolicySuite) TestAnotherOrganizationNeverWaitsForThisOnesTurn() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	otherApp, otherOrg := "app-turn-"+uuid.NewString(), "org-turn-"+uuid.NewString()
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), otherOrg) })
+	s.usage().Trial(s.T(), otherOrg, 1_000_000)
+	s.joinTier(a, otherApp, otherOrg, openTier)
+	s.read(a.Enforcer, otherOrg)
+	other := routing.Owner{CustomerID: otherApp, Attribution: routing.Attribution{OrganizationID: otherOrg, APIKey: "key-a"}}
+	leave, err := a.money.takeTurn(s.ctx, s.org)
+	s.Require().NoError(err)
+	defer leave()
+
+	// Under a turn shared by both organizations this waits out its bound and is refused.
+	s.NoError(a.Reserve(other, newID(), 100_000, time.Minute), "another organization's turn is its own")
+	s.EqualValues(100_000, pending(a.Enforcer, otherOrg))
 }
 
 func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
