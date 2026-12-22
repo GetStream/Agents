@@ -406,7 +406,9 @@ func (s *SessionSuite) TestTheIdleTimerOfAnEmptyCallDoesNotEndAsAloneASessionWho
 	s.saw(events, visitor, false)
 
 	speech.finish()
-	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
+	// agentLeft is set after consume stops the idle timer, so the short timeout below cannot
+	// expire before the stop.
+	s.eventually(func() bool { return created.agentLeft.Load() }, "the session did not see the agent leave")
 	setTestIdleTimeout(created, testTimeout)
 
 	s.timedOut(created)

@@ -215,8 +215,9 @@ func (s *SafetyLimitsSuite) TestASilentPersonsCallEndsAtTheIdleTimeoutAlthoughTh
 	})
 }
 
-// The voice can play a line for a long time after the line starts, so the idle timeout counts
-// from the end of the line. The test runs in a synctest bubble, so the 10 s timeout passes at once.
+// The voice can play a line for a long time after the line starts, so the idle timeout starts
+// again at Spoke. The agent sends Spoke when all audio of the line is queued. The test runs in a
+// synctest bubble, so the 10 s timeout passes at once.
 func (s *SafetyLimitsSuite) TestTheSpeechOfAReplyOrOfAScriptedLineResetsTheIdleTimer() {
 	cases := []struct {
 		name   string
