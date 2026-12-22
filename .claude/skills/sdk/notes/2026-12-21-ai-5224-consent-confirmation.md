@@ -14,7 +14,8 @@ session (`/v1/agents/sessions/{id}/events`):
 {"type": "confirm_consent", "authorization_id": "...", "confirmation_code": "..."}
 ```
 
-Only the user of the session can confirm, on a socket of that session. Every watcher then gets
+Only the user of the session can confirm, on a socket of that session. Confirm on the session that
+started the sign-in: if that session ended, the sign-in starts again. Every watcher then gets
 `{"type": "consent_confirmed", "authorization_id", "connection_id", "status"}`, with the status
 `connected`, `account_mismatch` or `failed`, and the session continues as after any login. A wrong
 or used code, or an expired consent, gets an `error` frame with the `context` `consent` on the
