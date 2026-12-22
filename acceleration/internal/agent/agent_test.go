@@ -2196,6 +2196,28 @@ func (s *AgentSuite) leaveAndWaitForTheFloor(participant stt.Participant) {
 	s.eventually(func() bool { return s.agent.audioFloor.leaves(participant.ID) > 0 }, "the audio floor never let go of the participant")
 }
 
+// A floor that opens after its caller's leave was handled is not kept: listen drops it when it
+// finds the caller departed.
+func (s *AgentSuite) TestAFloorOpenedAfterALeaveIsNotKept() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	release := make(chan struct{})
+	s.holdOpen = release
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.opened.Load() == 1 }, "no session was asked for")
+
+	s.leaveAndWaitForTheFloor(alice)
+	close(release)
+
+	bob := stt.Participant{ID: "bob"}
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	s.eventually(func() bool { return s.ears.closes.Load() == 1 }, "alice's session was never closed")
+	s.False(s.keptForTheModel(alice.ID), "a floor opened after the leave is still kept")
+}
+
 // heldChecksOf is how many checks the audio floor holds for a participant's utterance.
 func (s *AgentSuite) heldChecksOf(participantID string) int {
 	v := s.agent.audioFloor
