@@ -20,11 +20,11 @@ var (
 	// digits is one group of a run.
 	digits = regexp.MustCompile(`\d+`)
 	// securityCode is a card's security code after the word for it, which is kept.
-	securityCode = regexp.MustCompile(`(?i)\b(cvc2?|cvv2?|cid|security code)((?:\s+code)?(?:\s*(?:is|:|-|=))?\s*)\d{3,4}\b`)
+	securityCode = regexp.MustCompile(`(?i)\b(cvc2?|cvv2?|cid|security code)((?:\s+code)?(?:\s*(?:is|:|-|=|,))?\s*)\d{3,4}\b`)
 	// expiryDate is a month and a year as a card's expiry is written.
 	expiryDate = regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])\s?/\s?(?:20\d{2}|\d{2})\b`)
 	// expiryWord is a word that says the date beside it is an expiry.
-	expiryWord = regexp.MustCompile(`(?i)\bexp(?:iry|ires|iration)?\b`)
+	expiryWord = regexp.MustCompile(`(?i)\bexp(?:iry|ires?|ired|iration)?\b`)
 	// cardRemoved is the placeholder a card number was replaced with.
 	cardRemoved = regexp.MustCompile(regexp.QuoteMeta(CardRemoved))
 )
@@ -49,8 +49,9 @@ func Redact(text string) string {
 }
 
 // redactRuns replaces the card numbers in each run of digit groups in text. A group that is part
-// of a date, such as the month of an expiry said right after the card, is left out of its run, so
-// the card does not take it and the date stays whole for redactExpiries.
+// of a date, such as the month of an expiry said right after the card, is left out of its run
+// when the card is found without it, so the card does not take it and the date stays whole for
+// redactExpiries.
 func redactRuns(text string) string {
 	dates := expiryDate.FindAllStringIndex(text, -1)
 	inDate := func(from, to int) bool {
@@ -69,12 +70,19 @@ func redactRuns(text string) string {
 				groups = groups[:len(groups)-1]
 			}
 		}
-		if len(groups) == 0 {
-			continue
+		// A card that needs the group a date shares with it, such as one whose last digit
+		// starts "2/29", is still a card: the run is then searched whole.
+		from, to, redacted := at[0], at[1], ""
+		if len(groups) > 0 {
+			from, to = at[0]+groups[0][0], at[0]+groups[len(groups)-1][1]
+			redacted = redactCards(text[from:to])
 		}
-		from, to := at[0]+groups[0][0], at[0]+groups[len(groups)-1][1]
+		if len(groups) == 0 || redacted == text[from:to] {
+			from, to = at[0], at[1]
+			redacted = redactCards(text[from:to])
+		}
 		b.WriteString(text[last:from])
-		b.WriteString(redactCards(text[from:to]))
+		b.WriteString(redacted)
 		last = to
 	}
 	b.WriteString(text[last:])

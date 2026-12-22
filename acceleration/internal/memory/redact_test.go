@@ -107,6 +107,7 @@ func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheD
 	s.Equal("my cvc code is [code removed]", Redact("my cvc code is 042"))
 	s.Equal("CVC2 [code removed]", Redact("CVC2 123"))
 	s.Equal("cvv = [code removed]", Redact("cvv = 123"))
+	s.Equal("CVC, [code removed]", Redact("CVC, 737"))
 }
 
 func (s *RedactSuite) TestANumberAfterACodeWordThatIsNoCodeStays() {
@@ -119,6 +120,8 @@ func (s *RedactSuite) TestAnExpiryWordAloneTakesTheDateBesideIt() {
 	s.Equal("exp [expiry removed]", Redact("exp 01/27"))
 	s.Equal("expiration [expiry removed]", Redact("expiration 09/29"))
 	s.Equal("EXPIRES [expiry removed]", Redact("EXPIRES 09/29"))
+	s.Equal("it will expire [expiry removed]", Redact("it will expire 09/29"))
+	s.Equal("expired [expiry removed]", Redact("expired 09/2028"))
 }
 
 func (s *RedactSuite) TestADateAFewWordsFromAnExpiryWordIsStillTheExpiry() {
@@ -173,6 +176,16 @@ func (s *RedactSuite) TestALongRunOfExpiriesIsReadInBoundedWork() {
 	allocs := testing.AllocsPerRun(1, func() { Redact(said) })
 
 	s.Less(allocs, 100000.0, "looking for the card or the word again for each date grows with the square of the dates")
+}
+
+func (s *RedactSuite) TestACardWhoseLastDigitsStartADateIsStillRemoved() {
+	s.Equal("card [card number removed]/29", Redact("card 4222 2222 2222 2/29"))
+	s.Equal("card [card number removed]/29", Redact("card 41 11 11 11 11 11 11 11/29"))
+}
+
+func (s *RedactSuite) TestAYearOutsideThisCenturyIsNoExpiry() {
+	said := "expires 09/2999"
+	s.Equal(said, Redact(said))
 }
 
 func (s *RedactSuite) TestACardBetweenTwoSlashesThatAreNoDatesIsRemovedWhole() {
