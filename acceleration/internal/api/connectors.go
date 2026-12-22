@@ -504,9 +504,9 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"the grant at the provider does not end. If an agent config binds the connection, delete the connection " +
 			"with force=true.\n\n" +
 			"Without force, a consent can still hold a grant for its user to confirm after its connection is " +
-			"deleted. If no connection or agent config still uses the connector, the delete revokes that grant first, as a forced delete does, and ends the consent. If the " +
-			"router cannot lock the connector's OAuth client in time, nothing changes and the response is a " +
-			"503. Then send the request again.\n\n" +
+			"deleted. If no connection or agent config still uses the connector, the delete revokes that grant " +
+			"first, as a forced delete does, and ends the consent. If the router cannot lock the connector's " +
+			"OAuth client in time, nothing changes and the response is a 503. Then send the request again.\n\n" +
 			"You can create a connector with the same ID again, from revision 1. A client device cannot call it.",
 		Responses: map[string]*huma.Response{"204": {Description: "The router deleted the connector"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
