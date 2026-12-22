@@ -1061,6 +1061,10 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	created.idle.timeout = spec.Limits.EffectiveMaxIdleTimeout()
 	created.endCall = m.callEnder(stream)
 	created.machine.unreported = func() {
+		if reader := created.machine.reader; reader != nil {
+			reader.bound()
+			return
+		}
 		m.Machine(OwnerOf(created.Spec()).CustomerID, created.id, phone.MachineUnknown)
 	}
 	if spec.Voicemail != nil && spec.Phone != nil && m.options.Phone != nil {
@@ -2236,6 +2240,8 @@ func (m *Manager) Machine(customerID, id string, machine phone.Machine) bool {
 	}
 	if machine == phone.MachineHuman {
 		found.checked(true)
+		// The reader must not act after a person was found some other way: never both.
+		found.machine.reader.stop()
 		return true
 	}
 	// A hang-up the agent asked for meanwhile would cut the message off. A check already over

@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 // whoModel answers who picked up a placed call: at once, or once released when gated.
@@ -166,7 +168,8 @@ func (s *SessionSuite) TestAMachineIsHungUpOnWithoutWaitingOutItsGreetingWhenThe
 func (s *SessionSuite) TestAShortFirstAnswerIsAPersonWithNoModelAsked() {
 	s.shortens(&machineReplyWait, time.Minute)
 	s.shortens(&shortWait, 2*testTimeout)
-	s.shortens(&machineWait, 4*testTimeout)
+	// Well past the short wait, so a slow run cannot let the bound decide first.
+	s.shortens(&machineWait, 10*testTimeout)
 	for _, answer := range []string{"Hello?", "Yes?", "Hi, who is this?", "¿Bueno?", "Allô, oui ?"} {
 		s.Run(answer, func() {
 			created := s.readsWhoPicksUp(machineMessage, "machine")
@@ -175,8 +178,9 @@ func (s *SessionSuite) TestAShortFirstAnswerIsAPersonWithNoModelAsked() {
 			s.callerSays(answer)
 
 			s.eventually(func() bool { return s.answeredTo(answer) }, "the agent did not answer at once")
-			said := len(s.voice.spoken())
-			s.carriesOn(created, said)
+			// Past the bound: a check still on would take the caller for a machine.
+			never(s.T(), func() bool { return created.EndReason() != "" }, 2*machineWait, 5*time.Millisecond,
+				"the short answer was not taken as a person")
 			s.Empty(s.who.questions(), "a short answer was put to the model")
 		})
 	}
@@ -223,16 +227,85 @@ func (s *SessionSuite) TestAPersonTheModelHearsCarriesOn() {
 	s.carriesOn(created, len(s.voice.spoken()))
 }
 
-// A greeting is often taken as meant for the agent. Hearing one does not end the check, so
-// machineWait still finds a machine here.
-func (s *SessionSuite) TestAGreetingTheModelCannotTellLeavesTheMessageWhenTheCheckRunsOut() {
+// A caller who spoke and was never read as a machine is a person when the check runs out: one
+// answer that could not tell, then silence, must not get the message.
+func (s *SessionSuite) TestACallerTheModelCannotTellIsAPersonWhenTheCheckRunsOut() {
 	s.shortens(&machineWait, 8*testTimeout)
 	created := s.readsWhoPicksUp(machineMessage, "unsure")
 
-	s.callerSays(greeting)
+	s.callerSays(longAnswer)
+	s.eventually(func() bool { return len(s.who.questions()) == 1 }, "the model was never asked")
+
+	never(s.T(), func() bool { return created.EndReason() != "" }, 2*machineWait, 5*time.Millisecond,
+		"the caller was taken for a machine at the bound")
+	s.NotContains(s.saidText(), machineMessage)
+}
+
+// A line where nobody said anything is still a machine when the check runs out.
+func (s *SessionSuite) TestASilentLineTheRouterReadsIsAMachineWhenTheCheckRunsOut() {
+	s.shortens(&machineWait, 8*testTimeout)
+	created := s.readsWhoPicksUp(machineMessage, "unsure")
 
 	s.endedForVoicemail(created)
 	s.Contains(s.saidText(), machineMessage)
+	s.Empty(s.who.questions())
+}
+
+// A person found another way ends the reading: the reader acts on no greeting after it.
+func (s *SessionSuite) TestTheReaderStopsOnceAPersonWasFoundAnotherWay() {
+	s.shortens(&greetingQuiet, 2*testTimeout)
+	created := s.readsWhoPicksUp(machineMessage, "machine")
+
+	s.True(s.manager.Machine("acme", created.ID(), phone.MachineHuman))
+	s.callerSays(greeting)
+
+	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
+	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
+		"the reader acted after a person was found")
+	s.Empty(s.who.questions())
+}
+
+func (s *SessionSuite) TestACallWhoseVendorCannotBeToldIsNotRead() {
+	s.shortens(&greetingQuiet, 2*testTimeout)
+	s.who = &whoModel{answer: "machine"}
+	s.phones = s.telephonyFor(nil) // no store: the number's vendor cannot be read
+	s.manages()
+	spec := leavesVoicemail(machineMessage)
+	spec.Phone.Number = "+15550000300"
+	created := s.rings(spec, caller)
+	s.settles(created)
+
+	s.callerSays(greeting)
+
+	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
+	s.carriesOn(created, len(s.voice.spoken()))
+	s.Empty(s.who.questions(), "the router read a call whose vendor it could not tell")
+}
+
+// Only the phone caller's words are read: another participant who reads out a greeting does not
+// make the call a machine.
+func (s *SessionSuite) TestAnotherParticipantsWordsAreNotRead() {
+	s.shortens(&greetingQuiet, 2*testTimeout)
+	s.who = &whoModel{answer: "machine"}
+	s.phones = s.telephonyFor(nil)
+	s.manages()
+	spec := leavesVoicemail(machineMessage)
+	spec.Phone.Vendor = phone.SIPTrunkVendor
+	created := s.rings(spec, caller, visitor)
+	s.settles(created)
+
+	s.visitorSays(greeting)
+
+	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
+	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
+		"another participant's words made the call a machine")
+	s.Empty(s.who.questions())
+}
+
+// visitorSays has the visitor, who is not on the phone, say text to the agent.
+func (s *SessionSuite) visitorSays(text string) {
+	s.call().inbound <- agent.InboundAudio{Participant: visitor, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16_000, Channels: 1}}
+	s.ears.emitter.Send(stt.Transcript{Participant: visitor, Mode: stt.ModeFinal, Text: text, Language: "en", Confidence: 1})
 }
 
 func (s *SessionSuite) TestTwoAnswersThatCannotTellMakeTheCallerAPerson() {

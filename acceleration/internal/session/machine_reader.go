@@ -229,8 +229,28 @@ func (r *machineReader) decide(machine phone.Machine, by string) {
 	r.tell(machine)
 }
 
-// stop cancels the wait for a greeting to end, as the session closes.
+// bound is the check running out (machineWait). A caller who spoke and was never read as a
+// machine is a person, since hanging up on a person costs more than talking to a machine. A line
+// that said nothing is told as a vendor that could not tell would.
+func (r *machineReader) bound() {
+	r.mu.Lock()
+	spoke, machine, done := len(r.said) > 0, r.machine, r.done
+	r.mu.Unlock()
+	switch {
+	case done:
+	case spoke && !machine:
+		r.decide(phone.MachineHuman, "bound")
+	default:
+		r.tell(phone.MachineUnknown)
+	}
+}
+
+// stop cancels the wait for a greeting to end, as the session closes or the check ends another
+// way.
 func (r *machineReader) stop() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.done = true
