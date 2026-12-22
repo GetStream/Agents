@@ -35,7 +35,7 @@ func (s *TierPlanSuite) plan(file []usage.Tier, rows ...Tier) (TierSync, []tierW
 
 // planSeeded is plan with the rows the seed_tier audits recorded given by the test.
 func (s *TierPlanSuite) planSeeded(file []usage.Tier, rows []Tier, seeded map[string]Tier) (TierSync, []tierWrite) {
-	plan, writes, err := planTiers(&TierFile{Tiers: file}, rows, seeded, nil)
+	plan, writes, err := planTiers(&TierFile{Tiers: file}, rows, seeded, unreadableState{})
 	s.Require().NoError(err)
 	return plan, writes
 }
@@ -65,7 +65,7 @@ func (s *TierPlanSuite) TestTheBuiltInDefaultIsAddedOnlyWhenNeitherTheFileNorThe
 	s.Equal(TierSync{Added: []string{"tier-a", "default"}}, plan)
 	s.Equal([]tierWrite{{tier: tierA}, {tier: usage.BuiltInDefaultTier()}}, writes)
 
-	noFile, writes, err := planTiers(nil, nil, nil, nil)
+	noFile, writes, err := planTiers(nil, nil, nil, unreadableState{})
 	s.Require().NoError(err)
 	s.Equal(TierSync{Added: []string{"default"}}, noFile)
 	s.Equal([]tierWrite{{tier: usage.BuiltInDefaultTier()}}, writes)
@@ -75,7 +75,7 @@ func (s *TierPlanSuite) TestTheBuiltInDefaultIsAddedOnlyWhenNeitherTheFileNorThe
 	s.Equal(TierSync{Added: []string{"tier-a"}}, plan, "a default row the file does not name stays as it is")
 	s.Equal([]tierWrite{{tier: tierA}}, writes)
 
-	noFile, writes, err = planTiers(nil, []Tier{seeded}, map[string]Tier{usage.DefaultTier: seeded}, nil)
+	noFile, writes, err = planTiers(nil, []Tier{seeded}, map[string]Tier{usage.DefaultTier: seeded}, unreadableState{})
 	s.Require().NoError(err)
 	s.Equal(TierSync{}, noFile, "with no file the default row stays as it is")
 	s.Empty(writes)
@@ -284,17 +284,42 @@ func (s *TierPlanSuite) TestATierWhoseSeedAuditDoesNotDecodeIsKeptAndTheOtherTie
 	newStaff := usage.Tier{Name: "tier-c", FailMode: usage.FailClosed}
 
 	plan, writes, err := planTiers(&TierFile{Tiers: []usage.Tier{changed, newOther, newStaff}}, []Tier{edited, other, staffRow, row(defaultTier, "usage v1")},
-		map[string]Tier{"tier-b": other}, map[string]bool{"tier-a": true, "tier-c": true})
+		map[string]Tier{"tier-b": other}, unreadableState{audits: map[string]bool{"tier-a": true, "tier-c": true}})
 
 	s.Require().NoError(err)
 	s.Equal(TierSync{
 		Updated: []TierChange{{Name: "tier-b", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1"}},
 		Kept: []TierChange{
-			{Name: "tier-a", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1", SeedRecordUnreadable: true},
+			{Name: "tier-a", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1", Unreadable: UnreadableSeedRecord},
 			{Name: "tier-c", Settings: []string{"fail_mode"}, UpdatedBy: "staff-1"},
 		},
 	}, plan, "an unreadable record is reported only for a row that names a start")
 	s.Equal([]tierWrite{{tier: newOther, before: &other}}, writes)
+}
+
+func (s *TierPlanSuite) TestATierWhoseStoredLimitsDoNotDecodeIsKeptAndTheOtherTiersSync() {
+	changed := tierA
+	changed.FailMode = usage.FailClosed
+	newOther := usage.Tier{Name: "tier-b", FailMode: usage.FailClosed}
+	other := row(usage.Tier{Name: "tier-b", FailMode: usage.FailOpen}, "usage v1")
+	broken := Tier{Name: "tier-a", FailMode: usage.FailOpen, UpdatedBy: "usage v1"}
+	brokenStaff := Tier{Name: "tier-c", UpdatedBy: "staff-1"}
+	brokenDefault := Tier{Name: usage.DefaultTier, UpdatedBy: "staff-1"}
+	added := usage.Tier{Name: "tier-d", FailMode: usage.FailOpen}
+
+	plan, writes, err := planTiers(&TierFile{Tiers: []usage.Tier{changed, newOther, {Name: "tier-c"}, added}}, []Tier{broken, other, brokenStaff, brokenDefault},
+		map[string]Tier{"tier-a": broken, "tier-b": other}, unreadableState{rows: map[string]bool{"tier-a": true, "tier-c": true, usage.DefaultTier: true}})
+
+	s.Require().NoError(err)
+	s.Equal(TierSync{
+		Added:   []string{"tier-d"},
+		Updated: []TierChange{{Name: "tier-b", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1"}},
+		Kept: []TierChange{
+			{Name: "tier-a", UpdatedBy: "usage v1", Unreadable: UnreadableStoredSettings},
+			{Name: "tier-c", UpdatedBy: "staff-1", Unreadable: UnreadableStoredSettings},
+		},
+	}, plan, "an unreadable row is kept whoever wrote it, and it is not compared, so it names no setting")
+	s.Equal([]tierWrite{{tier: newOther, before: &other}, {tier: added}}, writes, "no write for the unreadable rows, and no built-in default beside an unreadable default row")
 }
 
 // zeroDiffersFromNone checks that a 0 for a setting is a difference from leaving it out, in both directions: a reader

@@ -279,11 +279,14 @@ func printTierSync(out io.Writer, plan ledger.TierSync) error {
 	}
 	for _, change := range plan.Kept {
 		why := "which a start did not write last"
-		if change.SeedRecordUnreadable {
-			why = "since its seed record could not be read"
+		if change.Unreadable != "" {
+			why = "since " + string(change.Unreadable)
 		}
-		lines = append(lines, fmt.Sprintf("the next start keeps %s, %s (updated_by: %s; differs: %s)",
-			change.Name, why, change.UpdatedBy, strings.Join(change.Settings, ", ")))
+		detail := "updated_by: " + change.UpdatedBy
+		if len(change.Settings) > 0 {
+			detail += "; differs: " + strings.Join(change.Settings, ", ")
+		}
+		lines = append(lines, fmt.Sprintf("the next start keeps %s, %s (%s)", change.Name, why, detail))
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "the next start changes no tier")
@@ -326,11 +329,18 @@ func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile
 			logger.Info("took back tiers that equal the tier file", "tiers", synced.TakenBack)
 		}
 		for _, change := range synced.Kept {
-			attrs := []any{"tier", change.Name, "updated_by", change.UpdatedBy, "settings", change.Settings}
-			if change.SeedRecordUnreadable {
-				attrs = append(attrs, "seed_record_unreadable", true)
+			attrs := []any{"tier", change.Name, "updated_by", change.UpdatedBy}
+			if len(change.Settings) > 0 {
+				attrs = append(attrs, "settings", change.Settings)
 			}
-			logger.Warn("kept a tier that differs from the tier file, since a start did not write it last", attrs...)
+			switch change.Unreadable {
+			case ledger.UnreadableSeedRecord:
+				logger.Warn("kept a tier that differs from the tier file, since its seed record could not be read", attrs...)
+			case ledger.UnreadableStoredSettings:
+				logger.Warn("kept a tier, since its stored settings could not be read", attrs...)
+			default:
+				logger.Warn("kept a tier that differs from the tier file, since a start did not write it last", attrs...)
+			}
 		}
 		return true
 	}

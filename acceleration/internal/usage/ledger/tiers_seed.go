@@ -3,6 +3,7 @@ package ledger
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// TierFile is an operator's list of tiers. Each start brings the tier rows in line with it.
+// TierFile is an operator's list of tiers. Each start adds the tiers that have no row and updates the rows a start wrote
+// last (see TierSync).
 // Amounts are micros; a setting left out is no limit.
 type TierFile struct {
 	Tiers []usage.Tier `json:"tiers"`
@@ -100,10 +102,21 @@ type TierChange struct {
 	Settings []string
 	// UpdatedBy is the row's updated_by.
 	UpdatedBy string
-	// SeedRecordUnreadable is set when the row names a start but the tier's newest seed_tier audit does not decode,
-	// so the start cannot tell whether it wrote the row.
-	SeedRecordUnreadable bool
+	// Unreadable says what the start could not read, so that it kept the row without comparing it. It is empty when
+	// the row was compared.
+	Unreadable Unreadable
 }
+
+// Unreadable is what a start could not read about a tier, as the end of a sentence that begins with "since".
+type Unreadable string
+
+const (
+	// UnreadableSeedRecord is for a row that names a start, whose newest seed_tier audit does not decode, so the start
+	// cannot tell whether it wrote the row.
+	UnreadableSeedRecord Unreadable = "its seed record could not be read"
+	// UnreadableStoredSettings is for a row whose stored limits do not decode, so there is nothing to compare.
+	UnreadableStoredSettings Unreadable = "its stored settings could not be read"
+)
 
 // tierWrite is a row the start writes: a new tier when before is nil, else an update of before.
 type tierWrite struct {
@@ -113,8 +126,9 @@ type tierWrite struct {
 
 // planTiers compares the tier file (nil means no file) with the rows. It adds the built-in default tier only when
 // neither has a default, so the built-in tier never changes a row. seeded holds, by tier, the row the newest
-// seed_tier audit recorded. unreadable holds the tiers whose newest seed_tier audit does not decode.
-func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier, unreadable map[string]bool) (TierSync, []tierWrite, error) {
+// seed_tier audit recorded. state holds the tiers whose newest seed_tier audit does not decode (audits) and the rows
+// whose stored limits do not decode (rows); a row of the second kind is in rows with no limits.
+func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier, state unreadableState) (TierSync, []tierWrite, error) {
 	have := make(map[string]Tier, len(rows))
 	for _, row := range rows {
 		have[row.Name] = row
@@ -136,6 +150,10 @@ func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier, unreadable m
 			writes = append(writes, tierWrite{tier: tier})
 			continue
 		}
+		if state.rows[tier.Name] {
+			plan.Kept = append(plan.Kept, TierChange{Name: tier.Name, UpdatedBy: row.UpdatedBy, Unreadable: UnreadableStoredSettings})
+			continue
+		}
 		settings, err := differingSettings(tier, row.Contract())
 		if err != nil {
 			return TierSync{}, nil, err
@@ -153,9 +171,11 @@ func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier, unreadable m
 			plan.Updated = append(plan.Updated, TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy})
 			writes = append(writes, tierWrite{tier: tier, before: &row})
 		default:
-			plan.Kept = append(plan.Kept, TierChange{
-				Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy, SeedRecordUnreadable: unreadable[tier.Name] && seededBy(row.UpdatedBy),
-			})
+			change := TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy}
+			if state.audits[tier.Name] && seededBy(row.UpdatedBy) {
+				change.Unreadable = UnreadableSeedRecord
+			}
+			plan.Kept = append(plan.Kept, change)
 		}
 	}
 	return plan, writes, nil
@@ -205,9 +225,10 @@ func differingSettings(a, b usage.Tier) ([]string, error) {
 	return settings, nil
 }
 
-// compared is the limits as the comparison reads them. Every reader of countries and allowed_models only asks whether
-// a value is in the list, so their order is sorted away. A max_request_cost_micros or a spend hard limit of 0 is left
-// out, since every reader of them takes 0 as no limit.
+// compared is the limits as the comparison reads them. Every reader of countries and allowed_models asks whether a
+// value is in the list, so their order is sorted away. The one exception is the refusal text of a country limit, which
+// lists the countries in stored order, and a changed order there changes only that text. A max_request_cost_micros or
+// a spend hard limit of 0 is left out, since every reader of them takes 0 as no limit.
 func compared(limits usage.Limits) usage.Limits {
 	if cost := limits.MaxRequestCostMicros; cost != nil && *cost == 0 {
 		limits.MaxRequestCostMicros = nil
@@ -246,19 +267,46 @@ func limitSettings(limits usage.Limits) (map[string]json.RawMessage, error) {
 	return settings, nil
 }
 
+// unreadableState holds what tierState could not decode, by tier name.
+type unreadableState struct {
+	// audits holds the tiers whose newest seed_tier audit does not decode.
+	audits map[string]bool
+	// rows holds the tiers whose stored limits do not decode.
+	rows map[string]bool
+}
+
+// tierRecord is a tier row with its limits as stored, so one row that does not decode fails only its own tier.
+type tierRecord struct {
+	bun.BaseModel `bun:"table:tiers,alias:t"`
+
+	Name      string          `bun:"name"`
+	FailMode  usage.FailMode  `bun:"fail_mode"`
+	Limits    json.RawMessage `bun:"limits,type:jsonb"`
+	UpdatedBy string          `bun:"updated_by"`
+}
+
 // tierState reads the tier rows and, by tier, the row that the newest seed_tier audit recorded. A tier whose newest
-// audit does not decode is in unreadable instead, so one bad audit stops no other tier. An audit that does not even
-// name its tier belongs to none.
-func tierState(ctx context.Context, db bun.IDB) (rows []Tier, seeded map[string]Tier, unreadable map[string]bool, err error) {
-	if err := db.NewSelect().Model(&rows).Scan(ctx); err != nil {
-		return nil, nil, nil, err
+// audit does not decode, or whose row has limits that do not decode, is in the state instead, so one bad record stops
+// no other tier. An audit that does not even name its tier belongs to none.
+func tierState(ctx context.Context, db bun.IDB) (rows []Tier, seeded map[string]Tier, state unreadableState, err error) {
+	var records []tierRecord
+	if err := db.NewSelect().Model(&records).Scan(ctx); err != nil {
+		return nil, nil, unreadableState{}, err
+	}
+	state = unreadableState{audits: map[string]bool{}, rows: map[string]bool{}}
+	for _, record := range records {
+		row := Tier{Name: record.Name, FailMode: record.FailMode, UpdatedBy: record.UpdatedBy}
+		if json.Unmarshal(record.Limits, &row.Limits) != nil {
+			row.Limits = usage.Limits{}
+			state.rows[record.Name] = true
+		}
+		rows = append(rows, row)
 	}
 	var audits []ManageAudit
 	if err := db.NewSelect().Model(&audits).Where("action = ?", ActionSeedTier).Order("id").Scan(ctx); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, unreadableState{}, err
 	}
 	seeded = make(map[string]Tier, len(audits))
-	unreadable = map[string]bool{}
 	for _, audit := range audits {
 		var named struct {
 			Name string `json:"name"`
@@ -267,13 +315,13 @@ func tierState(ctx context.Context, db bun.IDB) (rows []Tier, seeded map[string]
 		var row Tier
 		if json.Unmarshal(audit.After, &row) != nil {
 			delete(seeded, named.Name)
-			unreadable[named.Name] = true
+			state.audits[named.Name] = true
 			continue
 		}
 		seeded[row.Name] = row
-		delete(unreadable, row.Name)
+		delete(state.audits, row.Name)
 	}
-	return rows, seeded, unreadable, nil
+	return rows, seeded, state, nil
 }
 
 // SyncTiers writes what planTiers decides (a nil file means no file): it adds the tiers with no row and updates the
@@ -286,12 +334,12 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 		if err := lockTiers(ctx, tx); err != nil {
 			return err
 		}
-		rows, seeded, unreadable, err := tierState(ctx, tx)
+		rows, seeded, state, err := tierState(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("ledger: sync tiers: %w", err)
 		}
 		var writes []tierWrite
-		if plan, writes, err = planTiers(file, rows, seeded, unreadable); err != nil {
+		if plan, writes, err = planTiers(file, rows, seeded, state); err != nil {
 			return err
 		}
 		for _, write := range writes {
@@ -315,12 +363,20 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 	return plan, nil
 }
 
-// PlanTierSync is what SyncTiers would do now, writing nothing.
+// PlanTierSync is what SyncTiers would do now, writing nothing. It takes no lock. It reads the rows and the audits in
+// one snapshot, so a start that writes between the two reads cannot make a tier look kept.
 func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) (TierSync, error) {
-	rows, seeded, unreadable, err := tierState(ctx, l.db)
+	var plan TierSync
+	err := l.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
+		rows, seeded, state, err := tierState(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("ledger: plan tier sync: %w", err)
+		}
+		plan, _, err = planTiers(file, rows, seeded, state)
+		return err
+	})
 	if err != nil {
-		return TierSync{}, fmt.Errorf("ledger: plan tier sync: %w", err)
+		return TierSync{}, err
 	}
-	plan, _, err := planTiers(file, rows, seeded, unreadable)
-	return plan, err
+	return plan, nil
 }
