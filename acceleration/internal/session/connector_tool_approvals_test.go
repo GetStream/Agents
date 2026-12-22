@@ -363,7 +363,7 @@ func (s *AttachConnectorsSuite) TestEachNamedGrantTakesItsOwnApproval() {
 	s.Empty(unavailable)
 	index := slices.IndexFunc(tools, func(tool harness.Tool) bool { return tool.Name == "crm__whoami" })
 	s.Equal(whoamiOverHTTP, tools[index].Description)
-	s.Equal([]string{"server/discover", "tools/list", "server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+	s.Equal(slices.Concat(oneListing, oneListing), s.provider.sent("primary")[before:])
 }
 
 // The two tests below are the controls of the rule above: a manifest whose mcp source is its only
@@ -384,7 +384,7 @@ func (s *AttachConnectorsSuite) TestANamedGrantOnAnMCPSourceAloneListsTheToolsOn
 
 	s.Require().NoError(err)
 	s.Contains(names(tools), "crm__whoami")
-	s.Equal([]string{"server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+	s.Equal(oneListing, s.provider.sent("primary")[before:])
 }
 
 func (s *AttachConnectorsSuite) TestANamedGrantWhoseToolHasNoApprovedDigestListsTheToolsOnce() {
@@ -399,7 +399,7 @@ func (s *AttachConnectorsSuite) TestANamedGrantWhoseToolHasNoApprovedDigestLists
 
 	s.Require().NoError(err)
 	s.Contains(names(tools), "crm__whoami")
-	s.Equal([]string{"server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+	s.Equal(oneListing, s.provider.sent("primary")[before:])
 }
 
 func (s *AttachConnectorsSuite) TestANamedGrantOfAToolWithAnApprovedDigestBesideAnHTTPSourceListsTheToolsTwice() {
@@ -414,7 +414,7 @@ func (s *AttachConnectorsSuite) TestANamedGrantOfAToolWithAnApprovedDigestBeside
 	_, _, _, err = s.attach(spec)
 
 	s.Require().NoError(err)
-	s.Equal([]string{"server/discover", "tools/list", "server/discover", "tools/list"}, s.provider.sent("primary")[before:])
+	s.Equal(slices.Concat(oneListing, oneListing), s.provider.sent("primary")[before:])
 }
 
 // TestAToolListThatFailsLeavesTheBindingUnavailable: the first tools/list the session sends fails,
@@ -536,6 +536,9 @@ func (s *AttachConnectorsSuite) whoamiOffered(httpFirst, patterned, approve bool
 	s.Equal(pin, s.pinOf(alice, "whoami").SchemaDigest, "the pin stays as it is")
 	return tools[index]
 }
+
+// oneListing is what the provider is sent to list its tools once: the server's discovery and the list.
+var oneListing = []string{"server/discover", "tools/list"}
 
 // whoamiOverHTTP is the description of whoami in the http source, which the provider's whoami does not have.
 const whoamiOverHTTP = "Says who over http."
