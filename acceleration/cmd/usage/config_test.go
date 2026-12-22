@@ -81,3 +81,16 @@ func TestTiersSyncDryRunSucceedsWhenTheStartOnlyTakesTiersBack(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "the next start takes back: tier-b, tier-c\n", out.String())
 }
+
+func TestTiersSyncDryRunSaysWhenASeedRecordCouldNotBeRead(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printTierSync(&out, ledger.TierSync{Kept: []ledger.TierChange{
+		{Name: "tier-a", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1", SeedRecordUnreadable: true},
+		{Name: "tier-b", Settings: []string{"limits.sandbox"}, UpdatedBy: "staff-2"},
+	}})
+
+	require.Equal(t, "the next start keeps tier-a, since its seed record could not be read (updated_by: usage v1; differs: fail_mode)\n"+
+		"the next start keeps tier-b, which a start did not write last (updated_by: staff-2; differs: limits.sandbox)\n", out.String())
+	require.Error(t, err)
+}

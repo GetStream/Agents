@@ -100,6 +100,9 @@ type TierChange struct {
 	Settings []string
 	// UpdatedBy is the row's updated_by.
 	UpdatedBy string
+	// SeedRecordUnreadable is set when the row names a start but the tier's newest seed_tier audit does not decode,
+	// so the start cannot tell whether it wrote the row.
+	SeedRecordUnreadable bool
 }
 
 // tierWrite is a row the start writes: a new tier when before is nil, else an update of before.
@@ -110,8 +113,8 @@ type tierWrite struct {
 
 // planTiers compares the tier file (nil means no file) with the rows. It adds the built-in default tier only when
 // neither has a default, so the built-in tier never changes a row. seeded holds, by tier, the row the newest
-// seed_tier audit recorded.
-func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier) (TierSync, []tierWrite, error) {
+// seed_tier audit recorded. unreadable holds the tiers whose newest seed_tier audit does not decode.
+func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier, unreadable map[string]bool) (TierSync, []tierWrite, error) {
 	have := make(map[string]Tier, len(rows))
 	for _, row := range rows {
 		have[row.Name] = row
@@ -150,7 +153,9 @@ func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier) (TierSync, [
 			plan.Updated = append(plan.Updated, TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy})
 			writes = append(writes, tierWrite{tier: tier, before: &row})
 		default:
-			plan.Kept = append(plan.Kept, TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy})
+			plan.Kept = append(plan.Kept, TierChange{
+				Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy, SeedRecordUnreadable: unreadable[tier.Name] && seededBy(row.UpdatedBy),
+			})
 		}
 	}
 	return plan, writes, nil
@@ -241,25 +246,34 @@ func limitSettings(limits usage.Limits) (map[string]json.RawMessage, error) {
 	return settings, nil
 }
 
-// tierState reads the tier rows and, by tier, the row that the newest seed_tier audit recorded.
-func tierState(ctx context.Context, db bun.IDB) ([]Tier, map[string]Tier, error) {
-	var rows []Tier
+// tierState reads the tier rows and, by tier, the row that the newest seed_tier audit recorded. A tier whose newest
+// audit does not decode is in unreadable instead, so one bad audit stops no other tier. An audit that does not even
+// name its tier belongs to none.
+func tierState(ctx context.Context, db bun.IDB) (rows []Tier, seeded map[string]Tier, unreadable map[string]bool, err error) {
 	if err := db.NewSelect().Model(&rows).Scan(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var audits []ManageAudit
 	if err := db.NewSelect().Model(&audits).Where("action = ?", ActionSeedTier).Order("id").Scan(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	seeded := make(map[string]Tier, len(audits))
+	seeded = make(map[string]Tier, len(audits))
+	unreadable = map[string]bool{}
 	for _, audit := range audits {
+		var named struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(audit.After, &named) // the name is read even when the rest of the audit does not decode
 		var row Tier
-		if err := json.Unmarshal(audit.After, &row); err != nil {
-			return nil, nil, fmt.Errorf("audit %d: %w", audit.ID, err)
+		if json.Unmarshal(audit.After, &row) != nil {
+			delete(seeded, named.Name)
+			unreadable[named.Name] = true
+			continue
 		}
 		seeded[row.Name] = row
+		delete(unreadable, row.Name)
 	}
-	return rows, seeded, nil
+	return rows, seeded, unreadable, nil
 }
 
 // SyncTiers writes what planTiers decides (a nil file means no file): it adds the tiers with no row and updates the
@@ -272,12 +286,12 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 		if err := lockTiers(ctx, tx); err != nil {
 			return err
 		}
-		rows, seeded, err := tierState(ctx, tx)
+		rows, seeded, unreadable, err := tierState(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("ledger: sync tiers: %w", err)
 		}
 		var writes []tierWrite
-		if plan, writes, err = planTiers(file, rows, seeded); err != nil {
+		if plan, writes, err = planTiers(file, rows, seeded, unreadable); err != nil {
 			return err
 		}
 		for _, write := range writes {
@@ -303,10 +317,10 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 
 // PlanTierSync is what SyncTiers would do now, writing nothing.
 func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) (TierSync, error) {
-	rows, seeded, err := tierState(ctx, l.db)
+	rows, seeded, unreadable, err := tierState(ctx, l.db)
 	if err != nil {
 		return TierSync{}, fmt.Errorf("ledger: plan tier sync: %w", err)
 	}
-	plan, _, err := planTiers(file, rows, seeded)
+	plan, _, err := planTiers(file, rows, seeded, unreadable)
 	return plan, err
 }

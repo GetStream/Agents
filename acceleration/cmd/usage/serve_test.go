@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -228,6 +229,71 @@ func (s *ServeSuite) TestEveryStartLogsTheTiersItKeepsAndTheFirstTheTiersItUpdat
 	s.Require().NoError(err)
 	s.True(found)
 	s.Equal(file.Tiers[1], tier)
+}
+
+// unreadableSeedAuditOfTheFirstTier seeds the tiers of tiers/dev.json, adds a seed audit of its first tier that does
+// not decode, and writes a tier file that flips both tiers' fail modes. It returns the ledger, the file and its path.
+func (s *ServeSuite) unreadableSeedAuditOfTheFirstTier() (*ledger.Ledger, *ledger.TierFile, string) {
+	opened, err := ledger.Open(ledger.Options{DSN: s.dsn})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = opened.Close() })
+	file, err := ledger.ReadTierFile("../../tiers/dev.json")
+	s.Require().NoError(err)
+	_, err = opened.SyncTiers(context.Background(), file, "v1")
+	s.Require().NoError(err)
+	_, err = opened.DB().NewInsert().Model(&ledger.ManageAudit{
+		Actor: "usage v1", Action: ledger.ActionSeedTier, Before: json.RawMessage(`{}`),
+		After: json.RawMessage(`{"name": "` + file.Tiers[0].Name + `", "fail_mode": 5}`),
+	}).Exec(context.Background())
+	s.Require().NoError(err)
+	changed := &ledger.TierFile{Tiers: slices.Clone(file.Tiers)}
+	for i := range changed.Tiers {
+		changed.Tiers[i].FailMode = usage.FailClosed
+		if file.Tiers[i].FailMode == usage.FailClosed {
+			changed.Tiers[i].FailMode = usage.FailOpen
+		}
+	}
+	data, err := json.Marshal(changed)
+	s.Require().NoError(err)
+	path := filepath.Join(s.T().TempDir(), "tiers.json")
+	s.Require().NoError(os.WriteFile(path, data, 0o600))
+	return opened, changed, path
+}
+
+func (s *ServeSuite) TestTiersSyncDryRunKeepsOnlyTheTierWhoseSeedRecordIsUnreadable() {
+	_, changed, path := s.unreadableSeedAuditOfTheFirstTier()
+	var out bytes.Buffer
+
+	err := tiers(context.Background(), []string{"sync", "--dry-run"},
+		environment("USAGE_POSTGRES_DSN="+s.dsn, "USAGE_TIERS_FILE="+path), &out)
+
+	s.Equal("the next start updates "+changed.Tiers[1].Name+" to the tier file (differs: fail_mode)\n"+
+		"the next start keeps "+changed.Tiers[0].Name+", since its seed record could not be read (updated_by: usage v1; differs: fail_mode)\n", out.String())
+	s.EqualError(err, "usage: the next start keeps tiers that differ from the tier file ("+changed.Tiers[0].Name+"). "+
+		"Set them through the management API, or change the tier file to match")
+}
+
+func (s *ServeSuite) TestTheStartLogsTheTierWhoseSeedRecordIsUnreadableAndSyncsTheRest() {
+	opened, changed, _ := s.unreadableSeedAuditOfTheFirstTier()
+	var logged bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+		if attr.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return attr
+	}}))
+	var wg sync.WaitGroup
+
+	seedTiers(context.Background(), opened, changed, logger, &wg)
+	wg.Wait()
+
+	s.Equal(`level=INFO msg="updated a tier to the tier file" tier=`+changed.Tiers[1].Name+` settings=[fail_mode]`+"\n"+
+		`level=WARN msg="kept a tier that differs from the tier file, since a start did not write it last" tier=`+changed.Tiers[0].Name+
+		` updated_by="usage v1" settings=[fail_mode] seed_record_unreadable=true`+"\n", logged.String())
+	tier, found, err := opened.Tier(context.Background(), changed.Tiers[1].Name)
+	s.Require().NoError(err)
+	s.True(found)
+	s.Equal(changed.Tiers[1], tier)
 }
 
 // freeAddress is a local address nothing listens on.
