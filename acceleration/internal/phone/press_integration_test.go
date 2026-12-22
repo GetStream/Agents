@@ -14,8 +14,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// The phone of a Twilio or sip_trunk leg is pressed at by Stream SIP, on its participant in
-// the Stream call: the one whose user session the leg holds, not another phone of the call.
+// Stream SIP presses on the participant whose user session the leg holds, not on another phone
+// of the call.
 func (s *OutcomeSuite) TestStreamSIPPressesOnThePhoneOfATwilioOrSIPTrunkLeg() {
 	for _, vendor := range []string{"twilio", SIPTrunkVendor} {
 		leg := s.pressLeg(vendor, 0, "phone-session-"+uuid.NewString())
@@ -115,12 +115,8 @@ func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
 	s.Empty(s.deployment.Presses())
 }
 
-// Stream's answer is read by its status and code, with the codes chat sends: a 400 with code
-// 147 (the phone cannot be reached) and a 429 (its queue is full) are worth sending again, a
-// 403 (the press is not on for the app, or not on the call's SFU yet) is a press this call
-// cannot have, and a 404 is a phone not in the call. A 400 with code 4 is digits Stream
-// refused, which the router checks first, so it is none of those. No error names the digits,
-// since they are often a PIN.
+// Stream's status and code decide the error, never its text: a 400 with code 147 and a 429 can
+// be sent again, a 403 is not configured for this call, a 404 is a phone not in the call.
 func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatusAndCode() {
 	for name, refusal := range map[string]struct {
 		refusal chattest.Refusal
@@ -182,8 +178,8 @@ func (s *OutcomeSuite) TestAPressOfMoreKeysThanStreamSIPTakesIsRefusedBeforeStre
 	s.Len(s.deployment.Presses(), 1)
 }
 
-// pressLeg opens an outbound leg of the suite's customer at vendor, in the Stream app app,
-// whose phone joined the call with the user session session; "" is a phone not joined yet.
+// pressLeg opens an outbound leg of vendor in the Stream app app; session is the phone's user
+// session, and "" means the phone has not joined.
 func (s *OutcomeSuite) pressLeg(vendor string, app int64, session string) store.CallLeg {
 	leg := store.CallLeg{
 		CustomerID: s.customer, StreamAppPK: app, CallType: "default", CallID: "call-" + uuid.NewString(),

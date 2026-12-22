@@ -75,8 +75,8 @@ func (s *SIPTrunkSuite) placed(customerID, vendorCallID string) {
 	s.Require().NoError(err)
 }
 
-// A call through the customer's own trunk is pressed at by Stream SIP, since the trunk has no
-// API to press with: the provider is never asked, so its phone must have joined the call.
+// Stream SIP presses digits on a trunk call because the trunk has no press API, so the phone
+// must have joined and the provider is never asked.
 func (s *SIPTrunkSuite) TestDigitsOnACallThroughATrunkAreNotForTheTrunkProvider() {
 	s.placed("acme", "call-1")
 

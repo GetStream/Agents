@@ -698,7 +698,7 @@ var (
 		Message: "another app has this phone number"}
 	errNumberNotAttached  = conflict("the phone number is not attached: attach it first")
 	errCallNotJoined      = conflict("the phone has not joined the call yet: press when the person answers")
-	errPressBusy          = unavailable("the call cannot take digits now: try again")
+	errPressBusy          = unavailable("the phone cannot take digits now: press them again later")
 	errNumberOnItsOwnCall = conflict("the phone number sends all its callers to one Stream call, where a session for each caller cannot start: attach the number again")
 	errTelephonySuspended = APIError{Type: ErrorTypePermission, Code: codeTelephonySuspended,
 		Message: "the telephony of this app is suspended: contact Stream support"}

@@ -50,8 +50,8 @@ var ErrCallNotFound = errors.New("phone: no such call")
 // no SIP participant to press digits on.
 var ErrNotJoined = errors.New("phone: the phone has not joined the call yet")
 
-// ErrPressBusy is a press Stream SIP cannot take now, for a while: the phone's participant
-// cannot be reached or has too many keys waiting. The same press can be sent again.
+// ErrPressBusy is a press Stream SIP cannot take right now (the phone's participant is
+// unreachable or has too many keys waiting), so the caller can send it again.
 var ErrPressBusy = errors.New("phone: the phone cannot take digits now")
 
 // ErrAddressRequired is a number the vendor sells only with a verified address, which is not

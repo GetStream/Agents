@@ -564,10 +564,8 @@ var finalStatuses = map[string]phone.CallResult{
 	"canceled":  phone.CallCanceled,
 }
 
-// SendDigits is not how digits are pressed on a Twilio leg: phone.Service has Stream SIP press
-// them on the leg's SIP side. Twilio has no action that presses digits on a leg that is
-// already busy: the only way is new TwiML, and replacing the <Dial> that holds the agent on
-// the call drops the agent.
+// SendDigits is never called for a press: Twilio can press on a bridged leg only by replacing
+// the <Dial> that holds the agent, which drops the agent, so phone.Service has Stream SIP press.
 func (p *Provider) SendDigits(context.Context, string, string) error {
 	return stack.Wrap(fmt.Errorf("%w: digits on a twilio leg are pressed by stream sip", phone.ErrNotImplemented))
 }

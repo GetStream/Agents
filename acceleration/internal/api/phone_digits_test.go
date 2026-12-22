@@ -159,8 +159,8 @@ func (s *PhoneDigitsSuite) TestDigitsOnAnUnknownCallAreNotFoundAndNeverSent() {
 	s.Empty(s.sentFor(vendorCallID))
 }
 
-// A Twilio leg is pressed at on its phone's participant in the Stream call, so a press while
-// the phone has not joined yet is a 409 the caller can try again after the answer.
+// A Twilio leg is pressed on its phone's participant in the Stream call, so a press before the
+// phone joins is a 409 the caller can retry after the answer.
 func (s *PhoneDigitsSuite) TestAPressBeforeThePhoneJoinedIsAConflict() {
 	vendorCallID := "CA" + s.utils.uuid()
 	_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
@@ -177,9 +177,8 @@ func (s *PhoneDigitsSuite) TestAPressBeforeThePhoneJoinedIsAConflict() {
 	s.Contains(payload, "has not joined the call yet")
 }
 
-// Stream SIP refusing a press for now (the phone cannot be reached, code 147, or too many keys wait) is a
-// 503 the caller can send again, and a 403 (the press is not on for this call) is not
-// configured. Neither answer names the digits.
+// A 503 means Stream SIP cannot take the press now (the phone is unreachable, code 147, or too
+// many keys wait), so the caller can send it again; a 403 is not configured.
 func (s *PhoneDigitsSuite) TestStreamSIPRefusingAPressIsAnsweredByWhatTheCallerCanDo() {
 	for name, want := range map[string]struct {
 		refusal chattest.Refusal

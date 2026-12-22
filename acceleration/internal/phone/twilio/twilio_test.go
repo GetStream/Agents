@@ -939,8 +939,8 @@ func (s *TwilioSuite) TestRingingForLongerThanTwilioAllowsIsRefusedBeforeItIsAsk
 }
 
 func (s *TwilioSuite) TestTwilioIsNotAskedToPressDigits() {
-	// The only way to make tones at Twilio is to replace the TwiML the leg is running,
-	// which is the <Dial> holding the agent on the call, so Stream SIP presses them instead.
+	// Stream SIP presses the digits, because Twilio can make tones only by replacing the
+	// leg's <Dial>, which drops the agent.
 	err := s.provider.SendDigits(s.ctx, "CA1", "1")
 
 	s.ErrorIs(err, phone.ErrNotImplemented)

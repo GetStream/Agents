@@ -471,13 +471,8 @@ type SIPPress struct {
 // reached now. Stream's 400 with any other code is a request the router got wrong.
 const sipParticipantNotReachable = 147
 
-// PressSIP has Stream SIP press digits on the phone side of a SIP participant. Stream answers
-// when it has handed the digits to the SIP node, before they are played.
-//
-// Stream's answer is read by its status and code, never its text: a participant that is not
-// in the call, or not SIP, is ErrCallNotFound; one that cannot be reached now (a 400 with
-// sipParticipantNotReachable) or whose queue is full (429) is ErrPressBusy; and the press
-// turned off for the app or not on the call's SFU yet (403) is ErrNotImplemented.
+// PressSIP has Stream SIP press digits on a SIP participant; the error comes from the status
+// and code of Stream's answer, never its text.
 func (s *Stream) PressSIP(ctx context.Context, callType, callID string, press SIPPress) error {
 	var answer struct{}
 	_, err := getstream.MakeRequest[SIPPress, struct{}](s.client.Client, ctx, http.MethodPost,

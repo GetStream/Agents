@@ -2711,17 +2711,10 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 	return placed, nil
 }
 
-// SendDigits presses digits on a call this service placed, which is how an agent answers a
-// menu it has reached.
-//
-// The call is named by the id its vendor gave when it was dialled. An inbound call has no
-// such id here, because it arrived at Stream rather than being made from this service, so
-// only calls placed from here can be pressed at. The vendor accounts are shared, so a call
-// customerID did not place is ErrCallNotFound, as one nobody placed is. An empty vendor means
-// the vendor of the leg.
-//
-// A leg of a vendor in pressedBySIP is pressed by Stream SIP, on the phone's participant in
-// the Stream call; the others by their vendor.
+// SendDigits presses digits on a call this service placed, so an agent can answer a menu. A
+// call customerID did not place is ErrCallNotFound, because the vendor accounts are shared; an
+// empty vendor means the leg's vendor. A leg of a vendor in pressedBySIP is pressed by Stream
+// SIP, the others by their vendor.
 func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCallID, digits string) error {
 	if vendorCallID == "" {
 		return stack.Wrap(Invalid(errors.New("vendor_call_id must not be empty")))
@@ -2749,9 +2742,8 @@ func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCall
 	return provider.SendDigits(ctx, vendorCallID, digits)
 }
 
-// pressedBySIP are the vendors whose legs Stream SIP presses digits on, as RFC 4733 events on
-// the leg's SIP side: Twilio has no action that presses on a leg already bridged, and a
-// customer's own trunk has no vendor API at all.
+// pressedBySIP are the vendors whose legs Stream SIP presses, because Twilio cannot press on a
+// bridged leg and a customer's own trunk has no vendor API.
 var pressedBySIP = map[string]bool{"twilio": true, SIPTrunkVendor: true}
 
 // mostSIPKeys is the most keys and pauses Stream SIP takes in one press.
@@ -2760,7 +2752,7 @@ const mostSIPKeys = 64
 // pressSIP has Stream SIP press digits on the phone of leg.
 func (s *Service) pressSIP(ctx context.Context, leg store.CallLeg, digits string) error {
 	if len(digits) > mostSIPKeys {
-		return stack.Wrap(Invalid(fmt.Errorf("digits must have %d keys or fewer", mostSIPKeys)))
+		return stack.Wrap(Invalid(fmt.Errorf("digits must have %d keys or fewer: press the rest in a second request", mostSIPKeys)))
 	}
 	if leg.ParticipantSession == "" {
 		return stack.Wrap(ErrNotJoined)
