@@ -929,6 +929,8 @@ func (s *Session) Respond(ctx context.Context, text string, images []llm.ImagePa
 	defer s.unclaim()
 	turnID, err := s.current().RespondTo(ctx, text, images, asked)
 	if err != nil {
+		// The claim goes before the cancel, so a turn the agent starts meanwhile cannot take it.
+		s.unclaim()
 		if s.persisted != nil && s.spec.Text {
 			s.persisted.Cancel()
 		}
@@ -1114,6 +1116,8 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 	defer s.unclaim()
 	turnID, err := s.current().RespondTo(ctx, told, images, asked)
 	if err != nil {
+		// The claim goes before the cancel, so a turn the agent starts meanwhile cannot take it.
+		s.unclaim()
 		s.persisted.Cancel()
 		return receipt, "", stack.Wrap(err)
 	}

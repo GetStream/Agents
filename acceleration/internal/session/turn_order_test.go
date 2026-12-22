@@ -1,16 +1,19 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -412,13 +415,90 @@ func (s *SessionSuite) TestAQuestionTheModelRefusedLeavesNoClaimForTheAgentsNext
 
 	_, err := running.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}, options.LLM{})
 	s.Require().ErrorIs(err, agent.ErrCannotSeeImages)
-	running.record(agent.Responding{TurnID: "agent-own-turn"})
+	running.record(agent.Responding{TurnID: agentsOwnTurn})
 
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
 	s.Require().Len(recorder.responses, 1)
 	s.Empty(recorder.responses[0].QuestionResponseID, "the agent's own turn asked no question")
 	s.holdsNothingAfterTheCaller(running)
+}
+
+// agentsOwnTurn is a turn the agent starts by itself, with no caller asking for it.
+const agentsOwnTurn = "agent-own-turn"
+
+// turnWhileCancelling has the agent start a turn of its own while the conversation cancels a
+// reply that never started. A claim its caller still held then would be taken by that turn.
+type turnWhileCancelling struct {
+	session *Session
+	started atomic.Bool
+}
+
+func (t *turnWhileCancelling) Publish(event Event) {
+	if update, ok := event.(persistent.Updated); ok && update.Message.State == "cancelled" && t.started.CompareAndSwap(false, true) {
+		t.session.record(agent.Responding{TurnID: agentsOwnTurn})
+	}
+}
+
+// startsATurnWhenCancelled has the next session manager opens start a turn of the agent's own
+// when its conversation cancels a reply.
+func startsATurnWhenCancelled(manager *Manager) *turnWhileCancelling {
+	hook := &turnWhileCancelling{}
+	manager.options.AgentLog = func(created *Session) publish.Publisher[Event] {
+		hook.session = created
+		return hook
+	}
+	return hook
+}
+
+// withNoRoomForItsFile brings a file larger than a conversation has room for, so the agent
+// refuses the turn after its caller claimed a response.
+func withNoRoomForItsFile(ctx context.Context) context.Context {
+	return agent.WithDocument(ctx, agent.Document{ID: "manual", Name: "manual.txt", Text: strings.Repeat("a", agent.MaxDocumentRunes+1)})
+}
+
+// agentsOwnRow is the row of the turn the agent started by itself.
+func agentsOwnRow(recorder *orderedRecorder) store.AgentResponse {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	for _, row := range recorder.responses {
+		if row.Said == "" {
+			return row
+		}
+	}
+	return store.AgentResponse{}
+}
+
+func (s *SessionSuite) TestATurnTheAgentStartsWhileARefusedQuestionIsCancelledTakesNoClaim() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	cancelling := startsATurnWhenCancelled(s.manager)
+	running := s.textSession(true)
+
+	_, err := running.Respond(withNoRoomForItsFile(s.ctx), "What does the manual say?", nil, options.LLM{})
+
+	s.Require().ErrorIs(err, agent.ErrNoRoomForDocument)
+	s.Require().True(cancelling.started.Load(), "the agent should have started its turn while the question was cancelled")
+	own := agentsOwnRow(recorder)
+	s.Require().NotEmpty(own.ID, "the agent's own turn should have a row")
+	s.Empty(own.QuestionResponseID, "the agent's own turn asked no question")
+}
+
+func (s *SessionSuite) TestATurnTheAgentStartsWhileARefusedCommandIsCancelledTakesNoClaim() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	cancelling := startsATurnWhenCancelled(s.manager)
+	running := s.commands()
+
+	_, _, err := running.RespondCommand(withNoRoomForItsFile(s.ctx), "command-a", "What does the manual say?", "", nil, options.LLM{})
+
+	s.Require().ErrorIs(err, agent.ErrNoRoomForDocument)
+	s.Require().True(cancelling.started.Load(), "the agent should have started its turn while the command was cancelled")
+	own := agentsOwnRow(recorder)
+	s.Require().NotEmpty(own.ID, "the agent's own turn should have a row")
+	s.Empty(own.QuestionResponseID, "the agent's own turn asked no question")
 }
 
 func (s *SessionSuite) TestRespondKeepsNoClaimAndNoEndedTurnsOnceItReturned() {

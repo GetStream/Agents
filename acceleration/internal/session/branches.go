@@ -399,6 +399,8 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	defer s.unclaim()
 	turnID, err := s.current().RespondTo(ctx, prompt, images, asked)
 	if err != nil {
+		// The claim goes before the cancel, so a turn the agent starts meanwhile cannot take it.
+		s.unclaim()
 		s.persisted.Cancel()
 		return branched, stack.Wrap(err)
 	}
