@@ -75,10 +75,11 @@ func (s *ProxySuite) goAwayOrigin() *goAwayOrigin {
 					return
 				}
 				var carried sync.Once
-				server.ServeConn(conn, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					carried.Do(func() { origin.carried.Add(1) })
 					handler(w, r)
-				})})
+				})
+				server.ServeConn(conn, &http2.ServeConnOpts{Handler: counted})
 			}()
 		}
 	}()
@@ -186,7 +187,8 @@ func (s *ProxySuite) TestARequestAnHTTP2HostLeftUnprocessedIsSentAgain() {
 				s.Equal(http.StatusOK, response.StatusCode, what)
 				s.Equal("processed", answer, what)
 				s.Equal([]string{digest([]byte(body))}, origin.processed(), what)
-				// Go's transport can open a connection that it closes unused, so this counts the connections a request came on.
+				// Go's transport can open a connection that it closes unused, so this counts the connections a
+				// request came on.
 				s.Equal(int32(2), origin.carried.Load(), what)
 				s.Zero(dialed.Load(), "%s: the proxy dialed the host outside its transport", what)
 			}
