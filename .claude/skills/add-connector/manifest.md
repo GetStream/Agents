@@ -128,8 +128,8 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
   left out when the connection is read, so its next consent works.
 - **To approve a provider's edit of a tool**, add its new digest to the tool's `approved_digests`
   under `tool_sources[].tools[]`, in a new revision. Such a rule needs no `needs_scopes`. Only a
-  tool of the `mcp` source can be approved, and `Validate` refuses a name that an `http` source of
-  the manifest defines. Take the digest from `schema_digest` in `listConnectionTools`
+  tool of the first `mcp` source can be approved: `Validate` refuses a name that an `http` source of
+  the manifest defines, and `approved_digests` or `masked_captures` on any other source. Take the digest from `schema_digest` in `listConnectionTools`
   (`GET /v1/agents/connections/{id}/tools`) of a connection that validated after the change.
   A tool whose description holds a value that `masked_captures` names (Slack's `user_id`) is
   different, since that `schema_digest` holds the user's id. The router logs the digest to approve,
@@ -137,7 +137,8 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
   as `name=digest`. Copy it from there, and never compute it by hand.
 - **An approval reaches every connection, and only the pins.** Every connection reads the latest
   revision, so none needs a reconnect and none shows `outdated`. A session that pinned the tool
-  uses it. A session whose agent config fixes the tool's digest still leaves it out, until its
+  uses it, unless the pin is a tool that a source of the connection lists: then the session offers
+  that tool, and an approval of an mcp tool never offers an http tool of the same name. A session whose agent config fixes the tool's digest still leaves it out, until its
   admin saves the config again. To withdraw the approval, remove the digest in a new revision: a
   session opened after it leaves the tool out again, and a session already open keeps the tool
   (`providers/AGENTS.md`).
