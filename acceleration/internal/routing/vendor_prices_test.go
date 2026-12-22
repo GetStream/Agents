@@ -159,6 +159,20 @@ func (s *RoutingSuite) TestGPT56SolIsPricedAtItsPromotion() {
 	s.EqualValues(212, vendorCost(list, LLM, sol, plain))
 }
 
+func (s *RoutingSuite) TestSonnet56CostsWhatAnthropicBills() {
+	sonnet, list := s.builtIn(LLM, "anthropic/claude-sonnet-5-6")
+	turn := Stat{
+		Usage: Usage{InputTokens: 4_000_000, CachedInputTokens: 1_000_000, OutputTokens: 1_000_000},
+		Meters: pricing.Quantities{
+			pricing.CacheWriteInputTokens:   1_000_000,
+			pricing.CacheWrite1hInputTokens: 1_000_000,
+		},
+	}
+
+	s.EqualValues(18_600_000, vendorCost(list, LLM, sonnet, turn),
+		"$2 fresh input, $0.10 cached, $2.50 five-minute writes, $4 one-hour writes and $10 output per 1M tokens")
+}
+
 func (s *RoutingSuite) TestGrokAndHaikuLongPromptsArePricedAtTheirTiers() {
 	grok, list := s.builtIn(LLM, "xai/grok-4.7")
 	haiku, _ := s.builtIn(LLM, "anthropic/claude-haiku-5-5")

@@ -250,11 +250,28 @@ func (s *AnthropicSuite) TestXhighGoesOutOnSonnet55() {
 func (s *AnthropicSuite) TestEffortLevelsFollowTheModel() {
 	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-opus-5-5"))
 	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-fable-5-2"))
+	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-sonnet-5-6"))
 	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-opus-4-7-20260416"))
 	s.Equal([]string{"low", "medium", "high", "max"}, efforts("claude-sonnet-4-6"))
 	s.Equal([]string{"low", "medium", "high"}, efforts("claude-opus-4-5-20251101"))
 	s.Equal([]string{"low", "medium", "high"}, efforts("claude-haiku-4-5"))
 	s.Nil(efforts("gpt-5"))
+}
+
+// Sonnet 5.6 takes xhigh effort and holds an answer to a JSON Schema, as the models after
+// Claude 5.5 do.
+func (s *AnthropicSuite) TestSonnet56TakesXhighAndASchema() {
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-6"}), llm.ResponseParams{
+		Input:     []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Reasoning: llm.ReasoningParams{Effort: "xhigh"},
+		Text:      llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+	})
+	s.Require().NoError(err)
+
+	s.Equal(map[string]any{
+		"effort": "xhigh",
+		"format": map[string]any{"type": "json_schema", "schema": ruling.Schema},
+	}, s.sent()[0].body["output_config"])
 }
 
 // The models Anthropic answers tool_choice any or tool with a 400, checked live, dated or not.
