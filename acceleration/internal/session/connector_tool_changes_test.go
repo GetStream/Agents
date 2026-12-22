@@ -17,20 +17,26 @@ import (
 // read what the changed-tool alert holds for that connector. The session itself offers what it
 // offers on base: the tests beside them in this suite pin that for a custom connector.
 
-func (s *AttachConnectorsSuite) TestANamedGrantWhoseToolChangedSinceItsPinIsCounted() {
+// TestEachNamedGrantWhoseToolChangedSinceItsPinIsCounted: the provider changed whoami and secret
+// since the session pinned them, so each is its own alert, once.
+func (s *AttachConnectorsSuite) TestEachNamedGrantWhoseToolChangedSinceItsPinIsCounted() {
 	s.builtIn()
 	alice := s.connection("alice", "primary")
-	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret", "slow"))), "alice", map[string]string{"crm": alice})
 	_, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
 	s.provider.redescribe("primary", "Says which account this is, and now something else too.")
+	s.provider.addTool("primary", "secret", "Reads the secret, and now something else too.")
 
 	_, tools, unavailable, err := s.attach(spec)
 
 	s.Require().NoError(err)
-	s.Equal([]string{"crm__secret"}, names(tools))
+	s.Equal([]string{"crm__slow"}, names(tools))
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
-	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.connectorID))
+	s.Equal(map[string]map[string]any{
+		s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0},
+		s.connectorID + "/secret": {"value": 1.0, "increase": 1.0},
+	}, toolchangestest.Held(s.connectorID))
 }
 
 func (s *AttachConnectorsSuite) TestAPatternMatchedToolChangedSinceItsPinIsCounted() {
@@ -121,14 +127,17 @@ func (s *AttachConnectorsSuite) TestAChangedToolOfABuiltInWhoseServerTheConnecti
 	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
-// TestAGrantedToolTheProviderDoesNotListIsNotCounted: the provider dropped gone or never had it,
-// so there is no change to review.
+// TestAGrantedToolTheProviderDoesNotListIsNotCounted: the session pinned whoami, and then the
+// provider dropped it, so there is no change to review.
 func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderDoesNotListIsNotCounted() {
 	s.builtIn()
-	binding := s.fixed("crm", s.connection("", "primary"), "secret")
-	binding.Tools = append(binding.Tools, store.ToolGrant{Name: "gone", SchemaDigest: staleDigest})
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.provider.servers["primary"].RemoveTools("whoami")
 
-	_, tools, _, err := s.attach(s.spec(s.config(binding), "", nil))
+	_, tools, _, err := s.attach(spec)
 
 	s.Require().NoError(err)
 	s.Equal([]string{"crm__secret"}, names(tools))
