@@ -427,9 +427,10 @@ func (s *SessionSuite) TestAQuestionTheModelRefusedLeavesNoClaimForTheAgentsNext
 	running.record(agent.Responding{TurnID: agentsOwnTurn})
 
 	recorder.mu.Lock()
-	defer recorder.mu.Unlock()
-	s.Require().Len(recorder.responses, 1)
-	s.Empty(recorder.responses[0].QuestionResponseID, "the agent's own turn asked no question")
+	responses := append([]store.AgentResponse(nil), recorder.responses...)
+	recorder.mu.Unlock()
+	s.Require().Len(responses, 1)
+	s.Empty(responses[0].QuestionResponseID, "the agent's own turn asked no question")
 	s.holdsNothingAfterTheCaller(running)
 }
 
