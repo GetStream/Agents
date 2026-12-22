@@ -204,7 +204,6 @@ func differingSettings(a, b usage.Tier) ([]string, error) {
 // a value is in the list, so their order is sorted away. A max_request_cost_micros or a spend hard limit of 0 is left
 // out, since every reader of them takes 0 as no limit.
 func compared(limits usage.Limits) usage.Limits {
-	limits = limits.Compact()
 	if cost := limits.MaxRequestCostMicros; cost != nil && *cost == 0 {
 		limits.MaxRequestCostMicros = nil
 	}
@@ -218,7 +217,7 @@ func compared(limits usage.Limits) usage.Limits {
 		channels[name] = channel
 	}
 	limits.Channels = channels
-	return limits.Compact()
+	return limits
 }
 
 // unlessZero is the amount, or nil when it is 0.
