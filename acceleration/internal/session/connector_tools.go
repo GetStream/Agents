@@ -544,8 +544,8 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	}
 	if len(changed) > 0 {
 		m.logger.Warn("a granted tool is not offered: the connection no longer lists it with the schema it was "+
-			"granted against or pinned at, and approving it (POST .../tools/approve), a reconnect or a config "+
-			"saved at its new schema gives it back", "connector", binding.Name, "connection", connection.ID, "tools", changed)
+			"granted against or pinned at, and approving it (POST .../tools/approve), a reconnect, Stream approving the new schema "+
+			"of a pinned tool in the manifest, or a config saved at its new schema gives it back", "connector", binding.Name, "connection", connection.ID, "tools", changed)
 	}
 	if reason, err := m.sandboxGrant(ctx, binding, connection, manifest, scheme, d); err != nil || reason != "" || (len(patternMiss) == 0 && len(changed) == 0) {
 		return reason, err
@@ -754,7 +754,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 	}
 	if len(missed) > 0 {
 		m.logger.Warn("a tool a pattern matches is not offered: the connection no longer lists it with the "+
-			"schema it was pinned at, validate reports it as needs_reapproval, and approving it (POST .../tools/approve) or a reconnect gives it back",
+			"schema it was pinned at, validate reports it as needs_reapproval, and approving it (POST .../tools/approve), a reconnect or Stream approving the new schema in the manifest gives it back",
 			"connector", binding.Name, "connection", connection.ID, "tools", missed)
 	}
 	return grants, missed, "", nil

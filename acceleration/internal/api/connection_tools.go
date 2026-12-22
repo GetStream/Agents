@@ -134,6 +134,7 @@ func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
 			"With needs_scopes, the grant does not have all the scopes that the tools need: missing_scopes has them. "+
 			"With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool "+
 			"until you approve it again: changed_tools has the tools. "+
+			"A tool of a built-in connector that Stream approved at its new schema is not one of them. "+
 			"With failed, the router could not list the tools, or the provider refused a consent "+
 			"(code connector_consent_refused): error has the reason.",
 		validationConnected, validationPending, validationNeedsReauthorization, validationNeedsScopes,
@@ -162,7 +163,7 @@ type ConnectionValidation struct {
 	Status        ConnectionValidationStatus `json:"status"`
 	Code          string                     `json:"code,omitempty" doc:"The code for a status other than connected. With needs_scopes, the code is connector_scope_required. With needs_reapproval, the code is connector_tool_schema_changed. With needs_reauthorization, the code is connector_credential_rejected for a bearer, api_key or none connection: save the credentials again with PUT .../credentials."`
 	MissingScopes []string                   `json:"missing_scopes,omitempty" doc:"The scopes that the checked tools need and that the grant does not have, sorted. Only with needs_scopes."`
-	ChangedTools  []string                   `json:"changed_tools,omitempty" doc:"The names of the pinned tools whose schema at the provider changed, sorted. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions."`
+	ChangedTools  []string                   `json:"changed_tools,omitempty" doc:"The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions."`
 	Error         string                     `json:"error,omitempty" doc:"The reason for a status other than connected, for a person to read."`
 	ToolsDigest   string                     `json:"tools_digest,omitempty" doc:"The digest of the tool list in GET .../tools. It is absent if the validate did not list the tools."`
 	CheckedAt     *time.Time                 `json:"checked_at,omitempty" doc:"The time when the router listed the tools. It is absent if the validate did not list the tools."`
@@ -182,7 +183,7 @@ type ConnectionTool struct {
 	Name         string         `json:"name" doc:"The name of the tool at the provider. An agent config grants the tool by this name."`
 	Description  string         `json:"description"`
 	InputSchema  map[string]any `json:"input_schema" doc:"The JSON Schema of the arguments."`
-	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again."`
+	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again. For a tool of a built-in connector, Stream may have approved the new digest already. Then sessions keep using the tool and you do not approve it. That does not apply to a digest that an agent config sets: save the config again with the new digest."`
 	NeedsScopes  []string       `json:"needs_scopes,omitempty" doc:"The scopes that the connector declares for a call of the tool."`
 	ReadOnly     bool           `json:"read_only" doc:"If true, the tool only reads data on the latest revision of the connector. For an HTTP tool, it also only reads on the connection's revision at this digest. For an MCP tool, it also only reads on the connection's revision if a later revision changes fields that the connection uses. Beside a sensitive connector, an agent config accepts such a tool without require_approval by name for MCP, or at the latest revision's schema_digest for HTTP."`
 }
@@ -248,6 +249,8 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"If scopes are missing, the status is needs_scopes. " +
 			"The router also compares the pinned tools with the list. If a tool has a different schema, the status is " +
 			"needs_reapproval, and sessions do not use the tool. If both occur, the status is needs_scopes. " +
+			"A tool of a built-in connector that Stream approved at the schema listed now is no change: " +
+			"sessions use it, and it is not in changed_tools. " +
 			"A pinned tool that the provider does not list now is not in changed_tools. " +
 			"If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. " +
 			"A validate does not pin tools again: use POST .../tools/approve. " +
