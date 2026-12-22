@@ -263,6 +263,20 @@ func (s *LedgerSuite) TestATierTheStartUpdatedFollowsTheNextFileChangeToo() {
 	s.Equal(third.Tiers[1], s.tierRow("tier-a").Contract())
 }
 
+func (s *LedgerSuite) TestSyncTiersFailsOnASeedAuditItCannotRead() {
+	file := s.seedDevTiers()
+	_, err := s.ledger.DB().NewInsert().Model(&ledger.ManageAudit{
+		Actor: "usage v1", Action: ledger.ActionSeedTier, Before: json.RawMessage(`{}`), After: json.RawMessage(`{"name": 5}`),
+	}).Exec(s.ctx)
+	s.Require().NoError(err)
+
+	_, err = s.ledger.SyncTiers(s.ctx, file, "v2")
+
+	s.Require().ErrorContains(err, "ledger: sync tiers: audit ")
+	_, err = s.ledger.PlanTierSync(s.ctx, file)
+	s.Require().ErrorContains(err, "ledger: plan tier sync: audit ")
+}
+
 // TestAStaffEditInFlightIsNotUndoneByTheStart holds a person's tier write open, as SetTier makes it under the tier
 // lock, while a start syncs a file that changes the same tier.
 func (s *LedgerSuite) TestAStaffEditInFlightIsNotUndoneByTheStart() {

@@ -144,11 +144,20 @@ func (s *TierPlanSuite) TestARowSomeoneElseSetToTheFileIsTakenBack() {
 	// A start's updated_by on values that no seed_tier audit recorded: an edit made in the database.
 	editedRow := row(defaultTier, "usage v1")
 	audited := row(usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen}, "usage v1")
+	// The row lists the countries in another order than the file, which the comparison ignores.
+	stored := usage.Tier{Name: "tier-c", FailMode: usage.FailOpen, Limits: usage.Limits{
+		Channels: map[string]usage.ChannelLimits{"sms": {Countries: []string{"IT", "NL"}}},
+	}}
+	file := usage.Tier{Name: "tier-c", FailMode: usage.FailOpen, Limits: usage.Limits{
+		Channels: map[string]usage.ChannelLimits{"sms": {Countries: []string{"NL", "IT"}}},
+	}}
+	reordered := row(stored, "staff-1")
 
-	plan, writes := s.planSeeded([]usage.Tier{tierA, defaultTier}, []Tier{staffRow, editedRow}, map[string]Tier{usage.DefaultTier: audited})
+	plan, writes := s.planSeeded([]usage.Tier{tierA, defaultTier, file}, []Tier{staffRow, editedRow, reordered},
+		map[string]Tier{usage.DefaultTier: audited})
 
-	s.Equal(TierSync{TakenBack: []string{"tier-a", "default"}}, plan)
-	s.Equal([]tierWrite{{tier: tierA, before: &staffRow}, {tier: defaultTier, before: &editedRow}}, writes,
+	s.Equal(TierSync{TakenBack: []string{"tier-a", "default", "tier-c"}}, plan)
+	s.Equal([]tierWrite{{tier: tierA, before: &staffRow}, {tier: defaultTier, before: &editedRow}, {tier: stored, before: &reordered}}, writes,
 		"taking a row back writes the values it holds")
 }
 
