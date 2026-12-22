@@ -865,6 +865,28 @@ func (s *AgentSuite) TestANativeModelIsNotToldTheResultWhileTheCallerTalksOrWait
 	})
 }
 
+func (s *AgentSuite) TestANativeModelIsNotToldTheResultBeforeItAnswersACallerWhoTalkedOverIt() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		model.takesBack("call-1")
+		time.Sleep(arrivalTimeout - time.Second)
+		model.emitter.Send(sts.ResponseStarted{ResponseID: "r3", Generation: 3})
+		time.Sleep(5 * time.Second)
+		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
+		model.emitter.Send(sts.SpeechStopped{Participant: alice, At: time.Now()})
+		model.emitter.Send(sts.ResponseComplete{ResponseID: "r3", Generation: 3})
+		time.Sleep(time.Second)
+		prompts, _, _ := model.told()
+		s.Empty(prompts, "the result was prompted before the caller was answered")
+
+		model.replies()
+		time.Sleep(time.Second)
+
+		prompts, _, _ = model.told()
+		s.Len(prompts, 1, "the model was never told that nobody answered")
+	})
+}
+
 func (s *AgentSuite) TestANativeToolUpdateWaitsWhileTheCallerTalksOrWaits() {
 	s.onFakeClock(func() {
 		model := s.ringsNative()
@@ -881,6 +903,8 @@ func (s *AgentSuite) TestANativeToolUpdateWaitsWhileTheCallerTalksOrWaits() {
 		s.agent.mu.Unlock()
 		s.Equal(1, updates(), "the update was said over the caller")
 
+		// Between two ticks, so none falls in the moment the stop is taken in.
+		time.Sleep(presenceTick / 2)
 		model.emitter.Send(sts.SpeechStopped{Participant: alice, At: time.Now()})
 		s.Equal(1, updates(), "the update was said before the caller was answered")
 

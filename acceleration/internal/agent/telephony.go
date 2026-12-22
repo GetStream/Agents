@@ -969,7 +969,8 @@ func (a *Agent) promptLate(call llm.ToolCall, result string) {
 			return
 		}
 		a.mu.Lock()
-		free := !a.callerHasFloorLocked() && !a.switching.Load()
+		// waitingSince is set a moment after the caller stops. nativeAnswerDue covers that gap.
+		free := !a.callerHasFloorLocked() && !a.nativeAnswerDue && !a.switching.Load()
 		a.mu.Unlock()
 		if free {
 			break
