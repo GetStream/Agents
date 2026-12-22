@@ -9881,9 +9881,5 @@ func (s *AgentSuite) TestWordsPutAfterAFailoverCarryTheirFloorChecks() {
 	s.transcriberRefuses()
 	line.sayPaced(260, false, 0)
 
-	s.eventually(func() bool {
-		s.agent.audioFloor.mu.Lock()
-		defer s.agent.audioFloor.mu.Unlock()
-		return len(s.agent.audioFloor.held[participant.ID]) == 0
-	}, "the words' checks joined no turn")
+	s.eventually(func() bool { return s.heldChecksOf(participant.ID) == 0 }, "the words' checks joined no turn")
 }

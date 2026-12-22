@@ -118,7 +118,7 @@ func TestATurnHearsItsParticipant(t *testing.T) {
 // their words still waiting. One who comes back is heard afresh.
 func TestADepartedParticipantIsLetGoOf(t *testing.T) {
 	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
-	frame := InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}
+	frame := frameOf("p")
 	v.heard(frame, 0)
 	v.heard(frame, 0)
 	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Bye."})
@@ -145,21 +145,18 @@ func TestADepartedParticipantIsLetGoOf(t *testing.T) {
 // who came back.
 func TestAFrameLetThroughBeforeALeaveIsNotKept(t *testing.T) {
 	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
-	frame := func(participant string) InboundAudio {
-		return InboundAudio{Participant: stt.Participant{ID: participant}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}
-	}
 	before, other := v.leaves("p"), v.leaves("q")
 
 	v.forget("p")
-	v.heard(frame("p"), before)
-	v.heard(frame("q"), other)
+	v.heard(frameOf("p"), before)
+	v.heard(frameOf("q"), other)
 	v.mu.Lock()
 	_, kept := v.streams["p"]
 	v.mu.Unlock()
 	require.False(t, kept, "a participant who left is kept")
 	require.EqualValues(t, 1, streamOf(v, "q").Frames(), "another participant's frame was dropped")
 
-	v.heard(frame("p"), v.leaves("p"))
+	v.heard(frameOf("p"), v.leaves("p"))
 	require.EqualValues(t, 1, streamOf(v, "p").Frames(), "a participant who came back is not heard")
 }
 
@@ -167,7 +164,7 @@ func TestAFrameLetThroughBeforeALeaveIsNotKept(t *testing.T) {
 // turn, as before the leave.
 func TestAPauseCheckAfterALeaveStillDecidesTheLastTurn(t *testing.T) {
 	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
-	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}, 0)
+	v.heard(frameOf("p"), 0)
 	v.forget("p")
 	v.floorChecked(audiofloor.Checked{Participant: "p", Utterance: 1, Source: 1, At: time.Now()})
 	ruling := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
@@ -179,6 +176,11 @@ func TestAPauseCheckAfterALeaveStillDecidesTheLastTurn(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ruling, got, "the last turn is not decided by its pause check's ruling")
 	require.Len(t, v.take("t1"), 1, "the last utterance's check did not join its turn")
+}
+
+// frameOf is 20 ms of a participant's audio at the rate the model hears.
+func frameOf(participant string) InboundAudio {
+	return InboundAudio{Participant: stt.Participant{ID: participant}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}
 }
 
 // streamOf is a participant's stream, opened if they have none.
@@ -194,7 +196,7 @@ func TestOnly16kMonoIsKept(t *testing.T) {
 	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 960), SampleRate: 48000, Channels: 1}}, 0)
 	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 640), SampleRate: 16000, Channels: 2}}, 0)
 	require.Zero(t, streamOf(v, "p").Frames())
-	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}, 0)
+	v.heard(frameOf("p"), 0)
 	require.EqualValues(t, 1, streamOf(v, "p").Frames())
 }
 
@@ -218,7 +220,7 @@ func TestAPauseChecksRulingIsTheFlowControllers(t *testing.T) {
 	require.True(t, v.asksOnPauses())
 	ruling := harness.Decided{Disposition: harness.Ignore, Floor: harness.Continue}
 	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ruling, Ended: true}, Words: "Uh huh."})
-	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}, 0)
+	v.heard(frameOf("p"), 0)
 
 	other := harness.FlowTurn{ID: "c0", Text: "Uh huh.", Speaking: true}
 	v.listen(&other, "p", other.Text, 0, false, nil)
@@ -272,7 +274,7 @@ func TestARulingOverTheAgentStandsOnceItIsQuiet(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	v := newAudioFloor(audiofloor.New(srv.URL, audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
-	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}, 0)
+	v.heard(frameOf("p"), 0)
 	over := harness.Decided{Disposition: harness.Respond, Floor: harness.Stop}
 	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: over, Ended: true}, Words: "No, Porto.", Speaking: true})
 
@@ -339,7 +341,7 @@ func TestAPauseChecksRulingIsKeptWithoutTheAgentsEcho(t *testing.T) {
 			left, echo := a.withoutEcho(heard)
 			require.Equal(t, c.echo, echo)
 			require.Equal(t, c.left, left, "what the conversation sees of the final")
-			v.heard(InboundAudio{Participant: participant, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}, 0)
+			v.heard(frameOf(participant.ID), 0)
 			turn := harness.FlowTurn{ID: "c1", Text: left, Speaking: true}
 			v.listen(&turn, "p", turn.Text, 0, false, nil)
 			got, err := v.acting().Hear(context.Background(), turn)
