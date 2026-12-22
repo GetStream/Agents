@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -341,10 +343,7 @@ func (s *SessionSuite) TestAQuestionWithoutACommandIsRecordedOnTheResponseItClai
 	s.persists()
 	recorder := newOrderedRecorder(false)
 	s.manager.records = recorder
-	running, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true,
-		PersistConversation: true, LLMTarget: "en-low-latency"})
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = running.Close() })
+	running := s.textSession(true)
 
 	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
 	s.Require().NoError(err)
@@ -357,4 +356,141 @@ func (s *SessionSuite) TestAQuestionWithoutACommandIsRecordedOnTheResponseItClai
 	defer recorder.mu.Unlock()
 	s.Require().Len(recorder.responses, 1)
 	s.Equal(responseID, recorder.responses[0].QuestionResponseID, "the row is the response the question claimed")
+}
+
+// textSession opens a text session on the suite's recorder, which keeps the conversation
+// when persisted is true (so a question claims the response it is recorded as).
+func (s *SessionSuite) textSession(persisted bool) *Session {
+	running, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true,
+		PersistConversation: persisted, LLMTarget: "en-low-latency"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+	return running
+}
+
+// holdsNothingAfterTheCaller says the session keeps no claim and no ended turns once the
+// caller that made them has returned.
+func (s *SessionSuite) holdsNothingAfterTheCaller(running *Session) {
+	running.turnsMu.Lock()
+	defer running.turnsMu.Unlock()
+	s.Nil(running.claimed, "a claim outlived the caller that made it")
+	s.Nil(running.endedWhileAsking, "the session still keeps turns that ended after its caller returned")
+}
+
+// completedTurns is the writes that finished a turn, whichever response it was.
+func completedTurns(recorder *orderedRecorder) []string {
+	return slices.DeleteFunc(recorder.written(), func(write string) bool { return !strings.HasPrefix(write, "completed ") })
+}
+
+// answersWhenAsked has the agent answer a turn as soon as its caller has asked for it, and waits
+// until the turn is recorded as finished, before the caller opens it.
+func (s *SessionSuite) answersWhenAsked(running *Session, recorder *orderedRecorder) {
+	running.afterAsk = func(string) {
+		s.gated.answers(1)
+		s.eventually(func() bool { return len(completedTurns(recorder)) > 0 }, "the turn should finish before its caller opens it")
+	}
+}
+
+func (s *SessionSuite) TestAQuestionTheModelRefusedLeavesNoClaimForTheAgentsNextTurn() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.textSession(true)
+
+	_, err := running.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}, options.LLM{})
+	s.Require().ErrorIs(err, agent.ErrCannotSeeImages)
+	running.record(agent.Responding{TurnID: "agent-own-turn"})
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	s.Require().Len(recorder.responses, 1)
+	s.Empty(recorder.responses[0].QuestionResponseID, "the agent's own turn asked no question")
+	s.holdsNothingAfterTheCaller(running)
+}
+
+func (s *SessionSuite) TestRespondKeepsNoClaimAndNoEndedTurnsOnceItReturned() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.textSession(true)
+
+	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.gated.answers(1)
+	s.eventually(func() bool { return slices.Contains(recorder.written(), "completed "+responseID) }, "the turn should finish")
+
+	s.holdsNothingAfterTheCaller(running)
+}
+
+func (s *SessionSuite) TestRespondCommandKeepsNoClaimAndNoEndedTurnsOnceItReturned() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.commands()
+
+	_, responseID, err := running.RespondCommand(s.ctx, "command-a", "First question", "", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.gated.answers(1)
+	s.eventually(func() bool { return slices.Contains(recorder.written(), "completed "+responseID) }, "the turn should finish")
+
+	s.holdsNothingAfterTheCaller(running)
+}
+
+func (s *SessionSuite) TestAFollowUpKeepsNoClaimAndNoEndedTurnsOnceItReturned() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.textSession(true)
+
+	s.Require().NoError(running.FollowUp(s.ctx, "follow-1", "Remind them to stretch", nil))
+	s.gated.answers(1)
+	s.eventually(func() bool { return len(completedTurns(recorder)) > 0 }, "the turn should finish")
+
+	s.holdsNothingAfterTheCaller(running)
+}
+
+func (s *SessionSuite) TestAFollowUpAnsweredBeforeItsCallerOpenedItIsOneRow() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.textSession(true)
+	s.answersWhenAsked(running, recorder)
+
+	s.Require().NoError(running.FollowUp(s.ctx, "follow-1", "Remind them to stretch", nil))
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	s.Len(recorder.responses, 1, "no second row asks the follow-up again")
+}
+
+// A session that keeps no conversation claims no response, so only the ended turns tell the
+// caller's open that the turn is already recorded.
+func (s *SessionSuite) TestAQuestionWithoutChatAnsweredBeforeItsCallerOpenedItIsOneRow() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.textSession(false)
+	s.answersWhenAsked(running, recorder)
+
+	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	s.Require().Len(recorder.responses, 1, "no second row asks the question again")
+	s.Equal(recorder.responses[0].ID, responseID)
+}
+
+// openTurn serves a follow-up, which claims no response, so the turn's end is found among the
+// ended ones whether or not its caller asked for an answer.
+func (s *RecordSuite) TestAFollowUpAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
+	recorder := newOrderedRecorder(false)
+	s.session.records = recorder
+	s.session.claim(persistent.Turn{})
+	s.took(agent.Responding{TurnID: "turn-1", Prompt: question}, agent.Responded{TurnID: "turn-1", Text: "Yes."})
+	responseID := s.session.openTurn("turn-1", question)
+	s.session.unclaim()
+
+	s.Require().Len(recorder.responses, 1, "no second row asks the question again")
+	s.Equal(recorder.responses[0].ID, responseID)
 }

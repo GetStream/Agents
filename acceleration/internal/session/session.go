@@ -428,6 +428,9 @@ type Session struct {
 	// The caller's own turn can end before the caller opens it, and a late open must not write a second row.
 	// Guarded by turnsMu.
 	endedWhileAsking map[string]string
+	// afterAsk is nil, and only a test sets it. It runs between the agent being asked and the
+	// caller opening its turn, which is where the turn can end first.
+	afterAsk func(turnID string)
 
 	// tree is where the session's responses and the copies of its hidden branches are kept,
 	// nil when nothing is. Set once, before the session can be reached.
@@ -934,6 +937,9 @@ func (s *Session) Respond(ctx context.Context, text string, images []llm.ImagePa
 	if turnID == "" {
 		return "", nil
 	}
+	if s.afterAsk != nil {
+		s.afterAsk(turnID)
+	}
 	// Opening the turn here as well as on the event is what makes the id available to whoever
 	// asked for the answer. It happens once whichever way round the two arrive.
 	return s.openAskedTurn(turnID, text), nil
@@ -1289,6 +1295,9 @@ func (s *Session) followUp(ctx context.Context, id, text string, images []llm.Im
 	s.persisted.BindTurn(receipt.CommandID, turnID)
 	if turnID == "" {
 		return receipt, "", nil
+	}
+	if s.afterAsk != nil {
+		s.afterAsk(turnID)
 	}
 	return receipt, s.openTurn(turnID, text), nil
 }

@@ -191,3 +191,19 @@ func (s *BranchesSuite) TestARegenerateWaitsForTheTurnsMessagesToReachChat() {
 	s.settled(session)
 	s.NotNil(s.response(session, second).RewoundAt)
 }
+
+// A regenerate keeps no claim and no ended turns once it returned.
+func (s *BranchesSuite) TestARegenerateKeepsNoClaimAndNoEndedTurnsOnceItReturned() {
+	session := s.opens()
+	s.asks(session, "Is it raining?")
+	second := s.asks(session, "And tomorrow?")
+
+	_, err := session.Regenerate(s.ctx, uuid.NewString(), second, options.LLM{})
+	s.Require().NoError(err)
+	s.settled(session)
+
+	session.turnsMu.Lock()
+	defer session.turnsMu.Unlock()
+	s.Nil(session.claimed, "a claim outlived the regenerate that made it")
+	s.Nil(session.endedWhileAsking, "the session still keeps turns that ended after the regenerate returned")
+}
