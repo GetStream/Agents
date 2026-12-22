@@ -399,5 +399,16 @@ func (s *LedgerSuite) TestMinInt64AdvisoryLockKeysWorkInPostgres() {
 	locked, err := ledger.TryLockMigrations(s.ctx, conn, minKey)
 	s.Require().NoError(err)
 	s.Require().True(locked)
+
+	other, err := s.ledger.DB().DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer other.Close()
+	locked, err = ledger.TryLockMigrations(s.ctx, other, minKey)
+	s.Require().NoError(err)
+	s.Require().False(locked)
 	s.Require().NoError(ledger.UnlockMigrations(s.ctx, conn, minKey))
+	locked, err = ledger.TryLockMigrations(s.ctx, other, minKey)
+	s.Require().NoError(err)
+	s.Require().True(locked)
+	s.Require().NoError(ledger.UnlockMigrations(s.ctx, other, minKey))
 }
