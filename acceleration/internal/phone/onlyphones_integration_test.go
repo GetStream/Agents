@@ -594,21 +594,23 @@ func (s *MeteringSuite) TestTwoLeavesDuringALookKeepOnlyTheNewestPhone() {
 		s.False(started)
 	}
 
-	s.False(s.service.leaves.finish(call, false), "a leave is waiting")
+	s.False(s.service.leaves.finish(call), "a leave is waiting")
 	s.Equal(int64(3), (<-left).ID)
-	s.True(s.service.leaves.finish(call, false))
+	s.True(s.service.leaves.finish(call))
 }
 
 func (s *MeteringSuite) TestCallsWithTheSameIDInAnotherAppOrOfAnotherTypeHaveTheirOwnCheck() {
-	for _, call := range []checkedCall{
-		{scope: everyApp, callType: defaultCallType, callID: "call-1"},
-		{scope: store.AppScope{App: 4242}, callType: defaultCallType, callID: "call-1"},
-		{scope: everyApp, callType: "livestream", callID: "call-1"},
-		{scope: everyApp, callType: defaultCallType, callID: "call-2"},
-	} {
-		_, started := s.service.leaves.start(call, store.CallLeg{})
-		s.True(started, call)
-	}
+	s.waitsInOrder(s.service)
+	leg := store.CallLeg{CallType: defaultCallType, CallID: "call-1"}
+	livestream, second := leg, leg
+	livestream.CallType, second.CallID = "livestream", "call-2"
+
+	s.service.checkAfterLeave(s.ctx, everyApp, leg)
+	s.service.checkAfterLeave(s.ctx, store.AppScope{App: 4242}, leg)
+	s.service.checkAfterLeave(s.ctx, everyApp, livestream)
+	s.service.checkAfterLeave(s.ctx, everyApp, second)
+
+	s.Equal(4, s.checking())
 }
 
 // The router does not end a call when it cannot tell whether a phone rings.

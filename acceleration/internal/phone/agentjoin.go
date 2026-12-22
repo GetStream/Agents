@@ -91,11 +91,11 @@ func (c *leaveChecks) start(call checkedCall, leg store.CallLeg) (<-chan store.C
 }
 
 // finish forgets the check of a call. It returns false, and keeps the check, when a leave came that
-// the check has not seen, unless the router stops.
-func (c *leaveChecks) finish(call checkedCall, stopping bool) bool {
+// the check has not seen.
+func (c *leaveChecks) finish(call checkedCall) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !stopping && len(c.calls[call]) > 0 {
+	if len(c.calls[call]) > 0 {
 		return false
 	}
 	delete(c.calls, call)
@@ -125,7 +125,7 @@ func (s *Service) checkAfterLeave(ctx context.Context, scope store.AppScope, leg
 			case <-s.closing:
 			}
 			if s.stopping() {
-				s.leaves.finish(call, true)
+				s.leaves.finish(call)
 				return
 			}
 			// Stream does not list a phone that rings, so the check waits until it can ring no longer.
@@ -136,7 +136,7 @@ func (s *Service) checkAfterLeave(ctx context.Context, scope store.AppScope, leg
 			}
 			before := alone
 			alone = err == nil && !ringing && s.onlyPhone(ctx, leg)
-			if ringing || (alone && !before) || !s.leaves.finish(call, false) {
+			if ringing || (alone && !before) || !s.leaves.finish(call) {
 				continue
 			}
 			if alone {
