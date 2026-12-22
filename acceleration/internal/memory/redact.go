@@ -27,9 +27,9 @@ var (
 	// cardID is a code after "CID", which is also how a customer or channel id is named, so it is
 	// a code only near a removed card.
 	cardID = regexp.MustCompile(`(?i)\b(cid)` + codeConnectors + `\d{3,4}\b`)
-	// bareCode is 3 or 4 digits said after a removed card or expiry with only spaces or commas
-	// between, as a code is when its word is left out ("4111 1111 1111 1111, 09/29, 737").
-	bareCode = regexp.MustCompile(`(` + regexp.QuoteMeta(CardRemoved) + `|` + regexp.QuoteMeta(ExpiryRemoved) + `)([ ,]+)\d{3,4}\b`)
+	// bareCode is 3 or 4 digits said after a removed card or expiry with only spaces, tabs,
+	// no-break spaces or commas between, as a code is when its word is left out ("4111 1111 1111 1111, 09/29, 737").
+	bareCode = regexp.MustCompile(`(` + regexp.QuoteMeta(CardRemoved) + `|` + regexp.QuoteMeta(ExpiryRemoved) + `)([ \t\x{00A0}\x{202F},]+)\d{3,4}\b`)
 	// expiryDate is a month and a year as a card's expiry is written.
 	expiryDate = regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])\s?/\s?(?:20\d{2}|\d{2})\b`)
 	// expiryWord is a word that says the date beside it is an expiry.

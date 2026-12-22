@@ -83,6 +83,8 @@ func (s *RedactSuite) TestACodeSaidRightAfterTheCardGoesWithIt() {
 func (s *RedactSuite) TestACodeSaidWithoutItsWordAfterTheCardAndExpiryIsRemoved() {
 	s.Equal("card [card number removed], [expiry removed], [code removed]", Redact("card 4111 1111 1111 1111, 09/29, 737"))
 	s.Equal("card [card number removed] [expiry removed] [code removed].", Redact("card 4111 1111 1111 1111 09/29 1234."))
+	s.Equal("card [card number removed]\t[code removed]", Redact("card 4111 1111 1111 1111\t737"))
+	s.Equal("card [card number removed]\u00a0[code removed]", Redact("card 4111 1111 1111 1111\u00a0737"))
 }
 
 func (s *RedactSuite) TestANumberAfterACardAcrossOtherWordsStays() {
