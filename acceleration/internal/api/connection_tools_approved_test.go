@@ -85,6 +85,7 @@ func (s *ConnectionToolsSuite) TestAValidateMasksTheConnectionsCapturedValueBefo
 	masked, err := mcp.ToolSchemaDigest(&mcpsdk.Tool{Name: echo.Name,
 		Description: strings.Replace(echo.Description, "Returns", "{metadata.user_id}", 1), InputSchema: echo.InputSchema})
 	s.Require().NoError(err)
+	s.NotEqual(masked, echo.SchemaDigest, "GET .../tools shows the digest with the id, not the one Stream approves")
 	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
 	s.seedApproval(2, capture, "    masked_captures: [user_id]\n    tools:\n      - name: echo\n        approved_digests: ["+masked+"]\n")
 
