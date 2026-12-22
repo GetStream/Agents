@@ -19,7 +19,8 @@
 vendors:
   - vendor: twilio
     implemented: true
-    operations: [search, buy, release, attach, dial]
+    # send_digits is done by Stream SIP on the leg's SIP side, not by Twilio.
+    operations: [search, buy, release, attach, dial, send_digits]
     capabilities: [voice, sms, mms]
     credentials: [TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN]
     trunk_auth: password

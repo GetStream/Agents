@@ -938,13 +938,13 @@ func (s *TwilioSuite) TestRingingForLongerThanTwilioAllowsIsRefusedBeforeItIsAsk
 	s.Empty(s.seen.path, "a call twilio would reject is not sent")
 }
 
-func (s *TwilioSuite) TestPressingDigitsIsRefusedRatherThanEndingTheCall() {
+func (s *TwilioSuite) TestTwilioIsNotAskedToPressDigits() {
 	// The only way to make tones at Twilio is to replace the TwiML the leg is running,
-	// which is the <Dial> holding the agent on the call. Refusing is the honest answer.
+	// which is the <Dial> holding the agent on the call, so Stream SIP presses them instead.
 	err := s.provider.SendDigits(s.ctx, "CA1", "1")
 
 	s.ErrorIs(err, phone.ErrNotImplemented)
-	s.ErrorContains(err, "without ending the call")
+	s.Empty(s.seen.path, "nothing at twilio that would end the call")
 }
 
 func (s *TwilioSuite) TestACallWithoutBothEndsIsRejected() {

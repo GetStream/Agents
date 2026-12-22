@@ -809,6 +809,28 @@ func (s *AgentSuite) TestPressStillTakesDigitsTheCallerSaid() {
 	s.Equal("441", s.line.keypad()[0])
 }
 
+// The digits pressed are often a PIN or an account number, so a press that fails logs the
+// failure without them.
+func (s *AgentSuite) TestAFailedPressLogsNoDigits() {
+	s.logs = &logLines{}
+	s.onACall()
+	s.line.sendDigitErr = errors.New("phone: no such call")
+	s.join(false)
+	s.model.reply = nil
+	s.asksFor("press", `{"digits":"9071"}`)
+	menu := stt.Participant{ID: "menu"}
+	s.speak(menu)
+
+	s.says(menu, "enter your account number")
+
+	s.eventually(func() bool { return len(s.logs.records("a tool call came back")) == 1 }, "the press was never logged")
+	s.Equal("error", s.logs.records("a tool call came back")[0]["outcome"])
+	s.logs.mu.Lock()
+	logged := s.logs.buf.String()
+	s.logs.mu.Unlock()
+	s.NotContains(logged, "9071")
+}
+
 func (s *AgentSuite) TestPressingAMenuOptionDoesNotEndTheCall() {
 	s.onFakeClock(func() {
 		s.onACall()

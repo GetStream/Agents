@@ -564,17 +564,12 @@ var finalStatuses = map[string]phone.CallResult{
 	"canceled":  phone.CallCanceled,
 }
 
-// SendDigits is not available at Twilio, and says so rather than half-doing it.
-//
-// Twilio has no action that presses digits on a leg that is already busy. The only way to
-// make tones is to give the leg new TwiML, and the TwiML the leg is running is the <Dial>
-// holding the agent on the call: replacing it presses the digit and drops the agent in the
-// same breath. Telnyx's call control does have such an action, which is why the contract
-// carries this at all, and Client reaches Twilio's own API for a deployment that decides
-// the trade is worth making.
+// SendDigits is not how digits are pressed on a Twilio leg: phone.Service has Stream SIP press
+// them on the leg's SIP side. Twilio has no action that presses digits on a leg that is
+// already busy: the only way is new TwiML, and replacing the <Dial> that holds the agent on
+// the call drops the agent.
 func (p *Provider) SendDigits(context.Context, string, string) error {
-	return stack.Wrap(fmt.Errorf("%w: twilio cannot press digits without ending the call they are "+
-		"pressed on", phone.ErrNotImplemented))
+	return stack.Wrap(fmt.Errorf("%w: digits on a twilio leg are pressed by stream sip", phone.ErrNotImplemented))
 }
 
 // Vendor is the name this provider is recorded under.

@@ -2719,6 +2719,9 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 // only calls placed from here can be pressed at. The vendor accounts are shared, so a call
 // customerID did not place is ErrCallNotFound, as one nobody placed is. An empty vendor means
 // the vendor of the leg.
+//
+// A leg of a vendor in pressedBySIP is pressed by Stream SIP, on the phone's participant in
+// the Stream call; the others by their vendor.
 func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCallID, digits string) error {
 	if vendorCallID == "" {
 		return stack.Wrap(Invalid(errors.New("vendor_call_id must not be empty")))
@@ -2729,18 +2732,47 @@ func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCall
 	if s.store == nil {
 		return stack.Wrap(errors.New("phone: pressing digits needs a database"))
 	}
-	vendor, err := s.store.CallLegs.Placed(ctx, customerID, vendor, vendorCallID)
+	leg, err := s.store.CallLegs.Placed(ctx, customerID, vendor, vendorCallID)
 	if err != nil {
 		return err
 	}
-	if vendor == "" {
+	if leg.Vendor == "" {
 		return stack.Wrap(ErrCallNotFound)
 	}
-	provider, err := s.provider(vendor)
+	if pressedBySIP[leg.Vendor] {
+		return s.pressSIP(ctx, leg, digits)
+	}
+	provider, err := s.provider(leg.Vendor)
 	if err != nil {
 		return err
 	}
 	return provider.SendDigits(ctx, vendorCallID, digits)
+}
+
+// pressedBySIP are the vendors whose legs Stream SIP presses digits on, as RFC 4733 events on
+// the leg's SIP side: Twilio has no action that presses on a leg already bridged, and a
+// customer's own trunk has no vendor API at all.
+var pressedBySIP = map[string]bool{"twilio": true, SIPTrunkVendor: true}
+
+// pressSIP has Stream SIP press digits on the phone of leg.
+func (s *Service) pressSIP(ctx context.Context, leg store.CallLeg, digits string) error {
+	if leg.ParticipantSession == "" {
+		return stack.Wrap(ErrNotJoined)
+	}
+	stream, err := s.streamForApp(ctx, leg.CustomerID, leg.StreamAppPK)
+	if err != nil {
+		return err
+	}
+	userID, joined, err := stream.PhoneParticipant(ctx, leg.CallType, leg.CallID, leg.ParticipantSession)
+	if err != nil {
+		return err
+	}
+	if !joined {
+		return stack.Wrap(ErrCallNotFound)
+	}
+	return stream.PressSIP(ctx, leg.CallType, leg.CallID, SIPPress{
+		UserID: userID, UserSessionID: leg.ParticipantSession, RequestID: uuid.NewString(), Digits: digits,
+	})
 }
 
 // Numbers returns what a customer holds.

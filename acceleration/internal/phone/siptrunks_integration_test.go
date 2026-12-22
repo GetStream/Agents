@@ -75,12 +75,14 @@ func (s *SIPTrunkSuite) placed(customerID, vendorCallID string) {
 	s.Require().NoError(err)
 }
 
-func (s *SIPTrunkSuite) TestDigitsOnACallThroughATrunkReachTheTrunkProvider() {
+// A call through the customer's own trunk is pressed at by Stream SIP, since the trunk has no
+// API to press with: the provider is never asked, so its phone must have joined the call.
+func (s *SIPTrunkSuite) TestDigitsOnACallThroughATrunkAreNotForTheTrunkProvider() {
 	s.placed("acme", "call-1")
 
 	err := s.service.SendDigits(s.ctx, "acme", SIPTrunkVendor, "call-1", "12")
-	s.EqualError(err, "the router cannot press digits on a call through your own SIP trunk")
-	s.Equal([]string{"call-1:12"}, s.trunks.digits)
+	s.ErrorIs(err, ErrNotJoined)
+	s.Empty(s.trunks.digits)
 }
 
 func (s *SIPTrunkSuite) TestALineCannotPressDigitsOnACallAnotherCustomerPlaced() {

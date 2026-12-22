@@ -156,3 +156,21 @@ func (s *PhoneDigitsSuite) TestDigitsOnAnUnknownCallAreNotFoundAndNeverSent() {
 	s.Equal(http.StatusNotFound, status, payload)
 	s.Empty(s.sentFor(vendorCallID))
 }
+
+// A Twilio leg is pressed at on its phone's participant in the Stream call, so a press while
+// the phone has not joined yet is a 409 the caller can try again after the answer.
+func (s *PhoneDigitsSuite) TestAPressBeforeThePhoneJoinedIsAConflict() {
+	vendorCallID := "CA" + s.utils.uuid()
+	_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
+		CustomerID: s.customerID(), CallType: "default", CallID: s.utils.uuid(),
+		Vendor: "twilio", VendorCallID: vendorCallID, Direction: store.Outbound,
+		LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(),
+	})
+	s.Require().NoError(err)
+
+	status, payload := s.pressAt("", vendorCallID)
+
+	s.Equal(http.StatusConflict, status, payload)
+	s.Contains(payload, `"code":"conflict"`)
+	s.Contains(payload, "has not joined the call yet")
+}

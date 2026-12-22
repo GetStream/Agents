@@ -346,13 +346,13 @@ func (s *StoreSuite) TestPlacedWithNoVendorIsTheVendorOfTheNewestLeg() {
 
 	newest, err := s.store.CallLegs.Placed(s.ctx, "app", "", "v-1")
 	s.Require().NoError(err)
-	s.Equal("telnyx", newest)
+	s.Equal("telnyx", newest.Vendor)
 	asked, err := s.store.CallLegs.Placed(s.ctx, "app", "twilio", "v-1")
 	s.Require().NoError(err)
-	s.Equal("twilio", asked)
+	s.Equal("twilio", asked.Vendor)
 	none, err := s.store.CallLegs.Placed(s.ctx, "app", "plivo", "v-1")
 	s.Require().NoError(err)
-	s.Empty(none, "another customer's leg")
+	s.Empty(none.Vendor, "another customer's leg")
 }
 
 func (s *StoreSuite) TestAPlacedLegNeedsItsTokenAndPlacing() {
@@ -520,7 +520,7 @@ func (s *StoreSuite) TestCallLegQueryBudgets() {
 	s.Equal(1, s.countQueries(func() {
 		placed, err := s.store.CallLegs.Placed(s.ctx, leg.CustomerID, leg.Vendor, "v-1")
 		s.Require().NoError(err)
-		s.Equal(leg.Vendor, placed)
+		s.Equal(leg.Vendor, placed.Vendor)
 	}), "Placed finds a leg of this shard there")
 	s.Equal(2+2, s.countQueries(func() {
 		_, err := s.store.CallLegs.ChangeOutcome(s.ctx, PlacedWhere{Token: "token"}, func(leg *CallLeg) bool {

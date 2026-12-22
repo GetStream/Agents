@@ -437,6 +437,53 @@ func (s *Stream) CallParticipants(ctx context.Context, callType, callID string) 
 	return sessions, nil
 }
 
+// PhoneParticipant is the user id of the phone in the call's session that joined it with the
+// user session session, and false when the session has no such phone.
+func (s *Stream) PhoneParticipant(ctx context.Context, callType, callID, session string) (string, bool, error) {
+	call, err := s.client.Video().GetCall(ctx, callType, callID, &getstream.GetCallRequest{})
+	if notFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, stack.Wrap(fmt.Errorf("phone: get call %s:%s: %w", callType, callID, err))
+	}
+	if call.Data.Call.Session == nil {
+		return "", false, nil
+	}
+	for _, participant := range call.Data.Call.Session.Participants {
+		if _, phone := CallerNumber(participant.User.ID); phone && participant.UserSessionID == session {
+			return participant.User.ID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// SIPPress is digits to press on one SIP participant of a call.
+type SIPPress struct {
+	UserID        string `json:"user_id"`
+	UserSessionID string `json:"user_session_id"`
+	// RequestID makes a press that Stream gets twice press its digits once.
+	RequestID string `json:"request_id"`
+	Digits    string `json:"digits"`
+}
+
+// PressSIP has Stream SIP press digits on the phone side of a SIP participant. Stream answers
+// when it has handed the digits to the SIP node, before they are played. A participant
+// that is not in the call, or not SIP, is ErrCallNotFound.
+func (s *Stream) PressSIP(ctx context.Context, callType, callID string, press SIPPress) error {
+	var answer struct{}
+	_, err := getstream.MakeRequest[SIPPress, struct{}](s.client.Client, ctx, http.MethodPost,
+		"/api/v2/video/call/{type}/{id}/sip_dtmf", nil, &press, &answer,
+		map[string]string{"type": callType, "id": callID})
+	if notFound(err) {
+		return stack.Wrap(ErrCallNotFound)
+	}
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("phone: press digits on a sip participant of %s:%s: %w", callType, callID, err))
+	}
+	return nil
+}
+
 // sipURI makes sure the trunk address is a SIP uri, since Stream reports the host without
 // the scheme and a vendor needs the whole thing.
 func sipURI(uri string) string {

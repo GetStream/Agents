@@ -1,0 +1,131 @@
+//go:build integration
+
+package phone
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// The phone of a Twilio or sip_trunk leg is pressed at by Stream SIP, on its participant in
+// the Stream call: the one whose user session the leg holds, not another phone of the call.
+func (s *OutcomeSuite) TestStreamSIPPressesOnThePhoneOfATwilioOrSIPTrunkLeg() {
+	for _, vendor := range []string{"twilio", SIPTrunkVendor} {
+		leg := s.pressLeg(vendor, 0, "phone-session-"+uuid.NewString())
+		s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+			chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"},
+			chattest.Participant{UserID: "sip-+15125550999", UserSessionID: "transferred-session"},
+			chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+
+		s.Require().NoError(s.service.SendDigits(s.ctx, s.customer, "", leg.VendorCallID, "1w2W#"), vendor)
+
+		presses := s.deployment.Presses()
+		s.Require().Len(presses, 1, vendor)
+		s.Equal(leg.CallType+":"+leg.CallID, presses[0].CallCID, vendor)
+		s.Equal("sip-+15125550123", presses[0].UserID, vendor)
+		s.Equal(leg.ParticipantSession, presses[0].UserSessionID, vendor)
+		s.Equal("1w2W#", presses[0].Digits, vendor)
+		s.NotEmpty(presses[0].RequestID, vendor)
+		s.SetupTest()
+	}
+	s.Empty(s.vendor.pressed, "no vendor is asked")
+}
+
+// Stream SIP presses a request id once, so a second press must not reuse the first one's id.
+func (s *OutcomeSuite) TestEachPressHasItsOwnRequestID() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+
+	s.Require().NoError(s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "1"))
+	s.Require().NoError(s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "1"))
+
+	presses := s.deployment.Presses()
+	s.Require().Len(presses, 2)
+	s.NotEqual(presses[0].RequestID, presses[1].RequestID)
+}
+
+// The agent's press tool reaches the same phone through its Line.
+func (s *OutcomeSuite) TestALineOnATwilioLegPressesThroughStreamSIP() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: leg.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Require().NoError(line.SendDigits(s.ctx, "42"))
+	s.Require().Len(s.deployment.Presses(), 1)
+	s.Equal("42", s.deployment.Presses()[0].Digits)
+}
+
+// The press goes to the Stream app the call is in, not the deployment's.
+func (s *OutcomeSuite) TestAPressGoesToTheStreamAppOfTheCall() {
+	own := chattest.NewServer(s.T())
+	s.apps.mu.Lock()
+	s.apps.own[s.customer], s.apps.pins[s.customer] = own, 7
+	s.apps.mu.Unlock()
+	leg := s.pressLeg("twilio", 7, "phone-session-"+uuid.NewString())
+	own.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+
+	s.Require().NoError(s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "9"))
+
+	s.Len(own.Presses(), 1)
+	s.Empty(s.deployment.Presses())
+}
+
+func (s *OutcomeSuite) TestAPressBeforeThePhoneJoinedIsRefusedAsNotJoined() {
+	leg := s.pressLeg(SIPTrunkVendor, 0, "")
+
+	err := s.service.SendDigits(s.ctx, s.customer, "", leg.VendorCallID, "1")
+
+	s.ErrorIs(err, ErrNotJoined)
+	s.Empty(s.deployment.Presses())
+}
+
+// A phone that left the call has no participant to press on, so nothing is sent for it.
+func (s *OutcomeSuite) TestAPressOnAPhoneThatLeftTheCallFindsNoCall() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"})
+
+	err := s.service.SendDigits(s.ctx, s.customer, "", leg.VendorCallID, "1")
+
+	s.ErrorIs(err, ErrCallNotFound)
+	s.Empty(s.deployment.Presses())
+}
+
+func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+
+	err := s.service.SendDigits(s.ctx, "customer-"+uuid.NewString(), "", leg.VendorCallID, "1")
+
+	s.ErrorIs(err, ErrCallNotFound)
+	s.Empty(s.deployment.Presses())
+}
+
+// pressLeg opens an outbound leg of the suite's customer at vendor, in the Stream app app,
+// whose phone joined the call with the user session session; "" is a phone not joined yet.
+func (s *OutcomeSuite) pressLeg(vendor string, app int64, session string) store.CallLeg {
+	leg := store.CallLeg{
+		CustomerID: s.customer, StreamAppPK: app, CallType: "default", CallID: "call-" + uuid.NewString(),
+		Vendor: vendor, VendorCallID: "v-" + uuid.NewString(), Direction: store.Outbound,
+		LocalNumber: s.e164, RemoteNumber: "+15125550123", DialedAt: s.clock.now(), ParticipantSession: session,
+	}
+	if session != "" {
+		started := s.clock.now().Add(time.Second)
+		leg.StartedAt = &started
+	}
+	_, err := s.store.CallLegs.Open(s.ctx, &leg)
+	s.Require().NoError(err)
+	return leg
+}

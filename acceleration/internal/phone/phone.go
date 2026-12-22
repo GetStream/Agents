@@ -46,6 +46,10 @@ var ErrNotImplemented = errors.New("phone: not implemented for this vendor")
 // ErrCallNotFound is a call the customer did not place from here.
 var ErrCallNotFound = errors.New("phone: no such call")
 
+// ErrNotJoined is a placed call whose phone has not joined the Stream call yet, so there is
+// no SIP participant to press digits on.
+var ErrNotJoined = errors.New("phone: the phone has not joined the call yet")
+
 // ErrAddressRequired is a number the vendor sells only with a verified address, which is not
 // supported: numbers outside the US and Canada.
 var ErrAddressRequired = errors.New("phone: this number needs a verified address")

@@ -46,7 +46,7 @@ func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 	if options.VendorCallID == "" || s.store == nil {
 		return line
 	}
-	vendor, err := s.store.CallLegs.Placed(ctx, options.Owner.CustomerID, options.Vendor, options.VendorCallID)
+	leg, err := s.store.CallLegs.Placed(ctx, options.Owner.CustomerID, options.Vendor, options.VendorCallID)
 	if err != nil {
 		// A failed lookup keeps the press tool, because SendDigits looks the leg up again when
 		// the agent presses. A cancelled context means the caller left, so it is not logged.
@@ -57,7 +57,7 @@ func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 		line.placed = true
 		return line
 	}
-	line.options.Vendor, line.placed = vendor, vendor != ""
+	line.options.Vendor, line.placed = leg.Vendor, leg.Vendor != ""
 	return line
 }
 
