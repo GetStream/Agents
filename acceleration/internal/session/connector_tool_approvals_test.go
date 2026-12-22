@@ -5,14 +5,17 @@ package session
 import (
 	"bytes"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing/fstest"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -222,6 +225,72 @@ func (s *AttachConnectorsSuite) TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPTool
 	}
 
 	s.Empty(toolchangestest.Held(s.connectorID))
+}
+
+// The four tests below open a session on a built-in whose mcp source and http source both list
+// whoami. Alice's pin is at a digest neither lists, and revision 2 drops the http source and
+// approves the mcp source's whoami as listed. Stream's approval counts for the mcp source's whoami
+// whichever source the manifest names first, so the session offers that one, at the pin it has.
+func (s *AttachConnectorsSuite) TestANamedGrantOfAToolAnHTTPSourceListsAfterTheMCPSourceIsOfferedAtItsApproval() {
+	s.Equal(toolWhoami.Description, s.whoamiOfferedAfterApproving(false, false).Description)
+}
+
+func (s *AttachConnectorsSuite) TestANamedGrantOfAToolAnHTTPSourceListsBeforeTheMCPSourceIsOfferedAtItsApproval() {
+	s.Equal(toolWhoami.Description, s.whoamiOfferedAfterApproving(true, false).Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolAnHTTPSourceListsAfterTheMCPSourceIsOfferedAtItsApproval() {
+	s.Equal(toolWhoami.Description, s.whoamiOfferedAfterApproving(false, true).Description)
+}
+
+func (s *AttachConnectorsSuite) TestAPatternMatchedToolAnHTTPSourceListsBeforeTheMCPSourceIsOfferedAtItsApproval() {
+	s.Equal(toolWhoami.Description, s.whoamiOfferedAfterApproving(true, true).Description)
+}
+
+// whoamiOfferedAfterApproving runs the scenario above and returns the whoami tool the session
+// offers. The grant is of the name alone, or by the pattern * when patterned. It fails when the
+// session leaves whoami out.
+func (s *AttachConnectorsSuite) whoamiOfferedAfterApproving(httpFirst, patterned bool) harness.Tool {
+	s.builtInListingWhoamiTwice(httpFirst)
+	alice := s.connection("alice", "primary")
+	config := byName(s.chosen("crm", "whoami", "slow"))
+	if patterned {
+		config = withPatterns(s.chosen("crm"), "*")
+	}
+	spec := s.spec(s.config(config), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "whoami")
+	s.Require().NoError(err)
+	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	index := slices.IndexFunc(tools, func(tool harness.Tool) bool { return tool.Name == "crm__whoami" })
+	s.Require().GreaterOrEqual(index, 0, "the session left whoami out")
+	s.Equal(staleDigest, s.pinOf(alice, "whoami").SchemaDigest, "the pin stays as it is")
+	return tools[index]
+}
+
+// whoamiOverHTTP is the description of whoami in the http source, which the provider's whoami does not have.
+const whoamiOverHTTP = "Says who over http."
+
+// builtInListingWhoamiTwice is builtIn with an http source beside the MCP one that writes a tool
+// called whoami too. The manifest names the http source first when httpFirst is true.
+func (s *AttachConnectorsSuite) builtInListingWhoamiTwice(httpFirst bool) {
+	s.registry.ToolSources[httpsource.Kind] = httpsource.New()
+	s.T().Cleanup(func() { delete(s.registry.ToolSources, httpsource.Kind) })
+	s.seedBuiltIn(func(id string, revision int) string {
+		manifest := strings.Replace(strings.Replace(s.crmManifest(id, revision), "{account}", "primary", 1), "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1)
+		overHTTP := "  - kind: http\n    endpoint: api\n    http_tools:\n      - name: whoami\n        description: " + whoamiOverHTTP +
+			"\n        method: GET\n        path: /whoami\n        read_only: true\n"
+		if httpFirst {
+			return strings.Replace(manifest, "tool_sources:\n", "tool_sources:\n"+overHTTP, 1)
+		}
+		return manifest + overHTTP
+	})
 }
 
 // TestTheWarningOfALeftOutToolHasTheDigestToApprove: the provider writes the user's id into

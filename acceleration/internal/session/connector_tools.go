@@ -695,7 +695,9 @@ const patternToolCap = 128
 func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBinding, connection store.ConnectorConnection,
 	resolved core.ResolvedBinding, latest core.Manifest) ([]core.ToolGrant, []string, string, error) {
 	listed := map[string]core.ToolSpec{}
-	fromMCP := map[string]bool{}
+	// What the mcp source listed, by name: the only tools Stream can approve, whichever source the
+	// manifest names first.
+	mcpListed := map[string]core.ToolSpec{}
 	for _, kind := range sourceKinds(resolved.Manifest) {
 		source, found := m.options.Connectors.Registry.ToolSources[kind]
 		if !found {
@@ -708,7 +710,10 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 			return nil, nil, unavailableOpenFailed, nil
 		}
 		for _, spec := range specs {
-			listed[spec.Name], fromMCP[spec.Name] = spec, kind == mcp.Kind
+			listed[spec.Name] = spec
+			if kind == mcp.Kind {
+				mcpListed[spec.Name] = spec
+			}
 		}
 	}
 	patterns := []string{}
@@ -749,15 +754,17 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 	for _, name := range matched {
 		pin, pinned := pins[name]
 		spec := listed[name]
-		// The tool is granted as listed when Stream approved it, and its pin stays as it is. Only a tool
-		// the mcp source listed can be approved, since the latest revision may name an http tool of an earlier one.
-		if pinned && pin != spec.SchemaDigest && fromMCP[name] && mcp.Approved(spec, latest.Approval(name, connection.Metadata)) {
-			pin = spec.SchemaDigest
+		// The tool is granted as the mcp source lists it when Stream approved that, and its pin stays as it
+		// is. Only a tool the mcp source listed can be approved, since the latest revision may name an http
+		// tool of an earlier one.
+		mcpSpec, fromMCP := mcpListed[name]
+		if pinned && pin != spec.SchemaDigest && fromMCP && mcp.Approved(mcpSpec, latest.Approval(name, connection.Metadata)) {
+			spec, pin = mcpSpec, mcpSpec.SchemaDigest
 		}
 		if !pinned || pin != spec.SchemaDigest {
 			missed = append(missed, name)
-			if approval := latest.Approval(name, connection.Metadata); fromMCP[name] && len(approval.Masks) > 0 {
-				if digest, err := mcp.MaskedDigest(spec, approval); err == nil {
+			if approval := latest.Approval(name, connection.Metadata); fromMCP && len(approval.Masks) > 0 {
+				if digest, err := mcp.MaskedDigest(mcpSpec, approval); err == nil {
 					maskedDigests[name] = digest
 				}
 			}

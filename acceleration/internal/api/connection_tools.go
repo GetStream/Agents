@@ -611,8 +611,9 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// line of a refused credential, as a session's tool call does (session.dispatcher.send).
 	observed, exchange := core.WithExchange(ctx)
 	var specs []core.ToolSpec
-	// The names the mcp source listed, the only tools Stream can approve.
-	fromMCP := map[string]bool{}
+	// What the mcp source listed, by name: the only tools Stream can approve, whichever source the
+	// manifest names first.
+	mcpListed := map[string]core.ToolSpec{}
 	// What a custom connector's server says about its tools goes into the agent's instructions
 	// (session.instructionsPinned), so it is stored beside the tools and checked against its pin.
 	var said []store.ConnectorTool
@@ -642,8 +643,10 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 		}
 		specs = append(specs, listed...)
-		for _, spec := range listed {
-			fromMCP[spec.Name] = kind == mcp.Kind
+		if kind == mcp.Kind {
+			for _, spec := range listed {
+				mcpListed[spec.Name] = spec
+			}
 		}
 		if says {
 			said = append(said, store.ConnectorTool{Name: core.InstructionsPin, Description: text,
@@ -712,7 +715,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		specs = append(specs, core.ToolSpec{Name: instructions.Name, SchemaDigest: instructions.SchemaDigest})
 	}
 	changed := changedTools(specs, pins, func(spec core.ToolSpec) bool {
-		return fromMCP[spec.Name] && mcp.Approved(spec, latest.Approval(spec.Name, resolved.Metadata))
+		listed, found := mcpListed[spec.Name]
+		return found && mcp.Approved(listed, latest.Approval(spec.Name, resolved.Metadata))
 	})
 	toolchanges.Count(definition.Manifest, changed)
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
