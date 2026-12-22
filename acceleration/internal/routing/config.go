@@ -622,6 +622,11 @@ func (c ModalityConfig) CheckTarget(target string) error {
 	if target == "" || len(c.Instances(target)) > 0 {
 		return nil
 	}
+	return c.checkShortcut(target)
+}
+
+// checkShortcut refuses a target that is no shortcut, for a caller that found no instances of it.
+func (c ModalityConfig) checkShortcut(target string) error {
 	if _, ok := c.Aliases[target]; ok {
 		return nil
 	}

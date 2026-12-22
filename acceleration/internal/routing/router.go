@@ -749,11 +749,11 @@ func (r *Router[P]) Resolve(ctx context.Context, target string, languageHints []
 		return nil, stack.Wrap(errors.New("the target must not be empty"))
 	}
 
-	if err := r.config.CheckTarget(target); err != nil {
-		return nil, err
-	}
 	if instances := r.config.Instances(target); len(instances) > 0 {
 		return r.candidates(ctx, instances), nil
+	}
+	if err := r.config.checkShortcut(target); err != nil {
+		return nil, err
 	}
 
 	alias := r.config.Aliases[target]
