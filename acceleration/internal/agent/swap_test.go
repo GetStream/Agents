@@ -302,6 +302,9 @@ func (s *AgentSuite) hearsIn(w *swappable, participant stt.Participant, utteranc
 // otherTarget is the model a session moves onto in the move tests.
 const otherTarget = "other/other-model"
 
+// oldTargetUnreported is why a move test expects no failure: the one that came was the old target's.
+const oldTargetUnreported = "a failure of a target the session no longer uses is not reported"
+
 var cascadeOnStub = Settings{LLMTarget: "stub/stub-model", STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model"}
 
 // movesTheSTTToOther moves the session's transcriber onto otherTarget and keeps its other models.
@@ -717,7 +720,7 @@ func (s *AgentSuite) TestAMoveOffATranscriberStillFailingToStartHearsTheCallerOn
 		synctest.Wait()
 
 		s.True(s.listening(alice.ID), "the old target's late failure must not hold the new target back")
-		s.Empty(s.hearingFailures(), "a failure of a target the session no longer uses is not reported")
+		s.Empty(s.hearingFailures(), oldTargetUnreported)
 	})
 }
 
@@ -738,7 +741,7 @@ func (s *AgentSuite) TestAMoveJustBeforeAFailedOpenIsRecordedHearsTheCallerOnThe
 		synctest.Wait()
 
 		s.Equal("other", s.heardOn(alice.ID), "the old target's late failure must not hold the new target back")
-		s.Empty(s.hearingFailures(), "a failure of a target the session no longer uses is not reported")
+		s.Empty(s.hearingFailures(), oldTargetUnreported)
 	})
 }
 
@@ -821,7 +824,7 @@ func (s *AgentSuite) TestAMoveWhileTwoCallersOpensFailHearsBothOnTheNewTarget() 
 
 		s.Equal("other", s.heardOn(alice.ID))
 		s.Equal("other", s.heardOn(bob.ID))
-		s.Empty(s.hearingFailures(), "a failure of a target the session no longer uses is not reported")
+		s.Empty(s.hearingFailures(), oldTargetUnreported)
 	})
 }
 
