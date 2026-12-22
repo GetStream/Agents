@@ -123,12 +123,17 @@ const holdSettle = 250 * time.Millisecond
 var holdTimeout = 5 * time.Second
 
 // hold sends Stream the hold re-INVITE, and once more when Stream does not answer it within
-// holdTimeout, since Stream SIP leaves some re-INVITEs unanswered. Both carry the same offer, so
-// a Stream that read the first sees no change.
+// holdTimeout, since Stream SIP leaves some re-INVITEs unanswered. Both carry the same offer. A
+// 2xx that answers the first after we gave up on it is still ACKed (sipLeg.ackLate). A Stream
+// that still has the first open may refuse the second (RFC 3261 14.2), and the call then fails
+// as it would have without the second.
 // timedOut is set before the caller sends its BYE, since the dial can end while the BYE is out
 // and a real timeout would then lose its error text.
-func hold(ctx context.Context, stream leg, offer []byte) (timedOut bool, err error) {
-	for range 2 {
+func hold(ctx context.Context, log *slog.Logger, stream leg, offer []byte) (timedOut bool, err error) {
+	for attempt := range 2 {
+		if attempt > 0 {
+			log.Warn("stream did not answer the hold re-INVITE, sending it again", "timeout", holdTimeout)
+		}
 		holdCtx, cancelHold := context.WithTimeout(ctx, holdTimeout)
 		_, err = stream.Reinvite(holdCtx, offer)
 		cancelHold()
@@ -177,7 +182,7 @@ func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, e
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", ctx.Err()))
 	case <-settle.C:
 	}
-	if timedOut, err := hold(ctx, stream, streamSDP.build(holdOffer(placeholder))); err != nil {
+	if timedOut, err := hold(ctx, log, stream, streamSDP.build(holdOffer(placeholder))); err != nil {
 		hangUp(ctx, log, nil, stream)
 		if timedOut {
 			err = fmt.Errorf("stream did not answer the hold re-INVITE, sent twice, within %s each: %w", holdTimeout, err)

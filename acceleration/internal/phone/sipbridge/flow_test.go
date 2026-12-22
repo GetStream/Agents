@@ -351,6 +351,42 @@ func TestFlowBHoldIsAnsweredByAStreamThatIgnoresAReinviteRightAfterTheAck(t *tes
 	require.Equal(t, []string{"invite", "ack"}, customer.calls())
 }
 
+// Stream can answer the first hold after the bridge gave up on it. That 2xx is still ACKed,
+// because Stream would otherwise resend it and then end the call with a BYE.
+func TestFlowBACKsAnAnswerToTheHoldThatCameAfterTheBridgeGaveUp(t *testing.T) {
+	timeout := holdTimeout
+	holdTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { holdTimeout = timeout })
+	peer := startPeer(t, peerOptions{sdp: streamAnswerPCMASDP, onInvite: func(n int, _ *sip.Request) {
+		if n == 2 {
+			time.Sleep(holdTimeout * 3 / 2)
+		}
+	}})
+	stream := guardedLegTo(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(peer.port)))
+	stream.side = streamSide
+	customer := &fakeLeg{inviteAnswer: customerPCMA}
+	cfg := flowConfig()
+	cfg.Call.RingTimeout = 5 * time.Second
+
+	_, err := flowB(t.Context(), cfg, customer, stream)
+
+	require.NoError(t, err)
+	invites := peer.allRequests(sip.INVITE)
+	require.Len(t, invites, 4, "the first INVITE, two holds and the re-INVITE that points Stream at the customer")
+	require.Eventually(t, func() bool {
+		acked := map[uint32]bool{}
+		for _, ack := range peer.allRequests(sip.ACK) {
+			acked[ack.CSeq().SeqNo] = true
+		}
+		for _, inv := range invites {
+			if !acked[inv.CSeq().SeqNo] {
+				return false
+			}
+		}
+		return true
+	}, 2*time.Second, 10*time.Millisecond, "a 2xx to an INVITE was not ACKed")
+}
+
 // A dial that ends while the hold waits for the ACK to settle sends no hold and rings nobody.
 func TestFlowBADialThatEndsBeforeTheHoldSendsNoHold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -89,6 +89,12 @@ type sipLeg struct {
 	// resumed says dlg was rebuilt from a stored state rather than set up by Invite. Its
 	// INVITE transaction is gone, and sipgo's ReadBye and WriteBye end that transaction.
 	resumed bool
+
+	// gaveUp is each re-INVITE we stopped waiting for, by CSeq, so a 2xx that comes later is
+	// still ACKed. It has its own lock, since ackLate runs on the connection's read loop while a
+	// later Reinvite can hold mu waiting for a response from that same loop.
+	gaveUpMu sync.Mutex
+	gaveUp   map[uint32]*sip.Request
 }
 
 func (l *sipLeg) newInvite(body []byte) *sip.Request {
@@ -250,6 +256,7 @@ func (l *sipLeg) Reinvite(ctx context.Context, body []byte) ([]byte, error) {
 	req := l.inDialog(sip.INVITE, "application/sdp", body)
 	res, err := l.dlg.Do(ctx, req)
 	if err != nil {
+		l.giveUp(req)
 		return nil, stack.Wrap(err)
 	}
 	if (res.StatusCode == sip.StatusUnauthorized || res.StatusCode == sip.StatusProxyAuthRequired) && l.password != "" {
@@ -260,6 +267,7 @@ func (l *sipLeg) Reinvite(ctx context.Context, body []byte) ([]byte, error) {
 		for req.RemoveHeader("Route") {
 		}
 		if res, err = l.dlg.Do(ctx, req); err != nil {
+			l.giveUp(req)
 			return nil, stack.Wrap(err)
 		}
 	}
@@ -273,6 +281,42 @@ func (l *sipLeg) Reinvite(ctx context.Context, body []byte) ([]byte, error) {
 	}
 	l.lastSDP = body
 	return res.Body(), nil
+}
+
+// giveUp keeps a re-INVITE we stopped waiting for, since the other side may still answer it.
+func (l *sipLeg) giveUp(req *sip.Request) {
+	l.gaveUpMu.Lock()
+	defer l.gaveUpMu.Unlock()
+	if l.gaveUp == nil {
+		l.gaveUp = map[uint32]*sip.Request{}
+	}
+	l.gaveUp[req.CSeq().SeqNo] = req
+}
+
+// ackLate ACKs a 2xx to a re-INVITE we gave up on. Without the ACK the other side resends the
+// 2xx and then ends the dialog with a BYE (RFC 3261 13.3.1.4).
+func (l *sipLeg) ackLate(res *sip.Response) {
+	cseq := res.CSeq()
+	if !res.IsSuccess() || cseq == nil || cseq.MethodName != sip.INVITE {
+		return
+	}
+	l.gaveUpMu.Lock()
+	req, ok := l.gaveUp[cseq.SeqNo]
+	l.gaveUpMu.Unlock()
+	if !ok {
+		return
+	}
+	// The dialog's WriteRequest would give the ACK the dialog's latest CSeq, so the ACK is sent
+	// on the client with the route set the re-INVITE already carries.
+	ack := newACK(req, res, nil)
+	for _, h := range req.GetHeaders("Route") {
+		ack.AppendHeader(sip.HeaderClone(h))
+	}
+	if err := l.client.WriteRequest(ack, sipgo.ClientRequestAddVia); err != nil {
+		l.log.Warn("could not ACK a late answer to a re-INVITE", "cseq", cseq.SeqNo, "error", err)
+		return
+	}
+	l.log.Info("ACKed a late answer to a re-INVITE", "cseq", cseq.SeqNo)
 }
 
 func (l *sipLeg) Info(ctx context.Context, contentType string, body []byte) error {
