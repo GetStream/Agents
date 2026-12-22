@@ -38,7 +38,7 @@ func TestAdvisoryLockKeyUsesBigEndianSHA256Layout(t *testing.T) {
 
 	require.Equal(t, want, AdvisoryLockKey(0x0102030405060708, "ab", "c"))
 
-	longPart := strings.Repeat("x", 128)
+	longPart := strings.Repeat("z", 128)
 	var longBuf []byte
 	longBuf = append(longBuf, expectedDomain...)
 	longBuf = binary.BigEndian.AppendUint64(longBuf, uint64(42))
@@ -50,7 +50,7 @@ func TestAdvisoryLockKeyUsesBigEndianSHA256Layout(t *testing.T) {
 
 func TestAdvisoryLockKeyAvoidsHeapAllocationForCommonInputs(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() {
-		_ = AdvisoryLockKey(833, "acme-app", "slack")
+		_ = AdvisoryLockKey(833, "customer-one", "connector-one")
 	})
 	require.Zero(t, allocs)
 }
