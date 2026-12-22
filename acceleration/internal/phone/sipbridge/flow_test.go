@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -420,14 +421,20 @@ func TestFlowBCancelWhileRingingStillHangsUpStream(t *testing.T) {
 	stream := &fakeLeg{inviteAnswer: streamAnswerPCMASDP}
 	customer := &fakeLeg{inviteBlocks: true}
 
+	// The cancel waits for the phone to ring, so it does not land in the hold pause before it.
 	go func() {
-		time.Sleep(10 * time.Millisecond)
-		cancel()
+		defer cancel()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if slices.Contains(customer.calls(), "invite") {
+				return
+			}
+		}
 	}()
 
 	_, err := flowB(ctx, flowConfig(), customer, stream)
 
 	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, []string{"invite"}, customer.calls(), "the phone was not rung")
 	require.Equal(t, "bye", stream.last())
 	// The BYE went out with a live cleanup context (nil error)
 	require.Len(t, stream.byeCtxErrs, 1)
