@@ -1485,9 +1485,11 @@ func (s *Server) holdGrant(ctx context.Context, row store.ConnectorAuthorization
 // consentPruneBatch is how many expired consents the prune reads at once.
 const consentPruneBatch = 100
 
-// PruneExpiredConsents deletes the consents whose time is over, for the hourly prune, and returns how many. It is the
-// one place that revokes a grant a consent held for its user to confirm and nobody confirmed, as other new tokens
-// nothing stores are. A consent goes whether or not its revoke worked, as a delete goes after a failed revoke.
+// PruneExpiredConsents deletes the consents whose time is over, for the hourly prune, and returns how many. It revokes
+// the grant a consent held for its user to confirm once the consent expires unconfirmed. The user delete, a forced
+// connector delete and a failed confirmation revoke the grants of their own consents. A consent goes whether or not its
+// revoke worked, as a delete goes after a failed revoke. The prune stops between consents when ctx is done, and the
+// next prune takes the rest.
 func (s *Server) PruneExpiredConsents(ctx context.Context) (int64, error) {
 	attempts := s.store.ConnectorAuthorizationAttempts
 	var removed int64
@@ -1501,6 +1503,9 @@ func (s *Server) PruneExpiredConsents(ctx context.Context) (int64, error) {
 		}
 		var failed error
 		for _, row := range used {
+			if err := ctx.Err(); err != nil {
+				return removed, errors.Join(failed, err)
+			}
 			s.revokeConsentGrant(ctx, row, s.unconfirmedGrant(ctx, row), afterConsentExpiry)
 			err := attempts.Delete(ctx, row.CustomerID, row.ID)
 			// Another router's prune may have deleted it since the read.

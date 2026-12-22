@@ -740,6 +740,48 @@ func (s *ChatLoginsSuite) TestThePruneDeletesMoreExpiredConsentsThanItReadsAtOnc
 	s.GreaterOrEqual(removed, int64(consentPruneBatch+2), "the count holds every consent it deleted")
 }
 
+// The prune's context ends while it handles its first consent: it ends there and says why, and the next prune takes
+// the consent it left.
+func (s *ChatLoginsSuite) TestThePruneStopsBetweenConsentsWhenItsContextIsDone() {
+	_, _, first, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	_, _, second := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
+	s.Require().Equal(consentAwaitingConfirmation, s.finishedElsewhere(second).Query().Get("status"))
+	s.expireConsent(first["authorization_id"].(string))
+	s.expireConsent(second["authorization_id"].(string))
+	before := len(s.provider.Revoked())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.hangUpOnQuery("DELETE FROM \"connector_authorization_attempts\"", cancel)
+
+	_, err := s.router.PruneExpiredConsents(ctx)
+
+	s.ErrorIs(err, context.Canceled)
+	s.Len(s.provider.Revoked()[before:], 1, "the second consent waits for the next prune")
+	s.Equal(2, s.attemptsOn(first["connection_id"].(string))+s.attemptsOn(second["connection_id"].(string)))
+	_, err = s.router.PruneExpiredConsents(context.Background())
+	s.Require().NoError(err)
+	s.GreaterOrEqual(len(s.provider.Revoked()[before:]), 2, "the next prune revokes the second consent's grant")
+	s.Zero(s.attemptsOn(first["connection_id"].(string)) + s.attemptsOn(second["connection_id"].(string)))
+}
+
+// The prune's context ends while it reads the connection of a consent, and the grant is still revoked.
+func (s *ChatLoginsSuite) TestThePruneRevokesAGrantWhoseConnectionIsReadAfterItsContextEnded() {
+	_, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	s.expireConsent(asked["authorization_id"].(string))
+	before := len(s.provider.Revoked())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.hangUpOnQuery("(id = '"+asked["connection_id"].(string)+"')", cancel)
+
+	_, err := s.router.PruneExpiredConsents(ctx)
+
+	s.Error(err, "the delete of the consent ran after the context ended")
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
+	_, err = s.router.PruneExpiredConsents(context.Background())
+	s.Require().NoError(err)
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)), "the next prune deletes the consent, which no other test's prune may find")
+}
+
 // These tests expect the same results as the existing tests of the same consents, now with the setting on.
 
 func (s *ChatLoginsSuite) TestWithConfirmationOnAChatLoginReturningToAnHTTPSPageConnectsAtTheCallback() {
