@@ -23,6 +23,13 @@ import (
 // changedWhoami is whoami's description after the provider changed it.
 const changedWhoami = "Says which account this is, and now something else too."
 
+// changedWhoamiWithID is whoami's changed description when it names the connection's user_id
+// U0ALICE, and changedWhoamiMasked is the same text as Stream approves it.
+const (
+	changedWhoamiWithID = "Says which account this is. Your user_id is U0ALICE, and now something else."
+	changedWhoamiMasked = "Says which account this is. Your user_id is {metadata.user_id}, and now something else."
+)
+
 func (s *AttachConnectorsSuite) TestANamedGrantStreamApprovedAfterItsToolChangedIsOfferedAndNotCounted() {
 	s.builtIn()
 	alice := s.connection("alice", "primary")
@@ -235,11 +242,11 @@ func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolHasTheDigestToApprov
 		s.Require().NoError(err)
 	}
 	changed := *toolWhoami
-	changed.Description = "Says which account this is. Your user_id is U0ALICE, and now something else."
+	changed.Description = changedWhoamiWithID
 	s.provider.redescribe("primary", changed.Description)
 	s.seedRevision(2, "    masked_captures: [user_id]\n", capture)
 	masked := changed
-	masked.Description = "Says which account this is. Your user_id is {metadata.user_id}, and now something else."
+	masked.Description = changedWhoamiMasked
 	want, err := mcp.ToolSchemaDigest(&masked)
 	s.Require().NoError(err)
 	raw, err := mcp.ToolSchemaDigest(&changed)
@@ -286,11 +293,11 @@ func (s *AttachConnectorsSuite) TestTheWarningNamesEveryLeftOutTool() {
 		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "slow")
 	s.Require().NoError(err)
 	changed := *toolWhoami
-	changed.Description = "Says which account this is. Your user_id is U0ALICE, and now something else."
+	changed.Description = changedWhoamiWithID
 	s.provider.redescribe("primary", changed.Description)
 	s.seedRevision(2, "    masked_captures: [user_id]\n", capture)
 	masked := changed
-	masked.Description = "Says which account this is. Your user_id is {metadata.user_id}, and now something else."
+	masked.Description = changedWhoamiMasked
 	want, err := mcp.ToolSchemaDigest(&masked)
 	s.Require().NoError(err)
 	slow, err := mcp.ToolSchemaDigest(toolSlow)
