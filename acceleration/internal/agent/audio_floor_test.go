@@ -163,22 +163,22 @@ func TestAFrameLetThroughBeforeALeaveIsNotKept(t *testing.T) {
 	require.EqualValues(t, 1, streamOf(v, "p").Frames(), "a participant who came back is not heard")
 }
 
-// A frame let through before its participant left does not take the leave back: a pause check
-// of theirs that ends afterwards is still not kept.
-func TestAFrameLetThroughBeforeALeaveDoesNotTakeTheLeaveBack(t *testing.T) {
+// A pause check and its ruling that come in after a participant left still decide their last
+// turn, as before the leave.
+func TestAPauseCheckAfterALeaveStillDecidesTheLastTurn(t *testing.T) {
 	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
-	frame := InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}
-	before := v.leaves("p")
-
+	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}, 0)
 	v.forget("p")
-	v.heard(frame, before)
 	v.floorChecked(audiofloor.Checked{Participant: "p", Utterance: 1, Source: 1, At: time.Now()})
-	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Bye."})
+	ruling := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ruling, Ended: true}, Words: "Bye.", Utterance: 1})
 
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	require.Empty(t, v.held["p"], "a check is held for a participant who left")
-	require.Empty(t, v.checked, "a ruling is kept for a participant who left")
+	turn := harness.FlowTurn{ID: "t1", Text: "Bye."}
+	v.listen(&turn, "p", turn.Text, 1, true, nil)
+	got, err := v.acting().Hear(context.Background(), turn)
+	require.NoError(t, err)
+	require.Equal(t, ruling, got, "the last turn is not decided by its pause check's ruling")
+	require.Len(t, v.take("t1"), 1, "the last utterance's check did not join its turn")
 }
 
 // streamOf is a participant's stream, opened if they have none.
