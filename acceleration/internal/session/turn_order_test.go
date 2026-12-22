@@ -476,7 +476,7 @@ func (s *SessionSuite) TestATurnTheAgentStartsWhileARefusedQuestionIsCancelledTa
 	cancelling := startsATurnWhenCancelled(s.manager)
 	running := s.textSession(true)
 
-	_, err := running.Respond(withNoRoomForItsFile(s.ctx), "What does the manual say?", nil, options.LLM{})
+	_, err := running.Respond(withNoRoomForItsFile(s.ctx), question, nil, options.LLM{})
 
 	s.Require().ErrorIs(err, agent.ErrNoRoomForDocument)
 	s.Require().True(cancelling.started.Load(), "the agent should have started its turn while the question was cancelled")
@@ -492,7 +492,7 @@ func (s *SessionSuite) TestATurnTheAgentStartsWhileARefusedCommandIsCancelledTak
 	cancelling := startsATurnWhenCancelled(s.manager)
 	running := s.commands()
 
-	_, _, err := running.RespondCommand(withNoRoomForItsFile(s.ctx), "command-a", "What does the manual say?", "", nil, options.LLM{})
+	_, _, err := running.RespondCommand(withNoRoomForItsFile(s.ctx), "command-a", question, "", nil, options.LLM{})
 
 	s.Require().ErrorIs(err, agent.ErrNoRoomForDocument)
 	s.Require().True(cancelling.started.Load(), "the agent should have started its turn while the command was cancelled")
