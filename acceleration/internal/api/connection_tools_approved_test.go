@@ -39,6 +39,30 @@ func (s *ConnectionToolsSuite) TestAValidateReportsNoChangedToolStreamApprovedAs
 	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), connection.DefinitionStatus)
 }
 
+// TestAValidateApprovesEveryListedToolStreamApproved: every tool of the provider changed and
+// revision 2 approves each as listed, so none is left for the app to approve, not only the first
+// one listed.
+func (s *ConnectionToolsSuite) TestAValidateApprovesEveryListedToolStreamApproved() {
+	id := s.builtInConnected()
+	s.validate(id)
+	listed := s.listedDigests(id)
+	s.Require().Greater(len(listed), 1)
+	pins := map[string]string{}
+	rules := "    tools:\n"
+	for name, digest := range listed {
+		pins[name] = "pinned-before-it-changed"
+		rules += "      - name: " + name + "\n        approved_digests: [" + digest + "]\n"
+	}
+	s.pin(id, pins)
+	s.seedApproval(2, "", rules)
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.ChangedTools)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionCurrent), s.get(id).DefinitionStatus)
+}
+
 // TestAValidateMasksTheConnectionsCapturedValueBeforeTheApprovedCheck: the connection's user_id
 // is a word of echo's description, so Stream approved echo with {metadata.user_id} in its place.
 // Defect caught: the raw description compared, which no approval fits.
