@@ -396,9 +396,9 @@ func (s *RecordingSuite) TestAVendorTotalThatDoesNotAddUpIsCounted() {
 	s.Contains(s.logs.String(), "vendor_total_tokens=20 input_tokens=10 output_tokens=4")
 }
 
-// TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch is an Anthropic answer that ends
-// without message_delta: its only usage is message_start's, one output token, and Anthropic
-// sends no total.
+// TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch uses an Anthropic response that ends
+// without message_delta. The only usage in this response is the usage in message_start, with
+// one output token. Anthropic sends no total.
 func (s *RecordingSuite) TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch() {
 	opus := item("anthropic/claude-opus-5-5")
 	before := s.counted("router_usage_mismatch_total", opus)
@@ -424,8 +424,8 @@ func (s *RecordingSuite) TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch()
 	s.Require().NoError(err)
 
 	s.EqualValues(140, row.InputTokens)
-	s.Greater(row.OutputTokens, int64(1), "billed on what streamed, not the opening count")
-	s.Equal(before, s.counted("router_usage_mismatch_total", opus), "Anthropic sends no total to check against")
+	s.Greater(row.OutputTokens, int64(1), "the output is counted from the streamed text, which is more than 1 token")
+	s.Equal(before, s.counted("router_usage_mismatch_total", opus), "Anthropic sends no total, so the router compares no total")
 	s.NotContains(s.logs.String(), "do not add up to the vendor's total")
 }
 
