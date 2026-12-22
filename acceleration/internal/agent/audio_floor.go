@@ -33,6 +33,9 @@ type audioFloor struct {
 	mu sync.Mutex
 	// streams holds each participant's, or nil for one that could not be kept.
 	streams map[string]*audiofloor.Stream
+	// left counts each participant's leaves, so a frame let through before a leave is not
+	// kept after it (heard).
+	left map[string]int
 	// floors holds each participant's chorus-asr floor (rules), whose rolling Opus buffer is
 	// reused instead of encoding a second time.
 	floors map[string]*audiofloor.Transcriber
@@ -99,6 +102,7 @@ func newAudioFloor(client *audiofloor.Client, mode audiofloor.Mode, endOfTurn au
 		hearer:  audiofloor.NewHearer(client, endOfTurn, logger),
 		logger:  logger,
 		streams: map[string]*audiofloor.Stream{},
+		left:    map[string]int{},
 		floors:  map[string]*audiofloor.Transcriber{},
 		settled: map[string]harness.Decided{},
 		held:    map[string][]turnCheck{},
@@ -361,14 +365,35 @@ func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, 
 	return nil
 }
 
+// leaves is how many times a participant has left, for heard.
+func (v *audioFloor) leaves(participant string) int {
+	if v == nil {
+		return 0
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.left[participant]
+}
+
 // heard keeps a frame of a participant's audio, and has their floor hear it (rules). It runs
-// once per frame.
-func (v *audioFloor) heard(inbound InboundAudio) {
+// once per frame. leaves is the participant's leave count, read before listen let the frame
+// through.
+func (v *audioFloor) heard(inbound InboundAudio, leaves int) {
 	if v == nil || inbound.Audio.SampleRate != audiofloor.SampleRate || inbound.Audio.Channels != 1 {
 		return
 	}
 	v.mu.Lock()
+	// The participant left after this frame was let through and forget has run, so a stream
+	// opened now would keep them until the call ends.
+	if v.left[inbound.Participant.ID] != leaves {
+		v.mu.Unlock()
+		return
+	}
 	floor := v.floors[inbound.Participant.ID]
+	var stream *audiofloor.Stream
+	if floor == nil {
+		stream = v.streamLocked(inbound.Participant.ID)
+	}
 	v.mu.Unlock()
 	if floor != nil {
 		if err := floor.ProcessAudio(inbound.Audio, inbound.Participant); err != nil {
@@ -378,7 +403,6 @@ func (v *audioFloor) heard(inbound InboundAudio) {
 		// Opus encoder on the same audio.
 		return
 	}
-	stream := v.stream(inbound.Participant.ID)
 	if stream == nil {
 		return
 	}
@@ -422,9 +446,9 @@ func (v *audioFloor) drop(participant string, floor *audiofloor.Transcriber) {
 	_ = floor.Close()
 }
 
-func (v *audioFloor) stream(participant string) *audiofloor.Stream {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+// streamLocked returns a participant's stream, and opens it on first hearing them. The caller
+// holds v.mu.
+func (v *audioFloor) streamLocked(participant string) *audiofloor.Stream {
 	stream, ok := v.streams[participant]
 	if !ok {
 		var err error
@@ -445,6 +469,7 @@ func (v *audioFloor) forget(participant string) {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	v.left[participant]++
 	delete(v.streams, participant)
 	delete(v.floors, participant)
 	delete(v.held, participant)

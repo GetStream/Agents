@@ -1848,11 +1848,14 @@ func (a *Agent) consumeEdge() {
 			a.hear(inbound)
 			continue
 		}
+		// The leave count is read before listen, so a leave that comes while this frame is on its
+		// way keeps the frame off the audio floor.
+		leaves := a.audioFloor.leaves(inbound.Participant.ID)
 		listener, err := a.listen(inbound.Participant)
 		if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
 			continue
 		}
-		a.audioFloor.heard(inbound)
+		a.audioFloor.heard(inbound, leaves)
 		opened := err == nil
 		if opened {
 			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
@@ -1971,7 +1974,6 @@ func (a *Agent) attend(attendance Attendance) {
 		return
 	}
 	a.unbind(attendance.Participant)
-	a.audioFloor.forget(attendance.Participant.ID)
 	a.duplex.Forget(attendance.Participant)
 	a.converse.clearOnLeave(attendance.Participant.ID)
 	a.cancelPreSpeculation(attendance.Participant.ID)
@@ -1994,6 +1996,9 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	expiredApprovals := a.expireApprovalsLocked(attendance.Participant.ID)
 	a.mu.Unlock()
+	// The audio floor forgets the participant after the leave is marked, since listen lets no
+	// frame of theirs through after that.
+	a.audioFloor.forget(attendance.Participant.ID)
 	for _, waiting := range expiredApprovals {
 		a.logger.Info("a call's approval lapsed when the caller left", "tool", waiting.call.Name, "tool_call", waiting.call.ID)
 		a.emitter.Send(ToolApprovalDecided{ID: waiting.call.ID, TurnID: waiting.call.TurnID, Summary: "Participant left"})
