@@ -67,6 +67,9 @@ func TestTiersCheckNamesTheFileAndTheTierOfItsFirstError(t *testing.T) {
 	require.ErrorContains(t, err, `fail_mode "sometimes" is not closed or open`)
 }
 
+// keptTiersAdvice is the second sentence of the error the dry run ends with when the next start keeps a tier.
+const keptTiersAdvice = "Set each through the management API; for one that differs, you can also change the tier file to match"
+
 func TestTiersSyncOnlyRunsDry(t *testing.T) {
 	err := tiers(context.Background(), []string{"sync"}, environment("USAGE_POSTGRES_DSN=postgres://usage"), &bytes.Buffer{})
 
@@ -104,7 +107,7 @@ func TestTiersSyncDryRunSaysWhenStoredSettingsCouldNotBeRead(t *testing.T) {
 
 	require.Equal(t, "the next start keeps tier-a, since its stored settings could not be read (updated_by: staff-1)\n", out.String())
 	require.EqualError(t, err, "usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read (tier-a). "+
-		"Set each through the management API; for one that differs, you can also change the tier file to match")
+		keptTiersAdvice)
 }
 
 func TestTiersSyncDryRunNamesEveryUpdatedAndKeptTier(t *testing.T) {
@@ -126,5 +129,5 @@ func TestTiersSyncDryRunNamesEveryUpdatedAndKeptTier(t *testing.T) {
 		"the next start keeps tier-c, which a start did not write last (updated_by: staff-1; differs: fail_mode)\n"+
 		"the next start keeps tier-d, which a start did not write last (updated_by: staff-2; differs: limits.sandbox)\n", out.String())
 	require.EqualError(t, err, "usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read (tier-c, tier-d). "+
-		"Set each through the management API; for one that differs, you can also change the tier file to match")
+		keptTiersAdvice)
 }

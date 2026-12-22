@@ -209,7 +209,7 @@ func (s *ServeSuite) TestTiersSyncDryRunPrintsUpdatesAndFailsOnATierTheStartKeep
 		"the next start keeps default, which a start did not write last "+
 		"(updated_by: staff-1; differs: fail_mode, limits.channels, limits.low_balance_micros, limits.sandbox)\n", out.String())
 	s.EqualError(err, "usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read (default). "+
-		"Set each through the management API; for one that differs, you can also change the tier file to match")
+		keptTiersAdvice)
 }
 
 func (s *ServeSuite) TestEveryStartLogsTheTiersItKeepsAndTheFirstTheTiersItUpdates() {
@@ -331,7 +331,7 @@ func (s *ServeSuite) TestTiersSyncDryRunKeepsOnlyTheTierWhoseSeedRecordIsUnreada
 	s.Equal("the next start updates "+changed.Tiers[1].Name+" to the tier file (differs: fail_mode)\n"+
 		"the next start keeps "+changed.Tiers[0].Name+", since its seed record could not be read (updated_by: usage v1; differs: fail_mode)\n", out.String())
 	s.EqualError(err, "usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read ("+changed.Tiers[0].Name+"). "+
-		"Set each through the management API; for one that differs, you can also change the tier file to match")
+		keptTiersAdvice)
 }
 
 func (s *ServeSuite) TestTiersSyncDryRunKeepsOnlyTheTierWhoseStoredSettingsAreUnreadable() {
@@ -345,7 +345,7 @@ func (s *ServeSuite) TestTiersSyncDryRunKeepsOnlyTheTierWhoseStoredSettingsAreUn
 		"the next start updates "+changed.Tiers[1].Name+" to the tier file (differs: fail_mode)\n"+
 		"the next start keeps "+changed.Tiers[0].Name+", since its stored settings could not be read (updated_by: usage v1)\n", out.String())
 	s.EqualError(err, "usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read ("+changed.Tiers[0].Name+"). "+
-		"Set each through the management API; for one that differs, you can also change the tier file to match")
+		keptTiersAdvice)
 }
 
 func (s *ServeSuite) TestTheStartLogsTheTierWhoseStoredSettingsAreUnreadableAndSyncsTheRest() {
