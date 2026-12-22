@@ -101,9 +101,8 @@ func (bye *goodbye) finishLocked() {
 // nobody answered, and the agent stays with the caller.
 const arrivalTimeout = 45 * time.Second
 
-// transferRing is how long a warm transfer's phone may ring. It ends 15 seconds before
-// arrivalTimeout, since Twilio can ring 5 seconds longer than asked and somebody who answers
-// at the last ring still has to connect and speak before the agent gives up on them.
+// transferRing is how long a warm transfer's phone may ring. The 15 seconds left of arrivalTimeout
+// are for Twilio, which can ring 5 seconds longer, and for a late answer to connect and speak.
 const transferRing = 30 * time.Second
 
 // arrivalPoll is how often the wait checks whether a new voice is on the call.
