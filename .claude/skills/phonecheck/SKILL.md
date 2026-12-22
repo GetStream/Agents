@@ -206,6 +206,45 @@ Rules for these numbers:
 - No hosted router serves A. After a test, leave A's voice URL as it is: the next tester on the
   router that holds A points it at their own tunnel.
 
+### Standing SIP trunk (dev Twilio account)
+
+The dev Twilio account also keeps one Elastic SIP trunk. Use it to test calls out through a
+customer's own SIP trunk: a call from a `sip_trunk` number goes from the router to this trunk,
+and Twilio sends it on to the person. In reports, write only the masked ids below.
+
+| What | Value |
+|---|---|
+| Trunk | `TK…4895`. No number is on it. |
+| Credential list | `CL…3305`. It is on the trunk's termination and has one credential. |
+| Termination address | The trunk's `domain_name`, `<name>.pstn.twilio.com`. Read it from the Twilio API. |
+| User name and password | Ask the human. They are not in the repository, and Twilio does not show the password again. |
+
+To place a call out through the trunk from a test app:
+
+1. Ask the human for the trunk's user name and password. Write them to a file of mode 0600 in
+   the scratchpad, and delete that file at cleanup. Never print them, and never put the password
+   in a URL or in an argument.
+2. After the account guard, list the trunks:
+   `GET https://trunking.twilio.com/v1/Trunks`. Keep the `domain_name` of the trunk whose `sid`
+   ends in `4895`. If no trunk matches, stop and tell the human.
+3. Create a SIP trunk in the test app. Write the body from the 0600 file to a second 0600 file:
+   `{"name": "...", "host": "<domain_name>", "port": 5060, "transport": "tcp", "username": "...",
+   "password": "..."}`. Then run `getstream agents api CreateSipTrunk --request @<file>`, and
+   delete that file.
+4. Add C as a number of that trunk:
+   `getstream agents api AddTrunkNumber --id <trunk id> --request '{"e164": "<C>", "country": "US"}'`.
+5. Place the call: `getstream agents call <B> --from <C> --agent <agent> --wait`. Twilio accepts
+   C as the caller ID, because C is a number of the same account.
+
+Rules for the trunk:
+
+- Never put C, or any other number, on the Twilio trunk. That changes where Twilio sends the
+  calls to the number.
+- Keep the Twilio trunk and its credential list. Do not delete them at cleanup.
+- At cleanup, release C from the test app (`getstream agents api ReleasePhoneNumber`) and delete
+  the app's SIP trunk (`getstream agents api DeleteSipTrunk`). Releasing a number on a SIP trunk
+  gives nothing back at Twilio: C stays a number of the account.
+
 ### Recipe: end a running call with the CLI
 
 This places one billed call, and its setup adds an app-wide hook. Show both and wait for the
