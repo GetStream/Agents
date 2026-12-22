@@ -207,7 +207,7 @@ func (s *Service) Left(ctx context.Context, scope store.AppScope, callType, call
 	}
 	if len(ended) > 0 {
 		s.settleLegs(ctx, ended)
-		s.endIfOnlyPhones(ctx, ended[0])
+		s.endIfOnlyPhones(ctx, scope, ended[0])
 		return nil
 	}
 	known, err := s.store.CallLegs.HasParticipant(ctx, scope, callType, callID, participant)
@@ -225,7 +225,7 @@ func (s *Service) Left(ctx context.Context, scope store.AppScope, callType, call
 	}
 	s.settleLegs(ctx, ended)
 	if len(ended) > 0 {
-		s.endIfOnlyPhones(ctx, ended[0])
+		s.endIfOnlyPhones(ctx, scope, ended[0])
 	}
 	return nil
 }

@@ -56,7 +56,7 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 	}
 	phoneIn, others := false, false
 	for _, participant := range participants {
-		if participant.Session == leg.ParticipantSession {
+		if participant == leg.ParticipantSession {
 			phoneIn = true
 		} else {
 			others = true
@@ -78,9 +78,13 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 	}
 }
 
-// endIfOnlyPhones ends the call when a phone leaves and only phones are left, because after a
+// endIfOnlyPhones ends the call when a phone leaves and one phone is left, because after a
 // transfer nothing else hangs up the other side (a SIP address can stay on for four hours).
-func (s *Service) endIfOnlyPhones(ctx context.Context, leg store.CallLeg) {
+// Only a session with a leg of this call is a phone, since apps can give any user a phone's id.
+// It runs on a context the hook request cannot cancel: a leave delivered again finds the leg
+// ended and does not get here.
+func (s *Service) endIfOnlyPhones(ctx context.Context, scope store.AppScope, leg store.CallLeg) {
+	ctx = context.WithoutCancel(ctx)
 	attributes := []any{"session_id", leg.CallID, "app_id", leg.CustomerID, "vendor", leg.Vendor, "left", leg.ParticipantSession}
 	reading, cancel := context.WithTimeout(ctx, agentCheckTimeout)
 	defer cancel()
@@ -91,20 +95,25 @@ func (s *Service) endIfOnlyPhones(ctx context.Context, leg store.CallLeg) {
 	}
 	phones := 0
 	for _, participant := range participants {
-		switch {
-		case participant.Session == leg.ParticipantSession:
+		if participant == leg.ParticipantSession {
 			// Stream can still list the phone that left.
-		case !participant.Phone():
+			continue
+		}
+		phone, err := s.store.CallLegs.HasParticipant(ctx, scope, leg.CallType, leg.CallID, participant)
+		if err != nil {
+			s.logger.Warn("could not tell who is left in the call; the call continues", append(attributes, "error", err)...)
+			return
+		}
+		if !phone {
 			s.logger.Debug("someone besides phones is left in the call", attributes...)
 			return
-		default:
-			phones++
 		}
+		phones++
 	}
-	if phones == 0 {
+	if phones != 1 {
 		return
 	}
-	s.logger.Info("only phones are left in the call; ending it", append(attributes, "phones", phones)...)
+	s.logger.Info("only phones are left in the call; ending it", attributes...)
 	ending, cancel := context.WithTimeout(ctx, agentCheckTimeout)
 	defer cancel()
 	if err := s.EndCall(ending, leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID); err != nil {
@@ -114,7 +123,7 @@ func (s *Service) endIfOnlyPhones(ctx context.Context, leg store.CallLeg) {
 }
 
 // callParticipants are the user sessions in a call now, in the app the customer's line is in.
-func (s *Service) callParticipants(ctx context.Context, customer string, app int64, callType, callID string) ([]CallParticipant, error) {
+func (s *Service) callParticipants(ctx context.Context, customer string, app int64, callType, callID string) ([]string, error) {
 	stream, err := s.streamForApp(ctx, customer, app)
 	if err != nil {
 		return nil, err

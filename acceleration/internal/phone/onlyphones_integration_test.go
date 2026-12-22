@@ -3,6 +3,7 @@
 package phone
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -148,4 +149,69 @@ func (s *MeteringSuite) TestALeaveOfAnUnknownPhoneEndsNoCall() {
 	s.left(defaultCallType, callID, "stranger-1")
 
 	s.notEnded(defaultCallType, callID)
+}
+
+// Apps can give any user a phone's id: a user the router has no leg for keeps the call, even
+// when that user is the only one left.
+func (s *MeteringSuite) TestAUserWithAPhonesIDButNoLegKeepsTheCall() {
+	placed := s.cold()
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: "sip-+15125550199", UserSessionID: "lookalike-1"})
+
+	s.left(placed.CallType, placed.CallID, personSession)
+
+	s.notEnded(placed.CallType, placed.CallID)
+}
+
+// Two people of two transfers are still talking when the caller hangs up.
+func (s *MeteringSuite) TestACallWithTwoPhonesLeftIsNotEnded() {
+	placed := s.cold()
+	s.transfer(placed.CallID, "+15125550126")
+	s.joined(placed.CallType, placed.CallID, "human-2", "+15125550126")
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
+		chattest.Participant{UserID: "sip-+15125550126", UserSessionID: "human-2"})
+
+	s.left(placed.CallType, placed.CallID, personSession)
+
+	s.notEnded(placed.CallType, placed.CallID)
+}
+
+// Stream stops waiting for the hook, which cancels its request, while the router asks who is
+// left. A leave delivered again finds the leg ended, so the end must not be lost.
+func (s *MeteringSuite) TestACancelledHookRequestStillEndsTheCall() {
+	placed := s.cold()
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+	waiting, release := s.deployment.Hold("/video/call/" + placed.CallType + "/" + placed.CallID)
+	ctx, cancel := context.WithCancel(s.ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- s.service.Left(ctx, everyApp, placed.CallType, placed.CallID, personSession, time.Time{})
+	}()
+
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the router did not ask Stream who is left")
+	}
+	cancel()
+	release()
+
+	s.Require().NoError(<-done)
+	s.True(s.endedAtStream(placed.CallType, placed.CallID))
+}
+
+// The caller who left can still be listed while the transfer rings: the caller is not a phone
+// that is left, so the ringing transfer is not hung up.
+func (s *MeteringSuite) TestTheCallerWhoLeftIsNotCountedAsAPhoneThatIsLeft() {
+	s.service.agentJoinTimeout = 0
+	placed := s.place()
+	s.answered(placed.CallType, placed.CallID, personSession)
+	s.transfer(placed.CallID, "+15125550124")
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID, chattest.Participant{UserID: person, UserSessionID: personSession})
+
+	s.left(placed.CallType, placed.CallID, personSession)
+
+	s.notEnded(placed.CallType, placed.CallID)
 }
