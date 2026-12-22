@@ -38,12 +38,18 @@ type vendor struct {
 	named string
 }
 
+// What ElevenLabs says on both of its sockets just before it closes the connection.
+const (
+	elevenLabsRefusedKey = `{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`
+	elevenLabsOutOfQuota = `{"message":"Out of credits.","error":"quota_exceeded","code":1008}`
+)
+
 var elevenLabsVendor = vendor{
 	open: func(url string) (tts.TTS, error) {
 		return elevenlabs.New(elevenlabs.Options{APIKey: "test-key", BaseURL: url, CloseTimeout: 50 * time.Millisecond})
 	},
 	audio:       func(id, sound string) string { return `{"contextId":"` + id + `","audio":"` + sound + `"}` },
-	refusal:     `{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`,
+	refusal:     elevenLabsRefusedKey,
 	refusedCode: "server",
 	unnamed:     `{"message":"Invalid message.","error":"invalid_message"}`,
 	named:       `{"contextId":"u1","error":"Invalid text."}`,
@@ -54,7 +60,7 @@ var dialogueVendor = vendor{
 		return elevenlabs.NewDialogue(elevenlabs.Options{APIKey: "test-key", BaseURL: url, CloseTimeout: 50 * time.Millisecond})
 	},
 	audio:       func(_, sound string) string { return `{"audio":"` + sound + `"}` },
-	refusal:     `{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`,
+	refusal:     elevenLabsRefusedKey,
 	refusedCode: "provider_fatal",
 }
 
@@ -618,13 +624,13 @@ func (s *TTSRouterSuite) TestHangingUpOnInworldAfterItRefusedTheKeyIsNotCharged(
 
 func (s *TTSRouterSuite) TestElevenLabsRunningOutOfQuotaIsNotCharged() {
 	vendor := elevenLabsVendor
-	vendor.refusal = `{"message":"Out of credits.","error":"quota_exceeded","code":1008}`
+	vendor.refusal = elevenLabsOutOfQuota
 	s.refusedThen(vendor, closesCleanly)
 }
 
 func (s *TTSRouterSuite) TestElevenLabsDialogueRunningOutOfQuotaIsNotCharged() {
 	vendor := dialogueVendor
-	vendor.refusal = `{"message":"Out of credits.","error":"quota_exceeded","code":1008}`
+	vendor.refusal = elevenLabsOutOfQuota
 	s.refusedThen(vendor, closesCleanly)
 }
 
