@@ -2095,6 +2095,30 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 	return nil
 }
 
+// ReportsMachines reports whether the vendor of a call placed from number posts who picked it
+// up (MachineDetector). vendor is the call's, when known; empty reads it off the number.
+func (s *Service) ReportsMachines(ctx context.Context, customerID, vendor, number string) (bool, error) {
+	if vendor == "" {
+		if s.store == nil {
+			return false, stack.Wrap(errors.New("phone: reading the vendor of a number needs a database"))
+		}
+		held, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, number)
+		if err != nil {
+			return false, err
+		}
+		vendor = held.Vendor
+	}
+	if vendor == SIPTrunkVendor {
+		return false, nil
+	}
+	provider, err := s.registry.Open(vendor)
+	if err != nil {
+		return false, err
+	}
+	_, detects := provider.(MachineDetector)
+	return detects, nil
+}
+
 // OnMachine sets what is told who picked up a placed call. Called before the service is used.
 // hook is called on the vendor's request, so it must not hold up the answer.
 func (s *Service) OnMachine(hook func(ctx context.Context, customerID, sessionID string, machine Machine)) {

@@ -337,3 +337,27 @@ func (s *SIPTrunkSuite) TestAResumedCallReportsHowItEndedWithItsToken() {
 	s.Require().NoError(err)
 	s.Equal(outcome.Completed, call.Outcome)
 }
+
+// A call whose vendor is not named is read off the number it was placed from, the customer's own.
+func (s *SIPTrunkSuite) TestTheVendorOfACallIsReadOffItsNumber() {
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000310", Vendor: "telnyx", CustomerID: "acme"}))
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000311", Vendor: SIPTrunkVendor, CustomerID: "acme"}))
+	service, err := NewService(ServiceOptions{Registry: withTelnyx(s.T(), reportingProvider{}), Store: s.store, SIPTrunks: s.trunks})
+	s.Require().NoError(err)
+
+	onTelnyx, err := service.ReportsMachines(s.ctx, "acme", "", "+15550000310")
+	s.Require().NoError(err)
+	onTrunk, err := service.ReportsMachines(s.ctx, "acme", "", "+15550000311")
+	s.Require().NoError(err)
+
+	s.True(onTelnyx, "the telnyx number's calls are reported by telnyx")
+	s.False(onTrunk, "the trunk number's calls are reported by nobody")
+}
+
+func (s *SIPTrunkSuite) TestTheNumberOfAnotherCustomerIsNotRead() {
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000312", Vendor: SIPTrunkVendor, CustomerID: "acme"}))
+
+	_, err := s.service.ReportsMachines(s.ctx, "another", "", "+15550000312")
+
+	s.Error(err)
+}

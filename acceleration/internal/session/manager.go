@@ -1063,6 +1063,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	created.machine.unreported = func() {
 		m.Machine(OwnerOf(created.Spec()).CustomerID, created.id, phone.MachineUnknown)
 	}
+	if spec.Voicemail != nil && spec.Phone != nil && m.options.Phone != nil {
+		m.readsMachines(ctx, created, spec)
+	}
 	created.think = m.think
 	created.build = func(ctx context.Context, spec Spec) (*agent.Agent, error) {
 		var edge agent.Edge
@@ -2249,6 +2252,38 @@ func (m *Manager) Machine(customerID, id string, machine phone.Machine) bool {
 		go m.leaveVoicemail(found, spec, message)
 	}
 	return true
+}
+
+// readsMachines has the router read who picks up a placed call whose vendor reports nothing.
+func (m *Manager) readsMachines(ctx context.Context, created *Session, spec Spec) {
+	customerID := OwnerOf(spec).CustomerID
+	reports, err := m.options.Phone.ReportsMachines(ctx, customerID, spec.Phone.Vendor, spec.Phone.Number)
+	if err != nil {
+		// The router does not read the call then, since the vendor may still report, and two
+		// verdicts that disagree have no winner.
+		m.logger.Warn("could not tell whether the vendor of a placed call reports who picks up",
+			"session", created.id, "error", err)
+		return
+	}
+	if reports {
+		return
+	}
+	reading, cancel := context.WithCancel(created.ctx)
+	reader := &machineReader{
+		read: func(ctx context.Context, said string) (string, error) {
+			return m.readMachine(ctx, created.Spec(), said)
+		},
+		tell:          func(machine phone.Machine) { m.Machine(customerID, created.id, machine) },
+		logger:        m.logger.With("session", created.id),
+		ctx:           reading,
+		leavesMessage: spec.Voicemail.Message != "",
+		holdsReply:    !spec.Native(),
+	}
+	created.machine.reader = reader
+	created.closers = append(created.closers, func() {
+		cancel()
+		reader.stop()
+	})
 }
 
 // leaveVoicemail says message to the answering machine, waits for it to be heard out and

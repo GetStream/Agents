@@ -2317,6 +2317,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 			transferred = true
 		}
 		s.observe(run, event)
+		s.machine.reader.observe(event)
 		if s.current() == held {
 			s.observeIdle(event)
 		}
