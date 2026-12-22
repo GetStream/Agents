@@ -1429,6 +1429,7 @@ type blockingReserver struct {
 	hold     bool
 	reserved map[uuid.UUID]int64
 	released []uuid.UUID
+	refuse   error
 }
 
 func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admission, error) {
@@ -1441,7 +1442,7 @@ func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros in
 		r.reserved = map[uuid.UUID]int64{}
 	}
 	r.reserved[usageID] = micros
-	hold, in, rel := r.hold, r.in, r.release
+	hold, in, rel, refuse := r.hold, r.in, r.release, r.refuse
 	r.mu.Unlock()
 	if hold {
 		select {
@@ -1450,7 +1451,7 @@ func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros in
 		}
 		<-rel
 	}
-	return nil
+	return refuse
 }
 
 func (r *blockingReserver) Release(usageID uuid.UUID) {

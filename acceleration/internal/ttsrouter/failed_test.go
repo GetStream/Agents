@@ -192,3 +192,143 @@ func (s *TTSRouterSuite) TestAFailureAfterSomeAudioIsChargedAsBefore() {
 	s.charged(rows[0], "named", "audio", 5)
 	s.charged(rows[1], "dropped", "", 3)
 }
+
+// textWhileSettling adds "bye" to an utterance that has sent "hello", and lets settle run while
+// the new text is still being reserved.
+func (s *TTSRouterSuite) textWhileSettling(provider *stubTTS, settle func(voice *billedVoice)) *billedVoice {
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.gate.hold = true
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}) }()
+	s.arrives(voice.gate.in)
+	settle(voice)
+	voice.gate.mu.Lock()
+	voice.gate.hold = false
+	voice.gate.mu.Unlock()
+	close(voice.gate.release)
+	select {
+	case err := <-sent:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the text was never sent")
+	}
+	return voice
+}
+
+func (s *TTSRouterSuite) arrives(signal <-chan struct{}) {
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		s.FailNow("timed out waiting for a reservation")
+	}
+}
+
+// heard reads the session's events up to the next completion, which is forwarded once its row is
+// recorded, and returns how much audio came with them.
+func (v *billedVoice) heard() (ms float64) {
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-v.Events():
+			switch typed := event.(type) {
+			case tts.AudioChunk:
+				ms += typed.Audio.DurationMs()
+			case tts.SynthesisComplete:
+				return ms
+			}
+		case <-deadline:
+			v.suite.FailNow("no synthesis completed")
+		}
+	}
+}
+
+func (s *TTSRouterSuite) TestTextReservedAsItsSentenceFailsIsASentenceOfItsOwn() {
+	provider := newStubTTS()
+	voice := s.textWhileSettling(provider, func(voice *billedVoice) {
+		provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 5, Interrupted: true,
+			Failure: &tts.Error{Context: "write", Err: errors.New("broken pipe")}})
+		voice.heard()
+	})
+	s.Len(voice.gate.reserved, 1, "only the new sentence is held")
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 3, AudioDurationMs: 300})
+
+	rows := voice.billed()
+	s.Require().Len(rows, 2)
+	s.free(rows[0], "u1", "write")
+	s.charged(rows[1], "u1", "", 3)
+	s.NotEqual(rows[0].UsageID, rows[1].UsageID)
+	s.Len(voice.gate.reserved, 1)
+	s.Contains(voice.gate.reserved, rows[1].UsageID)
+}
+
+func (s *TTSRouterSuite) TestTextReservedAsItsSentenceSettlesIsChargedOnce() {
+	provider := newStubTTS()
+	voice := s.textWhileSettling(provider, func(voice *billedVoice) {
+		provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 5, AudioDurationMs: 500})
+		voice.heard()
+	})
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 3, AudioDurationMs: 300})
+
+	rows := voice.billed()
+	s.Require().Len(rows, 2)
+	s.charged(rows[0], "u1", "", 5)
+	s.charged(rows[1], "u1", "", 3)
+}
+
+func (s *TTSRouterSuite) TestNothingStaysReservedForTextRefusedAsItsSentenceSettles() {
+	provider := newStubTTS()
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.gate.hold = true
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}) }()
+	s.arrives(voice.gate.in)
+	s.Require().NoError(voice.Interrupt())
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 5, Interrupted: true,
+		Failure: &tts.Error{Context: "write", Err: errors.New("broken pipe")}})
+	voice.heard()
+	close(voice.gate.release)
+	select {
+	case err := <-sent:
+		s.Require().ErrorIs(err, ErrInterrupted)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the text was never refused")
+	}
+
+	rows := voice.billed()
+	s.Require().Len(rows, 1)
+	s.free(rows[0], "u1", "write")
+	s.Empty(voice.gate.reserved)
+}
+
+func (s *TTSRouterSuite) TestTextRefusedForMoneyLeavesTheHoldOfWhatWasSent() {
+	provider := newStubTTS()
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.gate.refuse = errors.New("no credit left")
+
+	s.ErrorIs(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}), voice.gate.refuse)
+
+	s.Require().Len(voice.gate.reserved, 1)
+	for _, held := range voice.gate.reserved {
+		s.EqualValues(250, held)
+	}
+}
+
+func (s *TTSRouterSuite) TestTextRefusedForMoneyDuringABargeInSaysItWasRefused() {
+	voice := s.billedVoice(newStubTTS())
+	voice.gate.hold, voice.gate.refuse = true, errors.New("no credit left")
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}) }()
+	s.arrives(voice.gate.in)
+	s.Require().NoError(voice.Interrupt())
+	close(voice.gate.release)
+
+	select {
+	case err := <-sent:
+		s.ErrorIs(err, voice.gate.refuse)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the text was never refused")
+	}
+}

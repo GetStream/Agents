@@ -214,3 +214,20 @@ func TestPastWhatTheProcessRemembersAFoldedIDIsHeldUntilItsFoldsTimer(t *testing
 	spendAs(e, id, 5)
 	require.EqualValues(t, 10, acct.held, "recorded again it is held twice: more refused, never less")
 }
+
+// A voice reserves more text for a sentence that fails, and is recorded at no cost, meanwhile.
+func TestAHoldTakenAgainAfterItsRowCostNothingIsLetGoWhenReleased(t *testing.T) {
+	e, acct := holding(t)
+	acct.read, acct.standing.Funded, acct.standing.BalanceMicros = time.Now(), true, 1_000_000
+	e.money.settings.MaxStale = time.Hour
+	owner := routing.Owner{CustomerID: "app-1", Attribution: routing.Attribution{OrganizationID: heldOrg}}
+	id := uuid.Must(uuid.NewV7())
+	require.NoError(t, e.Reserve(owner, id, 250, routing.ReserveTTL))
+	spendAs(e, id, 0)
+	require.NoError(t, e.Reserve(owner, id, 500, routing.ReserveTTL))
+	require.EqualValues(t, 500, acct.held, "nothing settles it any more")
+
+	e.Release(id)
+
+	require.Zero(t, acct.held)
+}

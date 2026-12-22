@@ -76,6 +76,8 @@ type pending struct {
 	// characters is what was handed to the provider, which is what it is billed for, whatever
 	// the adapter counted.
 	characters int64
+	// reserving is how many of its characters are still being reserved, so not sent yet.
+	reserving int64
 	// reserved is the usage id its characters are held under, which its row is recorded under.
 	reserved uuid.UUID
 	// ended is set once no more text joins it, which is what the voice does with that text.
@@ -178,6 +180,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 	}
 	// Counted before it is sent, so a completion that comes straight back finds it.
 	current.characters += characters
+	current.reserving += characters
 	current.ended = request.Final && !s.provider.Streaming()
 	total, reserved := current.characters, current.reserved
 	s.mu.Unlock()
@@ -190,12 +193,18 @@ func (s *Session) Synthesize(request tts.Request) error {
 		}
 	}
 	unpaid := err != nil
-	if err == nil {
-		s.mu.Lock()
-		if current.interrupted {
-			err = ErrInterrupted
-		}
-		s.mu.Unlock()
+	s.mu.Lock()
+	current.reserving -= characters
+	settled := !slices.Contains(s.sentences[request.ID], current)
+	if err == nil && current.interrupted {
+		err = ErrInterrupted
+	}
+	s.mu.Unlock()
+	if err == nil && settled {
+		// Its sentence settled while this text was being reserved, so no row settles this hold.
+		// The voice speaks the text as a new sentence.
+		s.recorder.Release(reserved)
+		return s.Synthesize(request)
 	}
 	if err == nil {
 		err = s.provider.Synthesize(request)
@@ -220,6 +229,12 @@ func (s *Session) Synthesize(request tts.Request) error {
 			s.recorder.Release(reserved)
 		default:
 			_ = s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: left}, routing.ReserveTTL)
+			s.mu.Lock()
+			settled = !slices.Contains(s.sentences[request.ID], current)
+			s.mu.Unlock()
+			if settled {
+				s.recorder.Release(reserved)
+			}
 		}
 		if finish {
 			request.Text = ""
@@ -604,7 +619,7 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 	var reserved uuid.UUID
 	sent := len(queue) > 0
 	if sent {
-		characters, reserved = queue[0].characters, queue[0].reserved
+		characters, reserved = queue[0].characters-queue[0].reserving, queue[0].reserved
 		if len(queue) == 1 {
 			delete(s.sentences, synthesisID)
 		} else {
