@@ -17,6 +17,7 @@ var configuration = map[string]string{
 	"FISH_API_KEY":       "key",
 	"GOOGLE_API_KEY":     "key",
 	"INWORLD_API_KEY":    "key",
+	"MISTRAL_API_KEY":    "key",
 	"SPEECHIFY_API_KEY":  "key",
 	"BREEZE_WS_URL":      "wss://breeze.example.invalid",
 	"S2PRO_WS_URL":       "wss://s2pro.example.invalid",

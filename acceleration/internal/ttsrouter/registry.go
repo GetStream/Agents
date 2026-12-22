@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/inworld"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mistral"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mock"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/speechify"
@@ -138,6 +139,17 @@ func DefaultRegistry() *Registry {
 			Logger:       spec.Logger,
 		})
 	})
+
+	registry.Register(mistral.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		return mistral.New(mistral.Options{
+			APIKey:   spec.APIKey,
+			BaseURL:  spec.BaseURL,
+			Model:    spec.Model,
+			Voice:    spec.Voice,
+			Language: firstLanguage(spec.LanguageHints),
+			Logger:   spec.Logger,
+		})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	return registry
 }

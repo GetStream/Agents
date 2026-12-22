@@ -1850,6 +1850,22 @@ tts:
         trains_on_data: "no"
         retention: unspecified
 
+    # Mistral's text-to-speech model at $13 per 1M characters
+    # (https://docs.mistral.ai/models/voxtral-mini-tts-3-1, read 2026-12-22). It takes a
+    # whole sentence per request and streams raw PCM back over chunked HTTP. Mistral does
+    # not train on API data and keeps it 30 rolling days, as the Mistral entries above say.
+    - provider: mistral
+      model: voxtral-mini-tts-3-1
+      description: "Mistral's compact voice. A whole sentence per request."
+      # TODO(verify): the language list matches Mistral's other entries in this file, since
+      # the offline facts do not settle it.
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
     # Flash is the low-latency model; the WebSocket streams audio as it is generated.
     - provider: elevenlabs
       model: eleven_flash_v2_5
