@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,8 +25,9 @@ func TestAdvisoryLockKeyMatchesReferenceVectors(t *testing.T) {
 }
 
 func TestAdvisoryLockKeyUsesBigEndianSHA256Layout(t *testing.T) {
+	const expectedDomain = "accelerate:advisory-lock-64:v1\x00"
 	var buf []byte
-	buf = append(buf, "accelerate:advisory-lock-64:v1\x00"...)
+	buf = append(buf, expectedDomain...)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(0x0102030405060708))
 	buf = binary.BigEndian.AppendUint64(buf, 2)
 	buf = append(buf, "ab"...)
@@ -35,6 +37,22 @@ func TestAdvisoryLockKeyUsesBigEndianSHA256Layout(t *testing.T) {
 	want := int64(binary.BigEndian.Uint64(sum[:8]))
 
 	require.Equal(t, want, AdvisoryLockKey(0x0102030405060708, "ab", "c"))
+
+	longPart := strings.Repeat("x", 128)
+	var longBuf []byte
+	longBuf = append(longBuf, expectedDomain...)
+	longBuf = binary.BigEndian.AppendUint64(longBuf, uint64(42))
+	longBuf = binary.BigEndian.AppendUint64(longBuf, uint64(len(longPart)))
+	longBuf = append(longBuf, longPart...)
+	longSum := sha256.Sum256(longBuf)
+	require.Equal(t, int64(binary.BigEndian.Uint64(longSum[:8])), AdvisoryLockKey(42, longPart))
+}
+
+func TestAdvisoryLockKeyAvoidsHeapAllocationForCommonInputs(t *testing.T) {
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = AdvisoryLockKey(833, "acme-app", "slack")
+	})
+	require.Zero(t, allocs)
 }
 
 func TestAdvisoryLockKeySeparatesSeedsAndDomains(t *testing.T) {

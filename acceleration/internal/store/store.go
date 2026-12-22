@@ -761,7 +761,11 @@ func AdvisoryLockKey(seed int64, parts ...string) int64 {
 	for _, part := range parts {
 		size += 8 + len(part)
 	}
-	buf := make([]byte, 0, size)
+	var stackBuf [128]byte
+	buf := stackBuf[:0]
+	if size > len(stackBuf) {
+		buf = make([]byte, 0, size)
+	}
 	buf = append(buf, advisoryLockDomain...)
 	buf = binary.BigEndian.AppendUint64(buf, uint64(seed))
 	for _, part := range parts {
