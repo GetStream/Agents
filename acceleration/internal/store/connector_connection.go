@@ -225,35 +225,28 @@ func (r *ConnectorConnections) Insert(ctx context.Context, registry core.Registr
 
 // Get returns one live connection of the customer's.
 func (r *ConnectorConnections) Get(ctx context.Context, customerID, id string) (ConnectorConnection, error) {
-	if customerID == "" || id == "" {
-		return ConnectorConnection{}, stack.Wrap(errors.New("store: a customer and a connection id are required"))
-	}
-	var connection ConnectorConnection
-	err := r.store.global.NewSelect().Model(&connection).
-		Where("customer_id = ?", customerID).
-		Where("id = ?", id).
-		Where("deleted_at IS NULL").
-		Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
-	}
-	if err != nil {
-		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("store: connector connection: %w", err))
-	}
-	return connection, nil
+	return r.get(ctx, customerID, id, true)
 }
 
 // GetAny returns one connection of the customer's, live or soft deleted, for a revoke of a grant that a consent held
 // for its user, which reads the connection's scheme and inputs after the connection was deleted too.
 func (r *ConnectorConnections) GetAny(ctx context.Context, customerID, id string) (ConnectorConnection, error) {
+	return r.get(ctx, customerID, id, false)
+}
+
+// get returns one connection of the customer's, only a live one when live is set.
+func (r *ConnectorConnections) get(ctx context.Context, customerID, id string, live bool) (ConnectorConnection, error) {
 	if customerID == "" || id == "" {
 		return ConnectorConnection{}, stack.Wrap(errors.New("store: a customer and a connection id are required"))
 	}
 	var connection ConnectorConnection
-	err := r.store.global.NewSelect().Model(&connection).
+	query := r.store.global.NewSelect().Model(&connection).
 		Where("customer_id = ?", customerID).
-		Where("id = ?", id).
-		Scan(ctx)
+		Where("id = ?", id)
+	if live {
+		query = query.Where("deleted_at IS NULL")
+	}
+	err := query.Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ConnectorConnection{}, stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
 	}
