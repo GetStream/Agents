@@ -399,14 +399,14 @@ func (s *OpsUsageSuite) TestACallerThatLeavesIsNotLoggedAsAFailure() {
 }
 
 // leaves asserts that a caller that hangs up while the report at path is read is logged as a
-// request, not as a failure of the usage service. report is the usage service's path the report reads.
+// request, not as a failure of the usage service. report is the path of the usage service that the report calls.
 func (s *OpsUsageSuite) leaves(path, report, unread string) {
 	service, err := url.Parse(s.usage.URL)
 	s.Require().NoError(err)
 	others := httputil.NewSingleHostReverseProxy(service)
 	reached := make(chan struct{}, 1)
 	var answer http.HandlerFunc = func(w http.ResponseWriter, r *http.Request) {
-		// The suite's policies read the usage service every 100 ms, and only the report's own read is held.
+		// The suite's policies also read the usage service every 100 ms, so only the report's own call is held.
 		if r.URL.Path != report {
 			others.ServeHTTP(w, r)
 			return
