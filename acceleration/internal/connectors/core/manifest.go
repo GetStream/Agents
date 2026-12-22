@@ -561,6 +561,42 @@ func (m Manifest) Approval(name string, metadata map[string]string) ToolApproval
 	return approval
 }
 
+// MCPListed are the tools that the mcp source of a connection lists, by name. Stream can approve
+// only these, whichever source of the manifest lists a tool of the same name.
+type MCPListed map[string]ToolSpec
+
+// Add records specs, which the source of kind listed. The specs of another kind are left out.
+func (l MCPListed) Add(kind string, specs []ToolSpec) {
+	if kind != SourceKindMCP {
+		return
+	}
+	for _, spec := range specs {
+		l[spec.Name] = spec
+	}
+}
+
+// ApprovedSpec returns the spec of the tool called name as listed says the mcp source lists it,
+// and true, when m approves it for a connection whose captured values are metadata. m is the
+// connector's latest manifest.
+func (m Manifest) ApprovedSpec(listed MCPListed, name string, metadata map[string]string) (ToolSpec, bool) {
+	spec, found := listed[name]
+	return spec, found && m.Approval(name, metadata).Approves(spec)
+}
+
+// MaskedDigest is the digest to approve for the tool called name as listed says the mcp source
+// lists it, with the connection's captured values replaced. It is false when the source masks no
+// value, since GET .../tools shows the tool's own digest then, and when the mcp source lists no
+// such tool.
+func (m Manifest) MaskedDigest(listed MCPListed, name string, metadata map[string]string) (string, bool) {
+	spec, found := listed[name]
+	approval := m.Approval(name, metadata)
+	if !found || len(approval.Masks) == 0 {
+		return "", false
+	}
+	digest, err := approval.MaskedDigest(spec)
+	return digest, err == nil
+}
+
 // Approves reports whether spec, as the provider lists it now, is one that a approves: its digest,
 // with a's masks applied to its description, is one of a's digests.
 func (a ToolApproval) Approves(spec ToolSpec) bool {

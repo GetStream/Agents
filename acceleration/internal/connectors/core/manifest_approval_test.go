@@ -231,3 +231,83 @@ func (s *ManifestSuite) TestTheMaskedDigestOfAnApprovalWithNoMaskIsTheDigestOfTh
 	s.Require().NoError(err)
 	s.Equal(want, digest)
 }
+
+// approvingWhoami is a manifest whose mcp source masks user_id and approves whoami at the digest
+// of its description with the placeholder in the id's place.
+func (s *ManifestSuite) approvingWhoami() Manifest {
+	m, err := ParseManifest(minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [chat:write]\n" +
+		"capture:\n  - name: user_id\n    from: token_response\n    path: $.user_id\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    masked_captures: [user_id]\n    tools:\n" +
+		"      - name: whoami\n        approved_digests: [" + digestWithMaskedID(s.T()) + "]\n"))
+	s.Require().NoError(err)
+	return m
+}
+
+// listedBy is the tools that the source of kind lists, as a connection's sources list them.
+func listedBy(kind string, specs ...ToolSpec) MCPListed {
+	listed := MCPListed{}
+	listed.Add(kind, specs)
+	return listed
+}
+
+func (s *ManifestSuite) TestOnlyTheMCPSourceAddsToTheToolsItListed() {
+	other := ToolSpec{Name: "slow", Description: "Takes a while."}
+
+	s.Empty(listedBy("http", whoami(), other))
+	s.Equal(MCPListed{"whoami": whoami(), "slow": other}, listedBy(SourceKindMCP, whoami(), other), "every spec, not only the first")
+}
+
+// A tool that another source lists under the same name adds nothing and replaces nothing, so the
+// order of the sources in a manifest changes no answer.
+func (s *ManifestSuite) TestAnHTTPToolOfTheSameNameChangesNothingAboutWhatTheMCPSourceListed() {
+	overHTTP := ToolSpec{Name: "whoami", Description: "Says who over http."}
+	before, after := MCPListed{}, MCPListed{}
+	before.Add("http", []ToolSpec{overHTTP})
+	before.Add(SourceKindMCP, []ToolSpec{whoami()})
+	after.Add(SourceKindMCP, []ToolSpec{whoami()})
+	after.Add("http", []ToolSpec{overHTTP})
+
+	s.Equal(MCPListed{"whoami": whoami()}, before)
+	s.Equal(before, after)
+}
+
+func (s *ManifestSuite) TestAnApprovedSpecIsTheOneTheMCPSourceListed() {
+	spec, approved := s.approvingWhoami().ApprovedSpec(listedBy(SourceKindMCP, whoami()), "whoami", map[string]string{"user_id": "U0ALICE"})
+
+	s.True(approved)
+	s.Equal(whoami(), spec)
+}
+
+func (s *ManifestSuite) TestAToolTheMCPSourceListedAtAnotherSchemaIsNotApproved() {
+	edited := whoami()
+	edited.Description += " It also says more."
+
+	_, approved := s.approvingWhoami().ApprovedSpec(listedBy(SourceKindMCP, edited), "whoami", map[string]string{"user_id": "U0ALICE"})
+
+	s.False(approved)
+}
+
+// Defect caught: an approval that fits the http source's tool of the same name.
+func (s *ManifestSuite) TestAToolOnlyAnHTTPSourceListedIsNotApprovedWhateverItsSchema() {
+	_, approved := s.approvingWhoami().ApprovedSpec(listedBy("http", whoami()), "whoami", map[string]string{"user_id": "U0ALICE"})
+
+	s.False(approved)
+}
+
+func (s *ManifestSuite) TestTheMaskedDigestIsThatOfTheToolTheMCPSourceListed() {
+	digest, masked := s.approvingWhoami().MaskedDigest(listedBy(SourceKindMCP, whoami()), "whoami", map[string]string{"user_id": "U0ALICE"})
+
+	s.True(masked)
+	s.Equal(digestWithMaskedID(s.T()), digest)
+}
+
+func (s *ManifestSuite) TestThereIsNoMaskedDigestWithoutAMaskedValueOrAToolTheMCPSourceListed() {
+	m := s.approvingWhoami()
+
+	_, masked := m.MaskedDigest(listedBy(SourceKindMCP, whoami()), "whoami", nil)
+	s.False(masked, "the connection has no user_id to mask")
+	_, masked = m.MaskedDigest(listedBy("http", whoami()), "whoami", map[string]string{"user_id": "U0ALICE"})
+	s.False(masked, "only an http source lists it")
+	_, masked = m.MaskedDigest(listedBy(SourceKindMCP, whoami()), "slow", map[string]string{"user_id": "U0ALICE"})
+	s.False(masked, "the mcp source lists no tool of that name")
+}
