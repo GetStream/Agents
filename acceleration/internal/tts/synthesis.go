@@ -52,7 +52,7 @@ func (s *Synthesis) AddText(text string) {
 }
 
 // Uncount adds characters that the adapter took and AddText did not count. It is negative for text
-// that AddText counted and the adapter then failed to send.
+// that AddText counted and the adapter has not sent, or could not send.
 func (s *Synthesis) Uncount(characters int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

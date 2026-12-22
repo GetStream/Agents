@@ -630,9 +630,13 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		}
 		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
+		// It does not count as taken until it is sent, since a failed write can settle the utterance.
+		current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 		if err := t.writeMessage(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID}); err != nil {
 			writeErr = err
 			retErr = stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
+		} else {
+			current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 		}
 	}
 
@@ -663,7 +667,6 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		current.announce()
 	}
 	if writeErr != nil {
-		current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 		t.connectionEnded(current.socket, writeErr, nil)
 	}
 	return retErr
