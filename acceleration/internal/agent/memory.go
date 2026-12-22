@@ -161,6 +161,13 @@ func (w *memoryWriter) Recall(ctx context.Context, limit int) []memory.Memory {
 	return recalled
 }
 
+// Delete deletes memories of the session's app by id, within memoryTimeout.
+func (w *memoryWriter) Delete(ctx context.Context, ids []string) error {
+	ctx, cancel := context.WithTimeout(ctx, memoryTimeout)
+	defer cancel()
+	return w.store.DeleteMemories(ctx, w.scope.AppID, ids)
+}
+
 // Close drains the queue and stops the writer, giving the writes drainTimeout between
 // them. Exchanges still unwritten then are dropped and counted with the rest. The deletions
 // under way, the drain and the last deletion each have drainTimeout, so a store that never

@@ -1,0 +1,143 @@
+package agent
+
+import (
+	"errors"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+)
+
+// Handles of the stub memories below, worked out apart from memory.Handle: "n" and the first
+// eight hex digits of the id's SHA-256.
+const (
+	peanutsHandle = "nabd25dde"
+	alHandle      = "n8cd50e69"
+)
+
+func forgetCall(id string, handles ...string) llm.ToolCall {
+	arguments := `{"ids":[`
+	for i, handle := range handles {
+		if i > 0 {
+			arguments += ","
+		}
+		arguments += `"` + handle + `"`
+	}
+	return llm.ToolCall{ID: id, Name: forgetMemoriesTool, Arguments: arguments + `]}`}
+}
+
+// remembersAna is a store holding two notes about ana and one about bob, under the same app.
+func (s *AgentSuite) remembersAna() {
+	s.remembers = &stubMemory{
+		knows: []memory.Memory{
+			{ID: "mem-peanuts", Text: "Is allergic to peanuts"},
+			{ID: "mem-al", Text: "Prefers to be called Al"},
+		},
+		others: []memory.Memory{{ID: "mem-bob", Text: "Lives in Austin"}},
+	}
+	s.memoryUser = "ana"
+}
+
+func (s *AgentSuite) offersForgetting() bool {
+	_, offered := s.agent.availableTools().Lookup(forgetMemoriesTool)
+	return offered
+}
+
+func (s *AgentSuite) TestAPersonWhoAsksToForgetANoteHasItDeletedAndNotShownAgain() {
+	// The agent said it had removed the note, nothing deleted it, and the next session
+	// recalled it again.
+	s.remembersAna()
+	s.joinText()
+	s.model.calls = []llm.ToolCall{forgetCall("call-1", peanutsHandle)}
+	s.model.then = []string{"Done, I have forgotten that."}
+
+	_, err := s.agent.RespondTo(s.ctx, "Please forget that I'm allergic to peanuts", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	ran := s.awaitToolRan()
+	s.Require().NoError(ran.Err)
+	s.Contains(ran.Result, "Deleted 1 note")
+	s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the result was never answered")
+	asked := s.model.requests()
+	s.Contains(asked[0].Instructions, "["+peanutsHandle+`] "Is allergic to peanuts"`)
+	s.NotContains(asked[1].Instructions, "allergic to peanuts", "the deleted note was still in the prompt")
+	s.Contains(asked[1].Instructions, "["+alHandle+`] "Prefers to be called Al"`, "a note nobody asked to forget is kept")
+
+	mine, others := s.remembers.kept()
+	s.Equal([]memory.Memory{{ID: "mem-al", Text: "Prefers to be called Al"}}, mine)
+	s.Len(others, 1, "another user's notes are never touched")
+	s.eventually(func() bool { return len(s.remembers.turnsForgotten()) > 0 },
+		"the turn that asked was never forgotten, so the store could learn the note again from it")
+	s.Equal(ran.TurnID, s.remembers.turnsForgotten()[0])
+
+	_, err = s.agent.RespondTo(s.ctx, "What do you know about me?", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.eventually(func() bool { return len(s.model.requests()) == 3 }, "the next turn was never answered")
+	s.NotContains(s.model.requests()[2].Instructions, "allergic to peanuts", "the note came back later in the session")
+}
+
+func (s *AgentSuite) TestForgettingRefusesAnIdThatIsNotOneOfThePersonsNotes() {
+	// A model, or a note written to steer one, may name any id. Only the person's own notes,
+	// as the store recalled them for this session, can be deleted.
+	s.remembersAna()
+	s.joinText()
+	s.Require().True(s.offersForgetting())
+
+	for i, call := range []llm.ToolCall{
+		forgetCall("raw", "mem-bob"),
+		forgetCall("handle", memory.Handle("mem-bob")),
+		forgetCall("mixed", alHandle, memory.Handle("mem-bob")),
+		forgetCall("own-raw-id", "mem-peanuts"),
+		forgetCall("none"),
+	} {
+		ran := s.runsTool(call, i+1)
+
+		s.Error(ran.Err, call.ID)
+		s.Contains(ran.Result, "nothing was deleted", call.ID)
+	}
+	mine, others := s.remembers.kept()
+	s.Len(mine, 2, "a refused call deleted one of the person's notes")
+	s.Len(others, 1, "a refused call deleted another user's note")
+	s.Contains(s.agent.prompted(), "Is allergic to peanuts")
+}
+
+func (s *AgentSuite) TestANoteTheStoreCouldNotDeleteIsStillShownAndTheModelIsTold() {
+	s.remembersAna()
+	s.remembers.deleteErr = errors.New("mem0: 503 from 10.0.0.7")
+	s.joinText()
+
+	ran := s.runsTool(forgetCall("call-1", peanutsHandle), 1)
+
+	s.NoError(ran.Err)
+	s.Contains(ran.Result, "Nothing was deleted")
+	s.NotContains(ran.Result, "10.0.0.7")
+	s.Contains(s.agent.prompted(), "Is allergic to peanuts", "a note still kept is still shown")
+	s.Empty(s.remembers.turnsForgotten())
+}
+
+func (s *AgentSuite) TestAnAgentWhoseMemoriesAreTheCustomersIsNotOfferedForgetting() {
+	// Without a user, one conversation would delete what every conversation of the customer
+	// recalls.
+	s.remembersAna()
+	s.memoryUser = ""
+	s.joinText()
+
+	s.False(s.offersForgetting())
+	prompted := s.agent.prompted()
+	s.Contains(prompted, `"Is allergic to peanuts"`)
+	s.Contains(prompted, "You cannot delete these notes")
+	s.NotContains(prompted, forgetMemoriesTool, "the model was told of a tool it does not have")
+	s.NotContains(prompted, peanutsHandle)
+
+	ran := s.runsTool(forgetCall("call-1", peanutsHandle), 1)
+	s.Error(ran.Err)
+	mine, _ := s.remembers.kept()
+	s.Len(mine, 2)
+}
+
+func (s *AgentSuite) TestAnAgentWithoutMemoryIsNotOfferedForgetting() {
+	s.memoryUser = "ana"
+	s.joinText()
+
+	s.False(s.offersForgetting())
+}
