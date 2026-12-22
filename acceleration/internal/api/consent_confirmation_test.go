@@ -268,6 +268,7 @@ func (s *ChatLoginsSuite) TestAChatLoginIsNotBegunWhileTheAppPolicyCannotBeRead(
 	told := s.carryOn(events).ran["result"]
 
 	s.Contains(told, `"status":"unavailable"`, "no consent was begun")
+	s.await(events, "responded")
 	s.ask(opened.Id)
 	asked := s.loginOn(events, "")
 	s.Equal(consentAwaitingConfirmation, s.finishedElsewhere(asked).Query().Get("status"))
