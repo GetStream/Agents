@@ -1478,6 +1478,10 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 	open("no-transfer", Outbound, "person-4", s.base, &later)
 	callType = "default"
 	s.Equal("human-1", left(scope, "caller-left"), "a call of another type with the same id adds no leg")
+	legs, err := s.store.CallLegs.OfParticipants(s.ctx, scope, "default", "caller-left", []string{"person-2"})
+	s.Require().NoError(err)
+	s.Empty(legs, "the phone of a call of another type")
+	s.Zero(s.countQueries(func() { _, _ = s.store.CallLegs.OfParticipants(s.ctx, scope, "default", "caller-left", nil) }))
 
 	open("human-left", Outbound, "human-2", s.base, &later)
 	open("human-left", Inbound, "caller-2", s.base, nil)
