@@ -495,9 +495,10 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 }
 
 // CheckSTT refuses a normalized voice spec whose stt names no model or shortcut of this
-// deployment, as Create does, so a caller can check it before it rings anyone.
+// deployment, as Create does, so a caller can check it before it rings anyone. A spec on a
+// speech-to-speech model opens no transcriber and passes.
 func (m *Manager) CheckSTT(spec Spec) error {
-	if spec.Text || spec.Native() || m.options.STT == nil {
+	if spec.Native() || m.options.STT == nil {
 		return nil
 	}
 	return agent.CheckSTT(m.options.STT, spec.STTTarget)

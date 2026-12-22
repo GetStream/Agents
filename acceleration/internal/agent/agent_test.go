@@ -6090,6 +6090,23 @@ func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAnd
 	})
 }
 
+func (s *AgentSuite) TestAFailingTranscriberIsAskedForAgainEachSecondWhileTheCallerKeepsTalking() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+
+		for range 30 {
+			s.speak(stt.Participant{ID: "alice"})
+			synctest.Wait()
+			time.Sleep(listenRetry / 10)
+			synctest.Wait()
+		}
+
+		s.GreaterOrEqual(s.opened.Load(), int64(3), "frames held back do not push the next try further away")
+		s.Len(s.hearingFailures(), 1)
+	})
+}
+
 func (s *AgentSuite) TestATranscriberThatStartsAgainHearsTheCallerWithinASecond() {
 	s.onFakeClock(func() {
 		s.join(true)

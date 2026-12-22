@@ -1054,6 +1054,9 @@ func (s *RunnerSuite) TestACampaignWhoseSessionCouldNotOpenPausesBeforeRinging()
 	s.Equal(0, contact.Attempt, "the attempt is unused")
 }
 
+// madeUpSTT is an stt that names no model or shortcut of the deployment.
+const madeUpSTT = "live-chat-stt"
+
 // hearing is a session manager whose stt router routes one live model and the shortcut a session
 // defaults to, for the dialer's check before it rings. It joins no call.
 func (s *RunnerSuite) hearing() *session.Manager {
@@ -1097,7 +1100,7 @@ func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBe
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(runner.Close)
-	campaign := s.leavingAMessageWith(store.AgentConfig{Models: store.AgentModels{STT: "live-chat-stt"}}, VoicemailHangUp)
+	campaign := s.leavingAMessageWith(store.AgentConfig{Models: store.AgentModels{STT: madeUpSTT}}, VoicemailHangUp)
 
 	s.tick(runner)
 
@@ -1110,19 +1113,25 @@ func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBe
 }
 
 func (s *RunnerSuite) TestACampaignWhoseConfigLeavesTheSTTToTheRouterIsRung() {
-	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.hearing()),
+	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.hearing(), store.AgentConfig{}),
 		"the call reached the phone service")
+}
+
+func (s *RunnerSuite) TestACampaignOnASpeechToSpeechModelIsRungWhateverItsSTT() {
+	native := store.AgentConfig{Models: store.AgentModels{STS: "stub/stub-sts", STT: madeUpSTT}}
+
+	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.hearing(), native),
+		"a speech-to-speech model hears for itself, so the call reached the phone service")
 }
 
 func (s *RunnerSuite) TestACampaignOnADeploymentWithNoTranscriberIsLeftToItsSession() {
-	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.sessionsHearingWith(nil)),
+	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.sessionsHearingWith(nil), store.AgentConfig{}),
 		"the call reached the phone service")
 }
 
-// dialedOnSuspendedTelephony dials a voice campaign whose config leaves the stt to the router,
-// with sessions from sessions. Telephony is suspended, so a call that reaches the phone service
-// fails before any vendor.
-func (s *RunnerSuite) dialedOnSuspendedTelephony(sessions *session.Manager) Dialed {
+// dialedOnSuspendedTelephony dials a campaign of config, with sessions from sessions. Telephony is
+// suspended, so a call that reaches the phone service fails before any vendor.
+func (s *RunnerSuite) dialedOnSuspendedTelephony(sessions *session.Manager, config store.AgentConfig) Dialed {
 	s.Require().NoError(s.store.TelephonySuspensions.Upsert(s.ctx, &store.TelephonySuspension{
 		CustomerID: s.customerID, Reason: "fraud", SuspendedBy: "ops@getstream.io",
 	}))
@@ -1131,7 +1140,7 @@ func (s *RunnerSuite) dialedOnSuspendedTelephony(sessions *session.Manager) Dial
 	service, err := phone.NewService(phone.ServiceOptions{Registry: phone.NewRegistry(phones), Store: s.store})
 	s.Require().NoError(err)
 	dialer := NewPhoneDialer(service, sessions, s.store, slog.New(slog.DiscardHandler))
-	campaign := s.leavingAMessageWith(store.AgentConfig{}, VoicemailHangUp)
+	campaign := s.leavingAMessageWith(config, VoicemailHangUp)
 	contacts, err := s.store.CampaignContacts.Select(s.ctx, campaign.ID, store.ContactFilter{Limit: 1})
 	s.Require().NoError(err)
 	sequence, err := ParseSequence(campaign.Sequence)

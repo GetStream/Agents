@@ -73,3 +73,14 @@ func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistOpensNoOtherModel(
 	s.Empty(w.models["other"], "so no request was sent to one")
 	s.Empty(w.voices["other"], "and no voice was opened")
 }
+
+func (s *AgentSuite) TestASessionInWritingMayMoveOntoATranscriberThatDoesNotExist() {
+	// A session in writing opens no transcriber, so its stt is left as the caller sets it.
+	s.joinText()
+	s.agent.mu.Lock()
+	moved := s.agent.settingsLocked()
+	s.agent.mu.Unlock()
+	moved.STTTarget = madeUpSTT
+
+	s.NoError(s.agent.SetSettings(s.ctx, moved))
+}
