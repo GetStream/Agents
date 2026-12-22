@@ -367,10 +367,10 @@ func (s *LedgerSuite) TestAStaffEditInFlightIsNotUndoneByTheStart() {
 	}()
 	s.Require().Eventually(func() bool {
 		var waiting int
-		s.Require().NoError(s.ledger.DB().QueryRowContext(s.ctx,
+		err := s.ledger.DB().QueryRowContext(s.ctx,
 			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND query LIKE ? AND wait_event_type = 'Lock'",
-			"%tiers%").Scan(&waiting))
-		return waiting > 0
+			"%tiers%").Scan(&waiting)
+		return err == nil && waiting > 0
 	}, 10*time.Second, 10*time.Millisecond, "the start never waited for the person's write")
 
 	s.Require().NoError(tx.Commit())
