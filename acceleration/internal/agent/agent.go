@@ -2101,32 +2101,32 @@ func (a *Agent) dropsDeparted(participantID string) bool {
 	return false
 }
 
-// listen returns a participant's transcription session, opening one on first hearing them, and
-// the stt target it opened or tried to open.
+// listen returns a participant's transcription session, opening one on first hearing them. It
+// also returns the session's stt target at the time of the call, which a new session opens on.
 func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, string, error) {
 	a.mu.Lock()
+	target := a.options.STTTarget
 	if a.closed {
 		a.mu.Unlock()
-		return nil, "", errors.New("agent: closed")
+		return nil, target, errors.New("agent: closed")
 	}
 	if a.dropsDeparted(participant.ID) {
 		a.mu.Unlock()
-		return nil, "", errDeparted
+		return nil, target, errDeparted
 	}
 	if existing, ok := a.listeners[participant.ID]; ok {
 		a.mu.Unlock()
-		return existing, "", nil
+		return existing, target, nil
 	}
 	caller := a.unheardCallers[participant.ID]
 	if caller.money.retrying(a.now()) {
 		a.mu.Unlock()
-		return nil, "", errUnheard
+		return nil, target, errUnheard
 	}
 	if caller.other.retrying(a.now()) {
 		a.mu.Unlock()
-		return nil, "", errRetrying
+		return nil, target, errRetrying
 	}
-	target := a.options.STTTarget
 	ctx := a.ctxLocked()
 	a.mu.Unlock()
 
