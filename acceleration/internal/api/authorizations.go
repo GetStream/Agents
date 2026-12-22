@@ -1486,8 +1486,8 @@ func (s *Server) holdGrant(ctx context.Context, row store.ConnectorAuthorization
 const consentPruneBatch = 100
 
 // PruneExpiredConsents deletes the consents whose time is over, for the hourly prune, and returns how many. It revokes
-// the grant a consent held for its user to confirm once the consent expires unconfirmed. The user delete, a forced
-// connector delete and a failed confirmation revoke the grants of their own consents. A consent goes whether or not its
+// the grant a consent held for its user to confirm once the consent expires unconfirmed. The user delete, a forced or
+// unforced connector delete and a failed confirmation revoke the grants of their own consents. A consent goes whether or not its
 // revoke worked, as a delete goes after a failed revoke. The prune stops between consents when ctx is done, and the
 // next prune takes the rest.
 func (s *Server) PruneExpiredConsents(ctx context.Context) (int64, error) {
