@@ -344,6 +344,12 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 			}
 		}
 	} else {
+		// Checked before anything opens, so a move onto an stt that does not exist sends nothing.
+		if !a.options.Text && next.STTTarget != current.STTTarget {
+			if err := CheckSTT(a.options.STT, next.STTTarget); err != nil {
+				return fail(err)
+			}
+		}
 		if next.LLMTarget != current.LLMTarget || !slices.Equal(next.LLMFallbacks, current.LLMFallbacks) {
 			if prep.llm, err = a.startLLM(next.LLMTarget, next.LLMFallbacks); err != nil {
 				return fail(cannotStart("llm", err))
@@ -366,9 +372,6 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		// A transcriber opens per participant on first hearing them, so the new target is
 		// tried once here: a mistake is reported now rather than as a deaf agent later.
 		if !a.options.Text && next.STTTarget != current.STTTarget {
-			if err := CheckSTT(a.options.STT, next.STTTarget); err != nil {
-				return fail(err)
-			}
 			probe, err := a.startListener(next.STTTarget)
 			if err != nil {
 				return fail(cannotStart("stt", err))

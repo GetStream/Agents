@@ -52,3 +52,18 @@ func (s *AgentSuite) TestAMoveOffSpeechToSpeechOntoATranscriberThatDoesNotExistI
 		s.True(s.agent.Native(), "the session stays on the speech-to-speech model")
 	})
 }
+
+func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistOpensNoOtherModel() {
+	w := s.joinSwappable()
+	moved := Settings{LLMTarget: "other/other-model", STTTarget: "live-chat-stt", TTSTarget: "other/other-model"}
+
+	err := s.agent.SetSettings(s.ctx, moved)
+
+	_, unknown := errors.AsType[*UnknownSTTError](err)
+	s.True(unknown, "%v", err)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s.Zero(w.opens["other"], "no conversation model or flow controller was opened")
+	s.Empty(w.models["other"], "so no request was sent to one")
+	s.Empty(w.voices["other"], "and no voice was opened")
+}
