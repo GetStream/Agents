@@ -600,17 +600,16 @@ func (s *PolicySuite) TestAReservationMemoryRefusesIsNotQueuedBehindAnotherCheck
 }
 
 func (s *PolicySuite) TestATurnIsForgottenOnceNoReservationWantsIt() {
-	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
-	s.holdTurn(a, proxyA)
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	leave, err := a.money.takeTurn(s.ctx, s.org)
+	s.Require().NoError(err)
+
 	s.Require().ErrorIs(a.Reserve(s.owner(), newID(), 100_000, time.Minute), ErrSpendCheckUnavailable, "this one gives up waiting")
+	leave()
 
-	proxyA.held.Store(false)
-
-	s.eventually(func() bool {
-		a.money.mu.Lock()
-		defer a.money.mu.Unlock()
-		return len(a.money.turns) == 0
-	}, time.Second, time.Millisecond, "neither the one that held the turn nor the one that gave up leaves it behind")
+	a.money.mu.Lock()
+	defer a.money.mu.Unlock()
+	s.Empty(a.money.turns, "neither the turn's holder nor the reservation that gave up leaves it behind")
 }
 
 func (s *PolicySuite) TestTheWaitForAPassAndTheScriptShareOneBound() {
@@ -646,13 +645,14 @@ func (s *PolicySuite) TestAReservationTheScriptRefusesLeavesNoTraceOfItsId() {
 
 func (s *PolicySuite) TestARefusedRenewalPutsBackAHoldOfTheAppsOwnAccount() {
 	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
-	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
 	alone := routing.Owner{CustomerID: s.app + "-alone", Attribution: routing.Attribution{APIKey: "key-a"}}
 	s.T().Cleanup(func() { s.dropHolds(s.direct(), alone.CustomerID) })
 	lease := newID()
 	s.Require().NoError(a.Reserve(alone, lease, 100_000, time.Minute))
 	a.money.flushPass(s.ctx)
 	s.Require().Equal("100000", s.heldIn(alone.CustomerID, a.Enforcer, lease), "the app's own hold is shared")
+	// Router a has not read this hold, so its memory admits the renewal and Redis refuses it.
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
 	a.Join(s.ctx, alone.CustomerID, s.org)
 
 	s.Require().ErrorIs(a.Reserve(alone, lease, 500_000, time.Minute), ErrNoCredits, "the organization's renewal is refused")
