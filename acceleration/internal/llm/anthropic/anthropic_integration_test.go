@@ -32,10 +32,10 @@ type AnthropicIntegrationSuite struct {
 	llmsuite.Suite
 }
 
-// Opus 5.5 is the one that takes a note mid-conversation as a system turn (systemTurnModels);
-// the others take it on the user's side, so between them both ways are run.
+// Opus 5.5, Opus 5.6 and Sonnet 5.6 take a note mid-conversation as a system turn
+// (systemTurnModels); the others take it on the user's side, so between them both ways are run.
 func TestAnthropicIntegrationSuite(t *testing.T) {
-	for _, model := range []string{"claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-2"} {
+	for _, model := range []string{"claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		t.Run(model, func(t *testing.T) {
 			suite.Run(t, &AnthropicIntegrationSuite{Suite: llmsuite.Suite{
 				New: func() llm.LLM {
