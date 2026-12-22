@@ -248,8 +248,9 @@ func (s *ToolsSuite) TestTheBuiltInSourcesDeferToTheOnesAboveThem() {
 }
 
 func (s *ToolsSuite) TestTheLookupToolsSayTheSearchMatchesWordsAndToRetryAMiss() {
-	// A search that matches words finds nothing for a question asked in other words than the
-	// passage's, and a model that is not told so concludes the knowledge base has no answer.
+	// A query finds nothing when none of its words is in any passage, and a passage that says
+	// the same thing in other words is ranked low or missed, so a model that is not told so
+	// concludes the knowledge base has no answer.
 	built, err := DefaultTools()
 	s.Require().NoError(err)
 	lookup, known := built.Lookup("lookup")
@@ -259,8 +260,8 @@ func (s *ToolsSuite) TestTheLookupToolsSayTheSearchMatchesWordsAndToRetryAMiss()
 		"matching skill, rather than guessing or saying you cannot help. Look here after a matching "+
 		"skill and before searching the web: the knowledge base is the authoritative source for this "+
 		"agent, even where the web says otherwise. The search matches the words of the query, not "+
-		"their meaning. When it finds nothing, search again with synonyms or related terms before "+
-		"concluding that the knowledge base does not cover the question.", strings.TrimSpace(lookup.Description))
+		"their meaning. When it finds nothing, search again with synonyms, related terms or another "+
+		"form of the word before concluding that the knowledge base does not cover the question.", strings.TrimSpace(lookup.Description))
 
 	noop := func(context.Context, string, string) (string, error) { return "", nil }
 	offered := (&manager{lookup: noop}).tools(&task{})
@@ -268,8 +269,8 @@ func (s *ToolsSuite) TestTheLookupToolsSayTheSearchMatchesWordsAndToRetryAMiss()
 	s.Equal("Search the agent's knowledge base for authoritative documents, reference material, and "+
 		"answers. The knowledge base is the authoritative source for this agent, even where the web "+
 		"says otherwise. The search matches the words of the query, not their meaning. When it finds "+
-		"nothing, search again with synonyms or related terms before concluding that the knowledge "+
-		"base does not cover the question.", offered[0].Description)
+		"nothing, search again with synonyms, related terms or another form of the word before "+
+		"concluding that the knowledge base does not cover the question.", offered[0].Description)
 }
 
 func (s *ToolsSuite) TestTheBuiltInLookupToolMakesNoAppOrVoiceAssumptions() {
