@@ -16,7 +16,9 @@ import (
 )
 
 const (
-	warmTransfer = `{"destination":"Sales","summary":"Alice needs a refund on order 12."}`
+	salesNumber  = "+15550001111"
+	aliceSummary = "Alice needs a refund on order 12."
+	warmTransfer = `{"destination":"Sales","summary":"` + aliceSummary + `"}`
 
 	nobodyAnswered = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " +
 		"You can try again if the caller wants you to. Tell the caller, in your own words."
@@ -33,7 +35,7 @@ var (
 func (s *AgentSuite) ringsWarm(arguments string) {
 	s.onACall()
 	s.offerDestinations(
-		Destination{Name: "Sales", Number: "+15550001111", Warm: true},
+		Destination{Name: "Sales", Number: salesNumber, Warm: true},
 		Destination{Name: "Support", Number: "+15550002222"},
 	)
 	s.join(true)
@@ -90,9 +92,9 @@ func (s *AgentSuite) TestAWarmTransferNobodyAnsweredCanBeTriedAgain() {
 
 		s.speak(human)
 
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
+		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
-		s.Equal([]Transferred{{TurnID: "call-2", To: "+15550001111", Summary: "Alice needs a refund on order 12."}},
+		s.Equal([]Transferred{{TurnID: "call-2", To: salesNumber, Summary: aliceSummary}},
 			transferredIn(s.reported()))
 	})
 }
@@ -120,7 +122,7 @@ func (s *AgentSuite) TestATransferThatCouldNotBeDialledCanBeTriedAgain() {
 			s.onFakeClock(func() {
 				s.onACall()
 				s.line.transferErr = fmt.Errorf("the trunk is down")
-				s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: warm})
+				s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: warm})
 				s.join(true)
 				s.model.reply = []string{"One moment."}
 				s.model.then = []string{"That line is down."}
@@ -155,7 +157,7 @@ func (s *AgentSuite) TestACallerWhoSpeaksWhileAWarmTransferRingsIsAnsweredAndThe
 
 		s.speak(human)
 
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
+		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 		s.Len(transferredIn(s.reported()), 1)
 		s.Len(s.line.attempted(), 1)
@@ -195,9 +197,9 @@ func (s *AgentSuite) TestASecondTransferWhileAWarmOneRingsIsRefused() {
 				s.Equal("call-2", ran.ID)
 				s.Equal("That did not work: another transfer is still in progress. Wait for its result before you start a new one. "+
 					"Tell the caller, in your own words.", ran.Result)
-				s.Equal([]string{"+15550001111"}, s.line.attempted())
+				s.Equal([]string{salesNumber}, s.line.attempted())
 				s.speak(human)
-				s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") },
+				s.eventually(func() bool { return s.spokenText(aliceSummary) },
 					"the refused transfer ended the one that rings")
 			})
 		})
@@ -213,7 +215,7 @@ func (s *AgentSuite) TestAWarmTransferBesideAnotherCallInTheSameReplyStillHandsO
 		s.Run(name, func() {
 			s.onFakeClock(func() {
 				s.onACall()
-				s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: true})
+				s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
 				s.join(true)
 				s.model.reply = []string{"One moment."}
 				s.asksFor("transfer", warmTransfer)
@@ -224,9 +226,9 @@ func (s *AgentSuite) TestAWarmTransferBesideAnotherCallInTheSameReplyStillHandsO
 
 				s.speak(human)
 
-				s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
+				s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
 				s.eventually(s.left, "the agent stayed on a call it had handed over")
-				s.Equal([]string{"+15550001111"}, s.line.attempted())
+				s.Equal([]string{salesNumber}, s.line.attempted())
 			})
 		})
 	}
@@ -281,7 +283,7 @@ func (s *AgentSuite) TestAWarmTransferWithNoSummaryLeavesOnlyOnceThePersonIsOn()
 		s.speak(human)
 
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
-		s.Equal([]Transferred{{TurnID: "call-1", To: "+15550001111"}}, transferredIn(s.reported()))
+		s.Equal([]Transferred{{TurnID: "call-1", To: salesNumber}}, transferredIn(s.reported()))
 		s.Len(s.voice.spoken(), said, "there was no summary to say")
 	})
 }
@@ -291,7 +293,7 @@ func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
 		s.ringsWarm(warmTransfer)
 		s.edge.holdSpeech(true)
 		s.speak(human)
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
+		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
 
 		s.says(alice, "wait, one more thing")
 
@@ -303,7 +305,7 @@ func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
 
 func (s *AgentSuite) TestAColdTransferRingsForAsLongAsTheVendorLikes() {
 	s.onFakeClock(func() {
-		s.ringsWarm(`{"destination":"Support","summary":"Alice needs a refund on order 12."}`)
+		s.ringsWarm(`{"destination":"Support","summary":"` + aliceSummary + `"}`)
 
 		s.eventually(s.left, "the agent waited for somebody to answer a cold transfer")
 		s.Equal([]time.Duration{0}, s.line.rang())
@@ -368,7 +370,7 @@ func (s *AgentSuite) ringsNative() *takingBackSTS {
 	model := &takingBackSTS{stubSTS: newStubSTS(""), open: map[string]bool{}}
 	registry := stsrouter.NewRegistry()
 	registry.Register("openai", func(routing.Spec) (sts.STS, error) { return model, nil })
-	destinations := []Destination{{Name: "Sales", Number: "+15550001111", Warm: true}}
+	destinations := []Destination{{Name: "Sales", Number: salesNumber, Warm: true}}
 	s.joinNative(registry, Options{
 		CustomerID: "acme", STSTarget: "openai/gpt-realtime-2", Telephony: s.line, Destinations: destinations,
 		Tools: harness.Tools{Tools: []harness.Tool{DestinationTransfer(destinations)}},
@@ -432,7 +434,7 @@ func (s *AgentSuite) TestANativeModelThatTookTheTransferBackStillIntroducesThePe
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 		prompts, _, refusals := model.told()
 		s.Require().Len(prompts, 1)
-		s.Contains(prompts[0], "Alice needs a refund on order 12.")
+		s.Contains(prompts[0], aliceSummary)
 		s.Zero(refusals, "the model was answered a call it had taken back")
 		s.Len(transferredIn(s.reported()), 1)
 	})
