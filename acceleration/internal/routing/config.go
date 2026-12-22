@@ -602,10 +602,37 @@ func (c ModalityConfig) recordedAdvice() string {
 	return "for a recording, use " + strings.Join(recorded, " or ") + " or a batch model"
 }
 
+// UnknownTargetError is a target that names no model or shortcut of this deployment.
+// Instead is the target that replaced a retired one, and empty for any other.
+type UnknownTargetError struct {
+	Target, Instead string
+}
+
+func (e *UnknownTargetError) Error() string {
+	if e.Instead != "" {
+		return fmt.Sprintf("the target %q is retired: use %q", e.Target, e.Instead)
+	}
+	return fmt.Sprintf("the target %q does not exist", quotes.Value(e.Target))
+}
+
+// CheckTarget refuses a target that is neither a provider/model nor a shortcut of this
+// deployment, with an UnknownTargetError. An empty target passes, since the router picks one
+// for it. A vendor's name alone is refused: only a priority list may hold one.
+func (c ModalityConfig) CheckTarget(target string) error {
+	if target == "" || len(c.Instances(target)) > 0 {
+		return nil
+	}
+	if _, ok := c.Aliases[target]; ok {
+		return nil
+	}
+	return Refused(stack.Wrap(&UnknownTargetError{Target: target, Instead: c.Retired[target]}))
+}
+
 // Live refuses a live session pinned to a batch-only model, or to a shortcut every
 // candidate of which is one, which the vendor's streaming endpoint would turn away only
-// once dialled. It names the live models and shortcuts to use instead. A vendor, and a
-// shortcut with a live candidate, pass: routing keeps them to their live models.
+// once dialled. It names the live models and shortcuts to use instead. A shortcut with a live
+// candidate passes, and so does a vendor in a priority list: routing keeps them to their live
+// models. A target that does not exist passes too, since CheckTarget is what refuses it.
 func (c ModalityConfig) Live(target string) error {
 	if alias, ok := c.Aliases[target]; ok {
 		if !c.batchOnly(alias) {

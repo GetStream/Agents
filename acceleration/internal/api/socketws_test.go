@@ -514,6 +514,26 @@ func (s *SocketSessionSuite) assertSocketRefuses(device *testClient, sent map[st
 	s.True(websocket.IsCloseError(err, websocket.ClosePolicyViolation), "the socket closes: %v", err)
 }
 
+// A start frame that names a transcriber that does not exist gets the answer that createSession gives.
+func (s *SocketSessionSuite) TestAStartFrameNamingATranscriberThatDoesNotExistIsRefused() {
+	sent := map[string]any{"stt": madeUpSTT}
+	status, created := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",
+		map[string]any{"stt": madeUpSTT, "start_voice": true})
+	s.Require().Equal(http.StatusBadRequest, status)
+	s.Require().Equal(unknownSTT("stt", sttDoesNotExist), created)
+
+	connection := s.serverClient.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": sent}))
+	refused := s.readFrame(connection)
+
+	s.Equal("error", refused["type"], "the socket answered %v", refused)
+	s.Equal(created.Message, refused["error"])
+	s.Equal(created.Code, refused["code"])
+	s.Equal(string(created.Type), refused["error_type"])
+	_, _, err := connection.ReadMessage()
+	s.True(websocket.IsCloseError(err, websocket.ClosePolicyViolation), "the socket closes: %v", err)
+}
+
 // The socket carries the audio, so a backend naming a Stream call for it is refused rather
 // than having the session stand in that call's seat.
 func (s *SocketSessionSuite) TestTheSocketTakesNoCall() {

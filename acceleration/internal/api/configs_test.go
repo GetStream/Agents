@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -1227,6 +1228,7 @@ func (s *ConfigsSuite) TestAVoiceConfigPinnedToABatchTranscriberIsRefused() {
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(raw, &answered), "the error envelope: %s", raw)
 	s.Equal(ErrorTypeInvalidRequest, answered.Error.Type)
+	s.Equal(errcode.InvalidRequest, answered.Error.Code, "the batch refusal keeps its code")
 	s.Equal(`the model "`+pinned+`" is a batch model for recordings: for a live call, use "en-low-latency"`,
 		answered.Error.Message, "the refusal a session start gives, said at the save")
 	var listed []AgentConfig
@@ -1293,13 +1295,75 @@ func (s *ConfigsSuite) TestAConfigStoredWithABatchTranscriberCanStillBeEdited() 
 	s.Equal(pinned, value(patched.Stt))
 }
 
+func (s *ConfigsSuite) TestAVoiceConfigWhoseTranscriberDoesNotExistIsRefused() {
+	// On 2a89643a0 the config was saved, and each frame of its sessions failed to open a transcriber.
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+	var listed []AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs", nil, &listed))
+	s.Empty(listed, "nothing was stored")
+}
+
+func (s *ConfigsSuite) TestUpdatingAConfigOntoATranscriberThatDoesNotExistIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "stt": "en-low-latency"})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("en-low-latency", value(read.Stt), "the stored config is as it was")
+}
+
+func (s *ConfigsSuite) TestPatchingAConfigOntoATranscriberThatDoesNotExistIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "stt": "en-low-latency"})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("en-low-latency", value(read.Stt), "the stored config is as it was")
+}
+
+func (s *ConfigsSuite) TestAConfigStoredWithATranscriberThatDoesNotExistCanStillBeEdited() {
+	// This config was stored before saves were checked, so its voice sessions are refused as they start instead.
+	config := s.storedVoiceConfig("support", madeUpSTT)
+
+	var updated, patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+config.ID,
+		map[string]any{"name": "support", "stt": madeUpSTT, "instructions": "Be brief."}, &updated))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.ID,
+		map[string]any{"instructions": "Be briefer."}, &patched))
+
+	s.Equal("Be brief.", value(updated.Instructions))
+	s.Equal("Be briefer.", value(patched.Instructions))
+	s.Equal(madeUpSTT, value(patched.Stt))
+}
+
+func (s *ConfigsSuite) TestAConfigThatOpensNoTranscriberMayNameOneThatDoesNotExist() {
+	// On 2a89643a0 these configs were saved, and they still are.
+	written := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "stt": madeUpSTT})
+	native := s.createConfig(map[string]any{"name": "concierge", "sts": "sts-fast", "stt": madeUpSTT})
+	cleared := s.createConfig(map[string]any{"name": "support", "stt": ""})
+
+	s.Equal(madeUpSTT, value(written.Stt), "a config written to has no transcriber")
+	s.Equal(madeUpSTT, value(native.Stt), "an STS model hears for itself")
+	s.Empty(value(cleared.Stt), "an empty stt is the router's to choose")
+}
+
 func (s *ConfigsSuite) TestADeploymentWithoutATranscriberRouterRefusesNoConfig() {
 	config := store.AgentConfig{Mode: store.AgentModeVoice, Models: store.AgentModels{STT: "batch/" + batchModel}}
 
 	for name, server := range map[string]*Server{"no streams": {}, "no stt router": {streams: &Streams{}}} {
-		_, ok := server.liveSTTComplaint(config, "")
-
-		s.True(ok, name)
+		s.NoError(server.liveSTTComplaint(config, ""), name)
 	}
 }
 

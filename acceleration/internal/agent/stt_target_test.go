@@ -1,0 +1,54 @@
+package agent
+
+import (
+	"errors"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+)
+
+func (s *AgentSuite) TestAnAgentWhoseTranscriberDoesNotExistIsRefusedOnceWhenItJoins() {
+	// On 2a89643a0 the agent joined, and every frame tried to open a transcriber on the target
+	// and logged that it does not exist.
+	agent, built := s.buildTranscribing("live-chat-stt")
+
+	err := agent.Join(s.ctx)
+
+	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's to change")
+	_, unknown := errors.AsType[*UnknownSTTError](err)
+	s.True(unknown, "%v", err)
+	s.EqualError(err, `the stt model of the session cannot start: the target "live-chat-stt" does not exist`)
+	s.Zero(built.Load(), "nothing was built, so no vendor was dialled")
+	s.False(s.edge.joined, "the call was never joined, so no frame is heard and refused")
+}
+
+func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistIsRefusedAndLeavesTheSessionAsItWas() {
+	w := s.joinSwappable()
+	alice := stt.Participant{ID: "alice"}
+	before := cascadeOnStub
+	before.STTTarget = "live-chat-stt"
+
+	err := s.agent.SetSettings(s.ctx, before)
+
+	_, unknown := errors.AsType[*UnknownSTTError](err)
+	s.True(unknown, "%v", err)
+	s.hears(w, alice, "hello", 1)
+	s.Zero(countOf[ModelsChanged](s.reported()))
+}
+
+func (s *AgentSuite) TestAMoveOffSpeechToSpeechOntoATranscriberThatDoesNotExistIsRefused() {
+	s.onFakeClock(func() {
+		s.joinSwappable()
+		native := cascadeOnStub
+		native.STSTarget = "openai/gpt-realtime-2"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, native))
+		cascade := cascadeOnStub
+		cascade.STTTarget = "live-chat-stt"
+
+		err := s.agent.SetSettings(s.ctx, cascade)
+
+		_, unknown := errors.AsType[*UnknownSTTError](err)
+		s.True(unknown, "%v", err)
+		s.True(s.agent.Native(), "the session stays on the speech-to-speech model")
+	})
+}

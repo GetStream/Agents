@@ -152,6 +152,21 @@ func (s *SessionVerbsSuite) TestACallPinnedToABatchTranscriberIsRefusedWhenItSta
 		`\" is a batch model for recordings: for a live call, use \"en-low-latency\""`)
 }
 
+func (s *SessionVerbsSuite) TestMovingACallOntoATranscriberThatDoesNotExistIsRefusedAsAFieldOfTheRequest() {
+	// On 2a89643a0 both routes answered a 400 invalid_request that named no field.
+	for route, body := range map[string]any{
+		"":          UpdateSessionRequest{Stt: pointerTo(madeUpSTT)},
+		"/settings": SessionSettingsRequest{Stt: pointerTo(madeUpSTT)},
+	} {
+		opened := s.onACall()
+
+		status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+route, body)
+
+		s.Equal(http.StatusBadRequest, status, route)
+		s.Equal(unknownSTT("stt", sttDoesNotExist), refused, route)
+	}
+}
+
 func (s *SessionVerbsSuite) TestAConversationInWritingHasNoVoiceToChange() {
 	opened := s.serverClient.createSession(textSession(nil))
 

@@ -523,6 +523,9 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 func settingsRefused(ctx context.Context, err error) error {
 	failed, cannotAnswer := errors.AsType[*agent.CannotAnswerError](err)
 	_, moneyRefused := moneyError(err)
+	if answer, refused := agentconfig.STTRefusal(err, "stt", false); refused {
+		return answer
+	}
 	switch {
 	case errors.Is(err, session.ErrCardedToNative):
 		return errCardedSessionToNative

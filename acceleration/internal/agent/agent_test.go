@@ -209,6 +209,8 @@ type stubSTT struct {
 	// panics, if set, is the value that a goroutine from Start panics with. It is like a bug
 	// in the read loop of a provider.
 	panics any
+	// startErr, if set, is what Start fails with, as a vendor that cannot be reached.
+	startErr error
 }
 
 func newStubSTT() *stubSTT { return &stubSTT{emitter: stt.NewEmitter(64)} }
@@ -232,12 +234,19 @@ func (s *stubSTT) keyterms() []string {
 
 func (s *stubSTT) Start(ctx context.Context) error {
 	s.mu.Lock()
-	panics := s.panics
+	panics, failed := s.panics, s.startErr
 	s.mu.Unlock()
 	if panics != nil {
 		goroutine.Go(ctx, func() { panic(panics) })
 	}
-	return nil
+	return failed
+}
+
+// failStart has every later Start fail with err, or succeed again with nil.
+func (s *stubSTT) failStart(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startErr = err
 }
 
 func (s *stubSTT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
@@ -5790,7 +5799,7 @@ func (s *AgentSuite) TestATranscriberTheVendorRefusesIsTakenOverByTheNextModel()
 func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoins() {
 	// On 6d4d0d4a the agent joined and every inbound frame opened a transcriber that was
 	// refused: 100 frames gave 100 "stt" errors (rev1-probes/agent_head_probe.go.txt).
-	agent, built := s.buildTranscribing("stub/batch", nil)
+	agent, built := s.buildTranscribing("stub/batch")
 
 	err := agent.Join(s.ctx)
 
@@ -5801,34 +5810,49 @@ func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoin
 	s.False(s.edge.joined, "the call was never joined, so no frame is heard and refused")
 }
 
-func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartTriesAgainOnEachFrame() {
-	// On d1654d42 each frame opened a transcriber, and each failure was one "stt" error.
-	agent, built := s.buildTranscribing("stub/stub-model", errors.New("stub: connect failed"))
-	s.Require().NoError(agent.Join(s.ctx))
-	events := collect(agent)
-	s.T().Cleanup(func() { <-events.done })
-	s.T().Cleanup(func() { _ = agent.Close() })
+func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAndTriesAgainOnceASecond() {
+	// On 2a89643a0 each frame opened a transcriber, and each failure was one "stt" error: about
+	// 50 a second for a caller on a target that never opens.
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errors.New("stub: connect failed"))
 
-	for range 3 {
-		s.speak(stt.Participant{ID: "alice"})
-	}
-
-	failed := func() int {
-		count := 0
-		for _, event := range events.seen() {
-			if failure, ok := event.(Error); ok && failure.Context == "stt" {
-				count++
+		const seconds = 5
+		for range seconds {
+			for range 50 {
+				s.speak(stt.Participant{ID: "alice"})
 			}
+			synctest.Wait()
+			time.Sleep(listenRetry)
+			synctest.Wait()
 		}
-		return count
-	}
-	s.eventually(func() bool { return failed() == 3 }, "a failed start was not tried again on the next frame")
-	s.EqualValues(3, built.Load())
+
+		failures := s.hearingFailures()
+		s.Require().Len(failures, 1, "the failure is reported once, not for each frame")
+		s.ErrorContains(failures[0], "stub: connect failed")
+		s.LessOrEqual(s.opened.Load(), int64(seconds+1), "a transcriber is asked for at most once a second")
+		s.GreaterOrEqual(s.opened.Load(), int64(seconds), "a transcriber is asked for again each second")
+		s.Empty(s.ears.transcribed())
+	})
+}
+
+func (s *AgentSuite) TestATranscriberThatStartsAgainHearsTheCallerWithinASecond() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errors.New("stub: connect failed"))
+		s.talks(3)
+
+		s.ears.failStart(nil)
+		s.talks(1)
+
+		s.NotEmpty(s.ears.transcribed(), "the caller is heard again once a transcriber starts")
+		s.Len(s.hearingFailures(), 1)
+	})
 }
 
 // buildTranscribing builds an agent whose transcriber is pinned to target, over a config
-// that also declares the batch model stub/batch. A start error fails every session opened.
-func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *atomic.Int64) {
+// that also declares the batch model stub/batch.
+func (s *AgentSuite) buildTranscribing(target string) (*Agent, *atomic.Int64) {
 	s.edge = newLoopbackEdge()
 	s.model = newStubLLM()
 	s.flow = newStubLLM()
@@ -5841,7 +5865,7 @@ func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *ato
 	transcription := sttrouter.NewRegistry()
 	transcription.Register("stub", func(routing.Spec) (stt.STT, error) {
 		built.Add(1)
-		return &unstartableSTT{stubSTT: newStubSTT(), err: start}, nil
+		return newStubSTT(), nil
 	})
 	transcriber, err := sttrouter.New(sttrouter.Options{Config: config, Registry: transcription, Logger: logger})
 	s.Require().NoError(err)
@@ -5861,14 +5885,6 @@ func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *ato
 	s.Require().NoError(err)
 	return agent, &built
 }
-
-// unstartableSTT is a transcriber whose Start fails with err, when it is set.
-type unstartableSTT struct {
-	*stubSTT
-	err error
-}
-
-func (u *unstartableSTT) Start(context.Context) error { return u.err }
 
 func (s *AgentSuite) TestSomeoneCarryingOnAfterAMurmurIsNotAnInterruption() {
 	// A murmur is meant to overlap. Treating the caller carrying on as barge-in would

@@ -494,3 +494,24 @@ func (s *AgentSuite) TestAFailureThatIsNotAboutMoneyIsNotOne() {
 	s.False(refusedMoney(nil))
 	s.False(refusedMoney(errors.New("the vendor is down")))
 }
+
+func (s *AgentSuite) TestFailuresThatAreNotAboutMoneyDoNotHurryTheEndOfACallRefusedMoneyAfterThem() {
+	s.hearsOn(func(gate *gatetest.Answers) {
+		// The gate fails here rather than the vendor, since a failed vendor start writes a usage
+		// row and this gate's writer has no store for it.
+		gate.Refuse(errors.New("gate: the spend could not be checked"))
+		s.talks(int((routing.LeaseRenew + 10*time.Second) / time.Second))
+		s.False(s.callEnded(), "a failure that is not about money never ends the call")
+
+		gate.Refuse(policy.ErrNoCredits)
+		s.talks(5)
+		s.False(s.callEnded(), "the refusals for money began only now")
+
+		s.talks(int(routing.LeaseRenew / time.Second))
+		s.True(s.callEnded(), "refused money for routing.LeaseRenew, the call ends")
+		failures := s.hearingFailures()
+		s.Require().Len(failures, 2, "each run of failures is reported once")
+		s.ErrorContains(failures[0], "gate: the spend could not be checked")
+		s.ErrorIs(failures[1], policy.ErrNoCredits)
+	})
+}

@@ -474,7 +474,7 @@ type Agent struct {
 	// transcribers are the last transcription session opened for each participant, kept once
 	// it is out of use.
 	transcribers map[string]*sttrouter.Session
-	// unheardCallers are the participants on the call whose transcriber is refused for money.
+	// unheardCallers are the participants on the call whose transcriber failed to open.
 	unheardCallers map[string]unheardCaller
 	// departed are the participants who have left and not come back. Their audio and
 	// their departure arrive on separate channels, so a frame can come after the leave,
@@ -1861,7 +1861,7 @@ func (a *Agent) consumeEdge() {
 			continue
 		}
 		report, over := true, true
-		if !opened && refusedMoney(err) {
+		if !opened {
 			report, over = a.refusedToHear(inbound.Participant.ID, err)
 		}
 		if report {
@@ -1879,21 +1879,23 @@ func (a *Agent) consumeEdge() {
 	}
 }
 
-// listenRetry is how often a transcriber refused for money is asked for again.
+// listenRetry is how often a transcriber that failed to open is asked for again.
 const listenRetry = time.Second
 
-// unheardCaller is a participant whose transcriber is refused for money: the first of the
-// refusals in a row and the last, its own lease's included when it ended refused. Refused for
-// routing.LeaseRenew, the participant is not heard, as when two renewals of a lease in a row are
-// refused. One not asked for in two renewals is no longer the same run.
+// unheardCaller is a participant whose transcriber failed to open: the first of the failures in
+// a row and the last, its own lease's included when it ended refused for money. Refused for
+// money for routing.LeaseRenew, the participant is not heard, as when two renewals of a lease in
+// a row are refused. One not asked for in two renewals is no longer the same run.
 type unheardCaller struct {
 	since, last time.Time
-	// reported is set once a refusal to open one was reported.
+	// money is set for a run of refusals for money. A run of other failures never ends the call.
+	money bool
+	// reported is set once a failure to open one was reported.
 	reported bool
 }
 
-// refusedToHear counts a participant's transcriber refused for money as it opens. report is
-// whether it is the first time in the run one was, and over whether the run has lasted too long.
+// refusedToHear counts a participant's transcriber that failed to open. report is whether it is
+// the first failure of the run, and over whether the run has lasted too long.
 func (a *Agent) refusedToHear(participantID string, err error) (report, over bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1901,9 +1903,12 @@ func (a *Agent) refusedToHear(participantID string, err error) (report, over boo
 		return false, false
 	}
 	now := a.now()
+	money := refusedMoney(err)
 	caller, refused := a.unheardCallers[participantID]
-	if !refused || now.Sub(caller.last) > 2*routing.LeaseRenew {
-		caller = unheardCaller{since: now}
+	// A refusal for money after other failures starts a run of its own, so the time spent on
+	// those failures does not count toward ending the call, and its reason is reported.
+	if !refused || now.Sub(caller.last) > 2*routing.LeaseRenew || caller.money != money {
+		caller = unheardCaller{since: now, money: money}
 	}
 	report = !caller.reported
 	caller.last, caller.reported = now, true
@@ -1919,7 +1924,7 @@ func (a *Agent) keepRefusals(participantID string, session *sttrouter.Session) {
 	defer a.mu.Unlock()
 	_, gone := a.departed[participantID]
 	if !since.IsZero() && !gone && a.listeners[participantID] == session {
-		a.unheardCallers[participantID] = unheardCaller{since: since, last: a.now()}
+		a.unheardCallers[participantID] = unheardCaller{since: since, last: a.now(), money: true}
 	}
 }
 
@@ -2019,7 +2024,7 @@ func (a *Agent) attend(attendance Attendance) {
 }
 
 // errDeparted is listen refusing a participant who has left the call, and errUnheard one whose
-// transcriber was refused for money less than listenRetry ago.
+// transcriber failed to open less than listenRetry ago.
 var (
 	errDeparted = errors.New("agent: participant left")
 	errUnheard  = errors.New("agent: the participant's transcriber was just refused")

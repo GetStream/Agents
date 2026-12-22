@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
@@ -102,7 +103,7 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	spec := NewSessionSpec(in.Body, identity, config)
 	created, err := c.Deps.Sessions().Create(ctx, spec)
 	if err != nil {
-		return nil, c.createFailure(ctx, identity, spec.ID, err)
+		return nil, c.createFailure(ctx, identity, in.Body, spec.ID, err)
 	}
 	RememberTimezone(ctx, c.Deps.Store(), c.Deps.Logger(), identity, spec)
 	return &payload.CreateSessionOutput{Body: RenderSession(identity.ServerSide, created)}, nil
@@ -135,7 +136,10 @@ func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.C
 }
 
 // createFailure turns an error from creating the session with id into the answer createSession gives.
-func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, id string, err error) error {
+func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, request payload.CreateSessionRequest, id string, err error) error {
+	if answer, refused := UnknownSTT(request, err); refused {
+		return answer
+	}
 	if errors.Is(err, session.ErrSessionExists) {
 		return apierr.SessionExists(quote.Value(id))
 	}
@@ -155,6 +159,24 @@ func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identi
 	answer := refusal.RefusedRequest(refusal.RefusalFor(identity.ServerSide, err))
 	logCallerMistake(ctx, c.Deps.Logger(), err, answer)
 	return answer
+}
+
+// UnknownSTT is the answer to a new session refused because its stt names no model or shortcut
+// of this deployment, and false for any other error. It names the field of request that set the
+// stt: model_overwrites.stt over stt, and stt over the agent config. A request that set none of
+// them got the router's default, which no field of it can fix, so it is answered as before.
+func UnknownSTT(request payload.CreateSessionRequest, err error) (apierr.APIError, bool) {
+	switch {
+	case request.ModelOverwrites != nil && schema.Value(request.ModelOverwrites.Stt) != "":
+		return agentconfig.STTRefusal(err, "model_overwrites.stt", false)
+	case request.Stt != nil:
+		return agentconfig.STTRefusal(err, "stt", false)
+	case request.ConfigId != nil:
+		return agentconfig.STTRefusal(err, "config_id", true)
+	case request.Agent != nil:
+		return agentconfig.STTRefusal(err, "agent", true)
+	}
+	return apierr.APIError{}, false
 }
 
 // callUnanswered refuses a phone session whose placed call already ended, nobody having

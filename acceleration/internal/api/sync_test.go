@@ -370,6 +370,24 @@ func (s *SyncSuite) TestASyncLeavingAStoredBatchTranscriberAsItWasIsStored() {
 	s.Equal("Be brief.", value(result.Config.Instructions))
 }
 
+func (s *SyncSuite) TestASyncNamingATranscriberThatDoesNotExistIsRefused() {
+	// The CLI's sync stored such a config on 2a89643a0, and its voice sessions never heard the caller.
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v1", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+}
+
+func (s *SyncSuite) TestASyncLeavingAStoredTranscriberThatDoesNotExistAsItWasIsStored() {
+	config := s.storedVoiceConfig("support", madeUpSTT)
+
+	result := s.sync(map[string]any{"name": "support", "hash": "v1", "stt": madeUpSTT, "instructions": "Be brief."})
+
+	s.Equal(config.ID, result.Config.Id)
+	s.Equal("Be brief.", value(result.Config.Instructions))
+}
+
 func (s *SyncSuite) TestASyncAskingForTooMuchMemoryIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "artist", "hash": "v1", "sandbox": "daytona",

@@ -154,6 +154,51 @@ func (s *SessionCreateSuite) TestABackendsVoiceSessionIsKeyedUnderTheIdItChose()
 	s.Equal(id, opened.AgentId)
 }
 
+func (s *SessionCreateSuite) TestAVoiceSessionWhoseTranscriberDoesNotExistIsRefusedBeforeAnythingIsKept() {
+	// On 2a89643a0 the session was created and its agent joined, deaf to the caller.
+	id := s.utils.uuid()
+
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{Id: &id, StartVoice: pointerTo(true), Stt: pointerTo(madeUpSTT)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+	sessions, calls := s.sessionRows(id)
+	s.Zero(sessions, "no session row is left")
+	s.Zero(calls, "no call row is left")
+	s.False(s.manager.Running(s.customerID(), id), "no session runs")
+}
+
+func (s *SessionCreateSuite) TestAModelOverwriteOntoATranscriberThatDoesNotExistIsRefused() {
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Stt: pointerTo("en-low-latency"),
+			ModelOverwrites: &ModelOverwrites{Stt: pointerTo(madeUpSTT)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("model_overwrites.stt", sttDoesNotExist), refused)
+
+	status, refused = s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Stt: pointerTo(madeUpSTT),
+			ModelOverwrites: &ModelOverwrites{Thinking: pointerTo(ModelOverwritesThinkingHigh)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused, "an overwrite with no stt leaves the stt where it was set")
+}
+
+func (s *SessionCreateSuite) TestAVoiceSessionOfAConfigWhoseTranscriberDoesNotExistNamesTheConfig() {
+	config := s.storedVoiceConfig("support-"+s.utils.uuid(), madeUpSTT)
+
+	byID, refusedByID := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), ConfigId: &config.ID})
+	byName, refusedByName := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Agent: &config.Name})
+
+	s.Equal(http.StatusBadRequest, byID)
+	s.Equal(unknownSTT("config_id", configSTTDoesNotExist), refusedByID)
+	s.Equal(http.StatusBadRequest, byName)
+	s.Equal(unknownSTT("agent", configSTTDoesNotExist), refusedByName)
+}
+
 func (s *SessionCreateSuite) TestASessionWithoutAnIdIsGivenAUUIDv7() {
 	created := s.client.createSession(textSession(nil))
 

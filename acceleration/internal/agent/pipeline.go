@@ -358,6 +358,9 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		// A transcriber opens per participant on first hearing them, so the new target is
 		// tried once here: a mistake is reported now rather than as a deaf agent later.
 		if !a.options.Text && next.STTTarget != current.STTTarget {
+			if err := CheckSTT(a.options.STT, next.STTTarget); err != nil {
+				return fail(err)
+			}
 			probe, err := a.startListener(next.STTTarget)
 			if err != nil {
 				return fail(cannotStart("stt", err))
@@ -684,9 +687,12 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 // openCascade opens the conversation model, the flow controller, the harness and the
 // voice a cascade runs on. A text cascade opens only the model and the harness.
 func (a *Agent) openCascade(s Settings) (*prepared, error) {
-	// A transcriber opens per participant on each frame until one starts, so a target it
-	// could never start on is refused here, once, rather than on every frame of the call.
+	// A transcriber opens per participant on each frame until one starts, so a target that does
+	// not exist, or one it could never start on, is refused here, once, rather than on every frame.
 	if !a.options.Text {
+		if err := CheckSTT(a.options.STT, s.STTTarget); err != nil {
+			return nil, err
+		}
 		if err := a.options.STT.Live(sttrouter.Request{Target: s.STTTarget}); err != nil {
 			return nil, stack.Wrap(cannotStart("stt", err))
 		}
@@ -1287,6 +1293,21 @@ func (a *Agent) unsay(held *heldReply) {
 		a.resumePlayout()
 		a.lostWith(held.turnID, current, true, cutShort{})
 	}
+}
+
+// UnknownSTTError is a transcriber refused before it opens, since its target names no model or
+// shortcut of this deployment. It wraps the routing.UnknownTargetError that says which.
+type UnknownSTTError struct{ error }
+
+func (e *UnknownSTTError) Unwrap() error { return e.error }
+
+// CheckSTT refuses a transcriber target that names no model or shortcut of this deployment,
+// with an UnknownSTTError. An empty target passes, since the router picks one for it.
+func CheckSTT(router *sttrouter.Router, target string) error {
+	if err := router.Config().CheckTarget(target); err != nil {
+		return stack.Wrap(&UnknownSTTError{cannotStart("stt", err)})
+	}
+	return nil
 }
 
 // cannotStart wraps the error from the start of the model that the session field model selects,

@@ -27,6 +27,14 @@ refused before any vendor is dialled, naming the vendor's live models and the li
 is refused rather than every frame of the call. A voice agent config is checked as it is saved
 (`liveSTTComplaint`), unless it has an STS model, is a text agent, or keeps the `stt` it had
 stored. The socket closes with 1008, the code for a request that routing refuses.
+An agent's STT target that names no model or shortcut of the deployment (`live-chat-stt`), a
+retired one, or a vendor's name alone (`deepgram`) is refused the same way
+(`ModalityConfig.CheckTarget`, `agent.CheckSTT`). A config save, sync or patch answers a 400
+`validation_failed` on `stt`. A voice session create or update answers the same, naming `stt`,
+`model_overwrites.stt`, or the `config_id` or `agent` its stt came from. An empty target is
+the router's choice and passes. `/v1/stt/stream` and priority lists keep their own rules.
+A transcriber that fails to open for any reason is reported once per run of failures, and is
+asked for again at most once a second (`listenRetry`), not on every frame.
 
 ## The top five, and what each calls the same thing
 

@@ -97,7 +97,7 @@ func (s *CreateSessionControllerSuite) refuses(request payload.CreateSessionRequ
 // its own would.
 func (s *CreateSessionControllerSuite) answers(ctx context.Context, err error, status int, errorType, code, message string) {
 	s.T().Helper()
-	answer, refused := apierr.Of(s.controller().createFailure(ctx, reqctx.Identity{AppID: "app-1", ServerSide: reqctx.ServerSideFrom(ctx)}, "s-1", fmt.Errorf("outer: %w", err)))
+	answer, refused := apierr.Of(s.controller().createFailure(ctx, reqctx.Identity{AppID: "app-1", ServerSide: reqctx.ServerSideFrom(ctx)}, payload.CreateSessionRequest{}, "s-1", fmt.Errorf("outer: %w", err)))
 	s.Require().True(refused, "%v", err)
 	s.Equal(status, answer.GetStatus())
 	s.EqualValues(errorType, answer.Type)
@@ -129,7 +129,7 @@ func (s *CreateSessionControllerSuite) TestACallNobodyAnsweredIsAConflictNamingH
 func (s *CreateSessionControllerSuite) TestAnUnknownDeploymentAppGoesOnUnchanged() {
 	err := fmt.Errorf("outer: %w: %w", streamapp.ErrDeploymentAppUnknown, session.ErrNotConfigured)
 
-	s.Same(err, s.controller().createFailure(s.server, reqctx.Identity{AppID: "app-1", ServerSide: true}, "s-1", err))
+	s.Same(err, s.controller().createFailure(s.server, reqctx.Identity{AppID: "app-1", ServerSide: true}, payload.CreateSessionRequest{}, "s-1", err))
 
 	s.Empty(s.logged.String())
 }
@@ -147,7 +147,7 @@ func (s *CreateSessionControllerSuite) TestOnlyAServerIsToldWhatAConnectorBindin
 func (s *CreateSessionControllerSuite) TestAnyOtherErrorGoesOnUnchanged() {
 	err := errors.New("dial tcp 10.0.0.7")
 
-	s.Same(err, s.controller().createFailure(s.server, reqctx.Identity{AppID: "app-1", ServerSide: true}, "s-1", err))
+	s.Same(err, s.controller().createFailure(s.server, reqctx.Identity{AppID: "app-1", ServerSide: true}, payload.CreateSessionRequest{}, "s-1", err))
 
 	s.Empty(s.logged.String())
 }

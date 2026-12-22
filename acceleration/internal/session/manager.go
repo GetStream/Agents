@@ -506,6 +506,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	began := time.Now()
 	generated := spec.ID == ""
 	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)
+	heard := spec.heardSTT()
 	if err := spec.Normalize(); err != nil {
 		return nil, stack.Wrap(err)
 	}
@@ -538,6 +539,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		if m.options.TTS == nil {
 			return nil, stack.Wrap(notConfigured(errors.New("session: a tts router is required for voice sessions")))
+		}
+		if err := agent.CheckSTT(m.options.STT, heard); err != nil {
+			return nil, err
 		}
 	}
 
