@@ -216,3 +216,30 @@ func (s *AgentSuite) TestOneCallForgetsEveryNoteItNamesOnce() {
 	s.Len(others, 1)
 	s.Equal("be brief", s.agent.prompted(), "no note is left to show")
 }
+
+// answeredError is a store's refusal that carries its answer, as mem0's does.
+type answeredError struct{ status int }
+
+func (e answeredError) Error() string {
+	return "mem0: /v1/batch/: 400 Bad Request: memory Is allergic to peanuts could not be deleted"
+}
+func (e answeredError) StatusCode() int { return e.status }
+
+func (s *AgentSuite) TestAFailedDeletionIsLoggedWithoutWhatTheStoreAnswered() {
+	// The store's answer can repeat the note the person asked to have forgotten.
+	s.logs = &logLines{}
+	s.remembersAna()
+	s.remembers.deleteErr = answeredError{status: 400}
+	s.join(false)
+
+	s.runsTool(forgetCall("call-1", peanutsHandle), 1)
+
+	logged := s.logs.records("could not delete the notes the person asked to forget")
+	s.Require().Len(logged, 1)
+	s.Equal(float64(400), logged[0]["status"])
+	s.Equal("error", logged[0]["error_code"])
+	s.logs.mu.Lock()
+	all := s.logs.buf.String()
+	s.logs.mu.Unlock()
+	s.NotContains(all, "allergic to peanuts could not be deleted")
+}
