@@ -233,8 +233,8 @@ func Handle(id string) string {
 // that change nothing the agent was told.
 //
 // forgetTool is the tool that deletes a note, empty when the agent has none. With one, each note
-// is shown under its Handle, so the model can name the notes the person asks it to forget.
-// Either way the model is told never to say a note was removed unless the tool deleted it.
+// is shown under its Handle, so the model can name the notes the person asks it to forget, and
+// it is told never to say a note was removed unless the tool deleted it.
 func Prompt(memories []Memory, forgetTool string) string {
 	if len(memories) == 0 {
 		return ""
@@ -250,8 +250,7 @@ func Prompt(memories []Memory, forgetTool string) string {
 		prompt += fmt.Sprintf("\n- [%s] %q", Handle(remembered.ID), remembered.Text)
 	}
 	if forgetTool == "" {
-		return prompt + "\nYou cannot delete these notes. If the person asks you to forget something, " +
-			"say you cannot do that here, and never say that anything was forgotten or removed."
+		return prompt
 	}
 	return prompt + fmt.Sprintf("\nIf the person asks you to forget or delete something about them, "+
 		"call %s with the ids in brackets of every note that says it. Never say that something was "+

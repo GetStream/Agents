@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -140,4 +141,27 @@ func (s *AgentSuite) TestAnAgentWithoutMemoryIsNotOfferedForgetting() {
 	s.joinText()
 
 	s.False(s.offersForgetting())
+}
+
+func (s *AgentSuite) TestACallersOwnForgetMemoriesKeepsTheNameAndIsNotContradicted() {
+	// The caller's tool deletes notes its own way, so the model is neither shown handles it
+	// cannot use nor told it cannot delete anything.
+	s.remembersAna()
+	s.ownsTools("forgotten by the caller")
+	s.tools.Tools = append(s.tools.Tools, harness.Tool{Name: forgetMemoriesTool, Description: "mine"})
+	s.joinText()
+
+	tools := s.agent.availableTools()
+	s.NoError(tools.Validate(), "the name is offered once")
+	tool, _ := tools.Lookup(forgetMemoriesTool)
+	s.Equal("mine", tool.Description)
+	prompted := s.agent.prompted()
+	s.Contains(prompted, `- "Is allergic to peanuts"`)
+	s.NotContains(prompted, peanutsHandle)
+	s.NotContains(prompted, "You cannot delete these notes")
+
+	ran := s.runsTool(forgetCall("call-1", peanutsHandle), 1)
+	s.Equal("forgotten by the caller", ran.Result)
+	mine, _ := s.remembers.kept()
+	s.Len(mine, 2, "the router deleted nothing for a caller's own tool")
 }

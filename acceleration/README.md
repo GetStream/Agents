@@ -3131,8 +3131,7 @@ A session whose memory names a `user_id` offers the model the built-in `forget_m
 The recalled notes are shown to it under short ids, and when the person asks the agent to forget
 something about them it deletes those notes, takes them out of the session's instructions and
 forgets what the turn that asked taught memory. It deletes only notes the session recalled for
-that user. Without a `user_id` the memories are the customer's, and the model is told it cannot
-delete them.
+that user.
 
 **Phone.** `phone.Provider` is the things vendors agree on: search, buy, release, point at
 the bridge, dial out, press digits. All eleven vendors are declared in
