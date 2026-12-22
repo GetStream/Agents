@@ -315,12 +315,12 @@ func HoldMigrateLock(t testing.TB, db *bun.DB) (release func()) {
 	ctx := context.Background()
 	held, err := db.Conn(ctx)
 	require.NoError(t, err)
-	_, err = held.ExecContext(ctx, "SELECT pg_advisory_lock("+ledger.MigrateLockKey+")")
+	_, err = held.ExecContext(ctx, "SELECT pg_advisory_lock((?)::bigint)", ledger.MigrateLockKey)
 	require.NoError(t, err)
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
-			_, _ = held.ExecContext(ctx, "SELECT pg_advisory_unlock("+ledger.MigrateLockKey+")")
+			_, _ = held.ExecContext(ctx, "SELECT pg_advisory_unlock((?)::bigint)", ledger.MigrateLockKey)
 			_ = held.Close()
 		})
 	}
