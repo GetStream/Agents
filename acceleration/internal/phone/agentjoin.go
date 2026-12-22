@@ -81,8 +81,8 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 // endIfOnlyPhones ends the call when a phone leaves and one phone is left, because after a
 // transfer nothing else hangs up the other side (a SIP address can stay on for four hours).
 // Only a session with a leg of this call is a phone, since apps can give any user a phone's id.
-// It runs on a context the hook request cannot cancel: a leave delivered again finds the leg
-// ended and does not get here.
+// It ignores a cancelled hook request, because Stream delivers the leave again, finds the leg
+// ended, and never calls this function a second time.
 func (s *Service) endIfOnlyPhones(ctx context.Context, scope store.AppScope, leg store.CallLeg) {
 	ctx = context.WithoutCancel(ctx)
 	attributes := []any{"session_id", leg.CallID, "app_id", leg.CustomerID, "vendor", leg.Vendor, "left", leg.ParticipantSession}
@@ -113,11 +113,11 @@ func (s *Service) endIfOnlyPhones(ctx context.Context, scope store.AppScope, leg
 	if phones != 1 {
 		return
 	}
-	s.logger.Info("only phones are left in the call; ending it", attributes...)
+	s.logger.Info("one phone is left in the call; ending it", attributes...)
 	ending, cancel := context.WithTimeout(ctx, agentCheckTimeout)
 	defer cancel()
 	if err := s.EndCall(ending, leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID); err != nil {
-		s.logger.Warn("could not end a call only phones are left in; it continues until they hang up",
+		s.logger.Warn("could not end a call with one phone left; it continues until that phone hangs up",
 			append(attributes, "error", err)...)
 	}
 }

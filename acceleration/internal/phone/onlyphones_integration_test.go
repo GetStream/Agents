@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	onlyPhones     = "only phones are left in the call; ending it"
+	onlyPhones     = "one phone is left in the call; ending it"
 	someoneLeft    = "someone besides phones is left in the call"
 	notListedAfter = "could not ask Stream who is left in the call; the call continues"
 )
@@ -177,8 +177,8 @@ func (s *MeteringSuite) TestACallWithTwoPhonesLeftIsNotEnded() {
 	s.notEnded(placed.CallType, placed.CallID)
 }
 
-// Stream stops waiting for the hook, which cancels its request, while the router asks who is
-// left. A leave delivered again finds the leg ended, so the end must not be lost.
+// Stream stops waiting for the hook and cancels the hook request while the router asks who is
+// left. Stream then delivers the leave again and finds the leg ended, so the first try must end the call.
 func (s *MeteringSuite) TestACancelledHookRequestStillEndsTheCall() {
 	placed := s.cold()
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
@@ -202,8 +202,8 @@ func (s *MeteringSuite) TestACancelledHookRequestStillEndsTheCall() {
 	s.True(s.endedAtStream(placed.CallType, placed.CallID))
 }
 
-// The caller who left can still be listed while the transfer rings: the caller is not a phone
-// that is left, so the ringing transfer is not hung up.
+// Stream can still list the caller who left while the transfer rings. That caller does not
+// count as a phone that is left, so the call is not ended.
 func (s *MeteringSuite) TestTheCallerWhoLeftIsNotCountedAsAPhoneThatIsLeft() {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
