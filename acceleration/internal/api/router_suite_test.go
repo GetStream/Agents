@@ -3442,6 +3442,16 @@ func (s *RouterSuite) boundForcedDelete(wait time.Duration) {
 	s.T().Cleanup(func() { s.router.forcedDeleteWait = forcedDeleteWait })
 }
 
+// lockDefinition takes the lock ConnectorDefinitions.Delete takes first on connector, in a
+// transaction the test ends: lockUntilCommit with definitionLockSeed, 833.
+func (s *RouterSuite) lockDefinition(connector string) bun.Tx {
+	tx, err := s.store.GlobalDB().BeginTx(context.Background(), nil)
+	s.Require().NoError(err)
+	_, err = tx.ExecContext(context.Background(), "SELECT pg_advisory_xact_lock(hashtextextended(?, 833))", s.customerID()+"/"+connector)
+	s.Require().NoError(err)
+	return tx
+}
+
 // boundRevoke sets the bound of detached revocations that read revokeBudget() for the test.
 func (s *RouterSuite) boundRevoke(wait time.Duration) {
 	s.router.revokeTimeout = wait

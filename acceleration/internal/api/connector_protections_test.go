@@ -883,16 +883,6 @@ func (s *AuthorizationsSuite) awaitCredentialWaiter(id string) {
 	s.Require().NoError(queryErr)
 }
 
-// lockDefinition takes the lock ConnectorDefinitions.Delete takes first on connector, in a
-// transaction the test ends: lockUntilCommit with definitionLockSeed, 833.
-func (s *AuthorizationsSuite) lockDefinition(connector string) bun.Tx {
-	tx, err := s.store.GlobalDB().BeginTx(context.Background(), nil)
-	s.Require().NoError(err)
-	_, err = tx.ExecContext(context.Background(), "SELECT pg_advisory_xact_lock(hashtextextended(?, 833))", s.customerID()+"/"+connector)
-	s.Require().NoError(err)
-	return tx
-}
-
 // deleteWaitingOn waits until a session waits on the lock tx holds, and is its pid.
 func (s *AuthorizationsSuite) deleteWaitingOn(tx bun.Tx) int {
 	var waiting int

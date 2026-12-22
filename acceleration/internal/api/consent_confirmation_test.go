@@ -751,6 +751,37 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteWhoseCallerHangsUpAfterItsReadsSti
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
 }
 
+// A delete that waits on the definition's lock after it revoked the grants ends at the bound of a forced delete, so a
+// delete that no caller waits for cannot wait for ever.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatWaitsOnTheDefinitionEndsAtTheBound() {
+	connector, _, _ := s.heldOnDeletedConnection()
+	s.boundForcedDelete(300 * time.Millisecond)
+	tx := s.lockDefinition(connector)
+	release := time.AfterFunc(10*time.Second, func() { _ = tx.Rollback() })
+	defer release.Stop()
+	defer func() { _ = tx.Rollback() }()
+	started := time.Now()
+
+	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Less(time.Since(started), 5*time.Second, "it did not wait for the lock to go")
+}
+
+// One consent that holds a grant is enough for the delete to revoke it.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorRevokesTheGrantOfASingleConsent() {
+	connector, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+asked["connection_id"].(string), nil, nil))
+	s.deleteConfigs()
+	before := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
+}
+
 // The connector's consents cannot be read, so their grants are not revoked, and the connector is deleted all the same.
 func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsCannotBeReadStillDeletesIt() {
 	connector, _, before := s.heldOnDeletedConnection()
