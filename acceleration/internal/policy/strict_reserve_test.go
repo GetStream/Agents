@@ -175,13 +175,21 @@ func (s *PolicySuite) TestAnUnfundedReservationIsInRedisWhenItIsAdmitted() {
 	s.EqualValues(400_000, pending(b.Enforcer, s.org))
 }
 
-func (s *PolicySuite) TestARenewalIsNotRefusedForItsOwnAmountAndARefusedOneKeepsTheFirst() {
-	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+func (s *PolicySuite) TestARenewalIsNotRefusedForItsOwnAmount() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
 	lease := newID()
 	s.Require().NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute))
 
 	s.NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute), "its own first reservation is no reason to refuse it")
-	s.NoError(b.Reserve(s.owner(), newID(), 200_000, time.Minute), "the other router takes what is left")
+	s.EqualValues(800_000, pending(a.Enforcer, s.org))
+}
+
+func (s *PolicySuite) TestARefusedRenewalKeepsTheFirstHold() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute))
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 200_000, time.Minute))
+
 	refused := a.Reserve(s.owner(), lease, 900_000, time.Minute)
 
 	s.ErrorIs(refused, ErrNoCredits, "the other router's 0.20 leaves 0.80")
@@ -259,20 +267,29 @@ func (s *PolicySuite) TestTheHoldsOfARouterThatStoppedExpireByRedisClock() {
 
 func (s *PolicySuite) TestAReservationRedisCannotCheckIsRefusedAsUnchecked() {
 	a, _, proxyA := s.unfundedPair(1_000_000)
-	lease := newID()
-	s.Require().NoError(a.Reserve(s.owner(), lease, 300_000, time.Minute))
 	proxyA.stop()
 
 	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
-	renewal := a.Reserve(s.owner(), lease, 300_000, time.Minute)
 
 	s.ErrorIs(refused, ErrSpendCheckUnavailable, "refused at once, not once a hold waited FlushMaxLag")
 	s.True(Transient(refused), "worth a retry")
 	s.Equal("spend_check_unavailable", Code(refused))
 	s.Equal("the router cannot check the spend now: try again later", refused.Error())
-	s.ErrorIs(renewal, ErrSpendCheckUnavailable, "a renewal too")
-	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the refused renewal keeps the first, and the refusal holds nothing")
+	s.Zero(pending(a.Enforcer, s.org), "the refusal holds nothing")
 	s.Contains(a.logs.String(), "could not check a reservation against the other routers' holds")
+}
+
+func (s *PolicySuite) TestARenewalRedisCannotCheckIsRefusedAndKeepsTheFirst() {
+	a, _, proxyA := s.unfundedPair(1_000_000)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 300_000, time.Minute))
+	proxyA.stop()
+
+	renewal := a.Reserve(s.owner(), lease, 300_000, time.Minute)
+
+	s.ErrorIs(renewal, ErrSpendCheckUnavailable)
+	s.True(Transient(renewal), "so a lease refused this way keeps its session")
+	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the refused renewal keeps the first")
 	s.consistent(a.Enforcer, s.org)
 }
 
@@ -703,7 +720,7 @@ func (s *PolicySuite) TestAnUnfundedReservationWithLimitsOffHoldsNothing() {
 	started := time.Now()
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute))
 
-	s.Less(time.Since(started), 100*time.Millisecond)
+	s.Less(time.Since(started), reserveTimeout, "with no wait on Redis")
 	s.Zero(pending(enforcer.Enforcer, s.org))
 }
 
@@ -721,7 +738,7 @@ func (s *PolicySuite) TestAnUnreadUnfundedReservationIsAnsweredFromMemory() {
 	err := enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute)
 
 	s.NoError(err, "no standing yet, so no balance to check")
-	s.Less(time.Since(started), 100*time.Millisecond)
+	s.Less(time.Since(started), reserveTimeout, "with no wait on Redis")
 	s.EqualValues(2_000_000, pending(enforcer.Enforcer, s.org))
 }
 
@@ -735,6 +752,6 @@ func (s *PolicySuite) TestTheRequestCostCapRefusesAnUnfundedReservationWithoutRe
 	err := a.Reserve(s.owner(), newID(), 500_001, time.Minute)
 
 	s.ErrorIs(err, ErrSystemLimit)
-	s.Less(time.Since(started), 100*time.Millisecond)
+	s.Less(time.Since(started), reserveTimeout, "with no wait on Redis")
 	s.Zero(pending(a.Enforcer, s.org))
 }
