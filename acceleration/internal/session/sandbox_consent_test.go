@@ -290,10 +290,10 @@ func (s *SandboxGrantsSuite) watchedUntilItExpired(mine string) {
 	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt))
 }
 
-// expiringHeld is alice's consent on mine whose grant the callback holds for her to confirm, expiring after three
-// polls and a half of the watch, so a slow machine still reads it before it expires.
+// expiringHeld is alice's consent on mine whose grant the callback holds for her to confirm. It expires two seconds
+// after it is made, long enough for a run on a loaded machine to store and use up its attempt first.
 func expiringHeld(mine string) Consent {
-	held := card(mine, time.Now().Add(3*testLoginPoll+testLoginPoll/2))
+	held := card(mine, time.Now().Add(2*time.Second))
 	held.Held = true
 	return held
 }
