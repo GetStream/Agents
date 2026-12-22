@@ -1397,3 +1397,34 @@ func (s *CartesiaSuite) TestADroppedSocketReportsNoFailureBeforeTheUtteranceIsAn
 	current.announce()
 	s.Equal(map[string]string{"u1": "read"}, s.failedBeforeCompleting(provider, lost))
 }
+
+func (s *CartesiaSuite) TestOurOwnCloseNamesNoUtterance() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	s.sent(provider, "u1")
+
+	s.Require().NoError(provider.Close())
+
+	s.Empty(s.failedBeforeCompleting(provider, completionOf("u1")))
+}
+
+func (s *CartesiaSuite) TestAWriteThatFailsTwiceStillFailsTheUtteranceThatLostItsSocket() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+	// The replacement socket is closed unread, so a frame too big for its buffers fails too.
+	go func() {
+		if replacement := fake.accept(); replacement != nil {
+			_ = replacement.Close()
+		}
+	}()
+
+	err := provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 32<<20), Final: true})
+
+	s.Require().Error(err)
+	s.Equal(map[string]string{"u1": "write"}, s.failedBeforeCompleting(provider, completionOf("u1")))
+}

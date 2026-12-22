@@ -1840,3 +1840,14 @@ func (s *InworldSocketSuite) TestADroppedSocketReportsNoFailureBeforeTheUtteranc
 	current.announce()
 	s.Equal(map[string]string{"u1": "read"}, s.failedBeforeCompleting(provider, lost))
 }
+
+func (s *InworldSocketSuite) TestOurOwnCloseNamesNoUtterance() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	s.sent(provider, "u1")
+
+	s.Require().NoError(provider.Close())
+
+	s.Empty(s.failedBeforeCompleting(provider, completionOf("u1")))
+}
