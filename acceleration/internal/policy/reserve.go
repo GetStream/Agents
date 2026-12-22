@@ -28,12 +28,15 @@ const reserveTimeout = flushTimeout / 2
 const reasonHoldsUnchecked = "holds_unchecked"
 
 // sharedCheck is a reservation of an organization with no paid credit while the shared Redis
-// checks it: the hold already counted here, the balance less this router's other holds, the
-// hold it replaced, and the flush pass in flight that carries the same usage id, if any.
+// checks it: the hold already counted here, with its amount and expiry as they were then, the
+// balance less this router's other holds, the hold it replaced, and the flush pass in flight that
+// carries the same usage id, if any.
 type sharedCheck struct {
 	key         string
 	id          uuid.UUID
 	held        *hold
+	micros      int64
+	expires     time.Time
 	room        int64
 	previous    *hold
 	previousIn  *account
@@ -55,6 +58,8 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 		m.checking = map[uuid.UUID]int{}
 	}
 	m.checking[c.id]++
+	// A Settle may change the hold while the check runs, so the script is sent what it was now.
+	c.micros, c.expires = c.held.micros, c.held.expires
 	c.after = m.flushing[c.id]
 	return &c
 }
@@ -131,7 +136,7 @@ func (m *money) giveBack(c *sharedCheck) {
 
 // reserveShared runs reserve.lua for the hold, and says whether it was written.
 func (m *money) reserveShared(ctx context.Context, hash string, c *sharedCheck) (bool, error) {
-	value := shareValue(c.held.micros, c.held.expires, time.Now())
+	value := shareValue(c.micros, c.expires, time.Now())
 	answered, err := reserveScript.Exec(ctx, m.settings.Holds, []string{hash},
 		[]string{m.instance, c.id.String(), value, strconv.FormatInt(c.room, 10)}).AsIntSlice()
 	if err != nil {
