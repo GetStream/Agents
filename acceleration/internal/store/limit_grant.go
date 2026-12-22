@@ -128,7 +128,7 @@ func (r *LimitGrants) SelectLive(ctx context.Context, organizationIDs []string, 
 	return grants, nil
 }
 
-// limitGrantsLock namespaces the per-organization advisory lock shared by Insert and Unrevoke.
+// limitGrantsLock separates the per-organization lock shared by Insert and Unrevoke from other seed-0 advisory locks.
 const limitGrantsLock = "limit_grants"
 
 // Insert writes a grant and its audit row, refusing one past MaxLiveGrants live in the

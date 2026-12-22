@@ -749,12 +749,13 @@ func newID() string {
 // as an uploaded file must be given an object key before it can be recorded.
 func NewID() string { return newID() }
 
-// advisoryLockDomain prefixes every 64-bit SHA-256 advisory lock key so these keys stay
-// distinct from other hashes over the same inputs, including the two-integer credential locks.
+// advisoryLockDomain prefixes every 64-bit lock input to keep the lock key distinct from
+// credential locks and other hashes over the same inputs.
 const advisoryLockDomain = "accelerate:advisory-lock-64:v1\x00"
 
 // AdvisoryLockKey hashes seed and length-prefixed parts with SHA-256 into a 64-bit Postgres
-// advisory lock key (objsubid = 1), so NUL bytes or separators cannot shift across boundaries.
+// advisory lock key (objsubid = 1). Length prefixes stop NUL bytes or separators from
+// shifting part boundaries.
 func AdvisoryLockKey(seed int64, parts ...string) int64 {
 	size := len(advisoryLockDomain) + 8
 	for _, part := range parts {
@@ -778,15 +779,15 @@ func lockUntilCommit(ctx context.Context, tx bun.IDB, seed int64, parts ...strin
 	return err
 }
 
-// lockAllUntilCommit sorts and compacts keys before taking each lock in ascending order, so
-// concurrent batch callers cannot deadlock on opposite lock orders.
+// lockAllUntilCommit sorts and compacts keys before taking each lock in ascending order.
+// Taking locks in one order stops concurrent batch callers from deadlocking.
 func lockAllUntilCommit(ctx context.Context, tx bun.IDB, keys []int64) error {
 	if len(keys) == 0 {
 		return nil
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	// unnest reads the array in order, so the locks are taken in ascending key order.
+	// unnest reads the array in order to take the locks in ascending key order.
 	_, err := tx.ExecContext(ctx,
 		"SELECT pg_advisory_xact_lock(key) FROM unnest(?::bigint[]) AS key",
 		pgdialect.Array(keys))
