@@ -296,3 +296,57 @@ func (s *TierPlanSuite) TestATierWhoseSeedAuditDoesNotDecodeIsKeptAndTheOtherTie
 	}, plan, "an unreadable record is reported only for a row that names a start")
 	s.Equal([]tierWrite{{tier: newOther, before: &other}}, writes)
 }
+
+// zeroDiffersFromNone checks that a 0 for a setting is a difference from leaving it out, in both directions: a reader
+// of the setting limits something at 0, so the comparison must not drop it.
+func (s *TierPlanSuite) zeroDiffersFromNone(none, zero usage.Limits, setting string) {
+	withZero := usage.Tier{Name: "tier-a", FailMode: usage.FailOpen, Limits: zero}
+	without := usage.Tier{Name: "tier-a", FailMode: usage.FailOpen, Limits: none}
+	want := func(by string) TierSync {
+		return TierSync{Updated: []TierChange{{Name: "tier-a", Settings: []string{setting}, UpdatedBy: by}}}
+	}
+
+	toZero, _ := s.plan([]usage.Tier{withZero, defaultTier}, row(without, "usage v1"), row(defaultTier, "usage v1"))
+	toNone, _ := s.plan([]usage.Tier{without, defaultTier}, row(withZero, "usage v2"), row(defaultTier, "usage v1"))
+
+	s.Equal(want("usage v1"), toZero, "a file with 0 and a row without")
+	s.Equal(want("usage v2"), toNone, "a file without and a row with 0")
+}
+
+// smsNL is the limits of one channel that set only the countries, so the channel survives Compact.
+func smsNL(limit usage.ChannelLimits) usage.Limits {
+	limit.Countries = []string{"NL"}
+	return usage.Limits{Channels: map[string]usage.ChannelLimits{"sms": limit}}
+}
+
+func (s *TierPlanSuite) TestAPerDayOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(smsNL(usage.ChannelLimits{}), smsNL(usage.ChannelLimits{PerDay: ptr(0)}), "limits.channels")
+}
+
+func (s *TierPlanSuite) TestRecipientsPerDayOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(smsNL(usage.ChannelLimits{}), smsNL(usage.ChannelLimits{RecipientsPerDay: ptr(0)}), "limits.channels")
+}
+
+func (s *TierPlanSuite) TestAConcurrentOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(smsNL(usage.ChannelLimits{}), smsNL(usage.ChannelLimits{Concurrent: ptr(0)}), "limits.channels")
+}
+
+func (s *TierPlanSuite) TestALowBalanceOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(usage.Limits{}, usage.Limits{LowBalanceMicros: ptr(int64(0))}, "limits.low_balance_micros")
+}
+
+func (s *TierPlanSuite) TestASandboxMaxCPUOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(usage.Limits{}, usage.Limits{Sandbox: &usage.SandboxLimits{MaxCPU: ptr(0)}}, "limits.sandbox")
+}
+
+func (s *TierPlanSuite) TestASandboxMaxMemoryOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(usage.Limits{}, usage.Limits{Sandbox: &usage.SandboxLimits{MaxMemoryGB: ptr(0)}}, "limits.sandbox")
+}
+
+func (s *TierPlanSuite) TestASandboxMaxDiskOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(usage.Limits{}, usage.Limits{Sandbox: &usage.SandboxLimits{MaxDiskGB: ptr(0)}}, "limits.sandbox")
+}
+
+func (s *TierPlanSuite) TestASandboxMaxConcurrentOfZeroDiffersFromNone() {
+	s.zeroDiffersFromNone(usage.Limits{}, usage.Limits{Sandbox: &usage.SandboxLimits{MaxConcurrent: ptr(0)}}, "limits.sandbox")
+}
