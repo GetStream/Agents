@@ -23,7 +23,9 @@ const (
 
 	nobodyAnswered = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " +
 		"You can try again if the caller wants you to. Tell the caller, in your own words."
-	leftTheCall = "you have left the call"
+	leftTheCall       = "you have left the call"
+	anotherInProgress = "That did not work: another transfer is still in progress. " +
+		"Wait for its result before you start a new one. Tell the caller, in your own words."
 
 	stillRinging = "That did not work: the phone from your last transfer may still be ringing. " +
 		"Wait a minute before you start a new transfer. Tell the caller, in your own words."
@@ -228,8 +230,7 @@ func (s *AgentSuite) TestASecondTransferWhileAWarmOneRingsIsRefused() {
 
 				ran := s.awaitToolRan()
 				s.Equal("call-2", ran.ID)
-				s.Equal("That did not work: another transfer is still in progress. Wait for its result before you start a new one. "+
-					"Tell the caller, in your own words.", ran.Result)
+				s.Equal(anotherInProgress, ran.Result)
 				s.Equal([]string{salesNumber}, s.line.attempted())
 				s.speak(human)
 				s.eventually(func() bool { return s.spokenText(aliceSummary) },
@@ -344,8 +345,76 @@ func (s *AgentSuite) TestAWarmTransferNobodyAnsweredIsNotTriedAgainUntilTheCalle
 		s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 2 }, "the model made no second transfer")
 		s.Equal(callerNotAsked, toolsRanIn(s.reported())[1].Result)
 		s.Len(s.line.attempted(), 1)
+		s.eventually(func() bool { return len(s.model.requests()) == 4 }, "the caller was not told of the refusal")
 
 		s.Empty(s.asksAgain("call-3", warmTransfer))
+	})
+}
+
+// inAToolsReply has the model look something up for alice and then make a transfer in its reply to
+// the lookup. It returns what the transfer came to once the caller was told.
+func (s *AgentSuite) inAToolsReply(arguments string) string {
+	s.model.mu.Lock()
+	asked := len(s.model.asked)
+	s.model.takes = time.Second
+	s.model.then = []string{"There is no person to talk to yet."}
+	s.model.replyOn = map[int][]string{asked + 1: {}, asked + 2: {}}
+	s.model.callsOn = asked + 1
+	s.model.calls = []llm.ToolCall{{ID: "lookup", Name: "track_parcel", Arguments: `{}`}}
+	s.model.mu.Unlock()
+	ran := len(toolsRanIn(s.reported()))
+	s.says(alice, "where is my parcel, and get me a person")
+	s.eventually(func() bool { return len(toolsRanIn(s.reported())) == ran+1 }, "the lookup never ran")
+	s.callsNext("in-reply", arguments)
+	s.model.mu.Lock()
+	s.model.callsOn = asked + 2
+	s.model.mu.Unlock()
+
+	s.Require().Eventually(func() bool { return s.spokenText("There is no person to talk to yet.") }, 2*arrivalTimeout, 50*time.Millisecond,
+		"the caller was left in silence")
+	results := resultsOf(s.reported())
+	s.Require().Len(results, ran+2)
+	return results[ran+1]
+}
+
+func (s *AgentSuite) TestATransferRefusedInAReplyToAToolIsToldToTheCaller() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+
+		s.Equal(anotherInProgress, s.inAToolsReply(coldTransfer))
+		s.Equal([]string{salesNumber}, s.line.attempted())
+	})
+}
+
+func (s *AgentSuite) TestATransferMadeInAReplyToAToolThatNobodyAnswersIsToldToTheCaller() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.nobodyAnswers()
+
+		s.Equal(nobodyAnswered, s.inAToolsReply(warmTransfer))
+	})
+}
+
+func (s *AgentSuite) TestATransferRefusedInAReplyToAToolAfterAnInterruptIsToldToTheCaller() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.agent.Interrupt()
+		s.awaitToolRan()
+
+		s.Equal(stillRinging, s.inAToolsReply(warmTransfer))
+	})
+}
+
+func (s *AgentSuite) TestATransferPastTheLimitInAReplyToAToolIsToldToTheCaller() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.nobodyAnswers()
+		s.Empty(s.asksAgain("call-2", warmTransfer))
+		s.nobodyAnswers()
+		s.Empty(s.asksAgain("call-3", warmTransfer))
+		s.nobodyAnswers()
+
+		s.Equal(tooManyUnreached, s.inAToolsReply(warmTransfer))
 	})
 }
 
@@ -367,6 +436,10 @@ func (s *AgentSuite) TestAModelThatKeepsTransferringDialsOnceWhileTheCallerIsSil
 			s.toolRoundLimit = limit
 			s.onFakeClock(func() {
 				s.keepsTransferring()
+				s.model.mu.Lock()
+				// A model takes time to answer, and with no limit on tool rounds only the model ends the chain.
+				s.model.takes, s.model.callsUntil = time.Second, 30
+				s.model.mu.Unlock()
 
 				time.Sleep(20 * time.Minute)
 

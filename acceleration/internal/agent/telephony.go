@@ -832,9 +832,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		reported = toolTold{err}
 		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
 	}
-	// A follow-up turn's transfer earns no reply (followsTool), but a caller nobody answered
-	// for has heard only silence and must be told.
-	follows = follows || errors.Is(err, errNobodyAnswered)
+	follows = follows || slices.ContainsFunc(alwaysTold, func(told error) bool { return errors.Is(err, told) })
 	result := llm.TextOf(parts)
 	a.mu.Lock()
 	closing := a.closed
@@ -1028,9 +1026,10 @@ func toolOutcome(cancelled, failed, refused, answered bool) string {
 // Pressing at a menu does not: the digits are the whole point of the tool and the menu is
 // what answers next, so talking over it would be talking to nobody. A transfer asked for
 // in a reply to a tool does not either, so a broken one cannot keep the line open by
-// retrying itself. Other tools chain, a lookup leading to the lookup it needed, and are
-// always followed: a result nobody speaks is the answer lost. A reply that has chained
-// maxToolRounds times is made to answer instead (respondAfterTool).
+// retrying itself. The caller is still told why no person is coming (alwaysTold). Other tools
+// chain, a lookup leading to the lookup it needed, and are always followed: a result nobody
+// speaks is the answer lost. A reply that has chained maxToolRounds times is made to answer
+// instead (respondAfterTool).
 func (a *Agent) followsTool(requested harness.ToolRequested) bool {
 	switch {
 	case requested.Call.Name == toolPress:
@@ -1155,6 +1154,10 @@ var errCallerNotAsked = harness.Correctable(errors.New("nobody answered your las
 // errTooManyUnreached refuses a warm transfer after maxUnreached of them reached nobody.
 var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers on this call did not reach a person, so you cannot "+
 	"start another one. Offer the caller something else", maxUnreached))
+
+// alwaysTold are the failures of a transfer that earn a reply in a follow-up turn too, where a
+// transfer normally earns none (followsTool). Without one the caller hears only silence.
+var alwaysTold = []error{errNobodyAnswered, errTransferring, errStillRinging, errCallerNotAsked, errTooManyUnreached}
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.
