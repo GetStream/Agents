@@ -364,7 +364,7 @@ func (s *LedgerSuite) TestOneUnreadableTierRowKeepsOnlyItsOwnTier() {
 	added := usage.Tier{Name: "tier-new", FailMode: usage.FailOpen}
 	changed.Tiers = append(changed.Tiers, added)
 	want := ledger.TierSync{
-		Added:   []string{"tier-new"},
+		Added:   []string{added.Name},
 		Updated: []ledger.TierChange{{Name: "tier-a", UpdatedBy: "usage v1", Settings: []string{"fail_mode"}}},
 		Kept:    []ledger.TierChange{{Name: usage.DefaultTier, UpdatedBy: "usage v1", Unreadable: ledger.UnreadableStoredSettings}},
 	}
@@ -379,7 +379,7 @@ func (s *LedgerSuite) TestOneUnreadableTierRowKeepsOnlyItsOwnTier() {
 	s.Equal(want, synced)
 	s.Equal(broken, s.rawLimits(usage.DefaultTier), "the unreadable row is not written")
 	s.Equal(changed.Tiers[1], s.tierRow("tier-a").Contract(), "the other tier follows the file")
-	s.Equal(added, s.tierRow("tier-new").Contract(), "a tier with no row is still added")
+	s.Equal(added, s.tierRow(added.Name).Contract(), "a tier with no row is still added")
 	s.Len(s.audits(), audited+2, "one audit for the update and one for the add, none for the unreadable row")
 	again, err := s.ledger.SyncTiers(s.ctx, changed, "v3")
 	s.Require().NoError(err)
