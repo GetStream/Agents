@@ -78,7 +78,7 @@ func (s *SubsetCutGrantSuite) TestTheScopesOfEveryCutToolAreNamed() {
 	s.Contains(refusal.Message, `remove "fail", "echo" from tools, or add "channels:read", "chat:write" with`)
 }
 
-func (s *SubsetCutGrantSuite) TestAToolTheManifestNamesNoScopesForIsKept() {
+func (s *SubsetCutGrantSuite) TestAToolTheManifestDoesNotNameIsKept() {
 	refusal, ok := subsetCutGrant(0, granting("open"), s.manifest, []string{"chat:write"})
 
 	s.True(ok, refusal.Message)

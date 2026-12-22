@@ -1279,7 +1279,7 @@ func leftOutGrant(binding AgentConnectorBinding, manifest core.Manifest) (string
 }
 
 // subsetCutGrant refuses a binding that grants tools by name when they need a scope that the app's subset
-// for the connector leaves out, since a session would not offer them. It names all such tools in one answer.
+// for the connector leaves out, since a session would not offer them.
 func subsetCutGrant(index int, binding AgentConnectorBinding, manifest core.Manifest, subset []string) (APIError, bool) {
 	source := core.MCPSource(manifest.ToolSources)
 	if source == nil {

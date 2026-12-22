@@ -112,8 +112,8 @@ func (s *ConfigsSuite) TestAScopeSubsetKeepsAToolItHolds() {
 	s.Equal([]ConnectorToolGrant{{Name: "echo"}}, value(s.read(created.Id).Connectors)[0].Tools)
 }
 
-// TestAScopeSubsetKeepsAToolTheManifestNamesNoScopesFor: open is not one of the tools the manifest lists, so no scope cuts it.
-func (s *ConfigsSuite) TestAScopeSubsetKeepsAToolTheManifestNamesNoScopesFor() {
+// TestAScopeSubsetKeepsAToolTheManifestDoesNotName: open is not one of the tools the manifest lists, so no scope cuts it.
+func (s *ConfigsSuite) TestAScopeSubsetKeepsAToolTheManifestDoesNotName() {
 	connector := s.narrowableConnector()
 	s.askFor(connector, "chat:write")
 
@@ -194,6 +194,36 @@ func (s *ConfigsSuite) TestPatchingAConfigInAToolTheScopeSubsetCutsIsRefused() {
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(cutRefusal(connector), failure)
 	s.Equal(created.Connectors, s.read(created.Id).Connectors)
+}
+
+// TestPatchingAConfigWithoutItsConnectorsAfterAScopeSubsetSavesItAsBefore is the control: a patch that leaves connectors out
+// does not read the subset, so the stored binding the subset cuts stays, as on the base.
+func (s *ConfigsSuite) TestPatchingAConfigWithoutItsConnectorsAfterAScopeSubsetSavesItAsBefore() {
+	created, _, _ := s.savedBeforeTheScopeSubset()
+
+	var patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support-renamed"}, &patched))
+
+	s.Equal(created.Connectors, patched.Connectors)
+	s.Equal(created.Connectors, s.read(created.Id).Connectors)
+}
+
+// TestSyncingTheStoredHashAfterAScopeSubsetAnswersUnchanged is the control: a sync whose hash the base holds
+// writes nothing, so it does not check the binding the subset now cuts, as on the base.
+func (s *ConfigsSuite) TestSyncingTheStoredHashAfterAScopeSubsetAnswersUnchanged() {
+	connector := s.narrowableConnector()
+	body := map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail", "wide")}}
+	var first SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", body, &first))
+	s.Require().False(first.Unchanged)
+	s.askFor(connector, "chat:write")
+
+	var again SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", body, &again))
+
+	s.True(again.Unchanged)
+	s.Equal(first.Config.Connectors, again.Config.Connectors)
 }
 
 // TestSyncingAConfigInAToolTheScopeSubsetCutsIsRefused: the sync sends the stored config support
