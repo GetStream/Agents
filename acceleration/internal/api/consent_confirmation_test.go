@@ -841,6 +841,9 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotReadTheBindingsOfTheConn
 	s.assertUnforcedDeleteRefusedWhenReadFails(connectorBindings)
 }
 
+// connectorStillThere says a later delete finds the connector that an earlier one left.
+const connectorStillThere = "the connector is still there to delete"
+
 // assertUnforcedDeleteRefusedWhenReadFails fails the first read that contains read, and asks for the delete.
 func (s *ChatLoginsSuite) assertUnforcedDeleteRefusedWhenReadFails(read string) {
 	connector, connection, before := s.heldOnDeletedConnection()
@@ -850,7 +853,7 @@ func (s *ChatLoginsSuite) assertUnforcedDeleteRefusedWhenReadFails(read string) 
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
-	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), "the connector is still there to delete")
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), connectorStillThere)
 }
 
 // A consent that holds its grant while the delete waits for the connector's OAuth client lock is read again under
@@ -893,7 +896,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotTakeTheLockInTimeChanges
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
 	release()
-	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), "the connector is still there to delete")
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), connectorStillThere)
 }
 
 // The held consents went while the delete waited, so it has no grant to revoke, and a caller who hangs up still stops
@@ -915,7 +918,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteWhoseHeldConsentsWentWhileItWaited
 	s.server.Config.Handler.ServeHTTP(httptest.NewRecorder(), request)
 
 	s.Empty(s.provider.Revoked()[before:])
-	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil), "the connector stays")
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), connectorStillThere)
 }
 
 // deleteConnectorUnforcedWhileLocked asks for the delete of connector while the test holds the connector's OAuth
