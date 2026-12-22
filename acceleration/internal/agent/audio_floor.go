@@ -459,8 +459,19 @@ func (v *audioFloor) streamLocked(participant string) *audiofloor.Stream {
 	return stream
 }
 
-// forget lets go of what was kept for a participant who has left: their audio and its
-// encoder, and any ruling on their words still waiting for the flow controller. A call that
+// forgetChecks lets go of the pause checks and rulings on the words of a participant who has
+// left. A check or ruling that comes in after this still decides their last turn.
+func (v *audioFloor) forgetChecks(participant string) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.held, participant)
+	v.checked = slices.DeleteFunc(v.checked, func(r ruledWords) bool { return r.participant == participant })
+}
+
+// forget lets go of the audio of a participant who has left, and its encoder. A call that
 // people come and go from would otherwise keep every one of them until it ended.
 func (v *audioFloor) forget(participant string) {
 	if v == nil {
@@ -471,8 +482,6 @@ func (v *audioFloor) forget(participant string) {
 	v.left[participant]++
 	delete(v.streams, participant)
 	delete(v.floors, participant)
-	delete(v.held, participant)
-	v.checked = slices.DeleteFunc(v.checked, func(r ruledWords) bool { return r.participant == participant })
 }
 
 // listen gives turn what the model hears: the participant's last 16 s, and the customer's

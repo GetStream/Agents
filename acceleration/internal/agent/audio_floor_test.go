@@ -131,9 +131,11 @@ func TestADepartedParticipantIsLetGoOf(t *testing.T) {
 	streams, checked := kept()
 	require.Equal(t, [2]int{1, 2}, [2]int{streams, checked})
 
+	v.forgetChecks("p")
 	v.forget("p")
 	streams, checked = kept()
 	require.Equal(t, [2]int{0, 1}, [2]int{streams, checked}, "p's audio and ruling are gone, q's ruling stays")
+	(*audioFloor)(nil).forgetChecks("p")
 	(*audioFloor)(nil).forget("p")
 
 	v.heard(frame, v.leaves("p"))

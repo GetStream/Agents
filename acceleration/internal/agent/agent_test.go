@@ -2111,11 +2111,7 @@ func (s *AgentSuite) TestAFrameHeardWhileALeaveIsHandledIsNotKeptForTheModel() {
 	s.earsAfter = newStubSTT()
 	s.join(true)
 	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
-	asksOnPauses := func() bool {
-		s.agent.mu.Lock()
-		defer s.agent.mu.Unlock()
-		return s.agent.pausesAsked[alice.ID]
-	}
+	asksOnPauses := func() bool { return s.asksOnPausesOf(alice.ID) }
 	s.speak(alice)
 	s.eventually(asksOnPauses, "the audio never reached what the model hears")
 	s.agent.playoutMu.Lock()
@@ -2138,6 +2134,52 @@ func (s *AgentSuite) TestAFrameHeardWhileALeaveIsHandledIsNotKeptForTheModel() {
 	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
 		"the departure was never reported")
 	s.False(s.keptForTheModel(alice.ID), "a participant who left is still kept for the model")
+}
+
+// asksOnPausesOf reports whether the agent asks the audio floor about a participant's pauses.
+func (s *AgentSuite) asksOnPausesOf(participantID string) bool {
+	s.agent.mu.Lock()
+	defer s.agent.mu.Unlock()
+	return s.agent.pausesAsked[participantID]
+}
+
+// A pause check and its ruling that come in while the agent handles their caller's leave still
+// decide the caller's last turn. The agent lets go of those that came in before the leave. The
+// test holds the leave on the playout lock, as the test above does.
+func (s *AgentSuite) TestAPauseCheckWhileALeaveIsHandledStillDecidesTheLastTurn() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	v, said := s.agent.audioFloor, "Bye."
+	check := audiofloor.Checked{Participant: alice.ID, Utterance: 1, Source: 1, At: time.Now()}
+	s.speak(alice)
+	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) }, "the audio never reached what the model hears")
+	v.floorChecked(check)
+	v.keep(alice.ID, audiofloor.Ruled{Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Ignore, Floor: harness.Continue}, Ended: true}, Words: said, Utterance: 1})
+	s.agent.playoutMu.Lock()
+	held := true
+	defer func() {
+		if held {
+			s.agent.playoutMu.Unlock()
+		}
+	}()
+
+	s.edge.attending <- Attendance{Participant: alice, Joined: false}
+	s.eventually(func() bool { return !s.asksOnPausesOf(alice.ID) }, "the leave never reached the playout lock")
+	v.floorChecked(check)
+	ruling := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
+	v.keep(alice.ID, audiofloor.Ruled{Check: audiofloor.Check{Ruling: ruling, Ended: true}, Words: said, Utterance: 1})
+	s.agent.playoutMu.Unlock()
+	held = false
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
+		"the departure was never reported")
+
+	turn := harness.FlowTurn{ID: "t1", Text: said}
+	v.listen(&turn, alice.ID, turn.Text, 1, true, nil)
+	got, err := v.acting().Hear(context.Background(), turn)
+	s.Require().NoError(err)
+	s.Equal(ruling, got, "the last turn is not decided by the ruling that came in during the leave")
+	s.Len(v.take("t1"), 1, "the check that came in during the leave did not join the last turn")
 }
 
 // The model hears a caller who left and came back again, from their audio after the return.
