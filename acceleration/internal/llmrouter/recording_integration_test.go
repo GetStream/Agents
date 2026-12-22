@@ -424,7 +424,7 @@ func (s *RecordingSuite) TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch()
 	s.Require().NoError(err)
 
 	s.EqualValues(140, row.InputTokens)
-	s.Greater(row.OutputTokens, int64(1), "the output is counted from the streamed text, which is more than 1 token")
+	s.Greater(row.OutputTokens, int64(1), "the count of the streamed output is more than 1 token")
 	s.Equal(before, s.counted("router_usage_mismatch_total", opus), "Anthropic sends no total, so the router compares no total")
 	s.NotContains(s.logs.String(), "do not add up to the vendor's total")
 }
