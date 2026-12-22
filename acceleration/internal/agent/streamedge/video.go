@@ -10,7 +10,6 @@ import (
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
-	sfu_events "github.com/GetStream/protocol/protobuf/video/sfu/event"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
 	"github.com/GetStream/protocol/protobuf/video/sfu/signal_rpc"
 	"github.com/pion/interceptor"
@@ -111,23 +110,7 @@ func (e *Edge) watchTracks(ctx context.Context, state *sfu_models.CallState) {
 	if e.options.Video == nil {
 		return
 	}
-	// The websocket of a fast join attaches after the join returned, and no event says what was
-	// published in between, so the call state the SFU answers the attach with is noted too.
-	// The SDK takes no handler before the join, which is what makes its signaling client.
-	attached := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_JoinResponse) {
-		e.noteTracks(event.JoinResponse.GetCallState())
-	})
 	e.noteTracks(state)
-	unpublished := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_TrackUnpublished) {
-		gone := event.TrackUnpublished
-		e.mu.Lock()
-		e.publishedLocked(gone.GetUserId(), gone.GetSessionId(), gone.GetType(), false)
-		e.mu.Unlock()
-	})
-	e.mu.Lock()
-	e.unregisters = append(e.unregisters, attached, unpublished)
-	e.mu.Unlock()
-
 	e.resubscribe()
 	goroutine.Go(ctx, func() { e.subscribe(ctx) })
 }
@@ -206,6 +189,19 @@ func (e *Edge) subscribe(ctx context.Context) {
 		}
 		pause = 0
 	}
+}
+
+// keepSubscriptions has the SDK keep the tracks to forward without sending them. After a move the
+// SDK sends the new SFU the tracks it keeps, at the same time as subscribe sends its update, so
+// tracks kept from before the move could arrive last and undo that update.
+func (e *Edge) keepSubscriptions(call *rtc.Call) {
+	if e.options.Video == nil {
+		return
+	}
+	// The SDK keeps the tracks before it sends them, and an ended context stops the sending.
+	ctx, cancel := context.WithCancel(e.ctx)
+	cancel()
+	_ = call.SubscribeToTracks(ctx, e.subscribed()...)
 }
 
 // subscribed is every track to forward. Once the session has had all its frames, it is only
