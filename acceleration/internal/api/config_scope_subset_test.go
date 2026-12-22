@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // Every config write refuses a binding that grants a tool by name when the app's scope subset for the
@@ -101,21 +102,34 @@ func (s *ConfigsSuite) TestAFixedBindingToToolsTheScopeSubsetCutsIsRefused() {
 	s.Equal(cutRefusal(connector), failure)
 }
 
-// TestAScopeSubsetKeepsTheBindingsItDoesNotCut: a tool the subset holds, a tool the manifest
-// names no scopes for, and a binding that grants the connector's tools by pattern are all saved.
-func (s *ConfigsSuite) TestAScopeSubsetKeepsTheBindingsItDoesNotCut() {
+// TestAScopeSubsetKeepsAToolItHolds: echo needs chat:write, which the subset holds.
+func (s *ConfigsSuite) TestAScopeSubsetKeepsAToolItHolds() {
 	connector := s.narrowableConnector()
 	s.askFor(connector, "chat:write")
-	every := sessionBinding("every", connector)
 
-	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{
-		sessionGranting(connector, "inbox", "echo", "open"), every,
-	}})
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "inbox", "echo")}})
 
-	bindings := value(s.read(created.Id).Connectors)
-	s.Require().Len(bindings, 2)
-	s.Equal([]ConnectorToolGrant{{Name: "echo"}, {Name: "open"}}, bindings[0].Tools)
-	s.Equal(&[]string{"*"}, bindings[1].ToolPatterns)
+	s.Equal([]ConnectorToolGrant{{Name: "echo"}}, value(s.read(created.Id).Connectors)[0].Tools)
+}
+
+// TestAScopeSubsetKeepsAToolTheManifestNamesNoScopesFor: open is not one of the tools the manifest lists, so no scope cuts it.
+func (s *ConfigsSuite) TestAScopeSubsetKeepsAToolTheManifestNamesNoScopesFor() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "inbox", "open")}})
+
+	s.Equal([]ConnectorToolGrant{{Name: "open"}}, value(s.read(created.Id).Connectors)[0].Tools)
+}
+
+// TestAScopeSubsetKeepsABindingThatGrantsByPattern: a pattern names no tool, so the subset cuts none.
+func (s *ConfigsSuite) TestAScopeSubsetKeepsABindingThatGrantsByPattern() {
+	connector := s.narrowableConnector()
+	s.askFor(connector, "chat:write")
+
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionBinding("every", connector)}})
+
+	s.Equal(&[]string{"*"}, value(s.read(created.Id).Connectors)[0].ToolPatterns)
 }
 
 func (s *ConfigsSuite) TestAScopeSubsetForAnotherConnectorCutsNothing() {
@@ -148,30 +162,64 @@ func (s *ConfigsSuite) TestAToolOutsideScopesListKeepsItsRefusalUnderAScopeSubse
 	s.Equal(`the connector "`+connector+`" does not request the scopes "admin" that the tool "admin" of the connector binding "crm" needs`, failure)
 }
 
-// TestReplacingPatchingOrSyncingInAToolTheScopeSubsetCutsIsRefused: a config saved before the
-// subset keeps its binding, and a replace or a patch that sends the binding again is refused.
-func (s *ConfigsSuite) TestReplacingPatchingOrSyncingInAToolTheScopeSubsetCutsIsRefused() {
+// savedBeforeTheScopeSubset saves a config named support that grants fail and wide by name, then
+// has the app ask for chat:write only. It returns the config, the connector and the binding.
+func (s *ConfigsSuite) savedBeforeTheScopeSubset() (AgentConfig, string, map[string]any) {
 	connector := s.narrowableConnector()
 	binding := sessionGranting(connector, "crm", "fail", "wide")
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 	s.askFor(connector, "chat:write")
+	return created, connector, binding
+}
+
+// TestReplacingAConfigInAToolTheScopeSubsetCutsIsRefused: a config saved before the subset keeps
+// its binding, and a replace that sends the binding again is refused.
+func (s *ConfigsSuite) TestReplacingAConfigInAToolTheScopeSubsetCutsIsRefused() {
+	created, connector, binding := s.savedBeforeTheScopeSubset()
 
 	status, failure := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+created.Id,
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
+
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(cutRefusal(connector), failure)
-
-	status, failure = s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{binding}})
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(cutRefusal(connector), failure)
-
-	status, failure = s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
-		map[string]any{"name": "imported", "hash": "v1", "connectors": []map[string]any{binding}})
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(cutRefusal(connector), failure)
-
 	s.Equal(created.Connectors, s.read(created.Id).Connectors)
+}
+
+func (s *ConfigsSuite) TestPatchingAConfigInAToolTheScopeSubsetCutsIsRefused() {
+	created, connector, binding := s.savedBeforeTheScopeSubset()
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{binding}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
+	s.Equal(created.Connectors, s.read(created.Id).Connectors)
+}
+
+// TestSyncingAConfigInAToolTheScopeSubsetCutsIsRefused: the sync sends the stored config support
+// again with a new hash, so it writes.
+func (s *ConfigsSuite) TestSyncingAConfigInAToolTheScopeSubsetCutsIsRefused() {
+	created, connector, binding := s.savedBeforeTheScopeSubset()
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{binding}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
+	s.Equal(created.Connectors, s.read(created.Id).Connectors)
+}
+
+// TestATestCopyOfAConfigHoldingAToolTheScopeSubsetCutsIsRefused: a test copy made with draft_of keeps no
+// binding the subset cuts, since its session would leave the tool out as the original's does.
+func (s *ConfigsSuite) TestATestCopyOfAConfigHoldingAToolTheScopeSubsetCutsIsRefused() {
+	created, connector, binding := s.savedBeforeTheScopeSubset()
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "support-test-a1b2c3", "connectors": []map[string]any{binding}, "tags": map[string]any{store.DraftOfTag: created.Id},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(cutRefusal(connector), failure)
 }
 
 // TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnderAScopeSubset: require_approval grants

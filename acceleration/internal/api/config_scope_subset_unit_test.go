@@ -84,14 +84,19 @@ func (s *SubsetCutGrantSuite) TestAToolTheManifestNamesNoScopesForIsKept() {
 	s.True(ok, refusal.Message)
 }
 
-// TestAToolTheSubsetMeetsOnlyThroughCoveredByIsKept: without the covered_by entry, the same
-// subset cuts upload.
+// TestAToolTheSubsetMeetsOnlyThroughCoveredByIsKept: upload needs files:read, and the subset holds files:write,
+// which covered_by lists for files:read.
 func (s *SubsetCutGrantSuite) TestAToolTheSubsetMeetsOnlyThroughCoveredByIsKept() {
 	refusal, ok := subsetCutGrant(0, granting("upload"), s.manifest, []string{"files:write"})
-	s.True(ok, refusal.Message)
 
+	s.True(ok, refusal.Message)
+}
+
+func (s *SubsetCutGrantSuite) TestWithoutCoveredByTheSameSubsetCutsTheTool() {
 	s.manifest.Scopes.CoveredBy = nil
-	refusal, ok = subsetCutGrant(0, granting("upload"), s.manifest, []string{"files:write"})
+
+	refusal, ok := subsetCutGrant(0, granting("upload"), s.manifest, []string{"files:write"})
+
 	s.False(ok)
 	s.Contains(refusal.Message, `remove "upload" from tools, or add "files:read" with`)
 }
