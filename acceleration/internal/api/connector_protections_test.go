@@ -1071,7 +1071,7 @@ func (s *AuthorizationsSuite) TestAnUnforcedDeleteOfACustomConnectorWithRevokeOn
 	s.connect(s.appConnection(connector))
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.Require().Equal(http.StatusConflict, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+	s.Require().Equal(http.StatusConflict, s.deleteConnector(connector, false))
 
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 }

@@ -1419,7 +1419,7 @@ func (s *AuthorizationsSuite) TestAForcedConnectorDeleteRevokesItsConnectionsGra
 	s.putClient(connector, s.provider.ClientSecret)
 	s.connect(created.ID)
 
-	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	var sealed []byte
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),

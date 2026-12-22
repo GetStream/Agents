@@ -545,8 +545,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorRevokesTheGrantItsConsent
 	connector, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
 	before := len(s.provider.Revoked())
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:], "only the held grant: the connection stored none")
 	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
@@ -563,8 +562,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorRevokesTheGrantOfEachCons
 	s.Require().Equal(http.StatusNoContent,
 		s.deleteConnection(connection))
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(connection))
@@ -583,8 +581,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteThatRefusesRevokesNoHeldGrant() {
 	before := len(s.provider.Revoked())
 	s.failFirstQueries("(id = '"+connector+"') AND (revision = ", 1)
 
-	s.Equal(http.StatusInternalServerError,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Equal(http.StatusInternalServerError, s.deleteConnector(connector, true))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(asked["connection_id"].(string)), "the held consent stays, beside the used one that connected")
@@ -596,8 +593,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteLeavesAConsentThatHoldsNoGrant() {
 	connector, _, asked := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
 	s.Require().Equal(consentConnected, s.finishedElsewhere(asked).Query().Get("status"))
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	s.Equal(1, s.attemptsOn(asked["connection_id"].(string)))
 }
@@ -609,8 +605,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteThatCannotReadTheConnectionOfAHeldCon
 	before := len(s.provider.Revoked())
 	s.failQueries("(id = '" + asked["connection_id"].(string) + "')")
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(1, s.attemptsOn(asked["connection_id"].(string)))
@@ -622,8 +617,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorWithAnUnfinishedConsentRe
 	connector, _, _ := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Zero(s.connectionsOf(s.client, connector))
@@ -636,8 +630,7 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorWhoseConsentsCannotBeRead
 	before := len(s.provider.Revoked())
 	s.failQueries(consentsOfAConnector)
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, true))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Zero(s.connectionsOf(s.client, connector))
@@ -647,9 +640,13 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorWhoseConsentsCannotBeRead
 // consent reads or revokes before it.
 const connectorLiveConnections = "SELECT EXISTS (SELECT"
 
-// deleteConnectorUnforced is the app's delete of connector, answered with its status.
-func (s *ChatLoginsSuite) deleteConnectorUnforced(connector string) int {
-	return s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil)
+// deleteConnector is the app's delete of connector, forced or not, answered with its status.
+func (s *RouterSuite) deleteConnector(connector string, force bool) int {
+	path := "/v1/agents/connectors/" + connector
+	if force {
+		path = s.forcedConnectorPath(connector)
+	}
+	return s.serverClient.do(http.MethodDelete, path, nil, nil)
 }
 
 // deleteConnection is the suite's user's delete of connection, answered with its status.
@@ -698,11 +695,11 @@ func (s *ChatLoginsSuite) deleteConfigs() {
 func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorRevokesTheGrantOfEachConsentOfItsDeletedConnections() {
 	connector, connection, before := s.heldOnDeletedConnection()
 
-	s.Require().Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, false))
 
 	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(connection))
-	s.Equal(http.StatusNotFound, s.deleteConnectorUnforced(connector), "the definition is gone")
+	s.Equal(http.StatusNotFound, s.deleteConnector(connector, false), "the definition is gone")
 }
 
 // A built-in cannot be deleted, so the delete of its id revokes no grant that a consent of the app's connections to it
@@ -717,7 +714,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfABuiltinRevokesNoHeldGrant() {
 	s.deleteConfigs()
 	before := len(s.provider.Revoked())
 
-	s.Equal(http.StatusNotFound, s.deleteConnectorUnforced(connector))
+	s.Equal(http.StatusNotFound, s.deleteConnector(connector, false))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
@@ -733,7 +730,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatABindingRefusesRevokesNoHeldGr
 		s.deleteConnection(connection))
 	before := len(s.provider.Revoked())
 
-	s.Equal(http.StatusConflict, s.deleteConnectorUnforced(connector))
+	s.Equal(http.StatusConflict, s.deleteConnector(connector, false))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
@@ -747,7 +744,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatALiveConnectionRefusesRevokesN
 	s.deleteConfigs()
 	before := len(s.provider.Revoked())
 
-	s.Equal(http.StatusConflict, s.deleteConnectorUnforced(connector))
+	s.Equal(http.StatusConflict, s.deleteConnector(connector, false))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(first["connection_id"].(string)))
@@ -765,7 +762,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsHoldNoGra
 	s.deleteConfigs()
 	before := len(s.provider.Revoked())
 
-	s.Require().Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, false))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(1, s.attemptsOn(connection), "the consent that held nothing waits for the prune, as before")
@@ -788,7 +785,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteWhoseCallerHangsUpAfterItsReadsSti
 	s.Equal(http.StatusNoContent, recorder.Code)
 	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(connection))
-	s.Equal(http.StatusNotFound, s.deleteConnectorUnforced(connector))
+	s.Equal(http.StatusNotFound, s.deleteConnector(connector, false))
 }
 
 // A delete that waits on the definition's lock after it revoked the grants ends at the bound of a forced delete, so a
@@ -801,7 +798,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatWaitsOnTheDefinitionEndsAtTheB
 	defer release.Stop()
 	defer func() { _ = tx.Rollback() }()
 
-	status := s.deleteConnectorUnforced(connector)
+	status := s.deleteConnector(connector, false)
 
 	s.Equal(http.StatusInternalServerError, status)
 	_ = tx.Rollback()
@@ -816,7 +813,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorRevokesTheGrantOfASing
 	s.deleteConfigs()
 	before := len(s.provider.Revoked())
 
-	s.Require().Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, false))
 
 	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
@@ -827,7 +824,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsCannotBeR
 	connector, _, before := s.heldOnDeletedConnection()
 	s.failQueries(consentsOfAConnector)
 
-	s.Require().Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector))
+	s.Require().Equal(http.StatusNoContent, s.deleteConnector(connector, false))
 
 	s.Empty(s.provider.Revoked()[before:])
 }
@@ -849,11 +846,11 @@ func (s *ChatLoginsSuite) assertUnforcedDeleteRefusedWhenReadFails(read string) 
 	connector, connection, before := s.heldOnDeletedConnection()
 	s.failFirstQueries(read, 1)
 
-	s.Equal(http.StatusInternalServerError, s.deleteConnectorUnforced(connector))
+	s.Equal(http.StatusInternalServerError, s.deleteConnector(connector, false))
 
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
-	s.Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector), "the connector is still there to delete")
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), "the connector is still there to delete")
 }
 
 // A consent that holds its grant while the delete waits for the connector's OAuth client lock is read again under
@@ -896,7 +893,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotTakeTheLockInTimeChanges
 	s.Empty(s.provider.Revoked()[before:])
 	s.Equal(2, s.attemptsOn(connection))
 	release()
-	s.Equal(http.StatusNoContent, s.deleteConnectorUnforced(connector), "the connector is still there to delete")
+	s.Equal(http.StatusNoContent, s.deleteConnector(connector, false), "the connector is still there to delete")
 }
 
 // The held consents went while the delete waited, so it has no grant to revoke, and a caller who hangs up still stops
@@ -930,7 +927,7 @@ func (s *ChatLoginsSuite) deleteConnectorUnforcedWhileLocked(connector string, m
 	read := make(chan struct{})
 	s.hangUpAfterQuery(consentsOfAConnector, func() { close(read) })
 	answered := make(chan int, 1)
-	go func() { answered <- s.deleteConnectorUnforced(connector) }()
+	go func() { answered <- s.deleteConnector(connector, false) }()
 	awaitWithin(s, read, "the delete did not read the connector's consents")
 	meanwhile()
 	release()

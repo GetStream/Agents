@@ -1270,7 +1270,7 @@ func awaitWithin[T any](s interface {
 	}
 }
 
-func (s *AuthorizationsSuite) forcedConnectorPath(connector string) string {
+func (s *RouterSuite) forcedConnectorPath(connector string) string {
 	return "/v1/agents/connectors/" + connector + "?force=true"
 }
 
