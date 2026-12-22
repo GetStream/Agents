@@ -381,6 +381,8 @@ type Agent struct {
 	// transferring is set while a warm transfer rings or introduces the caller, so no other
 	// transfer starts.
 	transferring bool
+	// ringingUntil is when the phone of an interrupted warm transfer has stopped ringing for sure.
+	ringingUntil time.Time
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's
 	// scripts once and again only when the skill has changed, or the sandbox has: they were

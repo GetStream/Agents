@@ -23,6 +23,11 @@ const (
 	nobodyAnswered = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " +
 		"You can try again if the caller wants you to. Tell the caller, in your own words."
 	leftTheCall = "you have left the call"
+
+	stillRinging = "That did not work: the phone from your last transfer may still be ringing. " +
+		"Wait a minute before you start a new transfer. Tell the caller, in your own words."
+
+	coldTransfer = `{"destination":"Support"}`
 )
 
 var (
@@ -185,7 +190,7 @@ func (s *AgentSuite) TestACallerWhoSpokeWhileAWarmTransferRangIsToldLaterThatNob
 }
 
 func (s *AgentSuite) TestASecondTransferWhileAWarmOneRingsIsRefused() {
-	for name, arguments := range map[string]string{"warm": warmTransfer, "cold": `{"destination":"Support"}`} {
+	for name, arguments := range map[string]string{"warm": warmTransfer, "cold": coldTransfer} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
 				s.ringsWarm(warmTransfer)
@@ -269,6 +274,97 @@ func (s *AgentSuite) TestAnInterruptFromTheAPIDropsAWarmTransferAndKeepsTheAgent
 		s.NotContains(result, "nobody answered", "the phone was still ringing")
 		s.never(s.left, "the agent left the caller alone")
 		s.Empty(transferredIn(s.reported()))
+	})
+}
+
+// asksAgain has alice ask for a person again. It returns why the model's transfer was refused, and
+// nothing if it was dialled.
+func (s *AgentSuite) asksAgain(id, arguments string) string {
+	dialled := len(s.line.attempted())
+	s.callsNext(id, arguments)
+	s.says(alice, "please try again, "+id)
+	var refusal string
+	s.eventually(func() bool {
+		if len(s.line.attempted()) > dialled {
+			return true
+		}
+		for _, ran := range toolsRanIn(s.reported()) {
+			if ran.ID == id {
+				refusal = ran.Result
+			}
+		}
+		return refusal != ""
+	}, "the model's transfer came to nothing")
+	return refusal
+}
+
+func (s *AgentSuite) TestNoTransferIsDialledWhileAnInterruptedOneMayStillRing() {
+	for name, arguments := range map[string]string{"warm": warmTransfer, "cold": coldTransfer} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				s.ringsWarm(warmTransfer)
+				dialled := time.Now()
+				time.Sleep(20 * time.Second)
+				s.agent.Interrupt()
+
+				s.Equal(stillRinging, s.asksAgain("call-2", arguments))
+				time.Sleep(time.Until(dialled.Add(44 * time.Second)))
+				s.Equal(stillRinging, s.asksAgain("call-3", arguments))
+				time.Sleep(time.Until(dialled.Add(46 * time.Second)))
+				s.Empty(s.asksAgain("call-4", arguments))
+
+				s.Len(s.line.attempted(), 2)
+			})
+		})
+	}
+}
+
+func (s *AgentSuite) TestAnInterruptedDialMayStillRing() {
+	s.onFakeClock(func() {
+		s.onACall()
+		dialling := make(chan struct{})
+		s.line.dialling = dialling
+		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
+		s.join(true)
+		s.model.reply = []string{"One moment."}
+		s.asksFor("transfer", warmTransfer)
+		s.speak(alice)
+		s.says(alice, "I want a person")
+		<-dialling
+
+		s.agent.Interrupt()
+
+		s.awaitToolRan()
+		s.Equal(stillRinging, s.asksAgain("call-2", warmTransfer))
+		s.Len(s.line.attempted(), 1)
+	})
+}
+
+func (s *AgentSuite) TestAnInterruptedSummaryHoldsUpNoOtherTransfer() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.edge.holdSpeech(true)
+		s.speak(human)
+		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
+
+		s.agent.Interrupt()
+
+		s.awaitToolRan()
+		s.edge.holdSpeech(false)
+		s.Empty(s.asksAgain("call-2", warmTransfer))
+	})
+}
+
+func (s *AgentSuite) TestAReplyOwedAfterAnInterruptedTransferKeepsTheAgentBusy() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.agent.Interrupt()
+		s.awaitToolRan()
+		s.agent.mu.Lock()
+		s.agent.toolReply, s.agent.pendingTools = true, 1
+		s.agent.mu.Unlock()
+
+		s.True(s.agent.Busy(), "a reply owed to another tool was not counted")
 	})
 }
 

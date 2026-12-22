@@ -1139,6 +1139,10 @@ var errNobodyAnswered = harness.Correctable(errors.New("nobody answered the tran
 var errTransferring = harness.Correctable(errors.New("another transfer is still in progress. " +
 	"Wait for its result before you start a new one"))
 
+// errStillRinging refuses a transfer asked for soon after an interrupt ended the wait of a warm one.
+var errStillRinging = harness.Correctable(errors.New("the phone from your last transfer may still be ringing. " +
+	"Wait a minute before you start a new transfer"))
+
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.
 func notOffered(name string) error {
@@ -1421,11 +1425,13 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	}
 
 	a.mu.Lock()
-	transferring := a.transferring
-	a.transferring = transferring || warm
+	refusal := a.transferRefusalLocked()
+	if refusal == nil {
+		a.transferring = warm
+	}
 	a.mu.Unlock()
-	if transferring {
-		return "", false, errTransferring
+	if refusal != nil {
+		return "", false, refusal
 	}
 	var ring time.Duration
 	if warm {
@@ -1440,7 +1446,20 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	}
 
 	known := a.heardSoFar()
-	if err := a.options.Telephony.Transfer(ctx, arguments.To, ring); err != nil {
+	err := a.options.Telephony.Transfer(ctx, arguments.To, ring)
+	dialled := time.Now()
+	arrived := warm && err == nil && a.awaitArrival(ctx, known)
+	if warm && ctx.Err() != nil {
+		if !arrived {
+			// An interrupt ends the wait but not the ringing. Whoever answers now must not be taken
+			// for the person of the next transfer. A dial cut off half way may ring a phone too.
+			a.mu.Lock()
+			a.ringingUntil = dialled.Add(arrivalTimeout)
+			a.mu.Unlock()
+		}
+		return "", false, ctx.Err()
+	}
+	if err != nil {
 		if len(a.options.Destinations) > 0 {
 			// The model is told the failure, and the error may quote the number it must not see.
 			a.logger.Error("transfer failed", "to", arguments.To, "error", err)
@@ -1449,10 +1468,6 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		return "", false, fmt.Errorf("agent: transfer to %s: %w", arguments.To, err)
 	}
 	if warm {
-		arrived := a.awaitArrival(ctx, known)
-		if err := ctx.Err(); err != nil {
-			return "", false, err
-		}
 		if !arrived {
 			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
 			return "", false, errNobodyAnswered
@@ -1654,6 +1669,17 @@ func (a *Agent) hangUpAfter(bye *goodbye) {
 	if err := a.Close(); err != nil {
 		a.logger.Error("could not leave after ending the call", "error", err)
 	}
+}
+
+// transferRefusalLocked returns why a transfer cannot start now, or nil. The caller holds the lock.
+func (a *Agent) transferRefusalLocked() error {
+	switch {
+	case a.transferring:
+		return errTransferring
+	case time.Now().Before(a.ringingUntil):
+		return errStillRinging
+	}
+	return nil
 }
 
 func (a *Agent) destination(name string) (Destination, bool) {

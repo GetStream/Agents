@@ -31,13 +31,21 @@ type stubTelephony struct {
 	placed       bool
 	transferErr  error
 	sendDigitErr error
+	// dialling, if set, is closed by the first transfer, which then waits until it is cancelled.
+	dialling chan struct{}
 }
 
-func (t *stubTelephony) Transfer(_ context.Context, to string, ring time.Duration) error {
+func (t *stubTelephony) Transfer(ctx context.Context, to string, ring time.Duration) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.tried = append(t.tried, to)
 	t.rings = append(t.rings, ring)
+	if dialling := t.dialling; dialling != nil {
+		t.dialling = nil
+		close(dialling)
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if t.transferErr != nil {
 		return t.transferErr
 	}
