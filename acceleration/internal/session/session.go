@@ -428,8 +428,8 @@ type Session struct {
 	// The caller's own turn can end before the caller opens it, and a late open must not write a second row.
 	// Guarded by turnsMu.
 	endedWhileAsking map[string]string
-	// afterAsk is nil, and only a test sets it. It runs between the agent being asked and the
-	// caller opening its turn, which is where the turn can end first.
+	// afterAsk is nil, and only a test sets it. Respond and followUp call it after they asked the
+	// agent and before they open the turn, which is where the turn can end first.
 	afterAsk func(turnID string)
 
 	// tree is where the session's responses and the copies of its hidden branches are kept,
@@ -2584,7 +2584,8 @@ func (s *Session) nextTurn(ctx context.Context) persistent.Turn {
 
 // claim sets the response that the next asked turn is recorded as, when openAskedTurn opens it.
 // A caller that opens its own turn calls claim before it asks the agent, and unclaim after.
-// A zero turn claims no response.
+// A zero turn claims no response. From claim to unclaim, endedWhileAsking keeps the turns that
+// end. Callers hold commandMu, so only one caller claims at a time.
 func (s *Session) claim(turn persistent.Turn) {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
