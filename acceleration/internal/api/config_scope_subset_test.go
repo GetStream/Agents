@@ -50,11 +50,6 @@ tool_sources:
 	return id
 }
 
-// askFor sets the scopes the app asks for at connector.
-func (s *ConfigsSuite) askFor(connector string, scopes ...string) {
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector), map[string]any{"scopes": scopes}, nil))
-}
-
 // cutRefusal is the refusal of the binding named crm to connector, granting fail and wide under a
 // subset of chat:write.
 func cutRefusal(connector string) string {
