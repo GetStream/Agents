@@ -200,24 +200,32 @@ func (s *AgentSuite) TestASecondTransferWhileAWarmOneRingsIsRefused() {
 	}
 }
 
-func (s *AgentSuite) TestTwoTransfersWithOneCallIDStillIntroduceThePerson() {
-	s.onFakeClock(func() {
-		s.onACall()
-		s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: true})
-		s.join(true)
-		s.model.reply = []string{"One moment."}
-		s.asksFor("transfer", warmTransfer)
-		s.model.calls = append(s.model.calls, s.model.calls[0])
-		s.speak(alice)
-		s.says(alice, "I want a person")
-		s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 1 }, "the second transfer was not refused")
+func (s *AgentSuite) TestAWarmTransferBesideAnotherCallInTheSameReplyStillHandsOver() {
+	for name, beside := range map[string]llm.ToolCall{
+		"a second transfer":              {ID: "call-2", Name: "transfer", Arguments: warmTransfer},
+		"a second transfer, id reused":   {ID: "call-1", Name: "transfer", Arguments: warmTransfer},
+		"another tool that owes a reply": {ID: "call-2", Name: "press_keypad", Arguments: `{"digits":""}`},
+	} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				s.onACall()
+				s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: true})
+				s.join(true)
+				s.model.reply = []string{"One moment."}
+				s.asksFor("transfer", warmTransfer)
+				s.model.calls = append(s.model.calls, beside)
+				s.speak(alice)
+				s.says(alice, "I want a person")
+				s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 1 }, "the other call was not answered")
 
-		s.speak(human)
+				s.speak(human)
 
-		s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
-		s.eventually(s.left, "the agent stayed on a call it had handed over")
-		s.Equal([]string{"+15550001111"}, s.line.attempted())
-	})
+				s.eventually(func() bool { return s.spokenText("Alice needs a refund on order 12.") }, "the human was never introduced")
+				s.eventually(s.left, "the agent stayed on a call it had handed over")
+				s.Equal([]string{"+15550001111"}, s.line.attempted())
+			})
+		})
+	}
 }
 
 func (s *AgentSuite) TestAWarmTransferRingingAsTheAgentClosesIsNoTransfer() {

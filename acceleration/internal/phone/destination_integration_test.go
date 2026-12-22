@@ -60,6 +60,30 @@ func (s *AppsSuite) TestATransferToACountryTheVendorsDoNotCallIsRefusedBeforeThe
 	s.Empty(s.own.Trunks())
 }
 
+func (s *AppsSuite) TestATransferRingsForAsLongAsItIsAskedWhereTheVendorCanLimitIt() {
+	s.ownApp()
+	for _, c := range []struct {
+		name       string
+		undialable []CallFeature
+		ring, want time.Duration
+	}{
+		{"a vendor that can", nil, 30 * time.Second, 30 * time.Second},
+		{"no limit asked for", nil, 0, 0},
+		{"a vendor that cannot", []CallFeature{FeatureRingTimeout}, 30 * time.Second, 0},
+	} {
+		s.vendor.undialable, s.vendor.dialed = c.undialable, Outbound{}
+
+		_, err := s.service.Transfer(s.ctx, TransferRequest{
+			Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, To: "+15125550123",
+			CallID: "call-1", StreamApp: 4242, RingTimeout: c.ring,
+		})
+
+		s.Require().NoError(err, c.name)
+		s.Equal("+15125550123", s.vendor.dialed.To, c.name)
+		s.Equal(c.want, s.vendor.dialed.RingTimeout, c.name)
+	}
+}
+
 func (s *AppsSuite) TestACallThroughACustomersOwnTrunkReachesAnyCountry() {
 	e164 := aNumber()
 	trunk := s.onATrunk(s.customer, e164, StreamLegShared)
