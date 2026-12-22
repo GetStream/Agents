@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -139,14 +140,14 @@ func (s *SandboxGrantsSuite) lateChat(text bool, owner string, begun func(mine s
 // answers at once, with no step waiting and what the model reads as on base.
 func (s *SandboxGrantsSuite) TestARunWithNoConnectionShowsTheUserTheConsentAndHoldsNothing() {
 	s.daytonaAPI()
-	box, _, seen, mine := s.lateChat(true, "alice", openFor)
+	box, d, seen, mine := s.lateChat(true, "alice", openFor)
 
 	result, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
 	said, _ := harness.HandBack(s.ctx, nil, result, s.manager.logger)
 	s.Equal(unconnectedSaid, said)
-	s.Equal([]ConsentRequest{{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice"}}, seen.begun,
+	s.Equal([]ConsentRequest{{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", UserKind: auth.KindAuthenticated, SessionID: d.spec.ID}}, seen.begun,
 		"for alice's own connection, the one the consent makes or her newest")
 	s.Require().Len(seen.cards, 1)
 	begun := openFor(mine)

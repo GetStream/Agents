@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -50,7 +51,9 @@ func (s *StepUpSuite) SetupTest() {
 // connected.
 func (s *StepUpSuite) TestAScopeChallengeOnTheCallersOwnConnectionAsksOnceForAStepUp() {
 	mine := s.connection("alice", "primary")
-	d := s.attachWithStepUps(s.spec(s.config(s.chosen("crm", "guarded")), "alice", map[string]string{"crm": mine}))
+	spec := s.spec(s.config(s.chosen("crm", "guarded")), "alice", map[string]string{"crm": mine})
+	spec.ID = "session-step-up"
+	d := s.attachWithStepUps(spec)
 
 	first, err := s.guarded(d, "turn-1", `{"scope":"crm:write"}`)
 	s.Require().NoError(err)
@@ -60,7 +63,7 @@ func (s *StepUpSuite) TestAScopeChallengeOnTheCallersOwnConnectionAsksOnceForASt
 	s.Contains(first, `"status":"scope_required"`)
 	s.Equal(first, second)
 	s.Require().Len(s.asked, 1, "one step-up")
-	s.Equal(ConsentRequest{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: mine,
+	s.Equal(ConsentRequest{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", UserKind: auth.KindAuthenticated, SessionID: "session-step-up", ConnectionID: mine,
 		StepUp: &core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"crm:write"}}}, s.asked[0])
 	s.Require().Len(s.events, 1, "one event")
 	event, ok := s.events[0].(ConnectorScopeRequired)

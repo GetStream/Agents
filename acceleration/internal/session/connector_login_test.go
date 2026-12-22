@@ -317,11 +317,11 @@ func (s *ConnectorLoginSuite) TestABeginConsentRetriesWithoutConnectionIDWhenSch
 	s.setState(other, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC() })
 	// A second connected account keeps impliedSelection from opening crm before the login runs.
 	s.connection("alice", "third")
-	const returnTo = "https://session.example/done"
+	const returnTo, sessionID = "https://session.example/done", "session-retry"
 	var requested []ConsentRequest
 	dropOld := false
 	spec := s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil))
-	spec.ReturnURL = returnTo
+	spec.ReturnURL, spec.ID = returnTo, sessionID
 	d, _, _, err := s.attachWithConsents(spec)
 	s.Require().NoError(err)
 	d.logins.consents = func(_ context.Context, req ConsentRequest) (Consent, error) {
@@ -349,10 +349,10 @@ func (s *ConnectorLoginSuite) TestABeginConsentRetriesWithoutConnectionIDWhenSch
 
 	s.Require().NoError(err)
 	s.Equal([]ConsentRequest{
-		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: "", ReturnURL: returnTo},
-		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: old, ReturnURL: returnTo},
-		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: "", ReturnURL: returnTo},
-		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", ConnectionID: other, ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", UserKind: auth.KindAuthenticated, SessionID: sessionID, ConnectionID: "", ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", UserKind: auth.KindAuthenticated, SessionID: sessionID, ConnectionID: old, ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", UserKind: auth.KindAuthenticated, SessionID: sessionID, ConnectionID: "", ReturnURL: returnTo},
+		{CustomerID: s.customerID, ConnectorID: s.connectorID, UserID: "alice", UserKind: auth.KindAuthenticated, SessionID: sessionID, ConnectionID: other, ReturnURL: returnTo},
 	}, requested)
 	s.Contains(asked, `"status":"authorization_required"`)
 	s.Contains(still, `"status":"authorization_required"`, "a replacement connected earlier must still be reconnected")
