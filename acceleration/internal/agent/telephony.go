@@ -881,12 +881,15 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	if model := a.speech(); model != nil {
 		defer a.noteToolDone(hold)
 		if ctx.Err() == nil && answered {
-			// The model took this call back (sts.ToolCancel) and accepts no answer to it, so it is
-			// told the result as a prompt once it stops talking.
-			if !left && a.Finish(ctx) == nil {
-				if err := a.Prompt(ctx, fmt.Sprintf(lateResult, requested.Call.Name, requested.Call.ID)+"\n"+result); err != nil {
-					a.fail(err, "sts")
-				}
+			// The model cancelled this call (sts.ToolCancel) and accepts no answer to it, so the result
+			// goes as a prompt. The prompt waits outside the call, since a lost model session is only
+			// reopened once no call is running.
+			if !left {
+				a.running.Add(1)
+				goroutine.Go(a.ctx, func() {
+					defer a.running.Done()
+					a.promptLate(requested.Call, result)
+				})
 			}
 		} else if ctx.Err() == nil {
 			a.mu.Lock()
@@ -956,6 +959,32 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 			a.logger.Error("could not leave after transferring", "error", err)
 		}
 	})
+}
+
+// promptLate tells a native model the result of a call it cancelled, once nobody is talking and the
+// caller waits for no reply.
+func (a *Agent) promptLate(call llm.ToolCall, result string) {
+	ticker := time.NewTicker(arrivalPoll)
+	defer ticker.Stop()
+	for {
+		if cmp.Or(a.Finish(a.ctx), a.ctx.Err()) != nil {
+			return
+		}
+		a.mu.Lock()
+		free := !a.callerHasFloorLocked() && !a.switching.Load()
+		a.mu.Unlock()
+		if free {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-a.ctx.Done():
+			return
+		}
+	}
+	if err := a.Prompt(a.ctx, fmt.Sprintf(lateResult, call.Name, call.ID)+"\n"+result); err != nil {
+		a.fail(err, "sts")
+	}
 }
 
 // loggedTool is what "a tool call came back" says beside the agent logger's app_id, session and

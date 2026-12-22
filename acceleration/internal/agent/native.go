@@ -1096,6 +1096,12 @@ func (a *Agent) nativeDelegate(ctx context.Context, call llm.ToolCall) ([]llm.Co
 	return llm.TextParts(string(result)), false, err
 }
 
+// callerHasFloorLocked reports whether a native agent's caller is talking or waits for a reply, so
+// the model must not be prompted to say something else. The caller holds the lock.
+func (a *Agent) callerHasFloorLocked() bool {
+	return a.nativeListening || !a.waitingSince.IsZero()
+}
+
 func (a *Agent) followNative() error {
 	a.following.Lock()
 	defer a.following.Unlock()
@@ -1103,7 +1109,7 @@ func (a *Agent) followNative() error {
 		return nil
 	}
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.interrupting || a.sts == nil || a.harness == nil || a.generating || a.utterances > 0 || a.pendingTools > 0 || a.nativeAwaiting || a.nativeListening || !a.waitingSince.IsZero() || !a.harness.Pending() {
+	if a.closed || a.switching.Load() || a.interrupting || a.sts == nil || a.harness == nil || a.generating || a.utterances > 0 || a.pendingTools > 0 || a.nativeAwaiting || a.callerHasFloorLocked() || !a.harness.Pending() {
 		a.mu.Unlock()
 		return nil
 	}

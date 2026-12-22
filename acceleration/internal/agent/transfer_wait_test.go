@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -670,6 +671,22 @@ type takingBackSTS struct {
 	prompts  []string
 	answers  []string
 	refusals int
+	// promptErr, if set, is what a prompt fails with.
+	promptErr error
+	// next is the session opened once this one is lost.
+	next *takingBackSTS
+}
+
+func newTakingBackSTS() *takingBackSTS {
+	return &takingBackSTS{stubSTS: newStubSTS(""), open: map[string]bool{}}
+}
+
+// loses breaks the model's session, and returns the one that takes its place.
+func (s *takingBackSTS) loses() *takingBackSTS {
+	s.next = newTakingBackSTS()
+	s.emitter.Send(sts.Error{Err: errors.New("connection reset"), Fatal: true})
+	_ = s.Close()
+	return s.next
 }
 
 func (s *takingBackSTS) asks(id, name, arguments string) {
@@ -713,6 +730,9 @@ func (s *takingBackSTS) Answer(id, output string, _ error) error {
 func (s *takingBackSTS) Prompt(text string) error {
 	s.calls.Lock()
 	defer s.calls.Unlock()
+	if s.promptErr != nil {
+		return s.promptErr
+	}
 	s.prompts = append(s.prompts, text)
 	return nil
 }
@@ -726,9 +746,9 @@ func (s *takingBackSTS) told() (prompts, answers []string, refusals int) {
 // ringsNative has a native agent's model make a warm transfer, and returns once it rings.
 func (s *AgentSuite) ringsNative() *takingBackSTS {
 	s.onACall()
-	model := &takingBackSTS{stubSTS: newStubSTS(""), open: map[string]bool{}}
+	model := newTakingBackSTS()
 	registry := stsrouter.NewRegistry()
-	registry.Register("openai", func(routing.Spec) (sts.STS, error) { return model, nil })
+	registry.Register("openai", func(routing.Spec) (sts.STS, error) { return cmp.Or(model.next, model), nil })
 	destinations := []Destination{{Name: "Sales", Number: salesNumber, Warm: true}}
 	s.joinNative(registry, Options{
 		CustomerID: "acme", STSTarget: "openai/gpt-realtime-2", Telephony: s.line, Destinations: destinations,
@@ -776,6 +796,94 @@ func (s *AgentSuite) TestANativeModelThatTookTheTransferBackIsToldLaterThatNobod
 		s.Empty(answers)
 		s.Zero(refusals, "the model was answered a call it had taken back")
 		s.False(s.left(), "the agent left the caller alone")
+	})
+}
+
+func (s *AgentSuite) TestANativeModelIsNotToldTheResultWhileTheCallerTalksOrWaits() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		model.takesBack("call-1")
+		time.Sleep(arrivalTimeout - time.Second)
+		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
+		time.Sleep(5 * time.Second)
+		prompts, _, _ := model.told()
+		s.Empty(prompts, "the model was made to speak over the caller")
+
+		model.emitter.Send(sts.SpeechStopped{Participant: alice, At: time.Now()})
+		time.Sleep(time.Second)
+		prompts, _, _ = model.told()
+		s.Empty(prompts, "the result was prompted before the caller was answered")
+		model.replies()
+		time.Sleep(time.Second)
+
+		prompts, _, _ = model.told()
+		s.Len(prompts, 1, "the model was never told that nobody answered")
+	})
+}
+
+func (s *AgentSuite) TestANativeAgentClosedBeforeTheResultIsToldPromptsNothing() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		model.takesBack("call-1")
+		time.Sleep(arrivalTimeout - time.Second)
+		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
+		time.Sleep(5 * time.Second)
+
+		s.Require().NoError(s.agent.Close())
+
+		prompts, _, _ := model.told()
+		s.Empty(prompts)
+		s.Zero(countOf[Error](s.reported()))
+	})
+}
+
+// A lost session is reopened only once no call runs, so a result that waits must not count as one.
+func (s *AgentSuite) TestANativeSessionLostBeforeTheResultIsToldIsReopenedAndTold() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		model.takesBack("call-1")
+		time.Sleep(arrivalTimeout - time.Second)
+		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
+		time.Sleep(5 * time.Second)
+
+		reopened := model.loses()
+		time.Sleep(10 * time.Second)
+
+		s.False(s.left(), "the agent left the caller alone")
+		prompts, _, _ := reopened.told()
+		s.Len(prompts, 1, "the model was never told that nobody answered")
+	})
+}
+
+func (s *AgentSuite) TestALateResultTheModelRefusesIsReported() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		model.takesBack("call-1")
+		time.Sleep(time.Second)
+		model.calls.Lock()
+		model.promptErr = errors.New("the socket is gone")
+		model.calls.Unlock()
+
+		time.Sleep(arrivalTimeout)
+
+		failure, reported := firstOf[Error](s.reported())
+		s.Require().True(reported, "a result the model never got was not reported")
+		s.Equal("sts", failure.Context)
+	})
+}
+
+func (s *AgentSuite) TestATransferWithABlankSummaryIsCold() {
+	s.onFakeClock(func() {
+		s.onACall()
+		s.join(true)
+		s.agent.prompt = "Hand callers who want a person to " + salesNumber + "."
+		s.model.reply = []string{"One moment."}
+		s.asksFor("transfer", `{"to":"`+salesNumber+`","summary":"  "}`)
+		s.speak(alice)
+		s.says(alice, "I want a person")
+
+		s.eventually(s.left, "the agent waited for somebody to answer a cold transfer")
+		s.Equal([]time.Duration{0}, s.line.rang())
 	})
 }
 
