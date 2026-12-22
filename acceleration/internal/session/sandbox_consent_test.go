@@ -231,7 +231,7 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyConfirmedIsFollowedByANewOne(
 
 	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
 	s.Require().NoError(err)
-	s.watchedUntilItExpired(mine)
+	s.watchedUntilItExpired(d, mine)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -249,7 +249,7 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyFinishedIsFollowedByANewOne()
 	_, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 
-	s.watchedUntilItExpired(mine)
+	s.watchedUntilItExpired(d, mine)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -271,7 +271,13 @@ func (s *SandboxGrantsSuite) TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne()
 	used, err := s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.ConnectorAuthorizationAttempts.Take(s.ctx, used.ID, used.AttemptSealed))
-	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
+	l := d.logins.byAlias["crm"]
+	s.Eventually(func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.endedWithout
+	}, 5*time.Second, 20*time.Millisecond, "the watch reads the attempt gone")
+	s.pastExpiry(d)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -283,11 +289,21 @@ func (s *SandboxGrantsSuite) TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne()
 // watchedUntilItExpired waits until the watch of alice's consent on mine has run its course and the consent expired
 // on the session's clock. The stored attempt is made to outlive that, so a read that the store's clock
 // places past the expiry cannot end the consent before the watch's own timer does, whatever the machine's load.
-func (s *SandboxGrantsSuite) watchedUntilItExpired(mine string) {
+func (s *SandboxGrantsSuite) watchedUntilItExpired(d *dispatcher, mine string) {
 	_, err := s.store.GlobalDB().ExecContext(s.ctx,
 		"UPDATE connector_authorization_attempts SET expires_at = now() + interval '10 minutes' WHERE id = ?", attemptOn(mine))
 	s.Require().NoError(err)
-	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt))
+	s.pastExpiry(d)
+}
+
+// pastExpiry waits until the session's clock is past the expiry of the consent its crm login showed.
+func (s *SandboxGrantsSuite) pastExpiry(d *dispatcher) {
+	l := d.logins.byAlias["crm"]
+	l.mu.Lock()
+	expires := l.last.ExpiresAt
+	l.mu.Unlock()
+	s.Require().False(expires.IsZero(), "the login showed a consent")
+	s.Eventually(func() bool { return time.Now().After(expires) }, time.Until(expires)+5*time.Second, 20*time.Millisecond)
 }
 
 // expiringHeld is alice's consent on mine whose grant the callback holds for her to confirm. It expires two seconds
