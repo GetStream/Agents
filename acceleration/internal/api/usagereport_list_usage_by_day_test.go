@@ -439,6 +439,7 @@ func (s *OpsUsageSuite) leaves(path, report, unread string) {
 
 	line := s.logged.accessLine(s.T(), id)
 	s.Contains(line, "level=INFO", line)
+	s.Contains(line, " status=400 ", "the report was not cut by the hang-up: %s", line)
 	s.NotContains(s.logged.String()[logged:], unread)
 }
 
