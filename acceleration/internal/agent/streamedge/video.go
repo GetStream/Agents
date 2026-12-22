@@ -111,13 +111,13 @@ func (e *Edge) watchTracks(ctx context.Context, state *sfu_models.CallState) {
 	if e.options.Video == nil {
 		return
 	}
-	e.mu.Lock()
-	for _, participant := range state.GetParticipants() {
-		for _, kind := range participant.GetPublishedTracks() {
-			e.publishedLocked(participant.GetUserId(), participant.GetSessionId(), kind, true)
-		}
-	}
-	e.mu.Unlock()
+	// The websocket of a fast join attaches after the join returned, and no event says what was
+	// published in between, so the call state the SFU answers the attach with is noted too.
+	// The SDK takes no handler before the join, which is what makes its signaling client.
+	attached := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_JoinResponse) {
+		e.noteTracks(event.JoinResponse.GetCallState())
+	})
+	e.noteTracks(state)
 	unpublished := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_TrackUnpublished) {
 		gone := event.TrackUnpublished
 		e.mu.Lock()
@@ -125,27 +125,22 @@ func (e *Edge) watchTracks(ctx context.Context, state *sfu_models.CallState) {
 		e.mu.Unlock()
 	})
 	e.mu.Lock()
-	e.unregisters = append(e.unregisters, unpublished)
+	e.unregisters = append(e.unregisters, attached, unpublished)
 	e.mu.Unlock()
 
 	e.resubscribe()
 	goroutine.Go(ctx, func() { e.subscribe(ctx) })
 }
 
-// noteTracks notes each track published from the start of the join, when the edge sees video.
-// The join's call state lists only the tracks published before it, and a subscription update
-// names every track to forward, so one published while the edge joined would never be seen and,
-// if it is audio, would stop being forwarded.
-func (e *Edge) noteTracks(call *rtc.Call) func() {
-	if e.options.Video == nil {
-		return func() {}
+// noteTracks notes the tracks state says are published.
+func (e *Edge) noteTracks(state *sfu_models.CallState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, participant := range state.GetParticipants() {
+		for _, kind := range participant.GetPublishedTracks() {
+			e.publishedLocked(participant.GetUserId(), participant.GetSessionId(), kind, true)
+		}
 	}
-	return rtc.HandleCallEvent(call, func(event *sfu_events.SfuEvent_TrackPublished) {
-		published := event.TrackPublished
-		e.mu.Lock()
-		e.publishedLocked(published.GetUserId(), published.GetSessionId(), published.GetType(), true)
-		e.mu.Unlock()
-	})
 }
 
 // publishedLocked notes a track published or unpublished. The caller holds e.mu.

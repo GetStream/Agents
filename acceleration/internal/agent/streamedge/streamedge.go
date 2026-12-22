@@ -257,12 +257,10 @@ func (e *Edge) Join(ctx context.Context) error {
 	call := client.Call(e.options.CallType, e.options.CallID)
 	// Registered before the join, so a key pressed while the agent joins is heard.
 	unhearKeys := e.listenForKeys(call)
-	unseeTracks := e.noteTracks(call)
 	signalingStarted := time.Now()
 	joined, err := e.joinCall(ctx, call, info, voice)
 	if err != nil {
 		unhearKeys()
-		unseeTracks()
 		// Close the SDK client now so a failed join does not leak its reconnecting
 		// coordinator websocket if the caller does not call Leave.
 		_ = client.Close()
@@ -271,7 +269,7 @@ func (e *Edge) Join(ctx context.Context) error {
 	e.client = client
 	e.call = call
 	e.mu.Lock()
-	e.unregisters = append(e.unregisters, unhearKeys, unseeTracks)
+	e.unregisters = append(e.unregisters, unhearKeys)
 	e.mu.Unlock()
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 

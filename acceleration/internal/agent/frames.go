@@ -29,8 +29,8 @@ func (a *Agent) keepFrame(frame InboundFrame) {
 }
 
 // framesLocked are the frames a turn of participant's shows the model: the latest of their
-// camera, then of their screen, unless it expired. A model that takes no images is shown none. Agent.mu must be
-// held.
+// camera, then of their screen, unless it expired. A model that takes no images is shown none.
+// Agent.mu must be held.
 func (a *Agent) framesLocked(participant stt.Participant) []llm.ImagePart {
 	if a.llm == nil || !a.llm.Capabilities().Accepts(llm.ModalityImage) {
 		return nil
@@ -38,7 +38,7 @@ func (a *Agent) framesLocked(participant stt.Participant) []llm.ImagePart {
 	var shown []llm.ImagePart
 	for _, screen := range []bool{false, true} {
 		kept, ok := a.frames[frameSource{participant: participant.ID, screen: screen}]
-		if !ok || expired(kept, time.Now()) {
+		if !ok || expired(kept.Expires, time.Now()) {
 			continue
 		}
 		frame := kept.Image
@@ -50,9 +50,10 @@ func (a *Agent) framesLocked(participant stt.Participant) []llm.ImagePart {
 	return shown
 }
 
-// expired reports whether frame no longer shows what its participant shows.
-func expired(frame InboundFrame, now time.Time) bool {
-	return !frame.Expires.IsZero() && !now.Before(frame.Expires)
+// expired reports whether a frame that expires at expires no longer shows what its participant
+// shows.
+func expired(expires, now time.Time) bool {
+	return !expires.IsZero() && !now.Before(expires)
 }
 
 // takeFramesLocked is framesLocked for the turn being answered, which they go with alone, as a

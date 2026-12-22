@@ -183,6 +183,9 @@ func (s *AgentSuite) joinSwappable() *swappable {
 	for _, provider := range []string{"stub", "other"} {
 		reasoning.Register(provider, func(routing.Spec) (llmrouter.Provider, error) {
 			opened := newStubLLM()
+			if s.sees {
+				opened.capabilities.InputModalities = []string{llm.ModalityImage}
+			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			if w.opens[provider]%2 == 0 {
@@ -446,6 +449,26 @@ func (s *AgentSuite) TestFramesReachWhicheverPipelineTheSessionMovedOnto() {
 
 		s.Require().NoError(s.agent.SetSettings(s.ctx, cascadeOnStub))
 		s.shows(video, alice, false, "alice back in the cascade")
+	})
+}
+
+// A frame kept for the cascade is old once the session was on a speech-to-speech model, which
+// was sent the ones after it.
+func (s *AgentSuite) TestAFrameFromBeforeASpeechToSpeechModelIsNotShownAfterIt() {
+	s.onFakeClock(func() {
+		s.sees = true
+		video := s.showsVideo()
+		w := s.joinSwappable()
+		alice := stt.Participant{ID: "alice"}
+		s.hears(w, alice, "hello", 1)
+		s.shows(video, alice, false, "alice before the switch")
+
+		s.switchesToNativeAndBack()
+		s.hears(w, alice, "what am I holding?", 2)
+
+		requests := w.model("stub").turns()
+		s.Require().Len(requests, 1)
+		s.Empty(imagesIn(requests[0]))
 	})
 }
 
