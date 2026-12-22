@@ -758,6 +758,30 @@ func (s *PolicySuite) TestAFieldAFailedFlushMayHaveWrittenIsDeletedOnRelease() {
 	a.money.flushPass(s.ctx)
 
 	s.Empty(s.sharedField(a.Enforcer, id), "the release reaches Redis")
+	s.Empty(s.hashesHolding(a.Enforcer, id), "in every hash the failed flush may have written to, the organization's and each grant's")
+}
+
+// hashesHolding lists the shared hashes of the test's organization that hold this router's field for id.
+func (s *PolicySuite) hashesHolding(enforcer *Enforcer, id uuid.UUID) []string {
+	client := s.direct()
+	field := id.String() + ":" + enforcer.money.instance
+	var holding []string
+	var cursor uint64
+	for {
+		entry, err := client.Do(s.ctx, client.B().Scan().Cursor(cursor).Match(holdPrefix+":{"+s.org+"}:*").Count(1000).Build()).AsScanEntry()
+		s.Require().NoError(err)
+		for _, hash := range entry.Elements {
+			has, err := client.Do(s.ctx, client.B().Hexists().Key(hash).Field(field).Build()).AsBool()
+			s.Require().NoError(err)
+			if has {
+				holding = append(holding, hash)
+			}
+		}
+		if entry.Cursor == 0 {
+			return holding
+		}
+		cursor = entry.Cursor
+	}
 }
 
 // The turn is one per organization: a turn that is held never delays another organization.
