@@ -3,6 +3,7 @@
 package phone
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -191,6 +192,25 @@ func (s *OutcomeSuite) TestAnUnknownStreamAnswerKeepsNoTextOfStreams() {
 	s.Require().Error(err)
 	s.NotContains(err.Error(), "90718")
 	s.Contains(err.Error(), "stream answered 500 with code 4")
+}
+
+// A press whose caller left while Stream had not answered yet is a cancelled press, not a
+// failure of Stream's.
+func (s *OutcomeSuite) TestAPressCancelledWhileStreamAnswersIsCancelled() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+	waiting, _ := s.deployment.Hold("/sip_dtmf")
+	ctx, cancel := context.WithCancel(s.ctx)
+	go func() {
+		<-waiting
+		cancel()
+	}()
+
+	err := s.service.SendDigits(ctx, s.customer, "twilio", leg.VendorCallID, "1")
+
+	s.ErrorIs(err, context.Canceled)
+	s.NotContains(err.Error(), "stream answered")
 }
 
 // Stream SIP takes at most 64 keys and pauses in one press, so a longer one is the caller's to

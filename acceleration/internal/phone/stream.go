@@ -482,7 +482,9 @@ func (s *Stream) PressSIP(ctx context.Context, callType, callID string, press SI
 		return nil
 	}
 	var refused *getstream.StreamError
-	if errors.As(err, &refused) {
+	// The SDK gives a network failure as a StreamError with no status; it keeps its cause, so
+	// a cancelled or timed-out press still says so.
+	if errors.As(err, &refused) && refused.StatusCode != 0 {
 		switch refused.StatusCode {
 		case http.StatusNotFound:
 			return stack.Wrap(ErrCallNotFound)
