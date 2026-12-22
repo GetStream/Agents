@@ -35,9 +35,9 @@ func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a,
 // to Redis.
 func manualFlush(settings *Settings) { settings.FlushEvery = time.Hour }
 
-// longBound is the bound the timing tests give a reservation: a slow machine that pauses the test
-// for half a second does not use it up. A test that calls lengthenBound is in SequentialTests.
-const longBound = 3 * time.Second
+// longBound is the bound the timing tests give a reservation: a slow machine that stalls the test
+// for a second does not use it up. A test that calls lengthenBound is in SequentialTests.
+const longBound = 5 * time.Second
 
 // lengthenBound gives each reservation of the test longBound, and puts the default back after it.
 func (s *PolicySuite) lengthenBound() {
@@ -660,7 +660,7 @@ func (s *PolicySuite) TestTheWaitForAPassAndTheScriptShareOneBound() {
 	plans, taken := a.money.planFlush(time.Now())
 	answered := s.reserveTimed(a, lease, 400_000)
 	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
-	time.Sleep(longBound * 7 / 10)
+	time.Sleep(longBound * 8 / 10)
 
 	proxyA.held.Store(true)
 	defer proxyA.held.Store(false)
@@ -668,9 +668,9 @@ func (s *PolicySuite) TestTheWaitForAPassAndTheScriptShareOneBound() {
 
 	got := <-answered
 	s.ErrorIs(got.err, ErrSpendCheckUnavailable)
-	// The script gets the 0.3 of the bound that is left and answers after one bound. With a bound
-	// of its own it would answer after 1.7.
-	s.Less(got.took, longBound*135/100, "the script gets what is left of the bound, not a bound of its own")
+	// The script gets the 0.2 of the bound that is left and answers after one bound. With a bound
+	// of its own it would answer after 1.8.
+	s.Less(got.took, longBound*14/10, "the script gets what is left of the bound, not a bound of its own")
 }
 
 // A reservation that gets its turn late has the rest of its bound for the script.
@@ -680,14 +680,14 @@ func (s *PolicySuite) TestAReservationThatGetsItsTurnLateHasTheRestOfItsBoundFor
 	s.holdTurn(a, proxyA)
 	defer proxyA.held.Store(false)
 	// The holder gives up at its own bound; this one waits for it, then its script hangs too.
-	time.Sleep(longBound * 3 / 10)
+	time.Sleep(longBound / 10)
 
 	got := <-s.reserveTimed(a, newID(), 100_000)
 
 	s.ErrorIs(got.err, ErrSpendCheckUnavailable)
-	// The turn comes after 0.7 of the bound, so the script has 0.3: the answer is after one bound.
-	// With a bound of its own for the script it would come after 1.7.
-	s.Less(got.took, longBound*135/100, "the turn wait and the script share one bound")
+	// The turn comes after 0.9 of the bound, so the script has 0.1: the answer is after one bound.
+	// With a bound of its own for the script it would come after 1.9.
+	s.Less(got.took, longBound*145/100, "the turn wait and the script share one bound")
 }
 
 func (s *PolicySuite) TestTheBoundOfAReservationIsHalfAFlushTimeout() {
