@@ -346,7 +346,10 @@ func (e *Edge) handOver(frame agent.InboundFrame) {
 		}
 	}
 	if !e.frames.SendWithin(frame, 0) {
-		e.framesLeft.Add(1)
+		// An update sent while the count was at zero left the cameras and screens out.
+		if e.framesLeft.Add(1) == 1 {
+			e.resubscribe()
+		}
 		return
 	}
 	if left == 1 {

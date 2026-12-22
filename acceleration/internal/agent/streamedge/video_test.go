@@ -360,6 +360,19 @@ func (s *StreamEdgeSuite) TestASessionWithAllItsFramesSubscribesOnlyToAudio() {
 	s.Equal(sfu_models.TrackType_TRACK_TYPE_AUDIO, subscribed[0].TrackType)
 }
 
+func (s *StreamEdgeSuite) TestTheLastFrameHandedBackAsksForVideoAgain() {
+	edge := s.watching(videoBuffer + 1)
+	for range videoBuffer {
+		edge.handOver(agent.InboundFrame{Participant: filmed})
+	}
+	s.Require().Empty(edge.subscriptions)
+
+	// Nobody has read a frame, so there is no room for this one and it is not spent.
+	edge.handOver(agent.InboundFrame{Participant: filmed})
+
+	s.Len(edge.subscriptions, 1, "an update sent while the last frame was out had no video")
+}
+
 func (s *StreamEdgeSuite) TestAnEdgeThatSeesNoVideoSubscribesToNothing() {
 	// Audio reaches an edge without a subscription, and an update of its own would take the
 	// SFU's choice of audio away.
