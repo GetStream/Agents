@@ -499,6 +499,7 @@ func keepHostsInError(err error) string {
 type urlReplacement struct {
 	raw       string
 	sanitized string
+	indirect  bool
 }
 
 func replaceURLErrors(text string, err error) string {
@@ -530,8 +531,19 @@ func applyURLReplacementsTracked(text string, replacements []urlReplacement) (st
 	for i, r := range replacements {
 		sorted[i] = indexedURLReplacement{urlReplacement: r, origIdx: i}
 	}
+	// Direct replacements sort before indirect EndpointError.Err ones in the same raw group
+	// so hidden inner errors never take a sibling's slot.
 	slices.SortStableFunc(sorted, func(a, b indexedURLReplacement) int {
-		return cmp.Or(cmp.Compare(len(b.raw), len(a.raw)), cmp.Compare(a.raw, b.raw))
+		if c := cmp.Or(cmp.Compare(len(b.raw), len(a.raw)), cmp.Compare(a.raw, b.raw)); c != 0 {
+			return c
+		}
+		if a.indirect != b.indirect {
+			if !a.indirect {
+				return -1
+			}
+			return 1
+		}
+		return 0
 	})
 	matched := make([]bool, len(replacements))
 	pieces := []textPiece{{text: text}}
@@ -603,7 +615,14 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 	if e, ok := err.(*EndpointError); ok {
 		sanitized := endpointErrorMessage(hostOnlyURL(e.Endpoint))
 		if !isNilValue(e.Err) {
-			sanitized += ": " + replaceURLErrors(e.Err.Error(), e.Err)
+			innerStart := len(*out)
+			collectURLErrors(e.Err, out)
+			// EndpointError omits Err from its own Error() string, so descendant replacements
+			// are marked indirect and only apply when an outer error quotes Err again.
+			for i := innerStart; i < len(*out); i++ {
+				(*out)[i].indirect = true
+			}
+			sanitized += ": " + applyURLReplacements(e.Err.Error(), (*out)[innerStart:])
 		}
 		*out = append(*out, urlReplacement{raw: e.Error(), sanitized: sanitized})
 		return

@@ -295,6 +295,12 @@ const (
 	idpEndpointURL                  = "https://idp.example/tok?s=1"
 	idpMCPEndpointURL               = "https://idp.example/mcp?secret=1"
 	idpEndpointHost                 = "https://idp.example"
+	epAHost                         = "https://a.example"
+	epBHost                         = "https://b.example"
+	epCHost                         = "https://c.example"
+	epAURL                          = "https://a.example/mcp?secret=1"
+	epBURL                          = "https://b.example/mcp?secret=2"
+	epCURL                          = "https://c.example/mcp?secret=3"
 	relMCPEndpoint                  = "/mcp?secret=1"
 	endpointErrorMsgFmt             = `the endpoint %q must be an https URL of a public host that has a DNS record`
 	loggedIDPPrefix                 = `Post "https://idp.example": `
@@ -743,19 +749,12 @@ func (s *LoggedErrorHostsSuite) TestEndpointErrorRedactsEndpointViaHostOnlyURL()
 }
 
 func (s *LoggedErrorHostsSuite) TestJoinedNestedAndDuplicateEndpointErrorsKeepEachInnerErrorInPlace() {
-	const (
-		epAHost  = "https://a.example"
-		epBHost  = "https://b.example"
-		epAURL   = "https://a.example/mcp?secret=1"
-		epBURL   = "https://b.example/mcp?secret=2"
-		epCURL   = "https://c.example/mcp?secret=3"
-		epAShort = "https://aaa.example/mcp?s=1"
-	)
+	const epAShort = "https://aaa.example/mcp?s=1"
 	prefixA := endpointErrPrefix(epAHost)
 	prefixB := endpointErrPrefix(epBHost)
 	prefixAAA := endpointErrPrefix("https://aaa.example")
 	prefixBBB := endpointErrPrefix("https://bbb.example")
-	prefixC := endpointErrPrefix("https://c.example")
+	prefixC := endpointErrPrefix(epCHost)
 
 	e1 := &EndpointError{Endpoint: epAURL, Err: errors.New("one")}
 	e2 := &EndpointError{Endpoint: epBURL, Err: errors.New("two")}
@@ -859,4 +858,46 @@ func (s *LoggedErrorHostsSuite) TestLoggedErrorLeavesPlainErrorsAndValidEndpoint
 
 	validEP := &EndpointError{Endpoint: idpMCPEndpointURL, Err: egress.ErrNoPublicAddress}
 	s.Equal(endpointErrPrefix(idpEndpointHost)+": egress: endpoint host has no public address", LoggedError(validEP))
+}
+
+func (s *LoggedErrorHostsSuite) TestEndpointErrorCollectsIndirectErrReplacementsWithoutStealingSiblingSlots() {
+	const (
+		redirHost = "https://redir.example"
+		innerOne  = "inner-one"
+		innerTwo  = "inner-two"
+	)
+	prefixA := endpointErrPrefix(epAHost)
+	prefixB := endpointErrPrefix(epBHost)
+	prefixC := endpointErrPrefix(epCHost)
+	prefixIDP := endpointErrPrefix(idpEndpointHost)
+
+	badLoc := &url.Error{
+		Op:  "Get",
+		URL: redirHost + "/p?secret=1",
+		Err: errors.New(`failed to parse Location header "` + redirHost + ` 2&secret=tok": invalid URL escape`),
+	}
+	epBadLoc := &EndpointError{Endpoint: idpMCPEndpointURL, Err: badLoc}
+	gotBadLoc := LoggedError(fmt.Errorf("%w; again: %v", epBadLoc, epBadLoc.Err))
+	wantLoc := `Get "` + redirHost + `": failed to parse Location header`
+	s.Equal(prefixIDP+": "+wantLoc+"; again: "+wantLoc, gotBadLoc)
+	s.NotContains(gotBadLoc, "secret")
+
+	relURL := &url.Error{Op: "Get", URL: "/rel?secret=tok", Err: errors.New("bad")}
+	epRel := &EndpointError{Endpoint: idpMCPEndpointURL, Err: relURL}
+	gotRel := LoggedError(fmt.Errorf("%w; again: %v", epRel, epRel.Err))
+	wantRel := `Get "` + redactedURL + `": bad`
+	s.Equal(prefixIDP+": "+wantRel+"; again: "+wantRel, gotRel)
+	s.NotContains(gotRel, "secret")
+
+	epB1 := &EndpointError{Endpoint: epBURL, Err: errors.New(innerOne)}
+	epB2 := &EndpointError{Endpoint: epBURL, Err: errors.New(innerTwo)}
+	epWrappingB1 := &EndpointError{Endpoint: epAURL, Err: epB1}
+	s.Equal(prefixA+": "+prefixB+": "+innerOne+"\n"+prefixB+": "+innerTwo, LoggedError(errors.Join(epWrappingB1, epB2)))
+	s.Equal(prefixB+": "+innerTwo+"\n"+prefixA+": "+prefixB+": "+innerOne, LoggedError(errors.Join(epB2, epWrappingB1)))
+	s.Equal("outer: "+prefixA+": "+prefixB+": "+innerOne+"\n"+prefixB+": "+innerTwo, LoggedError(errors.Join(fmt.Errorf("outer: %w", epWrappingB1), epB2)))
+
+	epC := &EndpointError{Endpoint: epCURL, Err: errors.New("inner-c")}
+	epWrappingMulti := &EndpointError{Endpoint: epAURL, Err: errors.Join(epC, epB1)}
+	s.Equal(prefixA+": "+prefixC+": inner-c\n"+prefixB+": "+innerOne+"\n"+prefixB+": "+innerTwo, LoggedError(errors.Join(epWrappingMulti, epB2)))
+	s.Equal(prefixB+": "+innerTwo+"\n"+prefixA+": "+prefixC+": inner-c\n"+prefixB+": "+innerOne, LoggedError(errors.Join(epB2, epWrappingMulti)))
 }
