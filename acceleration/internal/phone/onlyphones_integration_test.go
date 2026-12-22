@@ -28,10 +28,14 @@ const (
 	// The person of a second transfer.
 	secondNumber  = "+15125550126"
 	secondSession = "human-2"
+	// The caller of a call that arrived.
+	callerNumber  = "+15125550125"
+	callerSession = "caller-1"
 )
 
-// The agent, and the person of a second transfer, as Stream lists them in a call.
+// The agent, the caller and the person of a second transfer, as Stream lists them in a call.
 var (
+	callerIn = chattest.Participant{UserID: "sip-" + callerNumber, UserSessionID: callerSession}
 	agentIn  = chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"}
 	secondIn = chattest.Participant{UserID: "sip-" + secondNumber, UserSessionID: secondSession}
 )
@@ -81,10 +85,10 @@ func (s *MeteringSuite) TestAnArrivedCallEndsWhenThePersonOfItsTransferHangsUp()
 	s.service.agentJoinTimeout = 0
 	callID := "call-" + uuid.NewString()
 	s.arrived(callID)
-	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
 	s.transfer(callID, transferredNumber)
 	s.joined(defaultCallType, callID, transferredSession, transferredNumber)
-	s.deployment.PutCallParticipants(defaultCallType, callID, chattest.Participant{UserID: "sip-+15125550125", UserSessionID: "caller-1"})
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
 
 	s.left(defaultCallType, callID, transferredSession)
 
@@ -298,11 +302,11 @@ func (s *MeteringSuite) TestAnArrivedCallEndsWhenItsAgentLeavesLastAfterATransfe
 	s.service.agentJoinTimeout = 0
 	callID := "call-" + uuid.NewString()
 	s.arrived(callID)
-	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
 	s.transfer(callID, transferredNumber)
 	s.joined(defaultCallType, callID, transferredSession, transferredNumber)
 	s.left(defaultCallType, callID, transferredSession)
-	s.deployment.PutCallParticipants(defaultCallType, callID, chattest.Participant{UserID: "sip-+15125550125", UserSessionID: "caller-1"})
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
 	s.noWait()
 
 	s.otherLeft(defaultCallType, callID)
@@ -551,14 +555,97 @@ func (s *MeteringSuite) TestTheCallEndsWhenATransfersLegOpensAlreadyEnded() {
 	s.True(s.endedIn(call.app))
 }
 
-// secondTry is a call whose first transfer nobody answered. The person of the second one, dialled
-// after since, is in the call, the caller has left, and the agent leaves last.
-func (s *MeteringSuite) secondTry(since time.Duration) Placed {
+// leaveTogether is a call after a transfer whose caller and agent leave at the same moment. The
+// agent's leave is handled first, and Stream still lists the agent when the caller's is handled.
+func (s *MeteringSuite) leaveTogether() (Placed, chan<- time.Time) {
+	placed := s.cold()
+	waits := s.agentWaits()
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
+		agentIn)
+	s.otherLeft(placed.CallType, placed.CallID)
+	s.left(placed.CallType, placed.CallID, personSession)
+	return placed, waits
+}
+
+func (s *MeteringSuite) TestTheCallEndsWhenTheCallerAndTheAgentLeaveTogether() {
+	placed, waits := s.leaveTogether()
+	s.notEnded(placed.CallType, placed.CallID)
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+
+	s.waitEnds(waits)
+
+	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
+}
+
+// The person of the transfer and the agent leave together, so the leg that is left is the caller's.
+func (s *MeteringSuite) TestAnArrivedCallEndsWhenThePersonOfItsTransferAndTheAgentLeaveTogether() {
+	s.service.agentJoinTimeout = 0
+	callID := "call-" + uuid.NewString()
+	s.arrived(callID)
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
+	s.transfer(callID, transferredNumber)
+	s.joined(defaultCallType, callID, transferredSession, transferredNumber)
+	waits := s.agentWaits()
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn, agentIn)
+	s.left(defaultCallType, callID, transferredSession)
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
+
+	s.waitEnds(waits)
+
+	s.Eventually(func() bool { return s.endedAtStream(defaultCallType, callID) }, 5*time.Second, 10*time.Millisecond)
+}
+
+func (s *MeteringSuite) TestAnAgentThatStaysAfterTheCallerLeftKeepsTheCall() {
+	placed, waits := s.leaveTogether()
+
+	s.waitEnds(waits)
+
+	s.checked("DEBUG", someoneElse)
+	s.notEnded(placed.CallType, placed.CallID)
+}
+
+func (s *MeteringSuite) TestTwoPhonesAndAnAgentLeftStartNoCheck() {
+	placed := s.cold()
+	s.transfer(placed.CallID, secondNumber)
+	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
+		secondIn,
+		agentIn)
+	s.noWait()
+	before := s.asked(placed.CallID)
+
+	s.left(placed.CallType, placed.CallID, personSession)
+
+	s.asksNoMore(placed.CallID, before+1)
+	s.notEnded(placed.CallType, placed.CallID)
+}
+
+// The caller of a call with no transfer hangs up, and the agent is still in it.
+func (s *MeteringSuite) TestACallerWhoLeavesOnlyTheAgentStartsNoCheck() {
+	s.noWait()
+	callID := "call-" + uuid.NewString()
+	s.arrived(callID)
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
+	s.deployment.PutCallParticipants(defaultCallType, callID, agentIn)
+	before := s.asked(callID)
+
+	s.left(defaultCallType, callID, callerSession)
+
+	s.asksNoMore(callID, before+1)
+	s.notEnded(defaultCallType, callID)
+}
+
+// secondTry is a call whose first transfer nobody answered. The router dialled a second person after
+// gap. That person is in the call, the caller has left, and the agent leaves last.
+func (s *MeteringSuite) secondTry(gap time.Duration) Placed {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
 	s.answered(placed.CallType, placed.CallID, personSession)
 	s.transfer(placed.CallID, secondNumber)
-	s.clock.advance(since)
+	s.clock.advance(gap)
 	s.transfer(placed.CallID, transferredNumber)
 	s.joined(placed.CallType, placed.CallID, transferredSession, transferredNumber)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,

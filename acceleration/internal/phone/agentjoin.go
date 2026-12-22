@@ -101,6 +101,8 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 
 // endIfOnlyPhones ends the call when a phone leaves and one phone is left, because after a
 // transfer nothing else hangs up the other side (a SIP address can stay on for four hours).
+// If somebody else is still listed beside that phone, it starts the agent check instead, because
+// an agent that leaves together with the caller can still be listed, and nothing checks again.
 // Only a session with a leg of this call is a phone, since apps can give any user a phone's id.
 // It ignores a cancelled hook request, because Stream delivers the leave again, finds the leg
 // ended, and never calls this function a second time.
@@ -119,23 +121,29 @@ func (s *Service) endIfOnlyPhones(ctx context.Context, scope store.AppScope, leg
 		s.logger.WarnContext(ctx, "could not tell who is left in the call; the call continues", append(attributes, "error", err)...)
 		return
 	}
-	open := make(map[string]bool, len(legs))
+	phones := make(map[string]store.CallLeg, len(legs))
 	for _, known := range legs {
-		open[known.ParticipantSession] = known.EndedAt == nil
+		phones[known.ParticipantSession] = known
 	}
-	phones := 0
+	var open []store.CallLeg
+	others := false
 	for _, participant := range participants {
-		stillOpen, phone := open[participant]
+		known, phone := phones[participant]
 		if !phone {
-			s.logger.DebugContext(ctx, "someone besides phones is left in the call", attributes...)
-			return
-		}
-		// Stream can still list a phone that left, so only a phone with an open leg counts.
-		if stillOpen {
-			phones++
+			others = true
+		} else if known.EndedAt == nil {
+			// Stream can still list a phone that left, so only a phone with an open leg counts.
+			open = append(open, known)
 		}
 	}
-	if phones != 1 {
+	if others {
+		s.logger.DebugContext(ctx, "someone besides phones is left in the call", attributes...)
+	}
+	if len(open) != 1 {
+		return
+	}
+	if others {
+		s.checkAgentLater(ctx, open[0])
 		return
 	}
 	s.logger.InfoContext(ctx, "one phone is left in the call; ending it", attributes...)
