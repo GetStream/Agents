@@ -161,11 +161,16 @@ func (w *memoryWriter) Recall(ctx context.Context, limit int) []memory.Memory {
 	return recalled
 }
 
-// Delete deletes memories of the session's app by id, within memoryTimeout.
-func (w *memoryWriter) Delete(ctx context.Context, ids []string) error {
+// Delete deletes memories of the session's app by id, within memoryTimeout, and reports whether
+// it did. A failure is logged here, the way the writer's other calls are.
+func (w *memoryWriter) Delete(ctx context.Context, ids []string) bool {
 	ctx, cancel := context.WithTimeout(ctx, memoryTimeout)
 	defer cancel()
-	return w.store.DeleteMemories(ctx, w.scope.AppID, ids)
+	if err := w.store.DeleteMemories(ctx, w.scope.AppID, ids); err != nil {
+		w.logger.Error("could not delete the notes the person asked to forget", "notes", len(ids), "error", err)
+		return false
+	}
+	return true
 }
 
 // Close drains the queue and stops the writer, giving the writes drainTimeout between

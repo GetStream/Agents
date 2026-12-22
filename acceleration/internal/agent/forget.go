@@ -111,9 +111,8 @@ func (a *Agent) forgetMemories(ctx context.Context, call llm.ToolCall) (string, 
 			"notes listed in your instructions can be deleted and %q is not one of them. Do not say anything was "+
 			"forgotten", cmp.Or(strings.Join(unknown, ", "), "an empty list")))
 	}
-	if err := a.memory.Delete(ctx, ids); err != nil {
+	if !a.memory.Delete(ctx, ids) {
 		// The model is told in words it can pass on; what broke is for the logs.
-		a.logger.Error("could not delete the notes the person asked to forget", "notes", len(ids), "error", err)
 		return "Nothing was deleted: the notes could not be deleted just now. Tell the person, and do not " +
 			"say anything was forgotten.", nil
 	}
