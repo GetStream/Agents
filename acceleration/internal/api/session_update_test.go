@@ -179,6 +179,6 @@ func (s *STTTargetSuite) TestMovingACallOffSpeechToSpeechOntoItsConfigsSTTThatDo
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(unknownSTT("stt", `the stt model "`+madeUpSTT+
-		`" of the agent config does not exist: send stt or change stt in the agent config`), refused)
+		`" of the agent config does not exist: send stt`), refused)
 	s.Equal(SessionModeNative, value(s.serverClient.getSession(opened.Id).Mode), "the session stays on its speech-to-speech model")
 }

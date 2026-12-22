@@ -39,7 +39,7 @@ func STTRefusal(err error, at string, from STTSource) (apierr.APIError, bool) {
 	case STTOfConfig:
 		message = configSTTMessage(*unknown, "change stt in the agent config")
 	case STTOfSessionConfig:
-		message = configSTTMessage(*unknown, "send stt or change stt in the agent config")
+		message = configSTTMessage(*unknown, "send stt")
 	}
 	return apierr.ValidationFailed(field.List(field.Invalid(at, message, nil)).Prefix("body").Error()).
 		WithExceptionFields(map[string]string{at: message}), true

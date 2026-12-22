@@ -73,7 +73,7 @@ func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsAnSTTThatDoesNotExistIsTol
 
 	s.True(refused)
 	s.Equal(refusal("stt",
-		`the stt model "`+madeUpSTT+`" of the agent config does not exist: send stt or change stt in the agent config`), answer)
+		`the stt model "`+madeUpSTT+`" of the agent config does not exist: send stt`), answer)
 }
 
 func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsARetiredSTTIsToldWhatToUse() {
@@ -81,7 +81,7 @@ func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsARetiredSTTIsToldWhatToUse
 
 	s.True(refused)
 	s.Equal(refusal("stt",
-		`the stt model "stub/old" of the agent config is retired: send stt or change stt in the agent config to "stub/live"`), answer)
+		`the stt model "stub/old" of the agent config is retired: send stt to "stub/live"`), answer)
 }
 
 func (s *STTRefusalSuite) TestAnotherModelThatDoesNotExistIsNoSTTRefusal() {
