@@ -114,27 +114,31 @@ func (s *AgentSuite) TestACallerIsToldWhenTheSecondTryIsNotAnsweredEither() {
 	})
 }
 
-func (s *AgentSuite) TestAWarmTransferThatCouldNotBeDialledCanBeTriedAgain() {
-	s.onFakeClock(func() {
-		s.onACall()
-		s.line.transferErr = fmt.Errorf("the trunk is down")
-		s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: true})
-		s.join(true)
-		s.model.reply = []string{"One moment."}
-		s.model.then = []string{"That line is down."}
-		s.asksFor("transfer", warmTransfer)
-		s.speak(alice)
-		s.says(alice, "I want a person")
-		s.eventually(func() bool { return s.spokenText("That line is down.") }, "the caller was not told")
-		s.line.mu.Lock()
-		s.line.transferErr = nil
-		s.line.mu.Unlock()
-		s.callsNext("call-2", warmTransfer)
+func (s *AgentSuite) TestATransferThatCouldNotBeDialledCanBeTriedAgain() {
+	for name, warm := range map[string]bool{"warm": true, "cold": false} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				s.onACall()
+				s.line.transferErr = fmt.Errorf("the trunk is down")
+				s.offerDestinations(Destination{Name: "Sales", Number: "+15550001111", Warm: warm})
+				s.join(true)
+				s.model.reply = []string{"One moment."}
+				s.model.then = []string{"That line is down."}
+				s.asksFor("transfer", warmTransfer)
+				s.speak(alice)
+				s.says(alice, "I want a person")
+				s.eventually(func() bool { return s.spokenText("That line is down.") }, "the caller was not told")
+				s.line.mu.Lock()
+				s.line.transferErr = nil
+				s.line.mu.Unlock()
+				s.callsNext("call-2", warmTransfer)
 
-		s.says(alice, "please try again")
+				s.says(alice, "please try again")
 
-		s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "the transfer was not dialled again")
-	})
+				s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "the transfer was not dialled again")
+			})
+		})
+	}
 }
 
 func (s *AgentSuite) TestACallerWhoSpeaksWhileAWarmTransferRingsIsAnsweredAndTheTransferGoesOn() {
@@ -226,6 +230,18 @@ func (s *AgentSuite) TestAWarmTransferBesideAnotherCallInTheSameReplyStillHandsO
 			})
 		})
 	}
+}
+
+// Only a reply that waits for the transfer is left out of what the agent still has to do.
+func (s *AgentSuite) TestAReplyOwedWhileAWarmTransferRingsKeepsTheAgentBusy() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.agent.mu.Lock()
+		s.agent.toolReply, s.agent.pendingTools = true, 0
+		s.agent.mu.Unlock()
+
+		s.True(s.agent.Busy())
+	})
 }
 
 func (s *AgentSuite) TestAWarmTransferRingingAsTheAgentClosesIsNoTransfer() {
@@ -417,5 +433,37 @@ func (s *AgentSuite) TestANativeModelThatTookTheTransferBackStillIntroducesThePe
 		s.Contains(prompts[0], "Alice needs a refund on order 12.")
 		s.Zero(refusals, "the model was answered a call it had taken back")
 		s.Len(transferredIn(s.reported()), 1)
+	})
+}
+
+func (s *AgentSuite) TestANativeModelThatTakesTheTransferBackDuringTheIntroductionKeepsTheAgent() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		s.speak(human)
+		s.eventually(func() bool { prompts, _, _ := model.told(); return len(prompts) == 1 }, "the human was never introduced")
+
+		model.takesBack("call-1")
+
+		s.awaitToolRan()
+		model.emitter.Send(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
+		model.emitter.Send(sts.ResponseComplete{ResponseID: "r2", Generation: 2})
+		s.never(s.left, "the agent left while the caller talked to it")
+	})
+}
+
+func (s *AgentSuite) TestANativeTransferDroppedAfterTheModelTookItBackIsNotReported() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		model.takesBack("call-1")
+		time.Sleep(time.Second)
+
+		s.agent.Interrupt()
+
+		s.awaitToolRan()
+		time.Sleep(time.Second)
+		prompts, answers, _ := model.told()
+		s.Empty(prompts)
+		s.Empty(answers)
+		s.False(s.left(), "the agent left the caller alone")
 	})
 }
