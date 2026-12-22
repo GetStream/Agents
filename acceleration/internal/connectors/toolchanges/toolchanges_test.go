@@ -122,10 +122,11 @@ func (s *ToolChangesSuite) TestAnMCPToolBesideAnHTTPSourceIsCounted() {
 	manifest.ToolSources = append(manifest.ToolSources,
 		core.SourceRule{Kind: core.SourceKindHTTP, Endpoint: "api_base", HTTPTools: []core.HTTPTool{{Name: "post_message"}}})
 
-	toolchanges.Count(manifest, []string{"search", "post_message", "create_page"})
+	toolchanges.Count(manifest, []string{"search", "post_message", "post", "create_page"})
 
 	s.Equal(map[string]map[string]any{
 		s.connector + "/search":      {"value": 1.0, "increase": 1.0},
+		s.connector + "/post":        {"value": 1.0, "increase": 1.0},
 		s.connector + "/create_page": {"value": 1.0, "increase": 1.0},
 	}, toolchangestest.Held(s.connector))
 }
