@@ -1372,3 +1372,28 @@ func (s *CartesiaSuite) TestACleanCloseNamesNoUtterance() {
 		return over
 	}))
 }
+
+func (s *CartesiaSuite) TestADroppedSocketReportsNoFailureBeforeTheUtteranceIsAnnounced() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	s.collect(provider, func(event tts.Event) bool { _, started := event.(tts.SynthesisStarted); return started })
+	// A Synthesize that is still emitting SynthesisStarted has not announced its utterance.
+	provider.mu.Lock()
+	current := provider.active["u1"]
+	current.announced, current.once = make(chan struct{}), sync.Once{}
+	provider.mu.Unlock()
+	defer current.announce()
+
+	s.Require().NoError(conn.NetConn().Close())
+
+	select {
+	case event := <-provider.Events():
+		s.FailNowf("reported too early", "%T", event)
+	case <-time.After(200 * time.Millisecond):
+	}
+	current.announce()
+	s.Equal(map[string]string{"u1": "read"}, s.failedBeforeCompleting(provider, lost))
+}
