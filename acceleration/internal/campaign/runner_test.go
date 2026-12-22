@@ -1113,21 +1113,24 @@ func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBe
 }
 
 func (s *RunnerSuite) TestACampaignWhoseConfigLeavesTheSTTToTheRouterIsRung() {
-	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.hearing(), store.AgentConfig{}),
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.hearing(), store.AgentConfig{}),
 		"the call reached the phone service")
 }
 
 func (s *RunnerSuite) TestACampaignOnASpeechToSpeechModelIsRungWhateverItsSTT() {
 	native := store.AgentConfig{Models: store.AgentModels{STS: "stub/stub-sts", STT: madeUpSTT}}
 
-	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.hearing(), native),
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.hearing(), native),
 		"a speech-to-speech model hears for itself, so the call reached the phone service")
 }
 
 func (s *RunnerSuite) TestACampaignOnADeploymentWithNoTranscriberIsLeftToItsSession() {
-	s.Equal(Dialed{Result: Paused, Reason: "telephony_suspended"}, s.dialedOnSuspendedTelephony(s.sessionsHearingWith(nil), store.AgentConfig{}),
+	s.Equal(reachedThePhone, s.dialedOnSuspendedTelephony(s.sessionsHearingWith(nil), store.AgentConfig{}),
 		"the call reached the phone service")
 }
+
+// reachedThePhone is what dialedOnSuspendedTelephony answers for a call that reached the phone service.
+var reachedThePhone = Dialed{Result: Paused, Reason: "telephony_suspended"}
 
 // dialedOnSuspendedTelephony dials a campaign of config, with sessions from sessions. Telephony is
 // suspended, so a call that reaches the phone service fails before any vendor.
