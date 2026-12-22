@@ -824,6 +824,18 @@ func errForcedDeleteWait(connector string) APIError {
 	return unavailable(fmt.Sprintf("the router could not read all connections of the connector with ID %q in time: try again", quote.Value(connector)))
 }
 
+// deleteEndedConsents deletes the consents of a connector that is deleted, whose grants were revoked, since no revoke
+// could read the definitions after the delete. A delete that fails is logged and the connector's delete goes on.
+func (s *Server) deleteEndedConsents(ctx context.Context, customerID, connectorID string, consents []store.ConnectorAuthorizationAttempt) {
+	for _, consent := range consents {
+		if err := s.store.ConnectorAuthorizationAttempts.Delete(ctx, customerID, consent.ID); err != nil &&
+			!errors.Is(err, store.ErrNoAuthorizationAttempt) {
+			s.logger.WarnContext(ctx, "could not delete a consent of a deleted connector", "connector", connectorID,
+				"attempt", consent.ID, "error", err)
+		}
+	}
+}
+
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
 // it unless forced (store.ConnectorDefinitions.Delete).
 func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRequest) (*struct{}, error) {
@@ -888,14 +900,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 					return nil
 				}
 				revoked = s.revokeGrants(ctx, granted, held, afterConnectorDelete, unstored...)
-				// The consents go with the grants they held, since no revoke could read the definitions after the delete.
-				for _, consent := range consents {
-					if err := s.store.ConnectorAuthorizationAttempts.Delete(ctx, customerID, consent.ID); err != nil &&
-						!errors.Is(err, store.ErrNoAuthorizationAttempt) {
-						s.logger.WarnContext(ctx, "could not delete a consent of a deleted connector", "connector", request.ID,
-							"attempt", consent.ID, "error", err)
-					}
-				}
+				s.deleteEndedConsents(ctx, customerID, request.ID, consents)
 				var cancelDelete context.CancelFunc
 				deleteCtx, cancelDelete = context.WithTimeout(ctx, s.forcedDeleteBudget())
 				defer cancelDelete()
@@ -915,7 +920,27 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 		}
 		err = innerErr
 	} else {
-		deleted, err = s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, false)
+		deleteCtx := ctx
+		if strings.HasPrefix(request.ID, store.CustomPrefix) {
+			// The delete removes the definitions that a revoke reads, and the prune could not revoke the grants that the
+			// consents of the connector's deleted connections hold without them, so the delete revokes them first.
+			if unstored, consents := s.unconfirmedGrantsOf(ctx, customerID, request.ID); len(unstored) > 0 {
+				inUse, useErr := s.store.ConnectorDefinitions.InUse(ctx, customerID, request.ID)
+				if useErr != nil {
+					return nil, useErr
+				}
+				// A delete that its uses refuse revokes nothing.
+				if !inUse {
+					ctx = context.WithoutCancel(ctx)
+					s.revokeGrants(ctx, nil, nil, afterConnectorDelete, unstored...)
+					s.deleteEndedConsents(ctx, customerID, request.ID, consents)
+					var cancelDelete context.CancelFunc
+					deleteCtx, cancelDelete = context.WithTimeout(ctx, s.forcedDeleteBudget())
+					defer cancelDelete()
+				}
+			}
+		}
+		deleted, err = s.store.ConnectorDefinitions.Delete(deleteCtx, customerID, request.ID, false)
 	}
 	if err != nil {
 		// The connections stay, so each one whose grant was just revoked must say so.

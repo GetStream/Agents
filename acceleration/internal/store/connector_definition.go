@@ -714,6 +714,24 @@ func (r *ConnectorDefinitions) Delete(ctx context.Context, customerID, id string
 	return deleted, nil
 }
 
+// InUse says whether an unforced Delete of the customer's connector id would be refused: a live connection of
+// the connector, or a live agent config binding it, exists.
+func (r *ConnectorDefinitions) InUse(ctx context.Context, customerID, id string) (bool, error) {
+	live, err := r.store.global.NewSelect().Model((*ConnectorConnection)(nil)).
+		Where("cc.customer_id = ?", customerID).
+		Where("cc.connector_id = ?", id).
+		Where("cc.deleted_at IS NULL").
+		Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: a connector's live connections: %w", err))
+	}
+	if live {
+		return true, nil
+	}
+	bindings, err := r.BindingUses(ctx, customerID, id, 1)
+	return len(bindings) > 0, err
+}
+
 // BindingUses are the bindings of the customer's live agent configs that name the connector id,
 // a built-in or one of its own, by config name and alias, at most limit of them (0 for all). A
 // forced Delete leaves them in place, so they name a connector that no longer exists.

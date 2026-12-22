@@ -641,6 +641,114 @@ func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorWhoseConsentsCannotBeRead
 	s.Zero(s.connectionsOf(s.client, connector))
 }
 
+// connectorLiveConnections is in the query that asks whether a connector has a live connection, and in no query of the
+// consent reads or revokes before it.
+const connectorLiveConnections = "SELECT EXISTS (SELECT"
+
+// heldOnDeletedConnection is a revoking connector whose one connection was deleted after two sessions' consents held
+// a grant each, and whose configs were deleted too, so nothing keeps an unforced delete of the connector off. It
+// returns the connector, the connection and the length of the fake provider's revoke log.
+func (s *ChatLoginsSuite) heldOnDeletedConnection() (string, string, int) {
+	s.confirmingConsents(true)
+	connector, grant := s.revokingConnector(fakeprovider.PathRevoke)
+	first, _ := s.twoHeldConsents(connector, grant)
+	connection := first["connection_id"].(string)
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
+	s.deleteConfigs()
+	return connector, connection, len(s.provider.Revoked())
+}
+
+// deleteConfigs soft deletes the agent configs of the suite's app, which are what bind its connectors.
+func (s *ChatLoginsSuite) deleteConfigs() {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE agent_configs SET deleted_at = now() WHERE customer_id = ? AND deleted_at IS NULL", s.customerID())
+	s.Require().NoError(err)
+}
+
+// An unforced delete of a custom connector revokes the grant that each consent of its deleted connections held, while
+// the definition the revoke reads is still there, and deletes those consents.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorRevokesTheGrantOfEachConsentOfItsDeletedConnections() {
+	connector, connection, before := s.heldOnDeletedConnection()
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(connection))
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil), "the definition is gone")
+}
+
+// A connector that a binding keeps is not deleted, so its delete revokes nothing and leaves the consents to the prune.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatABindingRefusesRevokesNoHeldGrant() {
+	s.confirmingConsents(true)
+	connector, grant := s.revokingConnector(fakeprovider.PathRevoke)
+	first, _ := s.twoHeldConsents(connector, grant)
+	connection := first["connection_id"].(string)
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
+	before := len(s.provider.Revoked())
+
+	s.Equal(http.StatusConflict, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(2, s.attemptsOn(connection))
+}
+
+// A live connection keeps a connector from being deleted, whatever its own consents hold.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatALiveConnectionRefusesRevokesNoHeldGrant() {
+	s.confirmingConsents(true)
+	connector, grant := s.revokingConnector(fakeprovider.PathRevoke)
+	first, _ := s.twoHeldConsents(connector, grant)
+	s.deleteConfigs()
+	before := len(s.provider.Revoked())
+
+	s.Equal(http.StatusConflict, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(2, s.attemptsOn(first["connection_id"].(string)))
+}
+
+// A connector whose consents hold no grant is deleted with no call to the provider, as before.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsHoldNoGrantRevokesNothing() {
+	s.confirmingConsents(false)
+	connector, grant := s.revokingConnector(fakeprovider.PathRevoke)
+	_, asked := s.askedAt(connector, grant)
+	s.Require().Equal(consentConnected, s.finishedElsewhere(asked).Query().Get("status"))
+	connection := asked["connection_id"].(string)
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
+	s.deleteConfigs()
+	before := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(1, s.attemptsOn(connection), "the consent that held nothing waits for the prune, as before")
+}
+
+// The connector's consents cannot be read, so their grants are not revoked, and the connector is deleted all the same.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorWhoseConsentsCannotBeReadStillDeletesIt() {
+	connector, _, before := s.heldOnDeletedConnection()
+	s.failQueries(consentsOfAConnector)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+}
+
+// The delete cannot tell whether the connector is in use, so it refuses with a 500 before it revokes anything or
+// changes anything.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotReadTheUsesOfTheConnectorChangesNothing() {
+	connector, connection, before := s.heldOnDeletedConnection()
+	s.failFirstQueries(connectorLiveConnections, 1)
+
+	s.Equal(http.StatusInternalServerError, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(2, s.attemptsOn(connection))
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil), "the connector is still there to delete")
+}
+
 // The hourly prune revokes the grant that an expired consent held, then deletes the consent.
 func (s *ChatLoginsSuite) TestThePruneRevokesTheGrantAnExpiredConsentHeld() {
 	_, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
