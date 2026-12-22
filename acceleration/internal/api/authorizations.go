@@ -1187,6 +1187,9 @@ func (s *Server) endConsent(w http.ResponseWriter, r *http.Request, returnTo, co
 	http.Redirect(w, r, destination.String(), http.StatusFound)
 }
 
+// failedConfirmation is how a revoke log names the grant of a confirmation that failed before it was stored.
+const failedConfirmation = "failed_confirmation"
+
 const (
 	consentClientLockLog         = "could not lock the connector's OAuth client for a consent"
 	consentConnectionReadLog     = "could not read the connection a consent finished for"
@@ -1204,7 +1207,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// unstored itself.
 	defer func() {
 		if !ran {
-			s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
+			s.revokeAtProvider(ctx, connection, sealed.heldState(), failedConfirmation)
 		}
 	}()
 	ref := core.ConnectionRef{CustomerID: row.CustomerID, ConnectionID: row.ConnectionID}
@@ -1381,7 +1384,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 			asserted, err = s.store.Users.GetEmail(ctx, connection.CustomerID, connection.OwnerID)
 			if err != nil {
 				s.logger.Error("could not read the email a consent is checked against", "connection", row.ConnectionID, "error", err)
-				s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
+				s.revokeAtProvider(ctx, connection, sealed.heldState(), failedConfirmation)
 				return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 			}
 		}
@@ -1538,7 +1541,7 @@ func (s *Server) dropUsedConsents(ctx context.Context, connection store.Connecto
 		return
 	}
 	for _, row := range used {
-		s.revokeAtProvider(ctx, connection, s.unconfirmedGrant(ctx, row), "connection_delete")
+		s.revokeAtProvider(ctx, connection, s.unconfirmedGrant(ctx, row), afterConnectionDelete)
 		if err := attempts.Delete(ctx, row.CustomerID, row.ID); err != nil && !errors.Is(err, store.ErrNoAuthorizationAttempt) {
 			s.logger.WarnContext(ctx, "could not delete a consent of a deleted connection", "connection", connection.ID,
 				"attempt", row.ID, "error", err)

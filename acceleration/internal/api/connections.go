@@ -481,6 +481,9 @@ func (s *Server) getConnection(ctx context.Context, request *connectionRequest) 
 // revoking its tokens because an unavailable key blocked reading them before the callback ran.
 const deleteTokenReadWarnLog = "could not read a connection's tokens before its delete"
 
+// afterConnectionDelete is how a revoke log names a grant that a connection's delete ended.
+const afterConnectionDelete = "connection_delete"
+
 // errConnectionDeleted tells pgsealed to skip stale-key rewraps and data-key reseals after
 // deleteConnection removes the row inside the credentials callback.
 var errConnectionDeleted = errors.New("api: connection deleted")
@@ -543,7 +546,7 @@ func (s *Server) deleteConnection(ctx context.Context, request *deleteConnection
 		ID: connection.ID, ConnectorID: connection.ConnectorID, OwnerType: connection.OwnerType,
 		HadGrant: len(connection.CredentialsSealed) > 0 || held.Credentials.Scheme != "",
 	}, core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, held.Credentials)})
-	s.revokeAtProvider(ctx, connection, held, "connection_delete")
+	s.revokeAtProvider(ctx, connection, held, afterConnectionDelete)
 	s.dropUsedConsents(ctx, connection)
 	return nil, nil
 }

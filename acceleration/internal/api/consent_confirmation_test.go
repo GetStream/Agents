@@ -24,6 +24,9 @@ import (
 // With require_consent_confirmation in the app policy, a consent that a session begins with a
 // native app or loopback return_url keeps its grant until the session's own client confirms it.
 
+// heldGrantRevoked is what the fake provider was sent when a held grant is revoked once: its refresh token.
+var heldGrantRevoked = []string{"refresh_token"}
+
 // loopbackReturnURL is a CLI's local page, which the tests list without a port.
 const loopbackReturnURL = "http://127.0.0.1:8080/done?from=cli"
 
@@ -338,7 +341,7 @@ func (s *ChatLoginsSuite) TestAHeldGrantThatAConfirmationCannotStoreIsRevoked() 
 
 	s.Equal(consentFailed, s.confirm(events, asked["authorization_id"].(string), code)["status"])
 
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "the held grant is revoked once")
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
 }
 
@@ -364,7 +367,7 @@ identity: [sub]
 
 	s.Equal(consentFailed, s.confirm(events, asked["authorization_id"].(string), code)["status"])
 
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:])
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 }
 
 // A confirmed grant is stored, and nothing revokes it.
@@ -392,7 +395,7 @@ func (s *ChatLoginsSuite) TestAHeldGrantWhoseConnectionIsDeletedDuringTheConfirm
 
 	s.Equal(consentFailed, s.confirm(events, asked["authorization_id"].(string), code)["status"])
 
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "the held grant is revoked once")
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 }
 
 // A confirmation that comes after the consent expired deletes it at once, and revokes the grant it held.
@@ -404,7 +407,7 @@ func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredRevokesTheHeldG
 
 	s.Equal(refusedConfirmation, s.confirm(events, id, code))
 
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:])
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
 }
 
@@ -417,7 +420,7 @@ func (s *ChatLoginsSuite) TestDeletingAConnectionRevokesTheGrantItsConsentHeld()
 	s.Require().Equal(http.StatusNoContent,
 		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
 
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "only the held grant: the connection stored none")
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:], "only the held grant: the connection stored none")
 	s.Zero(s.attemptsOn(connection))
 }
 
@@ -430,7 +433,7 @@ func (s *ChatLoginsSuite) TestThePruneRevokesTheGrantAnExpiredConsentHeld() {
 	_, err := s.router.PruneExpiredConsents(context.Background())
 
 	s.Require().NoError(err)
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:])
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
 }
 
