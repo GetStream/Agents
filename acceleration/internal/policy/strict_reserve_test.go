@@ -491,11 +491,8 @@ func (s *PolicySuite) TestACheckOnlyReservationDoesNotWaitForTheCheckOfAnother()
 	settled := newID()
 	s.Require().NoError(a.Reserve(s.owner(), settled, 100_000, time.Minute))
 	a.Settle(s.owner(), settled, 100_000)
-	proxyA.held.Store(true)
+	s.holdTurn(a, proxyA)
 	defer proxyA.held.Store(false)
-	checked := newID()
-	go func() { _ = a.Reserve(s.owner(), checked, 100_000, time.Minute) }()
-	s.eventually(func() bool { return checking(a.Enforcer, checked) }, time.Second, time.Millisecond)
 
 	s.NoError(a.Reserve(s.owner(), settled, 100_000, time.Minute), "a recorded id holds nothing new, so memory answers it")
 }
@@ -523,10 +520,8 @@ func (s *PolicySuite) TestAReservationOnAStoppedEnforcerIsRefusedAsUnchecked() {
 
 func (s *PolicySuite) TestAReservationWaitingForItsTurnIsRefusedWhenTheEnforcerStops() {
 	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
-	proxyA.held.Store(true)
+	s.holdTurn(a, proxyA)
 	defer proxyA.held.Store(false)
-	go func() { _ = a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
-	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 0 && checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
 	answered := make(chan error, 1)
 	started := time.Now()
 	go func() { answered <- a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
@@ -540,10 +535,8 @@ func (s *PolicySuite) TestAReservationWaitingForItsTurnIsRefusedWhenTheEnforcerS
 
 func (s *PolicySuite) TestAReservationWaitingForItsTurnIsAnsweredWithinOneBound() {
 	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
-	proxyA.held.Store(true)
+	s.holdTurn(a, proxyA)
 	defer proxyA.held.Store(false)
-	go func() { _ = a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
-	s.eventually(func() bool { return checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
 
 	started := time.Now()
 	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
@@ -551,6 +544,73 @@ func (s *PolicySuite) TestAReservationWaitingForItsTurnIsAnsweredWithinOneBound(
 	s.ErrorIs(refused, ErrSpendCheckUnavailable)
 	s.Less(time.Since(started), reserveTimeout+reserveTimeout/2, "the wait for the turn is inside the bound")
 	s.Zero(waiting(a.Enforcer, s.org), "and it no longer waits")
+}
+
+// holdTurn starts a reservation of a new id on router a whose check Redis does not answer while
+// proxyA is held, so it keeps the organization's turn on a.
+func (s *PolicySuite) holdTurn(a *reading, proxyA *redisProxy) {
+	proxyA.held.Store(true)
+	go func() { _ = a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
+	s.eventually(func() bool { return checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
+}
+
+func (s *PolicySuite) TestARenewalWaitingForItsTurnWhileItsHoldIsSettledOnlyChecks() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	s.holdTurn(a, proxyA)
+	renewed := make(chan error, 1)
+	go func() { renewed <- a.Reserve(s.owner(), lease, 300_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
+
+	a.Settle(s.owner(), lease, 200_000)
+	proxyA.held.Store(false)
+
+	s.NoError(<-renewed)
+	s.eventually(func() bool { return !checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
+	s.EqualValues(200_000+100_000, pending(a.Enforcer, s.org), "the settled cost and the other check's hold, and nothing new")
+}
+
+func (s *PolicySuite) TestARenewalWaitingForItsTurnWhileItsHoldIsReleasedReservesAnew() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	s.holdTurn(a, proxyA)
+	renewed := make(chan error, 1)
+	go func() { renewed <- a.Reserve(s.owner(), lease, 300_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
+
+	a.Release(lease)
+	proxyA.held.Store(false)
+
+	s.NoError(<-renewed)
+	s.eventually(func() bool { return !checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
+	s.EqualValues(300_000+100_000, pending(a.Enforcer, s.org), "the renewal and the other check's hold")
+	s.Equal("300000", s.sharedField(a.Enforcer, lease), "written by its own check")
+}
+
+func (s *PolicySuite) TestAReservationMemoryRefusesIsNotQueuedBehindAnotherCheck() {
+	a, b, proxyA := s.unfundedPair(1_000_000)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	s.eventually(func() bool { return remoteHeld(a.Enforcer, s.org) == 600_000 }, 2*time.Second, 5*time.Millisecond)
+	s.holdTurn(a, proxyA)
+	defer proxyA.held.Store(false)
+
+	s.ErrorIs(a.Reserve(s.owner(), newID(), 400_000, time.Minute), ErrNoCredits, "0.60 there and 0.10 here leave 0.30, and memory says so at once")
+}
+
+func (s *PolicySuite) TestATurnIsForgottenOnceNoReservationWantsIt() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	s.holdTurn(a, proxyA)
+	s.Require().ErrorIs(a.Reserve(s.owner(), newID(), 100_000, time.Minute), ErrSpendCheckUnavailable, "this one gives up waiting")
+
+	proxyA.held.Store(false)
+
+	s.eventually(func() bool {
+		a.money.mu.Lock()
+		defer a.money.mu.Unlock()
+		return len(a.money.turns) == 0
+	}, time.Second, time.Millisecond, "neither the one that held the turn nor the one that gave up leaves it behind")
 }
 
 func (s *PolicySuite) TestTheWaitForAPassAndTheScriptShareOneBound() {
