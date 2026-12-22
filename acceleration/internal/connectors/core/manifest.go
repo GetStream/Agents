@@ -759,6 +759,9 @@ var (
 	revokeTokens = []string{RevokeTokenAccess}
 )
 
+// namedTwice is what Validate says about a name that a list holds twice.
+const namedTwice = "%q is named twice"
+
 var (
 	identifier  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	hookName    = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
@@ -1192,7 +1195,7 @@ func (m Manifest) problems() error {
 				fail(field+".name", "is required")
 			}
 			if named[tool.Name] {
-				fail(field+".name", "%q is named twice", tool.Name)
+				fail(field+".name", namedTwice, tool.Name)
 			}
 			named[tool.Name] = true
 			if len(tool.NeedsScopes) == 0 && len(tool.ApprovedDigests) == 0 {
@@ -1205,7 +1208,7 @@ func (m Manifest) problems() error {
 					fail(field, "%q is not a SHA-256 in lowercase hex", digest)
 				}
 				if approved[digest] {
-					fail(field, "%q is named twice", digest)
+					fail(field, namedTwice, digest)
 				}
 				approved[digest] = true
 			}
@@ -1230,7 +1233,7 @@ func (m Manifest) problems() error {
 				fail(field, "%q is not a capture of the manifest", capture)
 			}
 			if masked[capture] {
-				fail(field, "%q is named twice", capture)
+				fail(field, namedTwice, capture)
 			}
 			masked[capture] = true
 		}
@@ -1241,7 +1244,7 @@ func (m Manifest) problems() error {
 				fail(field, "is empty")
 			}
 			if readOnly[tool] {
-				fail(field, "%q is named twice", tool)
+				fail(field, namedTwice, tool)
 			}
 			readOnly[tool] = true
 		}
