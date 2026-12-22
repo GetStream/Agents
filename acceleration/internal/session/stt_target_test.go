@@ -13,7 +13,10 @@ import (
 const madeUpSTT = "live-chat-stt"
 
 // recordingSTT is a model that serves recordings only, when the suite hears recordings.
-const recordingSTT = "stub/stub-batch"
+const (
+	recordingModel = "stub-batch"
+	recordingSTT   = "stub/" + recordingModel
+)
 
 // voiceOn is a voice session on a call whose transcriber is stt.
 func voiceOn(stt string) Spec {
@@ -78,7 +81,7 @@ func (s *SessionSuite) TestAVoiceSessionPinnedToABatchTranscriberIsRefusedBefore
 
 	_, err := s.manager.Create(s.ctx, voiceOn(recordingSTT))
 
-	s.EqualError(err, `the stt model of the session cannot start: the model "stub/stub-batch" is a batch model for `+
+	s.EqualError(err, `the stt model of the session cannot start: the model "`+recordingSTT+`" is a batch model for `+
 		`recordings: for a live call, use "stub/stub-model"`)
 	s.ErrorIs(err, routing.ErrRequest, "the caller's to change")
 	_, unknown := errors.AsType[*agent.UnknownSTTError](err)

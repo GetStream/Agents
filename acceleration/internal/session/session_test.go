@@ -666,7 +666,7 @@ func (s *SessionSuite) manages() {
 	}
 	if s.hearsRecordings {
 		hearing.Providers = append(hearing.Providers,
-			routing.ProviderConfig{Provider: "stub", Model: "stub-batch", Languages: []string{"en"}})
+			routing.ProviderConfig{Provider: "stub", Model: recordingModel, Languages: []string{"en"}})
 	}
 	transcriber, err := sttrouter.New(sttrouter.Options{
 		Config: hearing, Registry: transcription, Logger: logger,

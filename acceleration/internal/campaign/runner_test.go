@@ -1058,14 +1058,17 @@ func (s *RunnerSuite) TestACampaignWhoseSessionCouldNotOpenPausesBeforeRinging()
 const madeUpSTT = "live-chat-stt"
 
 // recordingSTT is a model of the deployment that serves recordings only.
-const recordingSTT = "stub/recorded"
+const (
+	recordingModel = "recorded"
+	recordingSTT   = "stub/" + recordingModel
+)
 
 // hearing is a session manager whose stt router routes one live model, a model of recordings only
 // and the shortcut a session defaults to, for the dialer's check before it rings. It joins no call.
 func (s *RunnerSuite) hearing() *session.Manager {
 	hearing := liveModels()
 	hearing.Providers = append(hearing.Providers,
-		routing.ProviderConfig{Provider: "stub", Model: "recorded", Languages: []string{"en"}})
+		routing.ProviderConfig{Provider: "stub", Model: recordingModel, Languages: []string{"en"}})
 	transcriber, err := sttrouter.New(sttrouter.Options{Config: hearing, Registry: sttrouter.NewRegistry(),
 		Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
