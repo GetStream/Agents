@@ -933,7 +933,7 @@ func (s *StoreSuite) TestARouterWaitingToMigrateDoesNotHoldUpTheOneMigrating() {
 	_, err = holder.ExecContext(s.ctx, "SELECT pg_advisory_lock(($1)::bigint)", routerMigrateLockKey)
 	s.Require().NoError(err)
 	unlock := sync.OnceFunc(func() {
-		_, err := holder.ExecContext(s.ctx, "SELECT pg_advisory_unlock(($1)::bigint)", routerMigrateLockKey)
+		_, err := holder.ExecContext(s.ctx, advisoryUnlockSQL, routerMigrateLockKey)
 		s.Require().NoError(err)
 	})
 	defer unlock()
@@ -1106,12 +1106,12 @@ WHERE locktype = 'advisory' AND granted
 
 	var otherFree bool
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
-		"SELECT pg_try_advisory_xact_lock((?)::bigint)", AdvisoryLockKey(9001, "alpha\x00o", "ne")).Scan(&otherFree))
+		advisoryTryXactLockSQL, AdvisoryLockKey(9001, "alpha\x00o", "ne")).Scan(&otherFree))
 	s.True(otherFree, "shifted part boundary does not collide")
 
 	var otherSeedFree bool
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
-		"SELECT pg_try_advisory_xact_lock((?)::bigint)", AdvisoryLockKey(0, "alpha", "one")).Scan(&otherSeedFree))
+		advisoryTryXactLockSQL, AdvisoryLockKey(0, "alpha", "one")).Scan(&otherSeedFree))
 	s.True(otherSeedFree, "different seed does not collide")
 
 	s.Require().NoError(tx.Rollback())
@@ -1119,8 +1119,7 @@ WHERE locktype = 'advisory' AND granted
 	holder, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	defer func() { _ = holder.Rollback() }()
-	_, err = holder.ExecContext(s.ctx, "SELECT pg_advisory_xact_lock((?)::bigint)", first)
-	s.Require().NoError(err)
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, holder, first))
 
 	done := make(chan error, 1)
 	go func() {
@@ -1128,19 +1127,11 @@ WHERE locktype = 'advisory' AND granted
 			return lockAllUntilCommit(ctx, waitTx, []int64{second, first, second})
 		})
 	}()
-	s.Require().Eventually(func() bool {
-		var waiting bool
-		err := s.store.GlobalDB().QueryRowContext(s.ctx, `
-SELECT EXISTS (SELECT 1 FROM pg_locks
-WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-  AND ((classid::bigint << 32) | objid::bigint) = (?)::bigint)`, first).Scan(&waiting)
-		return err == nil && waiting
-	}, 5*time.Second, 10*time.Millisecond)
+	s.waitForAdvisoryLock(s.store.GlobalDB(), first)
 
 	var secondFree bool
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
-		"SELECT pg_try_advisory_xact_lock((?)::bigint)", second).Scan(&secondFree))
+		advisoryTryXactLockSQL, second).Scan(&secondFree))
 	s.True(secondFree, "lockAllUntilCommit acquires smaller hashed key before larger")
 
 	s.Require().NoError(holder.Rollback())
