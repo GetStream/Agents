@@ -340,8 +340,7 @@ func (s *Server) deleteUserConnections(ctx context.Context, request *deleteUserC
 		// The delete removed the user's consents, so a grant one held for the user to confirm can never be stored.
 		for _, consent := range connection.Consents {
 			unstored = append(unstored, unstoredGrant{held: s.unconfirmedGrant(context.WithoutCancel(ctx), consent),
-				connection: store.ConnectorConnection{ID: connection.ID, CustomerID: customerID, ConnectorID: connection.ConnectorID,
-					AuthScheme: connection.AuthScheme, Inputs: connection.Inputs}})
+				connection: connection.Connection(customerID)})
 		}
 		if s.connectorTransports != nil {
 			s.connectorTransports.Close(core.ConnectionRef{CustomerID: customerID, ConnectionID: connection.ID})

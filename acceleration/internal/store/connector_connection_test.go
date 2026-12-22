@@ -757,6 +757,22 @@ func (s *ShardedStoreSuite) TestDeletingAUsersConnectionsDeletesTheirInvocations
 	}
 }
 
+// The connection a user delete hands back for a revoke has the id, connector, scheme and inputs it was stored with,
+// and the customer that the caller names.
+func (s *StoreSuite) TestADeletedConnectionHandsBackWhatItsRevokeReads() {
+	alices := s.connection("acme-app", func(connection *ConnectorConnection) {
+		userOwned("alice")(connection)
+		connection.Inputs = map[string]string{"region": "eu", "tenant": "north"}
+	})
+
+	deleted, err := s.store.ConnectorConnections.DeleteUser(s.ctx, "acme-app", "alice")
+
+	s.Require().NoError(err)
+	s.Require().Len(deleted, 1)
+	s.Equal(ConnectorConnection{ID: alices.ID, CustomerID: "acme-app", ConnectorID: "acme", AuthScheme: "test_key",
+		Inputs: map[string]string{"region": "eu", "tenant": "north"}}, deleted[0].Connection("acme-app"))
+}
+
 // TestDeletingAUsersConnectionsDeletesTheirEventSubscriptions: the subscriptions' sealed secrets and
 // callback tokens go with the connections; another user's, the app's and another customer's stay.
 func (s *StoreSuite) TestDeletingAUsersConnectionsDeletesTheirEventSubscriptions() {

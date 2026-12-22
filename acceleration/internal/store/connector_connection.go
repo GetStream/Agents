@@ -476,6 +476,12 @@ type DeletedConnection struct {
 	Consents   []ConnectorAuthorizationAttempt
 }
 
+// Connection is the removed connection with the fields that revoking a grant at its provider reads, as DeleteUser
+// found them, for the customer that owned it.
+func (c DeletedConnection) Connection(customerID string) ConnectorConnection {
+	return ConnectorConnection{ID: c.ID, CustomerID: customerID, ConnectorID: c.ConnectorID, AuthScheme: c.AuthScheme, Inputs: c.Inputs}
+}
+
 // connectionsArgs are a ShardJobDeleteInvocations job's: the connections deleted.
 type connectionsArgs struct {
 	Connections []string `json:"connections"`
