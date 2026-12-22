@@ -1934,6 +1934,7 @@ func (s *AgentSuite) TestASpokenInterruptionLeavesAToolRunningUntilTheModelDrops
 		s.eventually(func() bool { return s.spokenText("stopped that") }, "the withdrawal was not answered")
 		s.never(func() bool { return countOf[Responded](s.reported()) > 2 },
 			"a dropped tool still earned a reply of its own")
+		s.False(s.inHistory(fmt.Sprintf(lateResult, "lookup_order", "call-1")), "the result of a dropped tool was kept")
 	})
 }
 
