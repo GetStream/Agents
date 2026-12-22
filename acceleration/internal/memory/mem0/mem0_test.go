@@ -158,6 +158,15 @@ func (s *Mem0Suite) TestRecallReturnsWhatIsKnownMostRelevantFirst() {
 	s.Equal(memory.Billed{Requests: 1}, recalled.Billed, "a search is one retrieval request")
 }
 
+func (s *Mem0Suite) TestAMemoryStoredWithCardDataIsRecalledWithout() {
+	s.platform.respond = `{"results":[{"id":"m1","memory":"Pays with card 4111 1111 1111 1111, expiry 09/29","score":0.9}]}`
+
+	recalled, err := s.store.Recall(s.ctx, memory.Query{Scope: s.scope, Text: "how do they pay"})
+	s.Require().NoError(err)
+
+	s.Equal([]memory.Memory{{ID: "m1", Text: "Pays with card [card number removed], expiry [expiry removed]", Score: 0.9}}, recalled.Memories)
+}
+
 func (s *Mem0Suite) TestJoiningWithoutAQuestionUsesANonemptyRecallQuery() {
 	s.platform.respond = `{"results":[{"id":"app","memory":"Building a social network for cats"}]}`
 	for _, question := range []string{"", " \n "} {
@@ -374,6 +383,16 @@ func (s *Mem0Suite) TestListingAUserReadsOnePageOfTheirMemories() {
 	s.True(rewritten.Equal(kept.UpdatedAt), "updated at %s", kept.UpdatedAt)
 	s.True(listed.More, "mem0 named a next page")
 	s.EqualValues(1, listed.Requests)
+}
+
+func (s *Mem0Suite) TestAMemoryStoredWithCardDataIsListedWithout() {
+	s.platform.respond = `{"results":[{"id":"m1","memory":"Pays with card 4111 1111 1111 1111, CVC 737","user_id":"alice"}],"next":null}`
+
+	listed, err := s.store.List(s.ctx, "acme", memory.Of{UserID: "alice"}, memory.Page{Number: 1, Size: 10})
+	s.Require().NoError(err)
+
+	s.Require().Len(listed.Memories, 1)
+	s.Equal("Pays with card [card number removed], CVC [code removed]", listed.Memories[0].Text)
 }
 
 func (s *Mem0Suite) TestListingAUsersMemoriesOfOneSessionFiltersOnBoth() {
