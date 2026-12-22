@@ -22,7 +22,7 @@ const (
 )
 
 const (
-	noAgent     = "no agent joined the call; ending it"
+	noAgent     = "only one phone is in the call; ending it"
 	phoneGone   = "the phone left the call before the agent check"
 	someoneElse = "someone besides the phone is in the call"
 	notListed   = "could not ask Stream who is in the call; the call continues"
@@ -231,13 +231,7 @@ func (s *MeteringSuite) TestACallThatArrivedWithItsCallerIsNotChecked() {
 // The setting reaches a real timer: a service built from its options, with no test timer, ends
 // an empty call.
 func (s *MeteringSuite) TestTheWaitSetInTheOptionsEndsAnEmptyCall() {
-	service, err := NewService(ServiceOptions{
-		Registry: s.service.registry, Store: s.store, Recorder: s.recorder, Now: s.clock.now,
-		Apps: s.service.apps, Gate: s.service.gate, Logger: s.service.logger,
-		AgentJoinTimeout: 20 * time.Millisecond,
-	})
-	s.Require().NoError(err)
-	s.service = service
+	s.service = s.anotherRouter(20 * time.Millisecond)
 	placed := s.place()
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID, chattest.Participant{UserID: person, UserSessionID: personSession})
 
@@ -251,13 +245,7 @@ func (s *MeteringSuite) TestAWaitOfZeroInTheConfigEndsNoCall() {
 	s.T().Setenv("ROUTER_PHONE_AGENT_JOIN_TIMEOUT", "0")
 	settings, _, err := config.Load("")
 	s.Require().NoError(err)
-	service, err := NewService(ServiceOptions{
-		Registry: s.service.registry, Store: s.store, Recorder: s.recorder, Now: s.clock.now,
-		Apps: s.service.apps, Gate: s.service.gate, Logger: s.service.logger,
-		AgentJoinTimeout: settings.Phone.AgentJoinTimeout,
-	})
-	s.Require().NoError(err)
-	s.service = service
+	s.service = s.anotherRouter(settings.Phone.AgentJoinTimeout)
 	// A wait that ends at once, so a check that runs ends the call inside neverEnded's window,
 	// whatever timeout the service took.
 	done := make(chan time.Time)

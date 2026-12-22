@@ -25,7 +25,7 @@ const (
 	transferredNumber  = "+15125550124"
 	transferred        = "sip-" + transferredNumber
 	transferredSession = "human-1"
-	// The person of a second transfer.
+	// The person whom a second transfer calls.
 	secondNumber  = "+15125550126"
 	secondSession = "human-2"
 	// The caller of a call that arrived.
@@ -33,11 +33,13 @@ const (
 	callerSession = "caller-1"
 )
 
-// The agent, the caller and the person of a second transfer, as Stream lists them in a call.
+// The transferred person, the agent, the caller and the person whom a second transfer calls, as Stream
+// lists them in a call.
 var (
-	callerIn = chattest.Participant{UserID: "sip-" + callerNumber, UserSessionID: callerSession}
-	agentIn  = chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"}
-	secondIn = chattest.Participant{UserID: "sip-" + secondNumber, UserSessionID: secondSession}
+	transferredIn = chattest.Participant{UserID: transferred, UserSessionID: transferredSession}
+	callerIn      = chattest.Participant{UserID: "sip-" + callerNumber, UserSessionID: callerSession}
+	agentIn       = chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session"}
+	secondIn      = chattest.Participant{UserID: "sip-" + secondNumber, UserSessionID: secondSession}
 )
 
 // cold returns a placed call after a cold transfer: the agent has left, and the person who
@@ -248,41 +250,88 @@ func (s *MeteringSuite) TestACallEndsWhenThePersonOfATransfersLeaveComesBeforeTh
 	s.True(s.endedAtStream(placed.CallType, placed.CallID))
 }
 
-// otherLeft is anybody but a phone leaving a call, as the participant event says.
+// otherLeft reports that somebody who is not a phone left the call, as the participant hook does.
 func (s *MeteringSuite) otherLeft(callType, callID string) {
 	s.Require().NoError(s.service.OtherLeft(s.ctx, everyApp, callType, callID))
 }
 
-// agentLeavesLast is a call after a transfer whose caller hung up first and whose agent left
-// next. Only the person of the transfer is in it, and the check of the agent's leave is waiting.
-func (s *MeteringSuite) agentLeavesLast() (Placed, chan<- time.Time) {
-	placed := s.cold()
-	waits := s.agentWaits()
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
-		agentIn)
-	s.left(placed.CallType, placed.CallID, personSession)
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
-	s.otherLeft(placed.CallType, placed.CallID)
-	return placed, waits
+// waitsInOrder turns the agent check on and gives each wait of service a timer of its own, in the order
+// the waits start. A wait that starts shows that the look before it is over.
+func (s *MeteringSuite) waitsInOrder(service *Service) <-chan chan time.Time {
+	waits := make(chan chan time.Time, 300)
+	service.agentJoinTimeout = 10 * time.Second
+	service.agentWait = func(time.Duration) <-chan time.Time {
+		wait := make(chan time.Time, 1)
+		waits <- wait
+		return wait
+	}
+	return waits
 }
 
-func (s *MeteringSuite) TestTheCallEndsWhenItsAgentLeavesLastAfterATransfer() {
-	placed, waits := s.agentLeavesLast()
+// nextWait returns the next wait that starts, and fails when none does.
+func (s *MeteringSuite) nextWait(waits <-chan chan time.Time) chan<- time.Time {
+	select {
+	case wait := <-waits:
+		return wait
+	case <-time.After(5 * time.Second):
+		s.FailNow("no agent check is waiting")
+		return nil
+	}
+}
 
-	s.notEnded(placed.CallType, placed.CallID)
-	s.waitEnds(waits)
+// looks ends the next wait of a check, and returns when the look after it is over and the check waits
+// again. The call has not ended then.
+func (s *MeteringSuite) looks(placed Placed, wait chan<- time.Time, waits <-chan chan time.Time) chan<- time.Time {
+	wait <- time.Now()
+	next := s.nextWait(waits)
+	s.False(s.endedAtStream(placed.CallType, placed.CallID))
+	return next
+}
 
+// endsAfter checks that the call ends when wait does.
+func (s *MeteringSuite) endsAfter(placed Placed, wait chan<- time.Time) {
+	s.False(s.endedAtStream(placed.CallType, placed.CallID))
+	wait <- time.Now()
 	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
 }
 
-// keptByAJoin checks that a call whose agent left last goes on when other joins within the wait.
+// listed sets who is in the call at Stream.
+func (s *MeteringSuite) listed(placed Placed, participants ...chattest.Participant) {
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID, participants...)
+}
+
+// afterTransfer makes a transferred call that the caller left. The transferred person and the agent
+// are in it, and no check has started.
+func (s *MeteringSuite) afterTransfer() Placed {
+	placed := s.cold()
+	s.listed(placed, transferredIn, agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	return placed
+}
+
+// agentLeavesLast is afterTransfer whose agent leaves next. Only the transferred person remains, and
+// the returned wait is the first one of the check for the agent's leave.
+func (s *MeteringSuite) agentLeavesLast() (Placed, chan<- time.Time, <-chan chan time.Time) {
+	placed := s.afterTransfer()
+	waits := s.waitsInOrder(s.service)
+	s.listed(placed, transferredIn)
+	s.otherLeft(placed.CallType, placed.CallID)
+	return placed, s.nextWait(waits), waits
+}
+
+func (s *MeteringSuite) TestTheCallEndsWhenItsAgentLeavesLastAfterATransfer() {
+	placed, wait, waits := s.agentLeavesLast()
+
+	s.endsAfter(placed, s.looks(placed, wait, waits))
+
+	s.Equal(1, s.logs.count("INFO", noAgent))
+}
+
+// keptByAJoin checks that the call continues when other joins during the wait after the agent left.
 func (s *MeteringSuite) keptByAJoin(other chattest.Participant) {
-	placed, waits := s.agentLeavesLast()
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession}, other)
-	s.waitEnds(waits)
+	placed, wait, _ := s.agentLeavesLast()
+	s.listed(placed, transferredIn, other)
+	wait <- time.Now()
 
 	s.checked("DEBUG", someoneElse)
 	s.False(s.endedAtStream(placed.CallType, placed.CallID))
@@ -295,6 +344,301 @@ func (s *MeteringSuite) TestAnAgentThatReconnectsWithinTheWaitKeepsTheCall() {
 
 func (s *MeteringSuite) TestAnAppUserWhoJoinsWithinTheWaitKeepsTheCall() {
 	s.keptByAJoin(chattest.Participant{UserID: "user-42", UserSessionID: "user-session"})
+}
+
+func (s *MeteringSuite) TestAnAgentThatReconnectsAfterTheFirstLookKeepsTheCall() {
+	placed, wait, waits := s.agentLeavesLast()
+	wait = s.looks(placed, wait, waits)
+	s.listed(placed, transferredIn, agentIn)
+	wait <- time.Now()
+
+	s.checked("DEBUG", someoneElse)
+	s.False(s.endedAtStream(placed.CallType, placed.CallID))
+}
+
+// The agent came back after the first look and left again, so it gets a whole wait again.
+func (s *MeteringSuite) TestAnAgentThatLeavesAgainStartsTheCheckOver() {
+	placed, wait, waits := s.agentLeavesLast()
+	s.looks(placed, wait, waits)
+
+	s.otherLeft(placed.CallType, placed.CallID)
+
+	s.endsAfter(placed, s.looks(placed, s.nextWait(waits), waits))
+}
+
+// The caller leaves first, and its check waits already when the agent leaves.
+func (s *MeteringSuite) TestTheCheckOfAnEarlierLeaveDoesNotShortenTheAgentsWait() {
+	placed := s.cold()
+	waits := s.waitsInOrder(s.service)
+	s.listed(placed, transferredIn, agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	callers := s.nextWait(waits)
+	s.listed(placed, transferredIn)
+	s.otherLeft(placed.CallType, placed.CallID)
+	agents := s.nextWait(waits)
+
+	callers <- time.Now()
+	s.notEnded(placed.CallType, placed.CallID)
+
+	s.endsAfter(placed, s.looks(placed, agents, waits))
+}
+
+// anotherRouter is a phone service of another process, on the same database and Stream app.
+func (s *MeteringSuite) anotherRouter(wait time.Duration) *Service {
+	service, err := NewService(ServiceOptions{
+		Registry: s.service.registry, Store: s.store, Recorder: s.recorder, Now: s.clock.now,
+		Apps: s.service.apps, Gate: s.service.gate, Logger: s.service.logger, AgentJoinTimeout: wait,
+	})
+	s.Require().NoError(err)
+	return service
+}
+
+// The caller's leave reaches one router and the agent's leave another. The first look of the caller's
+// router comes right after the agent left, so it must not end the call.
+func (s *MeteringSuite) TestTheAgentHasItsWaitWhenAnotherRouterSawTheCallerLeave() {
+	placed := s.cold()
+	other := s.anotherRouter(0)
+	callersWaits, agentsWaits := s.waitsInOrder(s.service), s.waitsInOrder(other)
+	s.listed(placed, transferredIn, agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	s.listed(placed, transferredIn)
+	s.Require().NoError(other.OtherLeft(s.ctx, everyApp, placed.CallType, placed.CallID))
+
+	callers := s.looks(placed, s.nextWait(callersWaits), callersWaits)
+	agents := s.looks(placed, s.nextWait(agentsWaits), agentsWaits)
+	s.endsAfter(placed, callers)
+	agents <- time.Now()
+
+	s.Eventually(func() bool { return s.logs.count("INFO", noAgent) == 2 }, 5*time.Second, 10*time.Millisecond)
+	s.Zero(s.logs.count("WARN", ""), "the second end of a call is no failure")
+}
+
+// ringsAndEnds checks that a check goes on while a phone dialled now can ring, asks Stream nothing in
+// that time, and ends the call after two looks once the phone cannot ring any more.
+func (s *MeteringSuite) ringsAndEnds(placed Placed, wait chan<- time.Time, waits <-chan chan time.Time) {
+	asked := s.asked(placed.CallID)
+	wait = s.looks(placed, wait, waits)
+	wait = s.looks(placed, wait, waits)
+	s.clock.advance(2*time.Minute - time.Second)
+	wait = s.looks(placed, wait, waits)
+	s.Equal(asked, s.asked(placed.CallID))
+
+	s.clock.advance(time.Second)
+	s.endsAfter(placed, s.looks(placed, wait, waits))
+}
+
+func (s *MeteringSuite) TestAPhoneDialledAfterTheAgentLeftKeepsTheCallWhileItRings() {
+	placed, wait, waits := s.agentLeavesLast()
+	s.transfer(placed.CallID, secondNumber)
+
+	s.ringsAndEnds(placed, wait, waits)
+}
+
+func (s *MeteringSuite) TestAPhoneDialledAfterTheFirstLookKeepsTheCallWhileItRings() {
+	placed, wait, waits := s.agentLeavesLast()
+	wait = s.looks(placed, wait, waits)
+	s.transfer(placed.CallID, secondNumber)
+
+	s.ringsAndEnds(placed, wait, waits)
+}
+
+// The caller hangs up, and the agent dials a second person and leaves while that phone rings.
+func (s *MeteringSuite) TestAPhoneTheAgentDialledBeforeItLeftKeepsTheCallWhileItRings() {
+	placed := s.cold()
+	waits := s.waitsInOrder(s.service)
+	s.listed(placed, transferredIn, agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	s.nextWait(waits)
+	s.transfer(placed.CallID, secondNumber)
+	s.listed(placed, transferredIn)
+	s.otherLeft(placed.CallType, placed.CallID)
+
+	s.ringsAndEnds(placed, s.nextWait(waits), waits)
+}
+
+func (s *MeteringSuite) TestAPersonWhoAnswersDuringTheCheckKeepsTheCall() {
+	placed, wait, waits := s.agentLeavesLast()
+	s.transfer(placed.CallID, secondNumber)
+	wait = s.looks(placed, wait, waits)
+	// The check of an answered call is off, so only the check of the leave asks Stream.
+	s.service.agentJoinTimeout = 0
+	s.listed(placed, transferredIn, secondIn)
+	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
+	asked := s.asked(placed.CallID)
+
+	wait <- time.Now()
+
+	s.checked("DEBUG", someoneElse)
+	s.asksNoMore(placed.CallID, asked+1)
+	s.notEnded(placed.CallType, placed.CallID)
+}
+
+// A check that found the agent in the call is over, so the agent's later leave needs a new one.
+func (s *MeteringSuite) TestALeaveAfterACheckIsOverStartsAnother() {
+	placed := s.afterTransfer()
+	waits := s.waitsInOrder(s.service)
+	s.otherLeft(placed.CallType, placed.CallID)
+	s.nextWait(waits) <- time.Now()
+	s.checked("DEBUG", someoneElse)
+	s.Eventually(func() bool { return s.checking() == 0 }, 5*time.Second, 10*time.Millisecond)
+
+	s.listed(placed, transferredIn)
+	s.otherLeft(placed.CallType, placed.CallID)
+
+	s.endsAfter(placed, s.looks(placed, s.nextWait(waits), waits))
+	s.Zero(s.checking())
+}
+
+// checking is how many calls have a check after a leave.
+func (s *MeteringSuite) checking() int {
+	s.service.leaves.mu.Lock()
+	defer s.service.leaves.mu.Unlock()
+	return len(s.service.leaves.calls)
+}
+
+func (s *MeteringSuite) TestManyLeavesOfOneCallHaveOneCheck() {
+	placed := s.afterTransfer()
+	waits := s.agentWaits()
+	asked := s.asked(placed.CallID)
+	for range 200 {
+		s.otherLeft(placed.CallType, placed.CallID)
+	}
+
+	s.waitEnds(waits)
+
+	select {
+	case waits <- time.Now():
+		s.Fail("a second check is waiting")
+	case <-time.After(500 * time.Millisecond):
+	}
+	s.asksNoMore(placed.CallID, asked+1)
+}
+
+// leavesDuringALook has the agent come back and leave while a look asks Stream who is in the call, and
+// checks that the agent gets a whole wait after that leave.
+func (s *MeteringSuite) leavesDuringALook(placed Placed, wait chan<- time.Time, waits <-chan chan time.Time) {
+	asking, release := s.deployment.Hold("/video/call/" + placed.CallType + "/" + placed.CallID)
+	defer release()
+	wait <- time.Now()
+	select {
+	case <-asking:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the check did not ask Stream who is in the call")
+	}
+
+	s.otherLeft(placed.CallType, placed.CallID)
+	release()
+
+	// The look can start one more wait before the check takes the new leave.
+	s.Eventually(func() bool { return s.unseen() == 0 }, 5*time.Second, time.Millisecond)
+	next := s.nextWait(waits)
+	for waiting := true; waiting; {
+		select {
+		case next = <-waits:
+		case <-time.After(200 * time.Millisecond):
+			waiting = false
+		}
+	}
+	s.endsAfter(placed, s.looks(placed, next, waits))
+}
+
+// unseen is how many leaves the checks have not taken yet.
+func (s *MeteringSuite) unseen() int {
+	s.service.leaves.mu.Lock()
+	defer s.service.leaves.mu.Unlock()
+	unseen := 0
+	for _, left := range s.service.leaves.calls {
+		unseen += len(left)
+	}
+	return unseen
+}
+
+func (s *MeteringSuite) TestALeaveDuringTheFirstLookStartsTheCheckOver() {
+	placed, wait, waits := s.agentLeavesLast()
+
+	s.leavesDuringALook(placed, wait, waits)
+}
+
+func (s *MeteringSuite) TestALeaveDuringTheLastLookStartsTheCheckOver() {
+	placed, wait, waits := s.agentLeavesLast()
+
+	s.leavesDuringALook(placed, s.looks(placed, wait, waits), waits)
+}
+
+// The transferred person hangs up while their check waits, and the person of the next transfer is left.
+func (s *MeteringSuite) TestTheCheckFollowsThePhoneThatTheNewestLeaveLeftBehind() {
+	placed := s.cold()
+	waits := s.waitsInOrder(s.service)
+	s.listed(placed, transferredIn, agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	s.nextWait(waits)
+	s.service.agentJoinTimeout = 0
+	s.transfer(placed.CallID, secondNumber)
+	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
+	s.service.agentJoinTimeout = 10 * time.Second
+	s.listed(placed, secondIn, agentIn)
+	s.left(placed.CallType, placed.CallID, transferredSession)
+	wait := s.nextWait(waits)
+	s.listed(placed, secondIn)
+
+	s.endsAfter(placed, s.looks(placed, wait, waits))
+}
+
+func (s *MeteringSuite) TestTwoLeavesDuringALookKeepOnlyTheNewestPhone() {
+	call := checkedCall{scope: everyApp, callType: defaultCallType, callID: "call-1"}
+	left, started := s.service.leaves.start(call, store.CallLeg{ID: 1})
+	s.Require().True(started)
+
+	for id := range int64(2) {
+		_, started := s.service.leaves.start(call, store.CallLeg{ID: id + 2})
+		s.False(started)
+	}
+
+	s.False(s.service.leaves.finish(call, false), "a leave is waiting")
+	s.Equal(int64(3), (<-left).ID)
+	s.True(s.service.leaves.finish(call, false))
+}
+
+func (s *MeteringSuite) TestCallsWithTheSameIDInAnotherAppOrOfAnotherTypeHaveTheirOwnCheck() {
+	for _, call := range []checkedCall{
+		{scope: everyApp, callType: defaultCallType, callID: "call-1"},
+		{scope: store.AppScope{App: 4242}, callType: defaultCallType, callID: "call-1"},
+		{scope: everyApp, callType: "livestream", callID: "call-1"},
+		{scope: everyApp, callType: defaultCallType, callID: "call-2"},
+	} {
+		_, started := s.service.leaves.start(call, store.CallLeg{})
+		s.True(started, call)
+	}
+}
+
+// The router does not end a call when it cannot tell whether a phone rings.
+func (s *MeteringSuite) TestACallWhoseRingingPhonesCouldNotBeReadIsNotEnded() {
+	placed, wait, _ := s.agentLeavesLast()
+	asked := s.asked(placed.CallID)
+	s.failing.fail("started_at IS NULL", 1)
+
+	wait <- time.Now()
+
+	s.checked("WARN", "could not tell whether a phone still rings; the call continues")
+	s.Eventually(func() bool { return s.checking() == 0 }, 5*time.Second, 10*time.Millisecond)
+	s.asksNoMore(placed.CallID, asked)
+}
+
+func (s *MeteringSuite) TestARouterThatStopsEndsNoCallAfterALeave() {
+	placed, wait, _ := s.agentLeavesLast()
+
+	s.Require().NoError(s.service.Close(s.ctx))
+	wait <- time.Now()
+
+	s.Eventually(func() bool { return s.checking() == 0 }, 5*time.Second, 10*time.Millisecond)
+	s.notEnded(placed.CallType, placed.CallID)
+}
+
+func (s *MeteringSuite) TestAWaitOfZeroReadsNothingWhenSomebodyLeaves() {
+	placed := s.afterTransfer()
+	s.failing.fail("started_at IS NOT NULL", 1)
+
+	s.NoError(s.service.OtherLeft(s.ctx, everyApp, placed.CallType, placed.CallID))
 }
 
 // The person of the transfer hung up first, so the leg that is left is the caller's.
@@ -364,7 +708,7 @@ func (s *MeteringSuite) TestAPhoneThatLeftEarlierDoesNotKeepTheCall() {
 	s.transfer(placed.CallID, secondNumber)
 	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession}, secondIn)
+		transferredIn, secondIn)
 	s.left(placed.CallType, placed.CallID, personSession)
 	s.notEnded(placed.CallType, placed.CallID)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
@@ -380,7 +724,7 @@ func (s *MeteringSuite) TestTwoPhonesThatLeaveTogetherEndTheCallOnce() {
 	placed := s.cold()
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
 		chattest.Participant{UserID: person, UserSessionID: personSession},
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+		transferredIn)
 
 	s.left(placed.CallType, placed.CallID, personSession)
 	s.left(placed.CallType, placed.CallID, transferredSession)
@@ -393,7 +737,7 @@ func (s *MeteringSuite) TestTwoPhonesThatLeaveTogetherEndTheCallOnce() {
 func (s *MeteringSuite) TestACallWhoseLegsCouldNotBeReadIsNotEnded() {
 	placed := s.cold()
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+		transferredIn)
 	s.failing.fail("participant_session IN ('"+transferredSession+"')", 1)
 
 	s.left(placed.CallType, placed.CallID, personSession)
@@ -402,7 +746,7 @@ func (s *MeteringSuite) TestACallWhoseLegsCouldNotBeReadIsNotEnded() {
 	s.Equal(1, s.logs.count("WARN", "could not tell who is left in the call; the call continues"))
 }
 
-// The leave of the transfer's person arrives while the router connects their join.
+// The transferred person's leave arrives while the router is still handling their join.
 func (s *MeteringSuite) TestTheCallEndsWhenTheLeaveOfATransferRacesItsJoin() {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
@@ -419,8 +763,8 @@ func (s *MeteringSuite) TestTheCallEndsWhenTheLeaveOfATransferRacesItsJoin() {
 	s.True(s.endedAtStream(placed.CallType, placed.CallID))
 }
 
-// Stream cancels the join's request while the router asks who is left. The leave was used, so it
-// must be forgotten, and the join must not fail.
+// Stream cancels the join request while the router asks who is left. The router has already applied
+// the stored leave, so it must still delete that leave, and the join must not fail.
 func (s *MeteringSuite) TestACancelledJoinForgetsTheLeaveItUsed() {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
@@ -446,7 +790,8 @@ func (s *MeteringSuite) TestACancelledJoinForgetsTheLeaveItUsed() {
 	s.Zero(s.kept(placed.CallID))
 }
 
-// ownAppCall is a placed call in an app of the customer's own, ringing the person of a transfer.
+// ownAppCall is a call that the router placed in the customer's own Stream app, and whose transfer
+// is still ringing.
 type ownAppCall struct {
 	Placed
 	app   *chattest.Server
@@ -489,7 +834,7 @@ func (s *MeteringSuite) endedIn(app *chattest.Server) bool {
 func (s *MeteringSuite) TestACallInAnAppOfItsOwnIsEndedThere() {
 	call := s.inAnAppOfItsOwn()
 	s.joins(call, transferredSession, transferredNumber)
-	call.app.PutCallParticipants(call.CallType, call.CallID, chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+	call.app.PutCallParticipants(call.CallType, call.CallID, transferredIn)
 
 	s.leaves(call, personSession)
 
@@ -497,8 +842,8 @@ func (s *MeteringSuite) TestACallInAnAppOfItsOwnIsEndedThere() {
 	s.False(s.endedIn(s.deployment))
 }
 
-// withALookalike is inAnAppOfItsOwn with one user left in the call, whose session is that of a
-// phone in a call of the deployment's app with the same id.
+// withALookalike is inAnAppOfItsOwn with one user left in the call. A call with the same id in the
+// deployment's app has a phone with the same session id as that user.
 func (s *MeteringSuite) withALookalike() ownAppCall {
 	call := s.inAnAppOfItsOwn()
 	now := s.clock.now()
@@ -555,28 +900,100 @@ func (s *MeteringSuite) TestTheCallEndsWhenATransfersLegOpensAlreadyEnded() {
 	s.True(s.endedIn(call.app))
 }
 
+// A user of the app has the session id of a phone in the deployment's call, and a leg opens already ended.
+func (s *MeteringSuite) TestAPhoneOfAnotherAppsCallIsNoPhoneWhenALegOpensAlreadyEnded() {
+	call := s.withALookalike()
+	s.joins(call, transferredSession, transferredNumber)
+	s.joins(call, secondSession, secondNumber)
+	s.leaves(call, secondSession)
+
+	s.transfers(call, secondNumber)
+
+	s.False(s.endedIn(call.app))
+}
+
+func (s *MeteringSuite) TestACallInTheDeploymentsAppEndsWhenATransfersLegOpensAlreadyEnded() {
+	callID := s.transferredBeforeItsLeg()
+
+	s.transfer(callID, transferredNumber)
+
+	s.True(s.endedAtStream(defaultCallType, callID))
+}
+
+// transferredBeforeItsLeg is an arrived call whose transferred person joined and left before the
+// router wrote their leg. Only the caller is in it.
+func (s *MeteringSuite) transferredBeforeItsLeg() string {
+	s.service.agentJoinTimeout = 0
+	callID := "call-" + uuid.NewString()
+	s.arrived(callID)
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
+	s.joined(defaultCallType, callID, transferredSession, transferredNumber)
+	s.left(defaultCallType, callID, transferredSession)
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
+	return callID
+}
+
+// A router that stops has seconds to write the legs it still holds, so it must not wait for Stream.
+func (s *MeteringSuite) TestARouterThatStopsAsksStreamNothingAboutALegThatOpensAlreadyEnded() {
+	callID := s.transferredBeforeItsLeg()
+	s.Require().NoError(s.service.Close(s.ctx))
+
+	s.transfer(callID, transferredNumber)
+
+	s.Zero(s.asked(callID))
+}
+
+// A caller who hangs up before the router writes their leg was in a call with no transfer.
+func (s *MeteringSuite) TestAnArrivedCallWhoseLegOpensAlreadyEndedAsksStreamNothing() {
+	callID := "call-" + uuid.NewString()
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
+	s.left(defaultCallType, callID, callerSession)
+
+	s.arrived(callID)
+
+	s.Zero(s.asked(callID))
+}
+
+// The deployment's app has a call with the same id, with a phone in it and a phone that rings.
+func (s *MeteringSuite) TestAnAgentLeavingLastEndsTheCallInItsOwnApp() {
+	call := s.inAnAppOfItsOwn()
+	s.joins(call, transferredSession, transferredNumber)
+	s.leaves(call, personSession)
+	now := s.clock.now()
+	for session, started := range map[string]*time.Time{"lookalike-1": &now, "": nil} {
+		_, err := s.store.CallLegs.Open(s.ctx, &store.CallLeg{CustomerID: s.customer, CallType: call.CallType, CallID: call.CallID,
+			StreamSessionID: "other-app-session", ParticipantSession: session, Vendor: s.vendor.vendor, Direction: store.Outbound,
+			DialedAt: now, StartedAt: started})
+		s.Require().NoError(err)
+	}
+	call.app.PutCallParticipants(call.CallType, call.CallID, transferredIn)
+	waits := s.waitsInOrder(s.service)
+
+	s.Require().NoError(s.service.OtherLeft(s.ctx, call.scope, call.CallType, call.CallID))
+
+	wait := s.nextWait(waits)
+	wait <- now
+	s.nextWait(waits) <- now
+	s.Eventually(func() bool { return s.endedIn(call.app) }, 5*time.Second, 10*time.Millisecond)
+	s.False(s.endedIn(s.deployment))
+}
+
 // leaveTogether is a call after a transfer whose caller and agent leave at the same moment. The
 // agent's leave is handled first, and Stream still lists the agent when the caller's is handled.
-func (s *MeteringSuite) leaveTogether() (Placed, chan<- time.Time) {
+func (s *MeteringSuite) leaveTogether() (Placed, chan<- time.Time, <-chan chan time.Time) {
 	placed := s.cold()
-	waits := s.agentWaits()
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
-		agentIn)
+	waits := s.waitsInOrder(s.service)
+	s.listed(placed, transferredIn, agentIn)
 	s.otherLeft(placed.CallType, placed.CallID)
 	s.left(placed.CallType, placed.CallID, personSession)
-	return placed, waits
+	return placed, s.nextWait(waits), waits
 }
 
 func (s *MeteringSuite) TestTheCallEndsWhenTheCallerAndTheAgentLeaveTogether() {
-	placed, waits := s.leaveTogether()
-	s.notEnded(placed.CallType, placed.CallID)
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
+	placed, wait, waits := s.leaveTogether()
+	s.listed(placed, transferredIn)
 
-	s.waitEnds(waits)
-
-	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
+	s.endsAfter(placed, s.looks(placed, wait, waits))
 }
 
 // The person of the transfer and the agent leave together, so the leg that is left is the caller's.
@@ -593,14 +1010,15 @@ func (s *MeteringSuite) TestAnArrivedCallEndsWhenThePersonOfItsTransferAndTheAge
 	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
 
 	s.waitEnds(waits)
+	s.waitEnds(waits)
 
 	s.Eventually(func() bool { return s.endedAtStream(defaultCallType, callID) }, 5*time.Second, 10*time.Millisecond)
 }
 
 func (s *MeteringSuite) TestAnAgentThatStaysAfterTheCallerLeftKeepsTheCall() {
-	placed, waits := s.leaveTogether()
+	placed, wait, _ := s.leaveTogether()
 
-	s.waitEnds(waits)
+	wait <- time.Now()
 
 	s.checked("DEBUG", someoneElse)
 	s.notEnded(placed.CallType, placed.CallID)
@@ -611,7 +1029,7 @@ func (s *MeteringSuite) TestTwoPhonesAndAnAgentLeftStartNoCheck() {
 	s.transfer(placed.CallID, secondNumber)
 	s.joined(placed.CallType, placed.CallID, secondSession, secondNumber)
 	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
+		transferredIn,
 		secondIn,
 		agentIn)
 	s.noWait()
@@ -638,40 +1056,26 @@ func (s *MeteringSuite) TestACallerWhoLeavesOnlyTheAgentStartsNoCheck() {
 	s.notEnded(defaultCallType, callID)
 }
 
-// secondTry is a call whose first transfer nobody answered. The router dialled a second person after
-// gap. That person is in the call, the caller has left, and the agent leaves last.
-func (s *MeteringSuite) secondTry(gap time.Duration) Placed {
+// Nobody answered the first transfer. The second one was answered 45 seconds later, and the agent
+// leaves last while the first phone can still ring.
+func (s *MeteringSuite) TestAnUnansweredTransferKeepsTheCallOnlyWhileItCanRing() {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
 	s.answered(placed.CallType, placed.CallID, personSession)
 	s.transfer(placed.CallID, secondNumber)
-	s.clock.advance(gap)
+	s.clock.advance(45 * time.Second)
 	s.transfer(placed.CallID, transferredNumber)
 	s.joined(placed.CallType, placed.CallID, transferredSession, transferredNumber)
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession},
-		agentIn)
+	s.listed(placed, transferredIn, agentIn)
 	s.left(placed.CallType, placed.CallID, personSession)
-	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
-		chattest.Participant{UserID: transferred, UserSessionID: transferredSession})
-	s.noWait()
-	return placed
-}
-
-func (s *MeteringSuite) TestAnUnansweredTransferDoesNotKeepTheCallOnceItCannotRing() {
-	placed := s.secondTry(2 * time.Minute)
+	s.clock.advance(30 * time.Second)
+	s.listed(placed, transferredIn)
+	waits := s.waitsInOrder(s.service)
 
 	s.otherLeft(placed.CallType, placed.CallID)
 
-	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
-}
-
-func (s *MeteringSuite) TestATransferThatCanStillRingKeepsTheCall() {
-	placed := s.secondTry(2*time.Minute - time.Second)
-	before := s.asked(placed.CallID)
-
-	s.otherLeft(placed.CallType, placed.CallID)
-
-	s.asksNoMore(placed.CallID, before)
-	s.notEnded(placed.CallType, placed.CallID)
+	wait := s.looks(placed, s.nextWait(waits), waits)
+	wait = s.looks(placed, wait, waits)
+	s.clock.advance(45 * time.Second)
+	s.endsAfter(placed, s.looks(placed, wait, waits))
 }

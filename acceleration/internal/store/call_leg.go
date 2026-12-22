@@ -479,33 +479,41 @@ func (r *CallLegs) OfParticipants(ctx context.Context, scope AppScope, callType,
 	return legs, nil
 }
 
-// LeftBehind returns the only leg of a call after a transfer that is up or ringing, once another phone
-// has left. A leg nobody answered stops counting as ringing at ringingSince, as in CountOpen.
-func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, callID string, ringingSince time.Time) (CallLeg, bool, error) {
-	var open []CallLeg
-	err := r.store.shard.NewSelect().Model(&open).
+// LeftBehind returns the leg of the only phone that is in a call which another phone left after a
+// transfer. A leg whose phone has not joined does not count.
+func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, callID string) (CallLeg, bool, error) {
+	var joined []CallLeg
+	err := r.store.shard.NewSelect().Model(&joined).
 		Where("call_type = ?", callType).Where("call_id = ?", callID).
-		Where("ended_at IS NULL").WhereGroup(" AND ", upOrRinging(ringingSince)).ApplyQueryBuilder(scope.where).Scan(ctx)
+		Where("ended_at IS NULL").Where("started_at IS NOT NULL").ApplyQueryBuilder(scope.where).Scan(ctx)
 	if err != nil {
-		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: open legs of a call: %w", err))
+		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: phones in a call: %w", err))
 	}
-	if len(open) != 1 {
+	if len(joined) != 1 {
 		return CallLeg{}, false, nil
 	}
-	// A phone that left before the open leg was dialled was in an earlier call with the same id.
-	left := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+	// A phone that left before the other leg was dialled was in an earlier call with the same id.
+	found, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
 		Where("call_type = ?", callType).Where("call_id = ?", callID).
-		Where("participant_session <> ''").Where("ended_at >= ?", open[0].DialedAt).
-		ApplyQueryBuilder(scope.where)
-	if open[0].Direction == Inbound {
-		// Two callers of one number can share a call, so only a leg that the router dialled shows a transfer.
-		left = left.Where("direction = ?", Outbound)
-	}
-	found, err := left.Exists(ctx)
+		Where("participant_session <> ''").Where("ended_at >= ?", joined[0].DialedAt).
+		ApplyQueryBuilder(scope.where).Exists(ctx)
 	if err != nil {
 		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: ended legs of a call: %w", err))
 	}
-	return open[0], found, nil
+	return joined[0], found, nil
+}
+
+// CanRing reports whether a phone of the call has not joined yet and can still ring. As in CountOpen,
+// a leg dialled at ringingSince or before cannot.
+func (r *CallLegs) CanRing(ctx context.Context, scope AppScope, callType, callID string, ringingSince time.Time) (bool, error) {
+	ringing, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).
+		Where("ended_at IS NULL").Where("started_at IS NULL").WhereGroup(" AND ", upOrRinging(ringingSince)).
+		ApplyQueryBuilder(scope.where).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: call can ring: %w", err))
+	}
+	return ringing, nil
 }
 
 // EndParticipant ends the open leg of a phone that left a call, at at (falling back to now
@@ -597,7 +605,7 @@ func countOpen(ctx context.Context, db bun.IDB, organizationID string, ringingSi
 	return found, err
 }
 
-// upOrRinging selects, of the open legs, those whose phone joined or can still ring.
+// upOrRinging keeps only the open legs whose phone has joined or can still ring.
 func upOrRinging(ringingSince time.Time) func(*bun.SelectQuery) *bun.SelectQuery {
 	return func(q *bun.SelectQuery) *bun.SelectQuery {
 		return q.Where("started_at IS NOT NULL").WhereOr("dialed_at > ?", ringingSince.UTC()).

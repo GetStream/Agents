@@ -76,6 +76,7 @@ type Service struct {
 	// (awaitAgent). Zero turns the check off. agentWait is the timer of that wait.
 	agentJoinTimeout time.Duration
 	agentWait        func(time.Duration) <-chan time.Time
+	leaves           leaveChecks
 	// closing is closed by Close, which stops the agent checks still waiting.
 	closing   chan struct{}
 	closeOnce sync.Once

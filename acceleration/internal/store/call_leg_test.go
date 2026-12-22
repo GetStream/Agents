@@ -1454,7 +1454,7 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 		s.Require().True(opened)
 	}
 	left := func(scope AppScope, callID string) string {
-		leg, found, err := s.store.CallLegs.LeftBehind(s.ctx, scope, "default", callID, s.base.Add(-2*time.Minute))
+		leg, found, err := s.store.CallLegs.LeftBehind(s.ctx, scope, "default", callID)
 		s.Require().NoError(err)
 		if !found {
 			return ""
@@ -1488,34 +1488,52 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 	open("rings", Outbound, "human-4", s.base, &later)
 	open("rings", Inbound, "caller-4", s.base, nil)
 	open("rings", Outbound, "", s.base, nil)
-	s.Empty(left(scope, "rings"), "a second transfer still rings")
+	s.Equal("caller-4", left(scope, "rings"), "a phone that rings is not in the call")
 
-	window := s.base.Add(-2 * time.Minute)
-	open("rang-out", Outbound, "caller-12", window, &later)
-	open("rang-out", Outbound, "", window, nil)
-	open("rang-out", Outbound, "human-12", s.base, nil)
-	s.Equal("human-12", left(scope, "rang-out"), "nobody answered the first transfer")
+	open("two-phones", Outbound, "caller-9", s.base, &later)
+	open("two-phones", Outbound, "human-9", s.base, nil)
+	open("two-phones", Outbound, "human-10", s.base, nil)
+	s.Empty(left(scope, "two-phones"), "two phones are still in the call")
 
-	open("can-ring", Outbound, "caller-13", window, &later)
-	open("can-ring", Outbound, "", window.Add(time.Microsecond), nil)
-	open("can-ring", Outbound, "human-13", s.base, nil)
-	s.Empty(left(scope, "can-ring"), "the first transfer can still ring")
-
-	open("long-talk", Outbound, "caller-9", window.Add(-time.Hour), &later)
-	open("long-talk", Outbound, "human-9", window.Add(-time.Hour), nil)
-	s.Equal("human-9", left(scope, "long-talk"), "a phone that joined counts however long ago it was dialled")
-	open("long-talk", Outbound, "human-10", s.base, nil)
-	s.Empty(left(scope, "long-talk"), "two phones are still in the call")
-
-	open("nobody", Outbound, "caller-11", window, &later)
-	open("nobody", Outbound, "", window, nil)
+	open("nobody", Outbound, "caller-11", s.base, &later)
+	open("nobody", Outbound, "", s.base, nil)
 	s.Empty(left(scope, "nobody"), "no phone is left to check")
 
 	open("earlier", Outbound, "person-5", before.Add(-time.Minute), &before)
 	open("earlier", Outbound, "person-6", s.base, nil)
 	s.Empty(left(scope, "earlier"), "the other phone was in an earlier call")
+}
 
-	open("two-callers", Inbound, "caller-7", s.base, &later)
-	open("two-callers", Inbound, "caller-8", s.base, nil)
-	s.Empty(left(scope, "two-callers"), "two callers are no transfer")
+func (s *StoreSuite) TestAPhoneCanRingUntilItAnswersOrItsWindowEnds() {
+	since := s.base.Add(-2 * time.Minute)
+	open := func(callID string, change func(*CallLeg)) {
+		leg := CallLeg{CustomerID: "app", StreamAppPK: 7, CallType: "default", CallID: callID, Vendor: "telnyx",
+			Direction: Outbound, DialedAt: s.base}
+		change(&leg)
+		opened, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		s.Require().True(opened)
+	}
+	canRing := func(scope AppScope, callType, callID string) bool {
+		ringing, err := s.store.CallLegs.CanRing(s.ctx, scope, callType, callID, since)
+		s.Require().NoError(err)
+		return ringing
+	}
+	own := AppScope{App: 7}
+
+	s.Equal(1, s.countQueries(func() { s.False(canRing(own, "default", "nobody")) }))
+
+	open("rings", func(leg *CallLeg) { leg.DialedAt = since.Add(time.Microsecond) })
+	s.True(canRing(own, "default", "rings"))
+	s.False(canRing(AppScope{App: 8, Unpinned: true}, "default", "rings"), "another app's call of the same id")
+	s.False(canRing(own, "livestream", "rings"), "a call of another type with the same id")
+
+	open("rang-out", func(leg *CallLeg) { leg.DialedAt = since })
+	s.False(canRing(own, "default", "rang-out"))
+
+	open("answered", func(leg *CallLeg) { leg.StartedAt = &leg.DialedAt })
+	s.False(canRing(own, "default", "answered"))
+
+	open("ended", func(leg *CallLeg) { leg.EndedAt = &leg.DialedAt })
+	s.False(canRing(own, "default", "ended"))
 }
