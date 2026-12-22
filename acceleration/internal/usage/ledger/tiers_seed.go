@@ -7,16 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// TierFile is a list of tiers to seed: an operator's tier file. Amounts are micros; a setting
-// left out is no limit.
+// TierFile is an operator's list of tiers. Each start brings the tier rows in line with it.
+// Amounts are micros; a setting left out is no limit.
 type TierFile struct {
 	Tiers []usage.Tier `json:"tiers"`
 }
@@ -60,73 +62,180 @@ func ParseTierFile(data []byte) (*TierFile, error) {
 	return &file, nil
 }
 
+// seedActorID is the updated_by of a tier row that a start wrote. A release adds its name after a space.
+const seedActorID = "usage"
+
 // seedActor is who a seeded tier is written by: the release that seeded it.
 func seedActor(release string) Actor {
 	if release == "" {
-		return Actor{ID: "usage"}
+		return Actor{ID: seedActorID}
 	}
-	return Actor{ID: "usage " + release}
+	return Actor{ID: seedActorID + " " + release}
 }
 
-// SyncTiers adds the tiers of the file, which may be nil, that have no row yet, and then the
-// built-in default tier if there is still no default row, each audited as seeded by the
-// release. A tier the database has is never touched: it changes through SetTier alone. Every
-// replica syncs as it starts, one at a time. It answers the tiers it added.
-func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) ([]string, error) {
-	actor := seedActor(release)
+// seededBy reports whether a start wrote the row last. Only such a row is updated to the tier file.
+func seededBy(actor string) bool {
+	return actor == seedActorID || strings.HasPrefix(actor, seedActorID+" ")
+}
+
+// TierSync is what a start does with the tier file. A start adds the tiers that have no row and updates the rows it
+// wrote itself. It keeps a row that someone changed through the management API, since a restart must not undo that
+// change, and reports it instead.
+type TierSync struct {
+	// Added are the names of the tiers added.
+	Added []string
+	// Updated are the tiers updated to the tier file.
+	Updated []TierChange
+	// Kept are the tiers that differ from the tier file and were left as they are.
+	Kept []TierChange
+}
+
+// TierChange is a tier whose row differs from the tier file.
+type TierChange struct {
+	Name string
+	// Settings are the names of the settings that differ, such as fail_mode or limits.channels. They hold no values.
+	Settings []string
+	// UpdatedBy is who wrote the row last.
+	UpdatedBy string
+}
+
+// tierWrite is a row the start writes: a new tier when before is nil, else an update of before.
+type tierWrite struct {
+	tier   usage.Tier
+	before *Tier
+}
+
+// planTiers compares the tier file, which may be nil, with the rows. The built-in default tier counts only when
+// neither has a default tier, so it never changes a row.
+func planTiers(file *TierFile, rows []Tier) (TierSync, []tierWrite, error) {
+	have := make(map[string]Tier, len(rows))
+	for _, row := range rows {
+		have[row.Name] = row
+	}
 	var tiers []usage.Tier
 	if file != nil {
 		tiers = file.Tiers
 	}
-	var added []string
+	_, hasDefault := have[usage.DefaultTier]
+	if !hasDefault && !slices.ContainsFunc(tiers, func(tier usage.Tier) bool { return tier.Name == usage.DefaultTier }) {
+		tiers = slices.Concat(tiers, []usage.Tier{usage.BuiltInDefaultTier()})
+	}
+	var plan TierSync
+	var writes []tierWrite
+	for _, tier := range tiers {
+		row, found := have[tier.Name]
+		if !found {
+			plan.Added = append(plan.Added, tier.Name)
+			writes = append(writes, tierWrite{tier: tier})
+			continue
+		}
+		settings, err := differingSettings(tier, row)
+		if err != nil {
+			return TierSync{}, nil, err
+		}
+		if len(settings) == 0 {
+			continue
+		}
+		change := TierChange{Name: tier.Name, Settings: settings, UpdatedBy: row.UpdatedBy}
+		if !seededBy(row.UpdatedBy) {
+			plan.Kept = append(plan.Kept, change)
+			continue
+		}
+		plan.Updated = append(plan.Updated, change)
+		writes = append(writes, tierWrite{tier: tier, before: &row})
+	}
+	return plan, writes, nil
+}
+
+// differingSettings names the settings the row stores differently from the tier. It compares what SetTier would store,
+// so the order of keys in the file never counts.
+func differingSettings(tier usage.Tier, row Tier) ([]string, error) {
+	var settings []string
+	if tier.FailMode != row.FailMode {
+		settings = append(settings, "fail_mode")
+	}
+	want, err := limitSettings(tier.Limits)
+	if err != nil {
+		return nil, err
+	}
+	have, err := limitSettings(row.Limits)
+	if err != nil {
+		return nil, err
+	}
+	names := slices.Collect(maps.Keys(want))
+	for name := range have {
+		if _, ok := want[name]; !ok {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if !bytes.Equal(want[name], have[name]) {
+			settings = append(settings, "limits."+name)
+		}
+	}
+	return settings, nil
+}
+
+// limitSettings is each setting of the compacted limits as JSON, by name.
+func limitSettings(limits usage.Limits) (map[string]json.RawMessage, error) {
+	data, err := json.Marshal(limits.Compact())
+	if err != nil {
+		return nil, fmt.Errorf("ledger: compare tiers: %w", err)
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return nil, fmt.Errorf("ledger: compare tiers: %w", err)
+	}
+	return settings, nil
+}
+
+// SyncTiers brings the tier rows in line with the tier file, which may be nil, as planTiers decides: it adds the
+// tiers with no row and updates the differing rows it wrote itself. Each write is audited as seeded by the release.
+// Every replica syncs as it starts, one at a time.
+func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) (TierSync, error) {
+	actor := seedActor(release)
+	var plan TierSync
 	err := l.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		added = nil
 		if err := lockTiers(ctx, tx); err != nil {
 			return err
 		}
-		for _, tier := range slices.Concat(tiers, []usage.Tier{usage.BuiltInDefaultTier()}) {
-			row := Tier{Name: tier.Name, FailMode: tier.FailMode, Limits: tier.Limits.Compact(), UpdatedBy: actor.ID}
-			var inserted []Tier
-			if err := tx.NewInsert().Model(&row).On("CONFLICT (name) DO NOTHING").Returning("*").Scan(ctx, &inserted); err != nil {
-				return fmt.Errorf("ledger: sync tiers: %s: %w", tier.Name, err)
+		var rows []Tier
+		if err := tx.NewSelect().Model(&rows).Scan(ctx); err != nil {
+			return fmt.Errorf("ledger: sync tiers: %w", err)
+		}
+		var writes []tierWrite
+		var err error
+		if plan, writes, err = planTiers(file, rows); err != nil {
+			return err
+		}
+		for _, write := range writes {
+			row := Tier{Name: write.tier.Name, FailMode: write.tier.FailMode, Limits: write.tier.Limits.Compact(), UpdatedBy: actor.ID}
+			if err := writeTier(ctx, tx, &row); err != nil {
+				return fmt.Errorf("ledger: sync tiers: %s: %w", write.tier.Name, err)
 			}
-			if len(inserted) == 0 {
-				continue
+			var before any
+			if write.before != nil {
+				before = *write.before
 			}
-			if err := audit(ctx, tx, actor, "", ActionSeedTier, "", nil, inserted[0]); err != nil {
+			if err := audit(ctx, tx, actor, "", ActionSeedTier, "", before, row); err != nil {
 				return err
 			}
-			added = append(added, tier.Name)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return TierSync{}, err
 	}
-	return added, nil
+	return plan, nil
 }
 
-// PlanTierSync is what SyncTiers would add now, writing nothing: the file's tiers with no
-// row, and the built-in default when neither the file nor the database has one.
-func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) ([]string, error) {
-	existing, err := l.Tiers(ctx)
-	if err != nil {
-		return nil, err
+// PlanTierSync is what SyncTiers would do now, writing nothing.
+func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) (TierSync, error) {
+	var rows []Tier
+	if err := l.db.NewSelect().Model(&rows).Scan(ctx); err != nil {
+		return TierSync{}, fmt.Errorf("ledger: plan tier sync: %w", err)
 	}
-	have := make(map[string]bool, len(existing))
-	for _, tier := range existing {
-		have[tier.Name] = true
-	}
-	var tiers []usage.Tier
-	if file != nil {
-		tiers = file.Tiers
-	}
-	var added []string
-	for _, tier := range slices.Concat(tiers, []usage.Tier{usage.BuiltInDefaultTier()}) {
-		if !have[tier.Name] {
-			have[tier.Name] = true
-			added = append(added, tier.Name)
-		}
-	}
-	return added, nil
+	plan, _, err := planTiers(file, rows)
+	return plan, err
 }

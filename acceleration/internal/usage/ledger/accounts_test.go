@@ -71,10 +71,10 @@ func (s *LedgerSuite) TestSyncTiersAddsWhatTheFileHas() {
 	file, err := ledger.ReadTierFile(devTiers)
 	s.Require().NoError(err)
 
-	added, err := s.ledger.SyncTiers(s.ctx, file, "v1.2.3")
+	synced, err := s.ledger.SyncTiers(s.ctx, file, "v1.2.3")
 
 	s.Require().NoError(err)
-	s.Equal([]string{"default", "tier-a"}, added)
+	s.Equal(ledger.TierSync{Added: []string{"default", "tier-a"}}, synced)
 	tiers, err := s.ledger.Tiers(s.ctx)
 	s.Require().NoError(err)
 	s.Equal(file.Tiers, tiers, "every setting round-trips")
@@ -83,33 +83,160 @@ func (s *LedgerSuite) TestSyncTiersAddsWhatTheFileHas() {
 	s.Equal([]string{"NL", "IT"}, tiers[0].Limits.Channels["voice"].Countries)
 	s.Equal(ptr(usage.NetworkNone), tiers[0].Limits.Sandbox.Network)
 
-	changed := *file
-	changed.Tiers = []usage.Tier{{Name: "tier-a", FailMode: usage.FailClosed}}
-	again, err := s.ledger.SyncTiers(s.ctx, &changed, "v1.2.4")
-	s.Require().NoError(err)
-	s.Empty(again)
-	tier, found, err := s.ledger.Tier(s.ctx, "tier-a")
-	s.Require().NoError(err)
-	s.True(found)
-	s.Equal(file.Tiers[1], tier, "a tier the database has is never touched")
-
 	audits := s.audits()
 	s.Require().Len(audits, 2)
 	for i, audit := range audits {
 		s.Equal(ledger.ActionSeedTier, audit.Action)
 		s.Equal("usage v1.2.3", audit.Actor)
 		s.Empty(audit.OrganizationID)
+		s.JSONEq(`{}`, string(audit.Before), "a new tier has nothing before it")
 		var after usage.Tier
 		s.Require().NoError(json.Unmarshal(audit.After, &after))
-		s.Equal(added[i], after.Name)
+		s.Equal(synced.Added[i], after.Name)
 	}
 }
 
-func (s *LedgerSuite) TestWithNoFileTheBuiltInDefaultIsWritten() {
-	added, err := s.ledger.SyncTiers(s.ctx, nil, "")
+// tierRow is the tier's row as stored, which the test expects there to be.
+func (s *LedgerSuite) tierRow(name string) ledger.Tier {
+	var row ledger.Tier
+	s.Require().NoError(s.ledger.DB().NewSelect().Model(&row).Where("name = ?", name).Scan(s.ctx))
+	return row
+}
+
+// seedDevTiers syncs the development tier file as release v1 would, and answers it.
+func (s *LedgerSuite) seedDevTiers() *ledger.TierFile {
+	file, err := ledger.ReadTierFile(devTiers)
+	s.Require().NoError(err)
+	_, err = s.ledger.SyncTiers(s.ctx, file, "v1")
+	s.Require().NoError(err)
+	return file
+}
+
+func (s *LedgerSuite) TestSyncTiersUpdatesATierTheStartWroteToTheFile() {
+	file := s.seedDevTiers()
+	before := s.tierRow("tier-a")
+	untouched := s.tierRow(usage.DefaultTier)
+	// The empty sandbox sets nothing, so the row stores the tier without it, as SetTier does.
+	changed := usage.Tier{Name: "tier-a", FailMode: usage.FailClosed, Limits: usage.Limits{LowBalanceMicros: ptr(int64(7)), Sandbox: &usage.SandboxLimits{}}}
+	stored := usage.Tier{Name: "tier-a", FailMode: usage.FailClosed, Limits: usage.Limits{LowBalanceMicros: ptr(int64(7))}}
+
+	synced, err := s.ledger.SyncTiers(s.ctx, &ledger.TierFile{Tiers: []usage.Tier{file.Tiers[0], changed}}, "v2")
 
 	s.Require().NoError(err)
-	s.Equal([]string{"default"}, added)
+	s.Equal(ledger.TierSync{Updated: []ledger.TierChange{{Name: "tier-a", UpdatedBy: "usage v1", Settings: []string{
+		"fail_mode", "limits.channels", "limits.low_balance_micros", "limits.sandbox", "limits.spend_hard_limit",
+	}}}}, synced)
+	after := s.tierRow("tier-a")
+	s.Equal(stored, after.Contract())
+	s.Equal("usage v2", after.UpdatedBy)
+	s.True(after.UpdatedAt.After(before.UpdatedAt), "the row says when it changed")
+	s.Equal(untouched, s.tierRow(usage.DefaultTier), "a tier equal to the file is not written")
+	audits := s.audits()
+	s.Require().Len(audits, 3)
+	s.Equal(ledger.ActionSeedTier, audits[2].Action)
+	s.Equal("usage v2", audits[2].Actor)
+	var audited, now ledger.Tier
+	s.Require().NoError(json.Unmarshal(audits[2].Before, &audited))
+	s.Require().NoError(json.Unmarshal(audits[2].After, &now))
+	s.Equal(before.Contract(), audited.Contract())
+	s.Equal("usage v1", audited.UpdatedBy)
+	s.Equal(stored, now.Contract())
+}
+
+func (s *LedgerSuite) TestSyncTiersKeepsATierChangedThroughTheManagementAPI() {
+	file := s.seedDevTiers()
+	edited := s.setTier(usage.Tier{Name: "tier-a", FailMode: usage.FailOpen, Limits: usage.Limits{LowBalanceMicros: ptr(int64(3))}})
+	row := s.tierRow("tier-a")
+
+	synced, err := s.ledger.SyncTiers(s.ctx, file, "v2")
+
+	s.Require().NoError(err)
+	s.Equal(ledger.TierSync{Kept: []ledger.TierChange{{Name: "tier-a", UpdatedBy: staff.ID, Settings: []string{
+		"limits.channels", "limits.low_balance_micros", "limits.sandbox", "limits.spend_hard_limit",
+	}}}}, synced)
+	s.Equal(row, s.tierRow("tier-a"))
+	s.Equal(edited, row.Contract())
+	s.Len(s.audits(), 3, "the start audits no write")
+}
+
+func (s *LedgerSuite) TestSyncTiersWritesNothingWhenTheRowsEqualTheFile() {
+	file := s.seedDevTiers()
+	s.setTier(file.Tiers[1])
+	rows := []ledger.Tier{s.tierRow(usage.DefaultTier), s.tierRow("tier-a")}
+	// The same tiers, with keys in another order and settings that set nothing spelt out.
+	again, err := ledger.ParseTierFile([]byte(`{"tiers": [
+		{"limits": {"low_balance_micros": 1000000, "allowed_models": [], "sandbox": {"max_concurrent": 1, "max_disk_gb": 5,
+			"max_memory_gb": 2, "max_cpu": 1, "network": "none"}, "channels": {
+			"voice": {"concurrent": 1, "countries": ["NL", "IT"], "recipients_per_day": 5, "per_day": 10},
+			"imessage": {"per_day": 10, "recipients_per_day": 5, "countries": ["NL", "IT"]},
+			"rcs": {"per_day": 10, "recipients_per_day": 5, "countries": ["NL", "IT"]},
+			"whatsapp": {"per_day": 10, "recipients_per_day": 5, "countries": ["NL", "IT"]},
+			"sms": {"per_day": 10, "recipients_per_day": 5, "countries": ["NL", "IT"]},
+			"email": {}}}, "fail_mode": "closed", "name": "default"}]}`))
+	s.Require().NoError(err)
+	again.Tiers = append(again.Tiers, file.Tiers[1])
+
+	synced, err := s.ledger.SyncTiers(s.ctx, again, "v2")
+
+	s.Require().NoError(err)
+	s.Equal(ledger.TierSync{}, synced, "a row a person set to the file's values is not reported either")
+	s.Equal(rows, []ledger.Tier{s.tierRow(usage.DefaultTier), s.tierRow("tier-a")})
+	s.Len(s.audits(), 3)
+}
+
+func (s *LedgerSuite) TestSyncTiersLeavesTiersTheFileDoesNotName() {
+	earlier := &ledger.TierFile{Tiers: []usage.Tier{
+		{Name: usage.DefaultTier, FailMode: usage.FailOpen, Limits: usage.Limits{LowBalanceMicros: ptr(int64(9))}},
+		{Name: "tier-x", FailMode: usage.FailOpen},
+	}}
+	_, err := s.ledger.SyncTiers(s.ctx, earlier, "v1")
+	s.Require().NoError(err)
+	rows := []ledger.Tier{s.tierRow(usage.DefaultTier), s.tierRow("tier-x")}
+
+	synced, err := s.ledger.SyncTiers(s.ctx, &ledger.TierFile{Tiers: []usage.Tier{{Name: "tier-b", FailMode: usage.FailClosed}}}, "v2")
+	s.Require().NoError(err)
+	s.Equal(ledger.TierSync{Added: []string{"tier-b"}}, synced)
+	unconfigured, err := s.ledger.SyncTiers(s.ctx, nil, "v2")
+	s.Require().NoError(err)
+	s.Equal(ledger.TierSync{}, unconfigured)
+
+	s.Equal(rows, []ledger.Tier{s.tierRow(usage.DefaultTier), s.tierRow("tier-x")},
+		"the built-in default never replaces a default row, and a tier only the database has stays")
+}
+
+func (s *LedgerSuite) TestPlanTierSyncIsWhatSyncTiersThenDoes() {
+	file := s.seedDevTiers()
+	s.setTier(usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailOpen})
+	changed := &ledger.TierFile{Tiers: []usage.Tier{
+		file.Tiers[0],
+		{Name: "tier-a", FailMode: usage.FailClosed},
+		{Name: "tier-b", FailMode: usage.FailOpen},
+	}}
+	want := ledger.TierSync{
+		Added:   []string{"tier-b"},
+		Updated: []ledger.TierChange{{Name: "tier-a", UpdatedBy: "usage v1", Settings: []string{"fail_mode", "limits.channels", "limits.low_balance_micros", "limits.sandbox", "limits.spend_hard_limit"}}},
+		Kept: []ledger.TierChange{{Name: usage.DefaultTier, UpdatedBy: staff.ID, Settings: []string{
+			"fail_mode", "limits.channels", "limits.low_balance_micros", "limits.sandbox",
+		}}},
+	}
+
+	planned, err := s.ledger.PlanTierSync(s.ctx, changed)
+	s.Require().NoError(err)
+	synced, err := s.ledger.SyncTiers(s.ctx, changed, "v2")
+	s.Require().NoError(err)
+	after, err := s.ledger.PlanTierSync(s.ctx, changed)
+	s.Require().NoError(err)
+
+	s.Equal(want, planned)
+	s.Equal(planned, synced)
+	s.Equal(ledger.TierSync{Kept: want.Kept}, after, "the start keeps reporting what it keeps")
+}
+
+func (s *LedgerSuite) TestWithNoFileTheBuiltInDefaultIsWritten() {
+	synced, err := s.ledger.SyncTiers(s.ctx, nil, "")
+
+	s.Require().NoError(err)
+	s.Equal(ledger.TierSync{Added: []string{"default"}}, synced)
 	tier, found, err := s.ledger.Tier(s.ctx, usage.DefaultTier)
 	s.Require().NoError(err)
 	s.True(found)
@@ -117,9 +244,9 @@ func (s *LedgerSuite) TestWithNoFileTheBuiltInDefaultIsWritten() {
 	s.Equal("usage", s.audits()[0].Actor)
 
 	usagetest.Empty(s.T(), s.ledger)
-	added, err = s.ledger.SyncTiers(s.ctx, &ledger.TierFile{Tiers: []usage.Tier{{Name: "tier-a", FailMode: usage.FailOpen}}}, "")
+	synced, err = s.ledger.SyncTiers(s.ctx, &ledger.TierFile{Tiers: []usage.Tier{{Name: "tier-a", FailMode: usage.FailOpen}}}, "")
 	s.Require().NoError(err)
-	s.Equal([]string{"tier-a", "default"}, added, "a file without default gets the built-in one too")
+	s.Equal(ledger.TierSync{Added: []string{"tier-a", "default"}}, synced, "a file without default gets the built-in one too")
 }
 
 func (s *LedgerSuite) TestPlanTierSyncWritesNothing() {
@@ -130,7 +257,9 @@ func (s *LedgerSuite) TestPlanTierSyncWritesNothing() {
 	planned, err := s.ledger.PlanTierSync(s.ctx, file)
 
 	s.Require().NoError(err)
-	s.Equal([]string{"default"}, planned)
+	s.Equal(ledger.TierSync{Added: []string{"default"}, Kept: []ledger.TierChange{{Name: "tier-a", UpdatedBy: staff.ID, Settings: []string{
+		"fail_mode", "limits.channels", "limits.low_balance_micros", "limits.sandbox", "limits.spend_hard_limit",
+	}}}}, planned)
 	tiers, err := s.ledger.Tiers(s.ctx)
 	s.Require().NoError(err)
 	s.Len(tiers, 1)
