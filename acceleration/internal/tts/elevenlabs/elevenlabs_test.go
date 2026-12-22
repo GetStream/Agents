@@ -1732,3 +1732,21 @@ func (s *ElevenLabsSuite) TestACompletionSaysThatItCountedTextThatWasNotSent() {
 	}
 	s.Fail("the utterance was never settled")
 }
+
+func (s *ElevenLabsSuite) TestAnErrorReadDuringABargeInIsNotTheFailureOfItsUtterance() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	defer provider.Close()
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	provider.mu.Lock()
+	provider.active["u1"].state = utteranceInterrupted
+	provider.markTerminalLocked("u1")
+	current := provider.conn
+	provider.mu.Unlock()
+
+	provider.handleMessage(current, serverMessage{ContextID: "u1", Error: "context closed"})
+
+	events := s.collect(provider, func(event tts.Event) bool { _, over := event.(tts.SynthesisComplete); return over })
+	s.Nil(events[len(events)-1].(tts.SynthesisComplete).Failure)
+}
