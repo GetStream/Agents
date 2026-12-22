@@ -512,20 +512,34 @@ type textPiece struct {
 }
 
 func applyURLReplacements(text string, replacements []urlReplacement) string {
+	replaced, _ := applyURLReplacementsTracked(text, replacements)
+	return replaced
+}
+
+type indexedURLReplacement struct {
+	urlReplacement
+	origIdx int
+}
+
+func applyURLReplacementsTracked(text string, replacements []urlReplacement) (string, []bool) {
 	if len(replacements) == 0 {
-		return text
+		return text, nil
 	}
-	sorted := slices.Clone(replacements)
-	slices.SortStableFunc(sorted, func(a, b urlReplacement) int {
+	sorted := make([]indexedURLReplacement, len(replacements))
+	for i, r := range replacements {
+		sorted[i] = indexedURLReplacement{urlReplacement: r, origIdx: i}
+	}
+	slices.SortStableFunc(sorted, func(a, b indexedURLReplacement) int {
 		return cmp.Or(cmp.Compare(len(b.raw), len(a.raw)), cmp.Compare(a.raw, b.raw))
 	})
+	matched := make([]bool, len(replacements))
 	pieces := []textPiece{{text: text}}
 	for i := 0; i < len(sorted); {
 		j := i + 1
 		for j < len(sorted) && sorted[j].raw == sorted[i].raw {
 			j++
 		}
-		pieces = replaceGroup(pieces, sorted[i:j])
+		pieces = replaceGroup(pieces, sorted[i:j], matched)
 		i = j
 	}
 	var b strings.Builder
@@ -533,11 +547,12 @@ func applyURLReplacements(text string, replacements []urlReplacement) string {
 	for _, p := range pieces {
 		b.WriteString(p.text)
 	}
-	return b.String()
+	return b.String(), matched
 }
 
-// replaceGroup replaces each match in unreplaced pieces in order so identical raw strings keep their own inner errors.
-func replaceGroup(pieces []textPiece, group []urlReplacement) []textPiece {
+// replaceGroup applies group entries in order across pieces not marked done because identical
+// raw strings can wrap different inner errors.
+func replaceGroup(pieces []textPiece, group []indexedURLReplacement, matched []bool) []textPiece {
 	raw := group[0].raw
 	out := make([]textPiece, 0, len(pieces))
 	idx := 0
@@ -555,7 +570,9 @@ func replaceGroup(pieces []textPiece, group []urlReplacement) []textPiece {
 			if pos > 0 {
 				out = append(out, textPiece{text: rest[:pos]})
 			}
-			out = append(out, textPiece{text: group[min(idx, len(group)-1)].sanitized, done: true})
+			entry := group[min(idx, len(group)-1)]
+			matched[entry.origIdx] = true
+			out = append(out, textPiece{text: entry.sanitized, done: true})
 			idx++
 			rest = rest[pos+len(raw):]
 		}
@@ -601,14 +618,15 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 	}
 	// collectURLErrors applies child replacements before collapsing so already-redacted siblings in errors.Join stay intact.
 	raw := err.Error()
-	sanitized := applyURLReplacements(raw, (*out)[before:])
+	sanitized, matched := applyURLReplacementsTracked(raw, (*out)[before:])
 	if fixed, ok := collapseMalformedHTTPResponse(sanitized); ok {
 		*out = append((*out)[:before], urlReplacement{raw: raw, sanitized: fixed})
-	} else if len(*out) > before {
-		// We drop child replacements absent from raw, because a hidden child can otherwise rewrite a sibling with the same text.
+	} else {
+		// We drop child replacements that matched no unconsumed piece of err.Error() because an
+		// omitted child can otherwise rewrite a sibling with the same text.
 		kept := (*out)[:before]
-		for _, r := range (*out)[before:] {
-			if strings.Contains(raw, r.raw) {
+		for i, r := range (*out)[before:] {
+			if matched[i] {
 				kept = append(kept, r)
 			}
 		}
