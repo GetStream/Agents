@@ -3228,8 +3228,10 @@ continues. After a transfer, the router also makes this check in two cases. The 
 anybody who is not a phone leaves (the agent or an app user) and one phone is left. The second case
 is that a phone leaves, and one phone stays in the call with the agent or an app user. In both cases
 the router ends the call only if that phone is alone two times in a row, with a wait before each
-time, so by default the call ends 10 to 20 seconds after the last leave. While another phone can
-still ring, the call continues. `0` turns all these checks off.
+time, so by default the call ends 10 to 20 seconds after the last leave. It can end sooner if the
+phone was answered less than 10 seconds before, because the check after the answer still runs. While
+another phone can still ring, a check that a leave started does not end the call. `0` turns all these
+checks off.
 
 Vendors do not agree on what a call can be asked for, so a provider declares which terms its
 API can express and a call naming one it cannot is refused rather than placed without it. A
