@@ -399,7 +399,9 @@ func (s *StoreSuite) TestAPruneDeletesEveryExpiredAttemptAndKeepsTheLiveOnes() {
 func (s *StoreSuite) TestDeleteExpiredDeletesOnlyTheAppsOwnExpiredAttempt() {
 	attempts := s.store.ConnectorAuthorizationAttempts
 	expired, live := s.consumed(s.connection("acme-app", nil), "expired-state"), s.consumed(s.connection("acme-app", nil), "live-state")
+	sibling := s.consumed(s.connection("acme-app", nil), "sibling-state")
 	s.expire(expired.ID)
+	s.expire(sibling.ID)
 
 	s.Require().NoError(attempts.DeleteExpired(s.ctx, "beta-app", expired.ID))
 	s.True(s.attemptStored(expired.ID), "another app does not delete it")
@@ -407,6 +409,7 @@ func (s *StoreSuite) TestDeleteExpiredDeletesOnlyTheAppsOwnExpiredAttempt() {
 	s.True(s.attemptStored(live.ID), "an attempt that has not expired stays")
 	s.Require().NoError(attempts.DeleteExpired(s.ctx, "acme-app", expired.ID))
 	s.False(s.attemptStored(expired.ID))
+	s.True(s.attemptStored(sibling.ID), "only the attempt named is deleted")
 }
 
 // attemptStored reports whether the row of attempt id is in the table, whatever its state.

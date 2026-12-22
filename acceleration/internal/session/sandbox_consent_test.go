@@ -239,6 +239,24 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyConfirmedIsFollowedByANewOne(
 	s.Equal([]int{2, 2}, []int{begun, cards})
 }
 
+// TestAHeldConsentNobodyFinishedIsFollowedByANewOne: alice never finished the consent, so its attempt stays unused
+// until it expires, and the next run shows a new one, as for a consent that holds nothing.
+func (s *SandboxGrantsSuite) TestAHeldConsentNobodyFinishedIsFollowedByANewOne() {
+	s.daytonaAPI()
+	box, d, seen, mine := s.lateChat(true, "alice", expiringHeld)
+	s.held(d)
+	_, err := box.Run(s.ctx, "print(1)", nil)
+	s.Require().NoError(err)
+
+	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
+	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm"}, bindings(afterExpiry.Unconnected))
+	begun, cards, _ := seen.counts()
+	s.Equal([]int{2, 2}, []int{begun, cards})
+}
+
 // TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne: the callback on another router ended alice's consent without
 // holding a grant, and removed its used attempt. Her session's watch reads the attempt gone: once the consent
 // expired, the next run shows no new one, as for a consent that holds nothing.

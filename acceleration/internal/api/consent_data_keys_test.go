@@ -254,6 +254,25 @@ func (s *ConsentDataKeysSuite) TestABackendOnTheSessionActingForItsUserConfirmsA
 	s.Equal(consentConnected, status)
 }
 
+// A consent that a session begins with a native app return_url, with the setting on, is held for the session's
+// user, so the session waits for the confirmation; with an https return_url it is not.
+func (s *ConsentDataKeysSuite) TestOnlyAConsentThatWaitsForItsUserIsHeldForTheSession() {
+	s.Require().NoError(s.db.Policies.Upsert(s.T().Context(), &store.Policy{Scope: store.ScopeApp, ScopeID: s.app,
+		Document: store.PolicyDocument{RequireConsentConfirmation: new(true)}}))
+	consents := ConnectorConsents(s.db, s.registry, s.sealer, s.keys(true), consentPublicURL)
+	request := session.ConsentRequest{CustomerID: s.app, ConnectorID: s.connection.ConnectorID, UserID: "user-" + rand.Text(),
+		ReturnURL: "io.example.app:/done", SessionID: "session-" + rand.Text(), UserKind: auth.KindAuthenticated}
+
+	native, err := consents(s.T().Context(), request)
+	s.Require().NoError(err)
+	request.ReturnURL = "https://app.example/done"
+	https, err := consents(s.T().Context(), request)
+	s.Require().NoError(err)
+
+	s.True(native.Held)
+	s.False(https.Held)
+}
+
 // A session cannot begin a consent while the app policy, which says whether the consent waits for a confirmation,
 // cannot be read. The refusal is the retryable 503, since the same consent can begin once the policy reads again.
 func (s *ConsentDataKeysSuite) TestAnAppPolicyThatCannotBeReadIsARetryableRefusal() {

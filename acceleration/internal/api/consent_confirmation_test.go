@@ -13,6 +13,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -111,6 +113,7 @@ func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredIsRefused() {
 
 	s.Equal(refusedConfirmation, s.confirm(events, id, code))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)), "the expired grant is deleted, not left for the prune")
 }
 
 // The reply stopped before the person signed in, so no call waits for the login: the confirmation alone hands the
@@ -144,6 +147,45 @@ func (s *ChatLoginsSuite) TestARefusedConfirmationReachesOnlyTheSocketThatSentIt
 	s.Equal(refusedConfirmation, s.confirm(events, id, "not-"+code))
 	s.Equal("consent_confirmed", s.confirm(events, id, code)["type"])
 	s.Equal("consent_confirmed", s.consentFrameOn(other)["type"], "the other watcher saw no refusal")
+}
+
+// A confirmation whose read of the consent fails gets the socket's answer to any failure, and the consent stays, so
+// the same confirmation succeeds when it is sent again.
+func (s *ChatLoginsSuite) TestAConfirmationWhoseReadFailsCanBeSentAgain() {
+	s.confirmingConsents(true)
+	_, events, asked := s.askedReturningTo(nativeReturnURL)
+	id := asked["authorization_id"].(string)
+	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
+	s.failFirstQueries("caa.consumed_at IS NOT NULL", 1)
+
+	failed := s.confirm(events, id, code)
+
+	s.Equal(map[string]any{"type": "error", "context": "consent", "code": "model_failed", "error_type": "unavailable",
+		"error": "something went wrong", "doc_url": "https://getstream.io/agents/docs/api/errors/#model_failed"}, failed)
+	s.Equal(consentConnected, s.confirm(events, id, code)["status"])
+}
+
+// A chat whose chosen connection's scheme was dropped begins its consent again without it, and that consent still
+// waits for the confirmation of the session that asked.
+func (s *ChatLoginsSuite) TestAChatLoginBegunAgainWithoutADroppedSchemeWaitsForTheSessionsConfirmation() {
+	s.confirmingConsents(true)
+	s.enableClientCredentials()
+	connector, grant := s.connectorOf(oauth2code.Name+", "+oauth2cc.Name, "scopes:\n  list: [chat:write]\n")
+	old := s.userConnection(s.client, connector, oauth2cc.Name)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_connections SET status = ? WHERE id = ?", store.ConnectionNeedsReauthorization, old)
+	s.Require().NoError(err)
+	s.revise(connector, func(manifest *core.Manifest) { manifest.Schemes = []string{oauth2code.Name} })
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), map[string]string{"crm": old}), nativeReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.ask(opened.Id)
+	asked := s.loginOn(events, "")
+	s.Require().NotEqual(old, asked["connection_id"])
+
+	back := s.finishedElsewhere(asked)
+
+	s.Equal(consentAwaitingConfirmation, back.Query().Get("status"))
+	s.Equal(consentConnected, s.confirm(events, asked["authorization_id"].(string), back.Query().Get("confirmation_code"))["status"])
 }
 
 // The connection was deleted while its grant waited, so there is nothing to store the grant in.
