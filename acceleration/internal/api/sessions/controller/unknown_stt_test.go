@@ -98,6 +98,12 @@ func (s *UnknownSTTSuite) TestTheRoutersDefaultNamesNoFieldThoughAConfigWasNamed
 	s.Empty(s.refusedField(request, voiceConfig(""), "en-low-latency"), "no field the caller sent holds the default")
 }
 
+func (s *UnknownSTTSuite) TestTheRoutersDefaultNamesNoFieldThoughAConfigIDWasSent() {
+	request := payload.CreateSessionRequest{ConfigId: new("cfg_1")}
+
+	s.Empty(s.refusedField(request, voiceConfig(""), "en-low-latency"))
+}
+
 func (s *UnknownSTTSuite) TestTheRoutersDefaultNamesNoFieldWhenNothingWasSet() {
 	s.Empty(s.refusedField(payload.CreateSessionRequest{}, nil, "en-low-latency"))
 }
