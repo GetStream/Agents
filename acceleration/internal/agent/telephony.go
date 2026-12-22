@@ -105,6 +105,10 @@ const arrivalTimeout = 45 * time.Second
 // are for Twilio, which can ring 5 seconds longer, and for a late answer to connect and speak.
 const transferRing = 30 * time.Second
 
+// maxUnreached is how many warm transfers a session may dial without reaching a person. Each one is
+// a paid call that rings for up to 30 seconds, and after three misses a fourth is unlikely to help.
+const maxUnreached = 3
+
 // arrivalPoll is how often the wait checks whether a new voice is on the call.
 const arrivalPoll = 250 * time.Millisecond
 
@@ -1143,6 +1147,15 @@ var errTransferring = harness.Correctable(errors.New("another transfer is still 
 var errStillRinging = harness.Correctable(errors.New("the phone from your last transfer may still be ringing. " +
 	"Wait a minute before you start a new transfer"))
 
+// errCallerNotAsked refuses a warm transfer when the caller has not spoken since the last one that
+// nobody answered.
+var errCallerNotAsked = harness.Correctable(errors.New("nobody answered your last transfer, and the caller has not spoken " +
+	"since. Say that nobody answered and ask what they want before you try again"))
+
+// errTooManyUnreached refuses a warm transfer after maxUnreached of them reached nobody.
+var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers on this call did not reach a person, so you cannot "+
+	"start another one. Offer the caller something else", maxUnreached))
+
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.
 func notOffered(name string) error {
@@ -1425,7 +1438,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	}
 
 	a.mu.Lock()
-	refusal := a.transferRefusalLocked()
+	refusal := a.transferRefusalLocked(warm)
 	if refusal == nil {
 		a.transferring = warm
 	}
@@ -1455,6 +1468,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			// for the person of the next transfer. A dial cut off half way may ring a phone too.
 			a.mu.Lock()
 			a.ringingUntil = dialled.Add(arrivalTimeout)
+			a.unreached++
 			a.mu.Unlock()
 		}
 		return "", false, ctx.Err()
@@ -1470,6 +1484,11 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	if warm {
 		if !arrived {
 			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
+			// The caller has to speak again before the next try, or a model could keep dialling on its own.
+			a.mu.Lock()
+			a.unreached++
+			a.redialAt = a.callerTurns + 1
+			a.mu.Unlock()
 			return "", false, errNobodyAnswered
 		}
 		// Talking over the summary cancels it and keeps the agent on the call.
@@ -1672,12 +1691,16 @@ func (a *Agent) hangUpAfter(bye *goodbye) {
 }
 
 // transferRefusalLocked returns why a transfer cannot start now, or nil. The caller holds the lock.
-func (a *Agent) transferRefusalLocked() error {
+func (a *Agent) transferRefusalLocked(warm bool) error {
 	switch {
 	case a.transferring:
 		return errTransferring
 	case time.Now().Before(a.ringingUntil):
 		return errStillRinging
+	case warm && a.unreached >= maxUnreached:
+		return errTooManyUnreached
+	case warm && a.callerTurns < a.redialAt:
+		return errCallerNotAsked
 	}
 	return nil
 }

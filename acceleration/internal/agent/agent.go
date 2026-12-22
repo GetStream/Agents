@@ -383,6 +383,10 @@ type Agent struct {
 	transferring bool
 	// ringingUntil is when the phone of an interrupted warm transfer has stopped ringing for sure.
 	ringingUntil time.Time
+	// unreached counts the warm transfers of the session that were dialled and reached nobody.
+	unreached int
+	// redialAt is the callerTurns that allows a new warm transfer after nobody answered one.
+	redialAt int
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's
 	// scripts once and again only when the skill has changed, or the sandbox has: they were

@@ -85,6 +85,13 @@ func (t *stubTelephony) rang() []time.Duration {
 	return append([]time.Duration(nil), t.rings...)
 }
 
+// fails makes the transfers from now on fail with err, or work again when it is nil.
+func (t *stubTelephony) fails(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.transferErr = err
+}
+
 func (t *stubTelephony) keypad() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()

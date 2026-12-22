@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,8 +27,16 @@ const (
 
 	stillRinging = "That did not work: the phone from your last transfer may still be ringing. " +
 		"Wait a minute before you start a new transfer. Tell the caller, in your own words."
+	callerNotAsked = "That did not work: nobody answered your last transfer, and the caller has not spoken since. " +
+		"Say that nobody answered and ask what they want before you try again. Tell the caller, in your own words."
+	tooManyUnreached = "That did not work: 3 transfers on this call did not reach a person, so you cannot start another one. " +
+		"Offer the caller something else. Tell the caller, in your own words."
 
 	coldTransfer = `{"destination":"Support"}`
+
+	supportNumber         = "+15550002222"
+	billingNumber         = "+15550003333"
+	warmTransferToBilling = `{"destination":"Billing","summary":"` + aliceSummary + `"}`
 )
 
 var (
@@ -41,7 +50,8 @@ func (s *AgentSuite) ringsWarm(arguments string) {
 	s.onACall()
 	s.offerDestinations(
 		Destination{Name: "Sales", Number: salesNumber, Warm: true},
-		Destination{Name: "Support", Number: "+15550002222"},
+		Destination{Name: "Support", Number: supportNumber},
+		Destination{Name: "Billing", Number: billingNumber, Warm: true},
 	)
 	s.join(true)
 	s.model.reply = []string{"One moment."}
@@ -50,6 +60,28 @@ func (s *AgentSuite) ringsWarm(arguments string) {
 	s.speak(alice)
 	s.says(alice, "I want a person")
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
+}
+
+// keepsTransferring has alice ask for a person once, and the model answer everything with a
+// warm transfer.
+func (s *AgentSuite) keepsTransferring() {
+	s.onACall()
+	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
+	s.join(true)
+	s.model.reply = []string{"I will try them."}
+	s.model.then = []string{"I am still here."}
+	s.model.keepCalling = true
+	s.asksFor("transfer", warmTransfer)
+	s.speak(alice)
+	s.says(alice, "I want a person")
+}
+
+func resultsOf(events []Event) []string {
+	var results []string
+	for _, ran := range toolsRanIn(events) {
+		results = append(results, ran.Result)
+	}
+	return results
 }
 
 // callsNext has the model's next reply make another call.
@@ -91,9 +123,8 @@ func (s *AgentSuite) TestAWarmTransferNobodyAnswersKeepsTheAgentOnTheCall() {
 func (s *AgentSuite) TestAWarmTransferNobodyAnsweredCanBeTriedAgain() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		s.callsNext("call-2", warmTransfer)
-		time.Sleep(arrivalTimeout)
-		s.eventually(func() bool { return len(s.line.handedOver()) == 2 }, "the same transfer was not dialled again")
+		s.nobodyAnswers()
+		s.Empty(s.asksAgain("call-2", warmTransfer))
 
 		s.speak(human)
 
@@ -107,12 +138,11 @@ func (s *AgentSuite) TestAWarmTransferNobodyAnsweredCanBeTriedAgain() {
 func (s *AgentSuite) TestACallerIsToldWhenTheSecondTryIsNotAnsweredEither() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
+		s.nobodyAnswers()
 		s.model.mu.Lock()
-		s.model.replyOn = map[int][]string{2: {"I will try them again."}, 3: {"They are still not answering."}}
+		s.model.replyOn = map[int][]string{3: {"I will try them again."}, 4: {"They are still not answering."}}
 		s.model.mu.Unlock()
-		s.callsNext("call-2", warmTransfer)
-		time.Sleep(arrivalTimeout)
-		s.eventually(func() bool { return len(s.line.handedOver()) == 2 }, "the same transfer was not dialled again")
+		s.Empty(s.asksAgain("call-2", warmTransfer))
 
 		time.Sleep(arrivalTimeout)
 
@@ -135,9 +165,7 @@ func (s *AgentSuite) TestATransferThatCouldNotBeDialledCanBeTriedAgain() {
 				s.speak(alice)
 				s.says(alice, "I want a person")
 				s.eventually(func() bool { return s.spokenText("That line is down.") }, "the caller was not told")
-				s.line.mu.Lock()
-				s.line.transferErr = nil
-				s.line.mu.Unlock()
+				s.line.fails(nil)
 				s.callsNext("call-2", warmTransfer)
 
 				s.says(alice, "please try again")
@@ -298,6 +326,156 @@ func (s *AgentSuite) asksAgain(id, arguments string) string {
 	return refusal
 }
 
+// nobodyAnswers waits until the transfer that rings has gone unanswered and the caller was told.
+func (s *AgentSuite) nobodyAnswers() {
+	replies := len(s.model.requests())
+	time.Sleep(arrivalTimeout)
+	s.eventually(func() bool { return len(s.model.requests()) > replies && !s.agent.Busy() }, "the caller was never told")
+}
+
+func (s *AgentSuite) TestAWarmTransferNobodyAnsweredIsNotTriedAgainUntilTheCallerSpeaks() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.says(alice, "hello? are you there?")
+		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.callsNext("call-2", warmTransfer)
+		time.Sleep(arrivalTimeout)
+
+		s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 2 }, "the model made no second transfer")
+		s.Equal(callerNotAsked, toolsRanIn(s.reported())[1].Result)
+		s.Len(s.line.attempted(), 1)
+
+		s.Empty(s.asksAgain("call-3", warmTransfer))
+	})
+}
+
+func (s *AgentSuite) TestAColdTransferNeedsNoWordFromTheCallerAfterAnUnansweredOne() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.callsNext("call-2", coldTransfer)
+
+		time.Sleep(arrivalTimeout)
+
+		s.eventually(s.left, "the agent did not hand over to the second person")
+		s.Equal([]string{salesNumber, supportNumber}, s.line.attempted())
+	})
+}
+
+func (s *AgentSuite) TestAModelThatKeepsTransferringDialsOnceWhileTheCallerIsSilent() {
+	for name, limit := range map[string]int{"default tool rounds": 0, "no limit on tool rounds": -1} {
+		s.Run(name, func() {
+			s.toolRoundLimit = limit
+			s.onFakeClock(func() {
+				s.keepsTransferring()
+
+				time.Sleep(20 * time.Minute)
+
+				s.Len(s.line.attempted(), 1)
+				s.False(s.left(), "the agent left the caller alone")
+				s.True(s.spokenText("I am still here."), "the caller was left in silence")
+				s.False(s.agent.Busy(), "the model never stopped")
+			})
+		})
+	}
+}
+
+func (s *AgentSuite) TestASessionDialsThreeWarmTransfersThatReachNobody() {
+	s.onFakeClock(func() {
+		s.keepsTransferring()
+
+		for minute := range 30 {
+			time.Sleep(time.Minute)
+			s.says(alice, fmt.Sprintf("please try again, minute %d", minute))
+		}
+		time.Sleep(time.Minute)
+
+		s.Len(s.line.attempted(), 3)
+		s.False(s.left(), "the agent left the caller alone")
+		s.Contains(resultsOf(s.reported()), tooManyUnreached)
+	})
+}
+
+func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.nobodyAnswers()
+		s.Empty(s.asksAgain("call-2", warmTransferToBilling))
+		s.nobodyAnswers()
+		s.Empty(s.asksAgain("call-3", warmTransfer))
+		s.nobodyAnswers()
+
+		s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
+
+		s.Equal([]string{salesNumber, billingNumber, salesNumber}, s.line.attempted())
+		s.Empty(s.asksAgain("call-5", coldTransfer), "a cold transfer has no limit")
+	})
+}
+
+func (s *AgentSuite) TestAnInterruptedTransferCountsAsOneThatReachedNobody() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		for _, id := range []string{"call-2", "call-3"} {
+			s.agent.Interrupt()
+			time.Sleep(arrivalTimeout)
+			s.Empty(s.asksAgain(id, warmTransfer))
+		}
+		s.agent.Interrupt()
+		time.Sleep(arrivalTimeout)
+
+		s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransfer))
+	})
+}
+
+func (s *AgentSuite) TestATransferThatFailsToDialDoesNotCountTowardsTheLimit() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.nobodyAnswers()
+		s.line.fails(errors.New("the trunk is down"))
+		for _, id := range []string{"call-2", "call-3", "call-4"} {
+			s.Empty(s.asksAgain(id, warmTransfer))
+		}
+		s.line.fails(nil)
+
+		s.Empty(s.asksAgain("call-5", warmTransfer))
+	})
+}
+
+func (s *AgentSuite) TestASummaryTalkedOverDoesNotCountTowardsTheLimit() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		for i := range 3 {
+			s.edge.holdSpeech(true)
+			s.speak(stt.Participant{ID: fmt.Sprintf("human-%d", i)})
+			s.eventually(func() bool { return len(transferredIn(s.reported())) == i+1 }, "the human was never introduced")
+			s.agent.Interrupt()
+			s.edge.holdSpeech(false)
+			s.eventually(func() bool { return len(toolsRanIn(s.reported())) == i+1 }, "the summary was not dropped")
+			s.Empty(s.asksAgain(fmt.Sprintf("again-%d", i), warmTransfer))
+		}
+	})
+}
+
+func (s *AgentSuite) TestANativeModelIsHeldToTheSameTransferLimits() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		time.Sleep(arrivalTimeout + time.Second)
+		model.asks("call-2", "transfer", warmTransfer)
+		time.Sleep(time.Second)
+		s.Len(s.line.attempted(), 1, "the phone rang again before the caller spoke")
+
+		for i := range 3 {
+			model.hears(alice)
+			model.asks(fmt.Sprintf("again-%d", i), "transfer", warmTransfer)
+			time.Sleep(arrivalTimeout + time.Second)
+		}
+
+		_, answers, _ := model.told()
+		s.Equal([]string{nobodyAnswered, callerNotAsked, nobodyAnswered, nobodyAnswered, tooManyUnreached}, answers)
+		s.Len(s.line.attempted(), 3)
+		s.False(s.left(), "the agent left the caller alone")
+	})
+}
+
 func (s *AgentSuite) TestNoTransferIsDialledWhileAnInterruptedOneMayStillRing() {
 	for name, arguments := range map[string]string{"warm": warmTransfer, "cold": coldTransfer} {
 		s.Run(name, func() {
@@ -405,7 +583,7 @@ func (s *AgentSuite) TestAColdTransferRingsForAsLongAsTheVendorLikes() {
 
 		s.eventually(s.left, "the agent waited for somebody to answer a cold transfer")
 		s.Equal([]time.Duration{0}, s.line.rang())
-		s.Equal([]Transferred{{TurnID: "call-1", To: "+15550002222"}}, transferredIn(s.reported()))
+		s.Equal([]Transferred{{TurnID: "call-1", To: supportNumber}}, transferredIn(s.reported()))
 	})
 }
 
@@ -426,6 +604,18 @@ func (s *takingBackSTS) asks(id, name, arguments string) {
 	s.open[id] = true
 	s.calls.Unlock()
 	s.emitter.Send(sts.ToolCall{ResponseID: "r1", CallID: id, Name: name, Arguments: arguments})
+}
+
+// hears has the model report a turn of the participant's and answer it.
+func (s *takingBackSTS) hears(participant stt.Participant) {
+	s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
+	s.emitter.Send(sts.SpeechStopped{Participant: participant, At: time.Now()})
+	s.replies()
+}
+
+func (s *takingBackSTS) replies() {
+	s.emitter.Send(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
+	s.emitter.Send(sts.ResponseComplete{ResponseID: "r2", Generation: 2})
 }
 
 func (s *takingBackSTS) takesBack(id string) {
@@ -524,8 +714,7 @@ func (s *AgentSuite) TestANativeModelThatTookTheTransferBackStillIntroducesThePe
 
 		s.speak(human)
 		time.Sleep(time.Second)
-		model.emitter.Send(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
-		model.emitter.Send(sts.ResponseComplete{ResponseID: "r2", Generation: 2})
+		model.replies()
 
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 		prompts, _, refusals := model.told()
@@ -545,8 +734,7 @@ func (s *AgentSuite) TestANativeModelThatTakesTheTransferBackDuringTheIntroducti
 		model.takesBack("call-1")
 
 		s.awaitToolRan()
-		model.emitter.Send(sts.ResponseStarted{ResponseID: "r2", Generation: 2})
-		model.emitter.Send(sts.ResponseComplete{ResponseID: "r2", Generation: 2})
+		model.replies()
 		s.never(s.left, "the agent left while the caller talked to it")
 	})
 }
