@@ -100,8 +100,8 @@ func (s *ToolChangesSuite) TestABuiltInWhoseOtherEndpointsTakeAnInputIsCounted()
 }
 
 // TestAToolTheManifestWritesIsNotCounted: Stream writes each tool of an http source, so a digest
-// that differs from a pin is no change by the provider. Each http source of the manifest counts,
-// not the first alone, and a name that an MCP source lists too is the manifest's tool.
+// that differs from a pin is no change by the provider. Every http source of the manifest is read,
+// not the first alone, and a name that an MCP source lists too is still the manifest's tool.
 func (s *ToolChangesSuite) TestAToolTheManifestWritesIsNotCounted() {
 	manifest := s.builtIn
 	manifest.Endpoints["api_base"] = "https://api.example.com"
