@@ -1442,9 +1442,9 @@ CREATE TRIGGER refuse_home BEFORE INSERT ON call_homes FOR EACH ROW EXECUTE FUNC
 }
 
 func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
-	app, scope := int64(7), AppScope{App: 7}
+	app, callType, scope := int64(7), "default", AppScope{App: 7}
 	open := func(callID, direction, phone string, dialed time.Time, ended *time.Time) {
-		leg := CallLeg{CustomerID: "app", StreamAppPK: app, CallType: "default", CallID: callID, StreamSessionID: "sfu-" + phone,
+		leg := CallLeg{CustomerID: "app", StreamAppPK: app, CallType: callType, CallID: callID, StreamSessionID: "sfu-" + phone,
 			ParticipantSession: phone, Vendor: "telnyx", Direction: direction, DialedAt: dialed, EndedAt: ended}
 		if phone != "" {
 			leg.StartedAt = &dialed
@@ -1473,6 +1473,11 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 	app = 7
 	s.Equal("human-1", left(scope, "caller-left"), "another app's call of the same id adds no leg")
 	s.Empty(left(AppScope{App: 8}, "caller-left"), "nobody left that app's call")
+	callType = "livestream"
+	open("caller-left", Outbound, "person-2", s.base, nil)
+	open("no-transfer", Outbound, "person-4", s.base, &later)
+	callType = "default"
+	s.Equal("human-1", left(scope, "caller-left"), "a call of another type with the same id adds no leg")
 
 	open("human-left", Outbound, "human-2", s.base, &later)
 	open("human-left", Inbound, "caller-2", s.base, nil)
