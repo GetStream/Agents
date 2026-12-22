@@ -2098,8 +2098,8 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 // ReportsMachines reports whether the vendor of a placed call posts who picked up. The vendor of
 // number wins when the number is stored; vendor, the one the session names, is used otherwise.
 func (s *Service) ReportsMachines(ctx context.Context, customerID, vendor, number string) (bool, error) {
-	// The stored number's vendor wins over the one the session names: it is the vendor that
-	// placed the call, and a session that names another would have both detectors act on it.
+	// The stored number's vendor placed the call, so it wins over the vendor the session names.
+	// Otherwise both detectors could act on one call.
 	if number != "" && s.store != nil {
 		held, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, number)
 		switch {

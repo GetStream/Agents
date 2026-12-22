@@ -182,7 +182,7 @@ func (s *SessionSuite) TestAShortFirstAnswerIsAPersonWithNoModelAsked() {
 			s.callerSays(answer)
 
 			s.eventually(func() bool { return s.answeredTo(answer) }, "the agent did not answer at once")
-			// Past the bound: a check still on would take the caller for a machine.
+			// Wait past machineWait: the short answer must already have settled the check as a person.
 			never(s.T(), func() bool { return created.EndReason() != "" }, 2*machineWait, 5*time.Millisecond,
 				"the short answer was not taken as a person")
 			s.Empty(s.who.questions(), "a short answer was put to the model")
@@ -228,7 +228,8 @@ func (s *SessionSuite) TestAPersonTheModelHearsCarriesOn() {
 	s.callerSays(longAnswer)
 
 	s.eventually(func() bool { return s.answeredTo(longAnswer) }, "the agent never answered the person")
-	// The end reason only: the spoken count can still grow with the reply to the words.
+	// Check the end reason only: the reply to these words can still add to
+	// what the voice is asked to say.
 	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
 		"the call was ended")
 }
@@ -284,7 +285,8 @@ func (s *SessionSuite) TestACallWhoseVendorCannotBeToldIsNotRead() {
 	s.callerSays(greeting)
 
 	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
-	// The end reason only: the spoken count can still grow with the reply to the words.
+	// Check the end reason only: the reply to these words can still add to
+	// what the voice is asked to say.
 	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
 		"the call was ended")
 	s.Empty(s.who.questions(), "the router read a call whose vendor it could not tell")
@@ -343,7 +345,8 @@ func (s *SessionSuite) TestACallWhoseVendorReportsWhoPicksUpIsNotRead() {
 	s.callerSays(greeting)
 
 	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
-	// The end reason only: the spoken count can still grow with the reply to the words.
+	// Check the end reason only: the reply to these words can still add to
+	// what the voice is asked to say.
 	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
 		"the call was ended")
 	s.Empty(s.who.questions(), "the router read a call its vendor reports on")

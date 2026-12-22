@@ -2241,7 +2241,7 @@ func (m *Manager) Machine(customerID, id string, machine phone.Machine) bool {
 	}
 	if machine == phone.MachineHuman {
 		found.checked(true)
-		// The reader must not act after a person was found some other way: never both.
+		// A person found some other way ends the reader, so only one detector acts on a call.
 		found.machine.reader.stop()
 		return true
 	}

@@ -2282,7 +2282,7 @@ answered, and the agent talks to a machine as to a person. `hang_up` ends the ca
 nothing, and `leave_message` says the step's message, variables
 filled in, once the greeting ends, then hangs up. Telnyx and Twilio are asked who answered. On
 other vendors and on your own SIP trunk, the router decides from the first words on the call. A
-verdict they cannot make counts as a machine while nobody has spoken to the agent, and with no
+verdict that cannot be made counts as a machine while nobody has spoken to the agent, and with no
 verdict at all, so does a call where nobody speaks for 40 seconds after answering. Such a dial
 ends as `voicemail`: it uses the attempt like one nobody answered, gets no outcome, and is not
 dialed again at once.

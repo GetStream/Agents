@@ -106,8 +106,8 @@ func (r *machineReader) heard(text, line string) {
 		return
 	}
 	r.said = append(r.said, text)
-	// A settled turn comes seconds after its words, which already put off the greeting's end
-	// (hearing): it must not put it off again.
+	// A settled turn arrives seconds after its words. The words already put off the greeting's
+	// end (hearing), so the turn must not do it again.
 	if r.machine {
 		r.mu.Unlock()
 		return
@@ -230,9 +230,9 @@ func (r *machineReader) decide(machine phone.Machine, by string) {
 	r.tell(machine)
 }
 
-// bound is the check running out (machineWait). A caller who spoke and was never read as a
-// machine is a person, since hanging up on a person costs more than talking to a machine. A line
-// that said nothing is told as a vendor that could not tell would.
+// bound runs when the check times out (machineWait). A caller who spoke and was not read as a
+// machine is a person, because a wrong hang-up costs more than talking to a machine. A line
+// where nobody spoke is reported as unknown, as a vendor that cannot tell does.
 func (r *machineReader) bound() {
 	r.mu.Lock()
 	spoke, machine, done := len(r.said) > 0, r.machine, r.done
@@ -246,8 +246,8 @@ func (r *machineReader) bound() {
 	}
 }
 
-// stop cancels the wait for a greeting to end, as the session closes or the check ends another
-// way.
+// stop cancels the wait for a greeting to end. The session calls it as it closes, and the
+// manager calls it when a person is found some other way.
 func (r *machineReader) stop() {
 	if r == nil {
 		return
