@@ -13,9 +13,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
-// The stored number decides the vendor of a call the router may read, for the session's own
-// customer: a session that names a vendor that reports is still read when the customer's number
-// is on its own SIP trunk.
+// The vendor of the stored number decides whether the router reads the call. A session that names
+// Telnyx, which reports who answered, is still read when the number is on the customer's own trunk.
 func (s *SessionSuite) TestTheStoredNumbersVendorDecidesWhetherTheRouterReadsTheCall() {
 	dsn := os.Getenv("ROUTER_POSTGRES_DSN")
 	if dsn == "" {
