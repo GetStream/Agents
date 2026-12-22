@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -341,6 +342,42 @@ func (s *ChatLoginsSuite) TestAHeldGrantThatAConfirmationCannotStoreIsRevoked() 
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
 }
 
+// The connector checks the user's email, which cannot be read, so the confirmation ends without the grant and the
+// router revokes it.
+func (s *ChatLoginsSuite) TestAHeldGrantWhoseOwnersEmailCannotBeReadIsRevoked() {
+	s.provider.Use(fakeprovider.OpenID)
+	_, events, asked, code := s.heldAtARevokingConnector(fakeprovider.PathRevoke, `
+owner_email: true
+scopes:
+  list: [chat:write, openid]
+capture:
+  - name: sub
+    from: id_token
+    path: $.sub
+  - name: email
+    from: id_token
+    path: $.email
+identity: [sub]
+`)
+	before := len(s.provider.Revoked())
+	s.failQueries(`"u"."email" FROM "users"`)
+
+	s.Equal(consentFailed, s.confirm(events, asked["authorization_id"].(string), code)["status"])
+
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:])
+}
+
+// A confirmed grant is stored, and nothing revokes it.
+func (s *ChatLoginsSuite) TestAConfirmedGrantAtARevokingConnectorIsNotRevoked() {
+	_, events, asked, code := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	before := len(s.provider.Revoked())
+
+	s.Equal(consentConnected, s.confirm(events, asked["authorization_id"].(string), code)["status"])
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
+}
+
 // The connection is deleted while the confirmation runs, after it took the held grant, so the grant has nowhere to go
 // and the router revokes it.
 func (s *ChatLoginsSuite) TestAHeldGrantWhoseConnectionIsDeletedDuringTheConfirmationIsRevoked() {
@@ -500,8 +537,8 @@ func (s *ChatLoginsSuite) TestWithConfirmationOnALoginDeniedAtTheProviderEndsAsO
 // askedAtARevokingConnector is a session of the suite's user returning to a native app that asked for a login at a
 // connector that revokes the grants it leaves unstored, at revoke, a path of the fake provider. It returns the
 // connector, the session's events socket and the login.
-func (s *ChatLoginsSuite) askedAtARevokingConnector(revoke string) (string, *websocket.Conn, map[string]any) {
-	connector, grant := s.connectorWith(optInRevoke)
+func (s *ChatLoginsSuite) askedAtARevokingConnector(revoke string, extra ...string) (string, *websocket.Conn, map[string]any) {
+	connector, grant := s.connectorWith(optInRevoke + strings.Join(extra, ""))
 	s.revise(connector, func(m *core.Manifest) { m.Endpoints["revoke"] = s.provider.URL + revoke })
 	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
 	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
@@ -511,9 +548,9 @@ func (s *ChatLoginsSuite) askedAtARevokingConnector(revoke string) (string, *web
 
 // heldAtARevokingConnector is askedAtARevokingConnector with require_consent_confirmation on, its login finished in
 // another browser, so the router holds its grant. It returns the confirmation code too.
-func (s *ChatLoginsSuite) heldAtARevokingConnector(revoke string) (string, *websocket.Conn, map[string]any, string) {
+func (s *ChatLoginsSuite) heldAtARevokingConnector(revoke string, extra ...string) (string, *websocket.Conn, map[string]any, string) {
 	s.confirmingConsents(true)
-	connector, events, asked := s.askedAtARevokingConnector(revoke)
+	connector, events, asked := s.askedAtARevokingConnector(revoke, extra...)
 	back := s.finishedElsewhere(asked)
 	s.Require().Equal(consentAwaitingConfirmation, back.Query().Get("status"))
 	return connector, events, asked, back.Query().Get("confirmation_code")

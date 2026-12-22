@@ -1199,10 +1199,11 @@ const (
 func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt, query url.Values) (outcome string) {
 	var connection store.ConnectorConnection
 	ran := false
-	// A confirmation took the consent of a held grant, so a grant it does not store is never stored. It is revoked as
-	// other new tokens nothing stores are; completeConsentLocked revokes the ones it leaves unstored.
+	// A confirmation took the consent of a held grant, so a grant that it fails before it reaches the store is never
+	// stored. It is revoked as other new tokens nothing stores are; completeConsentLocked revokes the ones it leaves
+	// unstored itself.
 	defer func() {
-		if !ran && outcome == consentFailed {
+		if !ran {
 			s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
 		}
 	}()
@@ -1436,7 +1437,6 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	}
 	if err != nil {
 		s.logger.Error("could not store a consent's credentials", "connection", row.ConnectionID, "error", err)
-		s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
 		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if notOwner || switched {
