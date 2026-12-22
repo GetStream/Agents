@@ -122,9 +122,8 @@ const holdSettle = 250 * time.Millisecond
 // phone is never rung. A variable so tests can shorten it.
 var holdTimeout = 5 * time.Second
 
-// hold waits holdSettle after the ACK, then sends Stream the hold re-INVITE and waits up to
-// holdTimeout for its answer. It reads ctx before the caller sends its BYE, since the dial can end
-// while the BYE is out and a real timeout would then lose its error text.
+// hold waits holdSettle after the ACK, then sends the hold re-INVITE and waits holdTimeout.
+// It builds the timeout error here, since a dial that ends during the caller's BYE would hide it.
 func hold(ctx context.Context, stream leg, offer []byte) error {
 	settle := time.NewTimer(holdSettle)
 	defer settle.Stop()
