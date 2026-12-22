@@ -507,20 +507,24 @@ func (s *AgentSuite) TestALookupIsStillAnsweredWithoutEndWhenToolRoundsHaveNoLim
 }
 
 func (s *AgentSuite) TestANativeModelThatKeepsTransferringIsMadeToAnswer() {
-	s.onFakeClock(func() {
-		s.toolRoundLimit = -1
-		model := s.ringsNative()
-		model.calls.Lock()
-		model.keepsAsking = true
-		model.calls.Unlock()
+	for name, limit := range map[string]int{"a limit above the default": 12, "no limit on tool rounds": -1} {
+		s.Run(name, func() {
+			s.toolRoundLimit = limit
+			s.onFakeClock(func() {
+				model := s.ringsNative()
+				model.calls.Lock()
+				model.keepsAsking = true
+				model.calls.Unlock()
 
-		time.Sleep(10 * time.Minute)
+				time.Sleep(10 * time.Minute)
 
-		_, answers, _ := model.told()
-		s.Len(answers, 8)
-		s.Len(s.line.attempted(), 1)
-		s.False(s.left(), "the agent left the caller alone")
-	})
+				_, answers, _ := model.told()
+				s.Len(answers, 8)
+				s.Len(s.line.attempted(), 1)
+				s.False(s.left(), "the agent left the caller alone")
+			})
+		})
+	}
 }
 
 func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations() {
