@@ -391,6 +391,19 @@ type watcherCommand struct {
 	ConfirmationCode string `json:"confirmation_code"`
 }
 
+// ConfirmConsentCommand is the confirm_consent frame, as the spec describes it.
+type ConfirmConsentCommand struct {
+	Type             string `json:"type" enum:"confirm_consent"`
+	AuthorizationID  string `json:"authorization_id" doc:"The authorization_id in the query of the return_url."`
+	ConfirmationCode string `json:"confirmation_code" doc:"The confirmation_code in the query of the return_url."`
+}
+
+func (*ConfirmConsentCommand) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "Confirms a consent whose browser went back to the return_url with the status " +
+		"awaiting_confirmation. Only the user of the session can confirm it."
+	return schema
+}
+
 // readCommands applies what the caller sends, which is tool results and the handful of
 // things it can do to the conversation.
 //

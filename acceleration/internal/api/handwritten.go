@@ -38,6 +38,7 @@ func documentHandWritten(api huma.API) {
 				registry.Schema(reflect.TypeFor[SessionRespondCommand](), true, ""),
 				registry.Schema(reflect.TypeFor[ToolResultCommand](), true, ""),
 				registry.Schema(reflect.TypeFor[ToolApprovalCommand](), true, ""),
+				registry.Schema(reflect.TypeFor[ConfirmConsentCommand](), true, ""),
 			},
 			// The frames the server sends that a client keeps state from.
 			"x-server-frames": []*huma.Schema{
@@ -57,7 +58,7 @@ func documentHandWritten(api huma.API) {
 			"`tool_started`, `tool_ran`, `tool_call.started`, `tool_call.progress`, `tool_call.finished`, " +
 			"`tool_approval_ignored`, `tool_result_ignored`, `transferred`, `pressed`, `looked_up`, `backchannel`, " +
 			"`interrupted`, `overlap_decided`, `conversation_compacted`, `models_changed`, `connector_unavailable`, " +
-			"`connector_scope_required`, `conversation_updated`, `command_accepted`, `command_stopped`, `error` and " +
+			"`connector_scope_required`, `consent_confirmed`, `conversation_updated`, `command_accepted`, `command_stopped`, `error` and " +
 			"`left`. A resumable socket also gets `resumed`. A socket with `healthcheck=true` also gets `healthcheck`.\n" +
 			"`joined` has `on_call`: true if the agent is on the call of the session, false if the conversation is in " +
 			"text. The router sends it again each time voice starts or stops. `speech_started` and `speech_stopped` " +
@@ -145,11 +146,20 @@ func documentHandWritten(api huma.API) {
 			"for example with another account, is failed. A consent that does not end before `expires_at` is " +
 			"expired. In each of these cases, the step is cancelled, `authorization.status` has the reason, and " +
 			"the call does nothing.\n" +
+			"If the app policy sets `require_consent_confirmation`, a login or a step-up with a `return_url` of a native " +
+			"app scheme or a loopback http URL does not connect when the person signs in. The browser goes back to the " +
+			"`return_url` with the status `awaiting_confirmation`, and with `authorization_id` and `confirmation_code` in " +
+			"the query. The client of the session sends these two values in a `confirm_consent` frame. Only the user of " +
+			"the session can confirm. The router then stores the grant, and the session continues as after any login. " +
+			"Every watcher gets `consent_confirmed` with `authorization_id`, `connection_id` and `status`: \"connected\", " +
+			"\"account_mismatch\" or \"failed\". If the code is wrong or used, or the consent expired, only the socket that " +
+			"sent the frame gets an `error` frame with the `context` `consent`. A consent that nobody confirms before " +
+			"`expires_at` is expired.\n" +
 			"`tool_call.started`, `tool_call.progress` and `tool_call.finished` (`ToolCallState`) give the state of " +
 			"a call for a client to show, for each call, also for a call that another watcher runs. Each frame has " +
 			"the full state of the call: store only the last frame for each `tool_call_id`.\n" +
-			"The client sends `tool_result`, `tool_hold`, `tool_update` and `tool_approval` about tool calls, and " +
-			"`say`, `respond`, `interrupt` and `close` to act on the session. Only a server-side caller can send " +
+			"The client sends `tool_result`, `tool_hold`, `tool_update` and `tool_approval` about tool calls, " +
+			"`confirm_consent` about a consent, and `say`, `respond`, `interrupt` and `close` to act on the session. Only a server-side caller can send " +
 			"`say`. If a client device sends it, the router sends an `error` frame with the `context` `command`, " +
 			"does not say the text, and does not close the socket. A client device needs the permissions of " +
 			"`createResponse` to send `respond` or `interrupt`, the permissions of `stopSession` to send `close`, " +
