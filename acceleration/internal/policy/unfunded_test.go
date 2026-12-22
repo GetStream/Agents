@@ -258,3 +258,9 @@ func (s *UnfundedSuite) TestAFundedLagShorterThanTheUnfundedLagIsRaisedToIt() {
 
 	s.Equal(time.Minute, settings.FundedFlushMaxLag)
 }
+
+func (s *UnfundedSuite) TestAFundedLagLeftUnsetIsFiveMinutes() {
+	settings := Settings{}.withDefaults()
+
+	s.Equal(5*time.Minute, settings.FundedFlushMaxLag)
+}
