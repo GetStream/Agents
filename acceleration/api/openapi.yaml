@@ -8055,7 +8055,7 @@ components:
           description: Custom data for the Stream call. The agent in the call can read it. It must not have the key phone_number. If the call of the session has no custom data, for example a call that an agent made, the call gets this custom data.
           type: object
         detect_voicemail:
-          description: If true, the vendor of the number reports whether an answering machine answers the call. For a machine, the agent does the action in the phone.voicemail field of the session. A vendor that cannot detect machines ignores it. For a number of such a vendor or of your own SIP trunk, the router detects machines from the first words on the call if the session sets phone.voicemail.
+          description: If true, the vendor of the number reports whether an answering machine answers the call. For a machine, the agent does the action in the phone.voicemail field of the session. A vendor that cannot detect machines ignores it. For such a vendor, and for your own SIP trunk, the router decides from the first words on the call, if the session sets phone.voicemail.
           type: boolean
         from:
           description: One of your phone numbers. The person sees this number.

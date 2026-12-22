@@ -533,8 +533,8 @@ type SessionSuite struct {
 	// opens is the edge the manager opens for the next voice session, when a test hands one
 	// in: unlike Spec.Edge, it is a call the manager opened.
 	opens agent.Edge
-	// phones is the telephony the manager places and reads calls through, when a test wants
-	// one, and who what every model answers when asked who picked up a placed call.
+	// phones is the telephony the manager places and reads calls through, when a test sets one. who
+	// is what every model answers when asked who picked up a placed call.
 	phones *phone.Service
 	who    *whoModel
 }

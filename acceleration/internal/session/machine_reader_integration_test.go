@@ -12,9 +12,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 )
 
-// MachineReadingSuite asks a real model, the one the flow controller fell back to in live
-// calls, who picked up, with the request the router sends. A greeting's first word often
-// settles as a turn of its own, so the words are the turns as the router joins them.
+// MachineReadingSuite sends the router's request to a real model, the flow controller's fallback in
+// live calls. A greeting's first word often settles as its own turn, so the input is the joined turns.
 type MachineReadingSuite struct {
 	suite.Suite
 	model *gemini.LLM

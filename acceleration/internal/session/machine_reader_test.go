@@ -81,8 +81,8 @@ func (s *SessionSuite) shortens(bound *time.Duration, to time.Duration) {
 	s.T().Cleanup(func() { *bound = was })
 }
 
-// readsWhoPicksUp has a placed call on the customer's own trunk ring a caller, with who as
-// what the model says when asked who picked up.
+// readsWhoPicksUp rings a caller on a placed call from the customer's own SIP trunk. The model
+// answers answer when asked who picked up.
 func (s *SessionSuite) readsWhoPicksUp(message, answer string) *Session {
 	s.who = &whoModel{answer: answer}
 	s.phones = s.telephonyFor(nil)
@@ -223,8 +223,8 @@ func (s *SessionSuite) TestAPersonTheModelHearsCarriesOn() {
 	s.carriesOn(created, len(s.voice.spoken()))
 }
 
-// A greeting is often taken as meant for the agent: hearing one must not end the check, so
-// the bound still finds a machine there.
+// A greeting is often taken as meant for the agent. Hearing one does not end the check, so
+// machineWait still finds a machine here.
 func (s *SessionSuite) TestAGreetingTheModelCannotTellLeavesTheMessageWhenTheCheckRunsOut() {
 	s.shortens(&machineWait, 8*testTimeout)
 	created := s.readsWhoPicksUp(machineMessage, "unsure")
@@ -244,7 +244,7 @@ func (s *SessionSuite) TestTwoAnswersThatCannotTellMakeTheCallerAPerson() {
 	s.callerSays("I said, this is the front desk of the dental clinic, who is calling please?")
 	s.eventually(func() bool { return len(s.who.questions()) == 2 }, "the model was not asked again")
 
-	// Past the bound, a check still on would take the caller for a machine.
+	// If the check were still on past machineWait, the router would take the caller for a machine.
 	never(s.T(), func() bool { return created.EndReason() != "" }, 2*machineWait, 5*time.Millisecond,
 		"the caller was taken for a machine")
 	s.Contains(s.who.questions()[1], longAnswer, "the second ask did not read the first words too")
@@ -273,8 +273,8 @@ func (reporting) ReadMachine(string, []byte) (phone.MachineReport, error) {
 	return phone.MachineReport{}, nil
 }
 
-// hearingOf waits for the session to be hearing text from the phone caller. Heard is sent
-// only once the reader lets the turn go, so the words as they arrive are what a test can see.
+// hearingOf waits until the session hears text from the phone caller. A test sees the words as
+// they arrive, since Heard is sent only after the reader lets the turn go.
 func (s *SessionSuite) hearingOf(events <-chan Event, text string) {
 	deadline := time.After(settleFor)
 	for {
@@ -364,8 +364,8 @@ func (s *SessionSuite) TestAHangUpVerdictCutsTheReplyStillBeingWritten() {
 	}, 8*testTimeout, 5*time.Millisecond, "the reply to the greeting was spoken after the hang-up")
 }
 
-// The flow controller rules on a turn seconds after its words were said: the greeting's end
-// counts from the words, so a late ruling does not wait the quiet out again.
+// The flow controller rules on a turn seconds after its words were said. The greeting's end counts
+// from the words, so that ruling does not start a new wait.
 func (s *SessionSuite) TestTheEndOfAGreetingCountsFromItsWordsNotFromALateRuling() {
 	s.shortens(&machineReplyWait, 2*testTimeout)
 	s.shortens(&greetingQuiet, 20*testTimeout)

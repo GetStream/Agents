@@ -2095,8 +2095,8 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 	return nil
 }
 
-// ReportsMachines reports whether the vendor of a call placed from number posts who picked it
-// up (MachineDetector). vendor is the call's, when known; empty reads it off the number.
+// ReportsMachines reports whether the vendor of a placed call posts who picked up. vendor is empty
+// when the session does not name it, and the vendor of number is used then.
 func (s *Service) ReportsMachines(ctx context.Context, customerID, vendor, number string) (bool, error) {
 	if vendor == "" {
 		if s.store == nil {

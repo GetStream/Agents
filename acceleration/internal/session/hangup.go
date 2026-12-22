@@ -166,8 +166,8 @@ func (s *Session) checked(carryOut bool) bool {
 // for it, which no recording does. The agent calls it (agent.Options.OnHeard) before it
 // answers them: consume takes the words later, after a report or a hang-up may have come.
 //
-// On a call whose vendor reports nothing, the router reads the words instead (machineReader):
-// a greeting is often taken as meant for the agent, so hearing one must not end the check.
+// A call with a machineReader hands the words to it and does not end the check, since a machine's
+// greeting also reaches the agent as words meant for it.
 func (s *Session) heardCaller(heard agent.Heard) {
 	if _, onPhone := phone.CallerNumber(heard.Participant.UserID); !onPhone {
 		return
