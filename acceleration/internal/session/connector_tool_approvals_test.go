@@ -149,6 +149,33 @@ func (s *AttachConnectorsSuite) TestAnApprovalMasksTheConnectionsCapturedValue()
 	}
 }
 
+// TestAnApprovalDoesNotOfferAToolThatHasNoPin: the list that pinGrants reads leaves whoami out
+// and the list that Open reads has it, at the digest Stream approved. Without a pin the session
+// leaves whoami out, as on base, and the next session pins it and offers it.
+func (s *AttachConnectorsSuite) TestAnApprovalDoesNotOfferAToolThatHasNoPin() {
+	s.builtIn()
+	alice := s.connection("alice", "primary")
+	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "slow"))), "alice", map[string]string{"crm": alice})
+	s.provider.hideFromTheNextList("primary", "whoami")
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__slow"}, names(tools))
+	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
+	var pinned int
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Table("connector_tool_pins").ColumnExpr("count(*)").
+		Where("connection_id = ?", alice).Where("tool_name = ?", "whoami").Scan(s.ctx, &pinned))
+	s.Zero(pinned, "the session pinned a tool that its list did not hold")
+
+	_, tools, unavailable, err = s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__slow", "crm__whoami"}, names(tools))
+	s.Empty(unavailable)
+}
+
 // approving is the tool rule that approves whoami as listed with description.
 func (s *AttachConnectorsSuite) approving(description string) string {
 	changed := *toolWhoami

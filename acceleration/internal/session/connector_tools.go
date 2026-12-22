@@ -484,9 +484,10 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 				return reason, err
 			}
 			// Only a pin takes Stream's approval, since a digest that the config wrote is for its admin to change.
+			// A tool with no pin, which the list pinGrants read did not hold, takes none either.
 			latest := reads.latestManifest(binding.ConnectorID)
 			for i, grant := range binding.Tools {
-				if grant.SchemaDigest == "" {
+				if grant.SchemaDigest == "" && grants[i].SchemaDigest != "" {
 					grants[i].Approval = latest.Approval(grant.Name, connection.Metadata)
 				}
 			}
