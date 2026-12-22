@@ -15,6 +15,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
@@ -90,6 +91,19 @@ type ConnectorProviderAppRequest struct {
 	ConfigRefreshToken string `json:"config_refresh_token,omitempty" writeOnly:"true" doc:"The refresh token of an app configuration token from the app settings of Slack. You must set it in the first request, and in the first request after a delete. The router rotates it and stores the result. If you set it again, it replaces the stored token."`
 	// settings.allowed_ip_address_ranges: «Maximum 10 items» (https://docs.slack.dev/reference/app-manifest).
 	AllowedIPAddressRanges []string `json:"allowed_ip_address_ranges,omitempty" maxItems:"10" doc:"The IP addresses or CIDR ranges from which the tokens of the app work. By default, the tokens work from all addresses."`
+}
+
+// maxConfigRefreshTokenBytes sets a router-chosen 4 KiB cap on config_refresh_token so oversized
+// values do not trigger unnecessary upstream calls or redaction work.
+const maxConfigRefreshTokenBytes = 4096
+
+// Validate rejects an oversized config_refresh_token with a nil value because error responses and logs must not echo the token.
+func (r *ConnectorProviderAppRequest) Validate(context.Context) error {
+	if len(r.ConfigRefreshToken) > maxConfigRefreshTokenBytes {
+		return field.List(field.Invalid("config_refresh_token",
+			fmt.Sprintf("must have %d bytes or fewer", maxConfigRefreshTokenBytes), nil))
+	}
+	return nil
 }
 
 func (*ConnectorProviderAppRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -292,7 +306,7 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 		switch {
 		case err == nil && existing.Registration != core.ClientManaged:
 			return conflict(fmt.Sprintf("the OAuth client of the connector with ID %q has the registration %q: delete the OAuth client first",
-				manifest.ID, existing.Registration))
+				quote.Value(manifest.ID), existing.Registration))
 		case err == nil:
 			if err := s.applyProviderAppManifest(ctx, manifest, template, token, existing.ProviderAppID); err != nil {
 				return err
@@ -409,12 +423,12 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 	manifest := definition.Manifest
 	if !slices.Contains(manifest.Client.Registration, core.ClientOperator) {
 		return nil, invalidRequest(fmt.Sprintf("the client.registration of the connector with ID %q does not contain %q",
-			manifest.ID, core.ClientOperator))
+			quote.Value(manifest.ID), core.ClientOperator))
 	}
 	app, found := s.operatorApps(manifest)
 	if !found {
 		return nil, notConfigured("provider_apps", fmt.Sprintf("this deployment has no app for the connector with ID %q: set %s%s, %s_MCP_CLIENT_ID, %s_MCP_CLIENT_SECRET and %s%s",
-			manifest.ID, manifest.Client.Env, operatorAppIDSuffix, manifest.Client.Env, manifest.Client.Env, manifest.Client.Env, signingSecretSuffix))
+			quote.Value(manifest.ID), manifest.Client.Env, operatorAppIDSuffix, manifest.Client.Env, manifest.Client.Env, manifest.Client.Env, signingSecretSuffix))
 	}
 	record := &store.ConnectorOAuthClient{
 		CustomerID:    request.AppID,
@@ -475,20 +489,20 @@ func (s *Server) managedConnector(ctx context.Context, customerID, id string) (c
 // whyNotManaged is the error saying why the router cannot create a Slack app for the connector, or nil when it can.
 func whyNotManaged(manifest core.Manifest) error {
 	if !slackapps.Serves(manifest) {
-		return invalidRequest(fmt.Sprintf("the connector with ID %q does not authorize at Slack", manifest.ID))
+		return invalidRequest(fmt.Sprintf("the connector with ID %q does not authorize at Slack", quote.Value(manifest.ID)))
 	}
 	// The store refuses such a record too (store.ConnectorOAuthClients.Upsert); checked here so no
 	// app is created at Slack that could never be recorded.
 	if !slices.Contains(manifest.Client.Registration, core.ClientManaged) {
 		return invalidRequest(fmt.Sprintf("the client.registration of the connector with ID %q does not contain %q",
-			manifest.ID, core.ClientManaged))
+			quote.Value(manifest.ID), core.ClientManaged))
 	}
 	// The app's events reach the provider app's own route (receiveProviderAppEvent), which
 	// reads them for a channel on the provider_app secret. An app the router creates is held to
 	// that channel.
 	if manifest.Channel != nil && manifest.Channel.Verifier.Secret != core.SecretProviderApp {
 		return invalidRequest(fmt.Sprintf("the channel.verifier.secret of the connector with ID %q is %q: it must be %q",
-			manifest.ID, manifest.Channel.Verifier.Secret, core.SecretProviderApp))
+			quote.Value(manifest.ID), manifest.Channel.Verifier.Secret, core.SecretProviderApp))
 	}
 	return nil
 }
@@ -538,7 +552,7 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 	}
 	err = s.slackApps.Update(ctx, token, appID, applied)
 	if errors.Is(err, slackapps.ErrAppNotFound) {
-		return conflict(fmt.Sprintf("Slack has no app with ID %q: delete the provider app, then create it again", appID))
+		return conflict(fmt.Sprintf("Slack has no app with ID %q: delete the provider app, then create it again", quote.Value(appID)))
 	}
 	if err != nil {
 		return slackFailure(err)

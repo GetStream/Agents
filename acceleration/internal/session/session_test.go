@@ -527,11 +527,6 @@ type SessionSuite struct {
 	// opens is the edge the manager opens for the next voice session, when a test hands one
 	// in: unlike Spec.Edge, it is a call the manager opened.
 	opens agent.Edge
-	// participants is the Stream call state that the alone check uses. A test sets it to give the
-	// alone check a call state. aloneAfter is the timeout and the retry interval of the alone
-	// check. If it is zero, the manager uses its default values.
-	participants CallParticipants
-	aloneAfter   time.Duration
 }
 
 func TestSessionSuite(t *testing.T) {
@@ -635,8 +630,6 @@ func (s *SessionSuite) SetupTest() {
 	s.speech = nil
 	s.speechGate = nil
 	s.opens = nil
-	s.participants = nil
-	s.aloneAfter = 0
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model
@@ -740,9 +733,6 @@ func (s *SessionSuite) manages() {
 		Directory:          s.directory,
 		Logger:             logger,
 		SpeculativeReplies: s.speculates,
-		CallParticipants:   s.participants,
-		AloneTimeout:       s.aloneAfter,
-		AloneRetryInterval: s.aloneAfter,
 		Edge: func(_ context.Context, _ Spec, stream streamapp.Bound, _ *slog.Logger) (agent.Edge, error) {
 			s.edgeApps = append(s.edgeApps, stream.Identity)
 			if opened := s.opens; opened != nil {
@@ -2140,6 +2130,76 @@ func (s *SessionSuite) TestARecordedSessionWritesToMemory() {
 	s.Require().NoError(created.Close())
 
 	s.NotEmpty(s.remembers.remembered(), "a finished turn is handed to memory")
+}
+
+// The memory store cannot recall, list or delete under a user id holding "*", so a session
+// asked to remember one opens without memory rather than keep what nobody could delete.
+func (s *SessionSuite) TestASessionWhoseMemoryUserHoldsAWildcardOpensWithoutMemory() {
+	s.remembers = &stubMemory{}
+	s.manages()
+	created := s.joins(Spec{Origin: OriginBackend, Memory: MemorySpec{UserID: "user-*"}})
+	events, detach := created.Watch()
+	defer detach()
+
+	s.says(created, "I moved to Austin")
+	s.Require().NotEmpty(awaitReply(events), "the turn never finished")
+	s.Require().NoError(created.Close())
+
+	s.Empty(created.Spec().Memory.UserID, "the session has no memory")
+	s.Empty(s.remembers.scopedTo().UserID, "nothing was recalled")
+	s.Empty(s.remembers.remembered(), "nothing was written")
+}
+
+// A conversation kept under a memory user id holding "*", from before such a session opened
+// without memory, still carries on under the same settings, without memory.
+func (s *SessionSuite) TestAConversationKeptUnderAWildcardMemoryUserStillCarriesOn() {
+	s.remembers = &stubMemory{}
+	s.persists()
+	cid := streamapp.AgentChannelType + ":" + "kept-under-a-wildcard"
+	kept, _, _, err := s.conversations.CreateInApp(s.ctx, 0, "acme", "", cid, "employee-1", "", nil, "",
+		memory.Scope{UserID: "user-*"})
+	s.Require().NoError(err)
+	kept.Release()
+
+	carried, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		ConversationID:      cid,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+		Memory:              MemorySpec{UserID: "user-*"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = carried.Close() })
+
+	s.Empty(carried.Spec().Memory.UserID, "the session has no memory")
+}
+
+// A session opened without memory for a memory user id holding "*" is carried on, once it has
+// ended, from the spec it ran on, and opens its conversation again.
+func (s *SessionSuite) TestASessionOpenedWithoutMemoryForAWildcardIsCarriedOn() {
+	s.remembers = &stubMemory{}
+	s.persists()
+	first, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+		CustomerID:          "acme",
+		Text:                true,
+		PersistConversation: true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+		Memory:              MemorySpec{UserID: "user-*"},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(first.Close())
+
+	spec := first.Spec().Written()
+	spec.Reopened = first.CreatedAt()
+	carried, err := s.manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = carried.Close() })
+
+	s.Equal(first.Spec().ConversationID, carried.Spec().ConversationID)
+	s.Empty(carried.Spec().Memory.UserID, "the session has no memory")
 }
 
 func (s *SessionSuite) TestASandboxNobodyHasIsRefusedRatherThanIgnored() {

@@ -809,6 +809,23 @@ func (s *RoutingSuite) TestExplicitOnlyModelSkipsShortcutsUnlessNamedInOnly() {
 	s.Equal([]string{"vendor/explicit-model"}, names(pinned))
 }
 
+func (s *RoutingSuite) TestABareVendorInAPriorityListLeavesItsExplicitOnlyModelsOut() {
+	config := s.config()
+	config.Providers = append(config.Providers, ProviderConfig{
+		Provider: "quick", Model: "explicit-model", Languages: []string{"en"}, Realtime: true, ExplicitOnly: true,
+	})
+	router := s.newRouterWithConfig(config, nil)
+
+	vendor, err := router.resolveEntry(s.ctx, "acme", "quick", nil)
+	s.Require().NoError(err)
+	s.NotEmpty(vendor)
+	s.NotContains(names(vendor), "quick/explicit-model", "the vendor's name alone does not name the model")
+
+	byName, err := router.resolveEntry(s.ctx, "acme", "quick/explicit-model", nil)
+	s.Require().NoError(err)
+	s.Equal([]string{"quick/explicit-model"}, names(byName))
+}
+
 func (s *RoutingSuite) TestLanguageHintsNarrowTheCandidates() {
 	candidates, err := s.newRouter().Resolve(s.ctx, "en-high-accuracy", []string{"de"})
 	s.Require().NoError(err)
@@ -1946,7 +1963,13 @@ func (s *RoutingSuite) TestDefaultConfigDeclaresVoicesForEverySTSModel() {
 
 	s.Contains(voiceIDs("gemini/gemini-3.8-live"), "Kore")
 	s.Contains(voiceIDs("gemini/gemini-3.8-live"), "Zephyr")
-	s.Equal("", defaultVoice("gemini/gemini-3.8-live"), "Gemini Live leaves default unspecified")
+	s.Contains(voiceIDs("gemini/gemini-3.8-live"), "Sulafat")
+	s.Equal("Sulafat", defaultVoice("gemini/gemini-3.8-live"))
+	s.Equal("Sulafat", defaultVoice("gemini/gemini-4-live"))
+	s.Equal("Sulafat", defaultVoice("gemini/gemini-live-1"))
+
+	s.Contains(voiceIDs("gemini/gemini-live-duplex-1"), "Fola")
+	s.Equal("Fola", defaultVoice("gemini/gemini-live-duplex-1"))
 
 	s.Contains(voiceIDs("openai/gpt-realtime-2.1"), "marin")
 	s.NotContains(voiceIDs("openai/gpt-realtime-2.1"), "quartz", "GPT-Live voices do not belong on GPT-Realtime")

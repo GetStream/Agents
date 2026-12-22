@@ -30,6 +30,12 @@ func TestPhone(t *testing.T) { suite.Run(t, new(PhoneSuite)) }
 
 func (s *PhoneSuite) SetupTest() { s.ctx = context.Background() }
 
+func (s *PhoneSuite) TestALegToASipAddressIsRecordedUnderSIPNotACountry() {
+	s.Equal("SIP", Country("sips:queue@pbx.example.com"))
+	s.Equal("SIP", Country("SIP:queue@pbx.example.com"))
+	s.Equal("US", Country("+15125550123"))
+}
+
 func (s *PhoneSuite) TestTheBuiltInVendorListDeclaresEveryVendorProperly() {
 	config, err := DefaultConfig()
 	s.Require().NoError(err)
@@ -367,6 +373,30 @@ func (s *PhoneSuite) TestTwilioIsDeclaredWithItsPublishedSignallingRanges() {
 		s.Require().True(ok)
 		s.Empty(declared.Signalling, name)
 	}
+}
+
+func (s *PhoneSuite) TestALoggedBridgeLeavesOutItsPassword() {
+	var logged strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	password := uuid.NewString()
+
+	logger.Info("attached", "bridge", Bridge{URI: "sip:+15550100@sip.example.test", Username: "trunk-user", Password: password})
+
+	s.NotContains(logged.String(), password)
+	s.Contains(logged.String(), "trunk-user")
+}
+
+func (s *PhoneSuite) TestALoggedAttachmentOrLineLeavesOutTheBridgePasswordAndHeader() {
+	var logged strings.Builder
+	logger := slog.New(slog.NewTextHandler(&logged, nil))
+	password, header := uuid.NewString(), "X-Line-"+uuid.NewString()
+	bridge := Bridge{URI: "sip:+15550100@sip.example.test", Username: "trunk-user", Password: password, CallIDHeader: header}
+
+	logger.Info("attached", "attached", Attached{TrunkID: "trunk-1", Bridge: bridge}, "line", TrunkLine{TrunkID: "trunk-1", Bridge: bridge})
+
+	s.NotContains(logged.String(), password)
+	s.NotContains(logged.String(), header, "the header name lets a sender name the line's calls")
+	s.Contains(logged.String(), "trunk-1")
 }
 
 func (s *PhoneSuite) TestAttachDerivesItsAllowlistFromTheVendorDeclaration() {

@@ -198,20 +198,7 @@ type ManagerOptions struct {
 	// DetachedGrace is how long a persistent text session outlives its last watcher.
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
-	// AloneTimeout is how long the agent may be the only participant connected to a voice
-	// call before the router verifies via Stream's API and ends the call. Zero is 2 minutes;
-	// negative disables the check.
-	AloneTimeout time.Duration
-	// AlonePollInterval is how often the router checks Stream's call state while it believes
-	// someone else is connected, to catch missed leave events. Zero is 1 minute.
-	AlonePollInterval time.Duration
-	// AloneRetryInterval is how long to wait before retrying after a transient verification
-	// error. Zero is 30 seconds.
-	AloneRetryInterval time.Duration
-	// CallParticipants overrides the Stream Video QueryCallParticipants query used by the
-	// alone-in-call check. Nil queries the Stream client bound to the session.
-	CallParticipants CallParticipants
-	Logger           *slog.Logger
+	Logger        *slog.Logger
 	// Permissions decides the features of a session an end user's device opened, and of one a
 	// scheduled run opened for a device's task.
 	Permissions *permission.Checker
@@ -669,6 +656,12 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 
 	var remembering *metered.Memory
+	// The memory settings a conversation is kept under are the ones asked for, so one opened
+	// before memory was turned off below, under the same settings, still opens.
+	scope := memory.Scope{AppID: spec.Memory.AppID, UserID: spec.Memory.UserID, Extra: spec.Memory.Filter}
+	if spec.Memory.UserID == "" && spec.unremembered.UserID != "" {
+		scope = spec.unremembered
+	}
 	if spec.Memory.UserID != "" {
 		if m.options.Memory == nil {
 			return nil, stack.Wrap(ErrNoMemory)
@@ -677,6 +670,15 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			return nil, stack.Wrap(ErrMemoryRegion)
 		}
 		remembering = m.options.Memory
+	}
+	// Why: the memory store reads "*" in a filter as any value, so it refuses to recall, list
+	// or delete under a user id holding one (mem0 refuseWildcards), while a write still goes
+	// through. Memories kept under such an id could never be read back or deleted, so the
+	// session opens without memory instead.
+	if wildcardMemoryUser(spec.Memory.UserID) {
+		m.logger.WarnContext(ctx, `a session whose memory user id contains "*" opens without memory`,
+			"app_id", spec.CustomerID, "session", spec.ID)
+		spec.Memory, spec.unremembered, remembering = MemorySpec{}, scope, nil
 	}
 	// Set over whatever a forked spec was copied with: the app's setting is read now.
 	if spec.ChannelTeam, err = m.channelTeam(ctx, spec); err != nil {
@@ -735,7 +737,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		// The session's branch switches are kept under its id, and one a router left unfinished
 		// is finished as the conversation opens.
-		conv, previous, truncated, err = open(persistent.WithAgentName(persistent.WithSession(reading, spec.ID), spec.AgentIDName), spec.StreamApp, spec.CustomerID, spec.AgentID, cid, spec.Caller.UserID, spec.UserID, spec.Custom, spec.ChannelTeam, memory.Scope{AppID: spec.Memory.AppID, UserID: spec.Memory.UserID, Extra: spec.Memory.Filter})
+		conv, previous, truncated, err = open(persistent.WithAgentName(persistent.WithSession(reading, spec.ID), spec.AgentIDName), spec.StreamApp, spec.CustomerID, spec.AgentID, cid, spec.Caller.UserID, spec.UserID, spec.Custom, spec.ChannelTeam, scope)
 		if errors.Is(err, streamapp.ErrReadOnly) {
 			return nil, ErrConversationReadOnly
 		}
@@ -1061,12 +1063,6 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	created.maxDuration = spec.Limits.EffectiveMaxDuration()
 	created.idle.timeout = spec.Limits.EffectiveMaxIdleTimeout()
 	created.endCall = m.callEnder(stream)
-	created.callParticipants = m.callParticipants(stream)
-	created.alone = aloneTimings{
-		timeout:    m.options.AloneTimeout,
-		pollEvery:  m.options.AlonePollInterval,
-		retryAfter: m.options.AloneRetryInterval,
-	}
 	created.machine.unreported = func() {
 		m.Machine(OwnerOf(created.Spec()).CustomerID, created.id, phone.MachineUnknown)
 	}
@@ -3144,16 +3140,6 @@ func (m *Manager) callEnder(stream streamapp.Bound) func(ctx context.Context, sp
 	}
 }
 
-func (m *Manager) callParticipants(stream streamapp.Bound) CallParticipants {
-	if m.options.CallParticipants != nil {
-		return m.options.CallParticipants
-	}
-	if stream.Client != nil {
-		return streamCallParticipants(stream.Client)
-	}
-	return nil
-}
-
 // ErrInvalid is a session or a turn asked for in a way it cannot be carried out: the
 // request's own mistake, or its agent config's. Its message says what to change. A failure of
 // the router's own, such as a database that failed, is never one.
@@ -3480,6 +3466,9 @@ func (s Spec) destinations() []agent.Destination {
 	var destinations []agent.Destination
 	for _, d := range s.Calls.Transfer.Destinations {
 		destinations = append(destinations, agent.Destination{Name: d.Name, Number: d.Number, When: d.When, Warm: d.Warm})
+	}
+	for _, d := range s.Calls.Transfer.SipDestinations {
+		destinations = append(destinations, agent.Destination{Name: d.Name, SipURI: d.SipURI, When: d.When, Warm: d.Warm})
 	}
 	return destinations
 }

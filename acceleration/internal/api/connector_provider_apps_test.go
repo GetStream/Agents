@@ -33,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -245,11 +246,58 @@ func (s *ConnectorProviderAppsSuite) TestInvalidIPRangeAnswersExactInvalidReques
 
 func (s *ConnectorProviderAppsSuite) TestConnectorWithMoreThanHundredEventsAnswersInvalidRequestWithoutPackagePrefix() {
 	id := s.slackConnectorWithSubscriptions(101)
+	appsBefore := len(s.slack.SlackApps())
+	rotationsBefore := s.slack.ConfigTokenRotations()
 
 	status, body := s.serverClient.call(http.MethodPut, providerAppPath(id), s.withToken("Acme"))
 
 	s.assertInvalidRequestDetail(body, status, fmt.Sprintf("the connector with ID %q subscribes to 101 events, more than Slack's limit of 100: set 100 or fewer in channel.subscriptions", id))
 	s.NotContains(string(body), "slackapps:")
+	s.Equal(appsBefore, len(s.slack.SlackApps()), "no Slack app is created")
+	s.Equal(rotationsBefore, s.slack.ConfigTokenRotations(), "no config token is rotated")
+	_, err := s.store.ConnectorOAuthClients.Get(s.T().Context(), s.customerID(), id)
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient, "no OAuth client row is stored")
+	_, err = s.store.ConnectorConfigTokens.Get(s.T().Context(), s.customerID(), id)
+	s.ErrorIs(err, store.ErrNoConnectorConfigToken, "no config token row is stored")
+}
+
+func (s *ConnectorProviderAppsSuite) TestDeletedSlackAppWithLongIDBoundsIDInConflictError() {
+	s.create("Acme")
+	longAppID := "A" + strings.Repeat("x", quote.Limit+50)
+	_, err := s.store.GlobalDB().ExecContext(s.T().Context(),
+		"UPDATE connector_oauth_clients SET provider_app_id = ? WHERE customer_id = ? AND connector_id = 'slack_bot'",
+		longAppID, s.customerID())
+	s.Require().NoError(err)
+
+	status, body := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
+
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(ErrorDetail{
+		Type:    ErrorTypeConflict,
+		Code:    errcode.Conflict,
+		Message: fmt.Sprintf("Slack has no app with ID %q: delete the provider app, then create it again", quote.Value(longAppID)),
+		DocURL:  "https://getstream.io/agents/docs/api/errors/#conflict",
+	}, answered.Error)
+	s.NotContains(string(body), longAppID)
+}
+
+func (s *ConnectorProviderAppsSuite) TestProviderAppConflictWithLongConnectorIDBoundsIDInError() {
+	id := "custom_slack_" + strings.ReplaceAll(s.utils.uuid(), "-", "") + "_" + strings.Repeat("x", quote.Limit)
+	s.reviseSlackConnector(id)
+	s.Require().NoError(s.insertCustomerOAuthClientFor(s.T().Context(), id))
+
+	status, body := s.serverClient.call(http.MethodPut, providerAppPath(id), s.withToken("Acme"))
+
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(ErrorTypeConflict, answered.Error.Type)
+	s.Equal(errcode.Conflict, answered.Error.Code)
+	s.Equal(fmt.Sprintf("the OAuth client of the connector with ID %q has the registration %q: delete the OAuth client first",
+		quote.Value(id), core.ClientCustomer), answered.Error.Message)
+	s.NotContains(string(body), id)
 }
 
 func (s *ConnectorProviderAppsSuite) TestOnlyTheAppsBackendMayDeleteTheProviderApp() {
@@ -801,6 +849,71 @@ func (s *ConnectorProviderAppsSuite) TestARefreshTokenSlackRefusesCreatesNothing
 	s.Equal(before, len(s.slack.SlackApps()))
 }
 
+func (s *ConnectorProviderAppsSuite) TestConfigRefreshTokenOf4096BytesIsAcceptedByValidation() {
+	s.assertConfigRefreshTokenAcceptedByValidation("tok-" + strings.Repeat("a", maxConfigRefreshTokenBytes-4))
+}
+
+func (s *ConnectorProviderAppsSuite) TestConfigRefreshTokenOf4096UTF8BytesIsAcceptedByValidation() {
+	s.assertConfigRefreshTokenAcceptedByValidation(strings.Repeat("é", maxConfigRefreshTokenBytes/2))
+}
+
+func (s *ConnectorProviderAppsSuite) TestConfigRefreshTokenOver4096BytesIsRejectedWithoutEchoingIt() {
+	s.assertConfigRefreshTokenRejectedWithoutEchoing("tok-" + strings.Repeat("a", maxConfigRefreshTokenBytes-3))
+}
+
+func (s *ConnectorProviderAppsSuite) TestConfigRefreshTokenOver4096UTF8BytesIsRejectedWithoutEchoingIt() {
+	s.assertConfigRefreshTokenRejectedWithoutEchoing("a" + strings.Repeat("é", maxConfigRefreshTokenBytes/2))
+}
+
+func (s *ConnectorProviderAppsSuite) assertConfigRefreshTokenAcceptedByValidation(token string) {
+	rotations := s.slack.ConfigTokenRotations()
+	sawRotate := false
+	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "tooling.tokens.rotate") {
+			sawRotate = true
+		}
+		return base.RoundTrip(r)
+	})
+
+	status, body := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"),
+		ConnectorProviderAppRequest{Name: "Acme", ConfigRefreshToken: token})
+
+	s.assertInvalidRequestDetail(body, status,
+		"Slack refused config_refresh_token: set the refresh token of an app configuration token from the app settings of Slack")
+	s.True(sawRotate, "a 4096-byte token passes validation and reaches Slack")
+	s.Equal(rotations, s.slack.ConfigTokenRotations())
+}
+
+func (s *ConnectorProviderAppsSuite) assertConfigRefreshTokenRejectedWithoutEchoing(token string) {
+	beforeApps := len(s.slack.SlackApps())
+	rotations := s.slack.ConfigTokenRotations()
+
+	status, rawBody := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"),
+		ConnectorProviderAppRequest{Name: "Acme", ConfigRefreshToken: token})
+
+	s.Equal(http.StatusBadRequest, status, string(rawBody))
+	var envelope map[string]any
+	s.Require().NoError(json.Unmarshal(rawBody, &envelope))
+	s.Equal([]string{"duration", "error"}, slices.Sorted(maps.Keys(envelope)))
+	detail, ok := envelope["error"].(map[string]any)
+	s.Require().True(ok)
+	s.Equal([]string{"code", "doc_url", "exception_fields", "message", "type"}, slices.Sorted(maps.Keys(detail)))
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(rawBody, &answered))
+	s.Equal(ErrorDetail{
+		Type:            ErrorTypeInvalidRequest,
+		Code:            errcode.ValidationFailed,
+		Message:         "validation failed: must have 4096 bytes or fewer (body.config_refresh_token)",
+		DocURL:          "https://getstream.io/agents/docs/api/errors/#validation_failed",
+		ExceptionFields: map[string]string{"config_refresh_token": "must have 4096 bytes or fewer"},
+	}, answered.Error)
+	s.NotContains(string(rawBody), token)
+	s.NotContains(s.logged.String(), token)
+	s.Equal(rotations, s.slack.ConfigTokenRotations())
+	s.Equal(beforeApps, len(s.slack.SlackApps()))
+}
+
 func (s *ConnectorProviderAppsSuite) TestMoreThanTenIPRangesAreRefused() {
 	sent := s.withToken("Acme")
 	for i := range 11 {
@@ -871,6 +984,35 @@ func (s *ConnectorProviderAppsSuite) TestOnlyStaffMaySetStreamsOwnApp() {
 	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+}
+
+func (s *ConnectorProviderAppsSuite) TestStaffPuttingOperatorAppWithoutOperatorRegistrationBoundsIDInError() {
+	id := "builtin_no_op_" + strings.ReplaceAll(s.utils.uuid(), "-", "") + "_" + strings.Repeat("x", quote.Limit)
+	seedBuiltInAs(s.T(), s.store, s.slackBotYAML(), id, 1, "[customer, managed]")
+
+	status, body := s.staff.call(http.MethodPut, operatorAppPathFor(s.customerID(), id), nil)
+
+	s.assertInvalidRequestDetail(body, status,
+		fmt.Sprintf("the client.registration of the connector with ID %q does not contain %q", quote.Value(id), core.ClientOperator))
+	s.NotContains(string(body), id)
+}
+
+func (s *ConnectorProviderAppsSuite) TestStaffPuttingOperatorAppWithoutConfiguredAppBoundsIDInError() {
+	id := "builtin_no_env_" + strings.ReplaceAll(s.utils.uuid(), "-", "") + "_" + strings.Repeat("x", quote.Limit)
+	file := strings.Replace(s.slackBotYAML(), "\n  env: SLACK_BOT\n", "\n  env: UNCONFIGURED_BOT\n", 1)
+	seedBuiltInAs(s.T(), s.store, file, id, 1, "")
+
+	status, body := s.staff.call(http.MethodPut, operatorAppPathFor(s.customerID(), id), nil)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(ErrorTypeInvalidRequest, answered.Error.Type)
+	s.Equal(errcode.NotConfigured, answered.Error.Code)
+	s.Equal(&ErrorContext{Feature: "provider_apps"}, answered.Error.Context)
+	s.Equal(fmt.Sprintf("this deployment has no app for the connector with ID %q: set UNCONFIGURED_BOT_MCP_APP_ID, UNCONFIGURED_BOT_MCP_CLIENT_ID, UNCONFIGURED_BOT_MCP_CLIENT_SECRET and UNCONFIGURED_BOT_MCP_SIGNING_SECRET",
+		quote.Value(id)), answered.Error.Message)
+	s.NotContains(string(body), id)
 }
 
 const (
@@ -1707,10 +1849,15 @@ func builtinNotFound(connector string) ErrorDetail {
 // internal_connectors sees. The suite has a database of its own, so no other suite lists it.
 func (s *ConnectorProviderAppsSuite) internalBuiltin() string {
 	id := "internal_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	shipped, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
-	s.Require().NoError(err)
-	seedBuiltInAs(s.T(), s.store, string(shipped)+internalLine, id, 1, "")
+	seedBuiltInAs(s.T(), s.store, s.slackBotYAML()+internalLine, id, 1, "")
 	return id
+}
+
+func (s *ConnectorProviderAppsSuite) slackBotYAML() string {
+	s.T().Helper()
+	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
+	s.Require().NoError(err)
+	return string(raw)
 }
 
 const orphanDeleteFailed = "could not delete an unrecorded Slack app"
@@ -1742,9 +1889,13 @@ func (s *ConnectorProviderAppsSuite) seedConfigTokenFor(customerID string) {
 }
 
 func (s *ConnectorProviderAppsSuite) insertCustomerOAuthClient(ctx context.Context) error {
+	return s.insertCustomerOAuthClientFor(ctx, "slack_bot")
+}
+
+func (s *ConnectorProviderAppsSuite) insertCustomerOAuthClientFor(ctx context.Context, connectorID string) error {
 	_, err := s.store.ConnectorOAuthClients.Upsert(ctx, &store.ConnectorOAuthClient{
 		CustomerID:          s.customerID(),
-		ConnectorID:         "slack_bot",
+		ConnectorID:         connectorID,
 		Registration:        core.ClientCustomer,
 		ClientID:            "customer-client-" + rand.Text(),
 		AuthMethod:          core.AuthClientSecretPost,
@@ -1865,10 +2016,8 @@ func (s *ConnectorProviderAppsSuite) assertInvalidManifestURLResponse(rawBody []
 
 func (s *ConnectorProviderAppsSuite) slackConnectorWithSubscriptions(count int) string {
 	s.T().Helper()
-	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
-	s.Require().NoError(err)
 	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	file := strings.Replace(withoutOwners(s.T(), string(raw)), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
+	file := strings.Replace(withoutOwners(s.T(), s.slackBotYAML()), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
 	manifest, err := core.ParseManifest([]byte(file))
 	s.Require().NoError(err)
 	manifest.Channel.Subscriptions = make([]string, count)
@@ -1882,13 +2031,16 @@ func (s *ConnectorProviderAppsSuite) slackConnectorWithSubscriptions(count int) 
 
 func (s *ConnectorProviderAppsSuite) userSlackConnector() string {
 	s.T().Helper()
-	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
-	s.Require().NoError(err)
 	id := "custom_slackbot" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	file := strings.Replace(withoutOwners(s.T(), string(raw)), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
+	s.reviseSlackConnector(id)
+	return id
+}
+
+func (s *ConnectorProviderAppsSuite) reviseSlackConnector(id string) {
+	s.T().Helper()
+	file := strings.Replace(withoutOwners(s.T(), s.slackBotYAML()), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
 	copied, err := core.ParseManifest([]byte(file))
 	s.Require().NoError(err)
 	_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), copied)
 	s.Require().NoError(err)
-	return id
 }

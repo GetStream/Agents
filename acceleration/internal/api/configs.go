@@ -33,6 +33,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipuri"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -95,9 +96,10 @@ func (r *AgentConfigRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) 
 	return found
 }
 
-// Validate refuses a tool definition that its group cannot hold.
+// Validate refuses a tool definition that its group cannot hold, and a SIP destination that
+// sipDestinationErrors refuses.
 func (r *AgentConfigRequest) Validate(context.Context) error {
-	return toolDefinitionErrors(r.Tools).Err()
+	return append(toolDefinitionErrors(r.Tools), sipDestinationErrors(r.Calls)...).Err()
 }
 
 // listAgentConfigs returns the calling customer's configs, newest first.
@@ -1079,8 +1081,9 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 	return "grant a function of an SDK or a worker in a tool group under tools"
 }
 
-// unboundConnectors returns the first binding the app cannot use (a connector it cannot see, a fixed connection that is not
-// its live one), with the reason. Its error is a store failure, noWABA, or (unless stored holds the binding) bindingOwnerRefusal.
+// unboundConnectors returns the first binding the app cannot use, with the reason: a connector it cannot see, or a fixed
+// connection that is not its live one. It returns an error for a store failure, and for the refusals of noWABA,
+// subsetCutGrant and, unless stored holds the binding, bindingOwnerRefusal.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
 	groups *[]ToolGroup, stored []store.ConnectorBinding, cache definitionCache) (string, bool, error) {
 	if bindings == nil {
@@ -1097,6 +1100,15 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 		}
 		if message, ok := leftOutGrant(binding, definition.Manifest); !ok {
 			return message, false, nil
+		}
+		if len(binding.Tools) > 0 {
+			subset, err := s.store.ConnectorScopeSubsets.Asked(ctx, customerID, binding.ConnectorId, definition.Manifest.Scopes)
+			if err != nil {
+				return "", false, err
+			}
+			if refusal, ok := subsetCutGrant(index, binding, definition.Manifest, subset); !ok {
+				return "", false, refusal
+			}
 		}
 		if refusal, ok := bindingOwnerRefusal(index, binding, definition.Manifest); !ok && !holdsBinding(stored, binding) {
 			return "", false, refusal
@@ -1266,6 +1278,36 @@ func leftOutGrant(binding AgentConnectorBinding, manifest core.Manifest) (string
 		}
 	}
 	return "", true
+}
+
+// subsetCutGrant refuses a binding that grants tools by name when they need a scope that the app's subset
+// for the connector leaves out, since a session would not offer them.
+func subsetCutGrant(index int, binding AgentConnectorBinding, manifest core.Manifest, subset []string) (APIError, bool) {
+	source := core.MCPSource(manifest.ToolSources)
+	if source == nil {
+		return APIError{}, true
+	}
+	asked := manifest.Scopes.Asked(subset)
+	var tools, scopes []string
+	for _, tool := range binding.Tools {
+		if outside := source.UnaskedScopes(asked, tool.Name); len(outside) > 0 {
+			tools = append(tools, tool.Name)
+			scopes = append(scopes, outside...)
+		}
+	}
+	if len(tools) == 0 {
+		return APIError{}, true
+	}
+	slices.Sort(scopes)
+	message := fmt.Sprintf("the connector binding %q grants tools that need scopes the app does not ask for at the connector %q: "+
+		"remove %s from tools, or add %s with %s", quote.Value(binding.Name), quote.Value(binding.ConnectorId),
+		quotedList(tools), quotedList(slices.Compact(scopes)), scopesOperation(binding.ConnectorId))
+	return invalidRequest(message).WithExceptionFields(map[string]string{toolsField(index): message}), false
+}
+
+// toolsField is the exception_fields key of the tools of the binding at index.
+func toolsField(index int) string {
+	return fmt.Sprintf("connectors.%d.tools", index)
 }
 
 // sandboxBindingsComplaint refuses a binding with sandbox set that the config cannot honour:
@@ -2242,7 +2284,7 @@ type AgentConfigRequest struct {
 	Review             *AgentReview             `json:"review,omitempty" doc:"How the router reviews a finished call of this agent. If you do not set it in an update, the stored instructions do not change."`
 	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. If you do not set it in an update, the stored groups do not change."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"The settings that let the agent schedule tasks for its users. An update changes only the fields of this object that you set."`
-	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool."`
+	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys, hear keys and transfer. If you do not set a tool in an update, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."`
 	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Safety limits on concurrent sessions, voice session duration, and voice idle timeout. If you do not set it in an update, the stored limits do not change. If you set it, it replaces all stored limits. With an empty object, the router resets every limit to its default."`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How the router sends the conversation history to the model when a session of this agent continues the conversation. Each field that you set has priority over the policies of the app and the organization. An update changes only the fields of this object that you set."`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that decides when the agent speaks (the floor) in the sessions of this agent, and the maximum wait after the caller stops. By default, the router uses its own rules. An empty object has the same effect. If you do not set it in an update, the stored value does not change."`
@@ -2686,7 +2728,7 @@ func renderedResumeHistory(stored store.ResumeHistory) *ResumeHistory {
 type AgentLimits struct {
 	MaxConcurrent         *int `json:"max_concurrent,omitempty" minimum:"0" doc:"Maximum number of concurrent sessions running this agent at once. Omitted is 100; 0 means unlimited."`
 	MaxDurationSeconds    *int `json:"max_duration_seconds,omitempty" minimum:"0" doc:"Maximum duration of a voice session in seconds before the router ends the call automatically. Omitted is 1800 (30 minutes); 0 means unlimited. Can be overridden per call through the session API."`
-	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty" minimum:"1" doc:"Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed."`
+	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty" minimum:"1" doc:"Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. A call that is not a phone call is also idle while only the agent is in it. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed."`
 }
 
 func (*AgentLimits) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -2822,7 +2864,7 @@ type AgentCalls struct {
 }
 
 func (*AgentCalls) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The tools of an agent on a call: end the call, press keys, hear keys, transfer and see video. A tool that you set replaces all stored settings of that tool."
+	schema.Description = "The tools of an agent on a call: end the call, press keys, hear keys, transfer and see video. A tool that you set replaces all stored settings of that tool, except that a transfer sent without sip_destinations keeps the stored SIP destinations."
 	return schema
 }
 
@@ -2854,14 +2896,23 @@ type VideoSettings struct {
 
 // TransferSettings is the transfer tool.
 type TransferSettings struct {
-	Enabled      *bool                 `json:"enabled,omitempty" doc:"If true, the agent gets the tool. Defaults to true."`
-	Destinations []TransferDestination `json:"destinations,omitempty" maxItems:"20" doc:"The numbers that the agent can transfer the call to, each with a name. The names must be unique. The router compares them without letter case and without spaces at the start and the end."`
+	Enabled         *bool                     `json:"enabled,omitempty" doc:"If true, the agent gets the tool. Defaults to true."`
+	Destinations    []TransferDestination     `json:"destinations,omitempty" maxItems:"20" doc:"The numbers that the agent can transfer the call to, each with a name. The names must be unique, also among sip_destinations. The router compares them without letter case and without spaces at the start and the end."`
+	SipDestinations *[]SipTransferDestination `json:"sip_destinations,omitempty" maxItems:"20" doc:"The SIP addresses that the agent can transfer the call to, each with a name. The names must be unique, also among destinations. If you do not set it in an update, the stored SIP destinations do not change."`
 }
 
 // TransferDestination is a number the agent may transfer a call to.
 type TransferDestination struct {
 	Name   string `json:"name" minLength:"1" doc:"The name of the destination for the agent, for example Sales."`
 	Number string `json:"number" pattern:"^\\+[1-9][0-9]{6,14}$" patternDescription:"an E.164 number, such as +15550001111" doc:"The phone number of the destination, in E.164 format."`
+	When   string `json:"when,omitempty" maxLength:"1000" doc:"The condition for the agent to transfer the call to this destination, in plain words."`
+	Warm   bool   `json:"warm,omitempty" doc:"If true, the agent tells the person who answers about the caller before it connects the call."`
+}
+
+// SipTransferDestination is a SIP address the agent may transfer a call to.
+type SipTransferDestination struct {
+	Name   string `json:"name" minLength:"1" doc:"The name of the destination for the agent, for example Support."`
+	SipURI string `json:"sip_uri" minLength:"1" maxLength:"255" doc:"The SIP address of the destination, for example sips:queue@pbx.example.com. Use sips: for TLS. The host must be a name, not an IP address. Only a call on a Telnyx or Twilio number can transfer to it."`
 	When   string `json:"when,omitempty" maxLength:"1000" doc:"The condition for the agent to transfer the call to this destination, in plain words."`
 	Warm   bool   `json:"warm,omitempty" doc:"If true, the agent tells the person who answers about the caller before it connects the call."`
 }
@@ -2924,6 +2975,19 @@ func callsOr(stored store.AgentCalls, calls *AgentCalls) store.AgentCalls {
 				Warm:   destination.Warm,
 			})
 		}
+		// A client that does not know sip_destinations sends transfer without it, and its save
+		// must not delete the SIP destinations it never saw.
+		if calls.Transfer.SipDestinations == nil && stored.Transfer != nil {
+			transfer.SipDestinations = stored.Transfer.SipDestinations
+		}
+		for _, destination := range value(calls.Transfer.SipDestinations) {
+			transfer.SipDestinations = append(transfer.SipDestinations, store.SipTransferDestination{
+				Name:   strings.TrimSpace(destination.Name),
+				SipURI: destination.SipURI,
+				When:   strings.TrimSpace(destination.When),
+				Warm:   destination.Warm,
+			})
+		}
 		stored.Transfer = transfer
 	}
 	return stored
@@ -2955,8 +3019,29 @@ func renderedCalls(stored store.AgentCalls) *AgentCalls {
 		for _, destination := range stored.Transfer.Destinations {
 			rendered.Transfer.Destinations = append(rendered.Transfer.Destinations, TransferDestination(destination))
 		}
+		if len(stored.Transfer.SipDestinations) > 0 {
+			sip := make([]SipTransferDestination, 0, len(stored.Transfer.SipDestinations))
+			for _, destination := range stored.Transfer.SipDestinations {
+				sip = append(sip, SipTransferDestination(destination))
+			}
+			rendered.Transfer.SipDestinations = &sip
+		}
 	}
 	return rendered
+}
+
+// sipDestinationErrors refuses a SIP destination whose sip_uri a vendor must not dial.
+func sipDestinationErrors(calls *AgentCalls) field.Errors {
+	if calls == nil || calls.Transfer == nil {
+		return nil
+	}
+	var errs field.Errors
+	for i, destination := range value(calls.Transfer.SipDestinations) {
+		if problem := sipuri.Problem(destination.SipURI); problem != "" {
+			errs = append(errs, *field.Invalid(fmt.Sprintf("calls.transfer.sip_destinations[%d].sip_uri", i), problem, destination.SipURI))
+		}
+	}
+	return errs
 }
 
 // callsComplaint refuses what the schema cannot check on its own: a name that is blank
@@ -2966,17 +3051,28 @@ func callsComplaint(calls store.AgentCalls) (string, bool) {
 	if calls.Transfer == nil {
 		return "", true
 	}
+	// The agent picks a destination by name from both lists, so a name is unique across them.
 	seen := map[string]bool{}
-	for i, destination := range calls.Transfer.Destinations {
-		at := fmt.Sprintf("calls.transfer.destinations[%d]", i)
-		if destination.Name == "" {
+	named := func(at, name string) (string, bool) {
+		if name == "" {
 			return at + ".name must not be empty", false
 		}
-		name := strings.ToLower(destination.Name)
-		if seen[name] {
-			return fmt.Sprintf("%s.name %q is already the name of another destination", at, quote.Value(destination.Name)), false
+		key := strings.ToLower(name)
+		if seen[key] {
+			return fmt.Sprintf("%s.name %q is already the name of another destination", at, quote.Value(name)), false
 		}
-		seen[name] = true
+		seen[key] = true
+		return "", true
+	}
+	for i, destination := range calls.Transfer.Destinations {
+		if complaint, ok := named(fmt.Sprintf("calls.transfer.destinations[%d]", i), destination.Name); !ok {
+			return complaint, false
+		}
+	}
+	for i, destination := range calls.Transfer.SipDestinations {
+		if complaint, ok := named(fmt.Sprintf("calls.transfer.sip_destinations[%d]", i), destination.Name); !ok {
+			return complaint, false
+		}
 	}
 	return "", true
 }
@@ -3064,7 +3160,7 @@ func (s *Server) toollessBindingRefusal(ctx context.Context, customerID string, 
 		const rule = "must not be empty: set tools or tool_patterns"
 		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
 			Message: fmt.Sprintf("the connector binding %q allows no tools: set tools or tool_patterns", quote.Value(binding.Name))}.
-			WithExceptionFields(map[string]string{fmt.Sprintf("connectors.%d.tools", index): rule}), true, nil
+			WithExceptionFields(map[string]string{toolsField(index): rule}), true, nil
 	}
 	return APIError{}, false, nil
 }
@@ -3223,7 +3319,7 @@ func (AgentConnectorSelectionType) Schema(registry huma.Registry) *huma.Schema {
 // (session.Manager.pinGrants, store.ConnectorToolPin).
 type ConnectorToolGrant struct {
 	Name         string `json:"name" minLength:"1" doc:"The name of the tool in the connector."`
-	SchemaDigest string `json:"schema_digest,omitempty" pattern:"^[a-f0-9]{64}$" doc:"The SHA-256 of the name, description and input schema of the tool. If the schema changes, the agent no longer gets the tool. You must set it in a fixed binding. In a session binding, by default, the first session of each connection pins the current digest."`
+	SchemaDigest string `json:"schema_digest,omitempty" pattern:"^[a-f0-9]{64}$" doc:"The SHA-256 of the name, description and input schema of the tool. If the schema changes, the agent no longer gets the tool. Save the config again with the new digest. Stream's approval of a new schema does not give the tool back while you set the digest here. You must set it in a fixed binding. In a session binding, by default, the first session of each connection pins the current digest."`
 }
 
 func (*ConnectorToolGrant) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

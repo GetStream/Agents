@@ -566,10 +566,12 @@ func (s *Store) changeWatermark(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("store: change watermark: %w", err)
 	}
 	var held sql.NullInt64
+	// We filter classid::bigint < ? because SHA-256 advisory locks reserve 0x40000000..0x7fffffff in objsubid = 2.
 	if err := s.global.QueryRowContext(ctx, `
 SELECT MIN((classid::bigint << 32) | objid::bigint) FROM pg_locks
-WHERE locktype = 'advisory' AND objsubid = 2
-  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&held); err != nil {
+WHERE locktype = 'advisory' AND objsubid = 2 AND classid::bigint < ?
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+		int64(advisoryLockClassBase)).Scan(&held); err != nil {
 		return 0, fmt.Errorf("store: change watermark: %w", err)
 	}
 	if held.Valid && held.Int64 < handedOut {
@@ -742,10 +744,10 @@ func (s *Store) sideOf(table dataTable) *bun.DB {
 }
 
 // lineColumns are what attaching a number, or giving it a line, writes on its row (PhoneNumbers.Attach,
-// TrunkGroupTx.SetLine): where its calls go and which agent answers them. The sealed bridge
+// TrunkGroupTx.SetLine, TrunkGroupTx.SetHiddenRoute): where its calls go and which agent answers them. The sealed bridge
 // password is one too, and an import never writes it (isSecret).
-var lineColumns = []string{"stream_trunk_id", "stream_route_id", "stream_app_pk", "stream_call_id", "stream_call_type",
-	"attached_at", "config_id"}
+var lineColumns = []string{"stream_trunk_id", "stream_route_id", "hidden_route_id", "stream_app_pk", "stream_call_id",
+	"stream_call_type", "attached_at", "config_id"}
 
 // importableRow is row as importRow writes it, or why it is not imported: a connector definition
 // only as the API would store it (importableDefinition). Every caller runs it before importRow and
@@ -2182,7 +2184,7 @@ func (t dataTable) identity() string {
 	// use case, which names one of the source's.
 	if t.name == "phone_numbers" {
 		return "jsonb_build_object('customer_id', ?::text, 'stream_trunk_id', NULL, 'stream_route_id', NULL," +
-			" 'stream_call_id', NULL, 'stream_call_type', NULL, 'attached_at', NULL, 'dlc_use_case_id', NULL)"
+			" 'hidden_route_id', NULL, 'stream_call_id', NULL, 'stream_call_type', NULL, 'attached_at', NULL, 'dlc_use_case_id', NULL)"
 	}
 	// A request was billed by the deployment that recorded it, so this one never ships it, and
 	// what that one's usage service answered for it is not this one's: a reship of the rows

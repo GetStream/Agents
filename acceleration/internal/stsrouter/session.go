@@ -599,7 +599,11 @@ func (s *Session) observe(event sts.Event) bool {
 			stat.Estimated()
 		}
 		s.recorder.Record(s.config, stat)
-		if !stat.Free {
+		if stat.Free {
+			// A session-billed model settles its tokens separately via TokenUsage or
+			// BackendUsage, so the reply counts the turn itself without double-counting tokens.
+			s.debit(0)
+		} else {
 			s.count(typed.Usage)
 		}
 
@@ -767,9 +771,13 @@ func (s *Session) billBackend(used sts.BackendUsage) {
 	if reasoning := used.Usage.OutputTokensDetails.ReasoningTokens; reasoning > 0 {
 		attributes["reasoning_tokens"] = strconv.FormatInt(reasoning, 10)
 	}
+	provider := s.config.Provider
+	if used.Provider != "" {
+		provider = used.Provider
+	}
 	_ = routing.Settle(routing.Meter{
 		Recorder:   s.backend,
-		Config:     routing.ProviderConfig{Provider: s.config.Provider, Model: used.Model, Region: s.config.Region, BYOK: s.config.BYOK},
+		Config:     routing.ProviderConfig{Provider: provider, Model: used.Model, Region: s.config.Region, BYOK: s.config.BYOK},
 		Owner:      s.owner,
 		UsageID:    routing.UsageID("sts_backend", s.id, used.ResponseID),
 		Attributes: attributes,
