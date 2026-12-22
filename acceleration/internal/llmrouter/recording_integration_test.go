@@ -405,7 +405,7 @@ func (s *RecordingSuite) TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, event := range []string{
-			`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":101,"output_tokens":1}}}`,
+			`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":140,"output_tokens":1}}}`,
 			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Paris is the capital of France."}}`,
 			`{"type":"content_block_stop","index":0}`,
@@ -423,7 +423,7 @@ func (s *RecordingSuite) TestAnOpeningOutputCountWithNoVendorTotalIsNoMismatch()
 	row, _, err := s.recordedVia(s.ctx, "anthropic/claude-opus-5-5", provider, briefly())
 	s.Require().NoError(err)
 
-	s.EqualValues(101, row.InputTokens)
+	s.EqualValues(140, row.InputTokens)
 	s.Greater(row.OutputTokens, int64(1), "billed on what streamed, not the opening count")
 	s.Equal(before, s.counted("router_usage_mismatch_total", opus), "Anthropic sends no total to check against")
 	s.NotContains(s.logs.String(), "do not add up to the vendor's total")
