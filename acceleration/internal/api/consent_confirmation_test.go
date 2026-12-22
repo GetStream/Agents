@@ -898,7 +898,7 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatCannotTakeTheLockInTimeChanges
 		status, body := s.serverClient.call(http.MethodDelete, "/v1/agents/connectors/"+connector, nil)
 		answered <- answer{status, string(body)}
 	}()
-	got := awaitWithin(s, answered, "the delete did not answer at the bound of a forced delete")
+	got := awaitWithin(s, answered, "the delete did not answer at the bound of an unforced delete")
 	status, body := got.status, []byte(got.body)
 
 	s.Equal(http.StatusServiceUnavailable, status)
