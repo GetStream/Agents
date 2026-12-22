@@ -208,9 +208,11 @@ tool_sources:
       - slack_list_user_channels
       - slack_search_emojis
     # A tool needs every scope in its feature's row of [mcp]'s «OAuth scopes needed on user token
-    # for different tools» (opened 2026-12-09 and 2026-12-21). A tool with no row, or whose row
-    # needs a scope that scopes.list does not ask for (drafts, getting reactions, to-dos), has no
-    # needs_scopes, so a subset never cuts it.
+    # for different tools» (opened 2026-12-09 and 2026-12-21). The page names features, not tool
+    # names, so which row each tool below takes is # unverified: the names come from the server's
+    # tools/list on 2026-12-11. A tool with no row (drafts), or whose row needs a scope that
+    # scopes.list does not ask for (getting reactions, to-dos), has no needs_scopes, so a subset
+    # never cuts it.
     tools:
       - name: slack_search_public
         needs_scopes: [search:read.public, search:read.private, search:read.mpim, search:read.im]
