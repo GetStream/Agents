@@ -247,7 +247,6 @@ type typedNilErrStub struct{ msg string }
 func (e *typedNilErrStub) Error() string { return e.msg }
 
 type typedNilLoggedTextStub struct {
-	error
 	text string
 }
 
