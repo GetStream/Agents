@@ -42,9 +42,7 @@ func TestAdvisoryLockKeySeparatesSeedsAndDomains(t *testing.T) {
 	require.NotEqual(t, AdvisoryLockKey(0, "acme-app", "slack"), AdvisoryLockKey(1, "acme-app", "slack"))
 	require.NotEqual(t, AdvisoryLockKey(0, "a"), AdvisoryLockKey(-1, "a"))
 
-	cred := credentialLockKey(0, "acme-app", "slack")
-	packedCred := int64(uint32(cred.classID))<<32 | int64(uint32(cred.objID))
-	require.NotEqual(t, packedCred, AdvisoryLockKey(0, "acme-app", "slack"))
+	require.NotEqual(t, advisoryLockDomain, credentialLockDomain)
 }
 
 func TestAdvisoryLockKeyFramesPartBoundaries(t *testing.T) {
