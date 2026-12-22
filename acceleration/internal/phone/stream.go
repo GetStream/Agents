@@ -468,20 +468,32 @@ type SIPPress struct {
 }
 
 // PressSIP has Stream SIP press digits on the phone side of a SIP participant. Stream answers
-// when it has handed the digits to the SIP node, before they are played. A participant
-// that is not in the call, or not SIP, is ErrCallNotFound.
+// when it has handed the digits to the SIP node, before they are played.
+//
+// Stream's answer is read by its status, never its text: a participant that is not in the
+// call, or not SIP, is ErrCallNotFound; one that cannot be reached now (400, since the digits
+// were checked before) or whose queue is full (429) is ErrPressBusy; and the press turned off
+// for the app or not on the call's SFU yet (403) is ErrNotImplemented.
 func (s *Stream) PressSIP(ctx context.Context, callType, callID string, press SIPPress) error {
 	var answer struct{}
 	_, err := getstream.MakeRequest[SIPPress, struct{}](s.client.Client, ctx, http.MethodPost,
 		"/api/v2/video/call/{type}/{id}/sip_dtmf", nil, &press, &answer,
 		map[string]string{"type": callType, "id": callID})
-	if notFound(err) {
-		return stack.Wrap(ErrCallNotFound)
+	if err == nil {
+		return nil
 	}
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("phone: press digits on a sip participant of %s:%s: %w", callType, callID, err))
+	var refused *getstream.StreamError
+	if errors.As(err, &refused) {
+		switch refused.StatusCode {
+		case http.StatusNotFound:
+			return stack.Wrap(ErrCallNotFound)
+		case http.StatusBadRequest, http.StatusTooManyRequests:
+			return stack.Wrap(fmt.Errorf("%w: stream answered %d", ErrPressBusy, refused.StatusCode))
+		case http.StatusForbidden:
+			return stack.Wrap(fmt.Errorf("%w: stream sip cannot press digits on %s:%s", ErrNotImplemented, callType, callID))
+		}
 	}
-	return nil
+	return stack.Wrap(fmt.Errorf("phone: press digits on a sip participant of %s:%s: %w", callType, callID, err))
 }
 
 // sipURI makes sure the trunk address is a SIP uri, since Stream reports the host without

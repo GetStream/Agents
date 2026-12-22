@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/telnyx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -52,6 +53,7 @@ func (s *PhoneDigitsSuite) SetupSuite() {
 		return telnyx.New(telnyx.Options{APIKey: "k", BaseURL: s.telnyx.URL})
 	})
 	s.phoneVendors = registry
+	s.phoneOnChat = true
 	s.RouterSuite.SetupSuite()
 }
 
@@ -173,4 +175,36 @@ func (s *PhoneDigitsSuite) TestAPressBeforeThePhoneJoinedIsAConflict() {
 	s.Equal(http.StatusConflict, status, payload)
 	s.Contains(payload, `"code":"conflict"`)
 	s.Contains(payload, "has not joined the call yet")
+}
+
+// Stream SIP refusing a press for now (the phone cannot be reached, or too many keys wait) is a
+// 503 the caller can send again, and a 403 (the press is not on for this call) is not
+// configured. Neither answer names the digits.
+func (s *PhoneDigitsSuite) TestStreamSIPRefusingAPressIsAnsweredByWhatTheCallerCanDo() {
+	for status, want := range map[int]struct {
+		status int
+		code   string
+	}{
+		http.StatusTooManyRequests: {http.StatusServiceUnavailable, `"code":"unavailable"`},
+		http.StatusBadRequest:      {http.StatusServiceUnavailable, `"code":"unavailable"`},
+		http.StatusForbidden:       {http.StatusBadRequest, `"code":"not_configured"`},
+	} {
+		vendorCallID, session, callID := "CA"+s.utils.uuid(), "phone-"+s.utils.uuid(), s.utils.uuid()
+		_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
+			CustomerID: s.customerID(), CallType: "default", CallID: callID,
+			Vendor: "twilio", VendorCallID: vendorCallID, Direction: store.Outbound,
+			LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(), ParticipantSession: session,
+		})
+		s.Require().NoError(err)
+		s.chat.PutCallParticipants("default", callID, chattest.Participant{UserID: "sip-+15125550123", UserSessionID: session})
+		s.chat.FailWith(http.MethodPost, "/sip_dtmf", status)
+
+		got, payload := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
+			PressDigitsRequest{Digits: "90718"})
+
+		s.Equal(want.status, got, status)
+		s.Contains(string(payload), want.code, status)
+		s.NotContains(string(payload), "90718", status)
+		s.chat.Heal(http.MethodPost, "/sip_dtmf")
+	}
 }

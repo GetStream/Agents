@@ -3,6 +3,8 @@
 package phone
 
 import (
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -111,6 +113,60 @@ func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
 
 	s.ErrorIs(err, ErrCallNotFound)
 	s.Empty(s.deployment.Presses())
+}
+
+// Stream's answer is read by its status: a 400 (the digits were checked before, so the phone
+// cannot be reached) and a 429 (its queue is full) are worth sending again, a 403 (the press is
+// not on for the app, or not on the call's SFU yet) is a press this call cannot have, and a 404
+// is a phone not in the call. No error names the digits, since they are often a PIN.
+func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatus() {
+	for status, want := range map[int]error{
+		http.StatusBadRequest:      ErrPressBusy,
+		http.StatusTooManyRequests: ErrPressBusy,
+		http.StatusForbidden:       ErrNotImplemented,
+		http.StatusNotFound:        ErrCallNotFound,
+	} {
+		leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+		s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+			chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+		s.deployment.FailWith(http.MethodPost, "/sip_dtmf", status)
+
+		err := s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "90718")
+
+		s.ErrorIs(err, want, status)
+		s.NotContains(err.Error(), "90718", status)
+		s.SetupTest()
+	}
+}
+
+func (s *OutcomeSuite) TestAnyOtherRefusalOfAPressIsNotOneTheCallerCanAct() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+	s.deployment.FailWith(http.MethodPost, "/sip_dtmf", http.StatusInternalServerError)
+
+	err := s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "90718")
+
+	s.Require().Error(err)
+	for _, known := range []error{ErrPressBusy, ErrNotImplemented, ErrCallNotFound, ErrInvalid} {
+		s.NotErrorIs(err, known)
+	}
+	s.NotContains(err.Error(), "90718")
+}
+
+// Stream SIP takes at most 64 keys and pauses in one press, so a longer one is the caller's to
+// split, refused before Stream is asked.
+func (s *OutcomeSuite) TestAPressOfMoreKeysThanStreamSIPTakesIsRefusedBeforeStreamIsAsked() {
+	leg := s.pressLeg(SIPTrunkVendor, 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+
+	err := s.service.SendDigits(s.ctx, s.customer, "", leg.VendorCallID, strings.Repeat("1", 65))
+	s.ErrorIs(err, ErrInvalid)
+	s.Empty(s.deployment.Presses())
+
+	s.Require().NoError(s.service.SendDigits(s.ctx, s.customer, "", leg.VendorCallID, strings.Repeat("1", 64)))
+	s.Len(s.deployment.Presses(), 1)
 }
 
 // pressLeg opens an outbound leg of the suite's customer at vendor, in the Stream app app,

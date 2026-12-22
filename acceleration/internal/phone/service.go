@@ -2754,8 +2754,14 @@ func (s *Service) SendDigits(ctx context.Context, customerID, vendor, vendorCall
 // customer's own trunk has no vendor API at all.
 var pressedBySIP = map[string]bool{"twilio": true, SIPTrunkVendor: true}
 
+// mostSIPKeys is the most keys and pauses Stream SIP takes in one press.
+const mostSIPKeys = 64
+
 // pressSIP has Stream SIP press digits on the phone of leg.
 func (s *Service) pressSIP(ctx context.Context, leg store.CallLeg, digits string) error {
+	if len(digits) > mostSIPKeys {
+		return stack.Wrap(Invalid(fmt.Errorf("digits must have %d keys or fewer", mostSIPKeys)))
+	}
 	if leg.ParticipantSession == "" {
 		return stack.Wrap(ErrNotJoined)
 	}
