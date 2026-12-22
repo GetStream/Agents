@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -31,6 +32,27 @@ func (s *RedactSuite) TestAnAmexNumberOfFifteenDigitsIsRemoved() {
 	s.Equal("my amex is [card number removed]", Redact("my amex is 3782 822463 10005"))
 }
 
+func (s *RedactSuite) TestCardsOfThirteenAndOfNineteenDigitsAreRemoved() {
+	s.Equal("old visa [card number removed]", Redact("old visa 4222222222222"))
+	s.Equal("card [card number removed]", Redact("card 6011 0009 9013 9420 007"))
+}
+
+func (s *RedactSuite) TestANumberSaidRightBeforeTheCardLeavesNoneOfTheCard() {
+	s.Equal("pay 6 [card number removed] now", Redact("pay 6 4111 1111 1111 1111 now"))
+}
+
+func (s *RedactSuite) TestTwoCardsInOneRunAreBothRemoved() {
+	s.Equal("cards [card number removed] [card number removed]", Redact("cards 4222222222222 3782 822463 10005"))
+}
+
+func (s *RedactSuite) TestALongRunOfDigitGroupsIsReadInBoundedWork() {
+	said := strings.Repeat("1111 ", 800)
+
+	allocs := testing.AllocsPerRun(1, func() { Redact(said) })
+
+	s.Less(allocs, 20000.0, "trying every span of every length grows with the cube of the groups")
+}
+
 func (s *RedactSuite) TestACodeSaidRightAfterTheCardStaysOutOfTheCardButTheCardGoes() {
 	s.Equal("it's [card number removed] 737", Redact("it's 4111 1111 1111 1111 737"))
 }
@@ -46,7 +68,7 @@ func (s *RedactSuite) TestAPhoneNumberStays() {
 }
 
 func (s *RedactSuite) TestANumberThatPassesTheLuhnCheckButIsNoCardLengthStays() {
-	said := "Call +1 415-555-0107, or quote reference 41111111111111111180."
+	said := "Call +1 415-555-0107 or +44 20 7946 0907, or quote reference 41111111111111111180."
 	s.Equal(said, Redact(said))
 }
 
@@ -60,6 +82,8 @@ func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheD
 	s.Equal("the CID is [code removed]", Redact("the CID is 1234"))
 	s.Equal("Security code - [code removed]", Redact("Security code - 987"))
 	s.Equal("my cvc code is [code removed]", Redact("my cvc code is 042"))
+	s.Equal("CVC2 [code removed]", Redact("CVC2 123"))
+	s.Equal("cvv = [code removed]", Redact("cvv = 123"))
 }
 
 func (s *RedactSuite) TestANumberAfterACodeWordThatIsNoCodeStays() {
@@ -70,6 +94,23 @@ func (s *RedactSuite) TestANumberAfterACodeWordThatIsNoCodeStays() {
 func (s *RedactSuite) TestAnExpiryWordAloneTakesTheDateBesideIt() {
 	s.Equal("it expires [expiry removed]", Redact("it expires 11/2031"))
 	s.Equal("exp [expiry removed]", Redact("exp 01/27"))
+	s.Equal("expiration [expiry removed]", Redact("expiration 09/29"))
+	s.Equal("EXPIRES [expiry removed]", Redact("EXPIRES 09/29"))
+}
+
+func (s *RedactSuite) TestADateAFewWordsFromAnExpiryWordIsStillTheExpiry() {
+	s.Equal("it expires, I think, at [expiry removed]", Redact("it expires, I think, at 09/29"))
+}
+
+func (s *RedactSuite) TestADateJustBeyondTheReachOfAnExpiryWordStays() {
+	said := "it expires soon; our next delivery is 09/29"
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestTheExpiryAfterANamedCodeIsStillRemoved() {
+	s.Equal("card [card number removed] CVC code [code removed] [expiry removed]", Redact("card 4111 1111 1111 1111 CVC code 737 09/29"))
+	s.Equal("card [card number removed] security code [code removed] [expiry removed]",
+		Redact("card 4111 1111 1111 1111 security code 737 09/29"))
 }
 
 func (s *RedactSuite) TestADateFarFromAnyCardOrExpiryWordStays() {

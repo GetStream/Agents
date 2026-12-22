@@ -40,49 +40,54 @@ const expiryReach = 24
 // word, so other dates stay.
 func Redact(text string) string {
 	text = digitRun.ReplaceAllStringFunc(text, redactCards)
-	text = securityCode.ReplaceAllString(text, "${1}${2}"+CodeRemoved)
-	return redactExpiries(text)
+	// Expiries go before codes, since a code's placeholder is longer than its digits and would
+	// move a date after it out of expiryReach.
+	text = redactExpiries(text)
+	return securityCode.ReplaceAllString(text, "${1}${2}"+CodeRemoved)
 }
 
 // redactCards replaces the card numbers in a run of digit groups, keeping the rest of the run as
-// it was written. The run may hold more than a card, such as the security code said right after
-// it, so each span of whole groups is tried, the longest first.
+// it was written.
 func redactCards(run string) string {
-	var groups [][]int
-	for _, at := range digits.FindAllStringIndex(run, -1) {
-		groups = append(groups, at)
+	groups := digits.FindAllStringIndex(run, -1)
+	cards := cardsIn(run, groups, 0, len(groups))
+	if len(cards) == 0 {
+		return run
 	}
 	var b strings.Builder
 	last := 0
-	for start := 0; start < len(groups); start++ {
-		end := cardEnd(run, groups, start)
-		if end < 0 {
-			continue
-		}
-		b.WriteString(run[last:groups[start][0]])
+	for _, card := range cards {
+		b.WriteString(run[last:groups[card[0]][0]])
 		b.WriteString(CardRemoved)
-		last = groups[end][1]
-		start = end
-	}
-	if last == 0 {
-		return run
+		last = groups[card[1]][1]
 	}
 	b.WriteString(run[last:])
 	return b.String()
 }
 
-// cardEnd is the last group of the longest card number that starts at groups[start], or -1.
-func cardEnd(run string, groups [][]int, start int) int {
-	for end := len(groups) - 1; end >= start; end-- {
-		var number strings.Builder
-		for _, group := range groups[start : end+1] {
-			number.WriteString(run[group[0]:group[1]])
-		}
-		if n := number.Len(); n >= 13 && n <= 19 && luhn(number.String()) {
-			return end
+// cardsIn is the first and last group of each card number in groups[lo:hi], in order. The run
+// may hold more than a card, such as a code said right after it or a number right before it, so
+// the span of whole groups with the most digits that is a card is taken first, then the groups on
+// either side of it are searched the same way.
+func cardsIn(run string, groups [][]int, lo, hi int) [][2]int {
+	best, digitsOfBest := [2]int{-1, -1}, 0
+	for start := lo; start < hi; start++ {
+		var number []byte
+		for end := start; end < hi; end++ {
+			number = append(number, run[groups[end][0]:groups[end][1]]...)
+			if len(number) > 19 {
+				break
+			}
+			if len(number) >= 13 && len(number) > digitsOfBest && luhn(string(number)) {
+				best, digitsOfBest = [2]int{start, end}, len(number)
+			}
 		}
 	}
-	return -1
+	if best[0] < 0 {
+		return nil
+	}
+	cards := append(cardsIn(run, groups, lo, best[0]), best)
+	return append(cards, cardsIn(run, groups, best[1]+1, hi)...)
 }
 
 // luhn reports whether digits pass the Luhn check every card number carries.
