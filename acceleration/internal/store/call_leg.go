@@ -492,10 +492,14 @@ func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, cal
 	if len(joined) != 1 {
 		return CallLeg{}, false, nil
 	}
-	// A phone that left before the other leg was dialled was in an earlier call with the same id.
+	// A phone of an earlier call with the same id has another Stream session and left before the dial.
 	found, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
 		Where("call_type = ?", callType).Where("call_id = ?", callID).
-		Where("participant_session <> ''").Where("ended_at >= ?", joined[0].DialedAt).
+		Where("participant_session <> ''").Where("ended_at IS NOT NULL").
+		WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
+			return q.Where("ended_at >= ?", joined[0].DialedAt).
+				WhereOr("stream_session_id <> '' AND stream_session_id = ?", joined[0].StreamSessionID)
+		}).
 		ApplyQueryBuilder(scope.where).Exists(ctx)
 	if err != nil {
 		return CallLeg{}, false, stack.Wrap(fmt.Errorf("store: ended legs of a call: %w", err))

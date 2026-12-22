@@ -1509,6 +1509,66 @@ func (s *StoreSuite) TestTheLegLeftBehindIsTheOnlyOpenOneAfterATransfer() {
 	s.Empty(left(scope, "earlier"), "the other phone was in an earlier call")
 }
 
+func (s *StoreSuite) TestAPhoneThatLeftBeforeTheDialCountsOnlyInTheSameStreamSession() {
+	before := s.base.Add(-time.Second)
+	open := func(callID string, change func(*CallLeg)) {
+		leg := CallLeg{CustomerID: "app", StreamAppPK: 7, CallType: "default", CallID: callID, Vendor: "telnyx",
+			Direction: Outbound, DialedAt: s.base, StartedAt: &s.base}
+		change(&leg)
+		opened, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		s.Require().True(opened)
+	}
+	staying := func(callID, session string) {
+		open(callID, func(leg *CallLeg) { leg.StreamSessionID, leg.ParticipantSession = session, "staying" })
+	}
+	gone := func(callID, session string, ended time.Time, change ...func(*CallLeg)) {
+		open(callID, func(leg *CallLeg) {
+			leg.StreamSessionID, leg.ParticipantSession, leg.EndedAt = session, "gone", &ended
+			leg.DialedAt, leg.StartedAt = ended.Add(-time.Minute), nil
+			for _, apply := range change {
+				apply(leg)
+			}
+		})
+	}
+	found := func(callID string) bool {
+		_, found, err := s.store.CallLegs.LeftBehind(s.ctx, AppScope{App: 7}, "default", callID)
+		s.Require().NoError(err)
+		return found
+	}
+
+	staying("same-session", "sfu-1")
+	gone("same-session", "sfu-1", before)
+	s.True(found("same-session"), "the phone hung up before the dial of the one that stays")
+
+	staying("other-session", "sfu-2")
+	gone("other-session", "sfu-1", before)
+	s.False(found("other-session"), "the phone that left was in an earlier call with this id")
+
+	staying("no-session", "")
+	gone("no-session", "", before)
+	s.False(found("no-session"), "two legs with no session are not known to share one")
+
+	staying("at-the-dial", "")
+	gone("at-the-dial", "", s.base)
+	s.True(found("at-the-dial"), "a phone that left as the dial was taken is part of this call")
+
+	open("caller-stays", func(leg *CallLeg) {
+		leg.Direction, leg.StreamSessionID, leg.ParticipantSession = Inbound, "sfu-1", "caller"
+		leg.DialedAt = s.base.Add(-time.Minute)
+	})
+	gone("caller-stays", "sfu-1", s.base)
+	s.True(found("caller-stays"), "the transferred phone left the caller behind")
+
+	staying("other-app", "sfu-1")
+	gone("other-app", "sfu-1", before, func(leg *CallLeg) { leg.StreamAppPK = 8 })
+	s.False(found("other-app"), "another app's call of the same id")
+
+	staying("other-type", "sfu-1")
+	gone("other-type", "sfu-1", before, func(leg *CallLeg) { leg.CallType = "livestream" })
+	s.False(found("other-type"), "a call of another type with the same id")
+}
+
 func (s *StoreSuite) TestAPhoneCanRingUntilItAnswersOrItsWindowEnds() {
 	since := s.base.Add(-2 * time.Minute)
 	open := func(callID string, change func(*CallLeg)) {

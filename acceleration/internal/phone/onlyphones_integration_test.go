@@ -1096,3 +1096,22 @@ func (s *MeteringSuite) TestAnUnansweredTransferKeepsTheCallOnlyWhileItCanRing()
 	s.clock.advance(45 * time.Second)
 	s.endsAfter(placed, s.looks(placed, wait, waits))
 }
+
+// The caller hangs up before the leg of the transfer is dialled, as when they hang up while the
+// vendor still takes the dial.
+func (s *MeteringSuite) TestTheCallEndsWhenTheCallerHungUpBeforeTheTransferWasDialled() {
+	s.service.agentJoinTimeout = 0
+	placed := s.place()
+	s.answered(placed.CallType, placed.CallID, personSession)
+	s.listed(placed, agentIn)
+	s.left(placed.CallType, placed.CallID, personSession)
+	s.clock.advance(time.Second)
+	s.transfer(placed.CallID, transferredNumber)
+	s.joined(placed.CallType, placed.CallID, transferredSession, transferredNumber)
+	waits := s.waitsInOrder(s.service)
+	s.listed(placed, transferredIn)
+
+	s.otherLeft(placed.CallType, placed.CallID)
+
+	s.endsAfter(placed, s.looks(placed, s.nextWait(waits), waits))
+}
