@@ -12,6 +12,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
@@ -213,7 +214,8 @@ func (s *AttachConnectorsSuite) TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPTool
 	s.provider.redescribe("primary", changedWhoami)
 	changed := *toolWhoami
 	changed.Description = changedWhoami
-	postit := &mcpsdk.Tool{Name: "postit", Description: "Posts a note.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}
+	over := s.listedOverHTTP("postit")
+	postit := &mcpsdk.Tool{Name: over.Name, Description: over.Description, InputSchema: over.InputSchema}
 	s.seedRevision(2, "    tools:\n"+s.rule(&changed)+s.rule(postit), "")
 
 	for _, spec := range []Spec{named, patterned} {
@@ -291,6 +293,20 @@ func (s *AttachConnectorsSuite) builtInListingWhoamiTwice(httpFirst bool) {
 		}
 		return manifest + overHTTP
 	})
+}
+
+// listedOverHTTP is the tool called name as the http source of revision 1 of the test's built-in
+// lists it, so a test that approves it as an mcp tool follows the fixture that writes it.
+func (s *AttachConnectorsSuite) listedOverHTTP(name string) core.ToolSpec {
+	definition, err := s.store.ConnectorDefinitions.Get(s.ctx, s.customerID, s.connectorID, 1)
+	s.Require().NoError(err)
+	manifest, err := definition.Resolve(bearer.Name, map[string]string{"account": "primary"}, nil)
+	s.Require().NoError(err)
+	specs, err := httpsource.New().Discover(s.ctx, core.ResolvedBinding{Manifest: manifest})
+	s.Require().NoError(err)
+	index := slices.IndexFunc(specs, func(spec core.ToolSpec) bool { return spec.Name == name })
+	s.Require().GreaterOrEqual(index, 0, "the http source lists no tool "+name)
+	return specs[index]
 }
 
 // TestTheWarningOfALeftOutToolHasTheDigestToApprove: the provider writes the user's id into
