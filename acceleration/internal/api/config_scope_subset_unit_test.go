@@ -57,8 +57,8 @@ func (s *SubsetCutGrantSuite) TestAToolWhoseScopesTheSubsetHoldsIsKept() {
 	s.True(ok, refusal.Message)
 }
 
-// TestEveryToolTheSubsetCutsIsNamedWithTheScopesItLacks: wide lists groups:read first and shares
-// channels:read with fail, so the scopes are sorted and each is named once.
+// TestEveryToolTheSubsetCutsIsNamedWithTheScopesItLacks: wide and fail both need channels:read.
+// The refusal sorts the scopes and names channels:read once.
 func (s *SubsetCutGrantSuite) TestEveryToolTheSubsetCutsIsNamedWithTheScopesItLacks() {
 	refusal, ok := subsetCutGrant(2, granting("fail", "echo", "wide"), s.manifest, []string{"chat:write"})
 

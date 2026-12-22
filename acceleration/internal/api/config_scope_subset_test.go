@@ -13,9 +13,9 @@ import (
 // Every config write refuses a binding that grants a tool by name when the app's scope subset for the
 // connector cuts that tool, since a session would not offer it.
 
-// narrowableConnector defines a custom connector of the app whose scopes it may narrow, and
-// returns its id. echo needs chat:write, fail channels:read, wide groups:read and channels:read,
-// and admin a scope scopes.list does not hold.
+// narrowableConnector defines a custom connector of the app whose scopes it may narrow, and returns its id.
+// echo needs chat:write, fail needs channels:read, and wide needs groups:read and channels:read.
+// admin needs a scope that scopes.list does not hold.
 func (s *ConfigsSuite) narrowableConnector() string {
 	id := "custom_n" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	manifest, err := core.ParseManifest([]byte(`
@@ -149,8 +149,8 @@ func (s *ConfigsSuite) TestWithNoScopeSubsetEveryToolScopesListHoldsIsSaved() {
 	s.Equal([]ConnectorToolGrant{{Name: "echo"}, {Name: "fail"}, {Name: "wide"}}, value(s.read(created.Id).Connectors)[0].Tools)
 }
 
-// TestAToolOutsideScopesListKeepsItsRefusalUnderAScopeSubset: the refusal for a scope no consent
-// asks for comes first and keeps its text.
+// TestAToolOutsideScopesListKeepsItsRefusalUnderAScopeSubset: a tool that needs a scope outside scopes.list
+// is refused before the subset is checked, with the same text as without a subset.
 func (s *ConfigsSuite) TestAToolOutsideScopesListKeepsItsRefusalUnderAScopeSubset() {
 	connector := s.narrowableConnector()
 	s.askFor(connector, "chat:write")
@@ -222,8 +222,8 @@ func (s *ConfigsSuite) TestATestCopyOfAConfigHoldingAToolTheScopeSubsetCutsIsRef
 	s.Equal(cutRefusal(connector), failure)
 }
 
-// TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnderAScopeSubset: require_approval grants
-// nothing, so the subset does not judge it, and the answer stays the one for an entry that matches no tool.
+// TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnderAScopeSubset: require_approval grants nothing,
+// so the subset does not check it. The save answers as for an entry that matches no tool.
 func (s *ConfigsSuite) TestAToolNamedOnlyInRequireApprovalGetsTheSameAnswerUnderAScopeSubset() {
 	connector := s.narrowableConnector()
 	s.askFor(connector, "chat:write")
