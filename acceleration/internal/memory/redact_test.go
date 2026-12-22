@@ -203,6 +203,14 @@ func (s *RedactSuite) TestACardWhoseFirstGroupIsTheYearOfADateLeavesNoneOfItsDig
 	s.Equal("[card number removed]/[card number removed]", redacted, "the card 2076 1606 8838 1604 keeps none of its groups")
 }
 
+func (s *RedactSuite) TestACardThatNeedsTheYearOfADateBeforeItIsRemovedWhole() {
+	s.Equal("[expiry removed] [card number removed]", Redact("09/29 4111 1111 1111 11"))
+}
+
+func (s *RedactSuite) TestBothDatesAroundACardAreRemovedWithIt() {
+	s.Equal("[expiry removed] [card number removed] [expiry removed]", Redact("10/29 4111 1111 1111 1111 10/29"))
+}
+
 func (s *RedactSuite) TestAYearOutsideThisCenturyIsNoExpiry() {
 	said := "expires 09/2999"
 	s.Equal(said, Redact(said))
