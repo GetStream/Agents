@@ -237,7 +237,10 @@ func (s *CartesiaSuite) TestASocketThatDropsWithoutAClosingFrameIsReplaced() {
 	defer provider.Close()
 
 	s.Require().NoError(first.UnderlyingConn().Close())
-	s.collect(provider, lost)
+	s.collect(provider, func(event tts.Event) bool {
+		failure, ok := event.(tts.Error)
+		return ok && failure.Fatal
+	})
 
 	s.Require().NoError(provider.Synthesize(tts.Request{
 		ID: "u1", Text: "Your render is ready.", Final: true,
@@ -259,7 +262,10 @@ func (s *CartesiaSuite) TestASocketThatDroppedIsClosedBeforeItIsReported() {
 	dropped := provider.Client()
 
 	s.Require().NoError(first.UnderlyingConn().Close())
-	s.collect(provider, lost)
+	s.collect(provider, func(event tts.Event) bool {
+		failure, ok := event.(tts.Error)
+		return ok && failure.Fatal
+	})
 
 	s.Error(dropped.WriteMessage(websocket.TextMessage, []byte("{}")),
 		"the dropped socket was still open when its loss was reported")
@@ -767,7 +773,10 @@ func (s *CartesiaSuite) TestFailedSendCleansUpActiveUtterance() {
 	// Stop the server and drop the socket so send cannot write or redial.
 	s.Require().NoError(fake.server.Listener.Close())
 	s.Require().NoError(conn.Close())
-	s.collect(provider, lost)
+	s.collect(provider, func(event tts.Event) bool {
+		failure, ok := event.(tts.Error)
+		return ok && failure.Fatal
+	})
 
 	err := provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true})
 	s.Require().Error(err)
@@ -888,7 +897,10 @@ func (s *CartesiaSuite) TestAFailedReconnectToSpeakLeavesTheVoiceRedialable() {
 	// Drop the socket without a close frame while the server rejects upgrades.
 	reject.Store(true)
 	s.Require().NoError(first.UnderlyingConn().Close())
-	s.collect(provider, lost)
+	s.collect(provider, func(event tts.Event) bool {
+		failure, ok := event.(tts.Error)
+		return ok && failure.Fatal
+	})
 	<-rejected
 	s.Require().Eventually(func() bool {
 		provider.mu.Lock()
@@ -1247,184 +1259,189 @@ func (s *CartesiaSuite) TestCloseAbortsInFlightStartDial() {
 	}
 }
 
-// sent asks the voice for each utterance in turn.
-func (s *CartesiaSuite) sent(provider *TTS, ids ...string) {
-	for _, id := range ids {
-		s.Require().NoError(provider.Synthesize(tts.Request{ID: id, Text: "hello", Final: true}))
-	}
-}
-
-// failedBeforeCompleting collects events until the last one asked for, and returns the context
-// of each error that named an utterance before that utterance completed.
-func (s *CartesiaSuite) failedBeforeCompleting(provider *TTS, last func(tts.Event) bool) map[string]string {
-	failed, completed := map[string]string{}, map[string]bool{}
-	for _, event := range s.collect(provider, last) {
-		switch typed := event.(type) {
-		case tts.Error:
-			if typed.SynthesisID != "" {
-				s.False(typed.Fatal)
-				s.Error(typed.Err)
-				s.False(completed[typed.SynthesisID])
-				failed[typed.SynthesisID] = typed.Context
-			}
-		case tts.SynthesisComplete:
-			completed[typed.SynthesisID] = true
-		}
-	}
-	return failed
-}
-
-func lost(event tts.Event) bool {
-	failure, failed := event.(tts.Error)
-	return failed && failure.Fatal
-}
-
-func (s *CartesiaSuite) TestADroppedSocketFailsOnlyTheUtterancesItLeftWithNoAudio() {
-	fake := newFakeCartesia()
-	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	silent, spoken := []string{"q1", "q2", "q3", "q4"}, []string{"a1", "a2", "a3", "a4"}
-	s.sent(provider, silent...)
-	s.sent(provider, spoken...)
-	for _, id := range spoken {
-		s.Require().NoError(speak(conn, id, make([]int16, 160)))
-	}
-	chunks := 0
-	s.collect(provider, func(event tts.Event) bool {
-		if _, audible := event.(tts.AudioChunk); audible {
-			chunks++
-		}
-		return chunks == len(spoken)
-	})
-
-	s.Require().NoError(conn.NetConn().Close())
-
-	s.Equal(map[string]string{"q1": "read", "q2": "read", "q3": "read", "q4": "read"},
-		s.failedBeforeCompleting(provider, lost))
-}
-
-func (s *CartesiaSuite) TestADroppedSocketDoesNotFailAnInterruptedUtterance() {
-	fake := newFakeCartesia()
-	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.sent(provider, "u1")
-	// A barge-in marks the utterance before it takes it out of flight, and the socket can drop
-	// in between.
-	provider.mu.Lock()
-	provider.active["u1"].state = utteranceInterrupted
-	provider.mu.Unlock()
-
-	s.Require().NoError(conn.NetConn().Close())
-
-	s.Empty(s.failedBeforeCompleting(provider, lost))
-}
-
-func (s *CartesiaSuite) TestAWriteThatFailsFailsTheUtteranceThatLostItsSocket() {
-	fake := newFakeCartesia()
-	defer fake.close()
-	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.sent(provider, "u1")
-	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
-
-	s.sent(provider, "u2")
-
-	s.Equal(map[string]string{"u1": "write"}, s.failedBeforeCompleting(provider, completionOf("u1")))
-}
-
-func (s *CartesiaSuite) TestAWriteRefusedByACleanCloseFailsNothing() {
-	fake := newFakeCartesia()
-	defer fake.close()
-	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.sent(provider, "u1")
-	// Once a close frame has gone out, as it has in answer to the server's, every write is
-	// refused with ErrCloseSent.
-	s.Require().NoError(provider.Client().WriteControl(websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
-
-	s.sent(provider, "u2")
-
-	s.Empty(s.failedBeforeCompleting(provider, completionOf("u1")))
-}
-
-func completionOf(id string) func(tts.Event) bool {
-	return func(event tts.Event) bool {
+// failureOf reads the events up to the completion of an utterance and returns its failure. The
+// connection it was on is not reported before that.
+func (s *CartesiaSuite) failureOf(provider *TTS, id string) *tts.Error {
+	events := s.collect(provider, func(event tts.Event) bool {
 		complete, over := event.(tts.SynthesisComplete)
 		return over && complete.SynthesisID == id
+	})
+	for _, event := range events {
+		switch event.(type) {
+		case tts.Error, tts.Disconnected:
+			s.Failf("reported the connection", "%+v", event)
+		}
 	}
-}
-
-func (s *CartesiaSuite) TestACleanCloseNamesNoUtterance() {
-	fake := newFakeCartesia()
-	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.sent(provider, "u1")
-
-	s.Require().NoError(conn.WriteControl(websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
-
-	s.Empty(s.failedBeforeCompleting(provider, func(event tts.Event) bool {
-		_, over := event.(tts.Disconnected)
-		return over
-	}))
-}
-
-func (s *CartesiaSuite) TestADroppedSocketReportsNoFailureBeforeTheUtteranceIsAnnounced() {
-	fake := newFakeCartesia()
-	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.sent(provider, "u1")
-	s.collect(provider, func(event tts.Event) bool { _, started := event.(tts.SynthesisStarted); return started })
-	// A Synthesize that is still emitting SynthesisStarted has not announced its utterance.
 	provider.mu.Lock()
-	current := provider.active["u1"]
-	current.announced, current.once = make(chan struct{}), sync.Once{}
-	provider.mu.Unlock()
-	defer current.announce()
-
-	s.Require().NoError(conn.NetConn().Close())
-
-	select {
-	case event := <-provider.Events():
-		s.FailNowf("reported too early", "%T", event)
-	case <-time.After(200 * time.Millisecond):
-	}
-	current.announce()
-	s.Equal(map[string]string{"u1": "read"}, s.failedBeforeCompleting(provider, lost))
+	defer provider.mu.Unlock()
+	s.Empty(provider.failures, "a connection that is settled is forgotten")
+	return events[len(events)-1].(tts.SynthesisComplete).Failure
 }
 
-func (s *CartesiaSuite) TestOurOwnCloseNamesNoUtterance() {
+// closedAsATextWaits is the failure of an utterance whose connection the server closed with code
+// while the text of the next one waited to be written.
+func (s *CartesiaSuite) closedAsATextWaits(code int) *tts.Error {
 	fake := newFakeCartesia()
 	defer fake.close()
-	provider, _ := s.connect(fake, Options{})
-	s.sent(provider, "u1")
-
-	s.Require().NoError(provider.Close())
-
-	s.Empty(s.failedBeforeCompleting(provider, completionOf("u1")))
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.closedAsItWaits(provider, conn, code, func() error {
+		return provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Final: true})
+	}, func() bool { return provider.active["u2"] != nil })
+	failure := s.failureOf(provider, "u1")
+	s.NotNil(provider.Client(), "the connection that replaced it stays")
+	return failure
 }
 
-func (s *CartesiaSuite) TestAWriteThatFailsTwiceStillFailsTheUtteranceThatLostItsSocket() {
+// closedAsItWaits has the server close the connection with code while write waits for its turn to
+// write, so the write finds the connection closed before the read loop has reported it. waiting is
+// asked with mu held, and says that write has only the turn left to take.
+func (s *CartesiaSuite) closedAsItWaits(provider *TTS, conn *websocket.Conn, code int, write func() error, waiting func() bool) {
+	provider.writeMu.Lock()
+	written := make(chan error, 1)
+	go func() { written <- write() }()
+	s.Eventually(func() bool {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return waiting()
+	}, 5*time.Second, time.Millisecond)
+	// Nothing shows that it has asked for its turn.
+	time.Sleep(20 * time.Millisecond)
+	s.NoError(conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second)))
+	s.NoError(conn.SetReadDeadline(time.Now().Add(5 * time.Second)))
+	var answered error
+	for answered == nil {
+		_, _, answered = conn.ReadMessage()
+	}
+	s.True(websocket.IsCloseError(answered, code), "%v", answered)
+	provider.writeMu.Unlock()
+	select {
+	case <-written:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the write never returned")
+	}
+}
+
+func (s *CartesiaSuite) TestAConnectionClosedForPolicyFailsItsUtteranceWhenATextFindsItFirst() {
+	failure := s.closedAsATextWaits(websocket.ClosePolicyViolation)
+	s.Require().NotNil(failure)
+	s.ErrorContains(failure.Err, "close 1008")
+}
+
+func (s *CartesiaSuite) TestAConnectionClosedForAServerErrorFailsItsUtteranceWhenATextFindsItFirst() {
+	failure := s.closedAsATextWaits(websocket.CloseInternalServerErr)
+	s.Require().NotNil(failure)
+	s.ErrorContains(failure.Err, "close 1011")
+}
+
+func (s *CartesiaSuite) TestAConnectionClosedCleanlyFailsNothingWhenATextFindsItFirst() {
+	s.Nil(s.closedAsATextWaits(websocket.CloseNormalClosure))
+}
+
+func (s *CartesiaSuite) TestAConnectionClosedForPolicyFailsItsUtteranceWhenABargeInFindsItFirst() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+
+	s.closedAsItWaits(provider, conn, websocket.ClosePolicyViolation, provider.Interrupt, func() bool {
+		return provider.active["u1"].state == utteranceInterrupted
+	})
+
+	failure := s.failureOf(provider, "u1")
+	s.Require().NotNil(failure)
+	s.ErrorContains(failure.Err, "close 1008")
+}
+
+// unwritable is a voice that has been asked for "u1", and whose connection now fails every write.
+func (s *CartesiaSuite) unwritable(fake *fakeCartesia, request tts.Request) *TTS {
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	s.Require().NoError(provider.Synthesize(request))
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+	return provider
+}
+
+func (s *CartesiaSuite) TestAFailedWriteFailsWhatWasSaidOnTheConnectionBefore() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Final: true}))
+
+	failure := s.failureOf(provider, "u1")
+	s.Require().NotNil(failure)
+	s.Equal("write", failure.Context)
+}
+
+func (s *CartesiaSuite) TestAnUtteranceInterruptedOnADeadConnectionFailsWithIt() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
+	defer provider.Close()
+
+	s.Error(provider.Interrupt())
+
+	failure := s.failureOf(provider, "u1")
+	s.Require().NotNil(failure)
+	s.Equal("write", failure.Context)
+}
+
+func (s *CartesiaSuite) TestABargeInSettlesAnUtteranceThatHasNoTextYet() {
 	fake := newFakeCartesia()
 	defer fake.close()
 	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
 	defer provider.Close()
-	s.sent(provider, "u1")
-	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
-	// The replacement socket is closed unread, so a frame too big for its buffers fails too.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1"}))
+
+	s.Require().NoError(provider.Interrupt())
+
+	s.Nil(s.failureOf(provider, "u1"))
+}
+
+func (s *CartesiaSuite) TestAReplacementThatFailsTooFailsTheUtteranceItWasOpenedFor() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hel"})
+	defer provider.Close()
 	go func() {
 		if replacement := fake.accept(); replacement != nil {
 			_ = replacement.Close()
 		}
 	}()
 
-	err := provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 32<<20), Final: true})
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: strings.Repeat("v", 32<<20), Final: true}))
 
-	s.Require().Error(err)
-	s.Equal(map[string]string{"u1": "write"}, s.failedBeforeCompleting(provider, completionOf("u1")))
+	events := s.collect(provider, func(event tts.Event) bool {
+		complete, over := event.(tts.SynthesisComplete)
+		return over && complete.SynthesisID == "u1"
+	})
+	failure := events[len(events)-1].(tts.SynthesisComplete).Failure
+	s.Require().NotNil(failure)
+	s.Equal("write", failure.Context)
+}
+
+func (s *CartesiaSuite) TestAReplacementThatFailsTooStillFailsTheUtteranceBefore() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
+	defer provider.Close()
+	// The replacement is closed unread, so a frame too big for its buffers fails too.
+	go func() {
+		if replacement := fake.accept(); replacement != nil {
+			_ = replacement.Close()
+		}
+	}()
+
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 32<<20), Final: true}))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		complete, over := event.(tts.SynthesisComplete)
+		return over && complete.SynthesisID == "u1"
+	})
+	failure := events[len(events)-1].(tts.SynthesisComplete).Failure
+	s.Require().NotNil(failure)
+	s.Equal("write", failure.Context)
 }

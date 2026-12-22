@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
@@ -137,4 +138,41 @@ func (s *TTSSuite) TestErrorUnwrapsToTheProviderFailure() {
 
 	s.ErrorIs(cause, errUnauthorized)
 	s.Equal("unauthorized", cause.Error())
+}
+
+func (s *TTSSuite) TestACompletionCarriesTheFailureThatEndedItsUtterance() {
+	synthesis := NewSynthesis("s1")
+	s.Nil(synthesis.Complete("cartesia", "sonic-3", true).Failure)
+
+	failure := &Error{Context: "read", Err: errUnauthorized}
+	synthesis.Fail(failure)
+
+	s.Same(failure, synthesis.Complete("cartesia", "sonic-3", true).Failure)
+}
+
+func (s *TTSSuite) TestAConnectionClosedCleanlyDidNotFail() {
+	s.Nil(ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.CloseNormalClosure}))
+	s.Nil(ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.CloseGoingAway}))
+}
+
+func (s *TTSSuite) TestAConnectionClosedWithAnErrorFailedForGood() {
+	failure := ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.ClosePolicyViolation})
+
+	s.Require().NotNil(failure)
+	s.Equal([]any{"cartesia", "sonic-3", "", "read", true},
+		[]any{failure.Provider, failure.Model, failure.SynthesisID, failure.Context, failure.Fatal})
+	s.ErrorContains(failure.Err, "close 1008")
+}
+
+func (s *TTSSuite) TestAWriteThatFailedIsAFailureOfItsConnection() {
+	failure := WriteFailure("cartesia", "sonic-3", errUnauthorized)
+
+	s.Require().NotNil(failure)
+	s.Equal([]any{"cartesia", "sonic-3", "", "write", false},
+		[]any{failure.Provider, failure.Model, failure.SynthesisID, failure.Context, failure.Fatal})
+	s.ErrorIs(failure.Err, errUnauthorized)
+}
+
+func (s *TTSSuite) TestAWriteAfterACloseFrameLeavesTheReasonToTheRead() {
+	s.Nil(WriteFailure("cartesia", "sonic-3", websocket.ErrCloseSent))
 }

@@ -664,3 +664,24 @@ func (s *DialogueSuite) TestCloseStillDrainsAfterMidCallDropAndInterruptReopen()
 	s.Require().NotNil(completed, "b must be settled")
 	s.False(completed.Interrupted, "Close must still wait to drain audio after an earlier mid-call drop")
 }
+
+func (s *DialogueSuite) TestAFailureOfAReplacedConnectionIsNotOneOfTheConnectionAfterIt() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	replaced := provider.Client()
+	s.Require().NoError(provider.Interrupt())
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+
+	// The read loop of a replaced connection can still have a refusal in hand.
+	provider.fail(replaced, &tts.Error{Context: "server"})
+
+	s.Require().NoError(provider.Close())
+	for event := range provider.Events() {
+		if complete, over := event.(tts.SynthesisComplete); over {
+			s.Nil(complete.Failure)
+			return
+		}
+	}
+	s.Fail("the utterance was never settled")
+}

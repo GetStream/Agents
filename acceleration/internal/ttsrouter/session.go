@@ -55,9 +55,6 @@ type Session struct {
 	// repeat and records nothing. Only the last finishedKept are kept.
 	finished      map[string]struct{}
 	finishedOrder []string
-	// unplaced is the last failure that did not name an utterance in flight. An utterance whose
-	// send failed has no sentence left to keep the failure, so its completion reads it here.
-	unplaced failure
 
 	closeOnce sync.Once
 }
@@ -92,16 +89,7 @@ type pending struct {
 	// abandoned is set once it has the timing line of a sentence that ended with no
 	// completion, so it never has a second.
 	abandoned bool
-	// handed is set once its text goes to the provider. A failure reported before that is about
-	// other text.
-	handed bool
-	// failure is the first failure reported while the provider had the sentence. One that names an
-	// utterance in flight is kept on the utterance. It counts only if the sentence ends with no audio.
-	failure failure
 }
-
-// failure is what a provider reported going wrong: its error code and what it said.
-type failure struct{ code, message string }
 
 // utterance is what the session remembers about one synthesis until it completes.
 type utterance struct {
@@ -206,8 +194,6 @@ func (s *Session) Synthesize(request tts.Request) error {
 		s.mu.Lock()
 		if current.interrupted {
 			err = ErrInterrupted
-		} else {
-			current.handed = true
 		}
 		s.mu.Unlock()
 	}
@@ -423,12 +409,12 @@ func (s *Session) observe(event tts.Event) {
 				s.warnMiscounted(typed.Characters, characters)
 			}
 		}
+		// The provider failed and nobody heard a word, so the row has nothing to charge for.
 		billed := characters
 		if typed.AudioDurationMs == 0 {
-			if settled.errorCode == "" {
-				settled.errorCode, settled.errorMessage = settled.failure.code, settled.failure.message
+			if failure := typed.Failure; failure != nil && settled.errorCode == "" {
+				settled.errorCode, settled.errorMessage = errorCode(*failure), errorMessage(*failure)
 			}
-			// The provider failed and nobody heard a word, so the row has nothing to charge for.
 			if settled.errorCode != "" {
 				billed = 0
 			}
@@ -455,13 +441,11 @@ func (s *Session) observe(event tts.Event) {
 
 	case tts.Error:
 		// A failure that names an utterance is settled by that utterance's completion, so
-		// one synthesis is still one row. Anything else is a session-level failure, and the
-		// sentences it leaves with no audio are not charged for either.
+		// one synthesis is still one row. Anything else is a session-level failure.
 		message := errorMessage(typed)
 		if typed.SynthesisID != "" && s.fail(typed.SynthesisID, errorCode(typed), message) {
 			return
 		}
-		s.failSent(typed.SynthesisID, failure{code: errorCode(typed), message: message})
 		stat := routing.Stat{
 			Owner:     s.owner,
 			StartedAt: time.Now().UTC(),
@@ -592,26 +576,6 @@ func (s *Session) fail(synthesisID, code, message string) bool {
 	return true
 }
 
-// failSent keeps a failure on every sentence of id that the provider has and has not completed.
-// A failure that names no id is kept on the sentences of every id.
-func (s *Session) failSent(id string, reported failure) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.unplaced = reported
-	for sentID, queue := range s.sentences {
-		if id != "" && id != sentID {
-			continue
-		}
-		for _, sentence := range queue {
-			// The first failure is the one that explains the sentence.
-			if sentence.handed && sentence.failure.code == "" {
-				sentence.failure = reported
-			}
-		}
-	}
-}
-
 // settled is an utterance taken out of flight, and the characters sent for it.
 type settled struct {
 	utterance
@@ -621,8 +585,6 @@ type settled struct {
 	sent bool
 	// reserved is the usage id its characters were reserved under, nil when none were.
 	reserved uuid.UUID
-	// failure is the one its sentence kept, or the session's last one when its send failed.
-	failure failure
 }
 
 // settle takes an utterance out of flight with its oldest sentence, so a late duplicate
@@ -640,10 +602,9 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 	}
 	var characters int64
 	var reserved uuid.UUID
-	reported := s.unplaced
 	sent := len(queue) > 0
 	if sent {
-		characters, reserved, reported = queue[0].characters, queue[0].reserved, queue[0].failure
+		characters, reserved = queue[0].characters, queue[0].reserved
 		if len(queue) == 1 {
 			delete(s.sentences, synthesisID)
 		} else {
@@ -659,7 +620,7 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 		}
 	}
 	if !ok {
-		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved, failure: reported}, false
+		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved}, false
 	}
 	delete(s.inFlight, synthesisID)
 	return settled{
@@ -667,7 +628,6 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 		characters: characters,
 		sent:       sent,
 		reserved:   reserved,
-		failure:    reported,
 	}, false
 }
 

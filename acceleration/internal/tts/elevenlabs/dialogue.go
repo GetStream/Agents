@@ -171,6 +171,9 @@ type Dialogue struct {
 	turns    int
 	started  bool
 	shutdown bool
+	// failure is why conn failed, or that its key was refused or out of quota. It is nil while
+	// neither happened.
+	failure *tts.Error
 }
 
 // NewDialogue validates the options and returns an unstarted dialogue provider.
@@ -555,6 +558,7 @@ func (d *Dialogue) dial(ctx context.Context) error {
 	}
 	ended := make(chan struct{})
 	d.conn = conn
+	d.failure = nil
 	d.readDone = ended
 	d.mu.Unlock()
 
@@ -645,11 +649,13 @@ func (d *Dialogue) remaining() []*dialogueUtterance {
 	return d.takeRemaining()
 }
 
-// takeRemaining is remaining for a caller that already holds the lock.
+// takeRemaining is remaining for a caller that already holds the lock. Each utterance keeps the
+// failure of the connection it was on.
 func (d *Dialogue) takeRemaining() []*dialogueUtterance {
 	abandoned := make([]*dialogueUtterance, 0, len(d.order))
 	for _, id := range d.order {
 		if current, ok := d.speaking[id]; ok {
+			current.tracker.Fail(d.failure)
 			abandoned = append(abandoned, current)
 		}
 	}
@@ -673,7 +679,20 @@ func (d *Dialogue) send(message dialogueClientMessage) error {
 	if conn == nil {
 		return stack.Wrap(errors.New("not connected"))
 	}
-	return stack.Wrap(conn.WriteMessage(websocket.TextMessage, payload))
+	err = conn.WriteMessage(websocket.TextMessage, payload)
+	if err != nil {
+		d.fail(conn, tts.WriteFailure(ProviderName, d.options.Model, err))
+	}
+	return stack.Wrap(err)
+}
+
+// fail keeps why conn failed. Our own Close is no failure.
+func (d *Dialogue) fail(conn *websocket.Conn, failure *tts.Error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn == conn && !d.shutdown && d.failure == nil {
+		d.failure = failure
+	}
 }
 
 // readLoop turns server frames into events until this connection ends. It takes the
@@ -692,6 +711,9 @@ func (d *Dialogue) readLoop(conn *websocket.Conn, key string) {
 			d.conn = nil
 			d.turns = 0
 			shutdown := d.shutdown
+			if d.failure == nil && !shutdown {
+				d.failure = tts.ReadFailure(ProviderName, d.options.Model, err)
+			}
 			abandoned := d.takeRemaining()
 			d.mu.Unlock()
 
@@ -722,6 +744,10 @@ func (d *Dialogue) readLoop(conn *websocket.Conn, key string) {
 			refused = true
 			d.keys.InvalidKey(d.call)
 		}
+		if message.Error == quotaExceeded || message.Error == invalidAPIKey {
+			refusal := d.serverFailure(message)
+			d.fail(conn, &refusal)
+		}
 		if d.current(conn) {
 			d.handleMessage(message)
 		}
@@ -743,7 +769,8 @@ func (d *Dialogue) handleReadError(err error) {
 		return
 	}
 
-	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+	lost := tts.ReadFailure(ProviderName, d.options.Model, err)
+	if lost == nil {
 		d.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    d.options.Model,
@@ -752,27 +779,26 @@ func (d *Dialogue) handleReadError(err error) {
 		})
 		return
 	}
-	d.emitter.Send(tts.Error{
-		Provider: ProviderName,
-		Model:    d.options.Model,
-		Err:      providerfailure.Wrap(err),
-		Context:  "read",
-		Fatal:    true,
-	})
+	d.emitter.Send(*lost)
+}
+
+// serverFailure is what an error frame reports. The oldest utterance is the one it is about.
+func (d *Dialogue) serverFailure(message dialogueServerMessage) tts.Error {
+	return tts.Error{
+		Provider:    ProviderName,
+		Model:       d.options.Model,
+		SynthesisID: d.oldest(),
+		Err:         providerfailure.Wrap(errors.New(failureText(message))),
+		Context:     "server",
+		// The server states the close code it is about to send, so an error that
+		// carries one is the end of the connection rather than of one utterance.
+		Fatal: message.Code != 0,
+	}
 }
 
 func (d *Dialogue) handleMessage(message dialogueServerMessage) {
 	if message.Error != "" || message.Message != "" {
-		d.emitter.Send(tts.Error{
-			Provider:    ProviderName,
-			Model:       d.options.Model,
-			SynthesisID: d.oldest(),
-			Err:         providerfailure.Wrap(errors.New(failureText(message))),
-			Context:     "server",
-			// The server states the close code it is about to send, so an error that
-			// carries one is the end of the connection rather than of one utterance.
-			Fatal: message.Code != 0,
-		})
+		d.emitter.Send(d.serverFailure(message))
 		return
 	}
 

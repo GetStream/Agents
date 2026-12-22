@@ -305,6 +305,9 @@ type socket struct {
 	once          sync.Once
 	connected     chan struct{}
 	connectedOnce sync.Once
+	// failure is why the connection failed, or that its key was refused or out of quota. It is
+	// nil while neither happened. The session's mu guards it.
+	failure *tts.Error
 }
 
 func (s *socket) markConnected() {
@@ -712,6 +715,10 @@ func (t *TTS) Interrupt() error {
 	}
 	for _, current := range settled {
 		current.waitAnnounced(t.sessionDone())
+		t.mu.Lock()
+		failure := current.socket.failure
+		t.mu.Unlock()
+		current.tracker.Fail(failure)
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
 	}
 
@@ -1020,6 +1027,10 @@ func (t *TTS) connectionEnded(sock *socket, err error) {
 			}
 		}
 		shutdown := t.state == connShutdown
+		if sock.failure == nil && !shutdown {
+			sock.failure = tts.ReadFailure(ProviderName, t.options.Model, err)
+		}
+		failure := sock.failure
 		var outstanding []*utterance
 		for id, active := range t.active {
 			if active.socket == sock {
@@ -1036,6 +1047,7 @@ func (t *TTS) connectionEnded(sock *socket, err error) {
 		}
 		for _, active := range outstanding {
 			active.waitAnnounced(t.sessionDone())
+			active.tracker.Fail(failure)
 			t.emitter.Send(active.tracker.Complete(ProviderName, t.options.Model, true))
 		}
 	})
@@ -1049,7 +1061,8 @@ func (t *TTS) handleReadError(err error) {
 		return
 	}
 
-	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+	lost := tts.ReadFailure(ProviderName, t.options.Model, err)
+	if lost == nil {
 		t.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    t.options.Model,
@@ -1058,13 +1071,7 @@ func (t *TTS) handleReadError(err error) {
 		})
 		return
 	}
-	t.emitter.Send(tts.Error{
-		Provider: ProviderName,
-		Model:    t.options.Model,
-		Err:      providerfailure.Wrap(err),
-		Context:  "read",
-		Fatal:    true,
-	})
+	t.emitter.Send(*lost)
 }
 
 func (t *TTS) handleMessage(sock *socket, message serverMessage) {
@@ -1075,23 +1082,29 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		return
 	}
 
-	if failure := failureOf(message); failure != "" {
-		if message.ContextID != "" && t.isTerminal(message.ContextID) {
-			t.logger.Debug("ignoring server error for closed context",
-				"context_id", message.ContextID, "error", failure)
-			t.complete(sock, message.ContextID)
-			return
-		}
-		t.emitter.Send(tts.Error{
+	if text := failureOf(message); text != "" {
+		failure := &tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ContextID,
-			Err:         providerfailure.Wrap(errors.New(failure)),
+			Err:         providerfailure.Wrap(errors.New(text)),
 			Context:     "server",
 			Fatal:       false,
-		})
+		}
+		if message.Error == quotaExceeded || message.Error == invalidAPIKey {
+			t.mu.Lock()
+			sock.failure = failure
+			t.mu.Unlock()
+		}
+		if message.ContextID != "" && t.isTerminal(message.ContextID) {
+			t.logger.Debug("ignoring server error for closed context",
+				"context_id", message.ContextID, "error", text)
+			t.complete(sock, message.ContextID, nil)
+			return
+		}
+		t.emitter.Send(*failure)
 		if message.ContextID != "" {
-			t.complete(sock, message.ContextID)
+			t.complete(sock, message.ContextID, failure)
 		}
 		return
 	}
@@ -1127,7 +1140,7 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		}
 	}
 	if message.IsFinal {
-		t.complete(sock, message.ContextID)
+		t.complete(sock, message.ContextID, nil)
 	}
 }
 
@@ -1205,8 +1218,9 @@ func (t *TTS) handleAudio(sock *socket, message serverMessage) float64 {
 }
 
 // complete settles an utterance and emits its summary. It is a no-op for one that has
-// already been settled, so a late final frame after barge-in is harmless.
-func (t *TTS) complete(sock *socket, id string) {
+// already been settled, so a late final frame after barge-in is harmless. failure is the error
+// that ended it, nil when none did.
+func (t *TTS) complete(sock *socket, id string, failure *tts.Error) {
 	t.mu.Lock()
 	current, ok := t.active[id]
 	var interrupted bool
@@ -1222,6 +1236,7 @@ func (t *TTS) complete(sock *socket, id string) {
 		return
 	}
 	current.waitAnnounced(t.sessionDone())
+	current.tracker.Fail(failure)
 	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, interrupted))
 }
 
@@ -1231,6 +1246,7 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Lock()
 	outstanding := make([]*utterance, 0, len(t.active))
 	for _, current := range t.active {
+		current.tracker.Fail(current.socket.failure)
 		outstanding = append(outstanding, current)
 	}
 	clear(t.active)

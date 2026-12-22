@@ -10,6 +10,7 @@ description: Build and test a new streaming TTS provider in acceleration/interna
 - One package per provider: `acceleration/internal/tts/<name>/<name>.go`, implementing `tts.TTS` (`Start`, `Synthesize`, `Interrupt`, `Events`, `Close`, `Provider`, `Model`, `Streaming`, `Performs`, `Prompt`) plus `SampleRate() int`, which the suite needs.
 - One utterance is one `Request.ID`: several requests stream text into it, the one with `Final` closes it. Let `tts.NewSynthesis(id)` do the bookkeeping — `AddText`, `Chunk`, `Complete` — so characters, audio duration and time-to-first-byte are counted the same way everywhere.
 - Emit through `tts.NewEmitter(64)`. Every utterance must settle exactly once: `Interrupt`, a dead connection and `Close` all owe a `SynthesisComplete`, interrupted, or the stats lose work.
+- When the provider's failure ends an utterance (a refused key, a dropped connection, a failed write), pass that error to `Synthesis.Fail` before `Complete`. The router charges nothing for a failed utterance with no audio. Leave it out for a clean close, a barge-in or your own `Close` on a working connection: those are charged.
 - Options struct with an `APIKey` that falls back to the provider's env var. Validate in `New` and return a descriptive error rather than failing at connect time.
 - Register it in [ttsrouter/registry.go](../../../acceleration/internal/ttsrouter/registry.go) so routing config can name it.
 

@@ -25,6 +25,7 @@ type Synthesis struct {
 	characters  int64
 	audioMs     float64
 	chunks      int
+	failure     *Error
 }
 
 var synthesisSequence atomic.Uint64
@@ -64,11 +65,12 @@ func (s *Synthesis) Chunk(pcm audio.PcmData) AudioChunk {
 	return AudioChunk{SynthesisID: s.ID, Index: index, Audio: pcm}
 }
 
-// HasAudio reports whether any speech has come back for the utterance.
-func (s *Synthesis) HasAudio() bool {
+// Fail keeps the provider failure that ended the utterance, for Complete. Call it only when no
+// more audio can follow: an utterance with a failure and no audio is not charged for.
+func (s *Synthesis) Fail(failure *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.audioMs > 0
+	s.failure = failure
 }
 
 // Complete returns the event that settles the utterance. An utterance that produced no
@@ -91,5 +93,6 @@ func (s *Synthesis) Complete(provider, model string, interrupted bool) Synthesis
 		TimeToFirstByteMs: timeToFirstByte,
 		SynthesisTimeMs:   float64(time.Since(s.startedAt).Microseconds()) / 1000,
 		Interrupted:       interrupted,
+		Failure:           s.failure,
 	}
 }

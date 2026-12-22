@@ -204,6 +204,8 @@ type TTS struct {
 	// drained is closed once nothing is in flight, so Close can wait for the tail.
 	drained     chan struct{}
 	drainedOnce sync.Once
+	// failure is why the connection failed, nil while it has not.
+	failure *tts.Error
 }
 
 // New validates the options and returns an unstarted provider.
@@ -422,7 +424,11 @@ func (t *TTS) Interrupt() error {
 	}
 	t.requestMu.Unlock()
 
+	t.mu.Lock()
+	failure := t.failure
+	t.mu.Unlock()
 	for _, current := range unflushed {
+		current.tracker.Fail(failure)
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
 	}
 	return cancelErr
@@ -711,7 +717,16 @@ func (t *TTS) write(messageType int, payload []byte) error {
 	if conn == nil {
 		return stack.Wrap(errors.New("not connected"))
 	}
-	return stack.Wrap(conn.WriteMessage(messageType, payload))
+	err := conn.WriteMessage(messageType, payload)
+	if err != nil {
+		t.mu.Lock()
+		// Our own Close is no failure.
+		if !t.shutdown {
+			t.failure = tts.WriteFailure(ProviderName, t.options.Model, err)
+		}
+		t.mu.Unlock()
+	}
+	return stack.Wrap(err)
 }
 
 // readLoop turns server frames into events until the connection ends.
@@ -724,6 +739,9 @@ func (t *TTS) readLoop(conn *websocket.Conn) {
 				t.conn = nil
 			}
 			closed := t.shutdown
+			if t.failure == nil && !closed {
+				t.failure = tts.ReadFailure(ProviderName, t.options.Model, err)
+			}
 			remaining := t.takeRemainingLocked()
 			t.mu.Unlock()
 
@@ -764,7 +782,8 @@ func (t *TTS) handleReadError(err error) {
 		return
 	}
 
-	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+	lost := tts.ReadFailure(ProviderName, t.options.Model, err)
+	if lost == nil {
 		t.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    t.options.Model,
@@ -773,13 +792,7 @@ func (t *TTS) handleReadError(err error) {
 		})
 		return
 	}
-	t.emitter.Send(tts.Error{
-		Provider: ProviderName,
-		Model:    t.options.Model,
-		Err:      providerfailure.Wrap(err),
-		Context:  "read",
-		Fatal:    true,
-	})
+	t.emitter.Send(*lost)
 }
 
 // handleAudio attributes a binary frame to the oldest utterance in flight. The deployment
@@ -805,18 +818,19 @@ func (t *TTS) handleAudio(raw []byte) {
 func (t *TTS) handleMessage(message serverMessage) {
 	switch message.Type {
 	case messageFinal:
-		t.complete(message)
+		t.complete(message, nil)
 	case messageError:
-		t.emitter.Send(tts.Error{
+		failure := tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ID,
 			Err:         providerfailure.Wrap(errors.New(message.Error)),
 			Context:     "server",
 			Fatal:       message.ID == "",
-		})
+		}
+		t.emitter.Send(failure)
 		if message.ID != "" {
-			t.complete(serverMessage{ID: message.ID, Cancelled: true})
+			t.complete(serverMessage{ID: message.ID, Cancelled: true}, &failure)
 		}
 	default:
 		t.logger.Debug("unhandled frame", "type", message.Type)
@@ -833,6 +847,7 @@ func (t *TTS) takeRemaining() []remainingUtterance {
 func (t *TTS) takeRemainingLocked() []remainingUtterance {
 	remaining := make([]remainingUtterance, 0, len(t.speaking))
 	for _, current := range t.speaking {
+		current.tracker.Fail(t.failure)
 		remaining = append(remaining, remainingUtterance{utterance: current, flushed: current.flushed})
 	}
 	clear(t.speaking)
@@ -840,8 +855,9 @@ func (t *TTS) takeRemainingLocked() []remainingUtterance {
 	return remaining
 }
 
-// complete settles an utterance and signals Close once nothing is left in flight.
-func (t *TTS) complete(message serverMessage) {
+// complete settles an utterance and signals Close once nothing is left in flight. failure is the
+// error that ended it, nil when none did.
+func (t *TTS) complete(message serverMessage, failure *tts.Error) {
 	t.mu.Lock()
 	current := t.speaking[message.ID]
 	delete(t.speaking, message.ID)
@@ -856,6 +872,7 @@ func (t *TTS) complete(message serverMessage) {
 	t.mu.Unlock()
 
 	if current != nil && current.waitAnnounced(t.done) {
+		current.tracker.Fail(failure)
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, message.Cancelled))
 	}
 	if remaining == 0 && shutdown {
