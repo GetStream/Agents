@@ -469,10 +469,11 @@ func (s *ChatLoginsSuite) TestThePruneDeletesMoreExpiredConsentsThanItReadsAtOnc
 	}
 	s.storeExpiredConsent(connection, "unused", false)
 
-	_, err := s.router.PruneExpiredConsents(context.Background())
+	removed, err := s.router.PruneExpiredConsents(context.Background())
 
 	s.Require().NoError(err)
 	s.Zero(s.attemptsOn(connection))
+	s.GreaterOrEqual(removed, int64(consentPruneBatch+2), "the count holds every consent it deleted")
 }
 
 // These tests expect the same results as the existing tests of the same consents, now with the setting on.
