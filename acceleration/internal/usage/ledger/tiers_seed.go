@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -284,6 +285,7 @@ type tierRecord struct {
 	FailMode  usage.FailMode  `bun:"fail_mode"`
 	Limits    json.RawMessage `bun:"limits,type:jsonb"`
 	UpdatedBy string          `bun:"updated_by"`
+	UpdatedAt time.Time       `bun:"updated_at"`
 }
 
 // tierState reads the tier rows and, by tier, the row that the newest seed_tier audit recorded. A tier whose newest
@@ -296,7 +298,7 @@ func tierState(ctx context.Context, db bun.IDB) (rows []Tier, seeded map[string]
 	}
 	state = unreadableState{audits: map[string]bool{}, rows: map[string]bool{}}
 	for _, record := range records {
-		row := Tier{Name: record.Name, FailMode: record.FailMode, UpdatedBy: record.UpdatedBy}
+		row := Tier{Name: record.Name, FailMode: record.FailMode, UpdatedBy: record.UpdatedBy, UpdatedAt: record.UpdatedAt}
 		if json.Unmarshal(record.Limits, &row.Limits) != nil {
 			state.rows[record.Name] = true
 		}

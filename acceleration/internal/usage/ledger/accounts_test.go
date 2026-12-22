@@ -151,6 +151,7 @@ func (s *LedgerSuite) TestSyncTiersUpdatesATierTheStartWroteToTheFile() {
 	s.Require().NoError(json.Unmarshal(audits[2].After, &now))
 	s.Equal(before.Contract(), audited.Contract())
 	s.Equal("usage v1", audited.UpdatedBy)
+	s.True(before.UpdatedAt.Equal(audited.UpdatedAt), "the audit keeps when the old row was written")
 	s.Equal(stored, now.Contract())
 }
 
@@ -214,6 +215,7 @@ func (s *LedgerSuite) TestSyncTiersTakesBackATierSetToTheFileAndThenFollowsTheFi
 	s.Require().NoError(json.Unmarshal(audits[3].Before, &was))
 	s.Require().NoError(json.Unmarshal(audits[3].After, &now))
 	s.Equal(staff.ID, was.UpdatedBy)
+	s.True(before.UpdatedAt.Equal(was.UpdatedAt), "the audit keeps when the old row was written")
 	s.Equal(before.Contract(), was.Contract())
 	s.Equal(before.Contract(), now.Contract())
 
