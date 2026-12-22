@@ -2897,7 +2897,8 @@ session or a validate checks this. The alert's item is the connector and the too
 finds a changed tool. It does not count the tools of a server the app picks, because that server
 names them. That is a custom connector, or a built-in whose MCP endpoint takes a value from the
 connection: Metabase, Salesforce and Shopify today. It does not count a tool name outside MCP's
-naming rule either. A digest that an agent config writes is never counted, because an app can
+naming rule either, nor a tool that an http source of the manifest defines, because Stream wrote
+that tool and a provider cannot change it. A digest that an agent config writes is never counted, because an app can
 write any digest there. Routing the alert to a person is a Sentry rule on the `usage_alert` tag,
 set up outside this repository.
 
