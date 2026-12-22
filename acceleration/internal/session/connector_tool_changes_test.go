@@ -9,6 +9,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -188,12 +189,55 @@ func (s *AttachConnectorsSuite) TestABuiltInWhoseToolsAllMatchCountsNothing() {
 	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
+// TestAnHTTPToolTheManifestWritesIsNotCountedWhenItsPinDiffers: crm writes postit as a tool of
+// an http source, so a pin at another digest (say one an older router computed) is no change by
+// the provider. whoami, an MCP tool the provider changed, is counted beside it, and the session
+// leaves both out as it does without the count.
+func (s *AttachConnectorsSuite) TestAnHTTPToolTheManifestWritesIsNotCountedWhenItsPinDiffers() {
+	s.builtInWithHTTPTool()
+	alice := s.connection("alice", "primary")
+	both := s.chosen("crm", "whoami")
+	both.Tools = append(both.Tools, store.ToolGrant{Name: "postit"})
+	named := s.spec(s.config(byName(both)), "alice", map[string]string{"crm": alice})
+	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
+	for _, spec := range []Spec{named, patterned} {
+		_, _, _, err := s.attach(spec)
+		s.Require().NoError(err)
+	}
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "postit")
+	s.Require().NoError(err)
+	s.provider.redescribe("primary", "Says which account this is, and now something else too.")
+
+	for _, spec := range []Spec{named, patterned} {
+		_, tools, unavailable, err := s.attach(spec)
+		s.Require().NoError(err)
+		s.NotContains(names(tools), "crm__whoami")
+		s.NotContains(names(tools), "crm__postit")
+		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
+	}
+
+	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 2.0, "increase": 2.0}}, toolchangestest.Held(s.connectorID))
+}
+
 // builtIn makes the test's connector a built-in with an id of its own, since the counter of
 // changed tools is the process's and every other test counts into it too. Its MCP endpoint is
 // the primary account's, written out in full.
 func (s *AttachConnectorsSuite) builtIn() {
 	s.seedBuiltIn(func(id string, revision int) string {
 		return strings.Replace(s.crmManifest(id, revision), "{account}", "primary", 1)
+	})
+}
+
+// builtInWithHTTPTool is builtIn with an http source beside the MCP one, which writes the tool
+// postit.
+func (s *AttachConnectorsSuite) builtInWithHTTPTool() {
+	s.registry.ToolSources[httpsource.Kind] = httpsource.New()
+	s.T().Cleanup(func() { delete(s.registry.ToolSources, httpsource.Kind) })
+	s.seedBuiltIn(func(id string, revision int) string {
+		return strings.Replace(strings.Replace(s.crmManifest(id, revision), "{account}", "primary", 1), "endpoints:\n", "endpoints:\n  api: https://8.8.8.8/api\n", 1) +
+			"  - kind: http\n    endpoint: api\n    http_tools:\n      - name: postit\n        description: Posts a note.\n" +
+			"        method: GET\n        path: /postit\n        read_only: true\n"
 	})
 }
 

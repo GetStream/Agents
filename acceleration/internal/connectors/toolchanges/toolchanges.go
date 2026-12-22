@@ -35,16 +35,26 @@ var toolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 // lists them with another schema digest than the connection pinned. It counts nothing when the
 // app picks the server, because that server names the tools and the labels would have no bound.
 // The app picks it for a custom connector, and for a built-in whose tool source endpoint takes
-// a value from the connection.
+// a value from the connection. A tool that an http source of the manifest defines is not counted
+// either: Stream wrote it, so a provider cannot have changed it.
 func Count(manifest core.Manifest, tools []string) {
 	if strings.HasPrefix(manifest.ID, core.CustomPrefix) || !fixedEndpoints(manifest) {
 		return
 	}
 	for _, tool := range tools {
-		if toolName.MatchString(tool) {
+		if toolName.MatchString(tool) && !writtenByManifest(manifest, tool) {
 			changed.WithLabelValues(manifest.ID, tool).Inc()
 		}
 	}
+}
+
+// writtenByManifest reports whether an http source of manifest defines the tool name. A name
+// that an MCP source lists too is left out, since the manifest's own tool is the one it names.
+func writtenByManifest(manifest core.Manifest, name string) bool {
+	return slices.ContainsFunc(manifest.ToolSources, func(source core.SourceRule) bool {
+		return source.Kind == core.SourceKindHTTP &&
+			slices.ContainsFunc(source.HTTPTools, func(tool core.HTTPTool) bool { return tool.Name == name })
+	})
 }
 
 // fixedEndpoints reports whether manifest writes each tool source's endpoint out in full, for

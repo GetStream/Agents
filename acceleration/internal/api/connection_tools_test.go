@@ -23,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -1654,6 +1655,30 @@ func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfABuiltInWhoseSe
 
 	s.Equal([]string{"echo"}, validation.ChangedTools)
 	s.Empty(toolchangestest.Held(s.builtinID))
+}
+
+// TestAValidateCountsNoChangedHTTPToolOfABuiltIn: the manifest writes read_thing, a tool of an
+// http source, so a pin at another digest is no change by the provider. The MCP tool beside it is
+// counted, and the validate answers as it does without the count.
+func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedHTTPToolOfABuiltIn() {
+	s.connectors.ToolSources[httpsource.Kind] = httpsource.New()
+	s.T().Cleanup(func() { delete(s.connectors.ToolSources, httpsource.Kind) })
+	s.builtinID = toolchangestest.NewConnectorID()
+	manifest := s.manifest(s.builtinID, 1, bearer.Name, "")
+	manifest = strings.Replace(manifest, "tool_sources:\n  - kind: mcp\n    endpoint: mcp\n",
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n  - kind: http\n    endpoint: api_base\n    http_tools:\n"+
+			"      - name: read_thing\n        description: Read a thing.\n        method: GET\n        path: /thing\n        read_only: true\n", 1)
+	manifest = strings.Replace(manifest, "endpoints:\n", "endpoints:\n  api_base: "+s.provider.URL+"\n", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {Data: []byte(manifest)}}))
+	id := s.connectionTo(s.builtinID)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": "pinned-before-it-changed", "read_thing": "pinned-by-an-older-router"})
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsReapproval, string(validation.Status))
+	s.Equal([]string{"echo", "read_thing"}, validation.ChangedTools)
+	s.Equal(map[string]map[string]any{s.builtinID + "/echo": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.builtinID))
 }
 
 // builtInConnected connects the app to a new built-in connector with a bearer token, served by

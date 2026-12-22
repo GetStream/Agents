@@ -59,7 +59,7 @@ func (s *ToolChangesSuite) TestEachToolOfAConnectorIsItsOwnAlert() {
 	s.Equal(map[string]map[string]any{
 		s.connector + "/search":      {"value": 1.0, "increase": 1.0},
 		s.connector + "/create_page": {"value": 1.0, "increase": 1.0},
-	}, s.held(toolchanges.Alert(time.Hour), time.Now()))
+	}, toolchangestest.Held(s.connector))
 }
 
 func (s *ToolChangesSuite) TestACustomConnectorsToolIsNotCounted() {
@@ -85,7 +85,7 @@ func (s *ToolChangesSuite) TestABuiltInWhoseServerTheConnectionPicksIsNotCounted
 		toolchanges.Count(manifest, []string{"search"})
 	}
 
-	s.Empty(s.held(toolchanges.Alert(time.Hour), time.Now()))
+	s.Empty(toolchangestest.Held(s.connector))
 }
 
 // TestABuiltInWhoseOtherEndpointsTakeAnInputIsCounted: only the login host takes a value from
@@ -96,7 +96,38 @@ func (s *ToolChangesSuite) TestABuiltInWhoseOtherEndpointsTakeAnInputIsCounted()
 	toolchanges.Count(s.builtIn, []string{"search"})
 
 	s.Equal(map[string]map[string]any{s.connector + "/search": {"value": 1.0, "increase": 1.0}},
-		s.held(toolchanges.Alert(time.Hour), time.Now()))
+		toolchangestest.Held(s.connector))
+}
+
+// TestAToolTheManifestWritesIsNotCounted: Stream writes each tool of an http source, so a digest
+// that differs from a pin is no change by the provider. Each http source of the manifest counts,
+// not the first alone, and a name that an MCP source lists too is the manifest's tool.
+func (s *ToolChangesSuite) TestAToolTheManifestWritesIsNotCounted() {
+	manifest := s.builtIn
+	manifest.Endpoints["api_base"] = "https://api.example.com"
+	manifest.Endpoints["second_base"] = "https://second.example.com"
+	manifest.ToolSources = append(manifest.ToolSources,
+		core.SourceRule{Kind: core.SourceKindHTTP, Endpoint: "api_base", HTTPTools: []core.HTTPTool{{Name: "post_message"}, {Name: "list_things"}}},
+		core.SourceRule{Kind: core.SourceKindHTTP, Endpoint: "second_base", HTTPTools: []core.HTTPTool{{Name: "second_tool"}}})
+
+	toolchanges.Count(manifest, []string{"post_message", "list_things", "second_tool"})
+
+	s.Empty(toolchangestest.Held(s.connector))
+}
+
+// TestAnMCPToolBesideAnHTTPSourceIsCounted: only the names an http source defines are left out.
+func (s *ToolChangesSuite) TestAnMCPToolBesideAnHTTPSourceIsCounted() {
+	manifest := s.builtIn
+	manifest.Endpoints["api_base"] = "https://api.example.com"
+	manifest.ToolSources = append(manifest.ToolSources,
+		core.SourceRule{Kind: core.SourceKindHTTP, Endpoint: "api_base", HTTPTools: []core.HTTPTool{{Name: "post_message"}}})
+
+	toolchanges.Count(manifest, []string{"search", "post_message", "create_page"})
+
+	s.Equal(map[string]map[string]any{
+		s.connector + "/search":      {"value": 1.0, "increase": 1.0},
+		s.connector + "/create_page": {"value": 1.0, "increase": 1.0},
+	}, toolchangestest.Held(s.connector))
 }
 
 // TestANameOutsideTheMCPRuleIsNotCounted: a server could send each of these as a tool name, and
@@ -105,7 +136,7 @@ func (s *ToolChangesSuite) TestANameOutsideTheMCPRuleIsNotCounted() {
 	toolchanges.Count(s.builtIn, []string{"", strings.Repeat("a", 129), strings.Repeat("a", 64<<10), "search\n",
 		"\nsearch", "create page", "notion/search", "a:b", "café"})
 
-	s.Empty(s.held(toolchanges.Alert(time.Hour), time.Now()))
+	s.Empty(toolchangestest.Held(s.connector))
 }
 
 // TestANameOfEveryKindTheMCPRuleTakesIsCounted: the longest name the rule takes, and one with each
@@ -118,7 +149,7 @@ func (s *ToolChangesSuite) TestANameOfEveryKindTheMCPRuleTakesIsCounted() {
 	s.Equal(map[string]map[string]any{
 		s.connector + "/" + longest:    {"value": 1.0, "increase": 1.0},
 		s.connector + "/Get_page-2.v9": {"value": 1.0, "increase": 1.0},
-	}, s.held(toolchanges.Alert(time.Hour), time.Now()))
+	}, toolchangestest.Held(s.connector))
 }
 
 func (s *ToolChangesSuite) TestAToolIsAlertedAtMostOnceAnHour() {
