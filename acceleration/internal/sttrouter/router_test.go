@@ -493,23 +493,48 @@ func (s *STTRouterSuite) TestScribeV2IgnoresSharedEagerEndOfTurn() {
 	s.Zero(eager)
 }
 
-func (s *STTRouterSuite) TestRegistryPassesLanguageHintsToFlux15MultilingualAndRejectsThemOnEnglish() {
+func (s *STTRouterSuite) TestRegistryPassesLanguageHintsToFlux15MultilingualAndDropsThemOnEnglish() {
 	registry := DefaultRegistry()
 	s.T().Setenv("DEEPGRAM_API_KEY", "test-key")
 
 	multi, err := registry.Build("deepgram", routing.Spec{
 		Model:         deepgram.MultilingualV1_5Model,
-		LanguageHints: []string{"en", "es"},
+		LanguageHints: []string{"en", "es", "zh", "yue", "fil"},
 	})
 	s.Require().NoError(err)
 	s.Equal(deepgram.MultilingualV1_5Model, multi.Model())
 
+	// deepgram.New rejects language hints on English Flux models, so building without error
+	// proves the registry drops LanguageHints on flux-general-en-v1.5.
 	en, err := registry.Build("deepgram", routing.Spec{
 		Model:         deepgram.EnglishV1_5Model,
 		LanguageHints: []string{"en"},
 	})
 	s.Require().NoError(err)
 	s.Equal(deepgram.EnglishV1_5Model, en.Model())
+}
+
+func (s *STTRouterSuite) TestFlux15ModelsAreExplicitOnlyAndReachableByName() {
+	router := s.newRouter()
+
+	for _, shortcut := range []string{"multilingual-low-latency", "en-high-accuracy", "multilingual-high-accuracy"} {
+		candidates, err := router.Resolve(s.ctx, shortcut, nil)
+		s.Require().NoError(err)
+		for _, candidate := range candidates {
+			s.NotEqual(deepgram.EnglishV1_5Model, candidate.Config.Model, "shortcut %s must not pull in explicit_only flux-general-en-v1.5", shortcut)
+			s.NotEqual(deepgram.MultilingualV1_5Model, candidate.Config.Model, "shortcut %s must not pull in explicit_only flux-general-multi-v1.5", shortcut)
+		}
+	}
+
+	en, err := router.Resolve(s.ctx, "deepgram/"+deepgram.EnglishV1_5Model, nil)
+	s.Require().NoError(err)
+	s.Require().Len(en, 1)
+	s.Equal(deepgram.EnglishV1_5Model, en[0].Config.Model)
+
+	multi, err := router.Resolve(s.ctx, "deepgram/"+deepgram.MultilingualV1_5Model, []string{"zh", "yue", "fil"})
+	s.Require().NoError(err)
+	s.Require().Len(multi, 1)
+	s.Equal(deepgram.MultilingualV1_5Model, multi[0].Config.Model)
 }
 
 func (s *STTRouterSuite) TestRegistryBuildsScribeV3WithEagerEndOfTurnAndRefusesV2TurnPredictionOverwrite() {

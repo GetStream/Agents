@@ -141,6 +141,7 @@ func New(options Options) (*STT, error) {
 	if options.Model == "" {
 		options.Model = DefaultModel
 	}
+	options.LanguageHints = fluxLanguageHints(options.LanguageHints)
 	if len(options.LanguageHints) > 0 && !IsMultilingualModel(options.Model) {
 		return nil, stack.Wrap(fmt.Errorf("deepgram: language hints require model %s (or a versioned %s-* model), got %s",
 			MultilingualModel, MultilingualModel, options.Model))
@@ -417,25 +418,65 @@ func turnWords(raw []msginterfaces.TurnWord) []stt.Word {
 	return words
 }
 
-// turnLanguage picks the primary language of a turn. Flux's top-level languages list wins
-// when present; otherwise the most frequent per-word language (breaking ties by first
-// appearance) is used so callers reading Transcript.Language still get an answer on
-// code-switched Flux 1.5 turns.
-func turnLanguage(languages []string, words []msginterfaces.TurnWord) string {
-	if len(languages) > 0 {
-		return languages[0]
+// fluxLanguageHints translates router-level ISO language codes into the codes Deepgram
+// Flux accepts in language_hint. Flux rejects bare "zh" with HTTP 400 (requiring "zh-CN"
+// for Simplified Mandarin), uses "zh-HK" for Cantonese ("yue"), and uses "tl" for Tagalog
+// ("fil"). Explicit locale subtags (such as "zh-CN", "zh-TW", "nl-BE") pass through.
+func fluxLanguageHints(hints []string) []string {
+	if len(hints) == 0 {
+		return nil
 	}
-	counts := make(map[string]int)
-	var best string
-	var bestCount int
-	for _, w := range words {
-		if w.Language == "" {
+	out := make([]string, 0, len(hints))
+	for _, raw := range hints {
+		hint := strings.TrimSpace(raw)
+		if hint == "" {
 			continue
 		}
-		counts[w.Language]++
-		if counts[w.Language] > bestCount {
-			best = w.Language
-			bestCount = counts[w.Language]
+		switch strings.ToLower(hint) {
+		case "zh":
+			out = append(out, "zh-CN")
+		case "yue":
+			out = append(out, "zh-HK")
+		case "fil":
+			out = append(out, "tl")
+		default:
+			out = append(out, hint)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// turnLanguage picks the primary language of a turn. The first non-empty entry in Flux's
+// top-level languages list wins when present; otherwise the most frequent per-word language
+// (breaking ties by first appearance) is used so callers reading Transcript.Language still
+// get an answer on code-switched Flux 1.5 turns.
+func turnLanguage(languages []string, words []msginterfaces.TurnWord) string {
+	for _, lang := range languages {
+		if trimmed := strings.TrimSpace(lang); trimmed != "" {
+			return trimmed
+		}
+	}
+	counts := make(map[string]int)
+	order := make([]string, 0, len(words))
+	for _, w := range words {
+		lang := strings.TrimSpace(w.Language)
+		if lang == "" {
+			continue
+		}
+		if counts[lang] == 0 {
+			order = append(order, lang)
+		}
+		counts[lang]++
+	}
+	var best string
+	var bestCount int
+	for _, lang := range order {
+		if counts[lang] > bestCount {
+			best = lang
+			bestCount = counts[lang]
 		}
 	}
 	return best

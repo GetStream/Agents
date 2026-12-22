@@ -40,12 +40,9 @@ stt:
     # request", and show as opted out in their own usage logs, so this is auditable
     # rather than taken on trust.
     #
-    # Neither Flux model declares profanity_filter or verbatim, and the reason is our own
-    # code rather than the vendor's. Deepgram's pages disagree three ways about whether
-    # Flux accepts profanity_filter and filler_words, but the question does not arise:
-    # FluxTranscriptionOptions in the Go SDK has neither field and there is no escape
-    # hatch for an extra query parameter, so this package cannot send them. supports is a
-    # promise about what the provider package really transmits, so it stays quiet.
+    # Neither Flux model declares profanity_filter or verbatim: deepgram.go does not send
+    # profanity_filter or filler_words yet, and supports is a promise about what the
+    # provider package really transmits, so it stays quiet.
     - provider: deepgram
       model: flux-general-en
       description: "Deepgram's live transcriber with built-in turn detection, the one the others are measured against. English only."
@@ -58,16 +55,19 @@ stt:
         trains_on_data: "no"
         retention: none
 
-    # Flux 1.5 versioned English model, launched 2026-12-17 at the same $0.462/hr rate as
-    # flux-general-en (developers.deepgram.com/docs/flux/versions, read 2026-12-21).
-    # Unversioned aliases still serve v1.0; pinning -v1.5 opts into Flux 1.5 turn
-    # prediction and accuracy improvements on the US endpoint.
+    # Flux 1.5 versioned English model, launched 2026-12-17 at the same $0.462/hr regular
+    # PAYG rate as flux-general-en (deepgram.com/pricing also lists an open-ended $0.39/hr
+    # promo; we keep the regular rate so we never under-bill when the promo ends).
+    # Unversioned aliases still serve v1.0; kept explicit_only so pinning -v1.5 opts into
+    # Flux 1.5 on the US endpoint without altering unpinned shortcuts or stacking duplicate
+    # Deepgram candidates in failover chains.
     - provider: deepgram
       model: flux-general-en-v1.5
       description: "Deepgram Flux 1.5 English pinned release: improved turn prediction and accuracy on the Flux socket."
       languages: [en]
       realtime: true
       tier: low-latency
+      explicit_only: true
       supports: [keyterms, endpointing]
       data_policy:
         trains_on_data: "no"
@@ -87,8 +87,9 @@ stt:
     # Flux 1.5 versioned multilingual model, launched 2026-12-17 at the same $0.468/hr rate
     # as flux-general-multi (developers.deepgram.com/docs/flux/versions, read 2026-12-21).
     # Expands coverage from 12 to 55 languages (54 base ISO codes here because nl and nl-BE
-    # share nl, zh-HK maps to yue, zh-CN to zh, tl to fil) and emits per-word language tags
-    # on code-switched turns.
+    # share nl, zh-HK maps to yue, zh-CN to zh, tl to fil; deepgram.go translates zh/yue/fil
+    # back to zh-CN/zh-HK/tl on the wire) and emits per-word language tags on code-switched
+    # turns. Kept explicit_only so callers opt in by pinning -v1.5.
     - provider: deepgram
       model: flux-general-multi-v1.5
       description: "Deepgram Flux 1.5 multilingual pinned release: 55 languages, improved turn prediction, and per-word language detection."
@@ -100,6 +101,7 @@ stt:
         ]
       realtime: true
       tier: low-latency
+      explicit_only: true
       supports: [keyterms, endpointing]
       data_policy:
         trains_on_data: "no"
