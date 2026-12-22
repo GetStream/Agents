@@ -140,9 +140,9 @@ func TestADepartedParticipantIsLetGoOf(t *testing.T) {
 	require.EqualValues(t, 1, streamOf(v, "p").Frames(), "heard afresh")
 }
 
-// A frame let through before its participant left is not kept after forget, or it would keep
-// them until the call ends. Another participant's frame is kept, and so is the next frame of one
-// who came back.
+// A frame let through before its participant left is not kept after forget, since it would keep
+// them until the call ends. A frame of another participant, or the next frame of one who came
+// back, is kept.
 func TestAFrameLetThroughBeforeALeaveIsNotKept(t *testing.T) {
 	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
 	before, other := v.leaves("p"), v.leaves("q")

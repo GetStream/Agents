@@ -1996,8 +1996,8 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	expiredApprovals := a.expireApprovalsLocked(attendance.Participant.ID)
 	a.mu.Unlock()
-	// The audio floor forgets the participant after the leave is marked, since listen lets no
-	// frame of theirs through after that.
+	// The agent marks the caller as departed first, because listen lets no frame of theirs
+	// through after that, and only then does the audio floor forget them.
 	a.audioFloor.forget(attendance.Participant.ID)
 	for _, waiting := range expiredApprovals {
 		a.logger.Info("a call's approval lapsed when the caller left", "tool", waiting.call.Name, "tool_call", waiting.call.ID)

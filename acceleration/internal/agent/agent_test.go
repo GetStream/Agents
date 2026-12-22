@@ -2065,7 +2065,7 @@ func (s *AgentSuite) heardByTheModel(participantID string) time.Duration {
 	return turn.Audio.Duration
 }
 
-// What the chorus-asr model hears of a participant goes with them when they leave.
+// A participant's audio is no longer kept for the model after they leave.
 func (s *AgentSuite) TestSomebodyLeavingIsNoLongerKeptForTheAudioFloor() {
 	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 	s.join(true)
@@ -2079,8 +2079,8 @@ func (s *AgentSuite) TestSomebodyLeavingIsNoLongerKeptForTheAudioFloor() {
 	s.eventually(func() bool { return !kept() }, "a participant who left is still kept for the model")
 }
 
-// A frame still on its way when its caller leaves is not kept for the model after the leave. The
-// caller's transcriber fails to open, and a frame whose transcriber failed still goes to the model.
+// A frame still on its way when its caller leaves is not kept for the model. The transcriber
+// fails to open here, since a frame whose transcriber failed is still kept for the model.
 func (s *AgentSuite) TestAFrameOnItsWayWhenItsCallerLeavesIsNotKeptForTheModel() {
 	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 	s.join(true)
@@ -2095,17 +2095,17 @@ func (s *AgentSuite) TestAFrameOnItsWayWhenItsCallerLeavesIsNotKeptForTheModel()
 		"the departure was never reported")
 	close(release)
 
-	// Frames are handled in the order they come, so once bob is kept alice's frame has been
-	// dealt with. Bob's transcriber fails to open too, and his audio is still kept.
+	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
+	// Bob's transcriber fails to open too, and his audio is still kept.
 	bob := stt.Participant{ID: "bob"}
 	s.speak(bob)
 	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
 	s.False(s.keptForTheModel(alice.ID), "a participant who left is still kept for the model")
 }
 
-// A frame let through while the agent is still handling its caller's leave is not kept for the
-// model once the leave is done. The test holds the leave with the playout lock. The agent takes
-// that lock to resume playout for the caller, before it marks them departed.
+// A frame let through while the agent handles its caller's leave is not kept for the model after
+// the leave. The test holds the leave on the playout lock, which the agent takes to resume
+// playout for the caller before it marks them departed.
 func (s *AgentSuite) TestAFrameHeardWhileALeaveIsHandledIsNotKeptForTheModel() {
 	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 	s.earsAfter = newStubSTT()
@@ -2129,8 +2129,7 @@ func (s *AgentSuite) TestAFrameHeardWhileALeaveIsHandledIsNotKeptForTheModel() {
 	s.edge.attending <- Attendance{Participant: alice, Joined: false}
 	s.eventually(func() bool { return !asksOnPauses() }, "the leave never reached the playout lock")
 	s.speak(alice)
-	// Frames are handled in the order they come, so once bob is kept alice's frame has been
-	// dealt with.
+	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
 	s.speak(bob)
 	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
 	s.agent.playoutMu.Unlock()
@@ -2162,8 +2161,8 @@ func (s *AgentSuite) TestSomebodyWhoComesBackIsHeardByTheModelAgain() {
 		"a caller who came back is not heard by the model")
 }
 
-// A caller who leaves and comes back while a frame from before the leave is on its way is heard
-// again, from their audio after the return only.
+// A caller who leaves and comes back is heard again, but a frame from before the leave that is
+// still on its way is not kept for them.
 func (s *AgentSuite) TestAFrameFromBeforeALeaveIsNotKeptForSomebodyWhoComesBack() {
 	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 	s.join(true)

@@ -33,8 +33,8 @@ type audioFloor struct {
 	mu sync.Mutex
 	// streams holds each participant's, or nil for one that could not be kept.
 	streams map[string]*audiofloor.Stream
-	// left counts each participant's leaves, so a frame let through before a leave is not
-	// kept after it (heard).
+	// left counts each participant's leaves, so heard can drop a frame that was let through
+	// before a leave.
 	left map[string]int
 	// floors holds each participant's chorus-asr floor (rules), whose rolling Opus buffer is
 	// reused instead of encoding a second time.
@@ -375,15 +375,14 @@ func (v *audioFloor) leaves(participant string) int {
 	return v.left[participant]
 }
 
-// heard keeps a frame of a participant's audio, and has their floor hear it (rules). It runs
-// once per frame. leaves is the participant's leave count, read before listen let the frame
-// through.
+// heard keeps one frame of a participant's audio and has their floor hear it. It runs once per
+// frame. leaves is the leave count read before listen let the frame through.
 func (v *audioFloor) heard(inbound InboundAudio, leaves int) {
 	if v == nil || inbound.Audio.SampleRate != audiofloor.SampleRate || inbound.Audio.Channels != 1 {
 		return
 	}
 	v.mu.Lock()
-	// The participant left after this frame was let through and forget has run, so a stream
+	// The participant left after listen let this frame through and forget has run, so a stream
 	// opened now would keep them until the call ends.
 	if v.left[inbound.Participant.ID] != leaves {
 		v.mu.Unlock()
