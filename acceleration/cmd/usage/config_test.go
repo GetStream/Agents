@@ -85,6 +85,37 @@ func TestTiersSyncDryRunSucceedsWhenTheStartOnlyTakesTiersBack(t *testing.T) {
 	require.Equal(t, "the next start takes back: tier-b, tier-c\n", out.String())
 }
 
+func TestTiersSyncDryRunSucceedsWhenTheStartOnlyUpdatesTiers(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printTierSync(&out, ledger.TierSync{Updated: []ledger.TierChange{
+		{Name: "tier-a", Settings: []string{"fail_mode"}, UpdatedBy: "usage v1"},
+		{Name: "tier-b", Settings: []string{"limits.channels"}, UpdatedBy: "usage v1"},
+	}})
+
+	require.NoError(t, err)
+	require.Equal(t, "the next start updates tier-a to the tier file (differs: fail_mode)\n"+
+		"the next start updates tier-b to the tier file (differs: limits.channels)\n", out.String())
+}
+
+func TestTiersSyncDryRunSucceedsWhenTheStartOnlyAddsTiers(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printTierSync(&out, ledger.TierSync{Added: []string{"tier-b", "tier-c"}})
+
+	require.NoError(t, err)
+	require.Equal(t, "the next start adds: tier-b, tier-c\n", out.String())
+}
+
+func TestTiersSyncDryRunSucceedsWhenTheStartChangesNoTier(t *testing.T) {
+	var out bytes.Buffer
+
+	err := printTierSync(&out, ledger.TierSync{})
+
+	require.NoError(t, err)
+	require.Equal(t, "the next start changes no tier\n", out.String())
+}
+
 func TestTiersSyncDryRunSaysWhenASeedRecordCouldNotBeRead(t *testing.T) {
 	var out bytes.Buffer
 
