@@ -258,15 +258,21 @@ func (s *pdfSession) read(index int) (pdfPage, error) {
 // kerning makes two glyph boxes overlap (the "V" and "e" of "Ve") the char at the edge
 // is read in both rects. Rects come in the order of their chars, so a char is looked for
 // from the rect of the char before it on: an earlier rect that it also lies inside is
-// another text object drawn under it.
+// another text object drawn under it. Once the chars of a rect fill it, a char that also
+// lies inside the next rect starts that one, as PDFium's rects of text drawn over other
+// text have it.
 func rectTexts(rects []*responses.GetPageTextStructuredRect, chars []*responses.GetPageTextStructuredChar) []string {
 	texts := make([]strings.Builder, len(rects))
 	current := -1
+	var filled responses.CharPosition
 	for _, char := range chars {
 		box := normalized(char.PointPosition)
 		at := -1
 		if box.Right-box.Left >= generatedSize && box.Top-box.Bottom >= generatedSize {
 			at = rectOf(box, rects, max(current, 0))
+			if at == current && at+1 < len(rects) && filled == normalized(rects[at].PointPosition) && inside(box, normalized(rects[at+1].PointPosition)) {
+				at++
+			}
 		}
 		if at < 0 {
 			// A space PDFium adds between words has no box and is in no rect. It goes with
@@ -275,6 +281,13 @@ func rectTexts(rects []*responses.GetPageTextStructuredRect, chars []*responses.
 				texts[current].WriteString(" ")
 			}
 			continue
+		}
+		if at != current {
+			filled = box
+		}
+		filled = responses.CharPosition{
+			Left: min(filled.Left, box.Left), Right: max(filled.Right, box.Right),
+			Bottom: min(filled.Bottom, box.Bottom), Top: max(filled.Top, box.Top),
 		}
 		current = at
 		texts[current].WriteString(char.Text)

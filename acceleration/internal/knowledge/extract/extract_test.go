@@ -243,6 +243,23 @@ func (s *ExtractSuite) TestACharDrawnOverAnEarlierTextIsReadInItsOwnRect() {
 	s.Equal([]string{"AY", "Z", "B"}, rectTexts(rects, chars))
 }
 
+func (s *ExtractSuite) TestACharDrawnOverTheTextJustBeforeItIsReadInItsOwnRect() {
+	// The "B" of the text under it lies inside the rect of the "C" drawn over it too, but
+	// comes before the chars that fill the text's rect.
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 200, 396, 416)},
+		{PointPosition: placed(60, 68, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "A", PointPosition: placed(34, 42, 396, 416)},
+		{Text: "B", PointPosition: placed(60, 68, 400, 412)},
+		{Text: "Y", PointPosition: placed(190, 200, 396, 416)},
+		{Text: "C", PointPosition: placed(60, 68, 400, 412)},
+	}
+
+	s.Equal([]string{"ABY", "C"}, rectTexts(rects, chars))
+}
+
 func (s *ExtractSuite) TestAScannedPageIsMarkedAndCanBeDrawn() {
 	document := s.extract("scanned.pdf")
 
