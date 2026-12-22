@@ -383,7 +383,8 @@ type Agent struct {
 	transferring bool
 	// ringingUntil is when the phone of an interrupted warm transfer has stopped ringing for sure.
 	ringingUntil time.Time
-	// unreached counts the warm transfers of the session that were dialled and reached nobody.
+	// unreached counts the warm transfers this agent dialled that reached nobody. When voice stops
+	// and starts again, the session has a new agent, and the count starts again.
 	unreached int
 	// redialAt is the callerTurns that allows a new warm transfer after nobody answered one.
 	redialAt int

@@ -105,7 +105,7 @@ const arrivalTimeout = 45 * time.Second
 // since Twilio can ring 5 seconds longer and a late answer needs time to connect and speak.
 const transferRing = 30 * time.Second
 
-// maxUnreached is how many warm transfers a session may dial without reaching a person. Each one is
+// maxUnreached is how many warm transfers one agent may dial without reaching a person. Each one is
 // a paid call that rings for up to 30 seconds, and after three misses a fourth is unlikely to help.
 const maxUnreached = 3
 
