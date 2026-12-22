@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image/jpeg"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,6 +16,7 @@ import (
 	pdfiumerrors "github.com/klippa-app/go-pdfium/errors"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
+	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/klippa-app/go-pdfium/webassembly"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -188,9 +190,17 @@ func (s *pdfSession) read(index int) (pdfPage, error) {
 	if err != nil {
 		return page, err
 	}
-	for _, rect := range text.Rects {
+	chars, err := s.instance.GetPageTextStructured(&requests.GetPageTextStructured{
+		Page: s.page(index),
+		Mode: requests.GetPageTextStructuredModeChars,
+	})
+	if err != nil {
+		return page, err
+	}
+	contents := rectTexts(text.Rects, chars.Chars)
+	for i, rect := range text.Rects {
 		// PDFium reports the hyphen a line was broken at as U+0002.
-		content := strings.ReplaceAll(strings.ReplaceAll(rect.Text, "\x00", ""), "\x02", "-")
+		content := strings.ReplaceAll(strings.ReplaceAll(contents[i], "\x00", ""), "\x02", "-")
 		for _, r := range content {
 			if r == '\uFFFD' || (r < ' ' && r != '\t' && r != '\r' && r != '\n') {
 				page.unreadable++
@@ -240,6 +250,68 @@ func (s *pdfSession) read(index int) (pdfPage, error) {
 		},
 	}, identity, 0, &walked)
 	return page, err
+}
+
+// rectTexts is the text of each rect, built from the chars inside it. PDFium builds a
+// rect from a run of chars of one text object, so each char lies inside its own rect.
+// The text PDFium gives a rect holds every char whose box touches it instead, so where
+// kerning makes two glyph boxes overlap (the "V" and "e" of "Ve") the char at the edge
+// is read in both rects. Rects come in the order of their chars, so a char is looked for
+// from the rect of the char before it on: an earlier rect that it also lies inside is
+// another text object drawn under it.
+func rectTexts(rects []*responses.GetPageTextStructuredRect, chars []*responses.GetPageTextStructuredChar) []string {
+	texts := make([]strings.Builder, len(rects))
+	current := -1
+	for _, char := range chars {
+		box := normalized(char.PointPosition)
+		at := -1
+		if box.Right-box.Left >= generatedSize && box.Top-box.Bottom >= generatedSize {
+			at = rectOf(box, rects, max(current, 0))
+		}
+		if at < 0 {
+			// A space PDFium adds between words has no box and is in no rect. It goes with
+			// the char before it, as it does in PDFium's own text of the rect.
+			if current >= 0 && char.Text == " " {
+				texts[current].WriteString(" ")
+			}
+			continue
+		}
+		current = at
+		texts[current].WriteString(char.Text)
+	}
+	out := make([]string, len(rects))
+	for i := range texts {
+		out[i] = texts[i].String()
+	}
+	return out
+}
+
+// rectOf is the index of the first rect from the one at from on that a box lies inside,
+// or -1.
+func rectOf(box responses.CharPosition, rects []*responses.GetPageTextStructuredRect, from int) int {
+	at := slices.IndexFunc(rects[from:], func(rect *responses.GetPageTextStructuredRect) bool {
+		return inside(box, normalized(rect.PointPosition))
+	})
+	if at < 0 {
+		return -1
+	}
+	return from + at
+}
+
+// generatedSize is PDFium's kSizeEpsilon: a char with a box narrower or shorter than
+// this is one it generated, and is in no rect.
+const generatedSize = 0.01
+
+// normalized is a box in float32, as PDFium computes its rects, with left under right
+// and bottom under top.
+func normalized(box responses.CharPosition) responses.CharPosition {
+	left, right := float32(min(box.Left, box.Right)), float32(max(box.Left, box.Right))
+	bottom, top := float32(min(box.Bottom, box.Top)), float32(max(box.Bottom, box.Top))
+	return responses.CharPosition{Left: float64(left), Right: float64(right), Bottom: float64(bottom), Top: float64(top)}
+}
+
+func inside(box, rect responses.CharPosition) bool {
+	return box.Left >= rect.Left && box.Right <= rect.Right && box.Bottom >= rect.Bottom && box.Top <= rect.Top
 }
 
 // objects are the objects a page or a form holds.

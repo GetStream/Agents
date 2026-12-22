@@ -173,8 +173,9 @@ func (s *ExtractSuite) TestTwoColumnsAreReadOneAfterTheOther() {
 }
 
 func (s *ExtractSuite) TestAKernedPairAtTheStartOfALineIsReadOnce() {
-	// A browser printed this page: PDFium cuts the kerned "Ve" of the heading and "To" of
-	// the last paragraph into rects of their own and reads them again in the rect beside.
+	// A browser printed this page. It draws the "V" of the heading and the "T" of "To make
+	// a claim" as text objects of their own, and their glyph boxes overlap the next
+	// letter's, which PDFium's text of a rect reads in both rects.
 	text := s.page(s.extract("kerned-pairs.pdf"), 1)
 
 	s.Equal("# Vexhollow warranty\n\n"+
@@ -184,69 +185,62 @@ func (s *ExtractSuite) TestAKernedPairAtTheStartOfALineIsReadOnce() {
 		"Damage from normal wear and tear is not covered.", text)
 }
 
-// laidOut is the Markdown of a page holding only the runs given.
-func (s *ExtractSuite) laidOut(runs ...run) string {
-	pages := layoutPages([]pdfPage{{runs: runs, width: 612, height: 792}})
-	s.Require().Len(pages, 1)
-	return pages[0].Text
+func (s *ExtractSuite) TestKernedPairsInTheMiddleOfALineAndAcrossStylesAreReadOnce() {
+	// A browser printed this page in Times, which kerns "Wa", "To", "Ya", "AV" and the
+	// like in the middle of lines and across a change of style ("<b>W</b>Wave" is meant).
+	text := s.page(s.extract("kerned-words.pdf"), 1)
+
+	s.Equal("# Vexhollow warranty\n\n"+
+		"Please send the form to Vexhollow in Toronto. We told Tom Yates that Wavelength Ltd. pays the Tax.\n\n"+
+		"You can write to Yolanda or to Walter. To Tom, Toronto is far. Te Awamutu is in Waikato.\n\n"+
+		"## AVAILABLE WARRANTY TAX TABLE\n\n"+
+		"Total cost of a claim: Today we pay. Ve ry well. To Tom.\n\n"+
+		"T\n\n"+
+		"To\n\n"+
+		"Total\n\n"+
+		"1. Wash your hands\n2. Yield to others\n3. Take a ticket\n\n"+
+		"An of office if iffy f fox To Tom WWave and TThe.", text)
 }
 
-// onLine is a run of body text on the line whose baseline is at bottom.
-func onLine(text string, left, right, bottom float64) run {
-	return run{text: text, left: left, right: right, top: bottom + 10, bottom: bottom, size: 12}
+// placed is where PDFium puts a char or a rect, in points.
+func placed(left, right, bottom, top float64) responses.CharPosition {
+	return responses.CharPosition{Left: left, Right: right, Bottom: bottom, Top: top}
 }
 
-func (s *ExtractSuite) TestARunThatTheRunOverlappingItRepeatsIsReadOnce() {
-	s.Equal("Send the form to Wavelength Ltd. by post.", s.laidOut(
-		onLine("Send the form to ", 34, 120, 400),
-		onLine("Wa", 120, 138, 400),
-		onLine("Wavelength Ltd. by post.", 136.5, 260, 400),
-	), "a repeated pair in the middle of a line")
-	s.Equal("Today the store opens at nine.", s.laidOut(
-		onLine("T", 34, 41, 400),
-		onLine("Today the store opens at nine.", 40.5, 200, 400),
-	), "a repeated letter at the start of a line")
+func (s *ExtractSuite) TestASpacePDFiumAddsBetweenRectsGoesWithTheCharBeforeIt() {
+	// PDFium adds a space with no box where white divides two text objects that draw none,
+	// here at the left edge of the next rect, and puts it in neither rect.
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 50, 400, 412)},
+		{PointPosition: placed(54, 90, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "T", PointPosition: placed(34, 41, 400, 412)},
+		{Text: "o", PointPosition: placed(41, 50, 400, 410)},
+		{Text: " ", PointPosition: placed(54, 54, 400, 400)},
+		{Text: "m", PointPosition: placed(54, 66, 400, 410)},
+		{Text: "e", PointPosition: placed(66, 90, 400, 410)},
+	}
+
+	s.Equal([]string{"To ", "me"}, rectTexts(rects, chars))
 }
 
-func (s *ExtractSuite) TestAChainOfRepeatedRunsIsOneRunInOnePass() {
-	// The page's lines are grouped once before the running heads are found, so a chain
-	// left half merged there would be matched with its duplicate still in it.
-	grouped := lines([]run{
-		onLine("V", 34, 42, 400),
-		onLine("Ve", 41.5, 50, 400),
-		onLine("Vexhollow warranty", 49.4, 160, 400),
-	})
+func (s *ExtractSuite) TestACharDrawnOverAnEarlierTextIsReadInItsOwnRect() {
+	// A text object drawn over the box of an earlier one, such as a mark set over a line,
+	// has a rect of its own after the earlier rect.
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 200, 396, 416)},
+		{PointPosition: placed(220, 230, 400, 412)},
+		{PointPosition: placed(60, 68, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "A", PointPosition: placed(34, 42, 396, 416)},
+		{Text: "Y", PointPosition: placed(190, 200, 396, 416)},
+		{Text: "Z", PointPosition: placed(220, 230, 400, 412)},
+		{Text: "B", PointPosition: placed(60, 68, 400, 412)},
+	}
 
-	s.Require().Len(grouped, 1)
-	s.Equal([]run{{text: "Vexhollow warranty", left: 34, right: 160, top: 410, bottom: 400, size: 12}}, grouped[0].runs)
-}
-
-func (s *ExtractSuite) TestALineWhoseRepeatedRunIsMergedStillStartsAtItsFirstGlyph() {
-	// The second item's first rect holds "- Wa"; the rect beside it starts 24 points to the
-	// right, which is past where an item counts as nested under the one above.
-	s.Equal("- Apples are washed\n- Wavelengths are measured", s.laidOut(
-		onLine("- Apples are washed", 34, 150, 400),
-		onLine("- Wa", 34, 60, 386),
-		onLine("- Wavelengths are measured", 58, 200, 386),
-	))
-}
-
-func (s *ExtractSuite) TestRunsThatOverlapButSayDifferentThingsAreBothRead() {
-	s.Equal("Very well, the claim is accepted.", s.laidOut(
-		onLine("Ve", 34, 50.5, 400),
-		onLine("ry well, the claim is accepted.", 49.4, 220, 400),
-	))
-	s.Equal("Total Tax: 4.50", s.laidOut(
-		onLine("Total ", 34, 64, 400),
-		onLine("Tax: 4.50", 63.6, 110, 400),
-	), "a run that opens with the same letter as the one before")
-}
-
-func (s *ExtractSuite) TestAWordRepeatedWithWhiteBeforeItIsReadTwice() {
-	s.Equal("To To make a claim, write to us.", s.laidOut(
-		onLine("To ", 34, 41, 400),
-		onLine("To make a claim, write to us.", 44, 200, 400),
-	))
+	s.Equal([]string{"AY", "Z", "B"}, rectTexts(rects, chars))
 }
 
 func (s *ExtractSuite) TestAScannedPageIsMarkedAndCanBeDrawn() {

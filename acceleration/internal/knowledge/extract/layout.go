@@ -113,7 +113,6 @@ func lines(runs []run) []line {
 	out := make([]line, 0, len(grouped))
 	for _, group := range grouped {
 		slices.SortFunc(group, func(a, b run) int { return cmp.Compare(a.left, b.left) })
-		group = withoutRepeats(group)
 		l := line{runs: group, top: group[0].top, bottom: group[0].bottom, bold: true}
 		weight := 0
 		for _, r := range group {
@@ -137,30 +136,11 @@ func sameLine(group []run, r run) bool {
 	return middle <= last.top && middle >= last.bottom
 }
 
-// withoutRepeats merges a run into the next one on the line when the next overlaps it and
-// opens with its text, since PDFium can cut a kerned pair such as "Ve" into a rect of its
-// own and still read the pair again at the start of the rect beside it. The merged run
-// spans both rects, so the line still starts where its first glyph is drawn.
-func withoutRepeats(runs []run) []run {
-	out := make([]run, 0, len(runs))
-	for _, r := range runs {
-		if n := len(out); n > 0 && r.left < out[n-1].right && strings.HasPrefix(strings.TrimSpace(r.text), strings.TrimSpace(out[n-1].text)) {
-			last := out[n-1]
-			r.left, r.right = min(r.left, last.left), max(r.right, last.right)
-			r.top, r.bottom = max(r.top, last.top), min(r.bottom, last.bottom)
-			out[n-1] = r
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
 // joinRuns is runs on one line as text, with a space where white divides them.
 func joinRuns(runs []run) string {
 	var b strings.Builder
 	for i, r := range runs {
-		if i > 0 && (r.left-runs[i-1].right > 0.15*max(r.size, 1) || strings.HasSuffix(runs[i-1].text, " ")) {
+		if i > 0 && (r.left-runs[i-1].right > 0.15*max(r.size, 1) || strings.HasSuffix(runs[i-1].text, " ") || strings.HasPrefix(r.text, " ")) {
 			b.WriteByte(' ')
 		}
 		b.WriteString(strings.TrimSpace(r.text))
