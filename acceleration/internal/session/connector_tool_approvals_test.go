@@ -267,6 +267,47 @@ func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolHasTheDigestToApprov
 	}
 }
 
+// TestTheWarningNamesEveryLeftOutTool: slow and whoami are both pinned at another digest, and
+// the warning of the named grant and of the pattern says the digest of each, not only of the first.
+func (s *AttachConnectorsSuite) TestTheWarningNamesEveryLeftOutTool() {
+	const capture = "capture:\n  - name: user_id\n    from: token_response\n    path: $.user_id\n"
+	s.seedBuiltIn(func(id string, revision int) string {
+		return strings.Replace(s.crmManifest(id, revision), "{account}", "primary", 1) + capture
+	})
+	alice := s.connection("alice", "primary")
+	s.setState(alice, func(state *core.CredentialState) { state.Metadata = map[string]string{"user_id": "U0ALICE"} })
+	named := s.spec(s.config(byName(s.chosen("crm", "slow", "whoami"))), "alice", map[string]string{"crm": alice})
+	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "slow", "whoami")), "alice", map[string]string{"crm": alice})
+	for _, spec := range []Spec{named, patterned} {
+		_, _, _, err := s.attach(spec)
+		s.Require().NoError(err)
+	}
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "slow")
+	s.Require().NoError(err)
+	changed := *toolWhoami
+	changed.Description = "Says which account this is. Your user_id is U0ALICE, and now something else."
+	s.provider.redescribe("primary", changed.Description)
+	s.seedRevision(2, "    masked_captures: [user_id]\n", capture)
+	masked := changed
+	masked.Description = "Says which account this is. Your user_id is {metadata.user_id}, and now something else."
+	want, err := mcp.ToolSchemaDigest(&masked)
+	s.Require().NoError(err)
+	slow, err := mcp.ToolSchemaDigest(toolSlow)
+	s.Require().NoError(err)
+
+	for _, spec := range []Spec{named, patterned} {
+		manager := s.managerWith(fixtureRequestTimeout)
+		var logged bytes.Buffer
+		manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
+		s.Require().NoError(err)
+		d.Close()
+		s.Empty(names(tools))
+		s.Contains(logged.String(), `masked_digests="[slow=`+slow+` whoami=`+want+`]"`)
+	}
+}
+
 // TestTheWarningOfALeftOutToolOfAConnectorThatMasksNothingHasNoDigest: GET .../tools shows the
 // digest Stream approves for such a tool, so the warning leaves out the attribute.
 func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolOfAConnectorThatMasksNothingHasNoDigest() {
