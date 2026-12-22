@@ -272,7 +272,7 @@ func rectTexts(rects []*responses.GetPageTextStructuredRect, chars []*responses.
 		at := -1
 		if box.Right-box.Left >= generatedSize && box.Top-box.Bottom >= generatedSize {
 			at = rectOf(box, rects, max(current, 0))
-			if at == current && at+1 < len(rects) && filled == normalized(rects[at].PointPosition) && inside(box, normalized(rects[at+1].PointPosition)) {
+			if at >= 0 && at == current && at+1 < len(rects) && filled == normalized(rects[at].PointPosition) && inside(box, normalized(rects[at+1].PointPosition)) {
 				at++
 			}
 		}

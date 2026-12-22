@@ -233,6 +233,19 @@ func (s *ExtractSuite) TestASpacePDFiumAddsBetweenRectsGoesWithTheCharBeforeIt()
 	s.Equal([]string{"To ", "me\u00a0", "t"}, texts)
 }
 
+func (s *ExtractSuite) TestACharInNoRectBeforeAnyOtherIsLeftOut() {
+	rects := []*responses.GetPageTextStructuredRect{
+		{PointPosition: placed(34, 50, 400, 412)},
+	}
+	chars := []*responses.GetPageTextStructuredChar{
+		{Text: "x", PointPosition: placed(300, 310, 100, 110)},
+		{Text: "T", PointPosition: placed(34, 41, 400, 412)},
+		{Text: "o", PointPosition: placed(41, 50, 400, 410)},
+	}
+
+	s.Equal([]string{"To"}, rectTexts(rects, chars))
+}
+
 func (s *ExtractSuite) TestARunEndingInANoBreakSpaceIsAWordApartFromTheNext() {
 	s.Equal("В СЛУЧАЕ", joinRuns([]run{
 		{text: "В\u00a0", left: 34, right: 45, size: 12},
