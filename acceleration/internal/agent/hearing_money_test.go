@@ -316,7 +316,10 @@ func (s *AgentSuite) TestAParticipantRefusedATranscriberBeforeTheyLeftAndOnceAft
 func (s *AgentSuite) TestARefusalThatComesAsAParticipantLeavesIsNotKept() {
 	s.hearsOn(func(gate *gatetest.Answers) {
 		s.leavesCall("alice")
-		report, over := s.agent.refusedToHear("alice", policy.ErrNoCredits)
+		s.agent.mu.Lock()
+		target := s.agent.options.STTTarget
+		s.agent.mu.Unlock()
+		report, over := s.agent.refusedToHear("alice", target, policy.ErrNoCredits)
 		s.False(report)
 		s.False(over)
 		s.joinsCall("alice")
