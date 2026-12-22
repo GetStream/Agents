@@ -2814,7 +2814,7 @@ changes what is allowed. `tiers/dev.json` holds made-up tiers for the local stac
 ```bash
 go run ./cmd/usage tiers check --file tiers/dev.json   # exits non-zero on the first error
 go run ./cmd/usage tiers sync --dry-run                # what the next start would change; exits non-zero
-                                                       # when it would keep a tier that differs from the file
+                                                       # when it would keep a tier that differs from the file or that it cannot read
 ```
 
 `POST /v1/standings` answers, per organization, the tier asked about (`fallback_tier` when it

@@ -299,7 +299,7 @@ func printTierSync(out io.Writer, plan ledger.TierSync) error {
 		for _, change := range plan.Kept {
 			names = append(names, change.Name)
 		}
-		return fmt.Errorf("usage: the next start keeps tiers that differ from the tier file (%s). Set them through the management API, or change the tier file to match", strings.Join(names, ", "))
+		return fmt.Errorf("usage: the next start keeps these tiers as they are, since each differs from the tier file or could not be read (%s). Set each through the management API; for one that differs, you can also change the tier file to match", strings.Join(names, ", "))
 	}
 	return nil
 }
