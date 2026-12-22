@@ -69,10 +69,6 @@ func (r *orderedRecorder) written() []string {
 	return append([]string(nil), r.writes...)
 }
 
-// overtakeFor is how long the turn's other events get to reach the writer while its row is
-// held. They take microseconds when nothing stops them.
-const overtakeFor = 200 * time.Millisecond
-
 // askedTurn is the response a caller claims for its question before it asks the model, as
 // Respond and RespondCommand do.
 var askedTurn = persistent.Turn{ResponseID: "response-1", QuestionResponseID: "response-1"}
@@ -89,30 +85,43 @@ func (s *RecordSuite) heldWhileTheTurnGoesOn(meanwhile func()) []string {
 
 	opened := make(chan string, 1)
 	go func() { opened <- s.session.openAskedTurn("turn-1", question) }()
-	select {
-	case <-recorder.rowArrived:
-	case <-time.After(5 * time.Second):
-		s.Require().Fail("the turn's row never reached the writer")
+	s.within(recorder.rowArrived, "the turn's row never reached the writer")
+	released := false
+	defer func() {
+		if !released {
+			close(recorder.release)
+		}
+	}()
+	// Every write about a turn takes turnsMu first, so while the row's opener holds it nothing
+	// can overtake the row. When it does not, the turn's events run to their end before the row
+	// is let through, with no timer that a slow runner could outlast.
+	rowHoldsTheTurn := !s.session.turnsMu.TryLock()
+	if !rowHoldsTheTurn {
+		s.session.turnsMu.Unlock()
 	}
 	done := make(chan struct{})
 	go func() {
 		meanwhile()
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(overtakeFor):
+	if !rowHoldsTheTurn {
+		s.within(done, "the turn's events never reached the writer")
 	}
+	released = true
 	close(recorder.release)
-	for _, finished := range []<-chan struct{}{done, waitFor(opened)} {
-		select {
-		case <-finished:
-		case <-time.After(5 * time.Second):
-			s.Require().Fail("the turn never finished recording")
-		}
-	}
+	s.within(done, "the turn never finished recording")
+	s.within(waitFor(opened), "the caller never got its turn back")
 	s.session.unclaim()
 	return recorder.written()
+}
+
+// within fails the test unless finished is closed within a few seconds.
+func (s *RecordSuite) within(finished <-chan struct{}, message string) {
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		s.Require().Fail(message)
+	}
 }
 
 // waitFor returns a channel that is closed once opened has received a value.
