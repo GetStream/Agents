@@ -78,7 +78,7 @@ func (t *stubTelephony) attempted() []string {
 	return append([]string(nil), t.tried...)
 }
 
-// rang is how long each transfer asked for its phone to ring.
+// rang returns the ring time that each transfer asked for.
 func (t *stubTelephony) rang() []time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()

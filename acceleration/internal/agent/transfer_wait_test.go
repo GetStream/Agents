@@ -47,8 +47,8 @@ var (
 	human = stt.Participant{ID: "human"}
 )
 
-// ringsWarm has alice ask for a person, and returns once the transfer the model answers with
-// rings at Sales.
+// ringsWarm has alice ask for a person. The model answers with a transfer, and ringsWarm returns
+// once Sales is ringing.
 func (s *AgentSuite) ringsWarm(arguments string) {
 	s.onACall()
 	s.offerDestinations(
@@ -87,7 +87,7 @@ func resultsOf(events []Event) []string {
 	return results
 }
 
-// callsNext has the model's next reply make another call.
+// callsNext makes the model call the transfer tool in its next reply.
 func (s *AgentSuite) callsNext(id, arguments string) {
 	s.model.mu.Lock()
 	defer s.model.mu.Unlock()
@@ -269,7 +269,7 @@ func (s *AgentSuite) TestAWarmTransferBesideAnotherCallInTheSameReplyStillHandsO
 	}
 }
 
-// Only a reply that waits for the transfer is left out of what the agent still has to do.
+// Busy skips an owed reply only if it waits for the transfer. With no tool call pending, it does not.
 func (s *AgentSuite) TestAReplyOwedWhileAWarmTransferRingsKeepsTheAgentBusy() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
@@ -661,8 +661,8 @@ func (s *AgentSuite) TestAColdTransferRingsForAsLongAsTheVendorLikes() {
 	})
 }
 
-// takingBackSTS is a speech-to-speech model that takes its tool calls back when the caller
-// speaks, as Gemini does, and refuses an answer to a call it took back.
+// takingBackSTS is a fake speech-to-speech model. Like Gemini, it cancels its tool calls when the
+// caller speaks, and then refuses an answer to them.
 type takingBackSTS struct {
 	*stubSTS
 

@@ -5017,7 +5017,8 @@ func (a *Agent) Busy() bool {
 		return false
 	}
 	a.mu.Lock()
-	// A reply that waits for a warm transfer to end must not keep that transfer from ending.
+	// The transfer waits in Finish until the agent is not busy. A reply that waits for the transfer
+	// must not count, or both wait forever.
 	owed := a.toolReply && !(a.transferring && a.pendingTools > 0)
 	a.mu.Unlock()
 	return current.Delegating() || current.Pending() || owed

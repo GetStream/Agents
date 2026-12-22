@@ -2518,8 +2518,8 @@ type TransferRequest struct {
 	CallType string
 	// StreamApp is the app that call is in, the session's pin: zero for the deployment's.
 	StreamApp int64
-	// RingTimeout is how long the human's phone may ring. Zero leaves the vendor's default, and
-	// so does a vendor that cannot set it.
+	// RingTimeout is how long the human's phone may ring. The vendor's default applies when it is zero
+	// or when the vendor cannot set a limit.
 	RingTimeout time.Duration
 }
 

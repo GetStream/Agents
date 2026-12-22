@@ -97,12 +97,12 @@ func (bye *goodbye) finishLocked() {
 	close(bye.done)
 }
 
-// arrivalTimeout bounds how long a warm transfer waits for the human to pick up. Past it
-// nobody answered, and the agent stays with the caller.
+// arrivalTimeout is how long a warm transfer waits for the human to pick up. After that the agent
+// treats the transfer as unanswered and stays with the caller.
 const arrivalTimeout = 45 * time.Second
 
-// transferRing is how long a warm transfer's phone may ring. The 15 seconds left of arrivalTimeout
-// are for Twilio, which can ring 5 seconds longer, and for a late answer to connect and speak.
+// transferRing is how long a warm transfer's phone may ring. It is shorter than arrivalTimeout,
+// since Twilio can ring 5 seconds longer and a late answer needs time to connect and speak.
 const transferRing = 30 * time.Second
 
 // maxUnreached is how many warm transfers a session may dial without reaching a person. Each one is
@@ -137,10 +137,8 @@ conversation.`
 // to a person, and something else knows what a trunk is; keeping the two apart is what lets
 // the decision be tested without a phone network.
 type Telephony interface {
-	// Transfer brings a human onto the call. It returns once they have been dialled,
-	// which is before they answer: there is no ringing to wait through at this end. Their
-	// phone stops ringing after ring where the vendor can set that, and zero leaves it to
-	// the vendor.
+	// Transfer dials a human onto the call and returns before they answer. ring limits how long
+	// their phone rings, if the vendor can set that. Zero keeps the vendor's default.
 	Transfer(ctx context.Context, to string, ring time.Duration) error
 	// SendDigits presses digits on the keypad of the call the agent placed, which is how
 	// it gets past a menu.
@@ -1163,7 +1161,7 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 // executeTool adds a sentence of its own after it.
 var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harness.AnswerNow, ".")))
 
-// errNobodyAnswered is a warm transfer whose phone rang out.
+// errNobodyAnswered says that nobody picked up a warm transfer in time.
 var errNobodyAnswered = harness.Correctable(errors.New("nobody answered the transfer, so you are still on the call " +
 	"with the caller. You can try again if the caller wants you to"))
 
@@ -1523,9 +1521,10 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			a.mu.Unlock()
 			return "", false, errNobodyAnswered
 		}
-		// Talking over the summary cancels it and keeps the agent on the call.
+		// From here, speech over the summary cancels the transfer again, so the agent stays on the
+		// call.
 		a.mu.Lock()
-		// Another call with the same id may have ended and taken the hold with it.
+		// Another tool call with the same id may have finished and removed this hold.
 		if hold := a.toolHolds[call.ID]; hold != nil {
 			hold.cancels = true
 		}
