@@ -83,6 +83,18 @@ func (s *MeteringSuite) TestACallAnsweredWithNoAgentInItIsEndedAfterTheWait() {
 	s.Contains(s.logs.String(), "waited=10s")
 }
 
+func (s *MeteringSuite) TestACallWithNoAgentThatStreamDoesNotEndIsLogged() {
+	waits := s.agentWaits()
+	placed := s.place()
+	s.answered(placed.CallType, placed.CallID, personSession)
+	s.listed(placed, chattest.Participant{UserID: person, UserSessionID: personSession})
+	s.deployment.Fail(http.MethodPost, "/mark_ended")
+
+	s.waitEnds(waits)
+
+	s.checked("WARN", "could not end a call with only one phone in it; it continues until the person hangs up")
+}
+
 // The hook request that said the person answered is over long before the wait ends.
 func (s *MeteringSuite) TestTheCheckOfAnAnsweredCallOutlivesItsHookRequest() {
 	waits := s.agentWaits()
