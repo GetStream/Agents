@@ -23,9 +23,9 @@ const (
 	transferredSession = "human-1"
 )
 
-// cold is a placed call the agent transferred and left: the person who answered the placed
-// call and the person of the transfer are both in it, and nothing else. The agent check is off,
-// so only a leave can end the call.
+// cold returns a placed call after a cold transfer: the agent has left, and the person who
+// answered and the person of the transfer are in it. The agent check is off, so only a leave
+// can end the call.
 func (s *MeteringSuite) cold() Placed {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
@@ -62,8 +62,8 @@ func (s *MeteringSuite) TestTheCallEndsWhenThePersonOfATransferHangsUpFirst() {
 	s.True(s.endedAtStream(placed.CallType, placed.CallID))
 }
 
-// The caller of a call that arrived is a phone too: the person of a transfer who hangs up
-// leaves them alone.
+// The caller of an arrived call is a phone too. When the person of the transfer hangs up,
+// only the caller is left, so the call ends.
 func (s *MeteringSuite) TestAnArrivedCallEndsWhenThePersonOfItsTransferHangsUp() {
 	s.service.agentJoinTimeout = 0
 	callID := "call-" + uuid.NewString()
@@ -114,8 +114,8 @@ func (s *MeteringSuite) TestACallWithItsAgentLeftInItIsNotEnded() {
 	s.notEnded(placed.CallType, placed.CallID)
 }
 
-// A phone that only rings is not in the call: the caller who hangs up while the transfer rings
-// leaves nobody, and the call is not ended under the ringing leg.
+// A phone that still rings is not in the call yet. When the caller hangs up during the ring,
+// nobody is left, so the router does not end the call.
 func (s *MeteringSuite) TestACallWhoseTransferStillRingsIsNotEnded() {
 	s.service.agentJoinTimeout = 0
 	placed := s.place()
@@ -139,7 +139,7 @@ func (s *MeteringSuite) TestACallStreamCouldNotListAfterALeaveIsNotEnded() {
 	s.Equal(1, s.logs.count("WARN", notListedAfter))
 }
 
-// A leave the router has no leg for is not a call of a phone it bills, and asks Stream nothing.
+// A leave from a phone that has no leg in the router ends no call and asks Stream nothing.
 func (s *MeteringSuite) TestALeaveOfAnUnknownPhoneEndsNoCall() {
 	s.service.agentJoinTimeout = 0
 	callID := "call-" + uuid.NewString()

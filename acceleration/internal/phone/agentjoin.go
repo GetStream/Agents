@@ -78,12 +78,8 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 	}
 }
 
-// endIfOnlyPhones ends the call of a leg whose phone left when only phones are left in it,
-// because after a transfer nothing else hangs up the other side: a SIP address or a queue that
-// never hangs up is billed until the vendor's limit of four hours. Ending the call at Stream
-// hangs up every SIP leg in it. A call with an agent or an app user in it, or with nobody else,
-// is left alone, as is a call that Stream could not list. A transfer that still rings is not
-// in the call yet, and the agent check ends the call if that person answers alone.
+// endIfOnlyPhones ends the call when a phone leaves and only phones are left, because after a
+// transfer nothing else hangs up the other side (a SIP address can stay on for four hours).
 func (s *Service) endIfOnlyPhones(ctx context.Context, leg store.CallLeg) {
 	attributes := []any{"session_id", leg.CallID, "app_id", leg.CustomerID, "vendor", leg.Vendor, "left", leg.ParticipantSession}
 	reading, cancel := context.WithTimeout(ctx, agentCheckTimeout)
