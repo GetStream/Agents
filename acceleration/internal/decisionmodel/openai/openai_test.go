@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
 const answered = `{"model":"gpt-6-luna","answers":[{"type":"predicate","name":"heard","probability":0.95}],
@@ -237,3 +240,43 @@ func (s *OpenAISuite) TestAnAPINobodyCanReachIsUnavailable() {
 
 	s.ErrorIs(err, decisionmodel.ErrUnavailable)
 }
+
+func (s *OpenAISuite) TestPromptCachingAndLongContextAreMeteredAndPriced() {
+	s.respond = `{"model":"gpt-6-luna","answers":[{"type":"predicate","name":"heard","probability":0.9}],
+		"usage":{"input_tokens":10000,"output_tokens":0,"input_tokens_details":{"cached_tokens":6000,"cache_write_tokens":1000}}}`
+
+	result, err := s.ask("hello?", s.heard())
+	s.Require().NoError(err)
+	s.Equal(int64(10000), result.Usage.InputTokens)
+	s.Equal(int64(6000), result.Usage.CachedInputTokens)
+	s.Equal(int64(1000), result.Usage.CacheWriteInputTokens)
+
+	used := result.Used()
+	s.Equal(pricing.Quantities{
+		pricing.InputTokens:           3000,
+		pricing.CachedInputTokens:     6000,
+		pricing.CacheWriteInputTokens: 1000,
+		pricing.OutputTokens:          0,
+	}, used)
+
+	// Short context (<= 272k): 3,000 * $0.10/1M + 6,000 * $0.01/1M + 1,000 * $0.125/1M
+	// = $0.0003 + $0.00006 + $0.000125 = $0.000485 = 485 micros at vendor rates.
+	list, err := prices.Embedded(nil, "", slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+	item := pricing.Item{Modality: "decision_model", Provider: ProviderName, Model: DefaultModel, Region: pricing.RegionUS}
+	quote := list.Quote(item, used)
+	s.True(quote.Rated)
+	s.Equal(int64(485), quote.BaseCostMicros)
+
+	// Long context (> 272k): 2x rates on input, cached input, and cache write.
+	// 300,000 total = 100,000 uncached ($0.20/1M) + 150,000 cached ($0.02/1M) + 50,000 write ($0.25/1M)
+	// = $0.02 + $0.003 + $0.0125 = $0.0355 = 35,500 micros at vendor rates.
+	s.respond = `{"model":"gpt-6-luna","answers":[{"type":"predicate","name":"heard","probability":0.9}],
+		"usage":{"input_tokens":300000,"output_tokens":0,"input_tokens_details":{"cached_tokens":150000,"cache_write_tokens":50000}}}`
+	longResult, err := s.ask("hello?", s.heard())
+	s.Require().NoError(err)
+	longQuote := list.Quote(item, longResult.Used())
+	s.True(longQuote.Rated)
+	s.Equal(int64(35500), longQuote.BaseCostMicros)
+}
+

@@ -5263,8 +5263,9 @@ decision_model:
         retention: unspecified
 
     # OpenAI's own Decisions API (POST /v1/decisions, OPENAI_API_KEY) serving GPT-6 Luna
-    # directly without OpenRouter in the middle, at $0.10/1M input tokens and no output
-    # (developers.openai.com/api/docs/guides/decisions, read 2026-12-21).
+    # directly without OpenRouter in the middle, at $0.10/1M uncached input, $0.01/1M cached
+    # input, $0.125/1M cache write, 2x above 272K tokens, and $0 output
+    # (developers.openai.com/api/docs/guides/decisions, read 2026-12-22).
     - provider: openai
       model: gpt-6-luna
       description: "GPT-6 Luna on OpenAI's own Decisions API. Direct path with OpenAI's data policy and a million-token context."
@@ -5275,16 +5276,20 @@ decision_model:
         trains_on_data: "no"
         retention: 30d
 
-    # NVIDIA Nemotron 3.5 Decision 8B on NVIDIA's hosted System One endpoint
+    # NVIDIA Nemotron 3.5 Decision 8B on NVIDIA's hosted System One preview endpoint
     # (integrate.api.nvidia.com/v1/systemone, NVIDIA_API_KEY) or a self-hosted llama-server,
-    # vLLM, or SGLang server via NVIDIA_BASE_URL. Open-weights 8B model, priced at
-    # $0.042/1M input tokens (build.nvidia.com/nvidia/nemotron-3.5-decision-8b, read 2026-12-21).
+    # vLLM, or SGLang server via NVIDIA_BASE_URL. NVIDIA's hosted endpoint is a $0 Free
+    # Endpoint preview capped at 40 RPM on developer credits
+    # (build.nvidia.com/nvidia/nemotron-3.5-decision-8b, read 2026-12-22), so it is marked
+    # realtime: false, explicit_only: true, and free: true in vendor.json to keep live
+    # routes off the rate-limited preview pool.
     - provider: nvidia
       model: nvidia/nemotron-3.5-decision-8b
-      description: "NVIDIA's open-weights Nemotron 3.5 Decision 8B on NVIDIA's System One API or self-hosted via NVIDIA_BASE_URL."
+      description: "NVIDIA's open-weights Nemotron 3.5 Decision 8B on NVIDIA's System One preview API or self-hosted via NVIDIA_BASE_URL."
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
-      realtime: true
+      realtime: false
       tier: low-latency
+      explicit_only: true
 
   aliases:
     en-low-latency:

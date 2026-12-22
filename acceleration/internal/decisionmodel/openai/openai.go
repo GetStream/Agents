@@ -188,8 +188,12 @@ type wireResponse struct {
 	Model   string       `json:"model"`
 	Answers []wireAnswer `json:"answers"`
 	Usage   struct {
-		InputTokens  int64 `json:"input_tokens"`
-		OutputTokens int64 `json:"output_tokens"`
+		InputTokens        int64 `json:"input_tokens"`
+		OutputTokens       int64 `json:"output_tokens"`
+		InputTokensDetails struct {
+			CachedTokens     int64 `json:"cached_tokens"`
+			CacheWriteTokens int64 `json:"cache_write_tokens"`
+		} `json:"input_tokens_details"`
 	} `json:"usage"`
 }
 
@@ -381,8 +385,10 @@ func (c *Client) Classify(
 		Model:   model,
 		Answers: make(map[string]decisionmodel.Answer, len(asked.Questions)),
 		Usage: decisionmodel.Usage{
-			InputTokens:  decoded.Usage.InputTokens,
-			OutputTokens: decoded.Usage.OutputTokens,
+			InputTokens:           decoded.Usage.InputTokens,
+			CachedInputTokens:     decoded.Usage.InputTokensDetails.CachedTokens,
+			CacheWriteInputTokens: decoded.Usage.InputTokensDetails.CacheWriteTokens,
+			OutputTokens:          decoded.Usage.OutputTokens,
 		},
 	}
 

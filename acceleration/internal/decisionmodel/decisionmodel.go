@@ -109,10 +109,14 @@ type Answer struct {
 	Confidence float64
 }
 
-// Usage is what one request cost.
+// Usage is what one request cost. InputTokens is the total prompt tokens reported by the
+// provider (including CachedInputTokens and CacheWriteInputTokens); Result.Used subtracts
+// cached and cache-write tokens so each meter is billed once at its own rate.
 type Usage struct {
-	InputTokens  int64
-	OutputTokens int64
+	InputTokens           int64
+	CachedInputTokens     int64
+	CacheWriteInputTokens int64
+	OutputTokens          int64
 	// VendorCostMicros is what the vendor said the request cost it, in millionths of a
 	// dollar, for a vendor that says. Zero for one that does not.
 	VendorCostMicros int64
@@ -196,9 +200,22 @@ type Result struct {
 	Usage   Usage
 }
 
-// Used is the tokens the request read and wrote.
+// Used is the tokens the request read and wrote. Cached and cache-written tokens are part
+// of InputTokens and are billed once, each at its own rate.
 func (r Result) Used() pricing.Quantities {
-	return pricing.Quantities{pricing.InputTokens: r.Usage.InputTokens, pricing.OutputTokens: r.Usage.OutputTokens}
+	cached := max(r.Usage.CachedInputTokens, 0)
+	written := max(r.Usage.CacheWriteInputTokens, 0)
+	used := pricing.Quantities{
+		pricing.InputTokens:  max(r.Usage.InputTokens-cached-written, 0),
+		pricing.OutputTokens: r.Usage.OutputTokens,
+	}
+	if cached > 0 {
+		used[pricing.CachedInputTokens] = cached
+	}
+	if written > 0 {
+		used[pricing.CacheWriteInputTokens] = written
+	}
+	return used
 }
 
 // VendorCostMicros is what the vendor said the request cost it.
