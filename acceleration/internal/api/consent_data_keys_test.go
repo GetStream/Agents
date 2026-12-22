@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -200,16 +201,7 @@ func (s *ConsentDataKeysSuite) TestAKeyFaultAtAConfirmationIsA503AndKeepsTheGran
 // credential store fails a confirmation before its write runs. The held grant is stored nowhere, and the router
 // revokes it.
 func (s *ConsentDataKeysSuite) TestAHeldGrantWhoseWriteNeverRanIsRevoked() {
-	latest, err := s.db.ConnectorDefinitions.Latest(s.T().Context(), s.app, s.connection.ConnectorID)
-	s.Require().NoError(err)
-	revoking := latest.Manifest
-	revoking.Revision++
-	revoking.RevokeOnDelete = true
-	revoking.Endpoints["revoke"] = s.provider.URL + fakeprovider.PathRevoke
-	_, err = s.db.ConnectorDefinitions.Revise(s.T().Context(), s.app, revoking)
-	s.Require().NoError(err)
-	warm := s.server(s.keys(true))
-	s.Require().Contains(s.finished(warm, s.start(warm)).Header().Get("Location"), "status="+consentConnected)
+	s.connectedAtARevokingRevision()
 	held := s.held(s.server(nil))
 	before := len(s.provider.Revoked())
 	s.kms.Fail(errors.New("kms: the test's outage " + rand.Text()))
@@ -219,6 +211,89 @@ func (s *ConsentDataKeysSuite) TestAHeldGrantWhoseWriteNeverRanIsRevoked() {
 	s.Require().NoError(err)
 	s.Equal(consentFailed, status)
 	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
+}
+
+// writeLost runs the credential store's write and then says its reply was lost, as a connection that drops after a
+// commit does.
+type writeLost struct{ core.CredentialStore }
+
+func (w writeLost) Update(ctx context.Context, ref core.ConnectionRef,
+	fn func(state *core.CredentialState, checkpoint func() error) (bool, error)) error {
+	if err := w.CredentialStore.Update(ctx, ref, fn); err != nil {
+		return err
+	}
+	return errors.New("the reply of the write was lost")
+}
+
+// A write that failed after it ran may have landed, so the router does not revoke the grant it may have stored.
+func (s *ConsentDataKeysSuite) TestAHeldGrantWhoseWriteFailedAfterItRanIsNotRevoked() {
+	s.connectedAtARevokingRevision()
+	held := s.held(s.server(nil))
+	before := len(s.provider.Revoked())
+	router := s.server(s.keys(true))
+	router.credentials = writeLost{router.credentials}
+
+	_, status, err := router.confirmConsent(s.T().Context(), held.session, held.user, held.ID, held.code)
+
+	s.Require().NoError(err)
+	s.Equal(consentFailed, status)
+	s.Empty(s.provider.Revoked()[before:], "the write ran, so it may have landed")
+}
+
+// The caller of a user delete hangs up once the delete committed, while the router opens the grant a consent of the
+// user held, and the grant is still revoked.
+func (s *ConsentDataKeysSuite) TestAUserDeleteWhoseCallerHangsUpAfterItCommittedRevokesTheGrantAConsentHeld() {
+	s.reviseToRevokeOnDelete()
+	owner := "owner-" + rand.Text()
+	s.connection = store.ConnectorConnection{CustomerID: s.app, ConnectorID: s.connection.ConnectorID, DefinitionRevision: 2,
+		OwnerType: store.OwnerUser, OwnerID: owner, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.db.ConnectorConnections.Insert(s.T().Context(), s.registry, &s.connection))
+	s.held(s.server(s.keys(true)))
+	before := len(s.provider.Revoked())
+	gone, hangUp := context.WithCancel(reqctx.WithCustomer(s.T().Context(), s.app))
+	defer hangUp()
+	router := s.server(s.keys(true))
+	s.kms.Hold()
+	s.T().Cleanup(s.kms.Release)
+	opened := s.kms.Unwraps()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := router.deleteUserConnections(gone, &deleteUserConnectionsRequest{UserID: owner})
+		answered <- err
+	}()
+	s.Require().Eventually(func() bool { return s.kms.Unwraps() > opened }, 5*time.Second, time.Millisecond,
+		"the delete committed and began to open the held grant")
+
+	hangUp()
+	s.kms.Release()
+
+	select {
+	case err := <-answered:
+		s.NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("the delete did not answer")
+	}
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
+}
+
+// reviseToRevokeOnDelete makes the test's connector revoke the grants it leaves unstored, as revision 2.
+func (s *ConsentDataKeysSuite) reviseToRevokeOnDelete() {
+	latest, err := s.db.ConnectorDefinitions.Latest(s.T().Context(), s.app, s.connection.ConnectorID)
+	s.Require().NoError(err)
+	revoking := latest.Manifest
+	revoking.Revision++
+	revoking.RevokeOnDelete = true
+	revoking.Endpoints["revoke"] = s.provider.URL + fakeprovider.PathRevoke
+	_, err = s.db.ConnectorDefinitions.Revise(s.T().Context(), s.app, revoking)
+	s.Require().NoError(err)
+}
+
+// connectedAtARevokingRevision revises the connector as reviseToRevokeOnDelete does, and connects the test's connection
+// with a consent that stores its grant under the app's data key.
+func (s *ConsentDataKeysSuite) connectedAtARevokingRevision() {
+	s.reviseToRevokeOnDelete()
+	warm := s.server(s.keys(true))
+	s.Require().Contains(s.finished(warm, s.start(warm)).Header().Get("Location"), "status="+consentConnected)
 }
 
 func (s *ConsentDataKeysSuite) TestABackendActingForNobodyCannotConfirmAConsent() {
