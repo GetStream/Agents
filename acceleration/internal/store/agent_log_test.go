@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"strconv"
 	"time"
 
@@ -267,4 +268,32 @@ func (s *ShardedStoreSuite) TestMigratingAgainKeepsDrawingLogIdsWhereTheShardLef
 	second := s.logged(s.store, "app", "second")
 	s.Greater(second.ID, first.ID)
 	s.Equal(logRange(first.ID), logRange(second.ID))
+}
+
+func (s *StoreSuite) TestLogRequestsWaitsForTheCustomersAgentLogLock() {
+	key := AdvisoryLockKey(agentLogLockSeed, "acme")
+	holder, err := s.store.ShardDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = holder.Rollback() }()
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, holder, key))
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.store.ShardDB().RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			return s.store.AgentLogs.logRequests(ctx, tx, []Request{{
+				Modality:   "llm",
+				CustomerID: "acme",
+				AgentID:    "agent",
+				Provider:   "openai",
+				Model:      "gpt",
+				StartedAt:  s.base,
+				Success:    true,
+			}})
+		})
+	}()
+
+	s.waitForAdvisoryLock(s.store.ShardDB(), key)
+
+	s.Require().NoError(holder.Rollback())
+	s.Require().NoError(<-done)
 }

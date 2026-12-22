@@ -1186,6 +1186,19 @@ WHERE locktype = 'advisory' AND granted
 	s.Require().True(unlocked)
 }
 
+func (s *StoreSuite) waitForAdvisoryLock(db bun.IDB, key int64) {
+	s.T().Helper()
+	s.Require().Eventually(func() bool {
+		var waiting bool
+		err := db.QueryRowContext(s.ctx, `
+SELECT EXISTS (SELECT 1 FROM pg_locks
+WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND ((classid::bigint << 32) | objid::bigint) = (?)::bigint)`, key).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 // inSmallBatches makes every batched prune and rename on this suite's store take one row per
 // statement for the test, so a backlog of a few rows is more than one statement's worth.
 func (s *StoreSuite) inSmallBatches() {

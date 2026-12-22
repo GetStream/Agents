@@ -758,3 +758,22 @@ func (s *StoreSuite) TestADocumentIsBeingRemovedOnlyOnceARemovalTookIt() {
 	s.Require().NoError(err)
 	s.True(taken.BeingRemoved())
 }
+
+func (s *StoreSuite) TestDeleteBaseWaitsForTheKnowledgeBasesLock() {
+	key := AdvisoryLockKey(knowledgeBaseLockSeed, "acme-app", "docs")
+	holder, err := s.store.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = holder.Rollback() }()
+	s.Require().NoError(lockKeyUntilCommit(s.ctx, holder, key))
+
+	deleted := make(chan error, 1)
+	go func() {
+		_, _, err := s.store.KnowledgeDocuments.DeleteBase(s.ctx, "acme-app", "docs", nil)
+		deleted <- err
+	}()
+
+	s.waitForAdvisoryLock(s.store.GlobalDB(), key)
+
+	s.Require().NoError(holder.Rollback())
+	s.Require().NoError(<-deleted)
+}
