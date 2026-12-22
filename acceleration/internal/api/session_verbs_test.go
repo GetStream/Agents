@@ -153,18 +153,25 @@ func (s *SessionVerbsSuite) TestACallPinnedToABatchTranscriberIsRefusedWhenItSta
 }
 
 func (s *SessionVerbsSuite) TestMovingACallOntoATranscriberThatDoesNotExistIsRefusedAsAFieldOfTheRequest() {
-	// On 2a89643a0 both routes answered a 400 invalid_request that named no field.
-	for route, body := range map[string]any{
-		"":          UpdateSessionRequest{Stt: pointerTo(madeUpSTT)},
-		"/settings": SessionSettingsRequest{Stt: pointerTo(madeUpSTT)},
-	} {
-		opened := s.onACall()
+	// The route answers a 400 `validation_failed` that names the field.
+	opened := s.onACall()
 
-		status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+route, body)
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
+		UpdateSessionRequest{Stt: pointerTo(madeUpSTT)})
 
-		s.Equal(http.StatusBadRequest, status, route)
-		s.Equal(unknownSTT("stt", sttDoesNotExist), refused, route)
-	}
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+}
+
+func (s *SessionVerbsSuite) TestMovingACallOntoATranscriberThatDoesNotExistThroughItsSettingsIsRefusedAsAFieldOfTheRequest() {
+	// The route answers a 400 `validation_failed` that names the field.
+	opened := s.onACall()
+
+	status, refused := s.serverClient.failureDetail(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+"/settings",
+		SessionSettingsRequest{Stt: pointerTo(madeUpSTT)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
 }
 
 func (s *SessionVerbsSuite) TestAConversationInWritingHasNoVoiceToChange() {

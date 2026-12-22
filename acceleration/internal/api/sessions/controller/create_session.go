@@ -174,13 +174,13 @@ func UnknownSTT(request payload.CreateSessionRequest, config *store.AgentConfig,
 	fromConfig := config != nil && config.Models.STT == unknown.Target
 	switch {
 	case request.ModelOverwrites != nil && schema.Value(request.ModelOverwrites.Stt) == unknown.Target:
-		return agentconfig.STTRefusal(err, "model_overwrites.stt", false)
+		return agentconfig.STTRefusal(err, "model_overwrites.stt", agentconfig.STTOfRequest)
 	case schema.Value(request.Stt) == unknown.Target:
-		return agentconfig.STTRefusal(err, "stt", false)
+		return agentconfig.STTRefusal(err, "stt", agentconfig.STTOfRequest)
 	case fromConfig && request.ConfigId != nil:
-		return agentconfig.STTRefusal(err, "config_id", true)
+		return agentconfig.STTRefusal(err, "config_id", agentconfig.STTOfConfig)
 	case fromConfig && request.Agent != nil:
-		return agentconfig.STTRefusal(err, "agent", true)
+		return agentconfig.STTRefusal(err, "agent", agentconfig.STTOfConfig)
 	}
 	return apierr.APIError{}, false
 }

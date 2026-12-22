@@ -388,6 +388,16 @@ func (s *SyncSuite) TestASyncLeavingAStoredTranscriberThatDoesNotExistAsItWasIsS
 	s.Equal("Be brief.", value(result.Config.Instructions))
 }
 
+func (s *SyncSuite) TestASyncTurningATextConfigIntoVoiceChecksTheSTTItKept() {
+	s.sync(map[string]any{"name": "analyst", "hash": "v1", "mode": "text", "stt": madeUpSTT})
+
+	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "analyst", "hash": "v2", "mode": "voice", "stt": madeUpSTT})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(unknownSTT("stt", sttDoesNotExist), refused)
+}
+
 func (s *SyncSuite) TestASyncAskingForTooMuchMemoryIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "artist", "hash": "v1", "sandbox": "daytona",

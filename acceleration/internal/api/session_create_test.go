@@ -154,6 +154,16 @@ func (s *SessionCreateSuite) TestABackendsVoiceSessionIsKeyedUnderTheIdItChose()
 	s.Equal(id, opened.AgentId)
 }
 
+// sessionRows counts the session rows and the call rows with the session id.
+func (s *RouterSuite) sessionRows(id string) (sessions, calls int) {
+	ctx := context.Background()
+	sessions, err := s.store.ShardDB().NewSelect().Model((*store.AgentSession)(nil)).Where("id = ?", id).Count(ctx)
+	s.Require().NoError(err)
+	calls, err = s.store.ShardDB().NewSelect().Model((*store.Call)(nil)).Where("session_id = ?", id).Count(ctx)
+	s.Require().NoError(err)
+	return sessions, calls
+}
+
 func (s *SessionCreateSuite) TestAVoiceSessionWhoseTranscriberDoesNotExistIsRefusedBeforeAnythingIsKept() {
 	// On 2a89643a0 the session was created and its agent joined, deaf to the caller.
 	id := s.utils.uuid()
@@ -1381,4 +1391,37 @@ func (s *SessionCreateSuite) TestASessionReadsBackTheModeItRunsIn() {
 	s.Nil(spoken.Text)
 	s.Equal(new("ada"), spoken.Voice)
 	s.Nil(spoken.Sts)
+}
+
+// STTTargetSuite holds the tests of an stt that does not exist that need a deployment with a
+// speech-to-speech model.
+type STTTargetSuite struct {
+	RouterSuite
+}
+
+func TestSTTTargetSuite(t *testing.T) {
+	runSuite(t, new(STTTargetSuite))
+}
+
+func (s *STTTargetSuite) SetupSuite() {
+	s.speechToSpeech = true
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *STTTargetSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+func (s *STTTargetSuite) TestASessionThatOpensNoTranscriberMayNameOneThatDoesNotExist() {
+	// A session in writing and one on a speech-to-speech model open no transcriber, so they start with any stt.
+	config := s.storedVoiceConfig("support", madeUpSTT)
+
+	written := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.ID})
+	sent := s.serverClient.createSession(CreateSessionRequest{Stt: pointerTo(madeUpSTT)})
+	native := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true),
+		Sts: pointerTo("sts-fast"), Stt: pointerTo(madeUpSTT)})
+
+	s.Equal(SessionModeText, value(written.Mode))
+	s.Equal(SessionModeText, value(sent.Mode))
+	s.Equal(SessionModeNative, value(native.Mode))
 }

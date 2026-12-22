@@ -484,7 +484,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure := s.liveSTTComplaint(config, existing.Models.STT); failure != nil {
+	if failure := s.liveSTTComplaint(config, existing); failure != nil {
 		return nil, failure
 	}
 	var prior *store.AgentConfig

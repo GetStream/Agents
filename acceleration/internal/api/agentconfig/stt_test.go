@@ -43,14 +43,14 @@ func refusal(at, message string) apierr.APIError {
 }
 
 func (s *STTRefusalSuite) TestAnSTTThatIsRetiredSaysWhatToUseInstead() {
-	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "stt", false)
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "stt", STTOfRequest)
 
 	s.True(refused)
 	s.Equal(refusal("stt", `the target "stub/old" is retired: use "stub/live"`), answer)
 }
 
 func (s *STTRefusalSuite) TestAnAgentConfigWhoseSTTDoesNotExistIsToldToChangeIt() {
-	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "live-chat-stt"), "config_id", true)
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "live-chat-stt"), "config_id", STTOfConfig)
 
 	s.True(refused)
 	s.Equal(refusal("config_id",
@@ -58,11 +58,27 @@ func (s *STTRefusalSuite) TestAnAgentConfigWhoseSTTDoesNotExistIsToldToChangeIt(
 }
 
 func (s *STTRefusalSuite) TestAnAgentConfigWhoseSTTIsRetiredIsToldWhatToChangeItTo() {
-	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "agent", true)
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "agent", STTOfConfig)
 
 	s.True(refused)
 	s.Equal(refusal("agent",
 		`the stt model "stub/old" of the agent config is retired: change stt in the agent config to "stub/live"`), answer)
+}
+
+func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsAnSTTThatDoesNotExistIsToldToSendOne() {
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "live-chat-stt"), "stt", STTOfSessionConfig)
+
+	s.True(refused)
+	s.Equal(refusal("stt",
+		`the stt model "live-chat-stt" of the agent config does not exist: send stt or change stt in the agent config`), answer)
+}
+
+func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsARetiredSTTIsToldWhatToUse() {
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "stt", STTOfSessionConfig)
+
+	s.True(refused)
+	s.Equal(refusal("stt",
+		`the stt model "stub/old" of the agent config is retired: send stt or change stt in the agent config to "stub/live"`), answer)
 }
 
 func (s *STTRefusalSuite) TestAnotherModelThatDoesNotExistIsNoSTTRefusal() {
@@ -70,13 +86,13 @@ func (s *STTRefusalSuite) TestAnotherModelThatDoesNotExistIsNoSTTRefusal() {
 	llm := s.transcriber.Config().CheckTarget("live-chat-llm")
 	s.Require().Error(llm)
 
-	_, refused := STTRefusal(fmt.Errorf("the llm model of the session cannot start: %w", llm), "llm", false)
+	_, refused := STTRefusal(fmt.Errorf("the llm model of the session cannot start: %w", llm), "llm", STTOfRequest)
 
 	s.False(refused)
 }
 
 func (s *STTRefusalSuite) TestAKnownSTTIsNoRefusal() {
-	_, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/live"), "stt", false)
+	_, refused := STTRefusal(agent.CheckSTT(s.transcriber, "stub/live"), "stt", STTOfRequest)
 
 	s.False(refused)
 }
