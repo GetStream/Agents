@@ -790,7 +790,7 @@ func checkCredential(ctx context.Context, client *http.Client, manifest core.Res
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by
 // name, sorted. A pinned tool specs does not hold is left out: the provider dropped it, and
 // approving it again cannot bring it back, so a session not offering it is no drift to report.
-// A tool that approved says Stream approved as listed is left out too, since a session offers it.
+// A tool that Stream approved as listed is left out too, since a session offers it.
 func changedTools(specs []core.ToolSpec, pins map[string]string, approved func(core.ToolSpec) bool) []string {
 	var changed []string
 	for _, spec := range specs {
