@@ -1057,10 +1057,16 @@ func (s *RunnerSuite) TestACampaignWhoseSessionCouldNotOpenPausesBeforeRinging()
 // madeUpSTT is an stt that names no model or shortcut of the deployment.
 const madeUpSTT = "live-chat-stt"
 
-// hearing is a session manager whose stt router routes one live model and the shortcut a session
-// defaults to, for the dialer's check before it rings. It joins no call.
+// recordingSTT is a model of the deployment that serves recordings only.
+const recordingSTT = "stub/recorded"
+
+// hearing is a session manager whose stt router routes one live model, a model of recordings only
+// and the shortcut a session defaults to, for the dialer's check before it rings. It joins no call.
 func (s *RunnerSuite) hearing() *session.Manager {
-	transcriber, err := sttrouter.New(sttrouter.Options{Config: liveModels(), Registry: sttrouter.NewRegistry(),
+	hearing := liveModels()
+	hearing.Providers = append(hearing.Providers,
+		routing.ProviderConfig{Provider: "stub", Model: "recorded", Languages: []string{"en"}})
+	transcriber, err := sttrouter.New(sttrouter.Options{Config: hearing, Registry: sttrouter.NewRegistry(),
 		Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.T().Cleanup(transcriber.Close)
@@ -1092,24 +1098,39 @@ func liveModels() routing.ModalityConfig {
 	}
 }
 
-func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBeforeRinging() {
-	// The phone is nil: a call placed would panic, so nobody is rung.
+// ticksACampaignOn runs a campaign whose agent config is config, with no phone service, so a
+// call placed would panic and nobody is rung. It answers the campaign after the tick and the
+// attempts its first contact has used.
+func (s *RunnerSuite) ticksACampaignOn(config store.AgentConfig) (store.Campaign, int) {
 	runner, err := New(Options{
 		Store: s.store, Dialer: NewPhoneDialer(nil, s.hearing(), s.store, slog.New(slog.DiscardHandler)),
 		Transcripts: s.transcripts, Classifier: s.classifier, Owner: "router-p", Now: s.clock.now, Logger: slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(runner.Close)
-	campaign := s.leavingAMessageWith(store.AgentConfig{Models: store.AgentModels{STT: madeUpSTT}}, VoicemailHangUp)
+	campaign := s.leavingAMessageWith(config, VoicemailHangUp)
 
 	s.tick(runner)
 
-	paused := s.campaignNow(campaign)
-	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
-	s.Equal("session_refused", paused.PausedReason)
 	contact, _ := s.contact(campaign, "+15550000001")
 	s.Equal(store.Enrolled, contact.Stage)
-	s.Equal(0, contact.Attempt, "the attempt is unused")
+	return s.campaignNow(campaign), contact.Attempt
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTThatDoesNotExistPausesBeforeRinging() {
+	paused, attempts := s.ticksACampaignOn(store.AgentConfig{Models: store.AgentModels{STT: madeUpSTT}})
+
+	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
+	s.Equal("session_refused", paused.PausedReason)
+	s.Zero(attempts, "the attempt is unused")
+}
+
+func (s *RunnerSuite) TestACampaignWhoseConfigNamesAnSTTOfRecordingsOnlyPausesBeforeRinging() {
+	paused, attempts := s.ticksACampaignOn(store.AgentConfig{Models: store.AgentModels{STT: recordingSTT}})
+
+	s.Equal(store.Paused, paused.State, "every other contact would be refused the same session")
+	s.Equal("session_refused", paused.PausedReason)
+	s.Zero(attempts, "the attempt is unused")
 }
 
 func (s *RunnerSuite) TestACampaignWhoseConfigLeavesTheSTTToTheRouterIsRung() {

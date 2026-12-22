@@ -701,11 +701,8 @@ func (a *Agent) openCascade(s Settings) (*prepared, error) {
 	// A transcriber is opened per participant from their frames until one starts, so a target that
 	// is missing or batch-only is refused here once, not on every frame.
 	if !a.options.Text {
-		if err := CheckSTT(a.options.STT, s.STTTarget); err != nil {
+		if err := CheckSTTStart(a.options.STT, s.STTTarget); err != nil {
 			return nil, err
-		}
-		if err := a.options.STT.Live(sttrouter.Request{Target: s.STTTarget}); err != nil {
-			return nil, stack.Wrap(cannotStart("stt", err))
 		}
 	}
 	prep := &prepared{}
@@ -1317,6 +1314,19 @@ func (e *UnknownSTTError) Unwrap() error { return e.error }
 func CheckSTT(router *sttrouter.Router, target string) error {
 	if err := router.Config().CheckTarget(target); err != nil {
 		return stack.Wrap(&UnknownSTTError{cannotStart("stt", err)})
+	}
+	return nil
+}
+
+// CheckSTTStart refuses a transcriber that could never start: a target that names no model or
+// shortcut of this deployment (CheckSTT), or one that serves only recordings. A voice start
+// refuses it once, as openCascade does, so a caller can check it before it rings anyone.
+func CheckSTTStart(router *sttrouter.Router, target string) error {
+	if err := CheckSTT(router, target); err != nil {
+		return err
+	}
+	if err := router.Live(sttrouter.Request{Target: target}); err != nil {
+		return stack.Wrap(cannotStart("stt", err))
 	}
 	return nil
 }

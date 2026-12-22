@@ -494,14 +494,15 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 	return persistent.RouterOpensThread(ctx, spec.ConversationID), ""
 }
 
-// CheckSTT refuses a normalized voice spec whose stt names no model or shortcut of this
-// deployment, as Create does, so a caller can check it before it rings anyone. A spec on a
-// speech-to-speech model opens no transcriber and passes.
+// CheckSTT refuses a normalized spec whose transcriber could never start, as Create does: an
+// stt that names no model or shortcut of this deployment, or one that serves only recordings.
+// A caller can check it before it rings anyone. A spec in writing or on a speech-to-speech model
+// opens no transcriber and passes.
 func (m *Manager) CheckSTT(spec Spec) error {
-	if spec.Native() || m.options.STT == nil {
+	if spec.Text || spec.Native() || m.options.STT == nil {
 		return nil
 	}
-	return agent.CheckSTT(m.options.STT, spec.STTTarget)
+	return agent.CheckSTTStart(m.options.STT, spec.STTTarget)
 }
 
 // Create joins a call and returns the session running it.

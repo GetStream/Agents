@@ -529,6 +529,8 @@ type SessionSuite struct {
 	opens agent.Edge
 	// hearsNoDefault leaves the shortcut a voice session's stt defaults to out of the stt router.
 	hearsNoDefault bool
+	// hearsRecordings adds a batch-only model, recordingSTT, to the stt router.
+	hearsRecordings bool
 }
 
 func TestSessionSuite(t *testing.T) {
@@ -633,6 +635,7 @@ func (s *SessionSuite) SetupTest() {
 	s.speechGate = nil
 	s.opens = nil
 	s.hearsNoDefault = false
+	s.hearsRecordings = false
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model
@@ -660,6 +663,10 @@ func (s *SessionSuite) manages() {
 	hearing := stubConfig()
 	if s.hearsNoDefault {
 		delete(hearing.Aliases, defaultSTTTarget)
+	}
+	if s.hearsRecordings {
+		hearing.Providers = append(hearing.Providers,
+			routing.ProviderConfig{Provider: "stub", Model: "stub-batch", Languages: []string{"en"}})
 	}
 	transcriber, err := sttrouter.New(sttrouter.Options{
 		Config: hearing, Registry: transcription, Logger: logger,

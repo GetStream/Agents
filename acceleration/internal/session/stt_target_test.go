@@ -12,6 +12,9 @@ import (
 // madeUpSTT is an stt that names no model or shortcut of the manager's deployment.
 const madeUpSTT = "live-chat-stt"
 
+// recordingSTT is a model that serves recordings only, when the suite hears recordings.
+const recordingSTT = "stub/stub-batch"
+
 // voiceOn is a voice session on a call whose transcriber is stt.
 func voiceOn(stt string) Spec {
 	return Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme",
@@ -67,4 +70,42 @@ func (s *SessionSuite) TestAVoiceSessionThatSetsNoSTTIsRefusedBeforeItJoinsWhenT
 	s.Require().True(ok, "%v", err)
 	s.Equal(defaultSTTTarget, unknown.Target)
 	s.Empty(s.edges, "no call was joined")
+}
+
+func (s *SessionSuite) TestAVoiceSessionPinnedToABatchTranscriberIsRefusedBeforeItJoinsItsCall() {
+	s.hearsRecordings = true
+	s.manages()
+
+	_, err := s.manager.Create(s.ctx, voiceOn(recordingSTT))
+
+	s.EqualError(err, `the stt model of the session cannot start: the model "stub/stub-batch" is a batch model for `+
+		`recordings: for a live call, use "stub/stub-model"`)
+	s.ErrorIs(err, routing.ErrRequest, "the caller's to change")
+	_, unknown := errors.AsType[*agent.UnknownSTTError](err)
+	s.False(unknown, "the model exists, so the refusal keeps the text a voice start gives")
+	s.Empty(s.edges, "no call was joined")
+}
+
+func (s *SessionSuite) TestCheckSTTRefusesATranscriberThatCouldNeverStart() {
+	s.hearsRecordings = true
+	s.manages()
+
+	s.Error(s.manager.CheckSTT(voiceOn(madeUpSTT)), "a model that does not exist")
+	s.Error(s.manager.CheckSTT(voiceOn(recordingSTT)), "a model that serves recordings only")
+	s.NoError(s.manager.CheckSTT(voiceOn("stub/stub-model")), "a live model")
+	s.NoError(s.manager.CheckSTT(voiceOn("")), "the router picks")
+}
+
+func (s *SessionSuite) TestCheckSTTPassesASpecThatOpensNoTranscriber() {
+	s.hearsRecordings = true
+	s.manages()
+	native := voiceOn(madeUpSTT)
+	native.STSTarget = "en-low-latency"
+
+	for _, target := range []string{madeUpSTT, recordingSTT} {
+		written := voiceOn(target)
+		written.Text = true
+		s.NoError(s.manager.CheckSTT(written), "in writing: %s", target)
+	}
+	s.NoError(s.manager.CheckSTT(native), "speech to speech")
 }
