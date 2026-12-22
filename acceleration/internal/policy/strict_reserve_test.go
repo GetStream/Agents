@@ -418,7 +418,7 @@ func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
 	holds("b", "u1", "300:60000", "fold", "200:60000")
 	holds("c", "u2", "100:60000")
 	holds("a", "mine", "7000:60000")
-	// A field that expired in 1970, which only this script's next call may drop.
+	// This field expired in 1970. No script counts it, and only the flush's script drops it.
 	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(key).FieldValue().FieldValue("gone:b", "5000:1").Build()).Error())
 
 	s.Equal([]int64{0, 600}, reserve("new", "401", 1_000), "the other routers' 600 leave 400; this router's own field is its room's")
@@ -430,9 +430,15 @@ func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
 	expires, err := client.Do(s.ctx, client.B().Pttl().Key(fresh).Build()).AsInt64()
 	s.Require().NoError(err)
 	s.Positive(expires, "a hash the script made expires with its last field")
+	kept, err := client.Do(s.ctx, client.B().Hexists().Key(key).Field("gone:b").Build()).AsBool()
+	s.Require().NoError(err)
+	s.True(kept, "the reserve script leaves the expired field to the flush")
 	values, err := holdsScript.Exec(s.ctx, client, []string{key}, []string{"b"}).AsIntSlice()
 	s.Require().NoError(err)
-	s.Equal([]int64{100 + 7_000 + 400 + 700, 6}, values, "a router on the flush alone reads what the script wrote, and the expired field is gone")
+	s.Equal([]int64{100 + 7_000 + 400 + 700, 6}, values, "a router on the flush alone reads what the script wrote")
+	kept, err = client.Do(s.ctx, client.B().Hexists().Key(key).Field("gone:b").Build()).AsBool()
+	s.Require().NoError(err)
+	s.False(kept, "and the flush drops the expired field")
 }
 
 func (s *PolicySuite) TestTheReserveScriptNeverLowersThisRoutersFieldForTheId() {

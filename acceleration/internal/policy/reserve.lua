@@ -6,9 +6,9 @@
 -- hold as "<micros>:<ttl ms>", and ARGV[4] the room: the balance less this router's other holds.
 -- Another router's field with the same usage id does not count, since it is the same work.
 --
--- It drops the expired fields. It writes this router's field only when the room less what the
--- other routers hold covers the hold, and returns 1 when it wrote it, else 0, and what the
--- other routers hold. It never lowers this router's field for the id, since a reply that comes
+-- It skips the expired fields, which the flush (holds.lua) drops. It writes this router's field
+-- only when the room less what the other routers hold covers the hold. It returns 1 when it wrote
+-- the field, else 0, and what the other routers hold. It never lowers this router's field for the id, since a reply that comes
 -- back late must not leave Redis holding less than this router does: only the flush lowers it.
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
@@ -22,9 +22,7 @@ for i = 1, #all, 2 do
 	local owner = string.match(all[i], ':([^:]*)$')
 	local held, expires = string.match(all[i + 1], '^(-?%d+):(%d+)$')
 	expires = tonumber(expires)
-	if not expires or expires <= now then
-		redis.call('HDEL', KEYS[1], all[i])
-	else
+	if expires and expires > now then
 		if expires > latest then
 			latest = expires
 		end
