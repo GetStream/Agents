@@ -205,6 +205,7 @@ func (s *PhoneDigitsSuite) TestStreamSIPRefusingAPressIsAnsweredByWhatTheCallerC
 		s.Equal(want.status, got, name)
 		s.Contains(string(payload), want.code, name)
 		s.NotContains(string(payload), "90718", name)
+		s.NotContains(string(payload), "another vendor", name)
 		s.chat.Heal(http.MethodPost, "/sip_dtmf")
 	}
 }

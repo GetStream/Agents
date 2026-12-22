@@ -54,6 +54,10 @@ var ErrNotJoined = errors.New("phone: the phone has not joined the call yet")
 // unreachable or has too many keys waiting), so the caller can send it again.
 var ErrPressBusy = errors.New("phone: the phone cannot take digits now")
 
+// ErrSIPPressOff is a press Stream SIP refuses because pressing is off for the app or not on
+// the call's SFU yet, so another vendor is no answer to it.
+var ErrSIPPressOff = errors.New("phone: stream sip cannot press digits on this call")
+
 // ErrAddressRequired is a number the vendor sells only with a verified address, which is not
 // supported: numbers outside the US and Canada.
 var ErrAddressRequired = errors.New("phone: this number needs a verified address")

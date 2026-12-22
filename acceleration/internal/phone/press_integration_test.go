@@ -130,7 +130,7 @@ func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
 }
 
 // Stream's status and code decide the error, never its text: a 400 with code 147 and a 429 can
-// be sent again, a 403 is not configured for this call, a 404 is a phone not in the call.
+// be sent again, a 403 is Stream SIP off for this call, a 404 is a phone not in the call.
 func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatusAndCode() {
 	for name, refusal := range map[string]struct {
 		refusal chattest.Refusal
@@ -138,7 +138,7 @@ func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatusAndCode() {
 	}{
 		"not reachable":   {chattest.Refusal{Status: http.StatusBadRequest, Code: 147, Message: "not reachable"}, ErrPressBusy},
 		"queue full":      {chattest.Refusal{Status: http.StatusTooManyRequests, Code: 9, Message: "busy"}, ErrPressBusy},
-		"not available":   {chattest.Refusal{Status: http.StatusForbidden, Code: 17, Message: "not available"}, ErrNotImplemented},
+		"not available":   {chattest.Refusal{Status: http.StatusForbidden, Code: 17, Message: "not available"}, ErrSIPPressOff},
 		"not in the call": {chattest.Refusal{Status: http.StatusNotFound, Code: 16, Message: "no participant"}, ErrCallNotFound},
 		"invalid digits":  {chattest.Refusal{Status: http.StatusBadRequest, Code: 4, Message: "digits must be"}, nil},
 	} {
@@ -153,7 +153,7 @@ func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatusAndCode() {
 		if refusal.want != nil {
 			s.ErrorIs(err, refusal.want, name)
 		} else {
-			for _, known := range []error{ErrPressBusy, ErrNotImplemented, ErrCallNotFound, ErrInvalid} {
+			for _, known := range []error{ErrPressBusy, ErrSIPPressOff, ErrCallNotFound, ErrInvalid} {
 				s.NotErrorIs(err, known, name)
 			}
 		}
@@ -171,10 +171,26 @@ func (s *OutcomeSuite) TestAnyOtherRefusalOfAPressIsNotOneTheCallerCanAct() {
 	err := s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "90718")
 
 	s.Require().Error(err)
-	for _, known := range []error{ErrPressBusy, ErrNotImplemented, ErrCallNotFound, ErrInvalid} {
+	for _, known := range []error{ErrPressBusy, ErrSIPPressOff, ErrCallNotFound, ErrInvalid} {
 		s.NotErrorIs(err, known)
 	}
 	s.NotContains(err.Error(), "90718")
+}
+
+// An answer of Stream's that the router does not know keeps only its status and code, so a
+// message that holds the digits never reaches a log.
+func (s *OutcomeSuite) TestAnUnknownStreamAnswerKeepsNoTextOfStreams() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+	s.deployment.RefuseWith(http.MethodPost, "/sip_dtmf",
+		chattest.Refusal{Status: http.StatusInternalServerError, Code: 4, Message: "could not send *90718# to the phone"})
+
+	err := s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "*90718#")
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "90718")
+	s.Contains(err.Error(), "stream answered 500 with code 4")
 }
 
 // Stream SIP takes at most 64 keys and pauses in one press, so a longer one is the caller's to

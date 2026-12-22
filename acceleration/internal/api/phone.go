@@ -652,6 +652,9 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 	if errors.Is(err, phone.ErrPressBusy) {
 		return nil, errPressBusy
 	}
+	if errors.Is(err, phone.ErrSIPPressOff) {
+		return nil, errSIPPressOff
+	}
 	if errors.Is(err, phone.ErrNotImplemented) {
 		// An empty vendor comes from the leg, so there is no vendor name for the message.
 		named := "this vendor"
@@ -698,6 +701,7 @@ var (
 		Message: "another app has this phone number"}
 	errNumberNotAttached  = conflict("the phone number is not attached: attach it first")
 	errCallNotJoined      = conflict("the phone has not joined the call yet: press when the person answers")
+	errSIPPressOff        = notConfigured("telephony", "Stream SIP cannot press digits on this call")
 	errPressBusy          = unavailable("the phone cannot take digits now: press them again later")
 	errNumberOnItsOwnCall = conflict("the phone number sends all its callers to one Stream call, where a session for each caller cannot start: attach the number again")
 	errTelephonySuspended = APIError{Type: ErrorTypePermission, Code: codeTelephonySuspended,
