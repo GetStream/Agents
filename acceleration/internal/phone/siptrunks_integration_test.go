@@ -361,3 +361,19 @@ func (s *SIPTrunkSuite) TestTheNumberOfAnotherCustomerIsNotRead() {
 
 	s.Error(err)
 }
+
+// The stored number's vendor wins over the one a session names: a session that names another
+// vendor must not have both detectors act on one call.
+func (s *SIPTrunkSuite) TestTheStoredNumbersVendorWinsOverTheSessions() {
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{E164: "+15550000313", Vendor: SIPTrunkVendor, CustomerID: "acme"}))
+	service, err := NewService(ServiceOptions{Registry: withTelnyx(s.T(), reportingProvider{}), Store: s.store, SIPTrunks: s.trunks})
+	s.Require().NoError(err)
+
+	stored, err := service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000313")
+	s.Require().NoError(err)
+	notStored, err := service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000314")
+	s.Require().NoError(err)
+
+	s.False(stored, "the session's vendor won over the stored number's")
+	s.True(notStored, "the session's vendor was not used for a number that is not stored")
+}

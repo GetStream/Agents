@@ -631,6 +631,7 @@ func (s *SessionSuite) SequentialTests() map[string]bool {
 		"TestACallerTheModelCannotTellIsAPersonWhenTheCheckRunsOut":                          true,
 		"TestASilentLineTheRouterReadsIsAMachineWhenTheCheckRunsOut":                         true,
 		"TestTheReaderStopsOnceAPersonWasFoundAnotherWay":                                    true,
+		"TestACallThatWasNotPlacedIsNotRead":                                                 true,
 		"TestACallWhoseVendorCannotBeToldIsNotRead":                                          true,
 		"TestAnotherParticipantsWordsAreNotRead":                                             true,
 		"TestTwoAnswersThatCannotTellMakeTheCallerAPerson":                                   true,

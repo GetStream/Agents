@@ -195,7 +195,9 @@ type Options struct {
 	OnToolStarted func(ToolStarted)
 	// OnHeard is told of each Heard before it is sent, on the goroutine that heard the
 	// words, so its owner knows of them before the turn answering them runs, however far
-	// behind it reads Events. It must return at once.
+	// behind it reads Events. It may hold the reply to the words for a moment (the session
+	// waits up to a second for who picked up a placed call), so it must not wait on anything
+	// else.
 	OnHeard func(Heard)
 	// ToolPolicy is what the tool named asks of the agent (its connector binding's policy).
 	// Nil, or the zero ToolPolicy for a tool, is how every tool has always run.

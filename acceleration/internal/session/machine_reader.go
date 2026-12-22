@@ -106,9 +106,10 @@ func (r *machineReader) heard(text, line string) {
 		return
 	}
 	r.said = append(r.said, text)
+	// A settled turn comes seconds after its words, which already put off the greeting's end
+	// (hearing): it must not put it off again.
 	if r.machine {
 		r.mu.Unlock()
-		r.hearing(line)
 		return
 	}
 	first := len(r.said) == 1

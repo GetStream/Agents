@@ -2095,18 +2095,22 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 	return nil
 }
 
-// ReportsMachines reports whether the vendor of a placed call posts who picked up. vendor is empty
-// when the session does not name it, and the vendor of number is used then.
+// ReportsMachines reports whether the vendor of a placed call posts who picked up. The vendor of
+// number wins when the number is stored; vendor, the one the session names, is used otherwise.
 func (s *Service) ReportsMachines(ctx context.Context, customerID, vendor, number string) (bool, error) {
-	if vendor == "" {
-		if s.store == nil {
-			return false, stack.Wrap(errors.New("phone: reading the vendor of a number needs a database"))
-		}
+	// The stored number's vendor wins over the one the session names: it is the vendor that
+	// placed the call, and a session that names another would have both detectors act on it.
+	if number != "" && s.store != nil {
 		held, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, number)
-		if err != nil {
+		switch {
+		case err == nil:
+			vendor = held.Vendor
+		case !errors.Is(err, store.ErrNoNumber):
 			return false, err
 		}
-		vendor = held.Vendor
+	}
+	if vendor == "" {
+		return false, stack.Wrap(errors.New("phone: the vendor of the call is not known"))
 	}
 	if vendor == SIPTrunkVendor {
 		return false, nil

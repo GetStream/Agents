@@ -2,10 +2,14 @@ package session
 
 import (
 	"context"
+	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -224,7 +228,9 @@ func (s *SessionSuite) TestAPersonTheModelHearsCarriesOn() {
 	s.callerSays(longAnswer)
 
 	s.eventually(func() bool { return s.answeredTo(longAnswer) }, "the agent never answered the person")
-	s.carriesOn(created, len(s.voice.spoken()))
+	// The end reason only: the spoken count can still grow with the reply to the words.
+	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
+		"the call was ended")
 }
 
 // A caller who spoke and was never read as a machine is a person when the check runs out: one
@@ -278,7 +284,9 @@ func (s *SessionSuite) TestACallWhoseVendorCannotBeToldIsNotRead() {
 	s.callerSays(greeting)
 
 	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
-	s.carriesOn(created, len(s.voice.spoken()))
+	// The end reason only: the spoken count can still grow with the reply to the words.
+	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
+		"the call was ended")
 	s.Empty(s.who.questions(), "the router read a call whose vendor it could not tell")
 }
 
@@ -335,7 +343,9 @@ func (s *SessionSuite) TestACallWhoseVendorReportsWhoPicksUpIsNotRead() {
 	s.callerSays(greeting)
 
 	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
-	s.carriesOn(created, len(s.voice.spoken()))
+	// The end reason only: the spoken count can still grow with the reply to the words.
+	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
+		"the call was ended")
 	s.Empty(s.who.questions(), "the router read a call its vendor reports on")
 }
 
@@ -458,4 +468,56 @@ func (s *SessionSuite) TestTheEndOfAGreetingCountsFromItsWordsNotFromALateRuling
 	s.Require().Eventually(func() bool { return slices.Contains(s.saidText(), machineMessage) }, 8*testTimeout, 5*time.Millisecond,
 		"the greeting was waited out again from the late ruling")
 	s.endedForVoicemail(created)
+}
+
+// MachineReaderSuite runs the reader alone, on a fake clock.
+type MachineReaderSuite struct {
+	suite.Suite
+}
+
+func TestMachineReaderSuite(t *testing.T) { suite.Run(t, new(MachineReaderSuite)) }
+
+// A settled turn comes seconds after its words: after the verdict it must not put off the
+// greeting's end, which counts from the words.
+func (s *MachineReaderSuite) TestALateSettledTurnDoesNotPutOffTheGreetingsEnd() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		ended := make(chan time.Time, 1)
+		reader := &machineReader{
+			read:          func(context.Context, string) (string, error) { return "machine", nil },
+			tell:          func(phone.Machine) { ended <- time.Now() },
+			logger:        slog.New(slog.DiscardHandler),
+			ctx:           t.Context(),
+			leavesMessage: true,
+		}
+		reader.hearing("l1")
+		reader.heard(greeting, "l1")
+		synctest.Wait()
+
+		start := time.Now()
+		reader.hearing("l2")
+		time.Sleep(800 * time.Millisecond)
+		reader.heard("after the tone", "l2")
+
+		require.Equal(t, greetingQuiet, (<-ended).Sub(start))
+	})
+}
+
+// A person who rings in is never read: only a placed call (one with a vendor call id) is.
+func (s *SessionSuite) TestACallThatWasNotPlacedIsNotRead() {
+	s.shortens(&greetingQuiet, 2*testTimeout)
+	s.who = &whoModel{answer: "machine"}
+	s.phones = s.telephonyFor(nil)
+	s.manages()
+	spec := inbound()
+	spec.Voicemail = &VoicemailPlan{Message: machineMessage}
+	spec.Phone.Vendor = phone.SIPTrunkVendor
+	created := s.rings(spec, caller)
+	s.settles(created)
+
+	s.callerSays(greeting)
+
+	s.eventually(func() bool { return s.answeredTo(greeting) }, "the agent never answered")
+	never(s.T(), func() bool { return created.EndReason() != "" }, 8*testTimeout, 5*time.Millisecond,
+		"a call that was not placed was taken for a machine")
+	s.Empty(s.who.questions(), "the router read a call that was not placed")
 }

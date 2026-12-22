@@ -1067,7 +1067,8 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		m.Machine(OwnerOf(created.Spec()).CustomerID, created.id, phone.MachineUnknown)
 	}
-	if spec.Voicemail != nil && spec.Phone != nil && m.options.Phone != nil {
+	// Only a placed call is read: a person who rings in must never be taken for a machine.
+	if spec.Voicemail != nil && spec.Phone != nil && spec.Phone.VendorCallID != "" && m.options.Phone != nil {
 		m.readsMachines(ctx, created, spec)
 	}
 	created.think = m.think
@@ -2267,8 +2268,8 @@ func (m *Manager) readsMachines(ctx context.Context, created *Session, spec Spec
 	if err != nil {
 		// The router does not read the call then, since the vendor may still report, and two
 		// verdicts that disagree have no winner.
-		m.logger.Warn("could not tell whether the vendor of a placed call reports who picks up",
-			"session", created.id, "error", err)
+		m.logger.WarnContext(ctx, "could not tell whether the vendor of a placed call reports who picks up",
+			"app_id", customerID, "session", created.id, "call", spec.CallID, "error", err)
 		return
 	}
 	if reports {
@@ -2280,7 +2281,7 @@ func (m *Manager) readsMachines(ctx context.Context, created *Session, spec Spec
 			return m.readMachine(ctx, created.Spec(), said)
 		},
 		tell:          func(machine phone.Machine) { m.Machine(customerID, created.id, machine) },
-		logger:        m.logger.With("session", created.id),
+		logger:        m.logger.With("app_id", customerID, "session", created.id, "call", spec.CallID),
 		ctx:           reading,
 		leavesMessage: spec.Voicemail.Message != "",
 		holdsReply:    !spec.Native(),
