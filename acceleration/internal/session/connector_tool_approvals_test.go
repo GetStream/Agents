@@ -267,6 +267,32 @@ func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolHasTheDigestToApprov
 	}
 }
 
+// TestTheWarningOfALeftOutToolOfAConnectorThatMasksNothingHasNoDigest: GET .../tools shows the
+// digest Stream approves for such a tool, so the warning leaves out the attribute.
+func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolOfAConnectorThatMasksNothingHasNoDigest() {
+	s.builtIn()
+	alice := s.connection("alice", "primary")
+	named := s.spec(s.config(byName(s.chosen("crm", "slow", "whoami"))), "alice", map[string]string{"crm": alice})
+	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "slow", "whoami")), "alice", map[string]string{"crm": alice})
+	for _, spec := range []Spec{named, patterned} {
+		_, _, _, err := s.attach(spec)
+		s.Require().NoError(err)
+	}
+	s.provider.redescribe("primary", changedWhoami)
+
+	for _, spec := range []Spec{named, patterned} {
+		manager := s.managerWith(fixtureRequestTimeout)
+		var logged bytes.Buffer
+		manager.logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
+		s.Require().NoError(err)
+		d.Close()
+		s.Equal([]string{"crm__slow"}, names(tools))
+		s.Contains(logged.String(), "tools=[whoami]")
+		s.NotContains(logged.String(), "masked_digests")
+	}
+}
+
 // approving is the tool rule that approves whoami as listed with description.
 func (s *AttachConnectorsSuite) approving(description string) string {
 	changed := *toolWhoami
