@@ -740,6 +740,9 @@ func (s *ChatLoginsSuite) TestThePruneDeletesMoreExpiredConsentsThanItReadsAtOnc
 	s.GreaterOrEqual(removed, int64(consentPruneBatch+2), "the count holds every consent it deleted")
 }
 
+// consentDelete starts the query that deletes a consent.
+const consentDelete = "DELETE FROM \"connector_authorization_attempts\""
+
 // The prune's context ends while it handles its first consent: it ends there and says why, and the next prune takes
 // the consent it left.
 func (s *ChatLoginsSuite) TestThePruneStopsBetweenConsentsWhenItsContextIsDone() {
@@ -751,7 +754,7 @@ func (s *ChatLoginsSuite) TestThePruneStopsBetweenConsentsWhenItsContextIsDone()
 	before := len(s.provider.Revoked())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s.hangUpOnQuery("DELETE FROM \"connector_authorization_attempts\"", cancel)
+	s.hangUpOnQuery(consentDelete, cancel)
 
 	_, err := s.router.PruneExpiredConsents(ctx)
 
@@ -775,7 +778,7 @@ func (s *ChatLoginsSuite) TestThePruneThatEndsBetweenConsentsSaysWhy() {
 	before := len(s.provider.Revoked())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s.hangUpAfterQuery("DELETE FROM \"connector_authorization_attempts\"", cancel)
+	s.hangUpAfterQuery(consentDelete, cancel)
 
 	removed, err := s.router.PruneExpiredConsents(ctx)
 
