@@ -178,15 +178,22 @@ func (s *PolicySuite) TestARenewalIsNotRefusedForItsOwnAmountAndARefusedOneKeeps
 	s.consistent(a.Enforcer, s.org)
 }
 
-func (s *PolicySuite) TestTheSameWorkOnTwoRoutersCountsOnceForEach() {
+func (s *PolicySuite) TestTheSameWorkOnASecondRouterIsCheckedAsOnMainOnceItHasReadTheFirst() {
 	a, b, _ := s.unfundedPair(1_000_000)
 	work := newID()
 	s.Require().NoError(a.Reserve(s.owner(), work, 600_000, time.Minute))
 	s.eventually(func() bool { return remoteHeld(b.Enforcer, s.org) == 600_000 }, 2*time.Second, 5*time.Millisecond,
 		"the other router has read it, and counts it in its admissions")
 
+	s.ErrorIs(b.Reserve(s.owner(), work, 600_000, time.Minute), ErrNoCredits, "what it last read counts the first copy, as on main")
+}
+
+func (s *PolicySuite) TestTheReserveScriptCountsTheSameWorkOnAnotherRouterOnce() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	work := newID()
+	s.Require().NoError(a.Reserve(s.owner(), work, 600_000, time.Minute))
+
 	s.NoError(b.Reserve(s.owner(), work, 600_000, time.Minute), "a double submit is answered as a renewal is")
-	s.ErrorIs(b.Reserve(s.owner(), newID(), 1, time.Minute), ErrNoCredits, "other work counts both routers' holds")
 }
 
 func (s *PolicySuite) TestAnotherRouterSeesTheEstimateUntilTheSettledCostIsFlushed() {
@@ -481,6 +488,39 @@ func (s *PolicySuite) TestTheReserveScriptNeverLowersThisRoutersFieldForTheId() 
 	now, _ := strconv.ParseInt(at[0], 10, 64)
 	until, _ := strconv.ParseInt(expires, 10, 64)
 	s.Greater(until, now*1000+30_000, "and the later expiry, as the first was to live a minute")
+}
+
+// countedPair is unfundedPair with router a's round trips to Redis counted, once a has read
+// router b's hold of held.
+func (s *PolicySuite) countedPair(balance, held int64) (a *reading, counted *roundTrips) {
+	s.usage().Trial(s.T(), s.org, balance)
+	_, redisA := s.redis()
+	_, redisB := s.redis()
+	counted = &roundTrips{}
+	a = s.sharer(rueidishook.WithHook(redisA, counted), manualFlush)
+	b := s.sharer(redisB, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), held, time.Minute))
+	a.money.flushPass(s.ctx)
+	s.Require().EqualValues(held, remoteHeld(a.Enforcer, s.org))
+	return a, counted
+}
+
+func (s *PolicySuite) TestAReservationMemoryRefusesNeverAsksRedis() {
+	a, counted := s.countedPair(1_000_000, 600_000)
+	before := counted.sent.Load()
+
+	s.ErrorIs(a.Reserve(s.owner(), newID(), 400_001, time.Minute), ErrNoCredits, "the other router's 0.60, as last read, leaves 0.40")
+
+	s.Zero(counted.sent.Load()-before, "refused from memory, as on main")
+}
+
+func (s *PolicySuite) TestAReservationMemoryAdmitsAsksRedisOnce() {
+	a, counted := s.countedPair(1_000_000, 600_000)
+	before := counted.sent.Load()
+
+	s.NoError(a.Reserve(s.owner(), newID(), 400_000, time.Minute))
+
+	s.EqualValues(1, counted.sent.Load()-before, "one round trip, the script")
 }
 
 func (s *PolicySuite) TestAFundedReservationNeverAsksRedis() {

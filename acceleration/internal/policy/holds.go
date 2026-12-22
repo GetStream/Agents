@@ -338,8 +338,8 @@ func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	}
 	var grants []int64
 	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, &grants)
-	// shared says the hold is checked against the other routers' holds in the shared Redis rather
-	// than against what this router last read of them. room is the balance less this router's holds.
+	// shared says the hold is also checked against the other routers' holds in the shared Redis.
+	// room is the balance less this router's holds.
 	shared, room := false, int64(0)
 	if refusal == nil && spend == nil && !acct.read.IsZero() && m.billing(organization) && micros > 0 {
 		if maxCost, ok := acct.standing.Limits.MaxRequestCost(); ok && micros > maxCost {
@@ -347,16 +347,14 @@ func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 				dollars(micros), dollars(maxCost))
 			reason = reasonMaxRequestCost
 		} else if !acct.standing.Funded {
-			shared = holding && m.checksShared()
-			room = acct.standing.BalanceMicros - acct.held
-			available := room
-			if !shared {
-				available -= acct.remoteOrganization(organization)
-			}
+			available := acct.standing.BalanceMicros - acct.held - acct.remoteOrganization(organization)
 			if micros > available {
 				spend = errNoBalance
 				reason = reasonNoCredit
 			}
+			// What memory refuses never reaches Redis. What it admits may still be over the balance,
+			// since the other routers' holds are read a second late.
+			shared, room = holding && m.checksShared(), acct.standing.BalanceMicros-acct.held
 		}
 	}
 	seen := seenOf(acct)
