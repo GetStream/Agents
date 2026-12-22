@@ -97,6 +97,18 @@ type swappable struct {
 	refuses map[string]error
 	// deaf is the error a provider's transcribers fail to start with.
 	deaf map[string]error
+	// held is a gate a provider's transcribers wait on in Start until it is closed.
+	held map[string]chan struct{}
+}
+
+// holdStart makes every transcriber opened on a provider from now on wait in Start until the
+// returned release is called.
+func (w *swappable) holdStart(provider string) (release func()) {
+	gate := make(chan struct{})
+	w.mu.Lock()
+	w.held[provider] = gate
+	w.mu.Unlock()
+	return sync.OnceFunc(func() { close(gate) })
 }
 
 // deafen makes every transcriber opened on a provider from now on fail to start with err.
@@ -169,6 +181,7 @@ func (s *AgentSuite) joinSwappable() *swappable {
 		voices:  map[string][]*stubTTS{},
 		refuses: map[string]error{},
 		deaf:    map[string]error{},
+		held:    map[string]chan struct{}{},
 	}
 	logger := slog.New(slog.DiscardHandler)
 
@@ -198,6 +211,7 @@ func (s *AgentSuite) joinSwappable() *swappable {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			opened.startErr = w.deaf[provider]
+			opened.startGate = w.held[provider]
 			w.ears = append(w.ears, opened)
 			return opened, nil
 		})
@@ -639,6 +653,50 @@ func (s *AgentSuite) TestAMoveOffATranscriberThatFailsToStartHearsTheCallerOnThe
 
 		s.True(s.listening(alice.ID), "the new target is tried on the next frame, not a second later")
 		s.NotEmpty(w.listener().transcribed())
+	})
+}
+
+func (s *AgentSuite) TestAMoveOffATranscriberStillFailingToStartHearsTheCallerOnTheNextFrame() {
+	s.onFakeClock(func() {
+		w := s.joinSwappable()
+		alice := stt.Participant{ID: "alice"}
+		w.deafen("stub", errConnectFailed)
+		release := w.holdStart("stub")
+		defer release()
+		s.speak(alice)
+		synctest.Wait()
+		moved := cascadeOnStub
+		moved.STTTarget = "other/other-model"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
+		release()
+		synctest.Wait()
+
+		s.speak(alice)
+		synctest.Wait()
+
+		s.True(s.listening(alice.ID), "the old target's late failure must not hold the new target back")
+		s.Empty(s.hearingFailures(), "a failure of a target the session no longer uses is not reported")
+	})
+}
+
+func (s *AgentSuite) TestAMoveOffAFailingTranscriberHearsEveryCallerOnTheirNextFrame() {
+	s.onFakeClock(func() {
+		w := s.joinSwappable()
+		alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
+		w.deafen("stub", errConnectFailed)
+		s.speak(alice)
+		s.speak(bob)
+		synctest.Wait()
+		moved := cascadeOnStub
+		moved.STTTarget = "other/other-model"
+		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
+
+		s.speak(alice)
+		s.speak(bob)
+		synctest.Wait()
+
+		s.True(s.listening(alice.ID))
+		s.True(s.listening(bob.ID))
 	})
 }
 

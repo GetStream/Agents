@@ -2121,6 +2121,14 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 
 	session, err := a.startListener(target)
 	if err != nil {
+		// A move to another stt cleared the runs while this open was in flight: its failure is
+		// the old target's, so it neither starts a run nor is reported.
+		a.mu.Lock()
+		moved := a.options.STTTarget != target
+		a.mu.Unlock()
+		if moved {
+			return nil, errRetrying
+		}
 		return nil, fmt.Errorf("the stt model of the session cannot start: %w", err)
 	}
 	// A new transcriber numbers the participant's utterances from one again, so the old

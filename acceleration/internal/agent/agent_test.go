@@ -211,6 +211,8 @@ type stubSTT struct {
 	panics any
 	// startErr, if set, is what Start fails with, as a vendor that cannot be reached.
 	startErr error
+	// startGate, if set, holds Start until it is closed.
+	startGate chan struct{}
 }
 
 func newStubSTT() *stubSTT { return &stubSTT{emitter: stt.NewEmitter(64)} }
@@ -234,8 +236,11 @@ func (s *stubSTT) keyterms() []string {
 
 func (s *stubSTT) Start(ctx context.Context) error {
 	s.mu.Lock()
-	panics, failed := s.panics, s.startErr
+	panics, failed, gate := s.panics, s.startErr, s.startGate
 	s.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	if panics != nil {
 		goroutine.Go(ctx, func() { panic(panics) })
 	}
