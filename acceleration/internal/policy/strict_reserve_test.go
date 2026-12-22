@@ -290,6 +290,27 @@ func (s *PolicySuite) TestARenewalForLessThatRedisAnswersLateLeavesTheFirstAmoun
 	s.ErrorIs(b.Reserve(s.owner(), newID(), 600_000, time.Minute), ErrNoCredits, "so the other router still counts 0.80")
 }
 
+func (s *PolicySuite) TestTwoRefusedRenewalsOfOneIdOnOneRouterKeepTheFirstHold() {
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	proxyA.held.Store(true)
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- a.Reserve(s.owner(), lease, 500_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+	go func() { second <- a.Reserve(s.owner(), lease, 450_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
+
+	proxyA.held.Store(false)
+
+	s.ErrorIs(<-first, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	s.ErrorIs(<-second, ErrNoCredits, "and the second is checked against the same")
+	s.EqualValues(100_000, pending(a.Enforcer, s.org), "the first hold is kept, not the first renewal Redis refused")
+	a.money.flushPass(s.ctx)
+	s.Equal("100000", s.sharedField(a.Enforcer, lease), "and the flush writes it")
+}
+
 func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
 	leases := []uuid.UUID{newID(), newID()}
