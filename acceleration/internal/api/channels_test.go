@@ -830,6 +830,7 @@ func (s *ChannelsSuite) TestCodesOfAnotherAgentCountAsWrongCodes() {
 	var minted ChannelLink
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels/links",
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()}, &minted))
+	s.awayFromAWindowEdge()
 	for n := range 5 {
 		s.Require().Equal(http.StatusAccepted, s.deliver(other, guesser, "msg-"+s.utils.uuid(), minted.Code))
 		s.Contains(s.reply(guesser, n+1), "code")
@@ -849,6 +850,7 @@ func (s *ChannelsSuite) TestANumberThatTextsWrongCodesCannotClaimEvenTheRightOne
 	var minted ChannelLink
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels/links",
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()}, &minted))
+	s.awayFromAWindowEdge()
 	for n := range 5 {
 		s.Require().Equal(http.StatusAccepted, s.deliver(line, guesser, "msg-"+s.utils.uuid(), "guess "+strconv.Itoa(n)))
 		s.Contains(s.reply(guesser, n+1), "code")
@@ -873,6 +875,7 @@ func (s *ChannelsSuite) TestNumbersGuessingCodesOnOneLineTogetherCannotClaimOne(
 	var minted ChannelLink
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/channels/links",
 		LinkChannelRequest{ConfigId: config.Id, UserId: s.utils.uuid()}, &minted))
+	s.awayFromAWindowEdge()
 	for n := range 20 {
 		guesser := s.writer()
 		s.Require().Equal(http.StatusAccepted, s.deliver(line, guesser, "msg-"+s.utils.uuid(), "guess "+strconv.Itoa(n)))
