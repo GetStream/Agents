@@ -352,6 +352,14 @@ func pruneDataChangesOnce(ctx context.Context, pgStore *store.Store, retention t
 	} else if removed > 0 {
 		logger.Debug("pruned the uses of ended grants", "rows", removed)
 	}
+	if removed, err := pgStore.ConnectorAuthorizationAttempts.Prune(ctx); err != nil {
+		logger.Error("could not prune expired consents", "error", err)
+		if firstErr == nil {
+			firstErr = err
+		}
+	} else if removed > 0 {
+		logger.Debug("pruned expired consents", "rows", removed)
+	}
 	return firstErr
 }
 

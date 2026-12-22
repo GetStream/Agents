@@ -374,6 +374,49 @@ func (s *StoreSuite) TestConfirmationsRacingFromOneReadTakeTheGrantExactlyOnce()
 	s.Equal(1, won)
 }
 
+// A held grant lives no longer than its attempt: the prune deletes every expired attempt, of every app, held or
+// not, and keeps each attempt that has not expired.
+func (s *StoreSuite) TestAPruneDeletesEveryExpiredAttemptAndKeepsTheLiveOnes() {
+	attempts := s.store.ConnectorAuthorizationAttempts
+	held := s.consumed(s.connection("acme-app", nil), "expired-held-state")
+	s.Require().NoError(attempts.Hold(s.ctx, held.ID, held.AttemptSealed, []byte("held"), 1, nil))
+	open := s.attempt(s.connection("beta-app", nil), "expired-open-state")
+	live := s.consumed(s.connection("acme-app", nil), "live-held-state")
+	s.expire(held.ID)
+	s.expire(open.ID)
+
+	removed, err := attempts.Prune(s.ctx)
+
+	s.Require().NoError(err)
+	s.Equal(int64(2), removed)
+	s.False(s.attemptStored(held.ID), "an expired held grant is gone")
+	s.False(s.attemptStored(open.ID), "another app's expired attempt is gone")
+	_, err = attempts.GetConsumed(s.ctx, live.ID)
+	s.NoError(err, "a live attempt stays")
+}
+
+// A confirmation of an expired consent deletes it, but only its own app's and only once it expired.
+func (s *StoreSuite) TestDeleteExpiredDeletesOnlyTheAppsOwnExpiredAttempt() {
+	attempts := s.store.ConnectorAuthorizationAttempts
+	expired, live := s.consumed(s.connection("acme-app", nil), "expired-state"), s.consumed(s.connection("acme-app", nil), "live-state")
+	s.expire(expired.ID)
+
+	s.Require().NoError(attempts.DeleteExpired(s.ctx, "beta-app", expired.ID))
+	s.True(s.attemptStored(expired.ID), "another app does not delete it")
+	s.Require().NoError(attempts.DeleteExpired(s.ctx, "acme-app", live.ID))
+	s.True(s.attemptStored(live.ID), "an attempt that has not expired stays")
+	s.Require().NoError(attempts.DeleteExpired(s.ctx, "acme-app", expired.ID))
+	s.False(s.attemptStored(expired.ID))
+}
+
+// attemptStored reports whether the row of attempt id is in the table, whatever its state.
+func (s *StoreSuite) attemptStored(id string) bool {
+	var stored int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT count(*) FROM connector_authorization_attempts WHERE id = ?", id).Scan(&stored))
+	return stored == 1
+}
+
 // consumed stores an attempt under state and consumes it, as a callback does.
 func (s *StoreSuite) consumed(connection ConnectorConnection, state string) ConnectorAuthorizationAttempt {
 	created := s.attempt(connection, state)
