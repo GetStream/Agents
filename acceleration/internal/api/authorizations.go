@@ -494,7 +494,8 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 	return connection, nil
 }
 
-// begin starts the provider's consent for connection and seals its attempt.
+// begin starts the provider's consent for connection and seals its attempt. A step-up (stepUp set) replaces
+// the old grant only once the provider granted it, and one denied, failed or never finished leaves the old grant as it is.
 func (c consents) begin(ctx context.Context, connection store.ConnectorConnection, stepUp *core.Outcome, returnURL, ownerEmail string,
 	confirm confirmation) (Authorization, error) {
 	// Checked here, not at the callback: a consent the provider cannot send back would
