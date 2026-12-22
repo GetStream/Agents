@@ -53,3 +53,15 @@ func (s *SessionSuite) TestASessionThatOpensNoTranscriberMayNameOneThatDoesNotEx
 		s.Require().NoError(created.Close(), name)
 	}
 }
+
+func (s *SessionSuite) TestAVoiceSessionThatSetsNoSTTIsRefusedBeforeItJoinsWhenTheDeploymentHasNoDefault() {
+	s.hearsNoDefault = true
+	s.manages()
+
+	_, err := s.manager.Create(s.ctx, voiceOn(""))
+
+	unknown, ok := errors.AsType[*routing.UnknownTargetError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(defaultSTTTarget, unknown.Target)
+	s.Empty(s.edges, "no call was joined")
+}

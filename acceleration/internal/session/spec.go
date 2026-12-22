@@ -995,13 +995,6 @@ const projectTag = "project"
 // (Spec.Team).
 const TeamTag = "team"
 
-// heardSTT is the stt target as the caller or the agent config set it, before Normalize gives an
-// empty one the router's default.
-func (s Spec) heardSTT() string {
-	s.applyOverwrites()
-	return s.STTTarget
-}
-
 // applyOverwrites folds what the caller asked to change about the models into the targets.
 //
 // Route names go onto the spec because that is where the rest of the package looks for

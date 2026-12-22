@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -103,7 +104,7 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 	spec := NewSessionSpec(in.Body, identity, config)
 	created, err := c.Deps.Sessions().Create(ctx, spec)
 	if err != nil {
-		return nil, c.createFailure(ctx, identity, in.Body, spec.ID, err)
+		return nil, c.createFailure(ctx, identity, in.Body, config, spec.ID, err)
 	}
 	RememberTimezone(ctx, c.Deps.Store(), c.Deps.Logger(), identity, spec)
 	return &payload.CreateSessionOutput{Body: RenderSession(identity.ServerSide, created)}, nil
@@ -136,8 +137,8 @@ func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.C
 }
 
 // createFailure turns an error from creating the session with id into the answer createSession gives.
-func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, request payload.CreateSessionRequest, id string, err error) error {
-	if answer, refused := UnknownSTT(request, err); refused {
+func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, request payload.CreateSessionRequest, config *store.AgentConfig, id string, err error) error {
+	if answer, refused := UnknownSTT(request, config, err); refused {
 		return answer
 	}
 	if errors.Is(err, session.ErrSessionExists) {
@@ -161,19 +162,24 @@ func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identi
 	return answer
 }
 
-// UnknownSTT is the answer to a new session refused because its stt names no model or shortcut
-// of this deployment, and false for any other error. It names the field of request that set the
-// stt: model_overwrites.stt over stt, and stt over the agent config. A request that set none of
-// them got the router's default, which no field of it can fix, so it is answered as before.
-func UnknownSTT(request payload.CreateSessionRequest, err error) (apierr.APIError, bool) {
+// UnknownSTT returns the 400 for a session whose stt names no model or shortcut of this
+// deployment, and false for any other error. It names the field that set the refused stt:
+// `model_overwrites.stt`, then `stt`, then the agent config. When the router's default was
+// refused, no field can fix it, so the error stays as it was.
+func UnknownSTT(request payload.CreateSessionRequest, config *store.AgentConfig, err error) (apierr.APIError, bool) {
+	unknown, ok := errors.AsType[*routing.UnknownTargetError](err)
+	if !ok {
+		return apierr.APIError{}, false
+	}
+	fromConfig := config != nil && config.Models.STT == unknown.Target
 	switch {
-	case request.ModelOverwrites != nil && schema.Value(request.ModelOverwrites.Stt) != "":
+	case request.ModelOverwrites != nil && schema.Value(request.ModelOverwrites.Stt) == unknown.Target:
 		return agentconfig.STTRefusal(err, "model_overwrites.stt", false)
-	case request.Stt != nil:
+	case schema.Value(request.Stt) == unknown.Target:
 		return agentconfig.STTRefusal(err, "stt", false)
-	case request.ConfigId != nil:
+	case fromConfig && request.ConfigId != nil:
 		return agentconfig.STTRefusal(err, "config_id", true)
-	case request.Agent != nil:
+	case fromConfig && request.Agent != nil:
 		return agentconfig.STTRefusal(err, "agent", true)
 	}
 	return apierr.APIError{}, false

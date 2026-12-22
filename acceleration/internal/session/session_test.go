@@ -527,6 +527,8 @@ type SessionSuite struct {
 	// opens is the edge the manager opens for the next voice session, when a test hands one
 	// in: unlike Spec.Edge, it is a call the manager opened.
 	opens agent.Edge
+	// hearsNoDefault leaves the shortcut a voice session's stt defaults to out of the stt router.
+	hearsNoDefault bool
 }
 
 func TestSessionSuite(t *testing.T) {
@@ -630,6 +632,7 @@ func (s *SessionSuite) SetupTest() {
 	s.speech = nil
 	s.speechGate = nil
 	s.opens = nil
+	s.hearsNoDefault = false
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model
@@ -654,8 +657,12 @@ func (s *SessionSuite) manages() {
 	s.ears = ears
 	transcription := sttrouter.NewRegistry()
 	transcription.Register("stub", func(routing.Spec) (stt.STT, error) { return ears, nil })
+	hearing := stubConfig()
+	if s.hearsNoDefault {
+		delete(hearing.Aliases, defaultSTTTarget)
+	}
 	transcriber, err := sttrouter.New(sttrouter.Options{
-		Config: stubConfig(), Registry: transcription, Logger: logger,
+		Config: hearing, Registry: transcription, Logger: logger,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(transcriber.Close)

@@ -494,6 +494,15 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 	return persistent.RouterOpensThread(ctx, spec.ConversationID), ""
 }
 
+// CheckSTT refuses a normalized voice spec whose stt names no model or shortcut of this
+// deployment, as Create does, so a caller can check it before it rings anyone.
+func (m *Manager) CheckSTT(spec Spec) error {
+	if spec.Text || spec.Native() || m.options.STT == nil {
+		return nil
+	}
+	return agent.CheckSTT(m.options.STT, spec.STTTarget)
+}
+
 // Create joins a call and returns the session running it.
 //
 // The agent is joined before this returns, so a caller that gets a session back has one
@@ -506,7 +515,6 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	began := time.Now()
 	generated := spec.ID == ""
 	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)
-	heard := spec.heardSTT()
 	if err := spec.Normalize(); err != nil {
 		return nil, stack.Wrap(err)
 	}
@@ -540,7 +548,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		if m.options.TTS == nil {
 			return nil, stack.Wrap(notConfigured(errors.New("session: a tts router is required for voice sessions")))
 		}
-		if err := agent.CheckSTT(m.options.STT, heard); err != nil {
+		if err := m.CheckSTT(spec); err != nil {
 			return nil, err
 		}
 	}
