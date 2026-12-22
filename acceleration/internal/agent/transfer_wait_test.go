@@ -72,6 +72,12 @@ func (s *AgentSuite) ringsWarm(arguments string) {
 	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
 }
 
+// isAnsweredWhileItRings has alice speak while Sales is ringing, and waits for the answer to her.
+func (s *AgentSuite) isAnsweredWhileItRings() {
+	s.says(alice, "hello? are you there?")
+	s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+}
+
 // keepsTransferring has alice ask for a person once, and the model answer everything with a
 // warm transfer.
 func (s *AgentSuite) keepsTransferring() {
@@ -191,9 +197,7 @@ func (s *AgentSuite) TestACallerWhoSpeaksWhileAWarmTransferRingsIsAnsweredAndThe
 		s.ringsWarm(warmTransfer)
 		time.Sleep(5 * time.Second)
 
-		s.says(alice, "hello? are you there?")
-
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.isAnsweredWhileItRings()
 		s.True(s.inHistory(stillRunning), "the model was not told that the transfer is still running")
 		s.never(s.left, "the agent left the caller alone")
 		s.Empty(transferredIn(s.reported()), "nobody is on the call yet")
@@ -211,8 +215,7 @@ func (s *AgentSuite) TestACallerWhoSpokeWhileAWarmTransferRangIsToldLaterThatNob
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
 		time.Sleep(5 * time.Second)
-		s.says(alice, "hello? are you there?")
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.isAnsweredWhileItRings()
 		s.model.mu.Lock()
 		s.model.then = []string{"Nobody picked up."}
 		s.model.mu.Unlock()
@@ -345,8 +348,7 @@ func (s *AgentSuite) nobodyAnswers() {
 func (s *AgentSuite) TestAWarmTransferNobodyAnsweredIsNotTriedAgainUntilTheCallerSpeaks() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		s.says(alice, "hello? are you there?")
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.isAnsweredWhileItRings()
 		s.callsNext("call-2", warmTransfer)
 		time.Sleep(arrivalTimeout)
 
@@ -531,6 +533,7 @@ func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations
 				s.Empty(s.asksAgain("call-3", warmTransfer))
 				s.nobodyAnswers()
 
+				s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 3 }, "the third transfer never gave up")
 				s.Equal([]string{nobodyAnswered, nobodyAnswered, tooManyUnreached}, resultsOf(s.reported()))
 				s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
 
@@ -744,9 +747,7 @@ func (s *AgentSuite) TestAWarmTransferWithNoSummaryLeavesOnlyOnceThePersonIsOn()
 func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		s.edge.holdSpeech(true)
-		s.speak(human)
-		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
+		s.startsTheSummary()
 
 		s.says(alice, "wait, one more thing")
 
@@ -756,8 +757,8 @@ func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
 	})
 }
 
-// introducesOver has the person answer, and returns once the summary is being said.
-func (s *AgentSuite) introducesOver() {
+// startsTheSummary has the person answer, and returns while the summary is still being heard.
+func (s *AgentSuite) startsTheSummary() {
 	s.edge.holdSpeech(true)
 	s.speak(human)
 	s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
@@ -778,7 +779,7 @@ func (s *AgentSuite) wasToldOnce() {
 func (s *AgentSuite) TestAModelLearnsThatThePersonIsOnWhenTheSummaryIsTalkedOver() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		s.introducesOver()
+		s.startsTheSummary()
 
 		s.says(alice, "wait, one more thing")
 
@@ -795,9 +796,8 @@ func (s *AgentSuite) TestAModelToldTheTransferStillRunsLearnsThatThePersonIsOnWh
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
 		time.Sleep(5 * time.Second)
-		s.says(alice, "hello? are you there?")
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
-		s.introducesOver()
+		s.isAnsweredWhileItRings()
+		s.startsTheSummary()
 
 		s.says(human, "hello, this is Bob from sales")
 
@@ -815,8 +815,7 @@ func (s *AgentSuite) TestAModelToldTheTransferStillRunsLearnsThatThePersonIsOnWh
 func (s *AgentSuite) TestATransferInterruptedBeforeAnybodyAnswersSaysNothingOfAPerson() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		s.says(alice, "hello? are you there?")
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
+		s.isAnsweredWhileItRings()
 		before := s.history()
 
 		s.agent.Interrupt()
@@ -830,9 +829,8 @@ func (s *AgentSuite) TestATransferInterruptedBeforeAnybodyAnswersSaysNothingOfAP
 func (s *AgentSuite) TestAnAgentClosedWhileItIntroducesAddsNoResult() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		s.says(alice, "hello? are you there?")
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
-		s.introducesOver()
+		s.isAnsweredWhileItRings()
+		s.startsTheSummary()
 
 		s.Require().NoError(s.agent.Close())
 
