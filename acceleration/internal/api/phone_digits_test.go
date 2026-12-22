@@ -177,17 +177,18 @@ func (s *PhoneDigitsSuite) TestAPressBeforeThePhoneJoinedIsAConflict() {
 	s.Contains(payload, "has not joined the call yet")
 }
 
-// Stream SIP refusing a press for now (the phone cannot be reached, or too many keys wait) is a
+// Stream SIP refusing a press for now (the phone cannot be reached, code 147, or too many keys wait) is a
 // 503 the caller can send again, and a 403 (the press is not on for this call) is not
 // configured. Neither answer names the digits.
 func (s *PhoneDigitsSuite) TestStreamSIPRefusingAPressIsAnsweredByWhatTheCallerCanDo() {
-	for status, want := range map[int]struct {
-		status int
-		code   string
+	for name, want := range map[string]struct {
+		refusal chattest.Refusal
+		status  int
+		code    string
 	}{
-		http.StatusTooManyRequests: {http.StatusServiceUnavailable, `"code":"unavailable"`},
-		http.StatusBadRequest:      {http.StatusServiceUnavailable, `"code":"unavailable"`},
-		http.StatusForbidden:       {http.StatusBadRequest, `"code":"not_configured"`},
+		"queue full":    {chattest.Refusal{Status: http.StatusTooManyRequests, Code: 9, Message: "busy"}, http.StatusServiceUnavailable, `"code":"unavailable"`},
+		"not reachable": {chattest.Refusal{Status: http.StatusBadRequest, Code: 147, Message: "not reachable"}, http.StatusServiceUnavailable, `"code":"unavailable"`},
+		"not available": {chattest.Refusal{Status: http.StatusForbidden, Code: 17, Message: "not available"}, http.StatusBadRequest, `"code":"not_configured"`},
 	} {
 		vendorCallID, session, callID := "CA"+s.utils.uuid(), "phone-"+s.utils.uuid(), s.utils.uuid()
 		_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
@@ -197,14 +198,14 @@ func (s *PhoneDigitsSuite) TestStreamSIPRefusingAPressIsAnsweredByWhatTheCallerC
 		})
 		s.Require().NoError(err)
 		s.chat.PutCallParticipants("default", callID, chattest.Participant{UserID: "sip-+15125550123", UserSessionID: session})
-		s.chat.FailWith(http.MethodPost, "/sip_dtmf", status)
+		s.chat.RefuseWith(http.MethodPost, "/sip_dtmf", want.refusal)
 
 		got, payload := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
 			PressDigitsRequest{Digits: "90718"})
 
-		s.Equal(want.status, got, status)
-		s.Contains(string(payload), want.code, status)
-		s.NotContains(string(payload), "90718", status)
+		s.Equal(want.status, got, name)
+		s.Contains(string(payload), want.code, name)
+		s.NotContains(string(payload), "90718", name)
 		s.chat.Heal(http.MethodPost, "/sip_dtmf")
 	}
 }

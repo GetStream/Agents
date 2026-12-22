@@ -115,26 +115,39 @@ func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
 	s.Empty(s.deployment.Presses())
 }
 
-// Stream's answer is read by its status: a 400 (the digits were checked before, so the phone
-// cannot be reached) and a 429 (its queue is full) are worth sending again, a 403 (the press is
-// not on for the app, or not on the call's SFU yet) is a press this call cannot have, and a 404
-// is a phone not in the call. No error names the digits, since they are often a PIN.
-func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatus() {
-	for status, want := range map[int]error{
-		http.StatusBadRequest:      ErrPressBusy,
-		http.StatusTooManyRequests: ErrPressBusy,
-		http.StatusForbidden:       ErrNotImplemented,
-		http.StatusNotFound:        ErrCallNotFound,
+// Stream's answer is read by its status and code, with the codes chat sends: a 400 with code
+// 147 (the phone cannot be reached) and a 429 (its queue is full) are worth sending again, a
+// 403 (the press is not on for the app, or not on the call's SFU yet) is a press this call
+// cannot have, and a 404 is a phone not in the call. A 400 with code 4 is digits Stream
+// refused, which the router checks first, so it is none of those. No error names the digits,
+// since they are often a PIN.
+func (s *OutcomeSuite) TestStreamsRefusalOfAPressIsReadByItsStatusAndCode() {
+	for name, refusal := range map[string]struct {
+		refusal chattest.Refusal
+		want    error
+	}{
+		"not reachable":   {chattest.Refusal{Status: http.StatusBadRequest, Code: 147, Message: "not reachable"}, ErrPressBusy},
+		"queue full":      {chattest.Refusal{Status: http.StatusTooManyRequests, Code: 9, Message: "busy"}, ErrPressBusy},
+		"not available":   {chattest.Refusal{Status: http.StatusForbidden, Code: 17, Message: "not available"}, ErrNotImplemented},
+		"not in the call": {chattest.Refusal{Status: http.StatusNotFound, Code: 16, Message: "no participant"}, ErrCallNotFound},
+		"invalid digits":  {chattest.Refusal{Status: http.StatusBadRequest, Code: 4, Message: "digits must be"}, nil},
 	} {
 		leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
 		s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
 			chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
-		s.deployment.FailWith(http.MethodPost, "/sip_dtmf", status)
+		s.deployment.RefuseWith(http.MethodPost, "/sip_dtmf", refusal.refusal)
 
 		err := s.service.SendDigits(s.ctx, s.customer, "twilio", leg.VendorCallID, "90718")
 
-		s.ErrorIs(err, want, status)
-		s.NotContains(err.Error(), "90718", status)
+		s.Require().Error(err, name)
+		if refusal.want != nil {
+			s.ErrorIs(err, refusal.want, name)
+		} else {
+			for _, known := range []error{ErrPressBusy, ErrNotImplemented, ErrCallNotFound, ErrInvalid} {
+				s.NotErrorIs(err, known, name)
+			}
+		}
+		s.NotContains(err.Error(), "90718", name)
 		s.SetupTest()
 	}
 }
