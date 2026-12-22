@@ -486,6 +486,19 @@ func (s *ChatLoginsSuite) TestDeletingAUsersConnectionsRevokesTheGrantEachOfThei
 	s.Zero(s.attemptsOn(first["connection_id"].(string)) + s.attemptsOn(second["connection_id"].(string)))
 }
 
+// Two sessions' consents hold grants on the user's one connection, and deleting the user's connections revokes both.
+func (s *ChatLoginsSuite) TestDeletingAUsersConnectionsRevokesEveryGrantHeldOnOneConnection() {
+	s.confirmingConsents(true)
+	first, _ := s.twoHeldConsents(s.revokingConnector(fakeprovider.PathRevoke))
+	before := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+s.client.userID+"/connections", nil, nil))
+
+	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(first["connection_id"].(string)))
+}
+
 // A user whose consent was never finished holds no grant, so deleting their connections calls the provider for nothing.
 func (s *ChatLoginsSuite) TestDeletingAUsersConnectionsWithAnUnfinishedConsentRevokesNothing() {
 	s.confirmingConsents(true)
