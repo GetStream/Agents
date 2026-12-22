@@ -111,6 +111,11 @@ func rejectingAnswer(offer []byte) []byte {
 	return buildSDP(rejectAnswer(m), 1, 1)
 }
 
+// holdSettle is how long the hold re-INVITE waits after the ACK of Stream's answer. Stream SIP
+// leaves a re-INVITE unanswered when it comes in the same moment as the ACK on the same
+// connection, and RFC 3261 gives a client no signal that the ACK was read.
+const holdSettle = 250 * time.Millisecond
+
 // flowB opens the session in Stream first, because the customer trunk wants an offer in the
 // INVITE and only Stream can give us an RTP address to offer.
 func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, error) {
@@ -140,6 +145,14 @@ func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, e
 	}
 	log.Info("stream answered", media(streamSide, answer)...)
 
+	settle := time.NewTimer(holdSettle)
+	select {
+	case <-ctx.Done():
+		settle.Stop()
+		hangUp(ctx, log, nil, stream)
+		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", ctx.Err()))
+	case <-settle.C:
+	}
 	if _, err := stream.Reinvite(ctx, streamSDP.build(holdOffer(placeholder))); err != nil {
 		hangUp(ctx, log, nil, stream)
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", err))
