@@ -2001,8 +2001,8 @@ func (a *Agent) attend(attendance Attendance) {
 	expiredApprovals := a.expireApprovalsLocked(attendance.Participant.ID)
 	a.mu.Unlock()
 	// A frame let through before the caller was marked as departed may have opened a new
-	// stream since the first forget. listen lets no frame of theirs through now, so this one
-	// lets go of that stream for good.
+	// stream since the first forget, so this one lets go of it. listen refuses their frames
+	// only for departedGrace after the first one it refuses; a later frame reopens the session.
 	a.audioFloor.forget(attendance.Participant.ID)
 	for _, waiting := range expiredApprovals {
 		a.logger.Info("a call's approval lapsed when the caller left", "tool", waiting.call.Name, "tool_call", waiting.call.ID)
