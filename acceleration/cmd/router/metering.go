@@ -23,7 +23,13 @@ const meteringAlertEvery = time.Hour
 func startMeteringAlerts(ctx context.Context, source, shard string, logger *slog.Logger) (stop func()) {
 	return startAlerts(ctx, alerts.New(alerts.Options{
 		Logger: logger, Source: source, Tags: map[string]string{"shard": shard}, Every: usageAlertEvery, Limit: meteringAlertEvery,
-	}, append(routing.MeteringAlerts(meteringAlertEvery), toolchanges.Alert(meteringAlertEvery))...))
+	}, meteringConditions()...))
+}
+
+// meteringConditions are the alerts startMeteringAlerts runs, each sending one item at most once
+// per meteringAlertEvery.
+func meteringConditions() []alerts.Condition {
+	return append(routing.MeteringAlerts(meteringAlertEvery), toolchanges.Alert(meteringAlertEvery))
 }
 
 // startAlerts runs the loop until the returned function stops it, which waits for its last
