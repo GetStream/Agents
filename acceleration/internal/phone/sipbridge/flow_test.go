@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -197,6 +198,23 @@ func TestFlowBTakesStreamsAddressFromItsLastAnswer(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, "203.0.113.20", media.Stream)
+}
+
+// A hold re-INVITE that Stream never answers ends the call at once, not at the ring timeout,
+// and the phone is never rung.
+func TestFlowBEndsTheCallWhenStreamNeverAnswersTheHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := &fakeLeg{inviteAnswer: streamAnswerPCMASDP, reinviteBlocks: true}
+		customer := &fakeLeg{inviteAnswer: customerPCMA}
+		cfg := flowConfig()
+		cfg.Call.RingTimeout = time.Hour
+
+		_, err := flowB(t.Context(), cfg, customer, stream)
+
+		require.ErrorContains(t, err, "stream did not answer the hold re-INVITE within 5s")
+		require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls())
+		require.Empty(t, customer.calls(), "the phone was rung")
+	})
 }
 
 func TestFlowBFirstStreamInviteUsesTheConfiguredPlaceholder(t *testing.T) {
