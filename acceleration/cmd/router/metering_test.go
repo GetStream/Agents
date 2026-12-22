@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
@@ -110,7 +110,7 @@ func (s *RefusalAlertsSuite) TestAMem0RefusalAndARefusedKeySendNoAlertButAreStil
 // TestAChangedBuiltInToolIsSentToSentry: the metering alerts the router starts include the
 // changed-tool alert, so a tool a session or a validate counts reaches Sentry.
 func (s *RefusalAlertsSuite) TestAChangedBuiltInToolIsSentToSentry() {
-	connector := "changed" + strings.ToLower(rand.Text())
+	connector := toolchangestest.NewConnectorID()
 	stop := startMeteringAlerts(context.Background(), "router/test", "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	toolchanges.Count(connector, []string{"search"})

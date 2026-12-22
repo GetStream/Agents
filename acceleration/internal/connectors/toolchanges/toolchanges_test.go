@@ -1,8 +1,7 @@
-package toolchanges
+package toolchanges_test
 
 import (
 	"context"
-	"crypto/rand"
 	"log/slog"
 	"strings"
 	"sync"
@@ -13,6 +12,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 )
 
 // ToolChangesSuite counts changed tools as sessions and validate do, and reads what the alert
@@ -27,12 +28,12 @@ func TestToolChangesSuite(t *testing.T) {
 }
 
 func (s *ToolChangesSuite) SetupTest() {
-	s.connector = "changed_" + strings.ToLower(rand.Text())
+	s.connector = toolchangestest.NewConnectorID()
 }
 
 func (s *ToolChangesSuite) TestAChangedBuiltInToolIsSentAsOneWarningThatNamesItsConnectorAndTool() {
-	Count(s.connector, []string{"search"})
-	Count(s.connector, []string{"search"})
+	toolchanges.Count(s.connector, []string{"search"})
+	toolchanges.Count(s.connector, []string{"search"})
 
 	events := s.sent()
 
@@ -49,27 +50,27 @@ func (s *ToolChangesSuite) TestAChangedBuiltInToolIsSentAsOneWarningThatNamesIts
 }
 
 func (s *ToolChangesSuite) TestEachToolOfAConnectorIsItsOwnAlert() {
-	Count(s.connector, []string{"search", "create_page"})
+	toolchanges.Count(s.connector, []string{"search", "create_page"})
 
 	s.Equal(map[string]map[string]any{
 		s.connector + "/search":      {"value": 1.0, "increase": 1.0},
 		s.connector + "/create_page": {"value": 1.0, "increase": 1.0},
-	}, s.held(Alert(time.Hour), time.Now()))
+	}, s.held(toolchanges.Alert(time.Hour), time.Now()))
 }
 
 func (s *ToolChangesSuite) TestACustomConnectorsToolIsNotCounted() {
 	custom := "custom_" + s.connector
-	Count(custom, []string{"search"})
+	toolchanges.Count(custom, []string{"search"})
 
-	s.Empty(s.heldOf(custom, Alert(time.Hour), time.Now()))
+	s.Empty(toolchangestest.Held(custom))
 }
 
 func (s *ToolChangesSuite) TestAToolIsAlertedAtMostOnceAnHour() {
-	alert := Alert(time.Hour)
+	alert := toolchanges.Alert(time.Hour)
 	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	Count(s.connector, []string{"search"})
+	toolchanges.Count(s.connector, []string{"search"})
 	first := s.held(alert, start)
-	Count(s.connector, []string{"search"})
+	toolchanges.Count(s.connector, []string{"search"})
 
 	within := s.held(alert, start.Add(59*time.Minute))
 	after := s.held(alert, start.Add(time.Hour))
@@ -81,18 +82,7 @@ func (s *ToolChangesSuite) TestAToolIsAlertedAtMostOnceAnHour() {
 
 // held is what alert holds at now for this test's connector.
 func (s *ToolChangesSuite) held(alert alerts.Condition, now time.Time) map[string]map[string]any {
-	return s.heldOf(s.connector, alert, now)
-}
-
-// heldOf is what alert holds at now for connector's tools.
-func (s *ToolChangesSuite) heldOf(connector string, alert alerts.Condition, now time.Time) map[string]map[string]any {
-	held := map[string]map[string]any{}
-	for item, numbers := range alert.Items(now) {
-		if strings.HasPrefix(item, connector+"/") {
-			held[item] = numbers
-		}
-	}
-	return held
+	return toolchangestest.HeldAt(alert, now, s.connector)
 }
 
 // sent runs the alert once in a loop of its own, as the router's metering loop does, and returns
@@ -112,7 +102,7 @@ func (s *ToolChangesSuite) sent() []*sentry.Event {
 	})
 	s.Require().NoError(err)
 	loop := alerts.New(alerts.Options{Hub: sentry.NewHub(client, sentry.NewScope()), Logger: slog.New(slog.DiscardHandler),
-		Source: "router/test", Every: time.Hour, Limit: time.Hour}, Alert(time.Hour))
+		Source: "router/test", Every: time.Hour, Limit: time.Hour}, toolchanges.Alert(time.Hour))
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	loop.Run(ctx)

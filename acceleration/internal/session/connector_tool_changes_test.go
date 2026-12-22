@@ -4,15 +4,12 @@ package session
 
 import (
 	"context"
-	"crypto/rand"
-	"strings"
 	"testing/fstest"
-	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -33,7 +30,7 @@ func (s *AttachConnectorsSuite) TestANamedGrantWhoseToolChangedSinceItsPinIsCoun
 	s.Require().NoError(err)
 	s.Equal([]string{"crm__secret"}, names(tools))
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
-	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, s.toolChanges(s.connectorID))
+	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.connectorID))
 }
 
 func (s *AttachConnectorsSuite) TestAPatternMatchedToolChangedSinceItsPinIsCounted() {
@@ -50,7 +47,7 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedToolChangedSinceItsPinIsCount
 	s.NotContains(names(tools), "crm__whoami")
 	s.Contains(names(tools), "crm__secret")
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
-	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, s.toolChanges(s.connectorID))
+	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.connectorID))
 }
 
 // TestEachToolAConfigGrantsAtAnOldDigestIsCounted: the config granted secret and whoami at a
@@ -69,7 +66,7 @@ func (s *AttachConnectorsSuite) TestEachToolAConfigGrantsAtAnOldDigestIsCounted(
 	s.Equal(map[string]map[string]any{
 		s.connectorID + "/secret": {"value": 1.0, "increase": 1.0},
 		s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0},
-	}, s.toolChanges(s.connectorID))
+	}, toolchangestest.Held(s.connectorID))
 }
 
 // TestAChangedToolOfACustomConnectorIsNotCounted: the app's own server names its tools, so a
@@ -92,7 +89,7 @@ func (s *AttachConnectorsSuite) TestAChangedToolOfACustomConnectorIsNotCounted()
 		s.NotContains(names(tools), "crm__whoami", "the tool changed, so the session leaves it out")
 	}
 
-	s.Empty(s.toolChanges(s.connectorID))
+	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
 // TestAGrantedToolTheProviderDoesNotListIsNotCounted: the provider dropped gone or never had it,
@@ -106,7 +103,7 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderDoesNotListIsNotCount
 
 	s.Require().NoError(err)
 	s.Equal([]string{"crm__secret"}, names(tools))
-	s.Empty(s.toolChanges(s.connectorID))
+	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
 // TestAToolLeftOutWithItsSchemaUnchangedIsNotCounted: a fixed binding that grants whoami by name
@@ -135,7 +132,7 @@ func (s *AttachConnectorsSuite) TestAToolLeftOutWithItsSchemaUnchangedIsNotCount
 		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
 	}
 
-	s.Empty(s.toolChanges(s.connectorID))
+	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
 func (s *AttachConnectorsSuite) TestABuiltInWhoseToolsAllMatchCountsNothing() {
@@ -151,13 +148,13 @@ func (s *AttachConnectorsSuite) TestABuiltInWhoseToolsAllMatchCountsNothing() {
 		s.Empty(unavailable)
 	}
 
-	s.Empty(s.toolChanges(s.connectorID))
+	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
 // builtIn makes the test's connector a built-in with an id of its own, since the counter of
 // changed tools is the process's and every other test counts into it too.
 func (s *AttachConnectorsSuite) builtIn() {
-	s.connectorID, s.revision = "changed"+strings.ToLower(rand.Text()), 1
+	s.connectorID, s.revision = toolchangestest.NewConnectorID(), 1
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{s.connectorID + ".yaml": {
 		Data: []byte(s.crmManifest(s.connectorID, s.revision))}}))
 	id := s.connectorID
@@ -166,15 +163,4 @@ func (s *AttachConnectorsSuite) builtIn() {
 			"DELETE FROM connector_definitions WHERE customer_id = ? AND id = ?", store.BuiltinCustomer, id)
 		s.NoError(err)
 	})
-}
-
-// toolChanges is what the changed-tool alert holds now for connector's tools.
-func (s *AttachConnectorsSuite) toolChanges(connector string) map[string]map[string]any {
-	held := map[string]map[string]any{}
-	for item, numbers := range toolchanges.Alert(time.Hour).Items(time.Now()) {
-		if strings.HasPrefix(item, connector+"/") {
-			held[item] = numbers
-		}
-	}
-	return held
 }

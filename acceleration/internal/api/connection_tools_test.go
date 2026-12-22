@@ -24,7 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -1610,7 +1610,7 @@ func (s *ConnectionToolsSuite) TestAValidateCountsEachChangedToolOfABuiltIn() {
 	s.Equal(map[string]map[string]any{
 		s.builtinID + "/echo": {"value": 1.0, "increase": 1.0},
 		s.builtinID + "/fail": {"value": 1.0, "increase": 1.0},
-	}, toolChangesOf(s.builtinID))
+	}, toolchangestest.Held(s.builtinID))
 }
 
 // TestAValidateCountsNoToolThatDidNotChange: echo is pinned at the digest the provider lists,
@@ -1624,7 +1624,7 @@ func (s *ConnectionToolsSuite) TestAValidateCountsNoToolThatDidNotChange() {
 
 	s.Equal(validationConnected, string(validation.Status))
 	s.Empty(validation.ChangedTools)
-	s.Empty(toolChangesOf(s.builtinID))
+	s.Empty(toolchangestest.Held(s.builtinID))
 }
 
 func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfACustomConnector() {
@@ -1634,7 +1634,7 @@ func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfACustomConnecto
 	validation := s.validate(id)
 
 	s.Equal([]string{"echo"}, validation.ChangedTools)
-	s.Empty(toolChangesOf(s.get(id).ConnectorID))
+	s.Empty(toolchangestest.Held(s.get(id).ConnectorID))
 }
 
 // builtInConnected is a bearer connection of the app to a new built-in at the fake.
@@ -1642,18 +1642,6 @@ func (s *ConnectionToolsSuite) builtInConnected() string {
 	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	return id
-}
-
-// toolChangesOf is what the changed-tool alert holds now for connector's tools. The counter is
-// the process's, so a test reads only a connector of its own.
-func toolChangesOf(connector string) map[string]map[string]any {
-	held := map[string]map[string]any{}
-	for item, numbers := range toolchanges.Alert(time.Hour).Items(time.Now()) {
-		if strings.HasPrefix(item, connector+"/") {
-			held[item] = numbers
-		}
-	}
-	return held
 }
 
 // pin pins the connection's tools at digests for its current grant, as a session does.
