@@ -79,13 +79,15 @@ func (s *ShardedStoreSuite) TestOneRouterOfEveryShardHoldsTheCostAnomalyLock() {
 
 func (s *StoreSuite) TestShipStatsAndIndexLocksStayApart() {
 	usageLock := s.store.ShipLock()
+	anomalyLock := s.store.CostAnomalyLock()
 	statsLock := s.store.StatsShipLock()
 	indexLock := s.store.IndexShipper(slog.New(slog.DiscardHandler), time.Minute).lock
 	defer usageLock.Release()
+	defer anomalyLock.Release()
 	defer statsLock.Release()
 	defer indexLock.Release()
 
-	for _, lock := range []*ShipLock{usageLock, statsLock, indexLock} {
+	for _, lock := range []*ShipLock{usageLock, anomalyLock, statsLock, indexLock} {
 		held, err := lock.Hold(s.ctx)
 		s.Require().NoError(err)
 		s.True(held)
