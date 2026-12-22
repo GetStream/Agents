@@ -589,9 +589,16 @@ func (s *MeteringSuite) TestTwoLeavesDuringALookKeepOnlyTheNewestPhone() {
 	left, started := s.service.leaves.start(call, store.CallLeg{ID: 1})
 	s.Require().True(started)
 
-	for id := range int64(2) {
-		_, started := s.service.leaves.start(call, store.CallLeg{ID: id + 2})
-		s.False(started)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.service.leaves.start(call, store.CallLeg{ID: 2})
+		s.service.leaves.start(call, store.CallLeg{ID: 3})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.FailNow("a leave waits for the check to take the one before it")
 	}
 
 	s.False(s.service.leaves.finish(call), "a leave is waiting")

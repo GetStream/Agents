@@ -3,6 +3,7 @@
 package phone
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -80,6 +81,20 @@ func (s *MeteringSuite) TestACallAnsweredWithNoAgentInItIsEndedAfterTheWait() {
 	s.Contains(s.logs.String(), "call="+placed.CallType+":"+placed.CallID)
 	s.Contains(s.logs.String(), "vendor_call_id="+s.vendor.called)
 	s.Contains(s.logs.String(), "waited=10s")
+}
+
+// The hook request that said the person answered is over long before the wait ends.
+func (s *MeteringSuite) TestTheCheckOfAnAnsweredCallOutlivesItsHookRequest() {
+	waits := s.agentWaits()
+	placed := s.place()
+	s.listed(placed, chattest.Participant{UserID: person, UserSessionID: personSession})
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.Require().NoError(s.service.Connect(ctx, everyApp, placed.CallType, placed.CallID, "session-1", personSession, "", time.Time{}))
+	cancel()
+
+	s.waitEnds(waits)
+
+	s.Eventually(func() bool { return s.endedAtStream(placed.CallType, placed.CallID) }, 5*time.Second, 10*time.Millisecond)
 }
 
 // The agent was in the call while it rang, and left before the person answered.
