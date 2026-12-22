@@ -1502,7 +1502,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	known := a.heardSoFar()
 	err := a.options.Telephony.Transfer(ctx, arguments.To, ring)
 	dialled := time.Now()
-	arrived := warm && err == nil && a.awaitArrival(ctx, known)
+	arrived := warm && err == nil && a.awaitArrival(ctx, known, arrivalTimeout)
 	if warm && ctx.Err() != nil {
 		if !a.arrived(known) {
 			// An interrupt ends the wait but not the ringing. Whoever answers now must not be taken
@@ -2069,15 +2069,15 @@ func (a *Agent) heardSoFar() map[string]struct{} {
 	return known
 }
 
-// awaitArrival waits for a voice the agent had not heard before, reporting whether one
-// arrived.
+// awaitArrival waits up to timeout for a voice the agent had not heard before, reporting
+// whether one arrived.
 //
 // Someone joining is not announced to the agent, but the first thing a person does on
 // answering a call is say hello, and a participant the agent has never heard is a
 // participant who has just started talking. That is close enough to an arrival to introduce
 // the caller to.
-func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}) bool {
-	deadline, cancel := context.WithTimeout(ctx, arrivalTimeout)
+func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, timeout time.Duration) bool {
+	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	ticker := time.NewTicker(arrivalPoll)
@@ -2086,7 +2086,8 @@ func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}) boo
 	for {
 		select {
 		case <-deadline.Done():
-			return false
+			// Somebody may have spoken since the last check.
+			return ctx.Err() == nil && a.arrived(known)
 		case <-ticker.C:
 			if a.arrived(known) {
 				return true

@@ -678,6 +678,32 @@ func (s *AgentSuite) TestAColdTransferInterruptedAsItIsDialledStillHandsOver() {
 	})
 }
 
+// arrivesAfterTheLastCheck has a person speak after the only check of a wait. It returns whether
+// the wait, ended by its own limit or by ctx, found them.
+func (s *AgentSuite) arrivesAfterTheLastCheck(ctx context.Context) bool {
+	s.join(true)
+	s.speak(alice)
+	s.eventually(func() bool { return s.listening(alice.ID) }, "the caller was never heard")
+	known := s.agent.heardSoFar()
+	time.AfterFunc(arrivalPoll+arrivalPoll/4, func() { s.speak(human) })
+	return s.agent.awaitArrival(ctx, known, arrivalPoll+arrivalPoll/2)
+}
+
+func (s *AgentSuite) TestAPersonHeardAfterTheLastCheckHasArrived() {
+	s.onFakeClock(func() {
+		s.True(s.arrivesAfterTheLastCheck(s.ctx))
+	})
+}
+
+func (s *AgentSuite) TestAPersonHeardAsTheWaitIsInterruptedHasNotArrived() {
+	s.onFakeClock(func() {
+		ctx, cancel := context.WithTimeout(s.ctx, arrivalPoll+arrivalPoll/3)
+		defer cancel()
+
+		s.False(s.arrivesAfterTheLastCheck(ctx))
+	})
+}
+
 func (s *AgentSuite) TestAnInterruptAsThePersonArrivesHoldsUpNoOtherTransfer() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
