@@ -114,27 +114,30 @@ func TestATurnHearsItsParticipant(t *testing.T) {
 	require.Equal(t, "Alex", turn.Participant)
 }
 
-// A participant who has left is let go of: their audio and its encoder, and any ruling on
-// their words still waiting. One who comes back is heard afresh.
+// A participant who has left is let go of: their audio and its encoder, their floor, and any
+// ruling on their words still waiting. What is kept for another participant stays. One who
+// comes back is heard afresh.
 func TestADepartedParticipantIsLetGoOf(t *testing.T) {
 	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
 	frame := frameOf("p")
 	v.heard(frame, 0)
 	v.heard(frame, 0)
+	v.heard(frameOf("q"), 0)
+	v.mu.Lock()
+	v.floors["p"], v.floors["q"] = &audiofloor.Transcriber{}, &audiofloor.Transcriber{}
+	v.mu.Unlock()
 	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Bye."})
 	v.keep("q", audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Hello."})
-	kept := func() (streams, checked int) {
+	kept := func() [3]int {
 		v.mu.Lock()
 		defer v.mu.Unlock()
-		return len(v.streams), len(v.checked)
+		return [3]int{len(v.streams), len(v.floors), len(v.checked)}
 	}
-	streams, checked := kept()
-	require.Equal(t, [2]int{1, 2}, [2]int{streams, checked})
+	require.Equal(t, [3]int{2, 2, 2}, kept(), "streams, floors and rulings")
 
 	v.forgetChecks("p")
 	v.forget("p")
-	streams, checked = kept()
-	require.Equal(t, [2]int{0, 1}, [2]int{streams, checked}, "p's audio and ruling are gone, q's ruling stays")
+	require.Equal(t, [3]int{1, 1, 1}, kept(), "p's audio, floor and ruling are gone, q's stay")
 	(*audioFloor)(nil).forgetChecks("p")
 	(*audioFloor)(nil).forget("p")
 
