@@ -26,16 +26,18 @@ type stubTelephony struct {
 	mu           sync.Mutex
 	transferred  []string
 	tried        []string
+	rings        []time.Duration
 	pressed      []string
 	placed       bool
 	transferErr  error
 	sendDigitErr error
 }
 
-func (t *stubTelephony) Transfer(_ context.Context, to string) error {
+func (t *stubTelephony) Transfer(_ context.Context, to string, ring time.Duration) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.tried = append(t.tried, to)
+	t.rings = append(t.rings, ring)
 	if t.transferErr != nil {
 		return t.transferErr
 	}
@@ -66,6 +68,13 @@ func (t *stubTelephony) attempted() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return append([]string(nil), t.tried...)
+}
+
+// rang is how long each transfer asked for its phone to ring.
+func (t *stubTelephony) rang() []time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]time.Duration(nil), t.rings...)
 }
 
 func (t *stubTelephony) keypad() []string {

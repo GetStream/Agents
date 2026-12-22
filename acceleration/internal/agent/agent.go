@@ -378,6 +378,9 @@ type Agent struct {
 	// toolHolds are the calls still running that an interruption answers with
 	// stillRunning rather than cancels, by call.
 	toolHolds map[string]*toolHold
+	// transferring is set while a warm transfer rings or introduces the caller, so no other
+	// transfer starts.
+	transferring bool
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's
 	// scripts once and again only when the skill has changed, or the sandbox has: they were

@@ -98,9 +98,13 @@ func (bye *goodbye) finishLocked() {
 }
 
 // arrivalTimeout bounds how long a warm transfer waits for the human to pick up. Past it
-// the summary is worth nothing: either nobody answered, or they have been listening to the
-// caller for long enough to have been introduced already.
+// nobody answered, and the agent stays with the caller.
 const arrivalTimeout = 45 * time.Second
+
+// transferRing is how long a warm transfer's phone may ring. It ends 15 seconds before
+// arrivalTimeout, since Twilio can ring 5 seconds longer than asked and somebody who answers
+// at the last ring still has to connect and speak before the agent gives up on them.
+const transferRing = 30 * time.Second
 
 // arrivalPoll is how often the wait checks whether a new voice is on the call.
 const arrivalPoll = 250 * time.Millisecond
@@ -131,8 +135,10 @@ conversation.`
 // the decision be tested without a phone network.
 type Telephony interface {
 	// Transfer brings a human onto the call. It returns once they have been dialled,
-	// which is before they answer: there is no ringing to wait through at this end.
-	Transfer(ctx context.Context, to string) error
+	// which is before they answer: there is no ringing to wait through at this end. Their
+	// phone stops ringing after ring where the vendor can set that, and zero leaves it to
+	// the vendor.
+	Transfer(ctx context.Context, to string, ring time.Duration) error
 	// SendDigits presses digits on the keypad of the call the agent placed, which is how
 	// it gets past a menu.
 	SendDigits(ctx context.Context, digits string) error
@@ -823,6 +829,9 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		reported = toolTold{err}
 		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
 	}
+	// A follow-up turn's transfer earns no reply (followsTool), but a caller nobody answered
+	// for has heard only silence and must be told.
+	follows = follows || errors.Is(err, errNobodyAnswered)
 	result := llm.TextOf(parts)
 	a.mu.Lock()
 	closing := a.closed
@@ -833,7 +842,8 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
 	}
-	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran || report.Refused, hold != nil && hold.answered)
+	answered := hold != nil && hold.answered
+	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran || report.Refused, answered)
 	a.mu.Unlock()
 	took := time.Since(began)
 	toolCallSeconds.WithLabelValues(outcome).Observe(took.Seconds())
@@ -869,7 +879,15 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// follow-up turn to queue because the model speaks the moment it has the result.
 	if model := a.speech(); model != nil {
 		defer a.noteToolDone(hold)
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && answered {
+			// The model took this call back (sts.ToolCancel) and accepts no answer to it, so it is
+			// told the result as a prompt once it stops talking.
+			if !left && a.Finish(ctx) == nil {
+				if err := a.Prompt(ctx, fmt.Sprintf(lateResult, requested.Call.Name, requested.Call.ID)+"\n"+result); err != nil {
+					a.fail(err, "sts")
+				}
+			}
+		} else if ctx.Err() == nil {
 			a.mu.Lock()
 			a.nativeAwaiting = true
 			// A call refused past the limit opens no round of its own, so the reply it came in stays refused.
@@ -1113,6 +1131,14 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 // model the same AnswerNow note the cascade's last reply gets, without its final period, since
 // executeTool adds a sentence of its own after it.
 var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harness.AnswerNow, ".")))
+
+// errNobodyAnswered is a warm transfer whose phone rang out.
+var errNobodyAnswered = harness.Correctable(errors.New("nobody answered the transfer, so you are still on the call " +
+	"with the caller. You can try again if the caller wants you to"))
+
+// errTransferring refuses a transfer asked for while a warm one is not over.
+var errTransferring = harness.Correctable(errors.New("another transfer is still in progress. " +
+	"Wait for its result before you start a new one"))
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.
@@ -1371,11 +1397,13 @@ func (a *Agent) ToolDefinitions() []llm.Tool { return a.availableTools().Request
 // A warm transfer waits for the human to be on the call before saying anything, because a
 // summary spoken to an empty seat introduces nobody. Everyone in the call hears it, the
 // caller included, which is why the model is told to write it as though they were listening.
+// When nobody answers, the agent stays with the caller.
 func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, error) {
 	var arguments transferArguments
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
 		return "", false, harness.Correctable(fmt.Errorf("agent: could not read the transfer arguments: %w", err))
 	}
+	warm := strings.TrimSpace(arguments.Summary) != ""
 	if len(a.options.Destinations) > 0 {
 		// Whatever number the model wrote is ignored: with destinations it names one.
 		chosen, found := a.destination(arguments.Destination)
@@ -1384,7 +1412,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 				arguments.Destination, strings.Join(a.destinationNames(), ", ")), false, nil
 		}
 		arguments.To = cmp.Or(chosen.SipURI, chosen.Number)
-		if !chosen.Warm {
+		warm = chosen.Warm
+		if !warm {
 			arguments.Summary = ""
 		}
 	}
@@ -1392,14 +1421,50 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		return "", false, harness.Correctable(errors.New("agent: a transfer needs a number to transfer to"))
 	}
 
+	a.mu.Lock()
+	transferring := a.transferring
+	a.transferring = transferring || warm
+	a.mu.Unlock()
+	if transferring {
+		return "", false, errTransferring
+	}
+	var ring time.Duration
+	if warm {
+		defer func() {
+			a.mu.Lock()
+			a.transferring = false
+			a.mu.Unlock()
+		}()
+		// The caller may speak while the phone rings, and that must not end the transfer.
+		a.HoldTool(call.ID)
+		ring = transferRing
+	}
+
 	known := a.heardSoFar()
-	if err := a.options.Telephony.Transfer(ctx, arguments.To); err != nil {
+	if err := a.options.Telephony.Transfer(ctx, arguments.To, ring); err != nil {
 		if len(a.options.Destinations) > 0 {
 			// The model is told the failure, and the error may quote the number it must not see.
 			a.logger.Error("transfer failed", "to", arguments.To, "error", err)
 			return "", false, harness.Correctable(fmt.Errorf("agent: the transfer to %s did not go through", arguments.Destination))
 		}
 		return "", false, fmt.Errorf("agent: transfer to %s: %w", arguments.To, err)
+	}
+	if warm {
+		arrived := a.awaitArrival(ctx, known)
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
+		if !arrived {
+			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
+			return "", false, errNobodyAnswered
+		}
+		// Talking over the summary cancels it and keeps the agent on the call.
+		a.mu.Lock()
+		// Another call with the same id may have ended and taken the hold with it.
+		if hold := a.toolHolds[call.ID]; hold != nil {
+			hold.cancels = true
+		}
+		a.mu.Unlock()
 	}
 	a.emitter.Send(Transferred{
 		TurnID:  call.ID,
@@ -1412,15 +1477,6 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		// Wait for the handover announcement spoken in this reply before leaving. Native
 		// providers can hold the turn open until the tool answer arrives, so only cascade
 		// waits here. Transfer already dialled out, so leave even if Finish was cancelled.
-		if !a.native() {
-			_ = a.Finish(ctx)
-		}
-		return "The caller has been transferred and you have left the call.", true, nil
-	}
-	if !a.awaitArrival(ctx, known) {
-		a.logger.Info("nobody answered the transfer in time, so the summary was not spoken",
-			"to", arguments.To)
-		// Transfer already dialled out, so leave even if Finish was cancelled.
 		if !a.native() {
 			_ = a.Finish(ctx)
 		}

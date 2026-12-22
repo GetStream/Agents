@@ -254,6 +254,11 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 		case sts.ToolCancel:
 			a.mu.Lock()
 			for _, id := range typed.CallIDs {
+				// The caller spoke while a transfer rings, which does not take the transfer back.
+				if hold := a.toolHolds[id]; a.toolsRunning[id] == toolTransfer && hold != nil && !hold.cancels {
+					a.answerLocked(id, hold, toolTransfer)
+					continue
+				}
 				if cancel := a.toolCancels[id]; cancel != nil {
 					cancel()
 				}

@@ -516,13 +516,14 @@ type ToolRan struct {
 
 func (ToolRan) isAgentEvent() {}
 
-// Transferred means a human has been dialled onto the call. The agent leaves once the
+// Transferred means the caller was handed to a human. A cold transfer sends it once the human
+// is dialled, and a warm one only once they are on the call. The agent leaves once the
 // handover is done, which is immediately for a cold transfer and after the summary has been
 // spoken for a warm one.
 type Transferred struct {
 	TurnID string
 	To     string
-	// Summary is what the human is told about the caller. Empty means a cold transfer.
+	// Summary is what the human is told about the caller. Empty means they are told nothing.
 	Summary string
 }
 
