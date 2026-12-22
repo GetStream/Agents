@@ -76,6 +76,23 @@ func (s *SessionReopenSettingsSuite) TestAUsersConversationWithMemoryCarriedOnFr
 		s.heldSpec(opened.Id).Memory)
 }
 
+// The memory user id a backend named for its user is kept when the user's device carries the
+// conversation on from its row, as it is when the session ended in this process.
+func (s *SessionReopenSettingsSuite) TestADeviceCarryingOnItsBackendsConversationFromItsRowKeepsTheMemoryTheBackendNamed() {
+	user := s.data.createUser()
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true, UserId: pointerTo("household-7")}
+	backend := s.serverClient.actingFor(user)
+	opened := backend.createSession(request)
+	s.Require().Eventually(func() bool { return s.stored(opened.Id) }, settleFor, 20*time.Millisecond)
+	backend.stopSession(opened.Id)
+
+	status, body := user.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(body))
+
+	s.Equal("household-7", s.heldSpec(opened.Id).Memory.UserID)
+}
+
 // A conversation opened without memory, its memory user id holding "*", is carried on from its
 // row without memory again rather than refused.
 func (s *SessionReopenSettingsSuite) TestAConversationOpenedWithoutItsWildcardMemoryCarriedOnFromItsRowStaysWithout() {

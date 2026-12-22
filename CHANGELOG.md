@@ -118,7 +118,7 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 
 ## Bug Fixes
 
-### Router: a stopped conversation with memory opens again on another router
+### Router: a stopped conversation with memory opens again from its stored row
 
 A message to a stopped text session that was opened with memory is no longer refused with "the conversation was created with different memory settings" when the router that carries it on reads it from its stored row. The row now keeps the memory user id, app id and filter, and the session goes on with them (AI-4881). Sessions stored before this release do not have them, and are still refused that way.
 
