@@ -150,8 +150,11 @@ func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, e
 	_, err = stream.Reinvite(holdCtx, streamSDP.build(holdOffer(placeholder)))
 	cancelHold()
 	if err != nil {
+		// Decided before the BYE: the dial can end while the BYE is out, and a real timeout
+		// would then lose its words.
+		timedOut := errors.Is(holdCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		hangUp(ctx, log, nil, stream)
-		if errors.Is(holdCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		if timedOut {
 			err = fmt.Errorf("stream did not answer the hold re-INVITE within %s: %w", holdTimeout, err)
 		}
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", err))
