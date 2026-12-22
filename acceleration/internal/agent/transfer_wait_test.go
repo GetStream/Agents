@@ -520,20 +520,25 @@ func (s *AgentSuite) TestANativeModelThatKeepsTransferringIsMadeToAnswer() {
 }
 
 func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations() {
-	s.onFakeClock(func() {
-		s.ringsWarm(warmTransfer)
-		s.nobodyAnswers()
-		s.Empty(s.asksAgain("call-2", warmTransferToBilling))
-		s.nobodyAnswers()
-		s.Empty(s.asksAgain("call-3", warmTransfer))
-		s.nobodyAnswers()
+	for name, limit := range map[string]int{"default tool rounds": 0, "no limit on tool rounds": -1} {
+		s.Run(name, func() {
+			s.toolRoundLimit = limit
+			s.onFakeClock(func() {
+				s.ringsWarm(warmTransfer)
+				s.nobodyAnswers()
+				s.Empty(s.asksAgain("call-2", warmTransferToBilling))
+				s.nobodyAnswers()
+				s.Empty(s.asksAgain("call-3", warmTransfer))
+				s.nobodyAnswers()
 
-		s.Equal([]string{nobodyAnswered, nobodyAnswered, tooManyUnreached}, resultsOf(s.reported()))
-		s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
+				s.Equal([]string{nobodyAnswered, nobodyAnswered, tooManyUnreached}, resultsOf(s.reported()))
+				s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
 
-		s.Equal([]string{salesNumber, billingNumber, salesNumber}, s.line.attempted())
-		s.Empty(s.asksAgain("call-5", coldTransfer), "a cold transfer has no limit")
-	})
+				s.Equal([]string{salesNumber, billingNumber, salesNumber}, s.line.attempted())
+				s.Empty(s.asksAgain("call-5", coldTransfer), "a cold transfer has no limit")
+			})
+		})
+	}
 }
 
 func (s *AgentSuite) TestAnInterruptedTransferCountsAsOneThatReachedNobody() {
@@ -671,7 +676,10 @@ func (s *AgentSuite) arrivesAfterTheLastCheck(ctx context.Context) bool {
 	s.eventually(func() bool { return s.listening(alice.ID) }, "the caller was never heard")
 	known := s.agent.heardSoFar()
 	time.AfterFunc(arrivalPoll+arrivalPoll/4, func() { s.speak(human) })
-	return s.agent.awaitArrival(ctx, known, arrivalPoll+arrivalPoll/2)
+	began := time.Now()
+	arrived := s.agent.awaitArrival(ctx, known, arrivalPoll+arrivalPoll/2)
+	s.Less(time.Since(began), 2*arrivalPoll, "the wait went on to a second check")
+	return arrived
 }
 
 func (s *AgentSuite) TestAPersonHeardAfterTheLastCheckHasArrived() {
