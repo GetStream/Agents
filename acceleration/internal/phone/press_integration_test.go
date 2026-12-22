@@ -104,6 +104,20 @@ func (s *OutcomeSuite) TestAPressOnAPhoneThatLeftTheCallFindsNoCall() {
 	s.Empty(s.deployment.Presses())
 }
 
+// A leg that ended is not pressed on, even while Stream still lists its phone for a moment.
+func (s *OutcomeSuite) TestAPressOnALegThatEndedFindsNoCall() {
+	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
+	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,
+		chattest.Participant{UserID: "sip-+15125550123", UserSessionID: leg.ParticipantSession})
+	_, err := s.store.CallLegs.EndCall(s.ctx, everyApp, leg.CallType, leg.CallID, s.clock.now(), s.clock.now())
+	s.Require().NoError(err)
+
+	err = s.service.SendDigits(s.ctx, s.customer, "", leg.VendorCallID, "1")
+
+	s.ErrorIs(err, ErrCallNotFound)
+	s.Empty(s.deployment.Presses())
+}
+
 func (s *OutcomeSuite) TestAnotherCustomerCannotPressThroughStreamSIP() {
 	leg := s.pressLeg("twilio", 0, "phone-session-"+uuid.NewString())
 	s.deployment.PutCallParticipants(leg.CallType, leg.CallID,

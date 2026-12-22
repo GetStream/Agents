@@ -1256,8 +1256,8 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Summary:     "Press digits on a phone call",
 		Description: "Presses digits on an outbound call that the router placed, for example to get through a menu. " +
 			"Use the vendor_call_id that the router returned when it placed the call. If the router cannot press " +
-			"digits on calls of the vendor, the response is a 400. If the person has not answered yet, the response is " +
-			"a 409. A client device cannot call it.",
+			"digits on calls of the vendor, the response is a 400. For a Twilio or sip_trunk call, if the person has not " +
+			"answered yet, the response is a 409. A client device cannot call it.",
 		DefaultStatus: http.StatusNoContent,
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The digits are pressed"},
@@ -1699,7 +1699,7 @@ type PlacedCall struct {
 
 // PressDigitsRequest is the PressDigitsRequest schema.
 type PressDigitsRequest struct {
-	Digits string `json:"digits" doc:"The digits to press. Available keys: 0-9, A-D, *, #. w is a short pause and W is a long pause."`
+	Digits string `json:"digits" doc:"The digits to press. Available keys: 0-9, A-D, *, #. w is a short pause and W is a long pause. For a Twilio or sip_trunk call, the digits must have 64 keys or fewer."`
 	Vendor string `json:"vendor" doc:"The vendor of the call, for example \"telnyx\"."`
 }
 

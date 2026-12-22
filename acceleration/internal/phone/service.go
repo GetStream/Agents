@@ -2754,6 +2754,9 @@ func (s *Service) pressSIP(ctx context.Context, leg store.CallLeg, digits string
 	if len(digits) > mostSIPKeys {
 		return stack.Wrap(Invalid(fmt.Errorf("digits must have %d keys or fewer: press the rest in a second request", mostSIPKeys)))
 	}
+	if leg.EndedAt != nil {
+		return stack.Wrap(ErrCallNotFound)
+	}
 	if leg.ParticipantSession == "" {
 		return stack.Wrap(ErrNotJoined)
 	}
