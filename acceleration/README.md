@@ -840,7 +840,10 @@ of its categories). A cost label key holds no `:`, so a label named `app` is sti
 ### Admission
 
 Before every routed session and every LLM response the router answers from memory what the
-customer may do, so an agent's speech never waits on a database:
+customer may do, so an agent's speech never waits on a database. The one exception is the
+reservation of an organization with no paid credit when limits are enforced and holds are
+shared: it waits for one check in the shared Redis, as the reservation paragraph below says.
+What the answer is made from:
 
 - An app's policies are read through the configuration cache the first time it is seen, and
   again in the background every 5 s while it is in use. The authenticated request that first
