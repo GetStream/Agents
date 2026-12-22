@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 const (
@@ -686,6 +687,26 @@ func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
 		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
 		s.edge.holdSpeech(false)
 		s.never(s.left, "the agent left while the caller talked to it")
+	})
+}
+
+// The interrupt comes before the first word of the summary is spoken, so the agent is quiet at once.
+func (s *AgentSuite) TestASummaryInterruptedBeforeItIsSpokenKeepsTheAgentOnTheCall() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		synthesizing, release := make(chan struct{}), make(chan struct{})
+		s.voice.mu.Lock()
+		s.voice.refuses = ttsrouter.ErrInterrupted
+		s.voice.synthesizing, s.voice.synthesisRelease = synthesizing, release
+		s.voice.mu.Unlock()
+		s.speak(human)
+		<-synthesizing
+
+		s.agent.Interrupt()
+		close(release)
+
+		s.awaitToolRan()
+		s.never(s.left, "the agent left a caller who talked over the summary")
 	})
 }
 
