@@ -371,9 +371,17 @@ func (s *SIPTrunkSuite) TestTheStoredNumbersVendorWinsOverTheSessions() {
 
 	stored, err := service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000313")
 	s.Require().NoError(err)
-	notStored, err := service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000314")
-	s.Require().NoError(err)
 
 	s.False(stored, "the session's vendor won over the stored number's")
-	s.True(notStored, "the session's vendor was not used for a number that is not stored")
+}
+
+// A number the customer does not hold leaves the vendor unknown, whatever the session names: the
+// router then does not read the call.
+func (s *SIPTrunkSuite) TestANumberTheCustomerDoesNotHoldLeavesTheVendorUnknown() {
+	service, err := NewService(ServiceOptions{Registry: withTelnyx(s.T(), silentProvider{}), Store: s.store, SIPTrunks: s.trunks})
+	s.Require().NoError(err)
+
+	_, err = service.ReportsMachines(s.ctx, "acme", "telnyx", "+15550000314")
+
+	s.ErrorIs(err, store.ErrNoNumber, "the session's vendor was trusted for a number the customer does not hold")
 }

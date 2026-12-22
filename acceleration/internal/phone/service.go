@@ -2095,19 +2095,18 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 	return nil
 }
 
-// ReportsMachines reports whether the vendor of a placed call posts who picked up. The vendor of
-// number wins when the number is stored; vendor, the one the session names, is used otherwise.
+// ReportsMachines reports whether the vendor of a placed call posts who picked up. With a database,
+// the stored number's vendor decides; vendor, the one the session names, is used only without one.
 func (s *Service) ReportsMachines(ctx context.Context, customerID, vendor, number string) (bool, error) {
-	// The stored number's vendor placed the call, so it wins over the vendor the session names.
-	// Otherwise both detectors could act on one call.
-	if number != "" && s.store != nil {
+	// The router places every call from a number the customer holds, so the stored vendor placed
+	// it. A number the customer does not hold is an error: the vendor a session names is then
+	// only the backend's word, and trusting it could let both detectors act on one call.
+	if s.store != nil {
 		held, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, number)
-		switch {
-		case err == nil:
-			vendor = held.Vendor
-		case !errors.Is(err, store.ErrNoNumber):
+		if err != nil {
 			return false, err
 		}
+		vendor = held.Vendor
 	}
 	if vendor == "" {
 		return false, stack.Wrap(errors.New("phone: the vendor of the call is not known"))
