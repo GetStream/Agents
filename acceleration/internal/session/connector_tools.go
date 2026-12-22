@@ -468,6 +468,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		if reason != "" || err != nil {
 			return reason, err
 		}
+		toolchanges.Count(definition.Manifest, patternMiss)
 		for _, grant := range grants {
 			digests[grant.Name] = grant.SchemaDigest
 		}
@@ -569,7 +570,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 				}
 			}
 		}
-		toolchanges.Count(binding.ConnectorID, moved)
+		toolchanges.Count(definition.Manifest, moved)
 	}
 	return unavailableTool, nil
 }
@@ -736,7 +737,6 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 		}
 		grants = append(grants, core.ToolGrant{Name: name, SchemaDigest: pin})
 	}
-	toolchanges.Count(binding.ConnectorID, missed)
 	if len(missed) > 0 {
 		m.logger.Warn("a tool a pattern matches is not offered: the connection no longer lists it with the "+
 			"schema it was pinned at, validate reports it as needs_reapproval, and approving it (POST .../tools/approve) or a reconnect gives it back",

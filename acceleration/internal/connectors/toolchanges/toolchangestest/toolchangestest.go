@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 )
 
@@ -15,6 +16,13 @@ import (
 // process's, so each test reads only a connector of its own.
 func NewConnectorID() string {
 	return "changed" + strings.ToLower(rand.Text())
+}
+
+// BuiltIn is the manifest of the built-in connector id, whose MCP endpoint it writes out in full,
+// so its changed tools are counted.
+func BuiltIn(id string) core.Manifest {
+	return core.Manifest{ID: id, Endpoints: map[string]string{"mcp": "https://mcp.example.com/mcp"},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Endpoint: "mcp"}}}
 }
 
 // Held is what a new changed-tool alert holds now for connector's tools: every count so far.

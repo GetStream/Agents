@@ -578,7 +578,11 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	if !found {
 		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
 	}
-	manifest, err := s.connectionManifest(ctx, connection, connection.DefinitionRevision)
+	definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := definitionManifest(definition, connection)
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +702,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		specs = append(specs, core.ToolSpec{Name: instructions.Name, SchemaDigest: instructions.SchemaDigest})
 	}
 	changed := changedTools(specs, pins)
-	toolchanges.Count(connection.ConnectorID, changed)
+	toolchanges.Count(definition.Manifest, changed)
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
 		ToolsDigest: digest, CheckedAt: &listedAt}
 	if len(missing) > 0 {

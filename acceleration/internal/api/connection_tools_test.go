@@ -1637,6 +1637,25 @@ func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfACustomConnecto
 	s.Empty(toolchangestest.Held(s.get(id).ConnectorID))
 }
 
+// TestAValidateCountsNoChangedToolOfABuiltInWhoseServerTheConnectionPicks: the connection's
+// input names the MCP server's path, so the app could make it list any tools it likes.
+func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfABuiltInWhoseServerTheConnectionPicks() {
+	s.builtinID = toolchangestest.NewConnectorID()
+	manifest := strings.Replace(s.manifest(s.builtinID, 1, bearer.Name, ""), "mcp: "+s.provider.URL+fakeprovider.PathMCP,
+		"mcp: "+s.provider.URL+"/{path}", 1) + "inputs:\n  - name: path\n    pattern: ^[a-z]+$\n"
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {Data: []byte(manifest)}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(s.builtinID, "path", strings.TrimPrefix(fakeprovider.PathMCP, "/")), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(created.ID, map[string]string{"echo": "pinned-before-it-changed"})
+
+	validation := s.validate(created.ID)
+
+	s.Equal([]string{"echo"}, validation.ChangedTools)
+	s.Empty(toolchangestest.Held(s.builtinID))
+}
+
 // builtInConnected is a bearer connection of the app to a new built-in at the fake.
 func (s *ConnectionToolsSuite) builtInConnected() string {
 	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))

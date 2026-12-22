@@ -113,7 +113,7 @@ func (s *RefusalAlertsSuite) TestAChangedBuiltInToolIsSentToSentry() {
 	connector := toolchangestest.NewConnectorID()
 	stop := startMeteringAlerts(context.Background(), "router/test", "test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 
-	toolchanges.Count(connector, []string{"search"})
+	toolchanges.Count(toolchangestest.BuiltIn(connector), []string{"search"})
 	stop()
 
 	s.Contains(s.fingerprints(), "usage_connector_tool_changed:test:"+connector+"/search")

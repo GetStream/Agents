@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 )
@@ -21,6 +22,8 @@ import (
 type ToolChangesSuite struct {
 	suite.Suite
 	connector string
+	// builtIn is the manifest of connector, whose MCP endpoint is written out in full.
+	builtIn core.Manifest
 }
 
 func TestToolChangesSuite(t *testing.T) {
@@ -29,11 +32,12 @@ func TestToolChangesSuite(t *testing.T) {
 
 func (s *ToolChangesSuite) SetupTest() {
 	s.connector = toolchangestest.NewConnectorID()
+	s.builtIn = toolchangestest.BuiltIn(s.connector)
 }
 
 func (s *ToolChangesSuite) TestAChangedBuiltInToolIsSentAsOneWarningThatNamesItsConnectorAndTool() {
-	toolchanges.Count(s.connector, []string{"search"})
-	toolchanges.Count(s.connector, []string{"search"})
+	toolchanges.Count(s.builtIn, []string{"search"})
+	toolchanges.Count(s.builtIn, []string{"search"})
 
 	events := s.sent()
 
@@ -50,7 +54,7 @@ func (s *ToolChangesSuite) TestAChangedBuiltInToolIsSentAsOneWarningThatNamesIts
 }
 
 func (s *ToolChangesSuite) TestEachToolOfAConnectorIsItsOwnAlert() {
-	toolchanges.Count(s.connector, []string{"search", "create_page"})
+	toolchanges.Count(s.builtIn, []string{"search", "create_page"})
 
 	s.Equal(map[string]map[string]any{
 		s.connector + "/search":      {"value": 1.0, "increase": 1.0},
@@ -60,17 +64,69 @@ func (s *ToolChangesSuite) TestEachToolOfAConnectorIsItsOwnAlert() {
 
 func (s *ToolChangesSuite) TestACustomConnectorsToolIsNotCounted() {
 	custom := "custom_" + s.connector
-	toolchanges.Count(custom, []string{"search"})
+	toolchanges.Count(toolchangestest.BuiltIn(custom), []string{"search"})
 
 	s.Empty(toolchangestest.Held(custom))
+}
+
+// TestABuiltInWhoseServerTheConnectionPicksIsNotCounted: each manifest takes the host of a tool
+// source's endpoint from the connection, so the app could point it at a server that names any
+// tools it likes.
+func (s *ToolChangesSuite) TestABuiltInWhoseServerTheConnectionPicksIsNotCounted() {
+	byInput := s.builtIn
+	byInput.Endpoints = map[string]string{"mcp": "https://{host}/api/mcp"}
+	byScheme := s.builtIn
+	byScheme.SchemeEndpoints = map[string]map[string]string{"bearer": {"mcp": "https://{host}/api/mcp"}}
+	bySecondSource := s.builtIn
+	bySecondSource.Endpoints = map[string]string{"api_base": "https://api.example.com", "mcp": "https://api.example.com/{path}"}
+	bySecondSource.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: "api_base"}, {Kind: core.SourceKindMCP, Endpoint: "mcp"}}
+
+	for _, manifest := range []core.Manifest{byInput, byScheme, bySecondSource} {
+		toolchanges.Count(manifest, []string{"search"})
+	}
+
+	s.Empty(s.held(toolchanges.Alert(time.Hour), time.Now()))
+}
+
+// TestABuiltInWhoseOtherEndpointsTakeAnInputIsCounted: only the login host takes a value from
+// the connection, and the tools come from a server the manifest names.
+func (s *ToolChangesSuite) TestABuiltInWhoseOtherEndpointsTakeAnInputIsCounted() {
+	s.builtIn.Endpoints["authorize"] = "https://{login_host}/services/oauth2/authorize"
+
+	toolchanges.Count(s.builtIn, []string{"search"})
+
+	s.Equal(map[string]map[string]any{s.connector + "/search": {"value": 1.0, "increase": 1.0}},
+		s.held(toolchanges.Alert(time.Hour), time.Now()))
+}
+
+// TestANameOutsideTheMCPRuleIsNotCounted: a server could send each of these as a tool name, and
+// each would be a label of its own of any length or text.
+func (s *ToolChangesSuite) TestANameOutsideTheMCPRuleIsNotCounted() {
+	toolchanges.Count(s.builtIn, []string{"", strings.Repeat("a", 129), strings.Repeat("a", 64<<10), "search\n",
+		"\nsearch", "create page", "notion/search", "a:b", "café"})
+
+	s.Empty(s.held(toolchanges.Alert(time.Hour), time.Now()))
+}
+
+// TestANameOfEveryKindTheMCPRuleTakesIsCounted: the longest name the rule takes, and one with each
+// kind of character it takes.
+func (s *ToolChangesSuite) TestANameOfEveryKindTheMCPRuleTakesIsCounted() {
+	longest := strings.Repeat("a", 128)
+
+	toolchanges.Count(s.builtIn, []string{longest, "Get_page-2.v9"})
+
+	s.Equal(map[string]map[string]any{
+		s.connector + "/" + longest:    {"value": 1.0, "increase": 1.0},
+		s.connector + "/Get_page-2.v9": {"value": 1.0, "increase": 1.0},
+	}, s.held(toolchanges.Alert(time.Hour), time.Now()))
 }
 
 func (s *ToolChangesSuite) TestAToolIsAlertedAtMostOnceAnHour() {
 	alert := toolchanges.Alert(time.Hour)
 	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	toolchanges.Count(s.connector, []string{"search"})
+	toolchanges.Count(s.builtIn, []string{"search"})
 	first := s.held(alert, start)
-	toolchanges.Count(s.connector, []string{"search"})
+	toolchanges.Count(s.builtIn, []string{"search"})
 
 	within := s.held(alert, start.Add(59*time.Minute))
 	after := s.held(alert, start.Add(time.Hour))

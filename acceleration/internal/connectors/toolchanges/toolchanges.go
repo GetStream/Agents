@@ -3,6 +3,9 @@
 package toolchanges
 
 import (
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,16 +27,38 @@ var changed = promauto.NewCounterVec(prometheus.CounterOpts{
 		"pinned or a config granted, counted each time a session or a validate finds one",
 }, labels)
 
-// Count counts each of tools, which the provider of connectorID lists with another schema digest
-// than a connection expects. A custom connector is not counted, since its tool names come from
-// the app's own server and have no bound.
-func Count(connectorID string, tools []string) {
-	if strings.HasPrefix(connectorID, core.CustomPrefix) {
+// toolName is MCP's rule for a tool name (2025-11-25, «Tool Names»): 1 to 128 letters, digits,
+// "_", "-" and ".". A name outside it is not counted, since it could be a label of any length.
+var toolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+// Count counts each of tools as changed for the built-in connector of manifest: its provider
+// lists them with another schema digest than a connection expects. It counts nothing when the
+// app picks the server, since that server names the tools and the labels would have no bound.
+// The app picks it for a custom connector, and for a built-in whose tool source endpoint takes
+// a value from the connection.
+func Count(manifest core.Manifest, tools []string) {
+	if strings.HasPrefix(manifest.ID, core.CustomPrefix) || !fixedEndpoints(manifest) {
 		return
 	}
 	for _, tool := range tools {
-		changed.WithLabelValues(connectorID, tool).Inc()
+		if toolName.MatchString(tool) {
+			changed.WithLabelValues(manifest.ID, tool).Inc()
+		}
 	}
+}
+
+// fixedEndpoints reports whether manifest writes each tool source's endpoint out in full, for
+// every scheme. A placeholder takes a value from the connection, such as an input's host.
+func fixedEndpoints(manifest core.Manifest) bool {
+	sets := append([]map[string]string{manifest.Endpoints}, slices.Collect(maps.Values(manifest.SchemeEndpoints))...)
+	for _, source := range manifest.ToolSources {
+		for _, endpoints := range sets {
+			if strings.Contains(endpoints[source.Endpoint], "{") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Alert is the condition of a changed built-in tool: one alert per connector and tool, at most

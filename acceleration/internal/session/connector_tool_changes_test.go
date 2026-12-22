@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"strings"
 	"testing/fstest"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -92,6 +93,30 @@ func (s *AttachConnectorsSuite) TestAChangedToolOfACustomConnectorIsNotCounted()
 	s.Empty(toolchangestest.Held(s.connectorID))
 }
 
+// TestAChangedToolOfABuiltInWhoseServerTheConnectionPicksIsNotCounted: the connection's input
+// names the server, so the app could make it list any tools it likes.
+func (s *AttachConnectorsSuite) TestAChangedToolOfABuiltInWhoseServerTheConnectionPicksIsNotCounted() {
+	s.builtInAtItsInput()
+	alice := s.connection("alice", "primary")
+	named := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
+	for _, spec := range []Spec{named, patterned} {
+		_, _, _, err := s.attach(spec)
+		s.Require().NoError(err)
+	}
+	s.provider.redescribe("primary", "Says which account this is, and now something else too.")
+
+	for _, spec := range []Spec{named, patterned} {
+		_, tools, unavailable, err := s.attach(spec)
+		s.Require().NoError(err)
+		s.NotContains(names(tools), "crm__whoami", "the tool changed, so the session leaves it out")
+		s.Contains(names(tools), "crm__secret")
+		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
+	}
+
+	s.Empty(toolchangestest.Held(s.connectorID))
+}
+
 // TestAGrantedToolTheProviderDoesNotListIsNotCounted: the provider dropped gone or never had it,
 // so there is no change to review.
 func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderDoesNotListIsNotCounted() {
@@ -152,11 +177,25 @@ func (s *AttachConnectorsSuite) TestABuiltInWhoseToolsAllMatchCountsNothing() {
 }
 
 // builtIn makes the test's connector a built-in with an id of its own, since the counter of
-// changed tools is the process's and every other test counts into it too.
+// changed tools is the process's and every other test counts into it too. Its MCP endpoint is
+// the primary account's, written out in full.
 func (s *AttachConnectorsSuite) builtIn() {
+	s.seedBuiltIn(func(id string, revision int) string {
+		return strings.Replace(s.crmManifest(id, revision), "{account}", "primary", 1)
+	})
+}
+
+// builtInAtItsInput is builtIn with the MCP endpoint at the path the connection's account input
+// names, so the connection picks the server.
+func (s *AttachConnectorsSuite) builtInAtItsInput() {
+	s.seedBuiltIn(s.crmManifest)
+}
+
+// seedBuiltIn seeds the built-in that manifest gives the YAML of.
+func (s *AttachConnectorsSuite) seedBuiltIn(manifest func(id string, revision int) string) {
 	s.connectorID, s.revision = toolchangestest.NewConnectorID(), 1
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{s.connectorID + ".yaml": {
-		Data: []byte(s.crmManifest(s.connectorID, s.revision))}}))
+		Data: []byte(manifest(s.connectorID, s.revision))}}))
 	id := s.connectorID
 	s.T().Cleanup(func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(),
