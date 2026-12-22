@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
@@ -189,6 +190,27 @@ func (s *AttachConnectorsSuite) TestAnApprovalDoesNotOfferAToolThatHasNoPin() {
 
 	s.Require().NoError(err)
 	s.Equal([]string{"crm__slow", "crm__whoami"}, names(tools))
+	s.Empty(unavailable)
+}
+
+// TestAPatternMatchedEveryToolStreamApprovedIsOffered: slow and whoami are both pinned at a digest
+// the provider no longer lists, and revision 2 approves both as listed, so the session offers
+// each, not only the first one listed.
+func (s *AttachConnectorsSuite) TestAPatternMatchedEveryToolStreamApprovedIsOffered() {
+	s.builtIn()
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", staleDigest, alice, bun.In([]string{"slow", "whoami"}))
+	s.Require().NoError(err)
+	s.seedRevision(2, "    tools:\n"+s.rule(toolSlow)+s.rule(toolWhoami), "")
+
+	_, tools, unavailable, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Subset(names(tools), []string{"crm__slow", "crm__whoami"})
 	s.Empty(unavailable)
 }
 
