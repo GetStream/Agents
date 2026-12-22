@@ -208,6 +208,19 @@ func (s *ExtractSuite) TestARunThatTheRunOverlappingItRepeatsIsReadOnce() {
 	), "a repeated letter at the start of a line")
 }
 
+func (s *ExtractSuite) TestAChainOfRepeatedRunsIsOneRunInOnePass() {
+	// The page's lines are grouped once before the running heads are found, so a chain
+	// left half merged there would be matched with its duplicate still in it.
+	grouped := lines([]run{
+		onLine("V", 34, 42, 400),
+		onLine("Ve", 41.5, 50, 400),
+		onLine("Vexhollow warranty", 49.4, 160, 400),
+	})
+
+	s.Require().Len(grouped, 1)
+	s.Equal([]run{{text: "Vexhollow warranty", left: 34, right: 160, top: 410, bottom: 400, size: 12}}, grouped[0].runs)
+}
+
 func (s *ExtractSuite) TestALineWhoseRepeatedRunIsMergedStillStartsAtItsFirstGlyph() {
 	// The second item's first rect holds "- Wa"; the rect beside it starts 24 points to the
 	// right, which is past where an item counts as nested under the one above.
