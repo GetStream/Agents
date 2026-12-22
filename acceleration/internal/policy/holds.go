@@ -293,6 +293,12 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	if ttl <= 0 {
 		ttl = ReserveTTL
 	}
+	return e.reserve(owner, usageID, micros, ttl, nil)
+}
+
+// reserve is Reserve. A reservation that the shared Redis must check comes back here once it
+// has its organization's turn (reserve.go), and so is checked again with what is held then.
+func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration, turn context.Context) error {
 	organization := e.accountOf(owner)
 	decided, _ := e.decided(owner.CustomerID)
 	m := &e.money
@@ -356,14 +362,16 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	seen := seenOf(acct)
 	refused := refusal != nil || spend != nil
 	shadow := m.settings.Mode == config.LimitsShadow
-	if refused && !shadow || !holding {
+	if refused && !shadow || !holding || shared && turn == nil {
 		if previous != nil {
-			previousIn.holds[usageID] = previous
-			previousIn.count(previous, 1)
+			m.putBack(usageID, previous, previousIn, previousKey)
 		}
 		m.mu.Unlock()
 		if !known {
 			m.wake()
+		}
+		if shared && turn == nil && !refused {
+			return e.reserveInTurn(owner, usageID, micros, ttl, organization, seen, now)
 		}
 		if refused {
 			holdsRefused.WithLabelValues(reason).Inc()
@@ -400,10 +408,8 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 		e.answer(organization, owner.CustomerID, refusal, spend, reason, named, seen, now)
 	}
 	if check != nil {
-		if reason, spend := m.checkShared(check); spend != nil {
-			holdsRefused.WithLabelValues(reason).Inc()
-			_, spend = e.answer(organization, owner.CustomerID, nil, spend, reason, nil, seen, now)
-			return spend
+		if reason, spend := m.checkShared(turn, check); spend != nil {
+			return e.refuseChecked(organization, owner, reason, spend, seen, now)
 		}
 	}
 	return nil

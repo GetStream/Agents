@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/redisscript"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -51,6 +52,79 @@ func (m *money) checksShared() bool {
 	return m.settings.Holds != nil && m.settings.Mode != config.LimitsShadow
 }
 
+// turn lets one reservation of an organization at a time be checked in the shared Redis on this
+// router. The script skips this router's own fields, so the room it is sent must count every hold
+// this router admitted before it, and so must be read after the check before it answered.
+type turn struct {
+	token chan struct{}
+	users int
+}
+
+// reserveInTurn waits for the organization's turn, then reserves again with what is held then.
+// One reserveTimeout covers the wait and the check, so a queue of reservations never waits a
+// bound each.
+func (e *Enforcer) reserveInTurn(owner routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration, organization string, seen seen, now time.Time) error {
+	m := &e.money
+	ctx, cancel := context.WithTimeout(m.ctx, reserveTimeout)
+	defer cancel()
+	leave, err := m.takeTurn(ctx, organization)
+	if err != nil {
+		return e.refuseChecked(organization, owner, reasonHoldsUnchecked, m.unchecked(organization, err), seen, now)
+	}
+	defer leave()
+	return e.reserve(owner, usageID, micros, ttl, ctx)
+}
+
+// takeTurn waits until no other reservation of the organization is checked in the shared Redis
+// on this router, and answers the function that ends the turn.
+func (m *money) takeTurn(ctx context.Context, key string) (func(), error) {
+	m.mu.Lock()
+	t := m.turns[key]
+	if t == nil {
+		if m.turns == nil {
+			m.turns = map[string]*turn{}
+		}
+		t = &turn{token: make(chan struct{}, 1)}
+		m.turns[key] = t
+	}
+	t.users++
+	m.mu.Unlock()
+	leave := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if t.users--; t.users == 0 {
+			delete(m.turns, key)
+		}
+	}
+	select {
+	case t.token <- struct{}{}:
+		return func() {
+			<-t.token
+			leave()
+		}, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
+// refuseChecked answers a reservation that the shared Redis refused or could not check.
+func (e *Enforcer) refuseChecked(organization string, owner routing.Owner, reason string, spend error, seen seen, now time.Time) error {
+	holdsRefused.WithLabelValues(reason).Inc()
+	_, spend = e.answer(organization, owner.CustomerID, nil, spend, reason, nil, seen, now)
+	return spend
+}
+
+// unchecked logs, at most every logEvery per organization, why the shared Redis could not check
+// a reservation, and answers the refusal.
+func (m *money) unchecked(key string, err error) error {
+	if m.refusals.Due(key+"\x00"+reasonHoldsUnchecked, logEvery) {
+		m.enforcer.logger.Warn("could not check a reservation against the other routers' holds, so it was refused",
+			append(who(key), "error", err)...)
+	}
+	return errUnshared
+}
+
 // startCheck notes, under m.mu, that the hold of c.id waits on the shared Redis, so no flush
 // takes it meanwhile.
 func (m *money) startCheck(c sharedCheck) *sharedCheck {
@@ -64,14 +138,11 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 	return &c
 }
 
-// checkShared runs the reservation's check in the shared Redis, once a flush pass that carries
-// the same usage id has landed, so that pass cannot write an older amount over it. When Redis
-// admits it, the hold stays as counted. When Redis refuses it or does not answer within
-// reserveTimeout, the hold is given back as a refused reservation is, and the reason and the
-// refusal are returned.
-func (m *money) checkShared(c *sharedCheck) (string, error) {
-	ctx, cancel := context.WithTimeout(m.ctx, reserveTimeout)
-	defer cancel()
+// checkShared asks the shared Redis to check the reservation. It first waits for a flush pass
+// that carries the same usage id, so that pass cannot write an older amount over it. If Redis
+// admits the reservation, the hold stays. If Redis refuses it or does not answer before ctx ends,
+// the hold is given back and the reason and the refusal are returned.
+func (m *money) checkShared(ctx context.Context, c *sharedCheck) (string, error) {
 	hash := HoldKey(usage.SubjectRef{OrganizationID: limitsOrganization(c.key), Subject: usage.SubjectOrganization})
 	var written bool
 	var err error
@@ -102,13 +173,9 @@ func (m *money) checkShared(c *sharedCheck) (string, error) {
 	if err == nil && written {
 		return "", nil
 	}
-	if err != nil && m.refusals.Due(c.key+"\x00"+reasonHoldsUnchecked, logEvery) {
-		m.enforcer.logger.Warn("could not check a reservation against the other routers' holds, so it was refused",
-			append(who(c.key), "error", err)...)
-	}
 	m.giveBack(c)
 	if err != nil {
-		return reasonHoldsUnchecked, errUnshared
+		return reasonHoldsUnchecked, m.unchecked(c.key, err)
 	}
 	return reasonNoCredit, errNoBalance
 }
@@ -120,18 +187,22 @@ func (m *money) giveBack(c *sharedCheck) {
 	if acct == nil || acct.holds[c.id] != c.held || c.held.settled {
 		return
 	}
-	now := time.Now()
 	acct.count(c.held, -1)
 	delete(acct.holds, c.id)
 	if c.previous == nil {
 		delete(m.holdOf, c.id)
-		m.touch(c.key, c.id, now)
+		m.touch(c.key, c.id, time.Now())
 		return
 	}
-	c.previousIn.holds[c.id] = c.previous
-	c.previousIn.count(c.previous, 1)
-	m.holdOf[c.id] = c.previousKey
-	m.touch(c.previousKey, c.id, now)
+	m.putBack(c.id, c.previous, c.previousIn, c.previousKey)
+	m.touch(c.previousKey, c.id, time.Now())
+}
+
+// putBack counts again, under m.mu, the hold a refused reservation of id was to replace.
+func (m *money) putBack(id uuid.UUID, previous *hold, in *account, key string) {
+	in.holds[id] = previous
+	in.count(previous, 1)
+	m.holdOf[id] = key
 }
 
 // reserveShared runs reserve.lua for the hold, and says whether it was written.

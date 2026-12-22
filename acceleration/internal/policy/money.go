@@ -278,6 +278,9 @@ type money struct {
 	// that carries each id, and a check of that id waits for it.
 	checking map[uuid.UUID]int
 	flushing map[uuid.UUID]chan struct{}
+	// turns is, by organization, the reservations that wait for or hold the one check in the
+	// shared Redis this router runs for it at a time (reserve.go).
+	turns map[string]*turn
 
 	// unfunded caps aggregate billable spend across all unfunded organizations per UTC hour/day.
 	unfunded unfundedBreaker

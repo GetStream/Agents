@@ -3,6 +3,7 @@
 package policy
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,12 +73,79 @@ func checking(enforcer *Enforcer, id uuid.UUID) bool {
 	return enforcer.money.checking[id] > 0
 }
 
+// waiting is how many reservations of the organization wait for their turn on the router.
+func waiting(enforcer *Enforcer, organization string) int {
+	enforcer.money.mu.Lock()
+	defer enforcer.money.mu.Unlock()
+	t := enforcer.money.turns[organization]
+	if t == nil {
+		return 0
+	}
+	return t.users - len(t.token)
+}
+
+// firstScriptHeld holds the first script a router sends to Redis until release is closed.
+type firstScriptHeld struct {
+	roundTrips
+	taken   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *firstScriptHeld) Do(client rueidis.Client, ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
+	if name := cmd.Commands()[0]; (name == "EVALSHA" || name == "EVAL") && h.taken.CompareAndSwap(false, true) {
+		close(h.entered)
+		<-h.release
+	}
+	return client.Do(ctx, cmd)
+}
+
 func (s *PolicySuite) TestTwoRoutersRacingNeverReserveMoreThanTheBalance() {
 	const unit, units = 100_000, 10
 	a, b, _ := s.unfundedPair(units * unit)
 
 	s.EqualValues(units, s.race([]*reading{a, b}, units, unit), "the balance covers ten units, wherever they are asked")
 	s.EqualValues(units*unit, pending(a.Enforcer, s.org)+pending(b.Enforcer, s.org), "and the routers hold the ten")
+}
+
+func (s *PolicySuite) TestAReservationIsCheckedAfterTheOnesBeforeItOnItsRouter() {
+	const unit, units = 100_000, 10
+	s.usage().Trial(s.T(), s.org, units*unit)
+	_, redisA := s.redis()
+	_, redisB := s.redis()
+	held := &firstScriptHeld{entered: make(chan struct{}), release: make(chan struct{})}
+	a := s.sharer(rueidishook.WithHook(redisA, held), manualFlush)
+	b := s.sharer(redisB, manualFlush)
+	var admitted, answered atomic.Int64
+	var tries sync.WaitGroup
+	try := func() {
+		tries.Go(func() {
+			if a.Reserve(s.owner(), newID(), unit, time.Minute) == nil {
+				admitted.Add(1)
+			}
+			answered.Add(1)
+		})
+	}
+
+	try()
+	select {
+	case <-held.entered:
+	case <-time.After(reserveTimeout):
+		close(held.release)
+		s.FailNow("the first reservation sent no script")
+	}
+	for range units - 1 {
+		try()
+	}
+	// The later ones are either queued behind the first or answered, before the other router asks.
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org)+int(answered.Load()) == units-1 }, reserveTimeout, time.Millisecond)
+	if b.Reserve(s.owner(), newID(), unit, time.Minute) == nil {
+		admitted.Add(1)
+	}
+	close(held.release)
+	tries.Wait()
+
+	s.LessOrEqual(admitted.Load(), int64(units), "the first is checked against what the later ones left, wherever they reached Redis first")
 }
 
 func (s *PolicySuite) TestAnUnfundedReservationIsInRedisWhenItIsAdmitted() {
@@ -215,10 +283,10 @@ func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	// A pass takes the first amounts, and its write reaches Redis only after the renewals are asked.
 	plans, taken := a.money.planFlush(time.Now())
 	renewed := make(chan error, len(leases))
-	for _, lease := range leases {
-		go func() { renewed <- a.Reserve(s.owner(), lease, 400_000, time.Minute) }()
-		s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
-	}
+	go func() { renewed <- a.Reserve(s.owner(), leases[0], 400_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, leases[0]) }, time.Second, time.Millisecond)
+	go func() { renewed <- a.Reserve(s.owner(), leases[1], 400_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
 	time.Sleep(50 * time.Millisecond)
 	s.Empty(renewed, "the renewals wait for the pass")
 
@@ -258,25 +326,38 @@ func (s *PolicySuite) TestARenewalWaitingOnAPassThatNeverLandsIsRefusedInTime() 
 	s.EqualValues(100_000, pending(a.Enforcer, s.org), "the first is kept")
 }
 
-func (s *PolicySuite) TestAReservationSettledOrReleasedWhileRedisRefusesItIsLeftAsItWas() {
+func (s *PolicySuite) TestAReservationSettledWhileRedisRefusesItKeepsItsCost() {
 	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
 	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
-	settled, released := newID(), newID()
+	id := newID()
 	proxyA.held.Store(true)
-	answers := make(chan error, 2)
-	for _, id := range []uuid.UUID{settled, released} {
-		go func() { answers <- a.Reserve(s.owner(), id, 500_000, time.Minute) }()
-		s.eventually(func() bool { return checking(a.Enforcer, id) }, time.Second, time.Millisecond)
-	}
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(s.owner(), id, 500_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, id) }, time.Second, time.Millisecond)
 
-	a.Settle(s.owner(), settled, 300_000)
-	a.Release(released)
+	a.Settle(s.owner(), id, 300_000)
 	proxyA.held.Store(false)
 
-	for range 2 {
-		s.ErrorIs(<-answers, ErrNoCredits, "the other router's 0.60 leaves 0.40")
-	}
-	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the settled cost stays, and the released hold stays gone")
+	s.ErrorIs(<-answered, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the settled cost stays")
+	s.consistent(a.Enforcer, s.org)
+}
+
+func (s *PolicySuite) TestAReservationReleasedWhileRedisRefusesItStaysGone() {
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	proxyA.held.Store(true)
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(s.owner(), lease, 500_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+
+	a.Release(lease)
+	proxyA.held.Store(false)
+
+	s.ErrorIs(<-answered, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	s.Zero(pending(a.Enforcer, s.org), "the refusal does not bring back the first hold the release let go of")
 	s.consistent(a.Enforcer, s.org)
 }
 
