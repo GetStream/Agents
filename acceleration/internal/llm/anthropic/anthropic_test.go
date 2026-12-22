@@ -249,12 +249,26 @@ func (s *AnthropicSuite) TestXhighGoesOutOnSonnet55() {
 
 func (s *AnthropicSuite) TestEffortLevelsFollowTheModel() {
 	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-opus-5-5"))
+	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-opus-5-6"))
 	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-fable-5-2"))
 	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, efforts("claude-opus-4-7-20260416"))
 	s.Equal([]string{"low", "medium", "high", "max"}, efforts("claude-sonnet-4-6"))
 	s.Equal([]string{"low", "medium", "high"}, efforts("claude-opus-4-5-20251101"))
 	s.Equal([]string{"low", "medium", "high"}, efforts("claude-haiku-4-5"))
 	s.Nil(efforts("gpt-5"))
+}
+
+// Opus 5.6 takes the same effort ladder, unforced tool choices, schema and cache lifetimes as
+// Opus 5.5, and reads images.
+func (s *AnthropicSuite) TestClaudeOpus56Capabilities() {
+	capabilities := s.provider(Options{Model: "claude-opus-5-6"}).Capabilities()
+
+	s.Equal([]string{"low", "medium", "high", "xhigh", "max"}, capabilities.ReasoningEfforts)
+	s.Equal("high", capabilities.DefaultEffort)
+	s.Equal([]string{"auto", "none"}, capabilities.ToolChoices)
+	s.True(capabilities.JSONSchema)
+	s.Equal([]string{llm.ModalityImage}, capabilities.InputModalities)
+	s.Equal([]time.Duration{5 * time.Minute, time.Hour}, capabilities.CacheTTLs)
 }
 
 // The models Anthropic answers tool_choice any or tool with a 400, checked live, dated or not.
@@ -812,13 +826,18 @@ func (s *AnthropicSuite) TestARefusalEndsTheResponseAsFiltered() {
 }
 
 func (s *AnthropicSuite) TestAnAnswerThatMissedItsSchemaEndsTheResponseIncomplete() {
-	s.answerWith(http.StatusOK, stream(textBlock(0, `{"city": "Par`), stop("schema_enforcement_failed", 8)))
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		s.Run(model, func() {
+			s.SetupTest()
+			s.answerWith(http.StatusOK, stream(textBlock(0, `{"city": "Par`), stop("schema_enforcement_failed", 8)))
 
-	response, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-6"}), llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "weather in Paris as JSON"}}})
-	s.Require().NoError(err)
+			response, err := s.collect(s.provider(Options{Model: model}), llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "weather in Paris as JSON"}}})
+			s.Require().NoError(err)
 
-	s.Equal(llm.StatusIncomplete, response.Status)
-	s.Equal(llm.ReasonSchemaFailed, response.IncompleteReason)
+			s.Equal(llm.StatusIncomplete, response.Status)
+			s.Equal(llm.ReasonSchemaFailed, response.IncompleteReason)
+		})
+	}
 }
 
 func (s *AnthropicSuite) TestARejectedRequestFailsCreateWithAnthropicsReason() {

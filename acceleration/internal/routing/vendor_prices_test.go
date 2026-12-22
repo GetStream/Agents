@@ -171,6 +171,21 @@ func (s *RoutingSuite) TestGrokAndHaikuLongPromptsArePricedAtTheirTiers() {
 		"over 100,000 tokens is billed at five times the rates")
 }
 
+// Claude Opus 5.6 is billed at Opus 5.5's rates: $4 a million input tokens, $0.20 cached,
+// $20 output, five-minute cache writes at 125% of input and one-hour writes at twice input.
+func (s *RoutingSuite) TestClaudeOpus56IsPricedAtItsPublishedRates() {
+	opus, list := s.builtIn(LLM, "anthropic/claude-opus-5-6")
+
+	used := Stat{Usage: Usage{InputTokens: 2_000_000, CachedInputTokens: 1_000_000, OutputTokens: 1_000_000}}
+	s.EqualValues(24_200_000, vendorCost(list, LLM, opus, used),
+		"1M fresh at $4, 1M cached at $0.20 and 1M output at $20")
+
+	written := Stat{Usage: Usage{InputTokens: 1_000_000}, Meters: pricing.Quantities{pricing.CacheWriteInputTokens: 1_000_000}}
+	s.EqualValues(5_000_000, vendorCost(list, LLM, opus, written), "five-minute cache writes at 125% of input")
+	kept := Stat{Usage: Usage{InputTokens: 1_000_000}, Meters: pricing.Quantities{pricing.CacheWrite1hInputTokens: 1_000_000}}
+	s.EqualValues(8_000_000, vendorCost(list, LLM, opus, kept), "one-hour cache writes at twice input")
+}
+
 // decisionAnswer is one answer from a decision model and the cost OpenRouter returned with
 // it, in millionths of a dollar. Output tokens are reported and never billed.
 type decisionAnswer struct {

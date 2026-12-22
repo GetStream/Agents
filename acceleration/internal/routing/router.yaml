@@ -3865,11 +3865,12 @@ llm:
         trains_on_data: "no"
         retention: 30d
 
-    # Claude Opus 5.6, released 21 December 2026: Anthropic's pick for most work, at Opus
-    # 5.5's price. It has no Artificial Analysis numbers here yet. The provider sends no
-    # effort, so it thinks at the medium effort it defaults to. Thinking is adaptive and
-    # cannot be switched off, and it counts against max_output_tokens. Forced tool use is a
-    # 400 on this model, so the provider refuses tool_choice required before it goes out.
+    # Claude Opus 5.6, released 21 December 2026: Opus 5.5's successor, and Anthropic's pick
+    # for most work at Opus 5.5's price. It has no Artificial Analysis numbers here yet. The
+    # provider sends no effort, so it thinks at the medium effort it defaults to. Thinking is
+    # adaptive and cannot be switched off, and it counts against max_output_tokens. Forced tool
+    # use is a 400 on this model, so the provider refuses tool_choice required before it goes
+    # out.
     #
     # Cache reads are 5% of input, and five-minute cache writes 125%, flat across the 1M
     # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
