@@ -114,6 +114,18 @@ func (s *TierPlanSuite) TestListOrderAndAZeroThatMeansNoLimitAreNoDifference() {
 	s.Equal([]string{"openai/model-a", "openai/model-b"}, file.Limits.AllowedModels)
 }
 
+func (s *TierPlanSuite) TestTheOrderOfCountriesIsIgnoredOnEveryChannel() {
+	limits := usage.Limits{Channels: map[string]usage.ChannelLimits{
+		"sms":   {Countries: []string{"NL", "IT"}},
+		"voice": {Countries: []string{"FR", "DE"}, Concurrent: ptr(2)},
+	}}
+
+	s.Equal(usage.Limits{Channels: map[string]usage.ChannelLimits{
+		"sms":   {Countries: []string{"IT", "NL"}},
+		"voice": {Countries: []string{"DE", "FR"}, Concurrent: ptr(2)},
+	}}, compared(limits))
+}
+
 func (s *TierPlanSuite) TestASettingThatChangesWhatIsAllowedStillDiffers() {
 	file := usage.Tier{Name: "tier-a", FailMode: usage.FailOpen, Limits: usage.Limits{
 		Channels:      map[string]usage.ChannelLimits{"sms": {Countries: []string{"NL", "IT"}}},

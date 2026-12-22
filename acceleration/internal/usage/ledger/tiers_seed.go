@@ -212,14 +212,12 @@ func compared(limits usage.Limits) usage.Limits {
 		limits.SpendHardLimit = &usage.SpendHardLimit{DailyMicros: unlessZero(spend.DailyMicros), MonthlyMicros: unlessZero(spend.MonthlyMicros)}
 	}
 	limits.AllowedModels = slices.Sorted(slices.Values(limits.AllowedModels))
-	if limits.Channels != nil {
-		channels := make(map[string]usage.ChannelLimits, len(limits.Channels))
-		for name, channel := range limits.Channels {
-			channel.Countries = slices.Sorted(slices.Values(channel.Countries))
-			channels[name] = channel
-		}
-		limits.Channels = channels
+	channels := make(map[string]usage.ChannelLimits, len(limits.Channels))
+	for name, channel := range limits.Channels {
+		channel.Countries = slices.Sorted(slices.Values(channel.Countries))
+		channels[name] = channel
 	}
+	limits.Channels = channels
 	return limits.Compact()
 }
 
