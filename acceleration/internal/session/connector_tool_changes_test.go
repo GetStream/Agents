@@ -204,9 +204,7 @@ func (s *AttachConnectorsSuite) TestAnHTTPToolTheManifestWritesIsNotCountedWhenI
 		_, _, _, err := s.attach(spec)
 		s.Require().NoError(err)
 	}
-	_, err := s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "postit")
-	s.Require().NoError(err)
+	s.stalePins(alice, "postit")
 	s.provider.redescribe("primary", changedWhoami)
 
 	for _, spec := range []Spec{named, patterned} {

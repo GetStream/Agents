@@ -202,9 +202,7 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedEveryToolStreamApprovedIsOffe
 	spec := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
 	_, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
-	_, err = s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", staleDigest, alice, bun.In([]string{"echo", "slow", "whoami"}))
-	s.Require().NoError(err)
+	s.stalePins(alice, "echo", "slow", "whoami")
 	s.seedRevision(2, "    tools:\n"+s.rule(toolEcho)+s.rule(toolSlow)+s.rule(toolWhoami), "")
 
 	_, tools, unavailable, err := s.attach(spec)
@@ -230,9 +228,7 @@ func (s *AttachConnectorsSuite) TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPTool
 		_, _, _, err := s.attach(spec)
 		s.Require().NoError(err)
 	}
-	_, err := s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "postit")
-	s.Require().NoError(err)
+	s.stalePins(alice, "postit")
 	s.provider.redescribe("primary", changedWhoami)
 	changed := *toolWhoami
 	changed.Description = changedWhoami
@@ -304,9 +300,7 @@ func (s *AttachConnectorsSuite) whoamiOfferedAfterApproving(httpFirst, patterned
 	spec := s.spec(s.config(config), "alice", map[string]string{"crm": alice})
 	_, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
-	_, err = s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "whoami")
-	s.Require().NoError(err)
+	s.stalePins(alice, "whoami")
 	s.seedRevision(2, s.approving(toolWhoami.Description), "")
 
 	_, tools, _, err := s.attach(spec)
@@ -335,6 +329,14 @@ func (s *AttachConnectorsSuite) builtInListingWhoamiTwice(httpFirst bool) {
 		}
 		return manifest + overHTTP
 	})
+}
+
+// stalePins pins the connection's tools at a digest no tool has, as if the provider had changed
+// them since the pin was made.
+func (s *AttachConnectorsSuite) stalePins(connection string, tools ...string) {
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", staleDigest, connection, bun.In(tools))
+	s.Require().NoError(err)
 }
 
 // listedOverHTTP is the tool called name as the http source of revision 1 of the test's built-in
@@ -416,9 +418,7 @@ func (s *AttachConnectorsSuite) TestTheWarningNamesEveryLeftOutTool() {
 		_, _, _, err := s.attach(spec)
 		s.Require().NoError(err)
 	}
-	_, err := s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = ?", staleDigest, alice, "slow")
-	s.Require().NoError(err)
+	s.stalePins(alice, "slow")
 	changed := *toolWhoami
 	changed.Description = changedWhoamiWithID
 	s.provider.redescribe("primary", changed.Description)

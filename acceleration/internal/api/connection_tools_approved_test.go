@@ -26,7 +26,7 @@ func (s *ConnectionToolsSuite) TestAValidateReportsNoChangedToolStreamApprovedAs
 	id := s.builtInConnected()
 	s.validate(id)
 	listed := s.listedDigests(id)
-	s.pin(id, map[string]string{"fail": "pinned-before-it-changed", "echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"fail": pinnedBefore, "echo": pinnedBefore})
 	s.seedApproval(2, "", "    tools:\n      - name: echo\n        approved_digests: ["+listed["echo"]+"]\n")
 
 	validation := s.validate(id)
@@ -50,7 +50,7 @@ func (s *ConnectionToolsSuite) TestAValidateApprovesEveryListedToolStreamApprove
 	pins := map[string]string{}
 	rules := "    tools:\n"
 	for name, digest := range listed {
-		pins[name] = "pinned-before-it-changed"
+		pins[name] = pinnedBefore
 		rules += "      - name: " + name + "\n        approved_digests: [" + digest + "]\n"
 	}
 	s.pin(id, pins)
@@ -86,7 +86,7 @@ func (s *ConnectionToolsSuite) TestAValidateMasksTheConnectionsCapturedValueBefo
 		Description: strings.Replace(echo.Description, "Returns", "{metadata.user_id}", 1), InputSchema: echo.InputSchema})
 	s.Require().NoError(err)
 	s.NotEqual(masked, echo.SchemaDigest, "GET .../tools shows the digest with the id, not the one Stream approves")
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.seedApproval(2, capture, "    masked_captures: [user_id]\n    tools:\n      - name: echo\n        approved_digests: ["+masked+"]\n")
 
 	validation := s.validate(id)
@@ -118,7 +118,7 @@ func (s *ConnectionToolsSuite) TestAValidateReportsAnHTTPToolWhoseNameALaterRevi
 		approving[tool.Name] = digest
 	}
 	s.Require().Contains(approving, "read_thing")
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed", "read_thing": "pinned-by-an-older-router"})
+	s.pin(id, map[string]string{"echo": pinnedBefore, "read_thing": "pinned-by-an-older-router"})
 	s.seedApproval(2, "", "    tools:\n      - name: echo\n        approved_digests: ["+approving["echo"]+"]\n"+
 		"      - name: read_thing\n        approved_digests: ["+approving["read_thing"]+"]\n")
 
@@ -147,7 +147,7 @@ func (s *ConnectionToolsSuite) TestAValidateApprovesAnMCPToolThatAnHTTPSourceLis
 func (s *ConnectionToolsSuite) TestAValidateReportsAnMCPToolThatTwoSourcesListWhenNothingIsApproved() {
 	for _, order := range []string{mcpFirst, httpFirst} {
 		id, _ := s.connectedToTwoSourcesListingEcho(order)
-		s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+		s.pin(id, map[string]string{"echo": pinnedBefore})
 
 		validation := s.validate(id)
 
@@ -158,8 +158,10 @@ func (s *ConnectionToolsSuite) TestAValidateReportsAnMCPToolThatTwoSourcesListWh
 
 // The orders of the two sources in the manifest of the tests above.
 const (
-	mcpFirst  = "the mcp source first"
-	httpFirst = "the http source first"
+	// pinnedBefore is a digest that no tool has.
+	pinnedBefore = "pinned-before-it-changed"
+	mcpFirst     = "the mcp source first"
+	httpFirst    = "the http source first"
 	// echoOverHTTP is the description of echo in the http source, which the provider's echo does not have.
 	echoOverHTTP = "Echoes over http."
 )
@@ -168,7 +170,7 @@ const (
 // at a digest neither lists, has revision 2 approve the mcp source's echo as listed, and validates.
 func (s *ConnectionToolsSuite) validateAfterApproving(order string) ConnectionValidation {
 	id, mcpEcho := s.connectedToTwoSourcesListingEcho(order)
-	s.pin(id, map[string]string{"echo": "pinned-before-it-changed"})
+	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.seedApproval(2, "", "    tools:\n      - name: echo\n        approved_digests: ["+mcpEcho+"]\n")
 	return s.validate(id)
 }
