@@ -108,8 +108,7 @@ func (a *Agent) knowledgeAnswer(ctx context.Context, turnID, query string) (stri
 	case len(found) == 0:
 		// The answer for finding nothing has the model search again with other words, which
 		// is wrong when the words did match and only the screen refused what they found.
-		return note + " Nothing else matched. Say you could not find this in the knowledge base " +
-			"rather than guessing.", nil
+		return note + " Say you could not find this in the knowledge base rather than guessing.", nil
 	}
 	return knowledge.Prompt(found) + "\n\n" + note, nil
 }
