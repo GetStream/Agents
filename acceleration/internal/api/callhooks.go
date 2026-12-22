@@ -590,12 +590,12 @@ func extractPhoneCaller(event callEvent) phoneCaller {
 	return phoneCaller{}
 }
 
-// phoneJoinedOrLeft starts the leg of a phone that joined a call, which is when a placed call
-// or a transfer was answered, and ends and bills the leg of one that left. Anybody else coming
-// and going, as every participant of every video call in the app does, changes no leg, but a
-// call after a transfer ends soon after they leave if only one phone is still in it. It
-// reports false when the join or leave could not be recorded, which loses the leg's minutes
-// unless Stream delivers it again.
+// phoneJoinedOrLeft starts the leg of a phone that joined a call, which means that a placed call
+// or a transfer was answered. It ends and bills the leg of a phone that left. Anybody else, such
+// as a participant of a video call in the app, changes no leg when they join or leave. Their leave
+// can still end a call after a transfer if only one phone is in it. The function returns false
+// when it could not record the join or leave. The leg's minutes are then lost, unless Stream
+// delivers the event again.
 func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType string, event callEvent) bool {
 	if s.phone == nil || event.Participant == nil {
 		return true
