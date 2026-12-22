@@ -232,6 +232,11 @@ func (s *SlackSuite) TestASubsetWithoutReactionsWriteCutsTheReactionTool() {
 		"slack_send_message_draft"}, s.offered(append(subset, "reactions:write"), s.manifest.Scopes.List))
 }
 
+// A subset of reactions:write alone keeps the reaction tool: it needs no other scope.
+func (s *SlackSuite) TestASubsetOfReactionsWriteAloneKeepsTheReactionTool() {
+	s.Equal([]string{"slack_add_reaction", "slack_send_message_draft"}, s.offered([]string{"reactions:write"}, nil))
+}
+
 // A grant that lacks reactions:write cuts the reaction tool even when the app's subset asks for it.
 func (s *SlackSuite) TestAGrantWithoutReactionsWriteCutsTheReactionTool() {
 	subset := []string{"chat:write", "reactions:write"}
