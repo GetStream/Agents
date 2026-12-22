@@ -90,6 +90,15 @@ func (s *RedactSuite) TestADateRightAfterACardIsItsExpiryWithoutTheWord() {
 	s.Equal("card [card number removed] [expiry removed]", Redact("card 4111 1111 1111 1111 09/29"))
 }
 
+func (s *RedactSuite) TestAnExpiryWhoseMonthWouldMakeACardWithTheCardStaysWhole() {
+	s.Equal("[card number removed] [expiry removed]", Redact("4111 1111 1111 1111 10/29"))
+	s.Equal("[card number removed]-[expiry removed]", Redact("4111-1111-1111-1111-10/29"))
+}
+
+func (s *RedactSuite) TestAnExpiryWhoseYearWouldMakeACardWithTheCardStaysWhole() {
+	s.Equal("exp [expiry removed] [card number removed]", Redact("exp 10/2028 4111 1111 1111 1111"))
+}
+
 func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheDigits() {
 	s.Equal("cvv [code removed]", Redact("cvv 123"))
 	s.Equal("CVV2: [code removed]", Redact("CVV2: 4321"))
@@ -138,8 +147,12 @@ func (s *RedactSuite) TestADateFarFromTheCardInTheSameMessageStays() {
 }
 
 func (s *RedactSuite) TestADateJustBeforeTheReachOfAnExpiryWordStays() {
-	said := "Our delivery is 09/29, as I told you last week; it expires soon"
+	said := "Our delivery is 09/29, as I said earlier; it expires soon"
 	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestADateJustInsideTheReachBeforeAnExpiryWordIsTheExpiry() {
+	s.Equal("Our card is [expiry removed], as I said before; it expires soon", Redact("Our card is 09/29, as I said before; it expires soon"))
 }
 
 func (s *RedactSuite) TestAnExpiryWordBeforeACardStillTakesTheDateBesideIt() {
@@ -160,6 +173,10 @@ func (s *RedactSuite) TestALongRunOfExpiriesIsReadInBoundedWork() {
 	allocs := testing.AllocsPerRun(1, func() { Redact(said) })
 
 	s.Less(allocs, 100000.0, "looking for the card or the word again for each date grows with the square of the dates")
+}
+
+func (s *RedactSuite) TestACardBetweenTwoSlashesThatAreNoDatesIsRemovedWhole() {
+	s.Equal("ref 2/[card number removed]/3", Redact("ref 2/4111 1111 1111 1111/3"))
 }
 
 func (s *RedactSuite) TestTextWithoutCardDataIsUnchanged() {
