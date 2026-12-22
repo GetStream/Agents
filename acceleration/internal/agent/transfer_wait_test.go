@@ -865,6 +865,30 @@ func (s *AgentSuite) TestANativeModelIsNotToldTheResultWhileTheCallerTalksOrWait
 	})
 }
 
+func (s *AgentSuite) TestANativeToolUpdateWaitsWhileTheCallerTalksOrWaits() {
+	s.onFakeClock(func() {
+		model := s.ringsNative()
+		updates := func() int {
+			time.Sleep(time.Second)
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			return len(s.agent.toolUpdates)
+		}
+		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
+		s.Zero(updates())
+		s.agent.mu.Lock()
+		s.agent.toolUpdates = map[string]toolUpdate{"call-1": {text: "still ringing"}}
+		s.agent.mu.Unlock()
+		s.Equal(1, updates(), "the update was said over the caller")
+
+		model.emitter.Send(sts.SpeechStopped{Participant: alice, At: time.Now()})
+		s.Equal(1, updates(), "the update was said before the caller was answered")
+
+		model.replies()
+		s.Zero(updates(), "the update was never said")
+	})
+}
+
 func (s *AgentSuite) TestANativeAgentClosedBeforeTheResultIsToldPromptsNothing() {
 	s.onFakeClock(func() {
 		model := s.ringsNative()

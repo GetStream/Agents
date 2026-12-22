@@ -314,6 +314,41 @@ func (s *AgentSuite) TestNativeDelegationKeepsTalkingAndDeliversTheResultWhenIdl
 	s.Equal(1, countOf[Delegated](s.reported()), "a duplicated tool call must not restart the task")
 }
 
+func (s *AgentSuite) TestFinishedWorkIsNotToldToANativeCallerWhoTalksOrWaits() {
+	peer := s.joinNativeDelegating()
+	_, err := s.agent.RespondTo(s.ctx, "What is my booking total?", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"delegate_skill","arguments":"{\"skill\":\"think\",\"prompt\":\"Work out the booking total\"}"}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"ack"}}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"ack","status":"completed"}}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return s.agent.nativeListening && !s.agent.generating && s.agent.pendingTools == 0
+	}, "the caller was never heard")
+	s.eventually(func() bool { return len(s.subagent.requests()) == 1 }, "the work never started")
+	request := s.subagent.requests()[0]
+	s.subagent.writes(request.ID, "The total is 42 dollars.")
+	s.subagent.finishes(request.ID)
+	s.eventually(func() bool { return s.agent.harness.Pending() }, "the work never finished")
+
+	s.agent.followUp()
+	s.True(s.agent.harness.Pending(), "the model was made to speak over the caller")
+
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped"}`)
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return !s.agent.waitingSince.IsZero()
+	}, "the caller never stopped")
+	s.agent.followUp()
+	s.True(s.agent.harness.Pending(), "the model was prompted before it answered the caller")
+}
+
 func (s *AgentSuite) TestWorkANativeModelHandsOverInATurnAScheduledTaskFiredIsAskedAsScheduled() {
 	// A scheduled turn is the customer's spend, and so is the work the model hands over
 	// for it, until the caller is next heard.
