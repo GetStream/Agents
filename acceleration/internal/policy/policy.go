@@ -200,6 +200,8 @@ func (s Settings) withDefaults() Settings {
 	if s.FundedFlushMaxLag <= 0 {
 		s.FundedFlushMaxLag = defaultFundedFlushMaxLag
 	}
+	// Why: a funded organization must never be refused before an unfunded one.
+	s.FundedFlushMaxLag = max(s.FundedFlushMaxLag, s.FlushMaxLag)
 	if s.Now == nil {
 		s.Now = time.Now
 	}

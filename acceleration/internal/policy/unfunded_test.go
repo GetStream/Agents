@@ -252,3 +252,9 @@ func (s *UnfundedSuite) TestLimitsOffDisablesTheUnfundedCircuitBreaker() {
 	s.Require().NoError(err)
 	s.NoError(admitted.Spend)
 }
+
+func (s *UnfundedSuite) TestAFundedLagShorterThanTheUnfundedLagIsRaisedToIt() {
+	settings := Settings{FlushMaxLag: time.Minute, FundedFlushMaxLag: time.Second}.withDefaults()
+
+	s.Equal(time.Minute, settings.FundedFlushMaxLag)
+}
