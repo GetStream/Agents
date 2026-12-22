@@ -544,6 +544,7 @@ func (s *Server) deleteConnection(ctx context.Context, request *deleteConnection
 		HadGrant: len(connection.CredentialsSealed) > 0 || held.Credentials.Scheme != "",
 	}, core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, held.Credentials)})
 	s.revokeAtProvider(ctx, connection, held, "connection_delete")
+	s.dropUsedConsents(ctx, connection)
 	return nil, nil
 }
 

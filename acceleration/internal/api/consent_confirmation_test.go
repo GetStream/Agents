@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -357,6 +358,86 @@ func (s *ChatLoginsSuite) TestAHeldGrantWhoseConnectionIsDeletedDuringTheConfirm
 	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "the held grant is revoked once")
 }
 
+// A confirmation that comes after the consent expired deletes it at once, and revokes the grant it held.
+func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredRevokesTheHeldGrant() {
+	_, events, asked, code := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	id := asked["authorization_id"].(string)
+	s.expireConsent(id)
+	before := len(s.provider.Revoked())
+
+	s.Equal(refusedConfirmation, s.confirm(events, id, code))
+
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
+}
+
+// Deleting the connection revokes the grant that one of its consents held for its user, and deletes that consent.
+func (s *ChatLoginsSuite) TestDeletingAConnectionRevokesTheGrantItsConsentHeld() {
+	_, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	connection := asked["connection_id"].(string)
+	before := len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
+
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "only the held grant: the connection stored none")
+	s.Zero(s.attemptsOn(connection))
+}
+
+// The hourly prune revokes the grant that an expired consent held, then deletes the consent.
+func (s *ChatLoginsSuite) TestThePruneRevokesTheGrantAnExpiredConsentHeld() {
+	_, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	s.expireConsent(asked["authorization_id"].(string))
+	before := len(s.provider.Revoked())
+
+	_, err := s.router.PruneExpiredConsents(context.Background())
+
+	s.Require().NoError(err)
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:])
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
+}
+
+// The provider refuses the revoke, and the prune deletes the consent all the same.
+func (s *ChatLoginsSuite) TestThePruneDeletesAnExpiredConsentWhoseRevokeFails() {
+	_, _, asked, _ := s.heldAtARevokingConnector("/no-revoke-here")
+	s.expireConsent(asked["authorization_id"].(string))
+
+	_, err := s.router.PruneExpiredConsents(context.Background())
+
+	s.Require().NoError(err)
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
+}
+
+// A consent that connected at its callback holds no grant, so the prune deletes it with no call to the provider.
+func (s *ChatLoginsSuite) TestThePruneDeletesAnExpiredConsentThatHoldsNoGrantWithoutARevoke() {
+	s.confirmingConsents(false)
+	_, _, asked := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
+	s.Equal(consentConnected, s.finishedElsewhere(asked).Query().Get("status"))
+	s.expireConsent(asked["authorization_id"].(string))
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	_, err := s.router.PruneExpiredConsents(context.Background())
+
+	s.Require().NoError(err)
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Zero(s.attemptsOn(asked["connection_id"].(string)))
+}
+
+// More expired consents than the prune reads at once are all deleted, and so are the ones no callback used.
+func (s *ChatLoginsSuite) TestThePruneDeletesMoreExpiredConsentsThanItReadsAtOnce() {
+	connector, _ := s.connector()
+	connection := s.userConnection(s.client, connector, oauth2code.Name)
+	for i := range consentPruneBatch + 1 {
+		s.storeExpiredConsent(connection, fmt.Sprintf("used-%d", i), true)
+	}
+	s.storeExpiredConsent(connection, "unused", false)
+
+	_, err := s.router.PruneExpiredConsents(context.Background())
+
+	s.Require().NoError(err)
+	s.Zero(s.attemptsOn(connection))
+}
+
 // These tests expect the same results as the existing tests of the same consents, now with the setting on.
 
 func (s *ChatLoginsSuite) TestWithConfirmationOnAChatLoginReturningToAnHTTPSPageConnectsAtTheCallback() {
@@ -443,6 +524,20 @@ func (s *RouterSuite) expireConsent(id string) {
 	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		"UPDATE connector_authorization_attempts SET expires_at = now() - interval '1 second' WHERE id = ?", id)
 	s.Require().NoError(err)
+}
+
+// storeExpiredConsent stores an expired consent on connection under state, used by a callback when used. Its blob
+// does not open, as a consent sealed under a key the router no longer has.
+func (s *ChatLoginsSuite) storeExpiredConsent(connection, state string, used bool) {
+	attempt := &store.ConnectorAuthorizationAttempt{ID: store.NewID(), CustomerID: s.customerID(), ConnectionID: connection,
+		Kind: store.AttemptConsent, StateHash: store.AuthorizationStateHash(state + connection), AttemptSealed: []byte("sealed"),
+		KEKVersion: 1, ExpiresAt: time.Now().Add(time.Minute)}
+	s.Require().NoError(s.store.ConnectorAuthorizationAttempts.Insert(context.Background(), attempt))
+	if used {
+		_, err := s.store.ConnectorAuthorizationAttempts.Consume(context.Background(), state+connection)
+		s.Require().NoError(err)
+	}
+	s.expireConsent(attempt.ID)
 }
 
 // confirmingConsents gives the test an app of its own, and sets require_consent_confirmation to confirm.

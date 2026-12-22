@@ -568,9 +568,7 @@ func (s *AuthorizationsSuite) TestAnExpiredConsentIsRefused() {
 	alice := s.browser()
 	started := s.start(id)
 	callback := s.consent(alice.handOff(started))
-	_, err := s.store.GlobalDB().ExecContext(context.Background(),
-		"UPDATE connector_authorization_attempts SET expires_at = now() - interval '1 second' WHERE id = ?", started.ID)
-	s.Require().NoError(err)
+	s.expireConsent(started.ID)
 
 	expired := alice.finish(callback)
 
