@@ -439,6 +439,9 @@ func (h queryHook) BeforeQuery(ctx context.Context, event *bun.QueryEvent) conte
 
 func (h queryHook) AfterQuery(context.Context, *bun.QueryEvent) {}
 
+// planTierSyncPrefix is what every error of the dry run starts with.
+const planTierSyncPrefix = "ledger: plan tier sync: "
+
 // failAuditSelect makes the select of the seed_tier audits fail with a cancelled context, and no other query.
 func failAuditSelect(ctx context.Context, event *bun.QueryEvent) context.Context {
 	if !strings.HasPrefix(event.Query, "SELECT") || !strings.Contains(event.Query, "manage_audit") {
@@ -462,7 +465,7 @@ func (s *LedgerSuite) TestAFailedReadOfTheSeedAuditsStopsTheSyncAndNamesTheCause
 	s.Equal(ledger.TierSync{}, synced)
 	s.Equal(row, s.tierRow("tier-a"), "nothing is written")
 	planned, err := opened.PlanTierSync(s.ctx, changed)
-	s.Require().ErrorContains(err, "ledger: plan tier sync: ")
+	s.Require().ErrorContains(err, planTierSyncPrefix)
 	s.Require().ErrorIs(err, context.Canceled)
 	s.Equal(ledger.TierSync{}, planned)
 }
@@ -475,7 +478,7 @@ func (s *LedgerSuite) TestADryRunThatCannotBeginNamesTheStep() {
 
 	planned, err := opened.PlanTierSync(s.ctx, changedDevTiers(file))
 
-	s.Require().ErrorContains(err, "ledger: plan tier sync: ")
+	s.Require().ErrorContains(err, planTierSyncPrefix)
 	s.Equal(ledger.TierSync{}, planned)
 }
 
@@ -491,7 +494,7 @@ func (s *LedgerSuite) TestADryRunThatCannotCommitNamesTheStep() {
 
 	planned, err := opened.PlanTierSync(ctx, changedDevTiers(file))
 
-	s.Require().ErrorContains(err, "ledger: plan tier sync: ")
+	s.Require().ErrorContains(err, planTierSyncPrefix)
 	s.Equal(ledger.TierSync{}, planned)
 }
 
