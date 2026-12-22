@@ -363,3 +363,26 @@ func (s *SessionSuite) TestAHangUpVerdictCutsTheReplyStillBeingWritten() {
 		return false
 	}, 8*testTimeout, 5*time.Millisecond, "the reply to the greeting was spoken after the hang-up")
 }
+
+// The flow controller rules on a turn seconds after its words were said: the greeting's end
+// counts from the words, so a late ruling does not wait the quiet out again.
+func (s *SessionSuite) TestTheEndOfAGreetingCountsFromItsWordsNotFromALateRuling() {
+	s.shortens(&machineReplyWait, 2*testTimeout)
+	s.shortens(&greetingQuiet, 20*testTimeout)
+	s.flowGated = newGatedLLM()
+	created := s.readsWhoPicksUp(machineMessage, "machine")
+
+	s.callerSays(greeting)
+	select {
+	case <-s.flowGated.entered:
+	case <-time.After(settleFor):
+		s.FailNow("the flow controller was never asked")
+	}
+	never(s.T(), func() bool { return len(s.who.questions()) > 0 }, greetingQuiet, 5*time.Millisecond,
+		"the model was asked before the turn was ruled on")
+	s.flowGated.answers(1)
+
+	s.Require().Eventually(func() bool { return slices.Contains(s.saidText(), machineMessage) }, 8*testTimeout, 5*time.Millisecond,
+		"the greeting was waited out again from the late ruling")
+	s.endedForVoicemail(created)
+}

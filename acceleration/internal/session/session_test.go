@@ -622,6 +622,7 @@ func (s *SessionSuite) SequentialTests() map[string]bool {
 		"TestAShortFirstAnswerIsAPersonWithNoModelAsked":                                     true,
 		"TestAShortFirstAnswerTheCallerGoesOnFromIsReadByTheModel":                           true,
 		"TestTheEndOfAGreetingCountsFromItsLastWordsNotFromTheVerdict":                       true,
+		"TestTheEndOfAGreetingCountsFromItsWordsNotFromALateRuling":                          true,
 		"TestTheModelCallThatReadsWhoPickedUpIsNamed":                                        true,
 		"TestAHangUpVerdictCutsTheReplyStillBeingWritten":                                    true,
 		"TestTheFirstReplyWaitsForAModelThatAnswersInTime":                                   true,

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -96,7 +97,9 @@ type machineReader struct {
 	// line come while a short first answer waits (shortWait).
 	firstLine string
 	more      chan struct{}
-	// lastWords is when the caller last said anything, which the greeting's end counts from.
+	// lastWords is when the caller's words last arrived (hearing), which the greeting's end
+	// counts from. A settled turn is not a time of words: it comes after the flow controller
+	// ruled on it, seconds after they were said.
 	lastWords time.Time
 }
 
@@ -110,7 +113,6 @@ func (r *machineReader) heard(text, line string) {
 		return
 	}
 	r.said = append(r.said, text)
-	r.lastWords = time.Now()
 	if r.machine {
 		r.mu.Unlock()
 		r.hearing(line)
@@ -210,7 +212,7 @@ func (r *machineReader) ask(said string) {
 		r.decide(phone.MachineGreetingEnded, "model")
 	case answer == "machine":
 		r.machine = true
-		r.quiet = time.AfterFunc(greetingQuiet-time.Since(r.lastWords), func() { r.decide(phone.MachineGreetingEnded, "model") })
+		r.quiet = time.AfterFunc(greetingQuiet-time.Since(cmp.Or(r.lastWords, time.Now())), func() { r.decide(phone.MachineGreetingEnded, "model") })
 		r.mu.Unlock()
 	default:
 		r.unsure++
@@ -279,13 +281,7 @@ func (m *Manager) readMachine(ctx context.Context, spec Spec, said string) (stri
 	}
 	defer session.Close()
 
-	stream, err := session.Create(ctx, llm.ResponseParams{
-		Purpose:         machineReadPurpose,
-		Instructions:    machineReadInstructions,
-		Input:           []llm.Message{{Role: llm.User, Content: "The first words heard on the call, quoted:\n\n" + said}},
-		MaxOutputTokens: machineReadTokens + llm.ThinkingRoom,
-		Text:            llm.TextParams{Format: llm.FormatJSONObject},
-	})
+	stream, err := session.Create(ctx, machineRequest(said))
 	if err != nil {
 		return "", err
 	}
@@ -293,10 +289,26 @@ func (m *Manager) readMachine(ctx context.Context, spec Spec, said string) (stri
 	if err != nil {
 		return "", err
 	}
+	return machineAnswer(response.OutputText)
+}
+
+// machineRequest asks the model who picked up, from the words heard.
+func machineRequest(said string) llm.ResponseParams {
+	return llm.ResponseParams{
+		Purpose:         machineReadPurpose,
+		Instructions:    machineReadInstructions,
+		Input:           []llm.Message{{Role: llm.User, Content: "The first words heard on the call, quoted:\n\n" + said}},
+		MaxOutputTokens: machineReadTokens + llm.ThinkingRoom,
+		Text:            llm.TextParams{Format: llm.FormatJSONObject},
+	}
+}
+
+// machineAnswer reads the model's answer: "human", "machine" or "unsure".
+func machineAnswer(text string) (string, error) {
 	var read struct {
 		Answer string `json:"answer"`
 	}
-	if err := json.Unmarshal([]byte(llm.Unfence(response.OutputText)), &read); err != nil {
+	if err := json.Unmarshal([]byte(llm.Unfence(text)), &read); err != nil {
 		return "", fmt.Errorf("session: decode who picked up: %w", err)
 	}
 	return read.Answer, nil
