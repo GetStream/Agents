@@ -222,8 +222,8 @@ func TestFlowBEndsTheCallWhenStreamNeverAnswersTheHold(t *testing.T) {
 	})
 }
 
-// Stream SIP sometimes leaves the hold unanswered: the same hold goes once more and the call
-// goes on when Stream answers it.
+// Stream SIP sometimes leaves the hold unanswered. The same hold goes once more, and the call
+// connects when Stream answers that one.
 func TestFlowBSendsTheHoldOnceMoreWhenStreamDoesNotAnswerTheFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stream := &fakeLeg{inviteAnswer: streamAnswerPCMASDP, reinviteBlocksFirst: 1}
@@ -331,7 +331,7 @@ func TestFlowBHoldRefusedHangsUpStreamBeforeRinging(t *testing.T) {
 }
 
 // Stream SIP leaves a re-INVITE unanswered when it comes right after the ACK on the same
-// connection, so the hold waits for the ACK to settle and the call goes on.
+// connection. The hold waits after the ACK, so the call connects.
 func TestFlowBHoldIsAnsweredByAStreamThatIgnoresAReinviteRightAfterTheAck(t *testing.T) {
 	peer := startPeer(t, peerOptions{sdp: streamAnswerPCMASDP, ignoreReinviteWithin: holdSettle / 2})
 	stream := guardedLegTo(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(peer.port)))

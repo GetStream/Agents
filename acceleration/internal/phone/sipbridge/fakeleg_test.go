@@ -14,7 +14,7 @@ type fakeLeg struct {
 	reinviteErr         error
 	reinviteErrs        []error // consumed one per Reinvite call; nil entry or past end means reinviteErr
 	reinviteBlocks      bool    // Reinvite waits for ctx to end, like a peer that never answers
-	reinviteBlocksFirst int     // the first this many Reinvite calls wait for ctx to end
+	reinviteBlocksFirst int     // number of Reinvite calls, counted from the first, that wait for ctx to end
 	ackErr              error
 	byeErr              error
 	byeBlocks           bool // Bye waits for ctx to end, like a trunk that does not answer

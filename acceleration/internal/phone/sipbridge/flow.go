@@ -113,8 +113,8 @@ func rejectingAnswer(offer []byte) []byte {
 }
 
 // holdSettle is how long the hold re-INVITE waits after the ACK of Stream's answer. Stream SIP
-// leaves a re-INVITE unanswered when it comes in the same moment as the ACK on the same
-// connection, and RFC 3261 gives a client no signal that the ACK was read.
+// leaves a re-INVITE unanswered when it arrives in the same moment as the ACK on the same
+// connection. An ACK has no answer, so the bridge cannot tell when Stream has read it.
 const holdSettle = 250 * time.Millisecond
 
 // holdTimeout bounds Stream's answer to the hold re-INVITE, which comes in well under a second.
@@ -123,9 +123,10 @@ const holdSettle = 250 * time.Millisecond
 var holdTimeout = 5 * time.Second
 
 // hold sends Stream the hold re-INVITE, and once more when Stream does not answer it within
-// holdTimeout, because Stream SIP leaves some re-INVITEs unanswered. The second one carries the
-// same offer, so a Stream that did read the first sees no change. timedOut is decided before the
-// caller's BYE, since the dial can end while that BYE is out and the timeout would lose its words.
+// holdTimeout, since Stream SIP leaves some re-INVITEs unanswered. Both carry the same offer, so
+// a Stream that read the first sees no change.
+// timedOut is set before the caller sends its BYE, since the dial can end while the BYE is out
+// and a real timeout would then lose its error text.
 func hold(ctx context.Context, stream leg, offer []byte) (timedOut bool, err error) {
 	for range 2 {
 		holdCtx, cancelHold := context.WithTimeout(ctx, holdTimeout)

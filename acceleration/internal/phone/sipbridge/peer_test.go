@@ -31,8 +31,8 @@ type peerOptions struct {
 	onInvite func(n int, req *sip.Request)
 	// onBye runs before responding to a BYE if set.
 	onBye func(req *sip.Request)
-	// ignoreReinviteWithin, when set, leaves a re-INVITE unanswered that comes before the ACK of
-	// the first INVITE or less than this long after it, as Stream SIP does on some calls.
+	// ignoreReinviteWithin makes the peer leave a re-INVITE unanswered when it comes before the
+	// first ACK or less than this long after it. Stream SIP does this on some calls.
 	ignoreReinviteWithin time.Duration
 }
 
