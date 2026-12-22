@@ -230,7 +230,7 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyConfirmedIsFollowedByANewOne(
 
 	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
 	s.Require().NoError(err)
-	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
+	s.watchedUntilItExpired(d, mine)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -248,7 +248,7 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyFinishedIsFollowedByANewOne()
 	_, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 
-	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
+	s.watchedUntilItExpired(d, mine)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -279,10 +279,19 @@ func (s *SandboxGrantsSuite) TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne()
 	s.Equal([]int{1, 1}, []int{begun, cards})
 }
 
-// expiringHeld is alice's consent on mine whose grant the callback holds for her to confirm, expiring after a poll
-// and a half of the watch.
+// watchedUntilItExpired lets the watch of alice's consent on mine read it three times, stops the watch, and waits
+// until the consent expired. The stop keeps out a read that lands past the expiry in the store but before the
+// watch's own timer, which ends a consent as used up on a slow machine.
+func (s *SandboxGrantsSuite) watchedUntilItExpired(d *dispatcher, mine string) {
+	time.Sleep(3 * testLoginPoll)
+	d.logins.stopWatching()
+	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt))
+}
+
+// expiringHeld is alice's consent on mine whose grant the callback holds for her to confirm, expiring after three
+// polls and a half of the watch, so a slow machine still reads it before it expires.
 func expiringHeld(mine string) Consent {
-	held := card(mine, time.Now().Add(testLoginPoll+testLoginPoll/2))
+	held := card(mine, time.Now().Add(3*testLoginPoll+testLoginPoll/2))
 	held.Held = true
 	return held
 }
