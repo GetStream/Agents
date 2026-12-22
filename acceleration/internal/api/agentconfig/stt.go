@@ -37,18 +37,21 @@ func STTRefusal(err error, at string, from STTSource) (apierr.APIError, bool) {
 	message := unknown.Error()
 	switch from {
 	case STTOfConfig:
-		message = configSTTMessage(*unknown, "change stt in the agent config")
+		message = configSTTMessage(*unknown, "change stt in the agent config",
+			func(instead string) string { return fmt.Sprintf("change stt in the agent config to %q", instead) })
 	case STTOfSessionConfig:
-		message = configSTTMessage(*unknown, "send stt")
+		message = configSTTMessage(*unknown, "send stt",
+			func(instead string) string { return fmt.Sprintf("send %q as stt", instead) })
 	}
 	return apierr.ValidationFailed(field.List(field.Invalid(at, message, nil)).Prefix("body").Error()).
 		WithExceptionFields(map[string]string{at: message}), true
 }
 
-// configSTTMessage tells the caller that the stt of the agent config is unknown, and what to change.
-func configSTTMessage(unknown routing.UnknownTargetError, change string) string {
+// configSTTMessage tells the caller that the stt of the agent config is unknown, and what to do:
+// change says it, and changeTo says it for the model that replaces a retired one.
+func configSTTMessage(unknown routing.UnknownTargetError, change string, changeTo func(instead string) string) string {
 	if unknown.Instead != "" {
-		return fmt.Sprintf("the stt model %q of the agent config is retired: %s to %q", unknown.Target, change, unknown.Instead)
+		return fmt.Sprintf("the stt model %q of the agent config is retired: %s", unknown.Target, changeTo(unknown.Instead))
 	}
 	return fmt.Sprintf("the stt model %q of the agent config does not exist: %s", quote.Value(unknown.Target), change)
 }

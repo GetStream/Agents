@@ -81,7 +81,7 @@ func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsARetiredSTTIsToldWhatToUse
 
 	s.True(refused)
 	s.Equal(refusal("stt",
-		`the stt model "stub/old" of the agent config is retired: send stt to "stub/live"`), answer)
+		`the stt model "stub/old" of the agent config is retired: send "stub/live" as stt`), answer)
 }
 
 func (s *STTRefusalSuite) TestAnotherModelThatDoesNotExistIsNoSTTRefusal() {
