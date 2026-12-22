@@ -241,6 +241,16 @@ func (s *ConsentDataKeysSuite) TestAnEmptyCodeDoesNotConfirmAConsent() {
 	})
 }
 
+// A caller whose user id nobody checked never confirms a consent, even one sealed for an anonymous session's user.
+func (s *ConsentDataKeysSuite) TestAnAnonymousCallerNeverConfirmsAConsent() {
+	router := s.server(s.keys(true))
+	held := s.heldFor(router, auth.KindAnonymous)
+
+	_, _, err := router.confirmConsent(s.T().Context(), held.session, held.user, held.ID, held.code)
+
+	s.Equal(errNoConsentToConfirm, err)
+}
+
 // A backend that watches the session acting for its user confirms as that user does.
 func (s *ConsentDataKeysSuite) TestABackendOnTheSessionActingForItsUserConfirmsAConsent() {
 	router := s.server(s.keys(true))
@@ -337,7 +347,12 @@ type heldConsent struct {
 // held begins a consent that returns to a native app for a new session user, and finishes it at the provider.
 // It returns the authorization, the confirmation code that the callback sent back, that session and that user.
 func (s *ConsentDataKeysSuite) held(router *Server) heldConsent {
-	user := session.Owner{CustomerID: s.app, UserID: "user-" + rand.Text(), Kind: auth.KindAuthenticated}
+	return s.heldFor(router, auth.KindAuthenticated)
+}
+
+// heldFor is held for a session user of kind.
+func (s *ConsentDataKeysSuite) heldFor(router *Server, kind auth.Kind) heldConsent {
+	user := session.Owner{CustomerID: s.app, UserID: "user-" + rand.Text(), Kind: kind}
 	waiting := confirmation{session: "session-" + rand.Text(), kind: user.Kind, user: user.UserID}
 	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "io.example.app:/done", "", waiting)
 	s.Require().NoError(err)
