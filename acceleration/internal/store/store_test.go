@@ -1160,25 +1160,33 @@ WHERE locktype = 'advisory' AND granted
 	s.Equal(1, objsubid)
 	s.Require().NoError(tx.Rollback())
 
+	other, err := s.openRouter()
+	s.Require().NoError(err)
+	defer other.Close()
+
 	ship := &ShipLock{db: s.store.global, key: minKey}
 	held, err := ship.Hold(s.ctx)
 	s.Require().NoError(err)
 	s.Require().True(held)
+
+	otherConn, err := other.GlobalDB().DB.Conn(s.ctx)
+	s.Require().NoError(err)
+	defer otherConn.Close()
+	var locked bool
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryTryLockSQL, minKey).Scan(&locked))
+	s.Require().False(locked)
+
 	ship.Release()
 
-	conn, err := s.store.GlobalDB().DB.Conn(s.ctx)
-	s.Require().NoError(err)
-	defer conn.Close()
-	var locked bool
-	s.Require().NoError(conn.QueryRowContext(s.ctx, AdvisoryTryLockSQL, minKey).Scan(&locked))
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryTryLockSQL, minKey).Scan(&locked))
 	s.Require().True(locked)
 	var unlocked bool
-	s.Require().NoError(conn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
 	s.Require().True(unlocked)
 
-	_, err = conn.ExecContext(s.ctx, AdvisoryLockSQL, minKey)
+	_, err = otherConn.ExecContext(s.ctx, AdvisoryLockSQL, minKey)
 	s.Require().NoError(err)
-	s.Require().NoError(conn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
+	s.Require().NoError(otherConn.QueryRowContext(s.ctx, AdvisoryUnlockSQL, minKey).Scan(&unlocked))
 	s.Require().True(unlocked)
 }
 
