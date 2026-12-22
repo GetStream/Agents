@@ -56,7 +56,7 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 	}
 	phoneIn, others := false, false
 	for _, participant := range participants {
-		if participant == leg.ParticipantSession {
+		if participant.Session == leg.ParticipantSession {
 			phoneIn = true
 		} else {
 			others = true
@@ -78,8 +78,47 @@ func (s *Service) checkAgent(ctx context.Context, leg store.CallLeg) {
 	}
 }
 
+// endIfOnlyPhones ends the call of a leg whose phone left when only phones are left in it,
+// because after a transfer nothing else hangs up the other side: a SIP address or a queue that
+// never hangs up is billed until the vendor's limit of four hours. Ending the call at Stream
+// hangs up every SIP leg in it. A call with an agent or an app user in it, or with nobody else,
+// is left alone, as is a call that Stream could not list. A transfer that still rings is not
+// in the call yet, and the agent check ends the call if that person answers alone.
+func (s *Service) endIfOnlyPhones(ctx context.Context, leg store.CallLeg) {
+	attributes := []any{"session_id", leg.CallID, "app_id", leg.CustomerID, "vendor", leg.Vendor, "left", leg.ParticipantSession}
+	reading, cancel := context.WithTimeout(ctx, agentCheckTimeout)
+	defer cancel()
+	participants, err := s.callParticipants(reading, leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID)
+	if err != nil {
+		s.logger.Warn("could not ask Stream who is left in the call; the call continues", append(attributes, "error", err)...)
+		return
+	}
+	phones := 0
+	for _, participant := range participants {
+		switch {
+		case participant.Session == leg.ParticipantSession:
+			// Stream can still list the phone that left.
+		case !participant.Phone():
+			s.logger.Debug("someone besides phones is left in the call", attributes...)
+			return
+		default:
+			phones++
+		}
+	}
+	if phones == 0 {
+		return
+	}
+	s.logger.Info("only phones are left in the call; ending it", append(attributes, "phones", phones)...)
+	ending, cancel := context.WithTimeout(ctx, agentCheckTimeout)
+	defer cancel()
+	if err := s.EndCall(ending, leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID); err != nil {
+		s.logger.Warn("could not end a call only phones are left in; it continues until they hang up",
+			append(attributes, "error", err)...)
+	}
+}
+
 // callParticipants are the user sessions in a call now, in the app the customer's line is in.
-func (s *Service) callParticipants(ctx context.Context, customer string, app int64, callType, callID string) ([]string, error) {
+func (s *Service) callParticipants(ctx context.Context, customer string, app int64, callType, callID string) ([]CallParticipant, error) {
 	stream, err := s.streamForApp(ctx, customer, app)
 	if err != nil {
 		return nil, err

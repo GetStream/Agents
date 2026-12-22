@@ -420,9 +420,21 @@ func (s *Stream) EndCall(ctx context.Context, callType, callID string) error {
 	return nil
 }
 
+// CallParticipant is one user session in a call.
+type CallParticipant struct {
+	UserID  string
+	Session string
+}
+
+// Phone says whether the participant is a phone that joined over SIP.
+func (p CallParticipant) Phone() bool {
+	_, ok := CallerNumber(p.UserID)
+	return ok
+}
+
 // CallParticipants are the user sessions in the call's session now. A call with no session
 // has none.
-func (s *Stream) CallParticipants(ctx context.Context, callType, callID string) ([]string, error) {
+func (s *Stream) CallParticipants(ctx context.Context, callType, callID string) ([]CallParticipant, error) {
 	call, err := s.client.Video().GetCall(ctx, callType, callID, &getstream.GetCallRequest{})
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("phone: get call %s:%s: %w", callType, callID, err))
@@ -430,11 +442,11 @@ func (s *Stream) CallParticipants(ctx context.Context, callType, callID string) 
 	if call.Data.Call.Session == nil {
 		return nil, nil
 	}
-	var sessions []string
+	var participants []CallParticipant
 	for _, participant := range call.Data.Call.Session.Participants {
-		sessions = append(sessions, participant.UserSessionID)
+		participants = append(participants, CallParticipant{UserID: participant.User.ID, Session: participant.UserSessionID})
 	}
-	return sessions, nil
+	return participants, nil
 }
 
 // sipURI makes sure the trunk address is a SIP uri, since Stream reports the host without
