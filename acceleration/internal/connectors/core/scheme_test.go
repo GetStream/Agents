@@ -242,6 +242,43 @@ type singleWrapStub struct {
 func (e singleWrapStub) Error() string { return e.msg }
 func (e singleWrapStub) Unwrap() error { return e.err }
 
+type typedNilErrStub struct{ msg string }
+
+func (e *typedNilErrStub) Error() string { return e.msg }
+
+type typedNilLoggedTextStub struct {
+	error
+	text string
+}
+
+func (e *typedNilLoggedTextStub) Error() string      { return e.text }
+func (e *typedNilLoggedTextStub) LoggedText() string { return e.text }
+
+type sliceErrStub []error
+
+func (e sliceErrStub) Error() string { return e[0].Error() }
+
+type mapErrStub map[string]string
+
+func (e mapErrStub) Error() string { return e["k"] }
+
+type funcErrStub func() string
+
+func (e funcErrStub) Error() string { return e() }
+
+type chanErrStub chan string
+
+func (e chanErrStub) Error() string { return <-e }
+
+type loggedTextWrapStub struct {
+	text string
+	err  error
+}
+
+func (e loggedTextWrapStub) Error() string      { return e.err.Error() }
+func (e loggedTextWrapStub) Unwrap() error      { return e.err }
+func (e loggedTextWrapStub) LoggedText() string { return e.text }
+
 const (
 	http1BrokenPrefix               = "net/http: HTTP/1.x transport connection broken: "
 	malformedMIMEInitialReason      = "malformed MIME header initial line"
@@ -620,4 +657,157 @@ func (s *LoggedErrorHostsSuite) assertCollapsedPrefix(reason, delim, wrongDelim 
 	s.Equal(reason+proseSuffix, LoggedError(hostsLoggedStub{errors.New(reason + proseSuffix)}))
 	wrongRaw := reason + wrongDelim + secretSuffix
 	s.Equal(wrongRaw, LoggedError(hostsLoggedStub{errors.New(wrongRaw)}))
+}
+
+func (s *LoggedErrorHostsSuite) TestTypedNilErrorsDoNotPanicInLoggedErrorOrEndpointError() {
+	const (
+		idpMCP            = "https://idp.example/mcp?secret=1"
+		endpointErrPrefix = `the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record`
+		redactedEPPrefix  = `the endpoint "<url>" must be an https URL of a public host that has a DNS record`
+	)
+	var (
+		typedNilEP         *EndpointError
+		typedNilURL        *url.Error
+		typedNilCustom     *typedNilErrStub
+		typedNilLoggedText *typedNilLoggedTextStub
+		typedNilSlice      sliceErrStub
+		typedNilMap        mapErrStub
+		typedNilFunc       funcErrStub
+		typedNilChan       chanErrStub
+	)
+	relEP := &EndpointError{Endpoint: "/mcp?secret=1", Err: errors.New("dns")}
+
+	s.Equal("<nil>", typedNilEP.Error())
+	s.Nil(typedNilEP.Unwrap())
+	s.Equal("", LoggedError(nil))
+	s.Equal("", LoggedError(typedNilEP))
+	s.Equal("", LoggedError(typedNilURL))
+	s.Equal("", LoggedError(typedNilCustom))
+	s.Equal("", LoggedError(typedNilLoggedText))
+	s.Equal("", LoggedError(typedNilSlice))
+	s.Equal("", LoggedError(typedNilMap))
+	s.Equal("", LoggedError(typedNilFunc))
+	s.Equal("", LoggedError(typedNilChan))
+	s.Equal("outer: <nil>", LoggedError(fmt.Errorf("outer: %w", typedNilEP)))
+	s.Equal("outer: <nil>", LoggedError(fmt.Errorf("outer: %w", typedNilLoggedText)))
+	s.Equal("<nil>\n"+redactedEPPrefix+": dns", LoggedError(errors.Join(typedNilEP, relEP)))
+	s.Equal(redactedEPPrefix+": dns\n<nil>", LoggedError(errors.Join(relEP, typedNilEP)))
+	s.Equal("<nil>\nplain", LoggedError(errors.Join(typedNilEP, errors.New("plain"))))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilURL}))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilEP}))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilCustom}))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilSlice}))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilMap}))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilFunc}))
+	s.Equal(endpointErrPrefix, LoggedError(&EndpointError{Endpoint: idpMCP, Err: typedNilChan}))
+	s.Equal(`Post "<url>": `, LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: "/rel?s=1", Err: typedNilURL}}))
+	s.Equal(`Post "<url>": `, LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: "/rel?s=1", Err: typedNilEP}}))
+	s.Equal(`Post "<url>": `, LoggedError(hostsLoggedStub{&url.Error{Op: "Post", URL: "/rel?s=1", Err: typedNilCustom}}))
+	s.Equal(endpointErrPrefix+": msg", LoggedError(&EndpointError{
+		Endpoint: idpMCP,
+		Err:      multiWrapStub{msg: "msg", errs: []error{nil, typedNilEP, typedNilURL, typedNilCustom}},
+	}))
+	s.Equal(redactedEPPrefix+": dns", LoggedError(multiWrapStub{msg: relEP.Error(), errs: []error{nil, typedNilEP, relEP}}))
+}
+
+func (s *LoggedErrorHostsSuite) TestEndpointErrorRedactsEndpointViaHostOnlyURL() {
+	const (
+		msgFmt      = `the endpoint %q must be an https URL of a public host that has a DNS record`
+		badFallback = "<url>"
+	)
+	longHost := "https://" + strings.Repeat("a", quote.Limit+40) + ".example"
+	for name, tc := range map[string]struct {
+		endpoint string
+		wantHost string
+	}{
+		"relative":       {"/mcp?secret=1", badFallback},
+		"schemeRelative": {"//bad.example/mcp?secret=1", badFallback},
+		"opaque":         {"data:text/plain;base64,secret", badFallback},
+		"spaced":         {"https://bad host/secret=1", badFallback},
+		"unsafeNBSP":     {"https://host.example\u00a0secret/p", badFallback},
+		"invalidHost":    {"https://evil_host.example/p", badFallback},
+		"oversizedHost":  {longHost + "/mcp?secret=1", longHost[:quote.Limit]},
+		"validHTTPS":     {"https://idp.example/mcp?secret=1", "https://idp.example"},
+	} {
+		cause := errors.New("dns")
+		ep := &EndpointError{Endpoint: tc.endpoint, Err: cause}
+		s.Equal(fmt.Sprintf(msgFmt, tc.wantHost)+": dns", LoggedError(ep), name)
+		s.Equal(fmt.Sprintf(msgFmt, tc.endpoint), ep.Error(), name)
+		s.Same(cause, ep.Unwrap(), name)
+	}
+	outer := &url.Error{Op: "Post", URL: "/outer?t=1", Err: &EndpointError{Endpoint: "/mcp?secret=2"}}
+	s.Equal(`Post "<url>": `+fmt.Sprintf(msgFmt, badFallback), LoggedError(outer))
+}
+
+func (s *LoggedErrorHostsSuite) TestJoinedNestedAndDuplicateEndpointErrorsKeepEachInnerErrorInPlace() {
+	const (
+		prefixA   = `the endpoint "https://a.example" must be an https URL of a public host that has a DNS record`
+		prefixB   = `the endpoint "https://b.example" must be an https URL of a public host that has a DNS record`
+		prefixAAA = `the endpoint "https://aaa.example" must be an https URL of a public host that has a DNS record`
+		prefixBBB = `the endpoint "https://bbb.example" must be an https URL of a public host that has a DNS record`
+		epAURL    = "https://a.example/mcp?secret=1"
+		epBURL    = "https://b.example/mcp?secret=2"
+	)
+
+	e1 := &EndpointError{Endpoint: epAURL, Err: errors.New("one")}
+	e2 := &EndpointError{Endpoint: epBURL, Err: errors.New("two")}
+	s.Equal(prefixA+": one\n"+prefixB+": two", LoggedError(errors.Join(e1, e2)))
+
+	sameOne := &EndpointError{Endpoint: epAURL, Err: errors.New("one")}
+	sameTwo := &EndpointError{Endpoint: epAURL, Err: errors.New("two")}
+	s.Equal(prefixA+": one\n"+prefixA+": two", LoggedError(errors.Join(sameOne, sameTwo)))
+
+	bareOne := &EndpointError{Endpoint: "https://a.example", Err: errors.New("one")}
+	bareTwo := &EndpointError{Endpoint: "https://a.example", Err: errors.New("two")}
+	s.Equal(prefixA+": one\n"+prefixA+": two", LoggedError(errors.Join(bareOne, bareTwo)))
+
+	bareNil := &EndpointError{Endpoint: "https://a.example"}
+	s.Equal(prefixA+"\n"+prefixA+": two", LoggedError(errors.Join(bareNil, bareTwo)))
+	s.Equal(prefixA+": one\n"+prefixA, LoggedError(errors.Join(bareOne, bareNil)))
+
+	s.Equal(prefixA+": one\ndial timeout", LoggedError(errors.Join(e1, errors.New("dial timeout"))))
+	s.Equal(prefixA+": one\nsee https://other.example", LoggedError(errors.Join(e1, errors.New("see https://other.example/p?secret=9"))))
+	s.Equal("outer: "+prefixA+": one: tail", LoggedError(fmt.Errorf("outer: %w: tail", e1)))
+
+	nested := &EndpointError{Endpoint: epAURL, Err: &EndpointError{Endpoint: epBURL, Err: errors.New("inner")}}
+	s.Equal(prefixA+": "+prefixB+": inner", LoggedError(nested))
+	nestedSame := &EndpointError{Endpoint: epAURL, Err: &EndpointError{Endpoint: epAURL, Err: errors.New("inner")}}
+	s.Equal(prefixA+": "+prefixA+": inner", LoggedError(nestedSame))
+	shortEP := &EndpointError{Endpoint: "https://a.example", Err: errors.New("short")}
+	longWrappingShort := &EndpointError{Endpoint: epAURL, Err: &EndpointError{Endpoint: "https://a.example", Err: errors.New("inner")}}
+	s.Equal(prefixA+": short\n"+prefixA+": "+prefixA+": inner", LoggedError(errors.Join(shortEP, longWrappingShort)))
+
+	s.Equal(prefixA+": one; again: "+prefixA+": one", LoggedError(fmt.Errorf("%w; again: %v", e1, e1)))
+	s.Equal(prefixA+": one\n"+prefixA+": one", LoggedError(errors.Join(e1, e1)))
+	s.Equal(prefixA+": one; "+prefixA+": two; again: "+prefixA+": two", LoggedError(fmt.Errorf("%w; %w; again: %v", bareOne, bareTwo, bareTwo)))
+
+	eA1 := &EndpointError{Endpoint: "https://aaa.example/mcp?s=1", Err: errors.New("one")}
+	eB := &EndpointError{Endpoint: "https://bbb.example/mcp?s=2", Err: errors.New("two")}
+	eA2 := &EndpointError{Endpoint: "https://aaa.example/mcp?s=1", Err: errors.New("three")}
+	s.Equal(prefixAAA+": one\n"+prefixBBB+": two\n"+prefixAAA+": three", LoggedError(errors.Join(eA1, eB, eA2)))
+
+	hidden := multiWrapStub{msg: "hidden", errs: []error{sameOne}}
+	s.Equal("hidden\n"+prefixA+": two", LoggedError(errors.Join(hidden, sameTwo)))
+
+	collapsed := singleWrapStub{msg: malformedMIMELineReason + `: "Location: s": ` + sameOne.Error(), err: sameOne}
+	s.Equal(malformedMIMELineReason+"\n"+prefixA+": two", LoggedError(errors.Join(collapsed, sameTwo)))
+
+	s.Equal("logged reason", LoggedError(loggedTextWrapStub{text: "logged reason", err: e1}))
+	s.Equal(prefixA+": one", LoggedError(loggedTextWrapStub{text: "", err: e1}))
+	s.Equal(prefixA+": one", LoggedError(loggedTextWrapStub{text: "", err: loggedTextWrapStub{text: "inner", err: e1}}))
+	s.Equal("logged reason", LoggedError(errors.Join(e1, loggedTextWrapStub{text: "logged reason", err: e2})))
+}
+
+func (s *LoggedErrorHostsSuite) TestLoggedErrorLeavesPlainErrorsAndValidEndpointErrorUnchanged() {
+	plain := errors.New("plain failure https://other.example/p?secret=1")
+	s.Equal("plain failure https://other.example/p?secret=1", LoggedError(plain))
+
+	plainURL := &url.Error{Op: "Post", URL: "/other/cb?secret=tok", Err: errors.New("refused")}
+	s.Equal(`Post "/other/cb?secret=tok": refused`, LoggedError(plainURL))
+
+	plainMIME := textproto.ProtocolError(`malformed MIME header line: "Location: secret"`)
+	s.Equal(`malformed MIME header line: "Location: secret"`, LoggedError(plainMIME))
+
+	validEP := &EndpointError{Endpoint: "https://idp.example/mcp?secret=1", Err: egress.ErrNoPublicAddress}
+	s.Equal(`the endpoint "https://idp.example" must be an https URL of a public host that has a DNS record: egress: endpoint host has no public address`, LoggedError(validEP))
 }

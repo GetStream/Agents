@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -326,11 +326,21 @@ type EndpointError struct {
 	Err      error
 }
 
+func endpointErrorMessage(endpoint string) string {
+	return fmt.Sprintf("the endpoint %q must be an https URL of a public host that has a DNS record", endpoint)
+}
+
 func (e *EndpointError) Error() string {
-	return fmt.Sprintf("the endpoint %q must be an https URL of a public host that has a DNS record", e.Endpoint)
+	if e == nil {
+		return "<nil>"
+	}
+	return endpointErrorMessage(e.Endpoint)
 }
 
 func (e *EndpointError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
 	return e.Err
 }
 
@@ -349,20 +359,73 @@ type HostsLogged interface {
 // is logged as that text alone, since its message can quote what a caller or a provider sent.
 // An error that wraps a HostsLogged is logged with every URL kept to its scheme and host, or "<url>".
 func LoggedError(err error) string {
-	var written interface{ LoggedText() string }
-	if errors.As(err, &written) && written.LoggedText() != "" {
-		return written.LoggedText()
+	if isNilValue(err) {
+		return ""
 	}
-	if refused, ok := errors.AsType[*EndpointError](err); ok {
-		if refused.Err == nil {
-			return keepHostsInError(err)
-		}
-		return keepHostsInError(err) + ": " + keepHostsInError(refused.Err)
+	loggedText, redactHosts := inspectLoggedError(err)
+	if loggedText != "" {
+		return loggedText
 	}
-	if _, ok := errors.AsType[HostsLogged](err); ok {
+	if redactHosts {
 		return keepHostsInError(err)
 	}
 	return err.Error()
+}
+
+// isNilValue returns true for nil and typed-nil errors because typed nils bypass == nil checks and panic on dereference.
+func isNilValue(err error) bool {
+	if err == nil {
+		return true
+	}
+	rv := reflect.ValueOf(err)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+// inspectLoggedError avoids errors.As because stdlib errors.As calls Unwrap on typed-nil children and panics.
+func inspectLoggedError(err error) (loggedText string, redactHosts bool) {
+	var seenLoggedText bool
+	walkError(err, func(node error) bool {
+		if !seenLoggedText {
+			if written, ok := node.(interface{ LoggedText() string }); ok {
+				seenLoggedText = true
+				loggedText = written.LoggedText()
+				if loggedText != "" {
+					return false
+				}
+			}
+		}
+		switch node.(type) {
+		case HostsLogged, *EndpointError:
+			redactHosts = true
+		}
+		return true
+	})
+	return loggedText, redactHosts
+}
+
+func walkError(err error, visit func(error) bool) bool {
+	if isNilValue(err) {
+		return true
+	}
+	if !visit(err) {
+		return false
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if !walkError(child, visit) {
+				return false
+			}
+		}
+	case interface{ Unwrap() error }:
+		return walkError(wrapped.Unwrap(), visit)
+	}
+	return true
 }
 
 // errors.As cannot find the inner *url.Error because net/http formats Location parse errors with %v.
@@ -443,27 +506,73 @@ func replaceURLErrors(text string, err error) string {
 	return applyURLReplacements(text, replacements)
 }
 
+type textPiece struct {
+	text string
+	done bool
+}
+
 func applyURLReplacements(text string, replacements []urlReplacement) string {
+	if len(replacements) == 0 {
+		return text
+	}
 	sorted := slices.Clone(replacements)
 	slices.SortStableFunc(sorted, func(a, b urlReplacement) int {
-		return cmp.Compare(len(b.raw), len(a.raw))
+		return cmp.Or(cmp.Compare(len(b.raw), len(a.raw)), cmp.Compare(a.raw, b.raw))
 	})
-	for _, r := range sorted {
-		text = strings.ReplaceAll(text, r.raw, r.sanitized)
+	pieces := []textPiece{{text: text}}
+	for i := 0; i < len(sorted); {
+		j := i + 1
+		for j < len(sorted) && sorted[j].raw == sorted[i].raw {
+			j++
+		}
+		pieces = replaceGroup(pieces, sorted[i:j])
+		i = j
 	}
-	return text
+	var b strings.Builder
+	b.Grow(len(text))
+	for _, p := range pieces {
+		b.WriteString(p.text)
+	}
+	return b.String()
+}
+
+// replaceGroup replaces each match in unreplaced pieces in order so identical raw strings keep their own inner errors.
+func replaceGroup(pieces []textPiece, group []urlReplacement) []textPiece {
+	raw := group[0].raw
+	out := make([]textPiece, 0, len(pieces))
+	idx := 0
+	for _, p := range pieces {
+		if p.done {
+			out = append(out, p)
+			continue
+		}
+		rest := p.text
+		for {
+			pos := strings.Index(rest, raw)
+			if pos < 0 {
+				break
+			}
+			if pos > 0 {
+				out = append(out, textPiece{text: rest[:pos]})
+			}
+			out = append(out, textPiece{text: group[min(idx, len(group)-1)].sanitized, done: true})
+			idx++
+			rest = rest[pos+len(raw):]
+		}
+		if rest != "" {
+			out = append(out, textPiece{text: rest})
+		}
+	}
+	return out
 }
 
 func collectURLErrors(err error, out *[]urlReplacement) {
-	if err == nil {
+	if isNilValue(err) {
 		return
 	}
 	if u, ok := err.(*url.Error); ok {
-		if u == nil {
-			return
-		}
 		var inner string
-		if u.Err != nil {
+		if !isNilValue(u.Err) {
 			inner = replaceURLErrors(u.Err.Error(), u.Err)
 			if strings.HasPrefix(inner, unparseableLocation+" ") {
 				inner = unparseableLocation
@@ -471,6 +580,14 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 		}
 		sanitized := fmt.Sprintf("%s %q: %s", u.Op, hostOnlyURL(u.URL), inner)
 		*out = append(*out, urlReplacement{raw: u.Error(), sanitized: sanitized})
+		return
+	}
+	if e, ok := err.(*EndpointError); ok {
+		sanitized := endpointErrorMessage(hostOnlyURL(e.Endpoint))
+		if !isNilValue(e.Err) {
+			sanitized += ": " + replaceURLErrors(e.Err.Error(), e.Err)
+		}
+		*out = append(*out, urlReplacement{raw: e.Error(), sanitized: sanitized})
 		return
 	}
 	before := len(*out)
@@ -486,6 +603,15 @@ func collectURLErrors(err error, out *[]urlReplacement) {
 	raw := err.Error()
 	sanitized := applyURLReplacements(raw, (*out)[before:])
 	if fixed, ok := collapseMalformedHTTPResponse(sanitized); ok {
-		*out = append(*out, urlReplacement{raw: raw, sanitized: fixed})
+		*out = append((*out)[:before], urlReplacement{raw: raw, sanitized: fixed})
+	} else if len(*out) > before {
+		// We drop child replacements absent from raw, because a hidden child can otherwise rewrite a sibling with the same text.
+		kept := (*out)[:before]
+		for _, r := range (*out)[before:] {
+			if strings.Contains(raw, r.raw) {
+				kept = append(kept, r)
+			}
+		}
+		*out = kept
 	}
 }
