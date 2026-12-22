@@ -122,6 +122,23 @@ const holdSettle = 250 * time.Millisecond
 // phone is never rung. A variable so tests can shorten it.
 var holdTimeout = 5 * time.Second
 
+// hold sends Stream the hold re-INVITE, and once more when Stream does not answer it within
+// holdTimeout, because Stream SIP leaves some re-INVITEs unanswered. The second one carries the
+// same offer, so a Stream that did read the first sees no change. timedOut is decided before the
+// caller's BYE, since the dial can end while that BYE is out and the timeout would lose its words.
+func hold(ctx context.Context, stream leg, offer []byte) (timedOut bool, err error) {
+	for range 2 {
+		holdCtx, cancelHold := context.WithTimeout(ctx, holdTimeout)
+		_, err = stream.Reinvite(holdCtx, offer)
+		cancelHold()
+		timedOut = err != nil && errors.Is(holdCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		if !timedOut {
+			return false, err
+		}
+	}
+	return true, err
+}
+
 // flowB opens the session in Stream first, because the customer trunk wants an offer in the
 // INVITE and only Stream can give us an RTP address to offer.
 func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, error) {
@@ -159,16 +176,10 @@ func flowB(ctx context.Context, cfg Config, customer, stream leg) (MediaAddrs, e
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", ctx.Err()))
 	case <-settle.C:
 	}
-	holdCtx, cancelHold := context.WithTimeout(ctx, holdTimeout)
-	_, err = stream.Reinvite(holdCtx, streamSDP.build(holdOffer(placeholder)))
-	cancelHold()
-	if err != nil {
-		// Decided before the BYE: the dial can end while the BYE is out, and a real timeout
-		// would then lose its words.
-		timedOut := errors.Is(holdCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	if timedOut, err := hold(ctx, stream, streamSDP.build(holdOffer(placeholder))); err != nil {
 		hangUp(ctx, log, nil, stream)
 		if timedOut {
-			err = fmt.Errorf("stream did not answer the hold re-INVITE within %s: %w", holdTimeout, err)
+			err = fmt.Errorf("stream did not answer the hold re-INVITE, sent twice, within %s each: %w", holdTimeout, err)
 		}
 		return MediaAddrs{}, stack.Wrap(fmt.Errorf("stream hold: %w", err))
 	}

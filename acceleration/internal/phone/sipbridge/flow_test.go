@@ -211,12 +211,33 @@ func TestFlowBEndsTheCallWhenStreamNeverAnswersTheHold(t *testing.T) {
 		customer := &fakeLeg{inviteAnswer: customerPCMA}
 		cfg := flowConfig()
 		cfg.Call.RingTimeout = time.Hour
+		start := time.Now()
 
 		_, err := flowB(t.Context(), cfg, customer, stream)
 
-		require.ErrorContains(t, err, "stream did not answer the hold re-INVITE within 5s")
-		require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls())
+		require.ErrorContains(t, err, "stream did not answer the hold re-INVITE, sent twice, within 5s each")
+		require.Equal(t, holdSettle+2*holdTimeout, time.Since(start), "the call ends after the hold is sent twice")
+		require.Equal(t, []string{"invite", "ack", "reinvite", "reinvite", "bye"}, stream.calls())
 		require.Empty(t, customer.calls(), "the phone was rung")
+	})
+}
+
+// Stream SIP sometimes leaves the hold unanswered: the same hold goes once more and the call
+// goes on when Stream answers it.
+func TestFlowBSendsTheHoldOnceMoreWhenStreamDoesNotAnswerTheFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream := &fakeLeg{inviteAnswer: streamAnswerPCMASDP, reinviteBlocksFirst: 1}
+		customer := &fakeLeg{inviteAnswer: customerPCMA}
+		cfg := flowConfig()
+		cfg.Call.RingTimeout = time.Hour
+
+		_, err := flowB(t.Context(), cfg, customer, stream)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"invite", "ack", "reinvite", "reinvite", "reinvite"}, stream.calls())
+		require.Equal(t, DirInactive, mediaOf(t, stream.body(2)).Direction)
+		require.Equal(t, stream.body(2), stream.body(3), "the second hold is not the same offer")
+		require.Equal(t, []string{"invite", "ack"}, customer.calls())
 	})
 }
 
@@ -305,7 +326,7 @@ func TestFlowBHoldRefusedHangsUpStreamBeforeRinging(t *testing.T) {
 
 	require.ErrorContains(t, err, "400 Bad Request")
 	require.NotContains(t, err.Error(), "did not answer", "a refusal was told as a timeout")
-	require.Equal(t, "bye", stream.last())
+	require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls(), "a refused hold is not sent again")
 	require.Empty(t, customer.calls())
 }
 
@@ -377,7 +398,7 @@ func TestFlowBADialThatEndsDuringTheHoldIsNotTakenForAHoldTimeout(t *testing.T) 
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.NotContains(t, err.Error(), "did not answer")
-		require.Equal(t, "bye", stream.last())
+		require.Equal(t, []string{"invite", "ack", "reinvite", "bye"}, stream.calls(), "a hold the dial gave up on is not sent again")
 		require.Empty(t, customer.calls())
 	})
 }
