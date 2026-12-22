@@ -9,6 +9,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 )
 
+// madeUpSTT is an stt that names no model or shortcut of the manager's deployment.
+const madeUpSTT = "live-chat-stt"
+
 // voiceOn is a voice session on a call whose transcriber is stt.
 func voiceOn(stt string) Spec {
 	return Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme",
@@ -18,7 +21,7 @@ func voiceOn(stt string) Spec {
 func (s *SessionSuite) TestAVoiceSessionWhoseTranscriberDoesNotExistIsRefusedBeforeItJoinsItsCall() {
 	s.manages()
 
-	_, err := s.manager.Create(s.ctx, voiceOn("live-chat-stt"))
+	_, err := s.manager.Create(s.ctx, voiceOn(madeUpSTT))
 
 	_, unknown := errors.AsType[*agent.UnknownSTTError](err)
 	s.True(unknown, "%v", err)
@@ -29,7 +32,7 @@ func (s *SessionSuite) TestAVoiceSessionWhoseTranscriberDoesNotExistIsRefusedBef
 func (s *SessionSuite) TestAModelOverwriteOntoATranscriberThatDoesNotExistIsRefused() {
 	s.manages()
 	spec := voiceOn("en-low-latency")
-	spec.ModelOverwrites = store.ModelOverwrites{STT: "live-chat-stt"}
+	spec.ModelOverwrites = store.ModelOverwrites{STT: madeUpSTT}
 
 	_, err := s.manager.Create(s.ctx, spec)
 
@@ -43,8 +46,8 @@ func (s *SessionSuite) TestASessionThatOpensNoTranscriberMayNameOneThatDoesNotEx
 	s.speech = func() (sts.STS, error) { return &openSpeech{emitter: sts.NewEmitter(sts.EmitterBuffer)}, nil }
 	s.manages()
 	written := Spec{Origin: OriginBackend, Text: true, CustomerID: "acme", LLMTarget: "en-low-latency",
-		STTTarget: "live-chat-stt"}
-	native := voiceOn("live-chat-stt")
+		STTTarget: madeUpSTT}
+	native := voiceOn(madeUpSTT)
 	native.STSTarget = "en-low-latency"
 
 	for name, spec := range map[string]Spec{"written": written, "native": native} {

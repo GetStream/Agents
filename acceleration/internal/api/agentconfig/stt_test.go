@@ -36,6 +36,9 @@ func (s *STTRefusalSuite) SetupTest() {
 	s.transcriber = transcriber
 }
 
+// madeUpSTT is an stt that names no model or shortcut of the deployment.
+const madeUpSTT = "live-chat-stt"
+
 // refusal is the answer STTRefusal gives for a field at that it tells message.
 func refusal(at, message string) apierr.APIError {
 	return apierr.APIError{Type: apierr.ErrorTypeInvalidRequest, Code: errcode.ValidationFailed,
@@ -50,11 +53,11 @@ func (s *STTRefusalSuite) TestAnSTTThatIsRetiredSaysWhatToUseInstead() {
 }
 
 func (s *STTRefusalSuite) TestAnAgentConfigWhoseSTTDoesNotExistIsToldToChangeIt() {
-	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "live-chat-stt"), "config_id", STTOfConfig)
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, madeUpSTT), "config_id", STTOfConfig)
 
 	s.True(refused)
 	s.Equal(refusal("config_id",
-		`the stt model "live-chat-stt" of the agent config does not exist: change stt in the agent config`), answer)
+		`the stt model "`+madeUpSTT+`" of the agent config does not exist: change stt in the agent config`), answer)
 }
 
 func (s *STTRefusalSuite) TestAnAgentConfigWhoseSTTIsRetiredIsToldWhatToChangeItTo() {
@@ -66,11 +69,11 @@ func (s *STTRefusalSuite) TestAnAgentConfigWhoseSTTIsRetiredIsToldWhatToChangeIt
 }
 
 func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsAnSTTThatDoesNotExistIsToldToSendOne() {
-	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, "live-chat-stt"), "stt", STTOfSessionConfig)
+	answer, refused := STTRefusal(agent.CheckSTT(s.transcriber, madeUpSTT), "stt", STTOfSessionConfig)
 
 	s.True(refused)
 	s.Equal(refusal("stt",
-		`the stt model "live-chat-stt" of the agent config does not exist: send stt or change stt in the agent config`), answer)
+		`the stt model "`+madeUpSTT+`" of the agent config does not exist: send stt or change stt in the agent config`), answer)
 }
 
 func (s *STTRefusalSuite) TestASessionWhoseConfigHoldsARetiredSTTIsToldWhatToUse() {

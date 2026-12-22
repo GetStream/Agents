@@ -5815,7 +5815,7 @@ func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAnd
 	// 50 a second for a caller on a target that never opens.
 	s.onFakeClock(func() {
 		s.join(true)
-		s.ears.failStart(errors.New("stub: connect failed"))
+		s.ears.failStart(errConnectFailed)
 
 		const seconds = 5
 		for range seconds {
@@ -5829,7 +5829,7 @@ func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAnd
 
 		failures := s.hearingFailures()
 		s.Require().Len(failures, 1, "the failure is reported once, not for each frame")
-		s.ErrorContains(failures[0], "stub: connect failed")
+		s.ErrorContains(failures[0], errConnectFailed.Error())
 		s.LessOrEqual(s.opened.Load(), int64(seconds+1), "a transcriber is asked for at most once a second")
 		s.GreaterOrEqual(s.opened.Load(), int64(seconds), "a transcriber is asked for again each second")
 		s.Empty(s.ears.transcribed())
@@ -5839,7 +5839,7 @@ func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAnd
 func (s *AgentSuite) TestATranscriberThatStartsAgainHearsTheCallerWithinASecond() {
 	s.onFakeClock(func() {
 		s.join(true)
-		s.ears.failStart(errors.New("stub: connect failed"))
+		s.ears.failStart(errConnectFailed)
 		s.talks(3)
 
 		s.ears.failStart(nil)
@@ -5854,7 +5854,7 @@ func (s *AgentSuite) TestTheFloorHearsEveryFrameOfACallerWhoseTranscriberFailsTo
 	s.onFakeClock(func() {
 		s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 		s.join(true)
-		s.ears.failStart(errors.New("stub: connect failed"))
+		s.ears.failStart(errConnectFailed)
 
 		for range 50 {
 			s.speak(stt.Participant{ID: "alice"})

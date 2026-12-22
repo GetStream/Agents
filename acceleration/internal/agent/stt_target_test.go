@@ -7,17 +7,23 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
+// madeUpSTT is an stt that names no model or shortcut of the agent's deployment.
+const madeUpSTT = "live-chat-stt"
+
+// errConnectFailed is a transcriber that cannot reach its vendor.
+var errConnectFailed = errors.New("stub: connect failed")
+
 func (s *AgentSuite) TestAnAgentWhoseTranscriberDoesNotExistIsRefusedOnceWhenItJoins() {
 	// On 2a89643a0 the agent joined, and every frame tried to open a transcriber on the target
 	// and logged that it does not exist.
-	agent, built := s.buildTranscribing("live-chat-stt")
+	agent, built := s.buildTranscribing(madeUpSTT)
 
 	err := agent.Join(s.ctx)
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's to change")
 	_, unknown := errors.AsType[*UnknownSTTError](err)
 	s.True(unknown, "%v", err)
-	s.EqualError(err, `the stt model of the session cannot start: the target "live-chat-stt" does not exist`)
+	s.EqualError(err, `the stt model of the session cannot start: the target "`+madeUpSTT+`" does not exist`)
 	s.Zero(built.Load(), "nothing was built, so no vendor was dialled")
 	s.False(s.edge.joined, "the call was never joined, so no frame is heard and refused")
 }
@@ -26,7 +32,7 @@ func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistIsRefusedAndLeaves
 	w := s.joinSwappable()
 	alice := stt.Participant{ID: "alice"}
 	before := cascadeOnStub
-	before.STTTarget = "live-chat-stt"
+	before.STTTarget = madeUpSTT
 
 	err := s.agent.SetSettings(s.ctx, before)
 
@@ -43,7 +49,7 @@ func (s *AgentSuite) TestAMoveOffSpeechToSpeechOntoATranscriberThatDoesNotExistI
 		native.STSTarget = "openai/gpt-realtime-2"
 		s.Require().NoError(s.agent.SetSettings(s.ctx, native))
 		cascade := cascadeOnStub
-		cascade.STTTarget = "live-chat-stt"
+		cascade.STTTarget = madeUpSTT
 
 		err := s.agent.SetSettings(s.ctx, cascade)
 
@@ -55,7 +61,7 @@ func (s *AgentSuite) TestAMoveOffSpeechToSpeechOntoATranscriberThatDoesNotExistI
 
 func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistOpensNoOtherModel() {
 	w := s.joinSwappable()
-	moved := Settings{LLMTarget: "other/other-model", STTTarget: "live-chat-stt", TTSTarget: "other/other-model"}
+	moved := Settings{LLMTarget: "other/other-model", STTTarget: madeUpSTT, TTSTarget: "other/other-model"}
 
 	err := s.agent.SetSettings(s.ctx, moved)
 

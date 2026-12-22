@@ -14,6 +14,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
 )
 
+// errSpendUnchecked is a gate that could not check the spend, which is no refusal for money.
+var errSpendUnchecked = errors.New("gate: the spend could not be checked")
+
 // hearsOn runs body on a fake clock, in a call whose transcriber costs money its gate answers for.
 func (s *AgentSuite) hearsOn(body func(gate *gatetest.Answers)) {
 	s.onFakeClock(func() {
@@ -500,7 +503,7 @@ func (s *AgentSuite) TestFailuresThatAreNotAboutMoneyDoNotHurryTheEndOfACallRefu
 	s.hearsOn(func(gate *gatetest.Answers) {
 		// The gate fails here rather than the vendor, since a failed vendor start writes a usage
 		// row and this gate's writer has no store for it.
-		gate.Refuse(errors.New("gate: the spend could not be checked"))
+		gate.Refuse(errSpendUnchecked)
 		s.talks(int((routing.LeaseRenew + 10*time.Second) / time.Second))
 		s.False(s.callEnded(), "a failure that is not about money never ends the call")
 
@@ -512,7 +515,7 @@ func (s *AgentSuite) TestFailuresThatAreNotAboutMoneyDoNotHurryTheEndOfACallRefu
 		s.True(s.callEnded(), "refused money for routing.LeaseRenew, the call ends")
 		failures := s.hearingFailures()
 		s.Require().Len(failures, 2, "each run of failures is reported once")
-		s.ErrorContains(failures[0], "gate: the spend could not be checked")
+		s.ErrorContains(failures[0], errSpendUnchecked.Error())
 		s.ErrorIs(failures[1], policy.ErrNoCredits)
 	})
 }
@@ -521,7 +524,7 @@ func (s *AgentSuite) TestAFailureThatIsNotAboutMoneyDoesNotRestartARunOfRefusals
 	s.hearsOn(func(gate *gatetest.Answers) {
 		gate.Refuse(policy.ErrNoCredits)
 		s.talks(10)
-		gate.Refuse(errors.New("gate: the spend could not be checked"))
+		gate.Refuse(errSpendUnchecked)
 		s.talks(1)
 		gate.Refuse(policy.ErrNoCredits)
 		s.talks(21)
@@ -536,7 +539,7 @@ func (s *AgentSuite) TestRefusalsForMoneyBetweenOtherFailuresEndTheCallAndAreRep
 		for range 12 {
 			gate.Refuse(policy.ErrNoCredits)
 			s.talks(4)
-			gate.Refuse(errors.New("gate: the spend could not be checked"))
+			gate.Refuse(errSpendUnchecked)
 			s.talks(1)
 		}
 
@@ -544,7 +547,7 @@ func (s *AgentSuite) TestRefusalsForMoneyBetweenOtherFailuresEndTheCallAndAreRep
 		failures := s.hearingFailures()
 		s.Require().Len(failures, 2, "each kind of failure is reported once, not on each switch")
 		s.ErrorIs(failures[0], policy.ErrNoCredits)
-		s.ErrorContains(failures[1], "gate: the spend could not be checked")
+		s.ErrorContains(failures[1], errSpendUnchecked.Error())
 	})
 }
 

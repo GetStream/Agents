@@ -626,7 +626,7 @@ func (s *AgentSuite) TestAMoveOffATranscriberThatFailsToStartHearsTheCallerOnThe
 	s.onFakeClock(func() {
 		w := s.joinSwappable()
 		alice := stt.Participant{ID: "alice"}
-		w.deafen("stub", errors.New("stub: connect failed"))
+		w.deafen("stub", errConnectFailed)
 		s.speak(alice)
 		synctest.Wait()
 		s.Require().Len(s.hearingFailures(), 1)
@@ -646,7 +646,7 @@ func (s *AgentSuite) TestAMoveOfTheModelAloneKeepsAFailingTranscriberHeldBack() 
 	s.onFakeClock(func() {
 		w := s.joinSwappable()
 		alice := stt.Participant{ID: "alice"}
-		w.deafen("stub", errors.New("stub: connect failed"))
+		w.deafen("stub", errConnectFailed)
 		s.speak(alice)
 		synctest.Wait()
 		asked := len(w.ears)

@@ -750,14 +750,17 @@ func (s *RoutingSuite) TestAnEmptyTargetIsLeftToTheRouter() {
 	s.NoError(s.config().CheckTarget(""))
 }
 
+// madeUpSTT is a target that names no model or shortcut of the suite's config.
+const madeUpSTT = "live-chat-stt"
+
 func (s *RoutingSuite) TestAMadeUpTargetDoesNotExist() {
-	err := s.config().CheckTarget("live-chat-stt")
+	err := s.config().CheckTarget(madeUpSTT)
 
 	s.ErrorIs(err, ErrRequest)
 	unknown, ok := errors.AsType[*UnknownTargetError](err)
 	s.Require().True(ok, "%v", err)
-	s.Equal(UnknownTargetError{Target: "live-chat-stt"}, *unknown)
-	s.EqualError(err, `the target "live-chat-stt" does not exist`)
+	s.Equal(UnknownTargetError{Target: madeUpSTT}, *unknown)
+	s.EqualError(err, `the target "`+madeUpSTT+`" does not exist`)
 }
 
 func (s *RoutingSuite) TestARetiredTargetIsUnknownAndSaysWhatToUseInstead() {
