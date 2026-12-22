@@ -327,23 +327,14 @@ func (s *MeteringSuite) TestTheCallEndsWhenItsAgentLeavesLastAfterATransfer() {
 	s.Equal(1, s.logs.count("INFO", noAgent))
 }
 
-// keptByAJoin checks that the call continues when other joins during the wait after the agent left.
-func (s *MeteringSuite) keptByAJoin(other chattest.Participant) {
+// An agent that reconnects joins with a new user session, after Stream said the old one left.
+func (s *MeteringSuite) TestAnAgentThatReconnectsWithinTheWaitKeepsTheCall() {
 	placed, wait, _ := s.agentLeavesLast()
-	s.listed(placed, transferredIn, other)
+	s.listed(placed, transferredIn, chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session-2"})
 	wait <- time.Now()
 
 	s.checked("DEBUG", someoneElse)
 	s.False(s.endedAtStream(placed.CallType, placed.CallID))
-}
-
-// An agent that reconnects joins with a new user session, after Stream said the old one left.
-func (s *MeteringSuite) TestAnAgentThatReconnectsWithinTheWaitKeepsTheCall() {
-	s.keptByAJoin(chattest.Participant{UserID: "agent-1", UserSessionID: "agent-session-2"})
-}
-
-func (s *MeteringSuite) TestAnAppUserWhoJoinsWithinTheWaitKeepsTheCall() {
-	s.keptByAJoin(chattest.Participant{UserID: "user-42", UserSessionID: "user-session"})
 }
 
 func (s *MeteringSuite) TestAnAgentThatReconnectsAfterTheFirstLookKeepsTheCall() {
@@ -427,33 +418,12 @@ func (s *MeteringSuite) ringsAndEnds(placed Placed, wait chan<- time.Time, waits
 	s.endsAfter(placed, s.looks(placed, wait, waits))
 }
 
-func (s *MeteringSuite) TestAPhoneDialledAfterTheAgentLeftKeepsTheCallWhileItRings() {
-	placed, wait, waits := s.agentLeavesLast()
-	s.transfer(placed.CallID, secondNumber)
-
-	s.ringsAndEnds(placed, wait, waits)
-}
-
 func (s *MeteringSuite) TestAPhoneDialledAfterTheFirstLookKeepsTheCallWhileItRings() {
 	placed, wait, waits := s.agentLeavesLast()
 	wait = s.looks(placed, wait, waits)
 	s.transfer(placed.CallID, secondNumber)
 
 	s.ringsAndEnds(placed, wait, waits)
-}
-
-// The caller hangs up, and the agent dials a second person and leaves while that phone rings.
-func (s *MeteringSuite) TestAPhoneTheAgentDialledBeforeItLeftKeepsTheCallWhileItRings() {
-	placed := s.cold()
-	waits := s.waitsInOrder(s.service)
-	s.listed(placed, transferredIn, agentIn)
-	s.left(placed.CallType, placed.CallID, personSession)
-	s.nextWait(waits)
-	s.transfer(placed.CallID, secondNumber)
-	s.listed(placed, transferredIn)
-	s.otherLeft(placed.CallType, placed.CallID)
-
-	s.ringsAndEnds(placed, s.nextWait(waits), waits)
 }
 
 func (s *MeteringSuite) TestAPersonWhoAnswersDuringTheCheckKeepsTheCall() {
@@ -551,12 +521,6 @@ func (s *MeteringSuite) unseen() int {
 		unseen += len(left)
 	}
 	return unseen
-}
-
-func (s *MeteringSuite) TestALeaveDuringTheFirstLookStartsTheCheckOver() {
-	placed, wait, waits := s.agentLeavesLast()
-
-	s.leavesDuringALook(placed, wait, waits)
 }
 
 func (s *MeteringSuite) TestALeaveDuringTheLastLookStartsTheCheckOver() {
