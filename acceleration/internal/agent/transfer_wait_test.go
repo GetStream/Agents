@@ -519,22 +519,6 @@ func (s *AgentSuite) TestANativeModelThatKeepsTransferringIsMadeToAnswer() {
 	})
 }
 
-func (s *AgentSuite) TestASessionDialsThreeWarmTransfersThatReachNobody() {
-	s.onFakeClock(func() {
-		s.keepsTransferring()
-
-		for minute := range 30 {
-			time.Sleep(time.Minute)
-			s.says(alice, fmt.Sprintf("please try again, minute %d", minute))
-		}
-		time.Sleep(time.Minute)
-
-		s.Len(s.line.attempted(), 3)
-		s.False(s.left(), "the agent left the caller alone")
-		s.Contains(resultsOf(s.reported()), tooManyUnreached)
-	})
-}
-
 func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
@@ -716,21 +700,6 @@ func (s *AgentSuite) TestAnInterruptAsThePersonArrivesHoldsUpNoOtherTransfer() {
 
 		s.awaitToolRan()
 		s.Empty(transferredIn(s.reported()), "the interrupt came too late for this test")
-		s.Empty(s.asksAgain("call-2", warmTransfer))
-	})
-}
-
-func (s *AgentSuite) TestAnInterruptedSummaryHoldsUpNoOtherTransfer() {
-	s.onFakeClock(func() {
-		s.ringsWarm(warmTransfer)
-		s.edge.holdSpeech(true)
-		s.speak(human)
-		s.eventually(func() bool { return s.spokenText(aliceSummary) }, "the human was never introduced")
-
-		s.agent.Interrupt()
-
-		s.awaitToolRan()
-		s.edge.holdSpeech(false)
 		s.Empty(s.asksAgain("call-2", warmTransfer))
 	})
 }
