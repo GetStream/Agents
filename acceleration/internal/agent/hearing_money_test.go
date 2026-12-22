@@ -561,7 +561,7 @@ func (s *AgentSuite) TestTheFloorHearsOnlyTheRefusedFrameOfACallerRefusedMoney()
 		}
 		synctest.Wait()
 
-		s.EqualValues(1, s.agent.audioFloor.stream("alice").Frames(), "frames asked again within listenRetry skip the floor")
+		s.EqualValues(1, streamOf(s.agent.audioFloor, "alice").Frames(), "frames asked again within listenRetry skip the floor")
 	})
 }
 
