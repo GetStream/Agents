@@ -126,6 +126,14 @@ apps that Stream staff link to it (`connectors` skill, section 1). Do not copy t
   revision that drops another scheme, its `scheme_endpoints` and an input nothing else names
   leaves a connection of the remaining scheme `current`. A stored value of a dropped input is
   left out when the connection is read, so its next consent works.
+- **To approve a provider's edit of a tool**, add its new digest to the tool's `approved_digests`
+  under `tool_sources[].tools[]`, in a new revision. Take the digest from `schema_digest` in
+  `GET /v1/agents/connections/{id}/tools` after a validate. When a description holds a value
+  that `masked_captures` names (Slack's `user_id`), put `{metadata.<name>}` in its place first,
+  and take SHA-256 of the JSON of `name`, `description` and `input_schema`
+  (`mcp.ToolSchemaDigest` in `internal/connectors/sources/mcp`). Every connection
+  reads the latest revision, so none needs a reconnect, and none shows `outdated`. To withdraw
+  the approval, remove the digest in a new revision (`providers/AGENTS.md`).
 - **To retire a broken revision**, the new revision lists it in `broken_revisions` with a
   reason. Connections on it are asked to sign in again.
 - **Never delete a file to remove a connector.** Its revisions stay for the connections that

@@ -29,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -531,7 +532,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 			response, err = s.validationAfter(ctx, connection, err, nil)
 		} else {
 			revision = credential.Revision
-			response, err = s.checkConnection(ctx, connection, credential, request.Body, answered)
+			response, err = s.checkConnection(ctx, connection, credential, request.Body, answered, latest.Manifest)
 			if err == nil {
 				// The transport resolves its own credential on every request (core/transport.go), so
 				// one saved or renewed during the check may be what the provider saw and echoed, and
@@ -570,9 +571,10 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 
 // checkConnection lists the connection's tools through each of its sources with credential,
 // the one Resolve gave, stores the list, and compares the granted scopes with what the tools
-// need. answered is told the provider's answers.
+// need. answered is told the provider's answers. latest is the connector's latest manifest,
+// whose approved digests a changed tool is checked against.
 func (s *Server) checkConnection(ctx context.Context, connection store.ConnectorConnection, credential core.AccessCredential,
-	body *ConnectionValidationRequest, answered *lastAnswer) (*validationResponse, error) {
+	body *ConnectionValidationRequest, answered *lastAnswer, latest core.Manifest) (*validationResponse, error) {
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {
@@ -701,7 +703,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	for _, instructions := range said {
 		specs = append(specs, core.ToolSpec{Name: instructions.Name, SchemaDigest: instructions.SchemaDigest})
 	}
-	changed := changedTools(specs, pins)
+	changed := changedTools(specs, pins, latest, resolved.Metadata)
 	toolchanges.Count(definition.Manifest, changed)
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
 		ToolsDigest: digest, CheckedAt: &listedAt}
@@ -781,10 +783,12 @@ func checkCredential(ctx context.Context, client *http.Client, manifest core.Res
 // changedTools is the listed tools pinned at another schema digest than the one listed now, by
 // name, sorted. A pinned tool specs does not hold is left out: the provider dropped it, and
 // approving it again cannot bring it back, so a session not offering it is no drift to report.
-func changedTools(specs []core.ToolSpec, pins map[string]string) []string {
+// A tool that latest approves as listed is left out too, since a session offers it.
+func changedTools(specs []core.ToolSpec, pins map[string]string, latest core.Manifest, metadata map[string]string) []string {
 	var changed []string
 	for _, spec := range specs {
-		if pin, pinned := pins[spec.Name]; pinned && pin != spec.SchemaDigest {
+		if pin, pinned := pins[spec.Name]; pinned && pin != spec.SchemaDigest &&
+			!mcp.Approved(spec, latest.Approval(spec.Name, metadata)) {
 			changed = append(changed, spec.Name)
 		}
 	}

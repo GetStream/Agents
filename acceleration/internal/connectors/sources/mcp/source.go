@@ -122,9 +122,10 @@ func (s *Source) DiscoverInstructions(ctx context.Context, b core.ResolvedBindin
 }
 
 // Open lists the server's tools and keeps only the granted ones whose schema digest still
-// matches the grant, each offered to the model as the binding's alias, Separator and its
-// name. A tool not granted, or whose schema changed since it was granted, is not offered and
-// never called; nor is one whose input schema does not compile.
+// matches the grant, or that the grant's approval approves (Approved), each offered to the
+// model as the binding's alias, Separator and its name. A tool not granted, or whose schema
+// changed since it was granted and is not approved, is not offered and never called; nor is
+// one whose input schema does not compile.
 //
 // The alias must not hold Separator, so the name a model calls splits back into one alias
 // and one tool: two bindings cannot offer the same name.
@@ -137,23 +138,27 @@ func (s *Source) Open(ctx context.Context, b core.ResolvedBinding, grants []core
 	if err != nil {
 		return nil, err
 	}
-	granted := make(map[string]string, len(grants))
+	granted := make(map[string]core.ToolGrant, len(grants))
 	for _, grant := range grants {
-		granted[grant.Name] = grant.SchemaDigest
+		granted[grant.Name] = grant
 	}
 	set := &Toolset{session: session, timeout: b.Binding.Timeout, targets: map[string]target{},
 		instructions: strings.TrimSpace(session.InitializeResult().Instructions)}
 	for _, tool := range listed {
-		want, found := granted[tool.Name]
+		grant, found := granted[tool.Name]
 		if !found {
 			continue
 		}
 		digest, err := ToolSchemaDigest(tool)
-		if err != nil || digest != want {
+		if err != nil {
 			continue
 		}
 		schema, err := schemaObject(tool.InputSchema)
 		if err != nil {
+			continue
+		}
+		if digest != grant.SchemaDigest && !Approved(core.ToolSpec{Name: tool.Name, Description: tool.Description,
+			InputSchema: schema}, grant.Approval) {
 			continue
 		}
 		validator, err := compileSchema(schema)
@@ -182,6 +187,14 @@ func ToolSchemaDigest(tool *mcp.Tool) (string, error) {
 	}
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:]), nil
+}
+
+// Approved reports whether Stream approved spec as the provider lists it now: its digest, with
+// approval's masks applied to its description, is one of approval's digests.
+func Approved(spec core.ToolSpec, approval core.ToolApproval) bool {
+	description := strings.NewReplacer(approval.Masks...).Replace(spec.Description)
+	digest, err := ToolSchemaDigest(&mcp.Tool{Name: spec.Name, Description: description, InputSchema: spec.InputSchema})
+	return err == nil && slices.Contains(approval.Digests, digest)
 }
 
 // callClient is the connection's client for an opened Toolset: the same client, with a

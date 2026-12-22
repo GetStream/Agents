@@ -28,5 +28,5 @@ func (s *ChangedToolsSuite) TestTheChangedToolsAreSortedWhateverOrderTheProvider
 	}
 	pins := map[string]string{"zeta": "then", "echo": "then", "mid": "same", "alpha": "then", "dropped": "then"}
 
-	s.Equal([]string{"alpha", "echo", "zeta"}, changedTools(specs, pins))
+	s.Equal([]string{"alpha", "echo", "zeta"}, changedTools(specs, pins, core.Manifest{}, nil))
 }

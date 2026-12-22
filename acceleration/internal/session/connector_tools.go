@@ -464,7 +464,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	digests := make(map[string]string, len(binding.Tools))
 	if binding.ToolPatterns != nil {
 		var reason string
-		grants, patternMiss, reason, err = m.patternGrants(ctx, binding, connection, resolved)
+		grants, patternMiss, reason, err = m.patternGrants(ctx, binding, connection, resolved, reads.latestManifest(binding.ConnectorID))
 		if reason != "" || err != nil {
 			return reason, err
 		}
@@ -482,6 +482,13 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 			reason, err := m.pinGrants(ctx, binding.Name, connection, resolved, grants)
 			if reason != "" || err != nil {
 				return reason, err
+			}
+			// Only a pin takes Stream's approval, since a digest that the config wrote is for its admin to change.
+			latest := reads.latestManifest(binding.ConnectorID)
+			for i, grant := range binding.Tools {
+				if grant.SchemaDigest == "" {
+					grants[i].Approval = latest.Approval(grant.Name, connection.Metadata)
+				}
 			}
 		}
 	}
@@ -673,14 +680,16 @@ const patternToolCap = 128
 // patternGrants lists the connection's tools, keeps those binding.ToolPatterns names
 // (core.Offered), and pins each unpinned match at the
 // digest listed now. A match already pinned at another digest is left out: the schema moved,
-// and a reconnect pins again. More than patternToolCap matches keeps the first that many by
-// name and warns once. It says why the binding cannot be used when the provider cannot list
-// its tools; an error is the store failing.
+// and a reconnect pins again. When latest, the connector's latest manifest, approves the digest
+// listed now, the match is granted at that digest instead. More than patternToolCap matches
+// keeps the first that many by name and warns once. It says why the binding cannot be used
+// when the provider cannot list its tools; an error is the store failing.
 //
 // The list is a separate tools/list from the one Open does. Folding the match into Open is
 // left for later.
-func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBinding, connection store.ConnectorConnection, resolved core.ResolvedBinding) ([]core.ToolGrant, []string, string, error) {
-	listed := map[string]string{}
+func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBinding, connection store.ConnectorConnection,
+	resolved core.ResolvedBinding, latest core.Manifest) ([]core.ToolGrant, []string, string, error) {
+	listed := map[string]core.ToolSpec{}
 	for _, kind := range sourceKinds(resolved.Manifest) {
 		source, found := m.options.Connectors.Registry.ToolSources[kind]
 		if !found {
@@ -693,7 +702,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 			return nil, nil, unavailableOpenFailed, nil
 		}
 		for _, spec := range specs {
-			listed[spec.Name] = spec.SchemaDigest
+			listed[spec.Name] = spec
 		}
 	}
 	patterns := []string{}
@@ -719,7 +728,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 	first := map[string]string{}
 	for _, name := range matched {
 		if _, pinned := pins[name]; !pinned {
-			first[name] = listed[name]
+			first[name] = listed[name].SchemaDigest
 		}
 	}
 	if len(first) > 0 {
@@ -732,7 +741,12 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 	grants := make([]core.ToolGrant, 0, len(matched))
 	for _, name := range matched {
 		pin, pinned := pins[name]
-		if !pinned || pin != listed[name] {
+		spec := listed[name]
+		// The tool is granted as listed when Stream approved it, and its pin stays as it is.
+		if pinned && pin != spec.SchemaDigest && mcp.Approved(spec, latest.Approval(name, connection.Metadata)) {
+			pin = spec.SchemaDigest
+		}
+		if !pinned || pin != spec.SchemaDigest {
 			missed = append(missed, name)
 			continue
 		}

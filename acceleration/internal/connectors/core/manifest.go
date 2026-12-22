@@ -149,7 +149,9 @@ type Manifest struct {
 //   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
 //     internal/session/sandbox_grants.go);
 //   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
-//     internal/channelbridge).
+//     internal/channelbridge);
+//   - each source's masked_captures and each tool's approved_digests: a session and a validate
+//     read them from the latest revision (Manifest.Approval).
 //
 // A client.registration in other that only adds methods to m's reads the same too, since the
 // client a connection's grant came from is still one other takes. One that drops or replaces
@@ -178,7 +180,8 @@ func (m Manifest) connectionReads() Manifest {
 	}
 	m.ToolSources = slices.Clone(m.ToolSources)
 	for i := range m.ToolSources {
-		m.ToolSources[i].Outbound, m.ToolSources[i].ReadOnlyTools = nil, nil
+		m.ToolSources[i].Outbound, m.ToolSources[i].ReadOnlyTools, m.ToolSources[i].MaskedCaptures = nil, nil, nil
+		m.ToolSources[i].Tools = connectionToolRules(m.ToolSources[i].Tools)
 		m.ToolSources[i].HTTPTools = slices.Clone(m.ToolSources[i].HTTPTools)
 		for j := range m.ToolSources[i].HTTPTools {
 			m.ToolSources[i].HTTPTools[j].ReadOnly = false
@@ -195,6 +198,20 @@ func (m Manifest) connectionReads() Manifest {
 		m.Channel = &channel
 	}
 	return m
+}
+
+// connectionToolRules is rules without approved_digests. A rule with approved_digests and no
+// needs_scopes is dropped, and none left is nil, so it compares equal to a source that never
+// named the tool.
+func connectionToolRules(rules []ToolRule) []ToolRule {
+	var kept []ToolRule
+	for _, rule := range rules {
+		if len(rule.NeedsScopes) > 0 {
+			rule.ApprovedDigests = nil
+			kept = append(kept, rule)
+		}
+	}
+	return kept
 }
 
 // ReadsAsSchemeConnection is ReadsAsConnection for a connection of scheme pinned to m. Such a
@@ -469,6 +486,12 @@ type SourceRule struct {
 	// them, so the manifest does. No other kind sets them. Left out of the JSON when empty, so
 	// the JSON of every manifest stored before it stays as it was.
 	HTTPTools []HTTPTool `yaml:"http_tools,omitempty" json:"http_tools,omitempty"`
+	// MaskedCaptures name captured values that the provider writes into its tool descriptions,
+	// such as the signed-in user's id. Each is replaced by {metadata.<name>} before a listed tool
+	// is compared with its approved_digests, so one approved digest fits every connection. Read
+	// from the latest revision (Approval). Left out of the JSON when empty, so the JSON of every
+	// manifest stored before it stays as it was.
+	MaskedCaptures []string `yaml:"masked_captures,omitempty" json:"masked_captures,omitempty"`
 }
 
 // SendsOut reports whether a tool of the source may send data out of the conversation.
@@ -511,6 +534,33 @@ type ToolRule struct {
 	// scopes.list does not hold is never asked for at consent, so the source leaves it out
 	// (AI-1394).
 	NeedsScopes []string `yaml:"needs_scopes" json:"needs_scopes"`
+	// ApprovedDigests are schema digests of the tool that Stream reviewed after the provider
+	// changed it. A connection that pinned an older digest is offered the tool as listed when
+	// its digest is one of them, and its pin stays as it is. Read from the latest revision
+	// (Approval), so a connection on an older revision gets them too. Left out of the JSON when
+	// empty, so the JSON of every manifest stored before it stays as it was.
+	ApprovedDigests []string `yaml:"approved_digests,omitempty" json:"approved_digests,omitempty"`
+}
+
+// Approval is what m approves for the tool called name of its mcp source, for a connection whose
+// captured values are metadata. A captured value that is empty is not masked, since replacing ""
+// would write the placeholder between every two characters.
+func (m Manifest) Approval(name string, metadata map[string]string) ToolApproval {
+	source := MCPSource(m.ToolSources)
+	if source == nil {
+		return ToolApproval{}
+	}
+	index := slices.IndexFunc(source.Tools, func(rule ToolRule) bool { return rule.Name == name })
+	if index < 0 {
+		return ToolApproval{}
+	}
+	approval := ToolApproval{Digests: slices.Clone(source.Tools[index].ApprovedDigests)}
+	for _, capture := range source.MaskedCaptures {
+		if value := metadata[capture]; value != "" {
+			approval.Masks = append(approval.Masks, value, "{metadata."+capture+"}")
+		}
+	}
+	return approval
 }
 
 // SourceKindMCP is the tool_sources[].kind of the mcp source.
@@ -715,6 +765,8 @@ var (
 	envPrefix   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	jsonPath    = regexp.MustCompile(`^\$(\.[A-Za-z0-9_-]+)+$`)
 	placeholder = regexp.MustCompile(`\{([^{}]*)\}`)
+	// schemaDigest is what a source's ToolSchemaDigest returns: SHA-256 in lowercase hex.
+	schemaDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// unreserved is RFC 3986 section 2.3: a value of only these characters cannot add a
 	// path segment, a query, a port or userinfo to the URL it is put in. It can still be a
 	// dot segment, which render refuses on its own.
@@ -1143,8 +1195,19 @@ func (m Manifest) problems() error {
 				fail(field+".name", "%q is named twice", tool.Name)
 			}
 			named[tool.Name] = true
-			if len(tool.NeedsScopes) == 0 {
-				fail(field+".needs_scopes", "is required: a tool that needs no scope is left out")
+			if len(tool.NeedsScopes) == 0 && len(tool.ApprovedDigests) == 0 {
+				fail(field+".needs_scopes", "is required when approved_digests is empty: a tool that needs no scope is left out")
+			}
+			approved := map[string]bool{}
+			for k, digest := range tool.ApprovedDigests {
+				field := fmt.Sprintf("%s.approved_digests[%d]", field, k)
+				if !schemaDigest.MatchString(digest) {
+					fail(field, "%q is not a SHA-256 in lowercase hex", digest)
+				}
+				if approved[digest] {
+					fail(field, "%q is named twice", digest)
+				}
+				approved[digest] = true
 			}
 		}
 		if source.Kind == SourceKindHTTP {
@@ -1159,6 +1222,17 @@ func (m Manifest) problems() error {
 			}
 		} else if len(source.HTTPTools) > 0 {
 			fail(field+".http_tools", "is set only on a source of kind %s", SourceKindHTTP)
+		}
+		masked := map[string]bool{}
+		for j, capture := range source.MaskedCaptures {
+			field := fmt.Sprintf("%s.masked_captures[%d]", field, j)
+			if _, found := captures[capture]; !found {
+				fail(field, "%q is not a capture of the manifest", capture)
+			}
+			if masked[capture] {
+				fail(field, "%q is named twice", capture)
+			}
+			masked[capture] = true
 		}
 		readOnly := map[string]bool{}
 		for j, tool := range source.ReadOnlyTools {

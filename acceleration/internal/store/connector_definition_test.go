@@ -192,7 +192,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().True(found)
 	_, rest, found := strings.Cut(marks, "\n# [proto]:3-5\n")
 	s.Require().True(found)
-	five = strings.Replace(five, "\nrevision: 16\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
+	five = strings.Replace(five, "\nrevision: 17\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
 	before["slack.yaml"] = &fstest.MapFile{Data: []byte(five)}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
 	latest := func() map[string]int {
@@ -213,13 +213,13 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the marks are a new revision, not refused")
 
 	now := latest()
-	s.Equal(16, now["slack"])
+	s.Equal(17, now["slack"])
 	delete(was, "slack")
 	delete(now, "slack")
 	s.Equal(was, now)
 	authedUser := "user_id read from $.authed_user.id; live Slack sends top-level user_id"
 	for revision, want := range map[int]string{1: authedUser, 2: authedUser, 3: authedUser, 4: authedUser,
-		5: streamsSlackAppReason, 6: streamsSlackAppReason, 7: streamsSlackAppReason, 8: "", 9: "", 10: "", 13: "", 14: "", 15: "", 16: ""} {
+		5: streamsSlackAppReason, 6: streamsSlackAppReason, 7: streamsSlackAppReason, 8: "", 9: "", 10: "", 13: "", 14: "", 15: "", 16: "", 17: ""} {
 		reason, broken, err := s.store.ConnectorBrokenRevisions.Get(s.ctx, "slack", revision)
 		s.Require().NoError(err)
 		s.Equal(want != "", broken, "revision %d", revision)
@@ -871,7 +871,7 @@ func (s *StoreSuite) TestSlackRevisionFifteenMarksRevisionsTenToFourteenOutdated
 	s.Empty(fourteen.Manifest.RevokeToken)
 }
 
-// The shipped slack.yaml (revision 16) gives ten more tools their scopes without marking a revision
+// slack.yaml revision 16 gives ten more tools their scopes without marking a revision
 // broken, so a connection on 15 becomes outdated and keeps reading the tool rules of 15 until its
 // next consent. Defects caught: a revision marked broken, or revision 15 stored with the new rules.
 func (s *StoreSuite) TestSlackRevisionSixteenMarksRevisionsTenToFifteenOutdatedAndUnbroken() {
@@ -893,10 +893,8 @@ func (s *StoreSuite) TestSlackRevisionSixteenMarksRevisionsTenToFifteenOutdatedA
 	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
 	s.Require().Equal(want, statuses)
-	sixteen, err := fs.ReadFile(providers.FS, "slack.yaml")
-	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: sixteen}}))
+	s.seedSlackRevisions(16)
 
 	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
 	s.Require().NoError(err)
