@@ -564,8 +564,9 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		for _, grant := range binding.Tools {
 			if digest, found := listed[grant.Name]; found && slices.Contains(changed, grant.Name) {
 				d.leftOut[binding.Name+mcp.Separator+grant.Name] = toolLeftOutWhy(binding.Name, grant.Name, grant.SchemaDigest == "")
-				// A grant with no digest was never pinned, so there is no earlier schema to compare with.
-				if want := expected[grant.Name]; want != "" && digest != want {
+				// Only a pin counts, since the provider listed its digest. A digest the config wrote may
+				// be one the provider never listed, and a grant of the name alone may have no pin.
+				if want := expected[grant.Name]; grant.SchemaDigest == "" && want != "" && digest != want {
 					moved = append(moved, grant.Name)
 				}
 			}

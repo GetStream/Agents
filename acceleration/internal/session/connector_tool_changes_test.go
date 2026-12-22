@@ -9,7 +9,6 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/toolchanges/toolchangestest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -51,23 +50,28 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedToolChangedSinceItsPinIsCount
 	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.connectorID))
 }
 
-// TestEachToolAConfigGrantsAtAnOldDigestIsCounted: the config granted secret and whoami at a
-// digest the provider no longer lists, so each is its own alert.
-func (s *AttachConnectorsSuite) TestEachToolAConfigGrantsAtAnOldDigestIsCounted() {
+// TestOnlyAPinCountsAToolAConfigGrantsAtADigest: the config wrote secret's digest as 64 zeros,
+// which the provider never listed, and whoami's as the one it listed before it changed whoami.
+// The app writes a config, so neither is counted. A session that pinned whoami counts its change.
+func (s *AttachConnectorsSuite) TestOnlyAPinCountsAToolAConfigGrantsAtADigest() {
 	s.builtIn()
-	stale := s.fixed("crm", s.connection("", "primary"), "secret", "whoami", "slow")
-	stale.Tools[0].SchemaDigest = staleDigest
-	stale.Tools[1].SchemaDigest = staleDigest
+	alice := s.connection("alice", "primary")
+	pinned := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(pinned)
+	s.Require().NoError(err)
+	fixed := s.fixed("crm", s.connection("", "primary"), "secret", "whoami", "slow")
+	fixed.Tools[0].SchemaDigest = staleDigest
+	s.provider.redescribe("primary", "Says which account this is, and now something else too.")
 
-	_, tools, unavailable, err := s.attach(s.spec(s.config(stale), "", nil))
+	_, tools, unavailable, err := s.attach(s.spec(s.config(fixed), "", nil))
 
 	s.Require().NoError(err)
 	s.Equal([]string{"crm__slow"}, names(tools))
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
-	s.Equal(map[string]map[string]any{
-		s.connectorID + "/secret": {"value": 1.0, "increase": 1.0},
-		s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0},
-	}, toolchangestest.Held(s.connectorID))
+	s.Empty(toolchangestest.Held(s.connectorID))
+	_, _, _, err = s.attach(pinned)
+	s.Require().NoError(err)
+	s.Equal(map[string]map[string]any{s.connectorID + "/whoami": {"value": 1.0, "increase": 1.0}}, toolchangestest.Held(s.connectorID))
 }
 
 // TestAChangedToolOfACustomConnectorIsNotCounted: the app's own server names its tools, so a
@@ -133,7 +137,7 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderDoesNotListIsNotCount
 
 // TestAToolLeftOutWithItsSchemaUnchangedIsNotCounted: a fixed binding that grants whoami by name
 // alone never pins it, and broken's schema does not compile. Neither is offered, and the
-// provider lists both at the digest they always had.
+// provider lists both at the digest they always had, the one a session pinned broken at.
 func (s *AttachConnectorsSuite) TestAToolLeftOutWithItsSchemaUnchangedIsNotCounted() {
 	s.builtIn()
 	broken := &mcpsdk.Tool{Name: "broken", Description: "Takes a schema of another host.",
@@ -142,16 +146,14 @@ func (s *AttachConnectorsSuite) TestAToolLeftOutWithItsSchemaUnchangedIsNotCount
 	s.provider.servers["primary"].AddTool(broken, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		return &mcpsdk.CallToolResult{}, nil
 	})
-	digest, err := mcp.ToolSchemaDigest(broken)
-	s.Require().NoError(err)
-	app := s.connection("", "primary")
-	byNameOnly := byName(s.fixed("crm", app, "whoami", "secret"))
+	byNameOnly := byName(s.fixed("crm", s.connection("", "primary"), "whoami", "secret"))
 	byNameOnly.Tools[1].SchemaDigest = grants("secret")[0].SchemaDigest
-	uncompiled := s.fixed("crm", app, "secret")
-	uncompiled.Tools = append(uncompiled.Tools, store.ToolGrant{Name: "broken", SchemaDigest: digest})
+	uncompiled := s.chosen("crm", "secret")
+	uncompiled.Tools = append(uncompiled.Tools, store.ToolGrant{Name: "broken"})
+	alice := map[string]string{"crm": s.connection("alice", "primary")}
 
-	for _, binding := range []store.ConnectorBinding{byNameOnly, uncompiled} {
-		_, tools, unavailable, err := s.attach(s.spec(s.config(binding), "", nil))
+	for _, spec := range []Spec{s.spec(s.config(byNameOnly), "", nil), s.spec(s.config(byName(uncompiled)), "alice", alice)} {
+		_, tools, unavailable, err := s.attach(spec)
 		s.Require().NoError(err)
 		s.Equal([]string{"crm__secret"}, names(tools))
 		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
