@@ -55,11 +55,13 @@ func TestAdvisoryLockKeyFramesPartBoundaries(t *testing.T) {
 }
 
 func TestCleanupSQLUsesCurrentRouterMigrateLockKey(t *testing.T) {
+	require.Equal(t, int64(1424322149833354756), routerMigrateLockKey)
+
 	raw, err := os.ReadFile("../../migrations/squash/cleanup.sql")
 	require.NoError(t, err)
 	sqlText := string(raw)
 
-	want := "PERFORM pg_advisory_xact_lock(" + strconv.FormatInt(AdvisoryLockKey(0, "router.migrate"), 10) + "::bigint);"
+	want := "PERFORM pg_advisory_xact_lock(" + strconv.FormatInt(routerMigrateLockKey, 10) + "::bigint);"
 	require.Contains(t, sqlText, want)
 	require.NotContains(t, sqlText, "hashtext")
 }
