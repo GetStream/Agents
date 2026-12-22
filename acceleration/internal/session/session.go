@@ -424,6 +424,10 @@ type Session struct {
 	// claimed is the response the next question asked of the model is recorded as, allocated
 	// before its messages were written so they carry its id. Guarded by turnsMu.
 	claimed *persistent.Turn
+	// endedWhileAsking is set from claim to unclaim, while a caller waits to open the turn it
+	// asked for. It keeps the response of each turn that ends meanwhile, by turn id, since the
+	// caller's own turn can end first and a late open would write a second row. Guarded by turnsMu.
+	endedWhileAsking map[string]string
 
 	// tree is where the session's responses and the copies of its hidden branches are kept,
 	// nil when nothing is. Set once, before the session can be reached.
@@ -908,26 +912,26 @@ func (s *Session) Respond(ctx context.Context, text string, images []llm.ImagePa
 		return turnID, err
 	}
 	// Typed into a call, the text is heard there, and the call's transcript writes it.
+	var turn persistent.Turn
 	if s.persisted != nil && s.spec.Text {
 		if s.spec.Caller.UserID != "" {
 			return "", stack.Wrap(errPersonalNeedsCommand)
 		}
-		turn := s.nextTurn(ctx)
+		turn = s.nextTurn(ctx)
 		if _, err := s.persisted.BeginCommandWithTurn(turn, uuid.NewString(), text, "", nil, shown...); err != nil {
 			return "", stack.Wrap(err)
 		}
-		s.claim(turn)
 	}
+	s.claim(turn)
+	defer s.unclaim()
 	turnID, err := s.current().RespondTo(ctx, text, images, asked)
 	if err != nil {
-		s.unclaim()
 		if s.persisted != nil && s.spec.Text {
 			s.persisted.Cancel()
 		}
 		return "", stack.Wrap(err)
 	}
 	if turnID == "" {
-		s.unclaim()
 		return "", nil
 	}
 	// Opening the turn here as well as on the event is what makes the id available to whoever
@@ -1101,15 +1105,14 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 		s.typeInto(text)
 	}
 	s.claim(turn)
+	defer s.unclaim()
 	turnID, err := s.current().RespondTo(ctx, told, images, asked)
 	if err != nil {
-		s.unclaim()
 		s.persisted.Cancel()
 		return receipt, "", stack.Wrap(err)
 	}
 	s.persisted.BindTurn(receipt.CommandID, turnID)
 	if turnID == "" {
-		s.unclaim()
 		return receipt, "", nil
 	}
 	return receipt, s.openAskedTurn(turnID, text), nil
@@ -1274,6 +1277,8 @@ func (s *Session) followUp(ctx context.Context, id, text string, images []llm.Im
 	if !s.spec.Text {
 		s.typeInto(text)
 	}
+	s.claim(persistent.Turn{})
+	defer s.unclaim()
 	turnID, err := s.current().RespondTo(ctx, text, images, asked)
 	if err != nil {
 		// No turn started, so a caller retrying the same id must start one, not be told
@@ -2504,9 +2509,12 @@ func (s *Session) openTurnAs(turnID, said string, asked bool) string {
 	if s.turns == nil {
 		s.turns = map[string]*recordedTurn{}
 	}
+	defer s.turnsMu.Unlock()
 	if held, open := s.turns[turnID]; open {
-		s.turnsMu.Unlock()
 		return held.id
+	}
+	if id, ended := s.endedWhileAsking[turnID]; ended {
+		return id
 	}
 	row := store.AgentResponse{ID: newID(), ParentResponseID: s.leaf}
 	if claimed := s.claimed; asked && claimed != nil {
@@ -2516,12 +2524,13 @@ func (s *Session) openTurnAs(turnID, said string, asked bool) string {
 	turn := &recordedTurn{id: row.ID}
 	s.turns[turnID] = turn
 	s.leaf = row.ID
-	s.turnsMu.Unlock()
 
+	// The row is queued before turnsMu is let go, since an item or an end queued ahead of it
+	// would match no row and be lost.
 	row.SessionID, row.CustomerID, row.Said, row.CreatedAt = s.id, s.spec.CustomerID, said, time.Now().UTC()
 	s.records.Responding(row)
 	if said != "" {
-		s.item(turnID, store.ItemSaid, said, "", nil)
+		s.queueItem(turn, store.ItemSaid, said, "", nil)
 	}
 	return turn.id
 }
@@ -2559,22 +2568,25 @@ func (s *Session) nextTurn(ctx context.Context) persistent.Turn {
 	return turn
 }
 
-// claim has the next asked turn opened (openAskedTurn) recorded as turn. A zero turn claims
-// nothing.
+// claim has the next asked turn opened (openAskedTurn) recorded as turn. A caller that opens its
+// own turn calls it before it asks the agent, and calls unclaim after. A zero turn claims no
+// response.
 func (s *Session) claim(turn persistent.Turn) {
-	if turn.ResponseID == "" {
-		return
-	}
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
-	s.claimed = &turn
+	s.endedWhileAsking = map[string]string{}
+	if turn.ResponseID != "" {
+		s.claimed = &turn
+	}
 }
 
-// unclaim drops a claim no turn took, as a question the model refused leaves.
+// unclaim drops a claim no turn took, as a question the model refused leaves, and forgets the
+// turns that ended while the caller asked.
 func (s *Session) unclaim() {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
 	s.claimed = nil
+	s.endedWhileAsking = nil
 }
 
 // continueTurn records a reply delivering an earlier turn's tools or delegated work as more
@@ -2598,18 +2610,18 @@ func (s *Session) continueTurn(turnID, continues string) bool {
 // nobody asked for.
 func (s *Session) item(turnID, kind, text, tool string, payload map[string]any) {
 	s.turnsMu.Lock()
-	turn, open := s.turns[turnID]
-	if !open {
-		s.turnsMu.Unlock()
-		return
+	defer s.turnsMu.Unlock()
+	if turn, open := s.turns[turnID]; open {
+		s.queueItem(turn, kind, text, tool, payload)
 	}
+}
+
+// queueItem queues the next item of turn. The caller holds turnsMu.
+func (s *Session) queueItem(turn *recordedTurn, kind, text, tool string, payload map[string]any) {
 	ordinal := turn.ordinal
 	turn.ordinal++
-	responseID := turn.id
-	s.turnsMu.Unlock()
-
 	item := store.AgentResponseItem{
-		ResponseID: responseID, Ordinal: ordinal, SessionID: s.id,
+		ResponseID: turn.id, Ordinal: ordinal, SessionID: s.id,
 		Kind: kind, Text: text, ToolName: tool, Payload: payload, At: time.Now().UTC(),
 	}
 	if kind == store.ItemToolCall || kind == store.ItemToolResult {
@@ -2721,6 +2733,9 @@ func (s *Session) endTurn(turnID, status, failure, failureCode string) {
 	for id, held := range s.turns {
 		if held == turn {
 			delete(s.turns, id)
+			if s.endedWhileAsking != nil {
+				s.endedWhileAsking[id] = turn.id
+			}
 		}
 	}
 	s.turnsMu.Unlock()

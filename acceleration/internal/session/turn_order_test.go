@@ -1,0 +1,360 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// orderedRecorder keeps the writes about turns in the order they reach the writer, since the
+// writer runs them in that order. A held one keeps the first row waiting until release is
+// closed, as a slow goroutine would.
+type orderedRecorder struct {
+	heldRecorder
+	writes []string
+	// rowArrived is closed when the held row reaches the recorder.
+	rowArrived chan struct{}
+	release    chan struct{}
+	rowSeen    bool
+}
+
+func newOrderedRecorder(held bool) *orderedRecorder {
+	r := &orderedRecorder{}
+	if held {
+		r.rowArrived, r.release = make(chan struct{}), make(chan struct{})
+	}
+	return r
+}
+
+func (r *orderedRecorder) Responding(row store.AgentResponse) {
+	r.mu.Lock()
+	first := !r.rowSeen
+	r.rowSeen = true
+	r.mu.Unlock()
+	if first && r.rowArrived != nil {
+		close(r.rowArrived)
+		<-r.release
+	}
+	r.heldRecorder.Responding(row)
+	r.wrote("row %s %s", row.ID, row.Said)
+}
+
+func (r *orderedRecorder) Item(item store.AgentResponseItem) {
+	r.heldRecorder.Item(item)
+	r.wrote("%s %s #%d", item.Kind, item.ResponseID, item.Ordinal)
+}
+
+func (r *orderedRecorder) Responded(customerID, id, status, failure, failureCode string, at time.Time) {
+	r.heldRecorder.Responded(customerID, id, status, failure, failureCode, at)
+	r.wrote("%s %s", status, id)
+}
+
+func (r *orderedRecorder) wrote(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.writes = append(r.writes, fmt.Sprintf(format, args...))
+}
+
+func (r *orderedRecorder) written() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.writes...)
+}
+
+// overtakeFor is how long the turn's other events get to reach the writer while its row is
+// held. They take microseconds when nothing stops them.
+const overtakeFor = 200 * time.Millisecond
+
+// askedTurn is the response a caller claims for its question before it asks the model, as
+// Respond and RespondCommand do.
+var askedTurn = persistent.Turn{ResponseID: "response-1", QuestionResponseID: "response-1"}
+
+const question = "Is invoice 7 paid?"
+
+// heldWhileTheTurnGoesOn opens the caller's turn as Respond does and holds its row on the way
+// to the writer. Meanwhile it runs meanwhile: the turn's events, or the end of the session. It
+// returns the writes in the order they reached the writer.
+func (s *RecordSuite) heldWhileTheTurnGoesOn(meanwhile func()) []string {
+	recorder := newOrderedRecorder(true)
+	s.session.records = recorder
+	s.session.claim(askedTurn)
+
+	opened := make(chan string, 1)
+	go func() { opened <- s.session.openAskedTurn("turn-1", question) }()
+	select {
+	case <-recorder.rowArrived:
+	case <-time.After(5 * time.Second):
+		s.Require().Fail("the turn's row never reached the writer")
+	}
+	done := make(chan struct{})
+	go func() {
+		meanwhile()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(overtakeFor):
+	}
+	close(recorder.release)
+	for _, finished := range []<-chan struct{}{done, waitFor(opened)} {
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			s.Require().Fail("the turn never finished recording")
+		}
+	}
+	s.session.unclaim()
+	return recorder.written()
+}
+
+// waitFor is a channel closed once opened has a value.
+func waitFor(opened <-chan string) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		<-opened
+		close(done)
+	}()
+	return done
+}
+
+func (s *RecordSuite) TestAnAnswerThatArrivesWhileTheRowIsOnItsWayIsRecordedOnTheRow() {
+	writes := s.heldWhileTheTurnGoesOn(func() {
+		s.took(
+			agent.Responding{TurnID: "turn-1", Prompt: question},
+			agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."},
+		)
+	})
+
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"answer response-1 #1",
+		"completed response-1",
+	}, writes)
+}
+
+func (s *RecordSuite) TestATurnCancelledWhileItsRowIsOnItsWayIsCancelledOnTheRow() {
+	writes := s.heldWhileTheTurnGoesOn(func() {
+		s.took(
+			agent.Responding{TurnID: "turn-1", Prompt: question},
+			agent.Interrupted{TurnID: "turn-1"},
+		)
+	})
+
+	s.Equal([]string{"row response-1 " + question, "said response-1 #0", "cancelled response-1"}, writes)
+}
+
+func (s *RecordSuite) TestATurnThatFailsWhileItsRowIsOnItsWayFailsOnTheRow() {
+	writes := s.heldWhileTheTurnGoesOn(func() {
+		s.took(
+			agent.Responding{TurnID: "turn-1", Prompt: question},
+			agent.Error{Context: "llm", Err: errors.New("upstream is down")},
+		)
+	})
+
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"error response-1 #1",
+		"failed response-1",
+	}, writes)
+}
+
+func (s *RecordSuite) TestASessionThatEndsWhileATurnsRowIsOnItsWayCancelsTheRow() {
+	writes := s.heldWhileTheTurnGoesOn(s.session.abandonTurns)
+
+	s.Equal([]string{"row response-1 " + question, "said response-1 #0", "cancelled response-1"}, writes)
+}
+
+// finishedBeforeItWasOpened has the event goroutine run the turn to its end, and only then has
+// the caller that asked for it open it. It returns the response the caller gets.
+func (s *RecordSuite) finishedBeforeItWasOpened(claimed persistent.Turn, ended ...Event) (string, *orderedRecorder) {
+	recorder := newOrderedRecorder(false)
+	s.session.records = recorder
+	s.session.claim(claimed)
+	s.took(append([]Event{agent.Responding{TurnID: "turn-1", Prompt: question}}, ended...)...)
+	responseID := s.session.openAskedTurn("turn-1", question)
+	s.session.unclaim()
+	return responseID, recorder
+}
+
+func (s *RecordSuite) TestATurnAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
+	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn, agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."})
+
+	s.Equal("response-1", responseID, "the caller is handed the response its turn was recorded as")
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"answer response-1 #1",
+		"completed response-1",
+	}, recorder.written(), "no second row asks the question again")
+}
+
+func (s *RecordSuite) TestATurnCancelledBeforeItsCallerOpenedItIsRecordedOnce() {
+	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn, agent.Interrupted{TurnID: "turn-1"})
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{"row response-1 " + question, "said response-1 #0", "cancelled response-1"}, recorder.written())
+}
+
+func (s *RecordSuite) TestATurnThatFailedBeforeItsCallerOpenedItIsRecordedOnce() {
+	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn, agent.Error{Context: "llm", Err: errors.New("upstream is down")})
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"error response-1 #1",
+		"failed response-1",
+	}, recorder.written())
+}
+
+func (s *RecordSuite) TestATurnTheSessionEndedBeforeItsCallerOpenedItIsRecordedOnce() {
+	recorder := newOrderedRecorder(false)
+	s.session.records = recorder
+	s.session.claim(askedTurn)
+	s.took(agent.Responding{TurnID: "turn-1", Prompt: question})
+	s.session.abandonTurns()
+	responseID := s.session.openAskedTurn("turn-1", question)
+	s.session.unclaim()
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{"row response-1 " + question, "said response-1 #0", "cancelled response-1"}, recorder.written())
+}
+
+// A reply that delivers the turn's tool results ends it under the reply's own turn id.
+func (s *RecordSuite) TestATurnContinuedAndAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
+	responseID, recorder := s.finishedBeforeItWasOpened(askedTurn,
+		agent.Responded{TurnID: "turn-1", Text: "Let me check.", PendingWork: true},
+		agent.Responding{TurnID: "turn-2", Continues: "turn-1"},
+		agent.Responded{TurnID: "turn-2", Text: "Yes, on the 3rd."},
+	)
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"answer response-1 #1",
+		"answer response-1 #2",
+		"completed response-1",
+	}, recorder.written())
+}
+
+// A turn typed into a call claims no response, since one said aloud could open first.
+func (s *RecordSuite) TestATurnWithNoClaimedResponseAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
+	responseID, recorder := s.finishedBeforeItWasOpened(persistent.Turn{}, agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."})
+
+	s.Require().Len(recorder.responses, 1, "no second row asks the question again")
+	opened := recorder.responses[0].ID
+	s.NotEmpty(opened, "a claim with no response gives the row an id of its own")
+	s.Equal(opened, responseID, "the caller is handed the response its turn was recorded as")
+	s.Equal([]string{
+		"row " + opened + " " + question,
+		"said " + opened + " #0",
+		"answer " + opened + " #1",
+		"completed " + opened,
+	}, recorder.written())
+}
+
+// The controls below pin how a turn with no race in it is recorded: the caller opens its
+// turn before anything else happens to it.
+
+// opensThen opens the caller's turn as Respond does, then hands the session the rest of it.
+func (s *RecordSuite) opensThen(events ...Event) (string, []string) {
+	recorder := newOrderedRecorder(false)
+	s.session.records = recorder
+	s.session.claim(askedTurn)
+	responseID := s.session.openAskedTurn("turn-1", question)
+	s.session.unclaim()
+	s.took(append([]Event{agent.Responding{TurnID: "turn-1", Prompt: question}}, events...)...)
+	return responseID, recorder.written()
+}
+
+func (s *RecordSuite) TestASlowAnswerIsRecordedOnTheRowItsCallerOpened() {
+	responseID, writes := s.opensThen(
+		agent.ToolStarted{TurnID: "turn-1", ID: "call-1", Tool: "invoices"},
+		agent.ToolRan{TurnID: "turn-1", ID: "call-1", Tool: "invoices", Result: "paid"},
+		agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."},
+	)
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"tool_call response-1 #1",
+		"tool_result response-1 #2",
+		"answer response-1 #3",
+		"completed response-1",
+	}, writes)
+}
+
+func (s *RecordSuite) TestATurnCancelledAfterItsCallerOpenedItIsCancelled() {
+	responseID, writes := s.opensThen(agent.Interrupted{TurnID: "turn-1"})
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{"row response-1 " + question, "said response-1 #0", "cancelled response-1"}, writes)
+}
+
+func (s *RecordSuite) TestATurnThatFailsAfterItsCallerOpenedItFails() {
+	responseID, writes := s.opensThen(agent.Error{Context: "llm", Err: errors.New("upstream is down")})
+
+	s.Equal("response-1", responseID)
+	s.Equal([]string{
+		"row response-1 " + question,
+		"said response-1 #0",
+		"error response-1 #1",
+		"failed response-1",
+	}, writes)
+}
+
+func (s *SessionSuite) TestACommandTurnIsRecordedOnTheResponseItNames() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running := s.commands()
+
+	_, responseID, err := running.RespondCommand(s.ctx, "command-a", "First question", "", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.gated.answers(1)
+	s.eventually(func() bool {
+		receipt, err := running.Command("command-a")
+		return err == nil && receipt.State == "completed"
+	}, "the command should finish")
+
+	s.Equal([]string{
+		"row " + responseID + " First question",
+		"said " + responseID + " #0",
+		"answer " + responseID + " #1",
+		"completed " + responseID,
+	}, recorder.written())
+}
+
+// A question asked without a command id is written to Chat with the response it is claimed
+// as, so its row must be that response too.
+func (s *SessionSuite) TestAQuestionWithoutACommandIsRecordedOnTheResponseItClaimed() {
+	s.persists()
+	recorder := newOrderedRecorder(false)
+	s.manager.records = recorder
+	running, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true,
+		PersistConversation: true, LLMTarget: "en-low-latency"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.gated.answers(1)
+	s.eventually(func() bool {
+		return slices.Contains(recorder.written(), "completed "+responseID)
+	}, "the turn should finish")
+
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	s.Require().Len(recorder.responses, 1)
+	s.Equal(responseID, recorder.responses[0].QuestionResponseID, "the row is the response the question claimed")
+}
