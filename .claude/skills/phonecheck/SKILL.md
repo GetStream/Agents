@@ -227,8 +227,11 @@ The router that bought C lists C as a Twilio number of the test app. An app can 
 only once, so on that router `AddTrunkNumber` answers 409. A release of C on that router also
 releases C at Twilio for good. So use a router that does not list C: a second, isolated local
 stack with its own empty database and Redis (`docker compose -p <name>` with its own ports, as
-DEVELOPMENT.md says), on the same Stream app. Point the CLI at that router's port ("Twilio and
-the CLI on a local router").
+DEVELOPMENT.md says), on the same Stream app. Set up the CLI for that router as "Twilio and the
+CLI on a local router" says, with two changes: make the local key with `ROUTER_POSTGRES_DSN`
+pointed at the isolated stack's Postgres port (`POSTGRES_PUBLISH_PORT`), not the default one,
+and use the stack's router port in `agents_base`. A key in the default database gets a 401 from
+the isolated router.
 
 This places one billed call: Twilio's termination minutes, B's inbound leg and the session. It
 also adds C to an app and stores the trunk's password in that app. Show both and wait for the
@@ -270,8 +273,13 @@ Rules for the trunk:
      any other vendor, do not release it, and tell the human.
   2. Delete the app's SIP trunk: `getstream agents api DeleteSipTrunk --id <trunk id>`. Do this
      after step 1: a trunk that still has numbers is refused with a 409.
-  3. Stop the isolated stack and remove its data: `docker compose -p <name> down -v`, with the
-     same `-p <name>`. Never run it without `-p`: the default project holds the local data.
+  3. Only if steps 1 and 2 worked: stop the isolated stack and remove its data:
+     `docker compose -p <name> down -v`, with the same `-p <name>`. Never run it without `-p`: the
+     default project holds the local data. If step 1 or 2 failed, stop, keep the stack running and
+     tell the human: the release also takes down C's Stream trunk and rule, and only this
+     database knows them.
+     The CLI's local key is in this database and goes with it: delete the key file, and do not
+     run `keys revoke` for it.
   4. Delete the 0600 files.
 
 ### Recipe: end a running call with the CLI
@@ -533,7 +541,9 @@ it lists, in reverse:
    `pgrep -x phonecheck`, `pgrep -f 'cloudflared tunnel --url http://localhost:8080'`,
    `lsof -tiTCP:8080 -sTCP:LISTEN` and, if this run started the usage service,
    `lsof -tiTCP:8070 -sTCP:LISTEN` each print nothing. If the state file lists a local key file,
-   revoke the key, then delete the file, which holds its secret. Lines 2 and 3 of the file are
+   revoke the key, then delete the file, which holds its secret. A key made against an isolated
+   stack whose data was removed is already gone: only delete its file.
+   Lines 2 and 3 of the file are
    `app <id>` and `key <id>`:
    `bash -c 'set -a; . <env file>; set +a; set -- $(sed -n 2,3p <scratchpad>/local-key.txt); cd acceleration && go run ./cmd/router keys revoke --app "$2" --key "$4"' && rm <scratchpad>/local-key.txt`.
 
