@@ -322,6 +322,7 @@ func (s *AgentSuite) TestFinishedWorkIsNotToldToANativeCallerWhoTalksOrWaits() {
 	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
 	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"delegate_skill","arguments":"{\"skill\":\"think\",\"prompt\":\"Work out the booking total\"}"}`)
 	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeFrame(peer, "response.create")
 	s.nativeSend(peer, `{"type":"response.created","response":{"id":"ack"}}`)
 	s.nativeSend(peer, `{"type":"response.done","response":{"id":"ack","status":"completed"}}`)
 	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
