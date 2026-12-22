@@ -202,3 +202,17 @@ func (s *AgentSuite) TestTheNotesFollowACallersForgetMemoriesSetMidSession() {
 	s.Require().NoError(s.agent.SetTools(s.ctx, harness.Tools{}, func() {}))
 	s.Contains(s.agent.prompted(), "["+peanutsHandle+"]", "the router's tool is offered again, with its handles")
 }
+
+func (s *AgentSuite) TestOneCallForgetsEveryNoteItNamesOnce() {
+	s.remembersAna()
+	s.joinText()
+
+	ran := s.runsTool(forgetCall("call-1", peanutsHandle, alHandle, "["+peanutsHandle+"]"), 1)
+
+	s.Require().NoError(ran.Err)
+	s.Contains(ran.Result, "Deleted 2 notes")
+	mine, others := s.remembers.kept()
+	s.Empty(mine)
+	s.Len(others, 1)
+	s.Equal("be brief", s.agent.prompted(), "no note is left to show")
+}

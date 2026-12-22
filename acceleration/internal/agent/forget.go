@@ -62,11 +62,12 @@ func notesPrompt(notes []memory.Memory, forgets, callerForgets bool) string {
 }
 
 // renderNotes renders the notes the agent holds into its instructions, for the tools it has now.
+// The tools are read under mu, so a rendering for tools SetTools has since replaced cannot be
+// written after the one for the new tools.
 func (a *Agent) renderNotes() {
-	forgets, callerForgets := a.forgets(), a.callerForgets()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.recalled = notesPrompt(a.notes, forgets, callerForgets)
+	a.recalled = notesPrompt(a.notes, a.forgets(), a.callerForgets())
 }
 
 // forgets reports whether this agent is offered forget_memories: it recalls memories about one
