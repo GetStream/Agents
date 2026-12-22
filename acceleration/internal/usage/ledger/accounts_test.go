@@ -305,6 +305,20 @@ func (s *LedgerSuite) TestOneUnreadableSeedAuditKeepsOnlyItsOwnTier() {
 	s.Equal(changed.Tiers[1], s.tierRow("tier-a").Contract(), "the other tier follows the file")
 }
 
+func (s *LedgerSuite) TestOnlyTheTierWithTheUnreadableSeedAuditIsReportedAsUnreadable() {
+	file := s.seedDevTiers()
+	s.addSeedAudit(`{"name": "default", "fail_mode": 5}`)
+	s.editInTheDatabase("tier-a")
+
+	synced, err := s.ledger.SyncTiers(s.ctx, changedDevTiers(file), "v2")
+
+	s.Require().NoError(err)
+	s.Equal(ledger.TierSync{Kept: []ledger.TierChange{
+		{Name: usage.DefaultTier, UpdatedBy: "usage v1", Settings: []string{"fail_mode"}, SeedRecordUnreadable: true},
+		{Name: "tier-a", UpdatedBy: "usage v1", Settings: []string{"fail_mode", "limits.max_request_cost_micros"}},
+	}}, synced, "tier-a was edited in the database, and its own record reads fine")
+}
+
 func (s *LedgerSuite) TestAnAuditThatNamesNoTierStopsNoSync() {
 	file := s.seedDevTiers()
 	s.addSeedAudit(`{"name": 5}`)
