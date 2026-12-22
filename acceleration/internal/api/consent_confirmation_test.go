@@ -1042,6 +1042,25 @@ func (s *ChatLoginsSuite) TestThePruneDeletesTheRestOfItsBatchWhenOneDeleteFails
 	s.Zero(s.attemptsOn(deleted["connection_id"].(string)))
 }
 
+// The deletes of two consents fail in one batch, and the prune's error names both.
+func (s *ChatLoginsSuite) TestThePruneNamesEveryDeleteThatFailedInItsBatch() {
+	_, _, first, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	_, _, second := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
+	s.Require().Equal(consentAwaitingConfirmation, s.finishedElsewhere(second).Query().Get("status"))
+	s.expireConsent(first["authorization_id"].(string))
+	s.expireConsent(second["authorization_id"].(string))
+	s.failFirstQueries(consentDelete, 2)
+
+	_, err := s.router.PruneExpiredConsents(context.Background())
+
+	s.Require().Error(err)
+	s.Equal(2, strings.Count(err.Error(), "store: delete authorization attempt"), err.Error())
+	_, err = s.router.PruneExpiredConsents(context.Background())
+	s.Require().NoError(err)
+	s.Zero(s.attemptsOn(first["connection_id"].(string))+s.attemptsOn(second["connection_id"].(string)),
+		"the next prune deletes both")
+}
+
 // More expired consents than the prune reads at once are all deleted, and so are the ones no callback used.
 func (s *ChatLoginsSuite) TestThePruneDeletesMoreExpiredConsentsThanItReadsAtOnce() {
 	connector, _ := s.connector()
