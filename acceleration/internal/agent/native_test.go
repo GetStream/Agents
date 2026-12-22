@@ -1998,4 +1998,3 @@ func (s *AgentSuite) TestAnInterruptedNativeReplyPartiallyHeardIsTruncatedInHist
 	s.True(strings.HasPrefix(history[0].Content, "One two"), "got %q", history[0].Content)
 	s.NotContains(history[0].Content, "nine ten", "unheard tail must not stay in history")
 }
-

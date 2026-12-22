@@ -22,7 +22,7 @@ func (s *AgentSuite) runs(call llm.ToolCall) {
 // searchFor is a search the model asks for, and transferTo a transfer to the support line.
 var (
 	searchFor  = llm.ToolCall{ID: "call-8", Name: "search", Arguments: `{"query":"acme support phone number"}`}
-	transferTo = llm.ToolCall{ID: "call-9", Name: "transfer", Arguments: `{"to":"`+billingNumber+`"}`}
+	transferTo = llm.ToolCall{ID: "call-9", Name: "transfer", Arguments: `{"to":"` + billingNumber + `"}`}
 )
 
 // ownLineTool is a tool of the operator's own that gives the support line.
