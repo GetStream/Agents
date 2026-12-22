@@ -340,9 +340,11 @@ func (s *AgentSuite) asksAgain(id, arguments string) string {
 
 // nobodyAnswers waits until the transfer that rings has gone unanswered and the caller was told.
 func (s *AgentSuite) nobodyAnswers() {
-	replies := len(s.model.requests())
+	replies, ran := len(s.model.requests()), len(toolsRanIn(s.reported()))
 	time.Sleep(arrivalTimeout)
-	s.eventually(func() bool { return len(s.model.requests()) > replies && !s.agent.Busy() }, "the caller was never told")
+	s.eventually(func() bool {
+		return len(s.model.requests()) > replies && len(toolsRanIn(s.reported())) > ran && !s.agent.Busy()
+	}, "the caller was never told")
 }
 
 func (s *AgentSuite) TestAWarmTransferNobodyAnsweredIsNotTriedAgainUntilTheCallerSpeaks() {
