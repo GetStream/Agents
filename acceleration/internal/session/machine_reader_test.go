@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
@@ -15,15 +16,17 @@ import (
 
 // whoModel answers who picked up a placed call: at once, or once released when gated.
 type whoModel struct {
-	mu     sync.Mutex
-	answer string
-	asked  []string
-	gate   chan struct{}
+	mu       sync.Mutex
+	answer   string
+	asked    []string
+	purposes []string
+	gate     chan struct{}
 }
 
 func (w *whoModel) create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	w.mu.Lock()
 	w.asked = append(w.asked, params.Input[0].Content)
+	w.purposes = append(w.purposes, params.Purpose)
 	gate := w.gate
 	w.mu.Unlock()
 	if gate != nil {
@@ -160,8 +163,9 @@ func (s *SessionSuite) TestAMachineIsHungUpOnWithoutWaitingOutItsGreetingWhenThe
 	s.NotContains(s.saidText(), machineMessage)
 }
 
-func (s *SessionSuite) TestAShortFirstAnswerIsAPersonWithNoModelAskedAndNoWait() {
+func (s *SessionSuite) TestAShortFirstAnswerIsAPersonWithNoModelAsked() {
 	s.shortens(&machineReplyWait, time.Minute)
+	s.shortens(&shortWait, 2*testTimeout)
 	s.shortens(&machineWait, 4*testTimeout)
 	for _, answer := range []string{"Hello?", "Yes?", "Hi, who is this?", "¿Bueno?", "Allô, oui ?"} {
 		s.Run(answer, func() {
@@ -267,4 +271,95 @@ type reporting struct{ phone.Provider }
 
 func (reporting) ReadMachine(string, []byte) (phone.MachineReport, error) {
 	return phone.MachineReport{}, nil
+}
+
+// hearingOf waits for the session to be hearing text from the phone caller. Heard is sent
+// only once the reader lets the turn go, so the words as they arrive are what a test can see.
+func (s *SessionSuite) hearingOf(events <-chan Event, text string) {
+	deadline := time.After(settleFor)
+	for {
+		select {
+		case event := <-events:
+			if hearing, ok := event.(agent.Hearing); ok && hearing.Text == text {
+				return
+			}
+		case <-deadline:
+			s.FailNow("the session never heard " + text)
+		}
+	}
+}
+
+// A greeting that pauses after its first word settles that word as a turn of its own.
+func (s *SessionSuite) TestAShortFirstAnswerTheCallerGoesOnFromIsReadByTheModel() {
+	s.shortens(&shortWait, time.Minute)
+	s.shortens(&greetingQuiet, 4*testTimeout)
+	created := s.readsWhoPicksUp(machineMessage, "machine")
+	events := s.watches(created)
+
+	s.callerSays("Hola,")
+	s.hearingOf(events, "Hola,")
+	// The first word settles as a turn of its own before the machine goes on.
+	never(s.T(), func() bool { return created.State() == Ended }, 4*testTimeout, 5*time.Millisecond, "the call ended early")
+	s.callerSays("no podemos atender su llamada, deje su mensaje después del tono.")
+
+	s.endedForVoicemail(created)
+	s.Contains(s.saidText(), machineMessage)
+	s.Require().Len(s.who.questions(), 1)
+	s.Contains(s.who.questions()[0], "Hola,")
+}
+
+func (s *SessionSuite) TestTheEndOfAGreetingCountsFromItsLastWordsNotFromTheVerdict() {
+	s.shortens(&machineReplyWait, 2*testTimeout)
+	s.shortens(&greetingQuiet, 20*testTimeout)
+	created := s.readsWhoPicksUp(machineMessage, "machine")
+	release := s.who.gated()
+	s.T().Cleanup(func() { release("machine") })
+
+	s.callerSays(greeting)
+	s.eventually(func() bool { return len(s.who.questions()) == 1 }, "the model was never asked")
+	// The machine has been quiet for the whole of greetingQuiet when the model answers.
+	never(s.T(), func() bool { return slices.Contains(s.saidText(), machineMessage) }, greetingQuiet, 5*time.Millisecond,
+		"the message was said before the model answered")
+	release("machine")
+
+	s.Require().Eventually(func() bool { return slices.Contains(s.saidText(), machineMessage) }, 8*testTimeout, 5*time.Millisecond,
+		"the greeting was waited out again after the verdict")
+	s.endedForVoicemail(created)
+}
+
+func (s *SessionSuite) TestTheModelCallThatReadsWhoPickedUpIsNamed() {
+	s.shortens(&greetingQuiet, 4*testTimeout)
+	created := s.readsWhoPicksUp(machineMessage, "machine")
+
+	s.callerSays(greeting)
+
+	s.endedForVoicemail(created)
+	s.Equal([]string{"voicemail"}, s.who.purposes)
+}
+
+func (s *SessionSuite) TestAHangUpVerdictCutsTheReplyStillBeingWritten() {
+	s.shortens(&machineReplyWait, 2*testTimeout)
+	s.gated = newGatedLLM()
+	created := s.readsWhoPicksUp("", "machine")
+	release := s.who.gated()
+	s.T().Cleanup(func() { release("machine") })
+
+	s.callerSays(greeting)
+	select {
+	case <-s.gated.entered:
+	case <-time.After(settleFor):
+		s.FailNow("the agent never started its reply")
+	}
+	release("machine")
+	s.endedForVoicemail(created)
+	s.gated.answers(1)
+
+	never(s.T(), func() bool {
+		for _, text := range s.saidText() {
+			if strings.HasPrefix(text, "Answer to") {
+				return true
+			}
+		}
+		return false
+	}, 8*testTimeout, 5*time.Millisecond, "the reply to the greeting was spoken after the hang-up")
 }

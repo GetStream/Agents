@@ -24,8 +24,12 @@ var (
 	// picked up. A person who waits longer for an answer to "Hello?" hears a dead line.
 	machineReplyWait = time.Second
 	// greetingQuiet is how long a machine says nothing more before its greeting counts as
-	// over, which is when a message is recorded.
+	// over, which is when a message is recorded. It counts from the machine's last words, not
+	// from the verdict, since a box that hears silence for a few seconds stops recording.
 	greetingQuiet = 1500 * time.Millisecond
+	// shortWait is how long a short first answer waits for more words before it counts as a
+	// person: a greeting that pauses after its first word ("Hola,") is a machine's.
+	shortWait = 800 * time.Millisecond
 )
 
 // The limits of what is read and answered. A greeting of shortWords words or fewer that the
@@ -40,6 +44,9 @@ const (
 	// a machine costs less than hanging up on a person.
 	machineUnsure = 2
 )
+
+// machineReadPurpose names the model call that reads who picked up, in its timing log and usage.
+const machineReadPurpose = "voicemail"
 
 // machineReadInstructions tells the model what to decide. It answers machine only when it is
 // sure, since a machine verdict hangs up on, or leaves a message for, whoever is there.
@@ -85,26 +92,43 @@ type machineReader struct {
 	// done is set once a verdict was told: nothing more is read.
 	done  bool
 	quiet *time.Timer
+	// firstLine is the line of the first answer, and more is closed when words of another
+	// line come while a short first answer waits (shortWait).
+	firstLine string
+	more      chan struct{}
+	// lastWords is when the caller last said anything, which the greeting's end counts from.
+	lastWords time.Time
 }
 
-// heard takes a settled turn of the phone caller. It holds the first one up to
-// machineReplyWait while the model reads it, which holds the agent's reply to it.
-func (r *machineReader) heard(text string) {
+// heard takes a settled turn of the phone caller, on line. It holds the first one up to
+// machineReplyWait while the model reads it, or up to shortWait when it is short, which holds
+// the agent's reply to it.
+func (r *machineReader) heard(text, line string) {
 	r.mu.Lock()
 	if r.done {
 		r.mu.Unlock()
 		return
 	}
 	r.said = append(r.said, text)
+	r.lastWords = time.Now()
 	if r.machine {
 		r.mu.Unlock()
-		r.hearing()
+		r.hearing(line)
 		return
 	}
 	first := len(r.said) == 1
 	if first && short(text) {
+		more := make(chan struct{})
+		r.firstLine, r.more = line, more
 		r.mu.Unlock()
-		r.decide(phone.MachineHuman, "short")
+		waited := make(chan struct{})
+		goroutine.Go(r.ctx, func() {
+			defer close(waited)
+			r.waitShort(more)
+		})
+		if r.holdsReply {
+			<-waited
+		}
 		return
 	}
 	// A turn heard while the model reads an earlier one is in the next ask, if one is needed.
@@ -132,14 +156,33 @@ func (r *machineReader) heard(text string) {
 	}
 }
 
-// hearing takes any words of the phone caller, settled or not: while a machine's greeting is
-// waited out, each one puts off its end.
-func (r *machineReader) hearing() {
+// waitShort makes a short first answer a person once shortWait passed with no more words. When
+// more come, the next settled turn is read by the model.
+func (r *machineReader) waitShort(more chan struct{}) {
+	wait := time.NewTimer(shortWait)
+	defer wait.Stop()
+	select {
+	case <-wait.C:
+		r.decide(phone.MachineHuman, "short")
+	case <-more:
+	case <-r.ctx.Done():
+	}
+}
+
+// hearing takes any words of the phone caller on line, settled or not. Words of a new line end
+// the wait of a short first answer, and while a machine's greeting is waited out, each one
+// puts off its end.
+func (r *machineReader) hearing(line string) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastWords = time.Now()
+	if r.more != nil && line != r.firstLine {
+		close(r.more)
+		r.more = nil
+	}
 	if r.machine && !r.done && r.quiet != nil {
 		r.quiet.Reset(greetingQuiet)
 	}
@@ -167,7 +210,7 @@ func (r *machineReader) ask(said string) {
 		r.decide(phone.MachineGreetingEnded, "model")
 	case answer == "machine":
 		r.machine = true
-		r.quiet = time.AfterFunc(greetingQuiet, func() { r.decide(phone.MachineGreetingEnded, "model") })
+		r.quiet = time.AfterFunc(greetingQuiet-time.Since(r.lastWords), func() { r.decide(phone.MachineGreetingEnded, "model") })
 		r.mu.Unlock()
 	default:
 		r.unsure++
@@ -217,7 +260,7 @@ func (r *machineReader) observe(event Event) {
 		return
 	}
 	if _, onPhone := phone.CallerNumber(hearing.Participant.UserID); onPhone {
-		r.hearing()
+		r.hearing(hearing.LineID)
 	}
 }
 
@@ -237,6 +280,7 @@ func (m *Manager) readMachine(ctx context.Context, spec Spec, said string) (stri
 	defer session.Close()
 
 	stream, err := session.Create(ctx, llm.ResponseParams{
+		Purpose:         machineReadPurpose,
 		Instructions:    machineReadInstructions,
 		Input:           []llm.Message{{Role: llm.User, Content: "The first words heard on the call, quoted:\n\n" + said}},
 		MaxOutputTokens: machineReadTokens + llm.ThinkingRoom,

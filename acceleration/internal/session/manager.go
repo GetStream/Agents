@@ -2289,10 +2289,13 @@ func (m *Manager) readsMachines(ctx context.Context, created *Session, spec Spec
 // leaveVoicemail says message to the answering machine, waits for it to be heard out and
 // hangs up. A session that began closing meanwhile, its call hung up, is left to close.
 func (m *Manager) leaveVoicemail(found *Session, spec Spec, message string) {
+	// Whatever the agent was saying to the greeting is not for the recording, and with no
+	// message a reply still being written would only be paid for once the call is gone.
+	if !found.closingNow() {
+		found.Interrupt()
+	}
 	if message != "" && !found.closingNow() {
 		ctx, cancel := context.WithTimeout(found.ctx, voicemailWithin)
-		// Whatever the agent was saying to the greeting is not for the recording.
-		found.Interrupt()
 		var sayErr error
 		if spec.Native() {
 			sayErr = found.current().Prompt(ctx, "An answering machine picked up. Leave this voicemail message now: "+message)

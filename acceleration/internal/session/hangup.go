@@ -173,7 +173,7 @@ func (s *Session) heardCaller(heard agent.Heard) {
 		return
 	}
 	if s.machine.reader != nil {
-		s.machine.reader.heard(heard.Text)
+		s.machine.reader.heard(heard.Text, heard.LineID)
 		return
 	}
 	s.checked(false)
