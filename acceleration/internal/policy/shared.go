@@ -364,7 +364,7 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 		return plan
 	}
 	taken := make(map[uuid.UUID]flushing, len(m.dirty))
-	var done chan struct{}
+	done := make(chan struct{})
 	for id, d := range m.dirty {
 		// A hold the shared Redis is checking is written after the check answers.
 		if m.checking[id] > 0 {
@@ -377,7 +377,7 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 		}
 		desired := m.shareOf(d.key, h, now)
 		field := id.String()
-		took := flushing{version: d.version}
+		took := flushing{version: d.version, done: done}
 		for key, value := range desired {
 			plan := planFor(key, slotOf(d.key, key))
 			plan.args = append(plan.args, field, value)
@@ -401,13 +401,10 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 			took.keys = append(took.keys, key)
 		}
 		if len(took.keys) > 0 {
-			if done == nil {
-				done = make(chan struct{})
-			}
 			if m.flushing == nil {
 				m.flushing = map[uuid.UUID]chan struct{}{}
 			}
-			m.flushing[id], took.done = done, done
+			m.flushing[id] = done
 		}
 		taken[id] = took
 	}
@@ -480,11 +477,9 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 	}
 	var done chan struct{}
 	for id, took := range taken {
-		if took.done != nil {
-			done = took.done
-			if m.flushing[id] == done {
-				delete(m.flushing, id)
-			}
+		done = took.done
+		if m.flushing[id] == done {
+			delete(m.flushing, id)
 		}
 		written := true
 		for _, key := range took.keys {
