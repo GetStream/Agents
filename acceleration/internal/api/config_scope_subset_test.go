@@ -200,10 +200,15 @@ func (s *ConfigsSuite) TestAScopeSubsetThatCannotBeReadFailsTheSave() {
 	connector := s.narrowableConnector()
 	s.failQueries(subsetTable)
 
-	status := s.serverClient.do(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail")}}, nil)
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail")}})
 
 	s.Equal(http.StatusInternalServerError, status)
+	s.Contains(string(body), `"code":"internal_error"`)
+	s.NotContains(string(body), subsetTable)
+	var listed []AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs", nil, &listed))
+	s.Empty(listed, "nothing was stored")
 }
 
 // TestABindingThatNamesNoToolsIsSavedWhenTheScopeSubsetCannotBeRead is the control: only tools
