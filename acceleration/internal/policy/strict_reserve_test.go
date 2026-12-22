@@ -20,8 +20,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// unfundedPair is two routers sharing holds through Redis, each through a proxy of its own, for
-// an organization whose only credit is the given balance of trial credit, which each has read.
+// unfundedPair starts two routers that share holds through Redis, each through its own proxy. The
+// organization has only trial credit of the given balance, and both routers have read it.
 func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a, b *reading, proxyA *redisProxy) {
 	s.usage().Trial(s.T(), s.org, balance)
 	proxyA, redisA := s.redis()
@@ -29,8 +29,8 @@ func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a,
 	return s.sharer(redisA, change...), s.sharer(redisB, change...), proxyA
 }
 
-// manualFlush has holds written to the shared Redis only by a test's own flushPass, so a test
-// knows what reached Redis through the reservation alone.
+// manualFlush sets the flush interval to an hour, so only the test's own flushPass writes holds
+// to Redis.
 func manualFlush(settings *Settings) { settings.FlushEvery = time.Hour }
 
 // race has each router try to reserve units of unit, all starting together, and says how many
@@ -247,7 +247,8 @@ func (s *PolicySuite) TestAReleasedReservationLeavesRedisWithTheNextFlush() {
 
 func (s *PolicySuite) TestTheHoldsOfARouterThatStoppedExpireByRedisClock() {
 	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
-	// Long enough for the other router's first try to come before it, however slow the machine.
+	// The ttl is long enough that router b tries once before router a's hold expires, even on a
+	// slow machine.
 	const ttl = time.Second
 	s.Require().NoError(a.Reserve(s.owner(), newID(), 600_000, ttl))
 	reserved := time.Now()
@@ -356,7 +357,8 @@ func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	for _, lease := range leases {
 		s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
 	}
-	// A pass takes the first amounts, and its write reaches Redis only after the renewals are asked.
+	// The pass has taken the first amounts. Its write reaches Redis only after both renewals are
+	// asked.
 	plans, taken := a.money.planFlush(time.Now())
 	renewed := make(chan error, len(leases))
 	go func() { renewed <- a.Reserve(s.owner(), leases[0], 400_000, time.Minute) }()

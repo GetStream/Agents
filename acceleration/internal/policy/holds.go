@@ -265,12 +265,12 @@ func (e *Enforcer) accountOf(owner routing.Owner) string {
 
 // Reserve sets micros aside for one unit of work before it starts, under the usage id its row
 // will carry, for at most ttl unless the work is recorded first (Settle) or never reaches a
-// vendor (Release). For most accounts it answers from memory: the hold counts at once in this
-// process and reaches the other routers with the next flush, and nothing waits on Redis. An
-// organization with no paid credit waits one round trip in enforce with a shared Redis, since
-// its balance is a hard edge: Redis checks the hold against every router's and writes it in the
-// same step (reserve.go). A Redis that does not answer within reserveTimeout refuses it as
-// unchecked (ErrSpendCheckUnavailable). A nil answer is the admission.
+// vendor (Release). It answers from memory: the hold counts at once in this process and reaches
+// the other routers with the next flush. An organization with no paid credit is the exception
+// when limits are enforced and holds are shared. A reservation of it that memory admits waits
+// one round trip, in which Redis checks the hold against every router's holds and writes it in
+// the same step (reserve.go). A Redis that does not answer within reserveTimeout refuses the
+// reservation as unchecked (ErrSpendCheckUnavailable). A nil answer is the admission.
 //
 // It checks what Admit checks for billable work, in the same order, counting every hold, the
 // other routers' included: suspension, then whether holds could be shared, then credit, the

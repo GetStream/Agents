@@ -27,10 +27,10 @@ const reserveTimeout = flushTimeout / 2
 // reasonHoldsUnchecked is the refusal of a reservation the shared Redis did not answer in time.
 const reasonHoldsUnchecked = "holds_unchecked"
 
-// sharedCheck is a reservation of an organization with no paid credit while the shared Redis
-// checks it: the hold already counted here, with its amount and expiry as they were then, the
-// balance less this router's other holds, the hold it replaced, and the flush pass in flight that
-// carries the same usage id, if any.
+// sharedCheck is one reservation of an organization with no paid credit while the shared Redis
+// checks it. It keeps the hold already counted here, with its amount and expiry at the start, the
+// balance less this router's other holds, the hold it replaced, and the flush pass in flight for
+// the same usage id, if any.
 type sharedCheck struct {
 	key         string
 	id          uuid.UUID
@@ -131,7 +131,8 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 		m.checking = map[uuid.UUID]int{}
 	}
 	m.checking[c.id]++
-	// A Settle may change the hold while the check runs, so the script is sent what it was now.
+	// A Settle may change the hold while the check runs, so the script gets the amount and expiry
+	// the hold has at this moment.
 	c.micros, c.expires = c.held.micros, c.held.expires
 	c.after = m.flushing[c.id]
 	return &c
@@ -139,8 +140,9 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 
 // checkShared asks the shared Redis to check the reservation. It first waits for a flush pass
 // that carries the same usage id, so that pass cannot write an older amount over it. If Redis
-// admits the reservation, the hold stays. If Redis refuses it or does not answer before ctx ends,
-// the hold is given back and the reason and the refusal are returned.
+// admits the reservation, the hold stays. If Redis refuses it or does not answer before ctx ends
+// (reserveTimeout after the reservation started), the hold is given back and the reason and the
+// refusal are returned.
 func (m *money) checkShared(ctx context.Context, c *sharedCheck) (string, error) {
 	hash := HoldKey(usage.SubjectRef{OrganizationID: limitsOrganization(c.key), Subject: usage.SubjectOrganization})
 	var written bool

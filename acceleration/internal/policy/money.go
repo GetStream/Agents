@@ -273,9 +273,9 @@ type money struct {
 	shared         map[uuid.UUID][]string
 	refreshedAt    time.Time
 	flushLogged    once
-	// checking counts, by usage id, the reservations the shared Redis is checking now
-	// (reserve.go), and no flush takes such an id meanwhile. flushing is the flush pass in flight
-	// that carries each id, and a check of that id waits for it.
+	// checking counts, by usage id, the reservations that the shared Redis is checking now. A
+	// flush skips these ids. flushing holds the flush pass in flight for each id, and a check of
+	// that id waits for that pass.
 	checking map[uuid.UUID]int
 	flushing map[uuid.UUID]chan struct{}
 	// turns is, by organization, the reservations that wait for or hold the one check in the
