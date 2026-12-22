@@ -193,9 +193,9 @@ func (s *AttachConnectorsSuite) TestAnApprovalDoesNotOfferAToolThatHasNoPin() {
 	s.Empty(unavailable)
 }
 
-// TestAPatternMatchedEveryToolStreamApprovedIsOffered: slow and whoami are both pinned at a digest
-// the provider no longer lists, and revision 2 approves both as listed, so the session offers
-// each, not only the first one listed.
+// TestAPatternMatchedEveryToolStreamApprovedIsOffered: echo, slow and whoami are pinned at a digest
+// the provider no longer lists, and revision 2 approves them as listed, so the session offers
+// each, not only the first or the last one listed.
 func (s *AttachConnectorsSuite) TestAPatternMatchedEveryToolStreamApprovedIsOffered() {
 	s.builtIn()
 	alice := s.connection("alice", "primary")
@@ -203,14 +203,14 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedEveryToolStreamApprovedIsOffe
 	_, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
 	_, err = s.store.GlobalDB().ExecContext(s.ctx,
-		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", staleDigest, alice, bun.In([]string{"slow", "whoami"}))
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name IN (?)", staleDigest, alice, bun.In([]string{"echo", "slow", "whoami"}))
 	s.Require().NoError(err)
-	s.seedRevision(2, "    tools:\n"+s.rule(toolSlow)+s.rule(toolWhoami), "")
+	s.seedRevision(2, "    tools:\n"+s.rule(toolEcho)+s.rule(toolSlow)+s.rule(toolWhoami), "")
 
 	_, tools, unavailable, err := s.attach(spec)
 
 	s.Require().NoError(err)
-	s.Subset(names(tools), []string{"crm__slow", "crm__whoami"})
+	s.Subset(names(tools), []string{"crm__echo", "crm__slow", "crm__whoami"})
 	s.Empty(unavailable)
 }
 
@@ -401,7 +401,7 @@ func (s *AttachConnectorsSuite) TestTheWarningOfALeftOutToolHasTheDigestToApprov
 	}
 }
 
-// TestTheWarningNamesEveryLeftOutTool: slow and whoami are both pinned at another digest, and
+// TestTheWarningNamesEveryLeftOutTool: echo, slow and whoami are pinned at another digest, and
 // the warning of the named grant and of the pattern says the digest of each, not only of the first.
 func (s *AttachConnectorsSuite) TestTheWarningNamesEveryLeftOutTool() {
 	const capture = "capture:\n  - name: user_id\n    from: token_response\n    path: $.user_id\n"

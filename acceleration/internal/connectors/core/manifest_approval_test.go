@@ -289,6 +289,18 @@ func (s *ManifestSuite) TestAToolTheMCPSourceListedAtAnotherSchemaIsNotApproved(
 }
 
 // Defect caught: an approval that fits the http source's tool of the same name.
+func (s *ManifestSuite) TestAToolNoSourceListedIsNotApprovedEvenAtTheDigestOfAnEmptyTool() {
+	empty, err := MCPToolDigest("", "", nil)
+	s.Require().NoError(err)
+	m, err := ParseManifest(minimal("endpoints:\n  mcp: https://mcp.example.com/mcp\nscopes:\n  list: [chat:write]\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n    tools:\n      - name: ghost\n        approved_digests: [" + empty + "]\n"))
+	s.Require().NoError(err)
+
+	_, approved := m.ApprovedSpec(MCPListed{}, "ghost", nil)
+
+	s.False(approved)
+}
+
 func (s *ManifestSuite) TestAToolOnlyAnHTTPSourceListedIsNotApprovedWhateverItsSchema() {
 	_, approved := s.approvingWhoami().ApprovedSpec(listedBy("http", whoami()), "whoami", map[string]string{"user_id": "U0ALICE"})
 
