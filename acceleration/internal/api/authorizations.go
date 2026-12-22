@@ -1126,17 +1126,6 @@ func (s *Server) confirmConsent(ctx context.Context, sessionID string, by sessio
 	}
 	attempts := s.store.ConnectorAuthorizationAttempts
 	row, err := attempts.GetConsumed(ctx, authorizationID)
-	if errors.Is(err, store.ErrNoAuthorizationAttempt) {
-		// A grant held past its attempt's expiry goes now, not at the next prune.
-		expired, err := attempts.GetExpired(ctx, by.CustomerID, authorizationID)
-		if err == nil {
-			err = s.dropEndedConsent(ctx, expired, afterConsentExpiry)
-		}
-		if err != nil && !errors.Is(err, store.ErrNoAuthorizationAttempt) {
-			s.logger.WarnContext(ctx, "could not delete an expired consent", "app_id", by.CustomerID, "error", err)
-		}
-		return "", "", errNoConsentToConfirm
-	}
 	// The attempt of another app is not opened.
 	if err == nil && row.CustomerID != by.CustomerID {
 		return "", "", errNoConsentToConfirm
@@ -1200,14 +1189,12 @@ const (
 // completeConsent exchanges the callback through the scheme and stores what it got, and
 // says how the consent ended.
 func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt, query url.Values) (outcome string) {
-	var connection store.ConnectorConnection
 	ran := false
-	// A confirmation took the consent of a held grant, so a grant that it fails before it reaches the store is never
-	// stored. It is revoked as other new tokens nothing stores are; completeConsentLocked revokes the ones it leaves
-	// unstored itself.
+	// A confirmation took the consent of a held grant, so a grant that it fails before it reaches completeConsentLocked
+	// is never stored, and it is revoked as other new tokens nothing stores are.
 	defer func() {
 		if !ran {
-			s.revokeAtProvider(ctx, connection, sealed.heldState(), failedConfirmation)
+			s.revokeConsentGrant(ctx, row, sealed.heldState(), failedConfirmation)
 		}
 	}()
 	ref := core.ConnectionRef{CustomerID: row.CustomerID, ConnectionID: row.ConnectionID}
@@ -1396,7 +1383,9 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	var previous core.CredentialState
 	// The tokens a reconnect replaces, and those the consent got.
 	change := core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, credentials)}
+	entered := false
 	err = s.credentials.Update(ctx, ref, func(state *core.CredentialState, _ func() error) (bool, error) {
+		entered = true
 		// We clear the previous grant and refusal flags on entry because a retry of this closure must start empty.
 		previous = core.CredentialState{}
 		notOwner, switched = false, false
@@ -1440,6 +1429,11 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	}
 	if err != nil {
 		s.logger.Error("could not store a consent's credentials", "connection", row.ConnectionID, "error", err)
+		// A write that failed after the closure ran may have landed, so only a held grant the closure never saw is
+		// known to be stored nowhere.
+		if !entered {
+			s.revokeAtProvider(ctx, connection, sealed.heldState(), failedConfirmation)
+		}
 		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if notOwner || switched {
@@ -1491,8 +1485,9 @@ func (s *Server) holdGrant(ctx context.Context, row store.ConnectorAuthorization
 // consentPruneBatch is how many expired consents the prune reads at once.
 const consentPruneBatch = 100
 
-// PruneExpiredConsents deletes the consents whose time is over, for the hourly prune, and returns how many. A grant
-// one still holds for its user to confirm is revoked at the provider first, as other new tokens nothing stores are.
+// PruneExpiredConsents deletes the consents whose time is over, for the hourly prune, and returns how many. It is the
+// one place that revokes a grant a consent held for its user to confirm and nobody confirmed, as other new tokens
+// nothing stores are. A consent goes whether or not its revoke worked, as a delete goes after a failed revoke.
 func (s *Server) PruneExpiredConsents(ctx context.Context) (int64, error) {
 	attempts := s.store.ConnectorAuthorizationAttempts
 	var removed int64
@@ -1504,12 +1499,23 @@ func (s *Server) PruneExpiredConsents(ctx context.Context) (int64, error) {
 		if len(used) == 0 {
 			break
 		}
+		var failed error
 		for _, row := range used {
-			err := s.dropEndedConsent(ctx, row, afterConsentExpiry)
-			if err != nil && !errors.Is(err, store.ErrNoAuthorizationAttempt) {
-				return removed, err
+			s.revokeConsentGrant(ctx, row, s.unconfirmedGrant(ctx, row), afterConsentExpiry)
+			err := attempts.Delete(ctx, row.CustomerID, row.ID)
+			// Another router's prune may have deleted it since the read.
+			if errors.Is(err, store.ErrNoAuthorizationAttempt) {
+				continue
+			}
+			if err != nil {
+				failed = errors.Join(failed, err)
+				continue
 			}
 			removed++
+		}
+		// A consent that could not be deleted is read again by the next pass, so the prune ends here.
+		if failed != nil {
+			return removed, failed
 		}
 	}
 	unused, err := attempts.Prune(ctx)
@@ -1519,53 +1525,49 @@ func (s *Server) PruneExpiredConsents(ctx context.Context) (int64, error) {
 // afterConsentExpiry is how a revoke log names a grant that a consent held until it expired.
 const afterConsentExpiry = "expired_consent"
 
-// dropEndedConsent deletes a used consent that nobody can confirm any more, after names why. A grant it still holds
-// for its user to confirm is revoked at the provider first, and the consent goes whether or not the revoke worked, as
-// a delete goes after a failed revoke.
-func (s *Server) dropEndedConsent(ctx context.Context, row store.ConnectorAuthorizationAttempt, after string) error {
-	if held := s.unconfirmedGrant(ctx, row); held.Credentials.Scheme != "" {
-		connection, err := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
-		if err != nil {
-			s.logger.WarnContext(ctx, "could not read the connection of an ended consent to revoke its grant",
-				"app_id", row.CustomerID, "connection", row.ConnectionID, "after", after, "error", err)
-		} else {
-			s.revokeAtProvider(ctx, connection, held, after)
-		}
-	}
-	return s.store.ConnectorAuthorizationAttempts.Delete(ctx, row.CustomerID, row.ID)
-}
+const consentGrantConnectionLog = "could not read the connection of a consent to revoke the grant it held"
 
-// dropConsentsOfDeleted deletes the used consents, read with readErr, of a user or a connector that is being deleted,
-// with dropEndedConsent. A failed read or delete is logged, and the delete of the user or the connector goes on.
-func (s *Server) dropConsentsOfDeleted(ctx context.Context, used []store.ConnectorAuthorizationAttempt, readErr error, after string) {
-	if readErr != nil {
-		s.logger.WarnContext(ctx, "could not read the consents that a delete ends", "after", after, "error", readErr)
+// revokeConsentGrant revokes held, a grant that the consent row held for its user to confirm and nothing stores. It
+// reads the consent's connection even after a delete, since the revoke needs the connection's scheme and inputs.
+func (s *Server) revokeConsentGrant(ctx context.Context, row store.ConnectorAuthorizationAttempt, held core.CredentialState, after string) {
+	if held.Credentials.Scheme == "" {
 		return
 	}
-	for _, row := range used {
-		if err := s.dropEndedConsent(ctx, row, after); err != nil && !errors.Is(err, store.ErrNoAuthorizationAttempt) {
-			s.logger.WarnContext(ctx, "could not delete a consent that a delete ends", "after", after,
-				"connection", row.ConnectionID, "attempt", row.ID, "error", err)
-		}
-	}
-}
-
-// dropUsedConsents deletes the used consents of a connection that was just deleted. A grant one still holds for its
-// user to confirm can never be stored now, so it is revoked at the provider first.
-func (s *Server) dropUsedConsents(ctx context.Context, connection store.ConnectorConnection) {
-	attempts := s.store.ConnectorAuthorizationAttempts
-	used, err := attempts.ConsumedOf(ctx, connection.CustomerID, connection.ID)
+	connection, err := s.store.ConnectorConnections.GetAny(context.WithoutCancel(ctx), row.CustomerID, row.ConnectionID)
 	if err != nil {
-		s.logger.WarnContext(ctx, "could not read the consents of a deleted connection", "connection", connection.ID, "error", err)
+		s.logger.WarnContext(ctx, consentGrantConnectionLog, "app_id", row.CustomerID,
+			"connection", row.ConnectionID, "after", after, "error", err)
 		return
 	}
-	for _, row := range used {
-		s.revokeAtProvider(ctx, connection, s.unconfirmedGrant(ctx, row), afterConnectionDelete)
-		if err := attempts.Delete(ctx, row.CustomerID, row.ID); err != nil && !errors.Is(err, store.ErrNoAuthorizationAttempt) {
-			s.logger.WarnContext(ctx, "could not delete a consent of a deleted connection", "connection", connection.ID,
-				"attempt", row.ID, "error", err)
-		}
+	s.revokeAtProvider(ctx, connection, held, after)
+}
+
+// unconfirmedGrantsOf reads the grants that the used consents of the customer's connections to connectorID hold for
+// their users to confirm, for a forced delete of the connector, and those consents. A read that fails is logged and
+// the delete goes on, as a failed revoke does not stop it.
+func (s *Server) unconfirmedGrantsOf(ctx context.Context, customerID, connectorID string) ([]unstoredGrant, []store.ConnectorAuthorizationAttempt) {
+	used, err := s.store.ConnectorAuthorizationAttempts.ConsumedOfConnector(ctx, customerID, connectorID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "could not read the consents that a connector delete ends", "connector", connectorID, "error", err)
+		return nil, nil
 	}
+	var grants []unstoredGrant
+	var consents []store.ConnectorAuthorizationAttempt
+	for _, row := range used {
+		held := s.unconfirmedGrant(ctx, row)
+		if held.Credentials.Scheme == "" {
+			continue
+		}
+		connection, err := s.store.ConnectorConnections.GetAny(ctx, customerID, row.ConnectionID)
+		if err != nil {
+			s.logger.WarnContext(ctx, consentGrantConnectionLog, "app_id", customerID,
+				"connection", row.ConnectionID, "after", afterConnectorDelete, "error", err)
+			continue
+		}
+		grants = append(grants, unstoredGrant{connection: connection, held: held})
+		consents = append(consents, row)
+	}
+	return grants, consents
 }
 
 // unconfirmedGrant is the grant that a used consent still holds for its user to confirm, as revokeAtProvider takes

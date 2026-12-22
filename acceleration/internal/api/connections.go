@@ -552,7 +552,6 @@ func (s *Server) deleteConnection(ctx context.Context, request *deleteConnection
 		HadGrant: len(connection.CredentialsSealed) > 0 || held.Credentials.Scheme != "",
 	}, core.CredentialChange{Current: core.FingerprintsOf(s.connectors.Schemes, held.Credentials)})
 	s.revokeAtProvider(ctx, connection, held, afterConnectionDelete)
-	s.dropUsedConsents(ctx, connection)
 	return nil, nil
 }
 
@@ -722,19 +721,31 @@ func contextEnded(ctx context.Context) error {
 	return nil
 }
 
-// revokeGrants revokes each grant in held concurrently (up to revokeConcurrency) under one
-// revokeBudget timeout. It returns the connections that the provider revoked.
-func (s *Server) revokeGrants(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState, after string) []store.ConnectorConnection {
+// unstoredGrant is a grant that a consent held for its user to confirm, with the connection it was for.
+type unstoredGrant struct {
+	connection store.ConnectorConnection
+	held       core.CredentialState
+}
+
+// revokeGrants revokes each grant in held, and each of unstored, concurrently (up to revokeConcurrency) under one
+// revokeBudget timeout. It returns the connections whose grant in held the provider revoked.
+func (s *Server) revokeGrants(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState,
+	after string, unstored ...unstoredGrant) []store.ConnectorConnection {
 	// We detach the batch context since caller cancellation must not leave remaining grants
 	// active at the provider once a delete starts.
 	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.revokeBudget())
 	defer cancel()
 
-	revokedMask := make([]bool, len(connections))
+	grants := make([]unstoredGrant, 0, len(connections)+len(unstored))
+	for _, connection := range connections {
+		grants = append(grants, unstoredGrant{connection: connection, held: held[connection.ID]})
+	}
+	grants = append(grants, unstored...)
+	revokedMask := make([]bool, len(grants))
 	var group errgroup.Group
 	group.SetLimit(revokeConcurrency)
-	for i, connection := range connections {
-		cred := held[connection.ID]
+	for i, grant := range grants {
+		connection, cred := grant.connection, grant.held
 		if cred.Credentials.Scheme == "" {
 			continue
 		}

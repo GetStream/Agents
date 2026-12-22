@@ -184,23 +184,6 @@ func (r *ConnectorAuthorizationAttempts) Hold(ctx context.Context, id string, pr
 	return r.reseal(ctx, "hold", "hold", id, previous, sealed, kekVersion, dataKeyVersion, attemptConsumed)
 }
 
-// GetExpired reads the customer's attempt id once it has expired after a callback used it, whatever its connection.
-func (r *ConnectorAuthorizationAttempts) GetExpired(ctx context.Context, customerID, id string) (ConnectorAuthorizationAttempt, error) {
-	var attempt ConnectorAuthorizationAttempt
-	err := r.store.global.NewSelect().Model(&attempt).
-		Where("caa.customer_id = ?", customerID).
-		Where("caa.id = ?", id).
-		Where(attemptUsedExpiredWhere).
-		Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ConnectorAuthorizationAttempt{}, ErrNoAuthorizationAttempt
-	}
-	if err != nil {
-		return ConnectorAuthorizationAttempt{}, fmt.Errorf("store: expired authorization attempt: %w", err)
-	}
-	return attempt, nil
-}
-
 // ExpiredConsumed reads at most limit attempts, of every customer, that expired after a callback used them. Each may
 // hold a grant for its user to confirm, which the caller revokes before it deletes the attempt.
 func (r *ConnectorAuthorizationAttempts) ExpiredConsumed(ctx context.Context, limit int) ([]ConnectorAuthorizationAttempt, error) {
@@ -214,44 +197,18 @@ func (r *ConnectorAuthorizationAttempts) ExpiredConsumed(ctx context.Context, li
 	return attempts, nil
 }
 
-// ConsumedOf reads the attempts of the customer's connection that a callback used, whether or not they expired or
-// the connection was deleted. Each may hold a grant for its user to confirm.
-func (r *ConnectorAuthorizationAttempts) ConsumedOf(ctx context.Context, customerID, connectionID string) ([]ConnectorAuthorizationAttempt, error) {
-	var attempts []ConnectorAuthorizationAttempt
-	if err := r.store.global.NewSelect().Model(&attempts).
-		Where("caa.customer_id = ?", customerID).
-		Where("caa.connection_id = ?", connectionID).
-		Where(attemptUsedWhere).
-		Scan(ctx); err != nil {
-		return nil, fmt.Errorf("store: used authorization attempts: %w", err)
-	}
-	return attempts, nil
-}
-
-// ConsumedOfUser reads the used attempts of the live connections of one user of the customer's, which DeleteUser
-// deletes. Each may hold a grant for the user to confirm.
-func (r *ConnectorAuthorizationAttempts) ConsumedOfUser(ctx context.Context, customerID, userID string) ([]ConnectorAuthorizationAttempt, error) {
-	return r.consumedOfLive(ctx, customerID, "cc.owner_type = ? AND cc.owner_id = ?", OwnerUser, userID)
-}
-
-// ConsumedOfConnector reads the used attempts of the customer's live connections to connectorID, which a forced
-// ConnectorDefinitions.Delete leaves with no definition to revoke a grant with. Each may hold one.
+// ConsumedOfConnector reads the used attempts, expired or not, of the customer's connections to connectorID, live or
+// deleted, which a forced ConnectorDefinitions.Delete leaves with no definition to revoke a grant with. Each may hold one.
 func (r *ConnectorAuthorizationAttempts) ConsumedOfConnector(ctx context.Context, customerID, connectorID string) ([]ConnectorAuthorizationAttempt, error) {
-	return r.consumedOfLive(ctx, customerID, "cc.connector_id = ?", connectorID)
-}
-
-// consumedOfLive reads the used attempts, expired or not, of the customer's live connections that match where.
-func (r *ConnectorAuthorizationAttempts) consumedOfLive(ctx context.Context, customerID, where string, args ...any) ([]ConnectorAuthorizationAttempt, error) {
 	connections := r.store.global.NewSelect().Model((*ConnectorConnection)(nil)).Column("cc.id").
 		Where("cc.customer_id = ?", customerID).
-		Where("cc.deleted_at IS NULL").
-		Where(where, args...)
+		Where("cc.connector_id = ?", connectorID)
 	var attempts []ConnectorAuthorizationAttempt
 	if err := r.store.global.NewSelect().Model(&attempts).
 		Where("caa.connection_id IN (?)", connections).
 		Where(attemptUsedWhere).
 		Scan(ctx); err != nil {
-		return nil, fmt.Errorf("store: used authorization attempts of live connections: %w", err)
+		return nil, fmt.Errorf("store: used authorization attempts of a connector: %w", err)
 	}
 	return attempts, nil
 }

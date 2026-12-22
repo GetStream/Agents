@@ -865,13 +865,12 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 				return nil
 			}
 			// The delete removes the definitions a revoke reads, so a grant that one of the connector's consents holds
-			// for its user to confirm is revoked before it.
-			consents, readErr := s.store.ConnectorAuthorizationAttempts.ConsumedOfConnector(reads, customerID, request.ID)
-			s.dropConsentsOfDeleted(detached, consents, readErr, afterConnectorDelete)
+			// for its user to confirm is revoked with the stored ones, before it.
+			unstored, consents := s.unconfirmedGrantsOf(reads, customerID, request.ID)
 			deleteCtx := ctx
 			// With no grant to revoke, the delete stays on the caller's context, so a caller who
 			// hangs up still stops it.
-			if len(granted) > 0 {
+			if len(granted) > 0 || len(unstored) > 0 {
 				// We detach from request cancellation once grants are found so a caller disconnect cannot
 				// leave grants live or the definition undeleted.
 				ctx = detached
@@ -888,7 +887,15 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 					innerErr = unread
 					return nil
 				}
-				revoked = s.revokeGrants(ctx, granted, held, afterConnectorDelete)
+				revoked = s.revokeGrants(ctx, granted, held, afterConnectorDelete, unstored...)
+				// The consents go with the grants they held, since no revoke could read the definitions after the delete.
+				for _, consent := range consents {
+					if err := s.store.ConnectorAuthorizationAttempts.Delete(ctx, customerID, consent.ID); err != nil &&
+						!errors.Is(err, store.ErrNoAuthorizationAttempt) {
+						s.logger.WarnContext(ctx, "could not delete a consent of a deleted connector", "connector", request.ID,
+							"attempt", consent.ID, "error", err)
+					}
+				}
 				var cancelDelete context.CancelFunc
 				deleteCtx, cancelDelete = context.WithTimeout(ctx, s.forcedDeleteBudget())
 				defer cancelDelete()

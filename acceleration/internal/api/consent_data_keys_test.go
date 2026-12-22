@@ -196,6 +196,31 @@ func (s *ConsentDataKeysSuite) TestAKeyFaultAtAConfirmationIsA503AndKeepsTheGran
 	s.Equal(consentConnected, status)
 }
 
+// The connection's stored grant is under the app's data key, which a router cannot open while KMS is down, so the
+// credential store fails a confirmation before its write runs. The held grant is stored nowhere, and the router
+// revokes it.
+func (s *ConsentDataKeysSuite) TestAHeldGrantWhoseWriteNeverRanIsRevoked() {
+	latest, err := s.db.ConnectorDefinitions.Latest(s.T().Context(), s.app, s.connection.ConnectorID)
+	s.Require().NoError(err)
+	revoking := latest.Manifest
+	revoking.Revision++
+	revoking.RevokeOnDelete = true
+	revoking.Endpoints["revoke"] = s.provider.URL + fakeprovider.PathRevoke
+	_, err = s.db.ConnectorDefinitions.Revise(s.T().Context(), s.app, revoking)
+	s.Require().NoError(err)
+	warm := s.server(s.keys(true))
+	s.Require().Contains(s.finished(warm, s.start(warm)).Header().Get("Location"), "status="+consentConnected)
+	held := s.held(s.server(nil))
+	before := len(s.provider.Revoked())
+	s.kms.Fail(errors.New("kms: the test's outage " + rand.Text()))
+
+	_, status, err := s.server(s.keys(true)).confirmConsent(s.T().Context(), held.session, held.user, held.ID, held.code)
+
+	s.Require().NoError(err)
+	s.Equal(consentFailed, status)
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
+}
+
 func (s *ConsentDataKeysSuite) TestABackendActingForNobodyCannotConfirmAConsent() {
 	s.assertRefusedThenConfirmed(func(held heldConsent) (string, session.Owner, string) {
 		return held.session, session.Owner{CustomerID: s.app, Kind: auth.KindServer}, held.code
