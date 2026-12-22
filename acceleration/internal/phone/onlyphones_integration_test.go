@@ -998,6 +998,14 @@ func (s *MeteringSuite) TestTheCallEndsWhenTheCallerAndTheAgentLeaveTogether() {
 	s.endsAfter(placed, s.looks(placed, wait, waits))
 }
 
+func (s *MeteringSuite) TestAPhoneThatRingsKeepsACallThatTheCallerAndTheAgentLeftTogether() {
+	placed, wait, waits := s.leaveTogether()
+	s.transfer(placed.CallID, secondNumber)
+	s.listed(placed, transferredIn)
+
+	s.ringsAndEnds(placed, wait, waits)
+}
+
 // The person of the transfer and the agent leave together, so the leg that is left is the caller's.
 func (s *MeteringSuite) TestAnArrivedCallEndsWhenThePersonOfItsTransferAndTheAgentLeaveTogether() {
 	s.service.agentJoinTimeout = 0
