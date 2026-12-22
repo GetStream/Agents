@@ -127,7 +127,8 @@ type tierWrite struct {
 // planTiers compares the tier file (nil means no file) with the rows. It adds the built-in default tier only when
 // neither has a default, so the built-in tier never changes a row. seeded holds, by tier, the row the newest
 // seed_tier audit recorded. state holds the tiers whose newest seed_tier audit does not decode (audits) and the rows
-// whose stored limits do not decode (rows); a row of the second kind is in rows with no limits.
+// whose stored limits do not decode (rows); a row of the second kind is in rows too, and
+// planTiers never reads its limits.
 func planTiers(file *TierFile, rows []Tier, seeded map[string]Tier, state unreadableState) (TierSync, []tierWrite, error) {
 	have := make(map[string]Tier, len(rows))
 	for _, row := range rows {
@@ -297,7 +298,6 @@ func tierState(ctx context.Context, db bun.IDB) (rows []Tier, seeded map[string]
 	for _, record := range records {
 		row := Tier{Name: record.Name, FailMode: record.FailMode, UpdatedBy: record.UpdatedBy}
 		if json.Unmarshal(record.Limits, &row.Limits) != nil {
-			row.Limits = usage.Limits{}
 			state.rows[record.Name] = true
 		}
 		rows = append(rows, row)
@@ -367,7 +367,7 @@ func (l *Ledger) SyncTiers(ctx context.Context, file *TierFile, release string) 
 // one snapshot, so a start that writes between the two reads cannot make a tier look kept.
 func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) (TierSync, error) {
 	var plan TierSync
-	err := l.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
+	err := l.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
 		rows, seeded, state, err := tierState(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("ledger: plan tier sync: %w", err)
