@@ -12,9 +12,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// orderedRecorder keeps the writes about turns in the order they reach the writer, since the
-// writer runs them in that order. A held one keeps the first row waiting until release is
-// closed, as a slow goroutine would.
+// orderedRecorder lists the writes about turns in the order they reach the writer, since the writer
+// runs them in that order. A held recorder keeps the first row back until release is closed,
+// as a slow goroutine would.
 type orderedRecorder struct {
 	heldRecorder
 	writes []string
@@ -78,8 +78,8 @@ var askedTurn = persistent.Turn{ResponseID: "response-1", QuestionResponseID: "r
 const question = "Is invoice 7 paid?"
 
 // heldWhileTheTurnGoesOn opens the caller's turn as Respond does and holds its row on the way
-// to the writer. Meanwhile it runs meanwhile: the turn's events, or the end of the session. It
-// returns the writes in the order they reached the writer.
+// to the writer. While the row is held, it runs meanwhile (the turn's events, or the end of the
+// session). It returns the writes in the order they reached the writer.
 func (s *RecordSuite) heldWhileTheTurnGoesOn(meanwhile func()) []string {
 	recorder := newOrderedRecorder(true)
 	s.session.records = recorder
@@ -113,7 +113,7 @@ func (s *RecordSuite) heldWhileTheTurnGoesOn(meanwhile func()) []string {
 	return recorder.written()
 }
 
-// waitFor is a channel closed once opened has a value.
+// waitFor returns a channel that is closed once opened has received a value.
 func waitFor(opened <-chan string) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -172,8 +172,8 @@ func (s *RecordSuite) TestASessionThatEndsWhileATurnsRowIsOnItsWayCancelsTheRow(
 	s.Equal([]string{"row response-1 " + question, "said response-1 #0", "cancelled response-1"}, writes)
 }
 
-// finishedBeforeItWasOpened has the event goroutine run the turn to its end, and only then has
-// the caller that asked for it open it. It returns the response the caller gets.
+// finishedBeforeItWasOpened runs the whole turn on the event goroutine first, and only then lets the
+// caller that asked for the turn open it. It returns the response id the caller gets.
 func (s *RecordSuite) finishedBeforeItWasOpened(claimed persistent.Turn, ended ...Event) (string, *orderedRecorder) {
 	recorder := newOrderedRecorder(false)
 	s.session.records = recorder
@@ -246,7 +246,7 @@ func (s *RecordSuite) TestATurnContinuedAndAnsweredBeforeItsCallerOpenedItIsReco
 	}, recorder.written())
 }
 
-// A turn typed into a call claims no response, since one said aloud could open first.
+// A turn typed into a call claims no response, because a turn said aloud could be opened first and take it.
 func (s *RecordSuite) TestATurnWithNoClaimedResponseAnsweredBeforeItsCallerOpenedItIsRecordedOnce() {
 	responseID, recorder := s.finishedBeforeItWasOpened(persistent.Turn{}, agent.Responded{TurnID: "turn-1", Text: "Yes, on the 3rd."})
 
@@ -335,8 +335,8 @@ func (s *SessionSuite) TestACommandTurnIsRecordedOnTheResponseItNames() {
 	}, recorder.written())
 }
 
-// A question asked without a command id is written to Chat with the response it is claimed
-// as, so its row must be that response too.
+// A question asked without a command id is written to Chat under the response id it claimed,
+// so its row must use that same id.
 func (s *SessionSuite) TestAQuestionWithoutACommandIsRecordedOnTheResponseItClaimed() {
 	s.persists()
 	recorder := newOrderedRecorder(false)

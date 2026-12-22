@@ -424,9 +424,9 @@ type Session struct {
 	// claimed is the response the next question asked of the model is recorded as, allocated
 	// before its messages were written so they carry its id. Guarded by turnsMu.
 	claimed *persistent.Turn
-	// endedWhileAsking is set from claim to unclaim, while a caller waits to open the turn it
-	// asked for. It keeps the response of each turn that ends meanwhile, by turn id, since the
-	// caller's own turn can end first and a late open would write a second row. Guarded by turnsMu.
+	// endedWhileAsking holds the response id of each turn that ends between claim and unclaim, by turn id.
+	// The caller's own turn can end before the caller opens it, and a late open must not write a second row.
+	// Guarded by turnsMu.
 	endedWhileAsking map[string]string
 
 	// tree is where the session's responses and the copies of its hidden branches are kept,
@@ -2483,7 +2483,8 @@ func (s *Session) write(event Event) {
 // Idempotent on purpose, because two things race to open the same turn. Respond knows the
 // turn id as soon as it has asked for the answer and wants the response id back to hand to
 // its caller; the Responding event arrives on the fan-out goroutine and is what opens a turn
-// nobody prompted. Whichever gets there first writes the row, and the other finds it open.
+// nobody prompted. Whichever gets there first writes the row. The other finds it open, or, when
+// the turn ended while its caller was asking, among the turns that ended.
 //
 // A turn can also start responding more than once without being new: work handed to a
 // subagent comes back and the agent speaks again under the same turn id. That is one response
@@ -2525,8 +2526,8 @@ func (s *Session) openTurnAs(turnID, said string, asked bool) string {
 	s.turns[turnID] = turn
 	s.leaf = row.ID
 
-	// The row is queued before turnsMu is let go, since an item or an end queued ahead of it
-	// would match no row and be lost.
+	// Queue the row and the question item before releasing turnsMu. An item or an end queued ahead
+	// of the row would find no row and be lost, and an item queued ahead of the question would be numbered before it.
 	row.SessionID, row.CustomerID, row.Said, row.CreatedAt = s.id, s.spec.CustomerID, said, time.Now().UTC()
 	s.records.Responding(row)
 	if said != "" {
@@ -2568,9 +2569,9 @@ func (s *Session) nextTurn(ctx context.Context) persistent.Turn {
 	return turn
 }
 
-// claim has the next asked turn opened (openAskedTurn) recorded as turn. A caller that opens its
-// own turn calls it before it asks the agent, and calls unclaim after. A zero turn claims no
-// response.
+// claim sets the response that the next asked turn is recorded as, when openAskedTurn opens it.
+// A caller that opens its own turn calls claim before it asks the agent, and unclaim after.
+// A zero turn claims no response.
 func (s *Session) claim(turn persistent.Turn) {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
@@ -2580,8 +2581,8 @@ func (s *Session) claim(turn persistent.Turn) {
 	}
 }
 
-// unclaim drops a claim no turn took, as a question the model refused leaves, and forgets the
-// turns that ended while the caller asked.
+// unclaim drops a claim that no turn took, for example when the model refused the question.
+// It also forgets the turns that ended while the caller was asking.
 func (s *Session) unclaim() {
 	s.turnsMu.Lock()
 	defer s.turnsMu.Unlock()
