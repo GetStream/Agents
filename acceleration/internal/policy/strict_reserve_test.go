@@ -111,9 +111,11 @@ func (s *PolicySuite) TestARenewalIsNotRefusedForItsOwnAmountAndARefusedOneKeeps
 }
 
 func (s *PolicySuite) TestTheSameWorkOnTwoRoutersCountsOnceForEach() {
-	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	a, b, _ := s.unfundedPair(1_000_000)
 	work := newID()
 	s.Require().NoError(a.Reserve(s.owner(), work, 600_000, time.Minute))
+	s.eventually(func() bool { return remoteHeld(b.Enforcer, s.org) == 600_000 }, 2*time.Second, 5*time.Millisecond,
+		"the other router has read it, and counts it in its admissions")
 
 	s.NoError(b.Reserve(s.owner(), work, 600_000, time.Minute), "a double submit is answered as a renewal is")
 	s.ErrorIs(b.Reserve(s.owner(), newID(), 1, time.Minute), ErrNoCredits, "other work counts both routers' holds")
@@ -206,15 +208,19 @@ func (s *PolicySuite) TestAReservationRedisAnswersLateIsRefusedAndTheFlushDelete
 
 func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
-	lease := newID()
-	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
-	// A pass takes the first amount, and its write reaches Redis only after the renewal is asked.
+	leases := []uuid.UUID{newID(), newID()}
+	for _, lease := range leases {
+		s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	}
+	// A pass takes the first amounts, and its write reaches Redis only after the renewals are asked.
 	plans, taken := a.money.planFlush(time.Now())
-	renewed := make(chan error, 1)
-	go func() { renewed <- a.Reserve(s.owner(), lease, 900_000, time.Minute) }()
-	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+	renewed := make(chan error, len(leases))
+	for _, lease := range leases {
+		go func() { renewed <- a.Reserve(s.owner(), lease, 400_000, time.Minute) }()
+		s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+	}
 	time.Sleep(50 * time.Millisecond)
-	s.Empty(renewed, "the renewal waits for the pass")
+	s.Empty(renewed, "the renewals wait for the pass")
 
 	execs := make([]rueidis.LuaExec, 0, len(plans))
 	for key, plan := range plans {
@@ -229,8 +235,49 @@ func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	}
 	a.money.landFlush(plans, taken, answers, nil)
 
-	s.NoError(<-renewed)
-	s.Equal("900000", s.sharedField(a.Enforcer, lease), "the renewal is written after the older amount")
+	for range leases {
+		s.NoError(<-renewed)
+	}
+	for _, lease := range leases {
+		s.Equal("400000", s.sharedField(a.Enforcer, lease), "each renewal is written after the older amount")
+	}
+}
+
+func (s *PolicySuite) TestARenewalWaitingOnAPassThatNeverLandsIsRefusedInTime() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	_, taken := a.money.planFlush(time.Now())
+	s.Require().Contains(taken, lease)
+
+	started := time.Now()
+	refused := a.Reserve(s.owner(), lease, 400_000, time.Minute)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.Less(time.Since(started), 2*time.Second, "the wait is within the bound")
+	s.EqualValues(100_000, pending(a.Enforcer, s.org), "the first is kept")
+}
+
+func (s *PolicySuite) TestAReservationSettledOrReleasedWhileRedisRefusesItIsLeftAsItWas() {
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	settled, released := newID(), newID()
+	proxyA.held.Store(true)
+	answers := make(chan error, 2)
+	for _, id := range []uuid.UUID{settled, released} {
+		go func() { answers <- a.Reserve(s.owner(), id, 500_000, time.Minute) }()
+		s.eventually(func() bool { return checking(a.Enforcer, id) }, time.Second, time.Millisecond)
+	}
+
+	a.Settle(s.owner(), settled, 300_000)
+	a.Release(released)
+	proxyA.held.Store(false)
+
+	for range 2 {
+		s.ErrorIs(<-answers, ErrNoCredits, "the other router's 0.60 leaves 0.40")
+	}
+	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the settled cost stays, and the released hold stays gone")
+	s.consistent(a.Enforcer, s.org)
 }
 
 func (s *PolicySuite) TestNoFlushTakesAHoldWhileRedisChecksIt() {
@@ -279,6 +326,12 @@ func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
 	s.Equal([]int64{0, 600}, reserve("new", "401", 1_000), "the other routers' 600 leave 400; this router's own field is its room's")
 	s.Equal([]int64{1, 600}, reserve("new", "400", 1_000), "an estimate equal to what is left is written")
 	s.Equal([]int64{1, 300}, reserve("u1", "700", 1_000), "another router's hold of the same id is not counted")
+	fresh := key + ":fresh"
+	s.T().Cleanup(func() { _ = client.Do(s.ctx, client.B().Del().Key(fresh).Build()).Error() })
+	s.Require().NoError(reserveScript.Exec(s.ctx, client, []string{fresh}, []string{"a", "new", "1:60000", "1"}).Error())
+	expires, err := client.Do(s.ctx, client.B().Pttl().Key(fresh).Build()).AsInt64()
+	s.Require().NoError(err)
+	s.Positive(expires, "a hash the script made expires with its last field")
 	values, err := holdsScript.Exec(s.ctx, client, []string{key}, []string{"b"}).AsIntSlice()
 	s.Require().NoError(err)
 	s.Equal([]int64{100 + 7_000 + 400 + 700, 6}, values, "a router on the flush alone reads what the script wrote, and the expired field is gone")
