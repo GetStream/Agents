@@ -64,6 +64,13 @@ func (s *Synthesis) Chunk(pcm audio.PcmData) AudioChunk {
 	return AudioChunk{SynthesisID: s.ID, Index: index, Audio: pcm}
 }
 
+// HasAudio reports whether any speech has come back for the utterance.
+func (s *Synthesis) HasAudio() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.audioMs > 0
+}
+
 // Complete returns the event that settles the utterance. An utterance that produced no
 // audio reports a zero time to first byte rather than the whole synthesis time.
 func (s *Synthesis) Complete(provider, model string, interrupted bool) SynthesisComplete {

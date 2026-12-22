@@ -423,10 +423,7 @@ func (s *InworldSocketSuite) TestALostConnectionSettlesWhatWasInFlight() {
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
 	s.Require().NoError(conn.Close())
 
-	events := s.collect(provider, func(event tts.Event) bool {
-		_, done := event.(tts.Error)
-		return done
-	})
+	events := s.collect(provider, lost)
 	var completed bool
 	for _, event := range events {
 		if complete, ok := event.(tts.SynthesisComplete); ok {
@@ -829,10 +826,7 @@ func (s *InworldSocketSuite) TestFailedSendCleansUpActiveUtterance() {
 	// Stop the server and drop the socket so send cannot write or redial.
 	s.Require().NoError(fake.server.Listener.Close())
 	s.Require().NoError(conn.Close())
-	s.collect(provider, func(event tts.Event) bool {
-		failure, ok := event.(tts.Error)
-		return ok && failure.Fatal
-	})
+	s.collect(provider, lost)
 
 	err := provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true})
 	s.Require().Error(err)
@@ -1087,10 +1081,7 @@ func (s *InworldSocketSuite) TestAFailedReconnectToSpeakLeavesTheVoiceRedialable
 	reject.Store(true)
 	s.Require().NoError(first.Close())
 	<-rejected
-	s.collect(provider, func(event tts.Event) bool {
-		failure, ok := event.(tts.Error)
-		return ok && failure.Fatal
-	})
+	s.collect(provider, lost)
 
 	// On-demand reconnect in send() also fails while server still rejects.
 	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "refused", Final: true}))
@@ -1679,4 +1670,148 @@ func (s *InworldSocketSuite) TestCloseNeverEmitsCompleteBeforeStarted() {
 			s.Less(startedIdx, completedIdx, "SynthesisStarted must precede SynthesisComplete")
 		}
 	}
+}
+
+// sent asks the voice for each utterance in turn.
+func (s *InworldSocketSuite) sent(provider *TTS, ids ...string) {
+	for _, id := range ids {
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: id, Text: "hello", Final: true}))
+	}
+}
+
+// failedBeforeCompleting collects events until the last one asked for, and returns the context
+// of each error that named an utterance before that utterance completed.
+func (s *InworldSocketSuite) failedBeforeCompleting(provider *TTS, last func(tts.Event) bool) map[string]string {
+	failed, completed := map[string]string{}, map[string]bool{}
+	for _, event := range s.collect(provider, last) {
+		switch typed := event.(type) {
+		case tts.Error:
+			if typed.SynthesisID != "" {
+				s.False(typed.Fatal)
+				s.Error(typed.Err)
+				s.False(completed[typed.SynthesisID])
+				failed[typed.SynthesisID] = typed.Context
+			}
+		case tts.SynthesisComplete:
+			completed[typed.SynthesisID] = true
+		}
+	}
+	return failed
+}
+
+func lost(event tts.Event) bool {
+	failure, failed := event.(tts.Error)
+	return failed && failure.Fatal
+}
+
+func (s *InworldSocketSuite) TestADroppedSocketFailsOnlyTheUtterancesItLeftWithNoAudio() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	silent, spoken := []string{"q1", "q2", "q3", "q4"}, []string{"a1", "a2", "a3", "a4"}
+	s.sent(provider, silent...)
+	s.sent(provider, spoken...)
+	for _, id := range spoken {
+		s.Require().NoError(speak(conn, id, make([]int16, 160)))
+	}
+	chunks := 0
+	s.collect(provider, func(event tts.Event) bool {
+		if _, audible := event.(tts.AudioChunk); audible {
+			chunks++
+		}
+		return chunks == len(spoken)
+	})
+
+	s.Require().NoError(conn.NetConn().Close())
+
+	s.Equal(map[string]string{"q1": "read", "q2": "read", "q3": "read", "q4": "read"},
+		s.failedBeforeCompleting(provider, lost))
+}
+
+func (s *InworldSocketSuite) TestADroppedSocketDoesNotFailAnInterruptedUtterance() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	// A barge-in marks the utterance before it takes it out of flight, and the socket can drop
+	// in between.
+	provider.mu.Lock()
+	provider.active["u1"].state = utteranceInterrupted
+	provider.mu.Unlock()
+
+	s.Require().NoError(conn.NetConn().Close())
+
+	s.Empty(s.failedBeforeCompleting(provider, lost))
+}
+
+func (s *InworldSocketSuite) TestAWriteThatFailsFailsTheUtteranceThatLostItsSocket() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+
+	s.sent(provider, "u2")
+
+	s.Equal(map[string]string{"u1": "write"}, s.failedBeforeCompleting(provider, completionOf("u1")))
+}
+
+func (s *InworldSocketSuite) TestAWriteRefusedByACleanCloseFailsNothing() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	// Once a close frame has gone out, as it has in answer to the server's, every write is
+	// refused with ErrCloseSent.
+	s.Require().NoError(provider.Client().WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
+
+	s.sent(provider, "u2")
+
+	s.Empty(s.failedBeforeCompleting(provider, completionOf("u1")))
+}
+
+func completionOf(id string) func(tts.Event) bool {
+	return func(event tts.Event) bool {
+		complete, over := event.(tts.SynthesisComplete)
+		return over && complete.SynthesisID == id
+	}
+}
+
+func (s *InworldSocketSuite) TestARefusedKeyStaysTheFailureWhenTheSocketThenDrops() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(invalidKeyFrame)))
+	s.collect(provider, func(event tts.Event) bool { _, failed := event.(tts.Error); return failed })
+	s.sent(provider, "u1")
+
+	s.Require().NoError(conn.NetConn().Close())
+
+	s.Equal(map[string]string{"u1": "server"}, s.failedBeforeCompleting(provider, lost))
+}
+
+func (s *InworldSocketSuite) TestAWriteThatFailsTwiceStillFailsTheUtteranceThatLostItsSocket() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+	// The replacement socket is closed unread, so a frame too big for its buffers fails too.
+	go func() {
+		if replacement := fake.accept(); replacement != nil {
+			_ = replacement.Close()
+		}
+	}()
+
+	err := provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Voice: strings.Repeat("v", 32<<20)})
+
+	s.Require().Error(err)
+	s.Equal(map[string]string{"u1": "write"}, s.failedBeforeCompleting(provider, completionOf("u1")))
 }

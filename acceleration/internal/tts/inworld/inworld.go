@@ -154,6 +154,14 @@ type serverStatus struct {
 // cannot deadlock teardown before emitter.Close cancels blocked sends.
 const closeSendWait = 250 * time.Millisecond
 
+// Where a tts.Error came from. The router stores it as the error code of a non-fatal failure.
+const (
+	// contextServer is an error the server sent in a frame.
+	contextServer = "server"
+	contextRead   = "read"
+	contextWrite  = "write"
+)
+
 // connState tracks the lifecycle of the provider's WebSocket session.
 type connState uint8
 
@@ -475,8 +483,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	}
 
 	var abandoned []*utterance
+	var lost error
 	if opened {
-		abandoned, err = t.sendCreate(current, clientFrame{
+		abandoned, lost, err = t.sendCreate(current, clientFrame{
 			ContextID: current.tracker.ID,
 			Create: &createConfig{
 				VoiceID: current.voice,
@@ -497,6 +506,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			t.forget(current.tracker.ID, current)
 			current.announce()
 			t.requestMu.Unlock()
+			t.emitFailed(abandoned, lost, contextWrite)
 			t.emitInterrupted(abandoned)
 			return stack.Wrap(fmt.Errorf("inworld: create context: %w", err))
 		}
@@ -539,6 +549,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	}
 	t.requestMu.Unlock()
 
+	t.emitFailed(abandoned, lost, contextWrite)
 	t.emitInterrupted(abandoned)
 	if retErr != nil {
 		return retErr
@@ -732,10 +743,10 @@ func (t *TTS) utteranceFor(request tts.Request) (*utterance, bool, error) {
 // or the existing socket fails a write. Sibling utterances bound to a replaced failed socket
 // are returned for the caller to settle after releasing writeMu and requestMu, and
 // current.conn is assigned under writeMu so handleReadError cannot miss it.
-func (t *TTS) sendCreate(current *utterance, message clientFrame) ([]*utterance, error) {
+func (t *TTS) sendCreate(current *utterance, message clientFrame) (abandoned []*utterance, lost, err error) {
 	payload, err := json.Marshal(message)
 	if err != nil {
-		return nil, stack.Wrap(err)
+		return nil, nil, stack.Wrap(err)
 	}
 
 	t.writeMu.Lock()
@@ -745,15 +756,20 @@ func (t *TTS) sendCreate(current *utterance, message clientFrame) ([]*utterance,
 	conn, state := t.conn, t.state
 	t.mu.Unlock()
 	if state == connShutdown || state == connUnstarted {
-		return nil, stack.Wrap(errors.New("not connected"))
+		return nil, nil, stack.Wrap(errors.New("not connected"))
 	}
 	var failedConn *websocket.Conn
 	if state == connConnected && conn != nil {
-		if err := conn.WriteMessage(websocket.TextMessage, payload); err == nil {
+		writeErr := conn.WriteMessage(websocket.TextMessage, payload)
+		if writeErr == nil {
 			t.mu.Lock()
 			current.conn = conn
 			t.mu.Unlock()
-			return nil, nil
+			return nil, nil, nil
+		}
+		// A socket the server closed cleanly refuses writes with ErrCloseSent.
+		if !errors.Is(writeErr, websocket.ErrCloseSent) {
+			lost = providerfailure.Wrap(writeErr)
 		}
 		// Close the broken socket before replacing it so its read loop exits.
 		_ = conn.Close()
@@ -768,9 +784,8 @@ func (t *TTS) sendCreate(current *utterance, message clientFrame) ([]*utterance,
 
 	t.logger.Debug("reconnecting to speak")
 	if err := t.dialLocked(t.ctx, connDisconnected); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var abandoned []*utterance
 	if failedConn != nil {
 		abandoned = t.takeConn(failedConn, current)
 	}
@@ -779,15 +794,15 @@ func (t *TTS) sendCreate(current *utterance, message clientFrame) ([]*utterance,
 	conn = t.conn
 	t.mu.Unlock()
 	if conn == nil {
-		return abandoned, stack.Wrap(errors.New("not connected"))
+		return abandoned, lost, stack.Wrap(errors.New("not connected"))
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
-		return abandoned, stack.Wrap(err)
+		return abandoned, lost, stack.Wrap(err)
 	}
 	t.mu.Lock()
 	current.conn = conn
 	t.mu.Unlock()
-	return abandoned, nil
+	return abandoned, lost, nil
 }
 
 // sendOn writes a frame to the current socket only if it matches target, without redialing.
@@ -932,23 +947,17 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err, refusal error) {
 	abandoned := t.takeConn(conn, nil)
 	t.writeMu.Unlock()
 
-	if refusal != nil {
-		// The server closes cleanly after refusing the key, so an utterance sent between the refusal
-		// and the close would otherwise look like one the caller interrupted.
-		for _, current := range abandoned {
-			current.waitAnnounced(t.done)
-			t.emitter.Send(tts.Error{
-				Provider:    ProviderName,
-				Model:       t.options.Model,
-				SynthesisID: current.tracker.ID,
-				Err:         refusal,
-				Context:     "server",
-			})
-		}
+	clean := websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway)
+	// The server closes cleanly after refusing the key, so an utterance sent between the refusal
+	// and the close would otherwise look like one the caller interrupted.
+	failure, source := refusal, contextServer
+	if failure == nil && !clean {
+		failure, source = providerfailure.Wrap(err), contextRead
 	}
+	t.emitFailed(abandoned, failure, source)
 	t.emitInterrupted(abandoned)
 
-	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+	if clean {
 		t.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    t.options.Model,
@@ -962,7 +971,7 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err, refusal error) {
 		Provider: ProviderName,
 		Model:    t.options.Model,
 		Err:      providerfailure.Wrap(err),
-		Context:  "read",
+		Context:  contextRead,
 		Fatal:    true,
 	})
 }
@@ -973,7 +982,7 @@ func (t *TTS) handleMessage(message serverFrame) {
 			Provider: ProviderName,
 			Model:    t.options.Model,
 			Err:      frameFailure(message.Error),
-			Context:  "server",
+			Context:  contextServer,
 			Fatal:    false,
 		})
 		return
@@ -1043,7 +1052,7 @@ func (t *TTS) handleStatus(result *serverResult) {
 			Model:       t.options.Model,
 			SynthesisID: result.ContextID,
 			Err:         providerfailure.Wrap(err),
-			Context:     "server",
+			Context:     contextServer,
 			Fatal:       false,
 		})
 	}
@@ -1143,6 +1152,28 @@ func (t *TTS) takeConn(conn *websocket.Conn, exclude *utterance) []*utterance {
 		}
 	}
 	return outstanding
+}
+
+// emitFailed names each utterance that a failure left with no audio in an error of its own, so
+// its completion is recorded as failed. A nil failure names none.
+func (t *TTS) emitFailed(abandoned []*utterance, failure error, source string) {
+	if failure == nil {
+		return
+	}
+	for _, current := range abandoned {
+		// The caller cut an interrupted utterance off, so its silence is not the provider's failure.
+		if current.state == utteranceInterrupted || current.tracker.HasAudio() {
+			continue
+		}
+		current.waitAnnounced(t.done)
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: current.tracker.ID,
+			Err:         failure,
+			Context:     source,
+		})
+	}
 }
 
 func (t *TTS) emitInterrupted(outstanding []*utterance) {

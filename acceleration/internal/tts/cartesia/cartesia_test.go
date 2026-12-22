@@ -237,10 +237,7 @@ func (s *CartesiaSuite) TestASocketThatDropsWithoutAClosingFrameIsReplaced() {
 	defer provider.Close()
 
 	s.Require().NoError(first.UnderlyingConn().Close())
-	s.collect(provider, func(event tts.Event) bool {
-		failure, ok := event.(tts.Error)
-		return ok && failure.Fatal
-	})
+	s.collect(provider, lost)
 
 	s.Require().NoError(provider.Synthesize(tts.Request{
 		ID: "u1", Text: "Your render is ready.", Final: true,
@@ -262,10 +259,7 @@ func (s *CartesiaSuite) TestASocketThatDroppedIsClosedBeforeItIsReported() {
 	dropped := provider.Client()
 
 	s.Require().NoError(first.UnderlyingConn().Close())
-	s.collect(provider, func(event tts.Event) bool {
-		failure, ok := event.(tts.Error)
-		return ok && failure.Fatal
-	})
+	s.collect(provider, lost)
 
 	s.Error(dropped.WriteMessage(websocket.TextMessage, []byte("{}")),
 		"the dropped socket was still open when its loss was reported")
@@ -773,10 +767,7 @@ func (s *CartesiaSuite) TestFailedSendCleansUpActiveUtterance() {
 	// Stop the server and drop the socket so send cannot write or redial.
 	s.Require().NoError(fake.server.Listener.Close())
 	s.Require().NoError(conn.Close())
-	s.collect(provider, func(event tts.Event) bool {
-		failure, ok := event.(tts.Error)
-		return ok && failure.Fatal
-	})
+	s.collect(provider, lost)
 
 	err := provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true})
 	s.Require().Error(err)
@@ -897,10 +888,7 @@ func (s *CartesiaSuite) TestAFailedReconnectToSpeakLeavesTheVoiceRedialable() {
 	// Drop the socket without a close frame while the server rejects upgrades.
 	reject.Store(true)
 	s.Require().NoError(first.UnderlyingConn().Close())
-	s.collect(provider, func(event tts.Event) bool {
-		failure, ok := event.(tts.Error)
-		return ok && failure.Fatal
-	})
+	s.collect(provider, lost)
 	<-rejected
 	s.Require().Eventually(func() bool {
 		provider.mu.Lock()
@@ -1257,4 +1245,130 @@ func (s *CartesiaSuite) TestCloseAbortsInFlightStartDial() {
 	case <-time.After(2 * time.Second):
 		s.FailNow("Start did not abort when Close ran")
 	}
+}
+
+// sent asks the voice for each utterance in turn.
+func (s *CartesiaSuite) sent(provider *TTS, ids ...string) {
+	for _, id := range ids {
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: id, Text: "hello", Final: true}))
+	}
+}
+
+// failedBeforeCompleting collects events until the last one asked for, and returns the context
+// of each error that named an utterance before that utterance completed.
+func (s *CartesiaSuite) failedBeforeCompleting(provider *TTS, last func(tts.Event) bool) map[string]string {
+	failed, completed := map[string]string{}, map[string]bool{}
+	for _, event := range s.collect(provider, last) {
+		switch typed := event.(type) {
+		case tts.Error:
+			if typed.SynthesisID != "" {
+				s.False(typed.Fatal)
+				s.Error(typed.Err)
+				s.False(completed[typed.SynthesisID])
+				failed[typed.SynthesisID] = typed.Context
+			}
+		case tts.SynthesisComplete:
+			completed[typed.SynthesisID] = true
+		}
+	}
+	return failed
+}
+
+func lost(event tts.Event) bool {
+	failure, failed := event.(tts.Error)
+	return failed && failure.Fatal
+}
+
+func (s *CartesiaSuite) TestADroppedSocketFailsOnlyTheUtterancesItLeftWithNoAudio() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	silent, spoken := []string{"q1", "q2", "q3", "q4"}, []string{"a1", "a2", "a3", "a4"}
+	s.sent(provider, silent...)
+	s.sent(provider, spoken...)
+	for _, id := range spoken {
+		s.Require().NoError(speak(conn, id, make([]int16, 160)))
+	}
+	chunks := 0
+	s.collect(provider, func(event tts.Event) bool {
+		if _, audible := event.(tts.AudioChunk); audible {
+			chunks++
+		}
+		return chunks == len(spoken)
+	})
+
+	s.Require().NoError(conn.NetConn().Close())
+
+	s.Equal(map[string]string{"q1": "read", "q2": "read", "q3": "read", "q4": "read"},
+		s.failedBeforeCompleting(provider, lost))
+}
+
+func (s *CartesiaSuite) TestADroppedSocketDoesNotFailAnInterruptedUtterance() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	// A barge-in marks the utterance before it takes it out of flight, and the socket can drop
+	// in between.
+	provider.mu.Lock()
+	provider.active["u1"].state = utteranceInterrupted
+	provider.mu.Unlock()
+
+	s.Require().NoError(conn.NetConn().Close())
+
+	s.Empty(s.failedBeforeCompleting(provider, lost))
+}
+
+func (s *CartesiaSuite) TestAWriteThatFailsFailsTheUtteranceThatLostItsSocket() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+
+	s.sent(provider, "u2")
+
+	s.Equal(map[string]string{"u1": "write"}, s.failedBeforeCompleting(provider, completionOf("u1")))
+}
+
+func (s *CartesiaSuite) TestAWriteRefusedByACleanCloseFailsNothing() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+	// Once a close frame has gone out, as it has in answer to the server's, every write is
+	// refused with ErrCloseSent.
+	s.Require().NoError(provider.Client().WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
+
+	s.sent(provider, "u2")
+
+	s.Empty(s.failedBeforeCompleting(provider, completionOf("u1")))
+}
+
+func completionOf(id string) func(tts.Event) bool {
+	return func(event tts.Event) bool {
+		complete, over := event.(tts.SynthesisComplete)
+		return over && complete.SynthesisID == id
+	}
+}
+
+func (s *CartesiaSuite) TestACleanCloseNamesNoUtterance() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.sent(provider, "u1")
+
+	s.Require().NoError(conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)))
+
+	s.Empty(s.failedBeforeCompleting(provider, func(event tts.Event) bool {
+		_, over := event.(tts.Disconnected)
+		return over
+	}))
 }

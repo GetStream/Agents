@@ -17,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/inworld"
@@ -256,8 +257,9 @@ func (s *TTSRouterSuite) TestAnUtteranceWhoseSendFailedIsNotCharged() {
 }
 
 // refusingSocket is a vendor that accepts the handshake, refuses the key in a frame, and closes
-// with code once it has been sent something.
-func (s *TTSRouterSuite) refusingSocket(frame string, code int) string {
+// with code once it has read frames of them, so that a sentence of that many frames is always
+// sent before the close.
+func (s *TTSRouterSuite) refusingSocket(frame string, code, frames int) string {
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -266,7 +268,9 @@ func (s *TTSRouterSuite) refusingSocket(frame string, code int) string {
 		}
 		defer conn.Close()
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(frame))
-		_, _, _ = conn.ReadMessage()
+		for range frames {
+			_, _, _ = conn.ReadMessage()
+		}
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
 		_, _, _ = conn.ReadMessage()
 	}))
@@ -301,13 +305,13 @@ func (s *TTSRouterSuite) refusedTurns(provider tts.TTS, err error) {
 }
 
 func (s *TTSRouterSuite) TestElevenLabsRefusingItsKeyIsNotCharged() {
-	url := s.refusingSocket(`{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`, websocket.ClosePolicyViolation)
+	url := s.refusingSocket(`{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`, websocket.ClosePolicyViolation, 1)
 	provider, err := elevenlabs.New(elevenlabs.Options{APIKey: "test-key", BaseURL: url})
 	s.refusedTurns(provider, err)
 }
 
 func (s *TTSRouterSuite) TestInworldRefusingItsKeyIsNotCharged() {
-	url := s.refusingSocket(`{"error":{"code":7,"message":"API key does not exist or was deleted","details":[]}}`, websocket.CloseNormalClosure)
+	url := s.refusingSocket(`{"error":{"code":7,"message":"API key does not exist or was deleted","details":[]}}`, websocket.CloseNormalClosure, inworldFrames)
 	provider, err := inworld.New(inworld.Options{APIKey: "test-key", BaseURL: url})
 	s.refusedTurns(provider, err)
 }
@@ -319,4 +323,56 @@ func (s *TTSRouterSuite) TestFishRefusingItsKeyIsNotCharged() {
 	s.T().Cleanup(server.Close)
 	provider, err := fish.New(fish.Options{APIKey: "test-key", BaseURL: server.URL})
 	s.refusedTurns(provider, err)
+}
+
+// inworldFrames is how many frames Inworld sends for one final utterance: a create, the text
+// and a flush.
+const inworldFrames = 3
+
+// droppingSocket is a vendor that reads one utterance's frames and then drops the connection
+// with no close frame and no audio.
+func (s *TTSRouterSuite) droppingSocket(frames int) string {
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for range frames {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	s.T().Cleanup(server.Close)
+	return "ws" + strings.TrimPrefix(server.URL, "http")
+}
+
+// droppedTurn speaks one turn on a voice whose socket drops before any audio.
+func (s *TTSRouterSuite) droppedTurn(provider tts.TTS, err error) {
+	s.Require().NoError(err)
+	s.Require().NoError(provider.Start(s.ctx))
+	voice := s.billedVoice(provider)
+	voice.say("t1", "hello")
+	for event := range voice.Events() {
+		if failure, ok := event.(tts.Error); ok && failure.Fatal {
+			break
+		}
+	}
+
+	rows := voice.billed()
+	s.Require().Len(rows, 2)
+	s.free(rows[0], "t1", "read")
+	s.free(rows[1], "", "provider_fatal")
+}
+
+func (s *TTSRouterSuite) TestACartesiaSocketThatDropsWithNoAudioIsNotCharged() {
+	provider, err := cartesia.New(cartesia.Options{APIKey: "test-key", BaseURL: s.droppingSocket(1)})
+	s.droppedTurn(provider, err)
+}
+
+func (s *TTSRouterSuite) TestAnInworldSocketThatDropsWithNoAudioIsNotCharged() {
+	provider, err := inworld.New(inworld.Options{APIKey: "test-key", BaseURL: s.droppingSocket(inworldFrames)})
+	s.droppedTurn(provider, err)
 }
