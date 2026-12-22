@@ -208,6 +208,7 @@ func (s *ManifestSuite) TestAnApprovalApprovesNothingForASchemaThatIsNotJSON() {
 	spec.InputSchema = map[string]any{"bad": make(chan int)}
 
 	s.False(ToolApproval{Digests: []string{digestWithMaskedID(s.T())}}.Approves(spec))
+	s.False(ToolApproval{Digests: []string{""}}.Approves(spec), "the digest it fails to compute is empty, which no list approves")
 }
 
 func (s *ManifestSuite) TestTheMaskedDigestReplacesEveryValueTheApprovalMasks() {
@@ -299,6 +300,16 @@ func (s *ManifestSuite) TestTheMaskedDigestIsThatOfTheToolTheMCPSourceListed() {
 
 	s.True(masked)
 	s.Equal(digestWithMaskedID(s.T()), digest)
+}
+
+func (s *ManifestSuite) TestThereIsNoMaskedDigestForASchemaThatIsNotJSON() {
+	spec := whoami()
+	spec.InputSchema = map[string]any{"bad": make(chan int)}
+
+	digest, masked := s.approvingWhoami().MaskedDigest(listedBy(SourceKindMCP, spec), "whoami", map[string]string{"user_id": "U0ALICE"})
+
+	s.False(masked)
+	s.Empty(digest)
 }
 
 func (s *ManifestSuite) TestThereIsNoMaskedDigestWithoutAMaskedValueOrAToolTheMCPSourceListed() {

@@ -249,6 +249,26 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedToolAnHTTPSourceListsBeforeTh
 	s.Equal(toolWhoami.Description, s.whoamiOfferedAfterApproving(true, true).Description)
 }
 
+// TestAPinThatStillMatchesTheListedToolIsKeptWhateverStreamApproved: both sources list whoami, the
+// pattern pinned the one the manifest names last, here the http source's, and Stream approves the
+// mcp source's whoami. The pin still matches what is listed, so the session offers the http
+// tool as it did before the approval.
+func (s *AttachConnectorsSuite) TestAPatternMatchedPinThatStillMatchesTheListedToolIsKeptWhateverStreamApproved() {
+	s.builtInListingWhoamiTwice(false)
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
+	_, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	s.seedRevision(2, s.approving(toolWhoami.Description), "")
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	index := slices.IndexFunc(tools, func(tool harness.Tool) bool { return tool.Name == "crm__whoami" })
+	s.Require().GreaterOrEqual(index, 0)
+	s.Equal(whoamiOverHTTP, tools[index].Description)
+}
+
 // whoamiOfferedAfterApproving runs the scenario above and returns the whoami tool the session
 // offers. The grant is of the name alone, or by the pattern * when patterned. It fails when the
 // session leaves whoami out.
