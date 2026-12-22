@@ -212,12 +212,12 @@ func (s *AttachConnectorsSuite) TestAPatternMatchedEveryToolStreamApprovedIsOffe
 	s.Empty(unavailable)
 }
 
-// TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPToolOfTheSameName: revision 1 writes postit as a tool
-// of an http source, and the connection pinned it at a digest an older router computed. Revision 2
-// has no http source and approves the mcp tools whoami and postit as listed. Only whoami, which
-// the provider changed, comes back, and the session counts nothing since postit is no change by
-// the provider.
-func (s *AttachConnectorsSuite) TestAnApprovalOfAnMCPToolDoesNotUnlockAnHTTPToolOfTheSameName() {
+// TestAnApprovalOfADigestMatchingAnHTTPToolDoesNotUnlockIt: revision 1 writes postit as a tool of an
+// http source, and the connection pinned it at a digest an older router computed. The MCP source
+// lists no postit. Revision 2 has no http source and approves whoami as listed, and a digest that
+// matches postit's http schema. Only whoami, which the provider changed, comes back, and the
+// session counts nothing since postit is no change by the provider.
+func (s *AttachConnectorsSuite) TestAnApprovalOfADigestMatchingAnHTTPToolDoesNotUnlockIt() {
 	s.builtInWithHTTPTool()
 	alice := s.connection("alice", "primary")
 	both := s.chosen("crm", "whoami")
