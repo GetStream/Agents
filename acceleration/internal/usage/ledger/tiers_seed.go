@@ -92,7 +92,8 @@ type TierSync struct {
 	Updated []TierChange
 	// TakenBack lists the names of the tiers that a start did not write last but that equal the tier file.
 	TakenBack []string
-	// Kept lists the tiers that were left unchanged: those that differ from the tier file, and those the start could not read to compare.
+	// Kept lists the tiers left unchanged: those that differ from the tier file and that a start did not write last,
+	// and those whose stored settings are unreadable. An unreadable seed record counts as not written last.
 	Kept []TierChange
 }
 
@@ -103,8 +104,8 @@ type TierChange struct {
 	Settings []string
 	// UpdatedBy is the row's updated_by.
 	UpdatedBy string
-	// Unreadable says what the start could not read, so that it kept the row without comparing it. It is empty when
-	// the row was compared.
+	// Unreadable names what the start could not read for a kept tier: its stored settings, or its seed record. It is
+	// empty when the start read both.
 	Unreadable Unreadable
 }
 
