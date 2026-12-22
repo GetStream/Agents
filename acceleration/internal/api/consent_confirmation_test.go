@@ -899,6 +899,30 @@ func (s *ChatLoginsSuite) TestThePruneThatEndsBetweenConsentsSaysWhy() {
 	s.Zero(s.attemptsOn(first["connection_id"].(string)) + s.attemptsOn(second["connection_id"].(string)))
 }
 
+// The prune's first delete of a consent fails and its context ends right after, so the error names both causes.
+func (s *ChatLoginsSuite) TestThePruneThatEndsAfterAFailedDeleteNamesBothCauses() {
+	_, _, first, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	_, _, second := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
+	s.Require().Equal(consentAwaitingConfirmation, s.finishedElsewhere(second).Query().Get("status"))
+	s.expireConsent(first["authorization_id"].(string))
+	s.expireConsent(second["authorization_id"].(string))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.failFirstQueries(consentDelete, 1)
+	s.hangUpAfterQuery(consentDelete, cancel)
+
+	removed, err := s.router.PruneExpiredConsents(ctx)
+
+	s.ErrorIs(err, context.DeadlineExceeded, "the delete that failed")
+	s.ErrorIs(err, context.Canceled, "the context that ended")
+	s.Zero(removed)
+	s.Equal(2, s.attemptsOn(first["connection_id"].(string))+s.attemptsOn(second["connection_id"].(string)))
+	_, err = s.router.PruneExpiredConsents(context.Background())
+	s.Require().NoError(err)
+	s.Zero(s.attemptsOn(first["connection_id"].(string)) + s.attemptsOn(second["connection_id"].(string)),
+		"the next prune deletes the consents, which no other test's prune may find")
+}
+
 // The prune's context ends while it reads the connection of a consent, and the grant is still revoked.
 func (s *ChatLoginsSuite) TestThePruneRevokesAGrantWhoseConnectionIsReadAfterItsContextEnded() {
 	_, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
