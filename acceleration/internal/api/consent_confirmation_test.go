@@ -588,6 +588,32 @@ func (s *ChatLoginsSuite) TestAForcedDeleteThatRefusesRevokesNoHeldGrant() {
 	s.Equal(2, s.attemptsOn(asked["connection_id"].(string)), "the held consent stays, beside the used one that connected")
 }
 
+// A consent that connected at its callback holds no grant, so a forced delete leaves it to the prune, as before.
+func (s *ChatLoginsSuite) TestAForcedDeleteLeavesAConsentThatHoldsNoGrant() {
+	s.confirmingConsents(false)
+	connector, _, asked := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
+	s.Require().Equal(consentConnected, s.finishedElsewhere(asked).Query().Get("status"))
+
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	s.Equal(1, s.attemptsOn(asked["connection_id"].(string)))
+}
+
+// The connection of a held consent cannot be read, so the forced delete cannot revoke its grant: it leaves the consent
+// and deletes the connector all the same.
+func (s *ChatLoginsSuite) TestAForcedDeleteThatCannotReadTheConnectionOfAHeldConsentLeavesIt() {
+	connector, _, asked, _ := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	before := len(s.provider.Revoked())
+	s.failQueries("(id = '" + asked["connection_id"].(string) + "')")
+
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(1, s.attemptsOn(asked["connection_id"].(string)))
+}
+
 // A connector whose consent was never finished holds no grant, so its forced delete calls the provider for nothing.
 func (s *ChatLoginsSuite) TestAForcedDeleteOfAConnectorWithAnUnfinishedConsentRevokesNothing() {
 	s.confirmingConsents(true)
