@@ -15,6 +15,8 @@ import (
 	"github.com/redis/rueidis/rueidishook"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -55,8 +57,14 @@ func (s *PolicySuite) race(routers []*reading, units int, unit int64) int64 {
 // sharedField is what the organization's shared hash holds for one router's hold of id: its
 // micros, or "" when it holds nothing.
 func (s *PolicySuite) sharedField(enforcer *Enforcer, id uuid.UUID) string {
+	return s.heldIn(s.org, enforcer, id)
+}
+
+// heldIn is what the shared hash of an organization, or of an app in none, holds for one
+// router's hold of id: its micros, or "" when it holds nothing.
+func (s *PolicySuite) heldIn(organization string, enforcer *Enforcer, id uuid.UUID) string {
 	client := s.direct()
-	hash := HoldKey(usage.SubjectRef{OrganizationID: s.org, Subject: usage.SubjectOrganization})
+	hash := HoldKey(usage.SubjectRef{OrganizationID: organization, Subject: usage.SubjectOrganization})
 	value, err := client.Do(s.ctx, client.B().Hget().Key(hash).Field(id.String()+":"+enforcer.money.instance).Build()).ToString()
 	if rueidis.IsRedisNil(err) {
 		return ""
@@ -64,6 +72,13 @@ func (s *PolicySuite) sharedField(enforcer *Enforcer, id uuid.UUID) string {
 	s.Require().NoError(err)
 	micros, _, _ := strings.Cut(value, ":")
 	return micros
+}
+
+// checkingAny is whether the shared Redis is checking any reservation of the router's.
+func checkingAny(enforcer *Enforcer) bool {
+	enforcer.money.mu.Lock()
+	defer enforcer.money.mu.Unlock()
+	return len(enforcer.money.checking) > 0
 }
 
 // checking is whether the shared Redis is checking a reservation of id.
@@ -428,6 +443,135 @@ func (s *PolicySuite) TestNoFlushTakesAHoldWhileRedisChecksIt() {
 	a.money.flushPass(s.ctx)
 	s.Empty(s.sharedField(a.Enforcer, id), "the release reaches Redis after the script")
 	s.Zero(pending(a.Enforcer, s.org))
+}
+
+func (s *PolicySuite) TestACheckOnlyReservationCountsTheOtherRoutersHolds() {
+	a, b, _ := s.unfundedPair(1_000_000)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 300_000, time.Minute))
+	id := newID()
+	s.Require().NoError(a.Reserve(s.owner(), id, 400_000, time.Minute))
+	a.Settle(s.owner(), id, 400_000)
+	s.eventually(func() bool { return remoteHeld(a.Enforcer, s.org) == 300_000 }, 2*time.Second, 5*time.Millisecond)
+
+	s.ErrorIs(a.Reserve(s.owner(), id, 400_000, time.Minute), ErrNoCredits, "1.00 less 0.40 here and 0.30 there leaves 0.30")
+}
+
+func (s *PolicySuite) TestACheckOnlyReservationDoesNotWaitForTheCheckOfAnother() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	settled := newID()
+	s.Require().NoError(a.Reserve(s.owner(), settled, 100_000, time.Minute))
+	a.Settle(s.owner(), settled, 100_000)
+	proxyA.held.Store(true)
+	defer proxyA.held.Store(false)
+	checked := newID()
+	go func() { _ = a.Reserve(s.owner(), checked, 100_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, checked) }, time.Second, time.Millisecond)
+
+	s.NoError(a.Reserve(s.owner(), settled, 100_000, time.Minute), "a recorded id holds nothing new, so memory answers it")
+}
+
+func (s *PolicySuite) TestARefusalByTheReserveScriptIsALimitHit() {
+	var hits limitHits
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush, func(settings *Settings) { settings.LimitHits = &hits })
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	before := len(hits.all())
+
+	s.Require().ErrorIs(a.Reserve(s.owner(), newID(), 500_000, time.Minute), ErrNoCredits)
+
+	got := hits.all()[before:]
+	s.Require().Len(got, 1)
+	s.Equal(store.LimitNoCredit, got[0].Kind)
+	s.True(got[0].Enforced)
+}
+
+func (s *PolicySuite) TestAReservationOnAStoppedEnforcerIsRefusedAsUnchecked() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	a.money.stop()
+
+	s.ErrorIs(a.Reserve(s.owner(), newID(), 100_000, time.Minute), ErrSpendCheckUnavailable)
+}
+
+func (s *PolicySuite) TestAReservationWaitingForItsTurnIsRefusedWhenTheEnforcerStops() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	proxyA.held.Store(true)
+	defer proxyA.held.Store(false)
+	go func() { _ = a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 0 && checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
+	answered := make(chan error, 1)
+	started := time.Now()
+	go func() { answered <- a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
+
+	a.money.stop()
+
+	s.ErrorIs(<-answered, ErrSpendCheckUnavailable)
+	s.Less(time.Since(started), reserveTimeout, "at once, not at the end of its bound")
+}
+
+func (s *PolicySuite) TestAReservationWaitingForItsTurnIsAnsweredWithinOneBound() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	proxyA.held.Store(true)
+	defer proxyA.held.Store(false)
+	go func() { _ = a.Reserve(s.owner(), newID(), 100_000, time.Minute) }()
+	s.eventually(func() bool { return checkingAny(a.Enforcer) }, time.Second, time.Millisecond)
+
+	started := time.Now()
+	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.Less(time.Since(started), reserveTimeout+reserveTimeout/2, "the wait for the turn is inside the bound")
+	s.Zero(waiting(a.Enforcer, s.org), "and it no longer waits")
+}
+
+func (s *PolicySuite) TestTheWaitForAPassAndTheScriptShareOneBound() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	plans, taken := a.money.planFlush(time.Now())
+	started := time.Now()
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(s.owner(), lease, 400_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+	time.Sleep(reserveTimeout * 7 / 10)
+
+	proxyA.held.Store(true)
+	defer proxyA.held.Store(false)
+	a.money.landFlush(plans, taken, map[string]int64{}, nil)
+
+	s.ErrorIs(<-answered, ErrSpendCheckUnavailable)
+	s.Less(time.Since(started), reserveTimeout+reserveTimeout/2, "the script gets what is left of the bound, not a bound of its own")
+}
+
+func (s *PolicySuite) TestAReservationTheScriptRefusesLeavesNoTraceOfItsId() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	id := newID()
+
+	s.Require().ErrorIs(a.Reserve(s.owner(), id, 500_000, time.Minute), ErrNoCredits)
+
+	a.money.mu.Lock()
+	defer a.money.mu.Unlock()
+	s.NotContains(a.money.holdOf, id)
+}
+
+func (s *PolicySuite) TestARefusedRenewalPutsBackAHoldOfTheAppsOwnAccount() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	alone := routing.Owner{CustomerID: s.app + "-alone", Attribution: routing.Attribution{APIKey: "key-a"}}
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), alone.CustomerID) })
+	lease := newID()
+	s.Require().NoError(a.Reserve(alone, lease, 100_000, time.Minute))
+	a.money.flushPass(s.ctx)
+	s.Require().Equal("100000", s.heldIn(alone.CustomerID, a.Enforcer, lease), "the app's own hold is shared")
+	a.Join(s.ctx, alone.CustomerID, s.org)
+
+	s.Require().ErrorIs(a.Reserve(alone, lease, 500_000, time.Minute), ErrNoCredits, "the organization's renewal is refused")
+
+	s.EqualValues(100_000, pending(a.Enforcer, appAccount(alone.CustomerID)), "the app's own hold is back")
+	a.money.flushPass(s.ctx)
+	s.Equal("100000", s.heldIn(alone.CustomerID, a.Enforcer, lease), "and stays in Redis after the flush")
+	a.Release(lease)
+	s.Zero(pending(a.Enforcer, appAccount(alone.CustomerID)), "and a release lets go of it there")
 }
 
 func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
