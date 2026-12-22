@@ -76,12 +76,9 @@ type pending struct {
 	// characters is what was handed to the provider, which is what it is billed for, whatever
 	// the adapter counted.
 	characters int64
-	// reserving is how many of its characters are still being reserved, so not sent yet.
-	reserving int64
-	// sending is how many of its characters the voice is taking right now.
-	sending int64
-	// next is the sentence that the characters in sending moved to, when this one settled first.
-	next *pending
+	// texts are the texts of characters that were handed to the voice, in order. One that is still
+	// being reserved is not among them.
+	texts []*text
 	// reserved is the usage id its characters are held under, which its row is recorded under.
 	reserved uuid.UUID
 	// ended is set once no more text joins it, which is what the voice does with that text.
@@ -95,6 +92,22 @@ type pending struct {
 	// abandoned is set once it has the timing line of a sentence that ended with no
 	// completion, so it never has a second.
 	abandoned bool
+}
+
+// text is one text that was handed to the voice, and the sentence it counts for.
+type text struct {
+	characters int64
+	sentence   *pending
+}
+
+// split moves the texts from the i-th on to a new sentence.
+func (p *pending) split(i int) *pending {
+	next := &pending{reserved: uuid.Must(uuid.NewV7()), texts: p.texts[i:], ended: p.ended, interrupted: p.interrupted}
+	for _, moved := range next.texts {
+		moved.sentence = next
+		next.characters += moved.characters
+	}
+	return next
 }
 
 // utterance is what the session remembers about one synthesis until it completes.
@@ -184,7 +197,6 @@ func (s *Session) Synthesize(request tts.Request) error {
 	}
 	// Counted before it is sent, so a completion that comes straight back finds it.
 	current.characters += characters
-	current.reserving += characters
 	current.ended = request.Final && !s.provider.Streaming()
 	total, reserved := current.characters, current.reserved
 	s.mu.Unlock()
@@ -198,13 +210,13 @@ func (s *Session) Synthesize(request tts.Request) error {
 	}
 	unpaid := err != nil
 	s.mu.Lock()
-	current.reserving -= characters
 	settled := !slices.Contains(s.sentences[request.ID], current)
 	if err == nil && current.interrupted {
 		err = ErrInterrupted
 	}
-	if err == nil && !settled {
-		current.sending += characters
+	handed := &text{characters: characters, sentence: current}
+	if err == nil && !settled && characters > 0 {
+		current.texts = append(current.texts, handed)
 	}
 	s.mu.Unlock()
 	if err == nil && settled {
@@ -215,22 +227,12 @@ func (s *Session) Synthesize(request tts.Request) error {
 	}
 	if err == nil {
 		err = s.provider.Synthesize(request)
-		s.mu.Lock()
-		current.sending -= characters
-		moved := false
-		for current.next != nil {
-			moved, current = true, current.next
-			current.sending -= characters
-			total, reserved = current.characters, current.reserved
-		}
-		s.mu.Unlock()
-		if moved && err == nil {
-			s.hold(request.ID, current, total)
-		}
 	}
 	if err != nil {
 		// Refused or interrupted before send: what is held goes back to what was.
 		s.mu.Lock()
+		current, reserved = handed.sentence, handed.sentence.reserved
+		current.texts = slices.DeleteFunc(current.texts, func(sent *text) bool { return sent == handed })
 		current.characters -= characters
 		left := current.characters
 		// Its last text refused for money, what was sent of it is still to be spoken.
@@ -247,7 +249,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		case !speaking || left <= 0:
 			s.recorder.Release(reserved)
 		default:
-			s.hold(request.ID, current, left)
+			s.hold(request.ID, current)
 		}
 		if finish {
 			request.Text = ""
@@ -278,9 +280,12 @@ func (s *Session) reserve(reserved uuid.UUID, total, added int64) error {
 	return s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: total}, routing.ReserveTTL)
 }
 
-// hold reserves what characters of a sentence cost, whatever the credit is, since the voice has
-// them. A sentence that settled meanwhile has no row to come, so its hold is let go.
-func (s *Session) hold(id string, sentence *pending, characters int64) {
+// hold reserves what a sentence costs, whatever the credit is, since the voice has its text. A
+// sentence that settled meanwhile has no row to come, so its hold is let go.
+func (s *Session) hold(id string, sentence *pending) {
+	s.mu.Lock()
+	characters := sentence.characters
+	s.mu.Unlock()
 	_ = s.recorder.Reserve(s.config, s.owner, sentence.reserved, pricing.Quantities{pricing.Characters: characters}, routing.ReserveTTL)
 	s.mu.Lock()
 	settled := !slices.Contains(s.sentences[id], sentence)
@@ -476,6 +481,9 @@ func (s *Session) observe(event tts.Event) {
 		}
 		s.recorder.Record(s.config, stat)
 		s.logTiming(stat, characters, settled.errorMessage)
+		if settled.next != nil {
+			s.hold(typed.SynthesisID, settled.next)
+		}
 
 	case tts.Error:
 		// A failure that names an utterance is settled by that utterance's completion, so
@@ -623,6 +631,8 @@ type settled struct {
 	sent bool
 	// reserved is the usage id its characters were reserved under, nil when none were.
 	reserved uuid.UUID
+	// next is the sentence of the texts that the voice did not count for this one.
+	next *pending
 }
 
 // settle takes an utterance out of flight with its oldest sentence, so a late duplicate
@@ -630,9 +640,9 @@ type settled struct {
 // again and has nothing sent under it since is reported repeated, and records nothing. An
 // utterance the session never saw start is stamped with now.
 //
-// A text that the voice is taking at that moment is part of this utterance if the voice counted it.
-// If not, the voice says it in a new utterance, so it moves to a sentence of its own. counted is
-// how many characters the voice took for the utterance.
+// counted is how many characters the voice took for the utterance. A streaming voice can end it
+// while it is being sent more text, which it then says in a new utterance. So the texts after the
+// counted ones move to a sentence of their own.
 func (s *Session) settle(synthesisID string, counted int64) (settled, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -644,15 +654,20 @@ func (s *Session) settle(synthesisID string, counted int64) (settled, bool) {
 	}
 	var characters int64
 	var reserved uuid.UUID
+	var next *pending
 	sent := len(queue) > 0
 	if sent {
 		oldest := queue[0]
-		characters, reserved = oldest.characters-oldest.reserving, oldest.reserved
-		before := characters - oldest.sending
-		if s.provider.Streaming() && oldest.sending > 0 && before > 0 && counted <= before {
-			characters = before
-			oldest.next = &pending{reserved: uuid.Must(uuid.NewV7()), characters: oldest.sending, sending: oldest.sending}
-			queue[0] = oldest.next
+		reserved = oldest.reserved
+		for i, handed := range oldest.texts {
+			if i > 0 && s.provider.Streaming() && characters >= counted {
+				next = oldest.split(i)
+				break
+			}
+			characters += handed.characters
+		}
+		if next != nil {
+			queue[0] = next
 		} else if len(queue) == 1 {
 			delete(s.sentences, synthesisID)
 		} else {
@@ -668,7 +683,7 @@ func (s *Session) settle(synthesisID string, counted int64) (settled, bool) {
 		}
 	}
 	if !ok {
-		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved}, false
+		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved, next: next}, false
 	}
 	delete(s.inFlight, synthesisID)
 	return settled{
@@ -676,6 +691,7 @@ func (s *Session) settle(synthesisID string, counted int64) (settled, bool) {
 		characters: characters,
 		sent:       sent,
 		reserved:   reserved,
+		next:       next,
 	}, false
 }
 
