@@ -15,8 +15,9 @@ const (
 )
 
 var (
-	// digitRun is digits in groups joined by single spaces or dashes, as a card number is written.
-	digitRun = regexp.MustCompile(`\d+(?:[ -]\d+)*`)
+	// digitRun is digits in groups joined by single spaces, dashes or dots, as a card number is
+	// written. A slash joins nothing, so a date beside a card starts a run of its own at the slash.
+	digitRun = regexp.MustCompile(`\d+(?:[ .-]\d+)*`)
 	// digits is one group of a run.
 	digits = regexp.MustCompile(`\d+`)
 	// securityCode is a card's security code after the word for it, which is kept.
@@ -25,6 +26,10 @@ var (
 	expiryDate = regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])\s?/\s?(?:20\d{2}|\d{2})\b`)
 	// expiryWord is a word that says the date beside it is an expiry.
 	expiryWord = regexp.MustCompile(`(?i)\bexp(?:iry|ires?|ired|iration)?\b`)
+	// splitBefore is the year of an expiry whose month a card took, and splitAfter the month of
+	// one whose year it took.
+	splitBefore = regexp.MustCompile(regexp.QuoteMeta(CardRemoved) + `\s?/\s?(?:20\d{2}|\d{2})\b`)
+	splitAfter  = regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])\s?/\s?` + regexp.QuoteMeta(CardRemoved))
 	// cardRemoved is the placeholder a card number was replaced with.
 	cardRemoved = regexp.MustCompile(regexp.QuoteMeta(CardRemoved))
 )
@@ -42,6 +47,10 @@ const expiryReach = 24
 // word, so other dates stay.
 func Redact(text string) string {
 	text = redactRuns(text)
+	// A card may take the month or the year of an expiry beside it into its span, and what is left
+	// of the date is still the card's.
+	text = splitBefore.ReplaceAllString(text, CardRemoved+" "+ExpiryRemoved)
+	text = splitAfter.ReplaceAllString(text, ExpiryRemoved+" "+CardRemoved)
 	// Expiries go before codes, since a code's placeholder is longer than its digits and would
 	// move a date after it out of expiryReach.
 	text = redactExpiries(text)
@@ -51,11 +60,6 @@ func Redact(text string) string {
 // redactRuns replaces the card numbers in each run of digit groups in text, keeping the rest of
 // each run as it was written.
 func redactRuns(text string) string {
-	dates := expiryDate.FindAllStringIndex(text, -1)
-	inDate := func(group []int) bool {
-		next := sort.Search(len(dates), func(i int) bool { return dates[i][1] > group[0] })
-		return next < len(dates) && dates[next][0] < group[1]
-	}
 	var b strings.Builder
 	last := 0
 	for _, at := range digitRun.FindAllStringIndex(text, -1) {
@@ -63,7 +67,7 @@ func redactRuns(text string) string {
 		for _, group := range groups {
 			group[0], group[1] = group[0]+at[0], group[1]+at[0]
 		}
-		card := cardGroups(text, groups, inDate)
+		card := markCards(text, groups)
 		for i := 0; i < len(groups); i++ {
 			if !card[i] {
 				continue
@@ -80,41 +84,26 @@ func redactRuns(text string) string {
 	return b.String()
 }
 
-// cardGroups marks the groups of a run that are part of a card number. A run may hold more than
-// a card, such as a code said right after it or a number right before it, and a span joining
-// part of the card with its neighbour can pass the Luhn check too, so every group of every span
-// of whole groups that is a card number is marked.
+// markCards marks the groups of a run that are part of a card number. A run may hold more than a
+// card, such as a code said right after it, a number right before it or the month of its expiry,
+// and a span joining part of the card with its neighbour can pass the Luhn check too, so every
+// group of every span of whole groups of 13 to 19 digits that passes it is marked.
 //
-// A first or last group that is part of a date, such as the month of an expiry said right after
-// the card, is left out when the cards are found the same without it, so the date stays whole for
-// redactExpiries. A card that needs it, such as one whose last digit starts "2/29", keeps it.
-func cardGroups(text string, groups [][]int, inDate func([]int) bool) []bool {
-	whole := markCards(text, groups, 0, len(groups))
-	lo, hi := 0, len(groups)
-	if inDate(groups[0]) {
-		lo++
-	}
-	if hi > lo && inDate(groups[hi-1]) {
-		hi--
-	}
-	if lo == 0 && hi == len(groups) {
-		return whole
-	}
-	without := markCards(text, groups, lo, hi)
-	if slices.Equal(whole[lo:hi], without[lo:hi]) {
-		return without
-	}
-	return whole
-}
-
-// markCards marks the groups in groups[lo:hi] that are part of a span of 13 to 19 digits that
-// passes the Luhn check.
-func markCards(text string, groups [][]int, lo, hi int) []bool {
+// A group of more than 19 digits is part of no such span, but may still hold a card written with
+// nothing around it, so every window of 13 to 19 digits in it is tried and the whole group goes
+// when one passes. A group of 13 to 19 digits is tried only whole, so an order number that fails
+// the check stays.
+func markCards(text string, groups [][]int) []bool {
 	card := make([]bool, len(groups))
+	for i, group := range groups {
+		if group[1]-group[0] > 19 {
+			card[i] = holdsCard([]byte(text[group[0]:group[1]]))
+		}
+	}
 	var number []byte
-	for start := lo; start < hi; start++ {
+	for start := range groups {
 		number = number[:0]
-		for end := start; end < hi; end++ {
+		for end := start; end < len(groups); end++ {
 			number = append(number, text[groups[end][0]:groups[end][1]]...)
 			if len(number) > 19 {
 				break
@@ -127,6 +116,18 @@ func markCards(text string, groups [][]int, lo, hi int) []bool {
 		}
 	}
 	return card
+}
+
+// holdsCard reports whether any window of 13 to 19 digits of number passes the Luhn check.
+func holdsCard(number []byte) bool {
+	for start := range number {
+		for end := start + 13; end <= min(start+19, len(number)); end++ {
+			if luhn(number[start:end]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // luhn reports whether digits pass the Luhn check every card number carries.

@@ -67,6 +67,15 @@ func (s *RedactSuite) TestALongRunOfDigitGroupsIsReadInBoundedWork() {
 	s.Less(allocs, 20000.0, "trying every span of every length grows with the cube of the groups")
 }
 
+func (s *RedactSuite) TestACardInsideALongerNumberWithNoSeparatorsIsRemoved() {
+	s.Equal("ref [card number removed]", Redact("ref 99411111111111111199"))
+	s.Equal("ref 12 [card number removed]", Redact("ref 12 99411111111111111199"))
+}
+
+func (s *RedactSuite) TestACardWrittenWithDotsIsRemoved() {
+	s.Equal("card [card number removed].", Redact("card 4111.1111.1111.1111."))
+}
+
 func (s *RedactSuite) TestACodeSaidRightAfterTheCardStaysOutOfTheCardButTheCardGoes() {
 	s.Equal("it's [card number removed] 737", Redact("it's 4111 1111 1111 1111 737"))
 }
@@ -82,7 +91,7 @@ func (s *RedactSuite) TestAPhoneNumberStays() {
 }
 
 func (s *RedactSuite) TestANumberThatPassesTheLuhnCheckButIsNoCardLengthStays() {
-	said := "Call +1 415-555-0107 or +44 20 7946 0907, or quote reference 41111111111111111180."
+	said := "Call +1 415-555-0107 or +44 20 7946 0907, or quote reference 30500937412619391525."
 	s.Equal(said, Redact(said))
 }
 
@@ -90,12 +99,12 @@ func (s *RedactSuite) TestADateRightAfterACardIsItsExpiryWithoutTheWord() {
 	s.Equal("card [card number removed] [expiry removed]", Redact("card 4111 1111 1111 1111 09/29"))
 }
 
-func (s *RedactSuite) TestAnExpiryWhoseMonthWouldMakeACardWithTheCardStaysWhole() {
+func (s *RedactSuite) TestAnExpiryWhoseMonthTheCardTakesIsStillRemoved() {
 	s.Equal("[card number removed] [expiry removed]", Redact("4111 1111 1111 1111 10/29"))
-	s.Equal("[card number removed]-[expiry removed]", Redact("4111-1111-1111-1111-10/29"))
+	s.Equal("[card number removed] [expiry removed]", Redact("4111-1111-1111-1111-10/29"))
 }
 
-func (s *RedactSuite) TestAnExpiryWhoseYearWouldMakeACardWithTheCardStaysWhole() {
+func (s *RedactSuite) TestAnExpiryWhoseYearTheCardTakesIsStillRemoved() {
 	s.Equal("exp [expiry removed] [card number removed]", Redact("exp 10/2028 4111 1111 1111 1111"))
 }
 
@@ -179,13 +188,19 @@ func (s *RedactSuite) TestALongRunOfExpiriesIsReadInBoundedWork() {
 }
 
 func (s *RedactSuite) TestACardWhoseLastDigitsStartADateIsStillRemoved() {
-	s.Equal("card [card number removed]/29", Redact("card 4222 2222 2222 2/29"))
-	s.Equal("card [card number removed]/29", Redact("card 41 11 11 11 11 11 11 11/29"))
+	s.Equal("card [card number removed] [expiry removed]", Redact("card 4222 2222 2222 2/29"))
+	s.Equal("card [card number removed] [expiry removed]", Redact("card 41 11 11 11 11 11 11 11/29"))
 }
 
 func (s *RedactSuite) TestASecondCardBeforeADateIsRemovedWhole() {
-	s.Equal("[card number removed]/29", Redact("4111 1111 1111 1111 3056 9309 0259 04/29"))
-	s.Equal("[card number removed]/29", Redact("4111 1111 1111 1111 4222 2222 2222 2/29"))
+	s.Equal("[card number removed] [expiry removed]", Redact("4111 1111 1111 1111 3056 9309 0259 04/29"))
+	s.Equal("[card number removed] [expiry removed]", Redact("4111 1111 1111 1111 4222 2222 2222 2/29"))
+}
+
+func (s *RedactSuite) TestACardWhoseFirstGroupIsTheYearOfADateLeavesNoneOfItsDigits() {
+	redacted := Redact("0646-41337-4872-8-0497-6/2076-160688-3816-04 96")
+
+	s.Equal("[card number removed]/[card number removed]", redacted, "the card 2076 1606 8838 1604 keeps none of its groups")
 }
 
 func (s *RedactSuite) TestAYearOutsideThisCenturyIsNoExpiry() {
@@ -194,7 +209,7 @@ func (s *RedactSuite) TestAYearOutsideThisCenturyIsNoExpiry() {
 }
 
 func (s *RedactSuite) TestACardBetweenTwoSlashesThatAreNoDatesIsRemovedWhole() {
-	s.Equal("ref 2/[card number removed]/3", Redact("ref 2/4111 1111 1111 1111/3"))
+	s.Equal("ref [expiry removed] [card number removed]/3", Redact("ref 2/4111 1111 1111 1111/3"))
 }
 
 func (s *RedactSuite) TestTextWithoutCardDataIsUnchanged() {
