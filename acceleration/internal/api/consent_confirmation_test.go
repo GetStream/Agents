@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"testing/fstest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -650,6 +651,17 @@ const connectorLiveConnections = "SELECT EXISTS (SELECT"
 // whether a connector is in use.
 const connectorBindings = "binding ->> 'connector_id'"
 
+// builtinRevokingConnector is revokingConnector seeded as a built-in, which no app can delete. It returns the
+// connector and the grant of a config that binds it.
+func (s *ChatLoginsSuite) builtinRevokingConnector(revoke string) (string, map[string]any) {
+	id := "crm" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest := s.fakeManifest(id, oauth2code.Name, "client:\n  registration: [customer]\n  auth_method: client_secret_post\n"+optInRevoke)
+	manifest = strings.Replace(manifest, "  mcp: ", "  revoke: "+s.provider.URL+revoke+"\n  mcp: ", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(manifest)}}))
+	s.withFakeClient(id)
+	return id, s.twinGrant(id)
+}
+
 // heldOnDeletedConnection is a revoking connector whose one connection was deleted after two sessions' consents held
 // a grant each, and whose configs were deleted too, so nothing keeps an unforced delete of the connector off. It
 // returns the connector, the connection and the length of the fake provider's revoke log.
@@ -681,6 +693,24 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfAConnectorRevokesTheGrantOfEachC
 	s.Equal(slices.Concat(heldGrantRevoked, heldGrantRevoked), s.provider.Revoked()[before:])
 	s.Zero(s.attemptsOn(connection))
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil), "the definition is gone")
+}
+
+// A built-in cannot be deleted, so the delete of its id revokes no grant that a consent of the app's connections to it
+// held.
+func (s *ChatLoginsSuite) TestAnUnforcedDeleteOfABuiltinRevokesNoHeldGrant() {
+	s.confirmingConsents(true)
+	connector, grant := s.builtinRevokingConnector(fakeprovider.PathRevoke)
+	first, _ := s.twoHeldConsents(connector, grant)
+	connection := first["connection_id"].(string)
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.actingFor(s.client).do(http.MethodDelete, "/v1/agents/connections/"+connection, nil, nil))
+	s.deleteConfigs()
+	before := len(s.provider.Revoked())
+
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Empty(s.provider.Revoked()[before:])
+	s.Equal(2, s.attemptsOn(connection))
 }
 
 // A connector that a binding keeps is not deleted, so its delete revokes nothing and leaves the consents to the prune.
@@ -752,20 +782,20 @@ func (s *ChatLoginsSuite) TestAnUnforcedDeleteWhoseCallerHangsUpAfterItsReadsSti
 }
 
 // A delete that waits on the definition's lock after it revoked the grants ends at the bound of a forced delete, so a
-// delete that no caller waits for cannot wait for ever.
+// delete that no caller waits for cannot wait for the lock to go, and the connector stays.
 func (s *ChatLoginsSuite) TestAnUnforcedDeleteThatWaitsOnTheDefinitionEndsAtTheBound() {
 	connector, _, _ := s.heldOnDeletedConnection()
 	s.boundForcedDelete(300 * time.Millisecond)
 	tx := s.lockDefinition(connector)
-	release := time.AfterFunc(10*time.Second, func() { _ = tx.Rollback() })
+	release := time.AfterFunc(2*time.Second, func() { _ = tx.Rollback() })
 	defer release.Stop()
 	defer func() { _ = tx.Rollback() }()
-	started := time.Now()
 
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil)
 
 	s.Equal(http.StatusInternalServerError, status)
-	s.Less(time.Since(started), 5*time.Second, "it did not wait for the lock to go")
+	_ = tx.Rollback()
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil), "the connector stays")
 }
 
 // One consent that holds a grant is enough for the delete to revoke it.
