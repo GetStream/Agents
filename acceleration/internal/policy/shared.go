@@ -76,7 +76,7 @@ var (
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
 		Name:      "holds_unflushed_oldest_seconds",
-		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work is refused",
+		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work of unfunded organizations is refused, and of funded ones past 5 minutes",
 	}, unflushedOldest)
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
@@ -134,10 +134,15 @@ func (m *money) touch(key string, id uuid.UUID, now time.Time) {
 	m.dirty[id] = d
 }
 
-// unshared reports, under m.mu, whether a change to a hold has waited longer than FlushMaxLag to
-// be shared, so billable work is refused until a flush lands.
-func (m *money) unshared(now time.Time) bool {
-	return m.settings.Holds != nil && !m.unflushedSince.IsZero() && now.Sub(m.unflushedSince) > m.settings.FlushMaxLag
+// unshared reports, under m.mu, whether a change to a hold has waited longer than FlushMaxLag
+// (FundedFlushMaxLag for a funded organization) to be shared, so billable work is refused until
+// a flush lands.
+func (m *money) unshared(now time.Time, funded bool) bool {
+	lag := m.settings.FlushMaxLag
+	if funded {
+		lag = max(lag, m.settings.FundedFlushMaxLag)
+	}
+	return m.settings.Holds != nil && !m.unflushedSince.IsZero() && now.Sub(m.unflushedSince) > lag
 }
 
 func (m *money) unflushedFor(now time.Time) time.Duration {

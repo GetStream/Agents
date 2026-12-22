@@ -62,9 +62,9 @@ func Alerts(limit time.Duration) []alerts.Condition {
 			Summary: "the usage service refused usage rows; they stay unbilled until the producer is fixed and they are reshipped (router usage reship --rejected)"},
 		{Name: "write_failing", Level: alerts.Page, Check: writeFailing(writeFailingFor),
 			Summary: "usage rows keep failing to write to Postgres and none was written; they wait in memory, and a crash loses them"},
-		// Past this, billable work is answered 503 spend_check_unavailable.
+		// Past this, billable work of unfunded organizations is answered 503 spend_check_unavailable.
 		{Name: "holds_flush_failing", Level: alerts.Page, Check: aboveFor(unflushedHoldsSeconds, holdsUnflushedSeconds, 0, "unflushed_oldest_seconds"),
-			Summary: "spend holds are not reaching the other routers, so billable requests are refused with 503 spend_check_unavailable"},
+			Summary: "spend holds are not reaching the other routers, so billable requests of unfunded organizations are refused with 503 spend_check_unavailable, and of funded ones after 5 minutes"},
 		{Name: "ship_stale", Level: alerts.Page, Check: aboveFor(unshippedOldest, shipStaleSeconds, shipStaleFor, "oldest_unshipped_started_seconds_ago"),
 			Summary: "usage rows are not reaching the usage service, so the balances it keeps are stale"},
 		// One alert per app, so each is its own Sentry issue.

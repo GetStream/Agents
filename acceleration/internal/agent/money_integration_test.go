@@ -87,7 +87,9 @@ func (s *AgentMoneySuite) failures(context string) []error {
 
 func (s *AgentMoneySuite) TestACallWhoseMoneyCannotBeCheckedGoesOn() {
 	redis, sharing := policytest.SharedHolds(s.T())
-	s.money = policytest.Start(s.T(), "agent_money", sharing, func(settings *policy.Settings) { settings.FlushMaxLag = 200 * time.Millisecond })
+	s.money = policytest.Start(s.T(), "agent_money", sharing, func(settings *policy.Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 200*time.Millisecond, 200*time.Millisecond
+	})
 	s.owner = s.money.Owner(s.T(), 20_000_000)
 	s.agents.owner = s.owner
 	s.hearsPriced(func() {})

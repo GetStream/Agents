@@ -932,10 +932,14 @@ subjects it has nothing to write for are read every second. A shared hold is dro
 the usage service acked its row, by when every router's reads count it, and nothing in a
 router ever writes a total. Once a change has waited 10 s unwritten, work that costs money is
 refused with 503 `spend_check_unavailable` and `Retry-After: 5` until a write lands; free work
-is still served. With no Redis, holds stay in the process and nothing is refused for this.
+is still served. An organization with paid credit (`funded`) is admitted from memory for 5
+minutes before it is refused too, so a short Redis outage does not stop paying customers; it
+can spend unseen by the other routers until then. With no Redis, holds stay in the process and
+nothing is refused for this.
 The usage alerts loop pages `holds_flush_failing` once `router_holds_unflushed_oldest_seconds`
-is over 10: customers' billable work is being refused, so restore the router's connection to
-`ROUTER_REDIS_ADDR`; the first write that lands clears it.
+is over 10: billable work of unfunded organizations is being refused, and of funded ones after
+5 minutes, so restore the router's connection to `ROUTER_REDIS_ADDR`; the first write that
+lands clears it.
 The metrics are `router_holds_flushed_total`, `router_holds_flush_errors_total`,
 `router_holds_unflushed_oldest_seconds`, `router_holds_live`, `router_holds_refused_total`
 and `router_holds_per_subject`.

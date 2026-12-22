@@ -378,10 +378,11 @@ func (s *PolicySuite) TestRedisLosingItsDataChangesNoBalance() {
 	s.EqualValues(1_000_000, balance, "the ledger is untouched")
 }
 
-func (s *PolicySuite) TestRedisDownAdmitsFromMemoryThenRefuses() {
+func (s *PolicySuite) TestRedisDownAdmitsAnUnfundedOrganizationFromMemoryThenRefuses() {
 	proxy, redis := s.redis()
-	s.usage().Credit(s.T(), s.org, 100_000_000)
+	s.usage().Trial(s.T(), s.org, 100_000_000)
 	enforcer := s.sharer(redis, func(settings *Settings) { settings.FlushMaxLag = 200 * time.Millisecond })
+	s.read(enforcer.Enforcer, s.org)
 	proxy.stop()
 	stopped := time.Now()
 
@@ -406,6 +407,34 @@ func (s *PolicySuite) TestRedisDownAdmitsFromMemoryThenRefuses() {
 	restored := time.Now()
 	s.eventually(func() bool { return enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute) == nil }, 5*time.Second, 5*time.Millisecond)
 	s.Less(time.Since(restored), 2*time.Second, "admitted again once a flush lands")
+}
+
+func (s *PolicySuite) TestRedisDownAdmitsAFundedOrganizationForFundedFlushMaxLagThenRefuses() {
+	proxy, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	enforcer := s.sharer(redis, func(settings *Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 100*time.Millisecond, time.Second
+	})
+	s.read(enforcer.Enforcer, s.org)
+	proxy.stop()
+	stopped := time.Now()
+
+	s.Require().NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute))
+	time.Sleep(300 * time.Millisecond)
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), "admitted past FlushMaxLag")
+	s.Less(time.Since(stopped), time.Second, "within FundedFlushMaxLag")
+
+	var refused error
+	s.eventually(func() bool {
+		refused = enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute)
+		return refused != nil
+	}, 3*time.Second, 5*time.Millisecond)
+	s.GreaterOrEqual(time.Since(stopped), time.Second, "only once a hold waited FundedFlushMaxLag unshared")
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+
+	proxy.down.Store(false)
+	s.eventually(func() bool { return enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute) == nil }, 5*time.Second, 5*time.Millisecond,
+		"admitted again once a flush lands")
 }
 
 func (s *PolicySuite) TestWithoutRedisHoldsStayLocalAndNeverRefuse() {

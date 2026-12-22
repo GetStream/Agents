@@ -106,6 +106,9 @@ type Settings struct {
 	// FlushMaxLag is how long a change to a hold may wait to be written to Holds before
 	// billable work is refused (ErrSpendCheckUnavailable); 10 s.
 	FlushMaxLag time.Duration
+	// FundedFlushMaxLag is FlushMaxLag for an organization with paid credit, which is admitted
+	// from memory for longer so a short Redis outage does not refuse paying work; 5 minutes.
+	FundedFlushMaxLag time.Duration
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.
 	Now func() time.Time
@@ -157,6 +160,9 @@ const (
 	defaultFlushEvery  = 50 * time.Millisecond
 	defaultHoldRefresh = time.Second
 	defaultFlushMaxLag = 10 * time.Second
+	// defaultFundedFlushMaxLag bounds what a funded organization may spend unseen by the other
+	// routers while the shared Redis is down.
+	defaultFundedFlushMaxLag = 5 * time.Minute
 )
 
 func (s Settings) withDefaults() Settings {
@@ -192,6 +198,9 @@ func (s Settings) withDefaults() Settings {
 	}
 	if s.FlushMaxLag <= 0 {
 		s.FlushMaxLag = defaultFlushMaxLag
+	}
+	if s.FundedFlushMaxLag <= 0 {
+		s.FundedFlushMaxLag = defaultFundedFlushMaxLag
 	}
 	if s.Now == nil {
 		s.Now = time.Now
