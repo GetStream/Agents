@@ -262,7 +262,9 @@ func (s *AgentSuite) TestAnInterruptFromTheAPIDropsAWarmTransferAndKeepsTheAgent
 
 		s.agent.Interrupt()
 
-		s.False(strings.Contains(s.awaitToolRan().Result, leftTheCall))
+		result := s.awaitToolRan().Result
+		s.NotContains(result, leftTheCall)
+		s.NotContains(result, "nobody answered", "the phone was still ringing")
 		s.never(s.left, "the agent left the caller alone")
 		s.Empty(transferredIn(s.reported()))
 	})
