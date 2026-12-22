@@ -231,7 +231,7 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyConfirmedIsFollowedByANewOne(
 
 	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
 	s.Require().NoError(err)
-	s.watchedUntilItExpired(d, mine)
+	s.watchedUntilItExpired(mine)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -249,7 +249,7 @@ func (s *SandboxGrantsSuite) TestAHeldConsentNobodyFinishedIsFollowedByANewOne()
 	_, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 
-	s.watchedUntilItExpired(d, mine)
+	s.watchedUntilItExpired(mine)
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -280,12 +280,13 @@ func (s *SandboxGrantsSuite) TestAHeldConsentEndedOnAnotherRouterShowsNoNewOne()
 	s.Equal([]int{1, 1}, []int{begun, cards})
 }
 
-// watchedUntilItExpired lets the watch of alice's consent on mine read it three times, stops the watch, and waits
-// until the consent expired. The stop keeps out a read that lands past the expiry in the store but before the
-// watch's own timer, which ends a consent as used up on a slow machine.
-func (s *SandboxGrantsSuite) watchedUntilItExpired(d *dispatcher, mine string) {
-	time.Sleep(3 * testLoginPoll)
-	d.logins.stopWatching()
+// watchedUntilItExpired waits until the watch of alice's consent on mine has run its course and the consent expired
+// on the session's clock. The stored attempt is made to outlive that, so a read that the store's clock
+// places past the expiry cannot end the consent before the watch's own timer does, whatever the machine's load.
+func (s *SandboxGrantsSuite) watchedUntilItExpired(mine string) {
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
+		"UPDATE connector_authorization_attempts SET expires_at = now() + interval '10 minutes' WHERE id = ?", attemptOn(mine))
+	s.Require().NoError(err)
 	time.Sleep(time.Until(expiringHeld(mine).ExpiresAt))
 }
 
