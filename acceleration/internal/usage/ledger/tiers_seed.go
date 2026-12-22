@@ -372,13 +372,13 @@ func (l *Ledger) PlanTierSync(ctx context.Context, file *TierFile) (TierSync, er
 	err := l.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
 		rows, seeded, state, err := tierState(ctx, tx)
 		if err != nil {
-			return fmt.Errorf("ledger: plan tier sync: %w", err)
+			return err
 		}
 		plan, _, err = planTiers(file, rows, seeded, state)
 		return err
 	})
 	if err != nil {
-		return TierSync{}, err
+		return TierSync{}, fmt.Errorf("ledger: plan tier sync: %w", err)
 	}
 	return plan, nil
 }

@@ -467,6 +467,48 @@ func (s *LedgerSuite) TestAFailedReadOfTheSeedAuditsStopsTheSyncAndNamesTheCause
 	s.Equal(ledger.TierSync{}, planned)
 }
 
+func (s *LedgerSuite) TestADryRunThatCannotBeginNamesTheStep() {
+	file := s.seedDevTiers()
+	opened, err := ledger.Open(ledger.Options{DSN: s.dsn, Now: s.clock})
+	s.Require().NoError(err)
+	s.Require().NoError(opened.Close())
+
+	planned, err := opened.PlanTierSync(s.ctx, changedDevTiers(file))
+
+	s.Require().ErrorContains(err, "ledger: plan tier sync: ")
+	s.Equal(ledger.TierSync{}, planned)
+}
+
+func (s *LedgerSuite) TestADryRunThatCannotCommitNamesTheStep() {
+	file := s.seedDevTiers()
+	opened, err := ledger.Open(ledger.Options{DSN: s.dsn, Now: s.clock})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = opened.Close() })
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	// The last read of the dry run is the audits. Its context ends right after, so only the commit is left to fail.
+	opened.DB().AddQueryHook(afterAuditSelectHook{cancel: cancel})
+
+	planned, err := opened.PlanTierSync(ctx, changedDevTiers(file))
+
+	s.Require().ErrorContains(err, "ledger: plan tier sync: ")
+	s.Equal(ledger.TierSync{}, planned)
+}
+
+type afterAuditSelectHook struct {
+	cancel context.CancelFunc
+}
+
+func (afterAuditSelectHook) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+func (h afterAuditSelectHook) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if strings.HasPrefix(event.Query, "SELECT") && strings.Contains(event.Query, "manage_audit") {
+		h.cancel()
+	}
+}
+
 func (s *LedgerSuite) TestAFailedReadOfTheTierRowsStopsTheSyncAndNamesTheCause() {
 	file := s.seedDevTiers()
 	opened := s.hookedLedger(func(ctx context.Context, event *bun.QueryEvent) context.Context {
