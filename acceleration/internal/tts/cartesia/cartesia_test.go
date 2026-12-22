@@ -1376,6 +1376,15 @@ func (s *CartesiaSuite) TestAFailedWriteFailsWhatWasSaidOnTheConnectionBefore() 
 	s.Equal("write", failure.Context)
 }
 
+// closeNext closes the next connection unread, so a frame too big for its buffers fails.
+func (f *fakeCartesia) closeNext() {
+	select {
+	case conn := <-f.conns:
+		_ = conn.Close()
+	case <-f.done:
+	}
+}
+
 func (s *CartesiaSuite) TestAnUtteranceInterruptedOnADeadConnectionFailsWithIt() {
 	fake := newFakeCartesia()
 	defer fake.close()
@@ -1406,13 +1415,9 @@ func (s *CartesiaSuite) TestAReplacementThatFailsTooFailsTheUtteranceItWasOpened
 	defer fake.close()
 	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hel"})
 	defer provider.Close()
-	go func() {
-		if replacement := fake.accept(); replacement != nil {
-			_ = replacement.Close()
-		}
-	}()
+	go fake.closeNext()
 
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: strings.Repeat("v", 32<<20), Final: true}))
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: strings.Repeat("v", 8<<20), Final: true}))
 
 	events := s.collect(provider, func(event tts.Event) bool {
 		complete, over := event.(tts.SynthesisComplete)
@@ -1428,14 +1433,9 @@ func (s *CartesiaSuite) TestAReplacementThatFailsTooStillFailsTheUtteranceBefore
 	defer fake.close()
 	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
 	defer provider.Close()
-	// The replacement is closed unread, so a frame too big for its buffers fails too.
-	go func() {
-		if replacement := fake.accept(); replacement != nil {
-			_ = replacement.Close()
-		}
-	}()
+	go fake.closeNext()
 
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 32<<20), Final: true}))
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 8<<20), Final: true}))
 
 	events := s.collect(provider, func(event tts.Event) bool {
 		complete, over := event.(tts.SynthesisComplete)

@@ -1761,6 +1761,15 @@ func (s *InworldSocketSuite) TestAFailedWriteFailsWhatWasSaidOnTheConnectionBefo
 	s.Equal("write", failure.Context)
 }
 
+// closeNext closes the next connection unread, so a frame too big for its buffers fails.
+func (f *fakeInworld) closeNext() {
+	select {
+	case conn := <-f.conns:
+		_ = conn.Close()
+	case <-f.done:
+	}
+}
+
 func (s *InworldSocketSuite) TestAnUtteranceInterruptedOnADeadConnectionFailsWithIt() {
 	fake := newFakeInworld()
 	defer fake.close()
@@ -1827,14 +1836,9 @@ func (s *InworldSocketSuite) TestAReplacementThatFailsTooStillFailsTheUtteranceB
 	defer fake.close()
 	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
 	defer provider.Close()
-	// The replacement is closed unread, so a frame too big for its buffers fails too.
-	go func() {
-		if replacement := fake.accept(); replacement != nil {
-			_ = replacement.Close()
-		}
-	}()
+	go fake.closeNext()
 
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Voice: strings.Repeat("v", 32<<20)}))
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Voice: strings.Repeat("v", 8<<20)}))
 
 	events := s.collect(provider, func(event tts.Event) bool {
 		complete, over := event.(tts.SynthesisComplete)
