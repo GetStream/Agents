@@ -180,6 +180,18 @@ func TestAPauseCheckAfterALeaveStillDecidesTheLastTurn(t *testing.T) {
 	require.Len(t, v.take("t1"), 1, "the last utterance's check did not join its turn")
 }
 
+// The pause check of a participant who stays still joins their turn when another one leaves.
+func TestAPauseCheckOfSomebodyWhoStaysJoinsTheirTurnWhenAnotherLeaves(t *testing.T) {
+	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
+	v.floorChecked(audiofloor.Checked{Participant: "q", Utterance: 1, Source: 1, At: time.Now()})
+
+	v.forgetChecks("p")
+
+	turn := harness.FlowTurn{ID: "t1", Text: "Hello."}
+	v.listen(&turn, "q", turn.Text, 1, true, nil)
+	require.Len(t, v.take("t1"), 1, "the check of somebody who stays was let go of when another participant left")
+}
+
 // frameOf is 20 ms of a participant's audio at the rate the model hears.
 func frameOf(participant string) InboundAudio {
 	return InboundAudio{Participant: stt.Participant{ID: participant}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}
