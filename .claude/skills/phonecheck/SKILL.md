@@ -171,7 +171,7 @@ request makes the command exit non-zero: that is an API error, not a missing num
 |---|---|---|---|
 | …3363 (A) | Agent number. Inbound and outbound tests, transfer to a SIP address, caller keys | Bought through one router for the test Stream app, and attached there: calls go to the agent `phonecheck`. Its voice URL is the router's `/v1/phone/hooks/twilio` on the public URL of the router that set it last | Never release it. To put the agent back: `getstream agents numbers connect <A> --agent phonecheck` |
 | …6581 (B) | Person number. Outbound tests call it | Bought through a router, then removed from that router's database, so no router lists it and phonecheck accepts it. Its voice URL (GET) is the echo twimlet in the phonecheck README's section 4 (`acceleration/cmd/phonecheck/README.md`), "README §4" below: `<Say>` one line, `<Pause length="20">`, `<Hangup/>` | Its `Pause` length, to match `-talk` (README §4). Write the old voice URL in the state file first, as "Voice URLs" says; cleanup sets README §4's URL back with `VoiceMethod=GET` (`POST …/IncomingPhoneNumbers/<sid>.json`) |
-| …4460 (C) | Own-trunk number. Inbound calls on the caller's own SIP trunk | Bought through the same router as A, not attached. Voice URL empty: reserved for a TwiML `<Dial><Sip>` with a password to a Stream SIP trunk | Set only by the own-trunk test. Keep the password out of the repository and out of reports. Restore: empty. It may also be added to a SIP trunk of a test app on an isolated router (see "Standing SIP trunk"). Restore: release it from that app only, as that section says |
+| …4460 (C) | Own-trunk number. Inbound calls on the caller's own SIP trunk | Bought through the same router as A, not attached. Voice URL empty: reserved for a TwiML `<Dial><Sip>` with a password to a Stream SIP trunk | Set only by the own-trunk test. Keep the password out of the repository and out of reports. Restore: empty. In the "Standing SIP trunk" test, C is also added to a SIP trunk of a test app on an isolated router. There, restore by releasing C from that app only, as that section says |
 
 Rules for these numbers:
 
@@ -223,12 +223,12 @@ the masked ids below.
 | Termination address | The trunk's `domain_name`, `<name>.pstn.twilio.com`. Read it from the Twilio API. |
 | User name and password | Ask the human. They are not in the repository, and Twilio does not show the password again. |
 
-The router whose database bought C holds C as a Twilio number of the test app. An app holds a
-number only once, so on that router `AddTrunkNumber` answers 409, and a release of C there
-releases C at Twilio for good. So use a router whose database does not hold C: a second,
-isolated local stack with its own empty database and Redis (`docker compose -p <name>` with its
-own ports, as DEVELOPMENT.md says), on the same Stream app. Point the CLI at that router's port
-("Twilio and the CLI on a local router").
+The router that bought C lists C as a Twilio number of the test app. An app can hold a number
+only once, so on that router `AddTrunkNumber` answers 409. A release of C on that router also
+releases C at Twilio for good. So use a router that does not list C: a second, isolated local
+stack with its own empty database and Redis (`docker compose -p <name>` with its own ports, as
+DEVELOPMENT.md says), on the same Stream app. Point the CLI at that router's port ("Twilio and
+the CLI on a local router").
 
 This places one billed call: Twilio's termination minutes, B's inbound leg and the session. It
 also adds C to an app and stores the trunk's password in that app. Show both and wait for the
@@ -251,8 +251,8 @@ you make it, as "Rules for every step" says.
    of the reply in the state file: it is the `<trunk id>` of the next steps.
 5. Write "C on the app's SIP trunk" in the state file, then add C to that trunk:
    `getstream agents api AddTrunkNumber --id <trunk id> --request '{"e164": "<C>", "country": "US"}'`.
-   The reply must say `"vendor": "sip_trunk"`. If it is a 409, stop: this router holds C already.
-   Do not release C, and go on with the cleanup.
+   The reply must say `"vendor": "sip_trunk"`. If it is a 409, this router lists C already: stop
+   and do not release C. Then do the cleanup below.
 6. Place the call: `getstream agents call <B> --from <C> --agent <agent> --wait`. Twilio accepts
    C as the caller ID, because C is a number of the same account. Place one call only. If it
    fails, stop and do not call again.
