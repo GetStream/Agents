@@ -14,8 +14,8 @@ const madeUpSTT = "live-chat-stt"
 var errConnectFailed = errors.New("stub: connect failed")
 
 func (s *AgentSuite) TestAnAgentWhoseTranscriberDoesNotExistIsRefusedOnceWhenItJoins() {
-	// On 2a89643a0 the agent joined, and every frame tried to open a transcriber on the target
-	// and logged that it does not exist.
+	// An agent with an stt that does not exist is refused when it joins, instead of failing on
+	// every frame.
 	agent, built := s.buildTranscribing(madeUpSTT)
 
 	err := agent.Join(s.ctx)

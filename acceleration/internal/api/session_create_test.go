@@ -165,7 +165,7 @@ func (s *RouterSuite) sessionRows(id string) (sessions, calls int) {
 }
 
 func (s *SessionCreateSuite) TestAVoiceSessionWhoseTranscriberDoesNotExistIsRefusedBeforeAnythingIsKept() {
-	// On 2a89643a0 the session was created and its agent joined, deaf to the caller.
+	// The session is refused, not created with an agent that cannot hear the caller.
 	id := s.utils.uuid()
 
 	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions",

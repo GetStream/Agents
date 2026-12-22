@@ -1322,7 +1322,7 @@ func (s *RouterSuite) storedVoiceConfig(name, stt string) store.AgentConfig {
 }
 
 func (s *ConfigsSuite) TestAVoiceConfigWhoseTranscriberDoesNotExistIsRefused() {
-	// On 2a89643a0 the config was saved, and each frame of its sessions failed to open a transcriber.
+	// A config with an stt that does not exist is refused, not saved.
 	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "support", "stt": madeUpSTT})
 
@@ -1375,7 +1375,7 @@ func (s *ConfigsSuite) TestAConfigStoredWithATranscriberThatDoesNotExistCanStill
 }
 
 func (s *ConfigsSuite) TestAConfigThatOpensNoTranscriberMayNameOneThatDoesNotExist() {
-	// On 2a89643a0 these configs were saved, and they still are.
+	// These configs open no transcriber, so they are saved with any stt.
 	written := s.createConfig(map[string]any{"name": "analyst", "mode": "text", "stt": madeUpSTT})
 	native := s.createConfig(map[string]any{"name": "concierge", "sts": "sts-fast", "stt": madeUpSTT})
 	cleared := s.createConfig(map[string]any{"name": "support", "stt": ""})

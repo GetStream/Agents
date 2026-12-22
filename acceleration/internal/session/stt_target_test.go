@@ -42,7 +42,7 @@ func (s *SessionSuite) TestAModelOverwriteOntoATranscriberThatDoesNotExistIsRefu
 }
 
 func (s *SessionSuite) TestASessionThatOpensNoTranscriberMayNameOneThatDoesNotExist() {
-	// On 2a89643a0 both sessions started, and they still do, since neither opens a transcriber.
+	// Both sessions start, because neither opens a transcriber.
 	s.speech = func() (sts.STS, error) { return &openSpeech{emitter: sts.NewEmitter(sts.EmitterBuffer)}, nil }
 	s.manages()
 	written := Spec{Origin: OriginBackend, Text: true, CustomerID: "acme", LLMTarget: "en-low-latency",

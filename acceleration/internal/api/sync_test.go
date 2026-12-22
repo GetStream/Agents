@@ -371,7 +371,7 @@ func (s *SyncSuite) TestASyncLeavingAStoredBatchTranscriberAsItWasIsStored() {
 }
 
 func (s *SyncSuite) TestASyncNamingATranscriberThatDoesNotExistIsRefused() {
-	// The CLI's sync stored such a config on 2a89643a0, and its voice sessions never heard the caller.
+	// Sync refuses such a config, because its voice sessions could not hear the caller.
 	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "support", "hash": "v1", "stt": madeUpSTT})
 

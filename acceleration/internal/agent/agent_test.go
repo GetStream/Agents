@@ -5811,8 +5811,8 @@ func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoin
 }
 
 func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAndTriesAgainOnceASecond() {
-	// On 2a89643a0 each frame opened a transcriber, and each failure was one "stt" error: about
-	// 50 a second for a caller on a target that never opens.
+	// Without the check, each frame opened a transcriber and each failure logged an "stt" error:
+	// about 50 a second for a caller on a target that never opens.
 	s.onFakeClock(func() {
 		s.join(true)
 		s.ears.failStart(errConnectFailed)

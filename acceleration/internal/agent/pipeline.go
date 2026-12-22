@@ -698,8 +698,8 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 // openCascade opens the conversation model, the flow controller, the harness and the
 // voice a cascade runs on. A text cascade opens only the model and the harness.
 func (a *Agent) openCascade(s Settings) (*prepared, error) {
-	// A transcriber opens per participant on each frame until one starts, so a target that does
-	// not exist, or one it could never start on, is refused here, once, rather than on every frame.
+	// A transcriber is opened per participant from their frames until one starts, so a target that
+	// is missing or batch-only is refused here once, not on every frame.
 	if !a.options.Text {
 		if err := CheckSTT(a.options.STT, s.STTTarget); err != nil {
 			return nil, err

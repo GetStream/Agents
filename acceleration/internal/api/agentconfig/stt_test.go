@@ -39,7 +39,7 @@ func (s *STTRefusalSuite) SetupTest() {
 // madeUpSTT is an stt that names no model or shortcut of the deployment.
 const madeUpSTT = "live-chat-stt"
 
-// refusal is the answer STTRefusal gives for a field at that it tells message.
+// refusal is the answer STTRefusal gives for the field `at` with the message `message`.
 func refusal(at, message string) apierr.APIError {
 	return apierr.APIError{Type: apierr.ErrorTypeInvalidRequest, Code: errcode.ValidationFailed,
 		Message: "validation failed: " + message + " (body." + at + ")"}.WithExceptionFields(map[string]string{at: message})
