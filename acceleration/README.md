@@ -908,7 +908,7 @@ released when it ends. A transcription is also renewed after each minute of audi
 audio sent faster than real time is checked as fast as it arrives. A speech-to-speech session
 whose lease is refused because its money ran out refuses its next turn with the money error and closes; nothing else stops a voice model
 replying. One refused because the money could not be checked (holds unshared, a balance
-unread; `policy.Transient`) refuses that turn and stays open until a renewal lands. A transcription
+unread, a reservation Redis did not check in time; `policy.Transient`) refuses that turn and stays open until a renewal lands. A transcription
 ends once two renewals of its lease in a row are refused because money ran out, and at the first
 refused because the organization is suspended. At real time the two refusals are 30 s apart;
 with audio sent faster they can come much closer together. A renewal granted in between starts
@@ -924,10 +924,13 @@ leaves, or is not asked for in a minute, starts again. An agent's next turn is r
 reservation meanwhile. A reservation is a
 hold under the usage id its row will carry, checked in the order above and answered from
 memory; a refusal asks no vendor and records no row. An organization with no paid credit is the
-exception when limits are enforced and holds are shared: each reservation waits one round trip,
-in which Redis checks it against every router's holds and writes it in the same step, so two
-routers never both reserve the same credit. If Redis does not answer within 500 ms, the
-reservation is refused with 503 `spend_check_unavailable` and `Retry-After: 5`. The row settles it at its cost, and a
+exception when limits are enforced and holds are shared. A reservation of it that memory admits
+waits one round trip, in which Redis checks it against every router's holds and writes it in the
+same step, so two routers never both reserve the same credit. One that memory refuses is refused
+with no Redis call. Each router sends Redis one such check per organization at a time, and the
+next waits for it. If the wait and the check take more than 500 ms, the reservation is refused
+with 503 `spend_check_unavailable` and `Retry-After: 5`, and `router_holds_refused_total` counts
+it with the reason `holds_unchecked`. The row settles it at its cost, and a
 reservation never recorded expires (2 minutes, 90 s for a lease). Holds are shared through
 the deployment's Redis (`ROUTER_REDIS_ADDR`): every 50 ms each router writes what changed to
 one hash per subject (`hold:{<org>}:<subject>`, and `hold:{<org>}:grant:<id>` per grant), and

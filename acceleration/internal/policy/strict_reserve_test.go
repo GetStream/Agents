@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/rueidis"
 	"github.com/redis/rueidis/rueidishook"
 
@@ -278,6 +279,16 @@ func (s *PolicySuite) TestAReservationRedisCannotCheckIsRefusedAsUnchecked() {
 	s.Equal("the router cannot check the spend now: try again later", refused.Error())
 	s.Zero(pending(a.Enforcer, s.org), "the refusal holds nothing")
 	s.Contains(a.logs.String(), "could not check a reservation against the other routers' holds")
+}
+
+func (s *PolicySuite) TestAReservationRedisCannotCheckIsCountedAsHoldsUnchecked() {
+	a, _, proxyA := s.unfundedPair(1_000_000)
+	proxyA.stop()
+	before := testutil.ToFloat64(holdsRefused.WithLabelValues("holds_unchecked"))
+
+	s.Require().ErrorIs(a.Reserve(s.owner(), newID(), 100_000, time.Minute), ErrSpendCheckUnavailable)
+
+	s.Equal(1.0, testutil.ToFloat64(holdsRefused.WithLabelValues("holds_unchecked"))-before)
 }
 
 func (s *PolicySuite) TestARenewalRedisCannotCheckIsRefusedAndKeepsTheFirst() {

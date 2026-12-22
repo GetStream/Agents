@@ -20,12 +20,15 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// ErrSpendCheckUnavailable is billable work refused because what this router holds could not
-// be shared with the other routers for Settings.FlushMaxLag: admitting more would let an
-// organization spend on every router at once unseen. Work that costs nothing is still admitted.
+// ErrSpendCheckUnavailable is billable work refused because it could not be checked against the
+// other routers' holds. Either what this router holds went unshared for Settings.FlushMaxLag, or
+// the shared Redis did not answer a reservation of an organization with no paid credit within
+// reserveTimeout. Admitting more would let an organization spend on every router at once unseen.
+// Work that costs nothing is still admitted.
 var ErrSpendCheckUnavailable = errors.New("the router cannot check the spend now: try again later")
 
-// errUnshared is the refusal of billable work while holds go unshared.
+// errUnshared is the refusal of billable work that could not be checked against the other
+// routers' holds.
 var errUnshared = uncheckedWith(ErrSpendCheckUnavailable, "the router cannot check the spend now: try again later")
 
 // holdPrefix starts the key of a subject's shared holds, in the same cluster slot as its
@@ -272,8 +275,9 @@ type flushing struct {
 // flushPass writes every hold changed since the last flush to the shared Redis, one script call
 // per key pipelined in one round trip, and every HoldRefresh reads the keys in use that had
 // nothing to write. Each call answers what the other routers hold under the key, which is what
-// admission counts as theirs from then on. A flush that fails keeps the holds to write again,
-// and admission goes on from memory until they have waited FlushMaxLag.
+// admission counts as theirs from then on. A flush that fails keeps the holds to write again.
+// Admission goes on from memory until they have waited FlushMaxLag, except for a reservation of
+// an organization with no paid credit, which the shared Redis must check (reserve.go).
 func (m *money) flushPass(ctx context.Context) {
 	m.unfunded.sync(ctx)
 	now := time.Now()
@@ -337,7 +341,7 @@ func (m *money) flushPass(ctx context.Context) {
 	if firstErr != nil {
 		holdsFlushErrors.Inc()
 		if m.flushLogged.due(logEvery) {
-			m.enforcer.logger.Error("could not share holds with the other routers, admitting from memory",
+			m.enforcer.logger.Error("could not share holds with the other routers",
 				"keys", len(failed), "unflushed_for", m.unflushedFor(time.Now()).Round(time.Millisecond),
 				"max_lag", m.settings.FlushMaxLag, "error", firstErr)
 		}

@@ -88,7 +88,7 @@ func TestPolicySuite(t *testing.T) {
 
 // SequentialTests lists the tests that read a process-wide counter, which parallel tests move.
 func (s *PolicySuite) SequentialTests() map[string]bool {
-	return map[string]bool{"TestEveryFailedTierReadIsCounted": true}
+	return map[string]bool{"TestEveryFailedTierReadIsCounted": true, "TestAReservationRedisCannotCheckIsCountedAsHoldsUnchecked": true}
 }
 
 func (s *PolicySuite) SetupSuite() {
