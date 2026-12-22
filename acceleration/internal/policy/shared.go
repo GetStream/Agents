@@ -478,9 +478,7 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 	var done chan struct{}
 	for id, took := range taken {
 		done = took.done
-		if m.flushing[id] == done {
-			delete(m.flushing, id)
-		}
+		delete(m.flushing, id)
 		written := true
 		for _, key := range took.keys {
 			if failed[key] {

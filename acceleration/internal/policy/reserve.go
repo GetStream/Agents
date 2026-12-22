@@ -191,7 +191,6 @@ func (m *money) giveBack(c *sharedCheck) {
 	delete(acct.holds, c.id)
 	if c.previous == nil {
 		delete(m.holdOf, c.id)
-		m.touch(c.key, c.id, time.Now())
 		return
 	}
 	m.putBack(c.id, c.previous, c.previousIn, c.previousKey)
