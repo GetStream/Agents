@@ -163,6 +163,24 @@ func TestAFrameLetThroughBeforeALeaveIsNotKept(t *testing.T) {
 	require.EqualValues(t, 1, streamOf(v, "p").Frames(), "a participant who came back is not heard")
 }
 
+// A frame let through before its participant left does not take the leave back: a pause check
+// of theirs that ends afterwards is still not kept.
+func TestAFrameLetThroughBeforeALeaveDoesNotTakeTheLeaveBack(t *testing.T) {
+	v := newAudioFloor(audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
+	frame := InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}}
+	before := v.leaves("p")
+
+	v.forget("p")
+	v.heard(frame, before)
+	v.floorChecked(audiofloor.Checked{Participant: "p", Utterance: 1, Source: 1, At: time.Now()})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Bye."})
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	require.Empty(t, v.held["p"], "a check is held for a participant who left")
+	require.Empty(t, v.checked, "a ruling is kept for a participant who left")
+}
+
 // streamOf is a participant's stream, opened if they have none.
 func streamOf(v *audioFloor, participant string) *audiofloor.Stream {
 	v.mu.Lock()

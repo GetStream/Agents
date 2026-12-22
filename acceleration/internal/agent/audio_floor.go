@@ -36,6 +36,9 @@ type audioFloor struct {
 	// left counts each participant's leaves, so a frame let through before a leave is not
 	// kept after it (heard).
 	left map[string]int
+	// gone are the participants who left and have not been heard since: a pause check of theirs
+	// that ends after the leave keeps nothing (floorChecked, keep).
+	gone map[string]bool
 	// floors holds each participant's chorus-asr floor (rules), whose rolling Opus buffer is
 	// reused instead of encoding a second time.
 	floors map[string]*audiofloor.Transcriber
@@ -103,6 +106,7 @@ func newAudioFloor(client *audiofloor.Client, mode audiofloor.Mode, endOfTurn au
 		logger:  logger,
 		streams: map[string]*audiofloor.Stream{},
 		left:    map[string]int{},
+		gone:    map[string]bool{},
 		floors:  map[string]*audiofloor.Transcriber{},
 		settled: map[string]harness.Decided{},
 		held:    map[string][]turnCheck{},
@@ -130,6 +134,10 @@ func (v *audioFloor) floorChecked(c audiofloor.Checked) {
 	check := floorCheckOf(c)
 	v.mu.Lock()
 	if c.Turn == "" && !c.OverAgent && c.Utterance != 0 {
+		if v.gone[c.Participant] {
+			v.mu.Unlock()
+			return
+		}
 		// A participant's next transcriber numbers its utterances afresh: what an earlier one
 		// held led to no turn of the new one's.
 		held := slices.DeleteFunc(v.held[c.Participant], func(h turnCheck) bool { return h.source != c.Source })
@@ -288,6 +296,9 @@ func (v *audioFloor) asksOnPauses() bool { return v != nil }
 func (v *audioFloor) keep(participant string, ruled audiofloor.Ruled) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.gone[participant] {
+		return
+	}
 	v.checked = slices.DeleteFunc(v.checked, func(r ruledWords) bool { return time.Since(r.at) > ruledFor })
 	v.checked = append(v.checked, ruledWords{participant: participant, ruled: ruled, at: time.Now()})
 }
@@ -389,6 +400,7 @@ func (v *audioFloor) heard(inbound InboundAudio, leaves int) {
 		v.mu.Unlock()
 		return
 	}
+	delete(v.gone, inbound.Participant.ID)
 	floor := v.floors[inbound.Participant.ID]
 	var stream *audiofloor.Stream
 	if floor == nil {
@@ -470,6 +482,7 @@ func (v *audioFloor) forget(participant string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.left[participant]++
+	v.gone[participant] = true
 	delete(v.streams, participant)
 	delete(v.floors, participant)
 	delete(v.held, participant)

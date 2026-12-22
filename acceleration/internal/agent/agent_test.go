@@ -2189,6 +2189,92 @@ func (s *AgentSuite) TestAFrameFromBeforeALeaveIsNotKeptForSomebodyWhoComesBack(
 		"a caller who came back is not heard by the model")
 }
 
+// leaveAndWaitForTheFloor has the agent handle a participant's leave, and waits until its audio
+// floor has let go of them.
+func (s *AgentSuite) leaveAndWaitForTheFloor(participant stt.Participant) {
+	s.edge.attending <- Attendance{Participant: participant, Joined: false}
+	s.eventually(func() bool { return s.agent.audioFloor.leaves(participant.ID) > 0 }, "the audio floor never let go of the participant")
+}
+
+// utteranceCheckEnds has a pause check of the participant's utterance end, as the model's answer
+// comes in.
+func (s *AgentSuite) utteranceCheckEnds(participant stt.Participant) {
+	s.agent.audioFloor.floorChecked(audiofloor.Checked{Participant: participant.ID, Utterance: 1, Source: 1, At: time.Now()})
+}
+
+// heldChecksOf is how many checks the audio floor holds for a participant's utterance.
+func (s *AgentSuite) heldChecksOf(participantID string) int {
+	v := s.agent.audioFloor
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.held[participantID])
+}
+
+// rulingsOf is how many rulings the audio floor keeps for a participant's words.
+func (s *AgentSuite) rulingsOf(participantID string) int {
+	v := s.agent.audioFloor
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(slices.DeleteFunc(slices.Clone(v.checked), func(r ruledWords) bool { return r.participant != participantID }))
+}
+
+// A pause check of a caller's utterance that ends after the caller left is not held for them,
+// or it would stay until the call ends. Another caller's check is held.
+func (s *AgentSuite) TestAPauseCheckThatEndsAfterALeaveIsNotHeldForTheCaller() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.keptForTheModel(alice.ID) }, "the audio never reached what the model hears")
+
+	s.leaveAndWaitForTheFloor(alice)
+	s.utteranceCheckEnds(alice)
+	s.utteranceCheckEnds(bob)
+
+	s.Zero(s.heldChecksOf(alice.ID), "a check is held for a caller who left")
+	s.Equal(1, s.heldChecksOf(bob.ID), "another caller's check was refused")
+}
+
+// A pause check's ruling on a caller's words that comes in after the caller left is not kept. Another
+// caller's ruling is kept.
+func (s *AgentSuite) TestAPauseChecksRulingAfterALeaveIsNotKeptForTheCaller() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.keptForTheModel(alice.ID) }, "the audio never reached what the model hears")
+
+	s.leaveAndWaitForTheFloor(alice)
+	asker := pauseAsker{s.agent}
+	asker.Ruled(alice, audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Bye."})
+	asker.Ruled(bob, audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Hello."})
+
+	s.Zero(s.rulingsOf(alice.ID), "a ruling is kept for a caller who left")
+	s.Equal(1, s.rulingsOf(bob.ID), "another caller's ruling was refused")
+}
+
+// A caller who left and came back has the checks and rulings of their later speech kept again.
+func (s *AgentSuite) TestAPauseCheckAfterACallerComesBackIsKeptAgain() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.keptForTheModel(alice.ID) }, "the audio never reached what the model hears")
+
+	s.leaveAndWaitForTheFloor(alice)
+	s.edge.attending <- Attendance{Participant: alice, Joined: true}
+	s.eventually(func() bool { return countOf[ParticipantJoined](s.reported()) == 1 }, "the return was never reported")
+	s.speak(alice)
+	s.eventually(func() bool { return s.heardByTheModel(alice.ID) == 20*time.Millisecond },
+		"a caller who came back is not heard by the model")
+	s.utteranceCheckEnds(alice)
+	pauseAsker{s.agent}.Ruled(alice, audiofloor.Ruled{Check: audiofloor.Check{Ended: true}, Words: "Hello again."})
+
+	s.Equal(1, s.heldChecksOf(alice.ID), "a caller who came back has no check held")
+	s.Equal(1, s.rulingsOf(alice.ID), "a caller who came back has no ruling kept")
+}
+
 func (s *AgentSuite) TestASlowTranscriberToCloseDoesNotDelayTheNextArrival() {
 	s.join(true)
 	alice := stt.Participant{ID: "alice"}
