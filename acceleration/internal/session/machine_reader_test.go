@@ -2,8 +2,6 @@ package session
 
 import (
 	"context"
-	"github.com/stretchr/testify/require"
-	"github.com/stretchr/testify/suite"
 	"log/slog"
 	"slices"
 	"strings"
@@ -11,6 +9,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
