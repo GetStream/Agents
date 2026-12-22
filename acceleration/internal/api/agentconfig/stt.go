@@ -37,8 +37,9 @@ func STTRefusal(err error, at string, from STTSource) (apierr.APIError, bool) {
 	message := unknown.Error()
 	switch from {
 	case STTOfConfig:
-		message = configSTTMessage(*unknown, "change stt in the agent config",
-			func(instead string) string { return fmt.Sprintf("change stt in the agent config to %q", instead) })
+		const change = "change stt in the agent config"
+		message = configSTTMessage(*unknown, change,
+			func(instead string) string { return fmt.Sprintf("%s to %q", change, instead) })
 	case STTOfSessionConfig:
 		message = configSTTMessage(*unknown, "send stt",
 			func(instead string) string { return fmt.Sprintf("send %q as stt", instead) })
