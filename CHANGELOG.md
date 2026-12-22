@@ -118,6 +118,10 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 
 ## Bug Fixes
 
+### Router: a stopped conversation with memory opens again on another router
+
+A message to a stopped text session that was opened with memory is no longer refused with "the conversation was created with different memory settings" when the router that carries it on reads it from its stored row. The row now keeps the memory user id, app id and filter, and the session goes on with them (AI-4881). Sessions stored before this release do not have them, and are still refused that way.
+
 ### JavaScript: a reply the agent spoke on a call keeps its UI
 
 A reply the agent spoke on a call, with a card or a form, shows it in the conversation after the call too. The router writes a spoken reply as the user the agent joined the call as, and its UI was dropped. On React Native, where there is no Web Audio, the voice level comes from the call's audio levels (#3224).

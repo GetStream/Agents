@@ -466,6 +466,15 @@ type ConnectorSelection struct {
 	ConnectionID string
 }
 
+// conversationScope is the memory the session's conversation is kept under: the one asked for,
+// also when the session was opened without it (unremembered).
+func (s Spec) conversationScope() memory.Scope {
+	if s.Memory.UserID == "" && s.unremembered.UserID != "" {
+		return s.unremembered
+	}
+	return memory.Scope{AppID: s.Memory.AppID, UserID: s.Memory.UserID, Extra: s.Memory.Filter}
+}
+
 // MemorySpec is the caller's memory filter: who the memories are about, and what narrows
 // them further.
 type MemorySpec struct {

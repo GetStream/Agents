@@ -145,6 +145,10 @@ type AgentSession struct {
 	// Remembers is whether the session was opened with a memory user id, so it could have
 	// taught the memory store anything. Nil, as on a row made before it was kept, is not known.
 	Remembers *bool `bun:"remembers"`
+	// MemoryScope is the memory the session's conversation is kept under, which reopening it
+	// on another router keeps so the conversation opens again. Nil, as on a row made before
+	// it was kept or on a session opened without memory, is none.
+	MemoryScope *SessionMemoryScope `bun:"memory_scope,type:jsonb,nullzero"`
 	// ResumeHistory is what the session was opened with, which reopening it keeps. Zero
 	// takes the config's.
 	ResumeHistory ResumeHistory `bun:"resume_history,type:jsonb,nullzero"`
