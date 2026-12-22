@@ -1452,9 +1452,12 @@ func (s *StoreSuite) TestAConnectorWithABindingAloneIsInUse() {
 	s.True(inUse)
 }
 
-func (s *StoreSuite) TestAConnectorWithOnlyAGoneConnectionOrAnotherAppsUsesIsNotInUse() {
+func (s *StoreSuite) TestAConnectorWithOnlyAGoneConnectionOrAnotherAppsOrConnectorsUsesIsNotInUse() {
 	id := s.crm("acme-app")
 	s.crm("other-app")
+	s.seed(acmeManifest)
+	s.Require().NoError(s.store.ConnectorConnections.Insert(s.ctx, testSchemes, &ConnectorConnection{CustomerID: "acme-app",
+		ConnectorID: "acme", DefinitionRevision: 1, OwnerType: OwnerApp, AuthScheme: testKey}))
 	gone := s.crmConnection("acme-app")
 	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", gone.ID))
 	s.crmConnection("other-app")
