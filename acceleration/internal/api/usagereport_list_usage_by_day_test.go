@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
@@ -394,14 +395,22 @@ func (s *OpsUsageSuite) TestARouterWaitsThirtySecondsForAPage() {
 // Defect: a caller that hangs up logged as a failure of the usage service, at error level.
 func (s *OpsUsageSuite) TestACallerThatLeavesIsNotLoggedAsAFailure() {
 	day := daysAgo(30, 0)
-	s.leaves(usagePath(day, day, ""), usageUnread)
+	s.leaves(usagePath(day, day, ""), usage.PathUsageDays, usageUnread)
 }
 
 // leaves asserts that a caller that hangs up while the report at path is read is logged as a
-// request, not as a failure of the usage service.
-func (s *OpsUsageSuite) leaves(path, unread string) {
+// request, not as a failure of the usage service. report is the usage service's path the report reads.
+func (s *OpsUsageSuite) leaves(path, report, unread string) {
+	service, err := url.Parse(s.usage.URL)
+	s.Require().NoError(err)
+	others := httputil.NewSingleHostReverseProxy(service)
 	reached := make(chan struct{}, 1)
-	var answer http.HandlerFunc = func(_ http.ResponseWriter, r *http.Request) {
+	var answer http.HandlerFunc = func(w http.ResponseWriter, r *http.Request) {
+		// The suite's policies read the usage service every 100 ms, and only the report's own read is held.
+		if r.URL.Path != report {
+			others.ServeHTTP(w, r)
+			return
+		}
 		reached <- struct{}{}
 		<-r.Context().Done()
 	}
