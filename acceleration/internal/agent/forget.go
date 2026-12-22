@@ -17,8 +17,9 @@ import (
 // person it is talking to, when they ask it to forget something.
 const forgetMemoriesTool = "forget_memories"
 
-// cannotForget follows the notes of an agent whose memories are the customer's: it has no tool
-// to delete them, and the person asking it to forget something must not be told it did.
+// cannotForget follows the notes of an agent that is not offered forget_memories and has no
+// tool of the caller's by that name: the person asking it to forget something must not be told
+// it did.
 const cannotForget = "You cannot delete these notes. If the person asks you to forget something, " +
 	"say you cannot do that here, and never say that anything was forgotten or removed."
 
@@ -47,29 +48,45 @@ func forgetMemoriesToolDefinition() harness.Tool {
 }
 
 // notesPrompt renders notes for the instructions: under their handles when the agent is offered
-// forget_memories, and with cannotForget when its memories are the customer's. A caller's own
-// tool by that name is left to say what it does.
-func (a *Agent) notesPrompt(notes []memory.Memory, forgets bool) string {
+// forget_memories, as they are when a tool of the caller's has the name, which is left to say
+// what it does, and with cannotForget otherwise.
+func notesPrompt(notes []memory.Memory, forgets, callerForgets bool) string {
 	if forgets {
 		return memory.Prompt(notes, forgetMemoriesTool)
 	}
 	prompt := memory.Prompt(notes, "")
-	if prompt != "" && a.options.MemoryUserID == "" {
+	if prompt != "" && !callerForgets {
 		prompt += "\n" + cannotForget
 	}
 	return prompt
 }
 
+// renderNotes renders the notes the agent holds into its instructions, for the tools it has now.
+func (a *Agent) renderNotes() {
+	forgets, callerForgets := a.forgets(), a.callerForgets()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.recalled = notesPrompt(a.notes, forgets, callerForgets)
+}
+
 // forgets reports whether this agent is offered forget_memories: it recalls memories about one
-// person of the customer's, so a deletion it makes reaches only that person's notes, and no tool
-// of the caller's has the name. Without a user the memories are the whole customer's, which
-// nobody in one conversation may delete.
+// person of the customer's, so a deletion it makes reaches only that person's notes, the session
+// is not incognito, which changes nothing that is kept, and no tool of the caller's has the name.
+// Without a user the memories are the whole customer's, which nobody in one conversation may
+// delete.
 func (a *Agent) forgets() bool {
-	if a.memory == nil || a.options.MemoryUserID == "" {
+	if a.memory == nil || a.options.MemoryUserID == "" || a.options.Incognito {
 		return false
 	}
-	_, taken := a.tools().Lookup(forgetMemoriesTool)
-	return !taken
+	return !a.callerForgets()
+}
+
+// callerForgets reports whether a tool of the caller's, offered or deferred, is named
+// forget_memories.
+func (a *Agent) callerForgets() bool {
+	tools := a.tools()
+	_, taken := tools.Lookup(forgetMemoriesTool)
+	return taken || slices.ContainsFunc(tools.Deferred, func(tool harness.Tool) bool { return tool.Name == forgetMemoriesTool })
 }
 
 // forgetMemories deletes the notes the model names by their handles.
@@ -118,8 +135,8 @@ func (a *Agent) forgetMemories(ctx context.Context, call llm.ToolCall) (string, 
 	}
 	a.mu.Lock()
 	a.notes = slices.DeleteFunc(a.notes, func(note memory.Memory) bool { return slices.Contains(ids, note.ID) })
-	a.recalled = a.notesPrompt(a.notes, true)
 	a.mu.Unlock()
+	a.renderNotes()
 	a.memory.Forget([]string{call.TurnID})
 	if len(ids) == 1 {
 		return "Deleted 1 note. It will not be recalled again.", nil

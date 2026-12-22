@@ -1020,12 +1020,11 @@ func (a *Agent) Join(ctx context.Context) error {
 	// first turn is already answered in the light of it rather than the second. A native
 	// model takes it in the instructions its session opens with.
 	if a.memory != nil {
-		forgets := a.forgets()
 		notes := a.memory.Recall(a.ctx, a.options.RecallLimit)
 		a.mu.Lock()
 		a.notes = notes
-		a.recalled = a.notesPrompt(notes, forgets)
 		a.mu.Unlock()
+		a.renderNotes()
 	}
 
 	a.mu.Lock()

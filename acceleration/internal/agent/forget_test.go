@@ -165,3 +165,40 @@ func (s *AgentSuite) TestACallersOwnForgetMemoriesKeepsTheNameAndIsNotContradict
 	mine, _ := s.remembers.kept()
 	s.Len(mine, 2, "the router deleted nothing for a caller's own tool")
 }
+
+func (s *AgentSuite) TestAnIncognitoSessionIsNotOfferedForgettingAndSaysItCannot() {
+	// An incognito session changes nothing that is kept, a deletion included.
+	s.remembersAna()
+	s.incognito = true
+	s.join(false)
+
+	s.False(s.offersForgetting())
+	prompted := s.agent.prompted()
+	s.Contains(prompted, `- "Is allergic to peanuts"`)
+	s.Contains(prompted, "You cannot delete these notes")
+	s.NotContains(prompted, forgetMemoriesTool)
+}
+
+func (s *AgentSuite) TestACallersDeferredForgetMemoriesKeepsTheName() {
+	s.remembersAna()
+	s.tools = harness.Tools{Deferred: []harness.Tool{{Name: forgetMemoriesTool, Description: "mine"}}}
+	s.joinText()
+
+	s.False(s.offersForgetting(), "the caller's tool would be offered twice once loaded")
+	s.NotContains(s.agent.prompted(), peanutsHandle)
+	s.NotContains(s.agent.prompted(), "You cannot delete these notes")
+}
+
+func (s *AgentSuite) TestTheNotesFollowACallersForgetMemoriesSetMidSession() {
+	s.remembersAna()
+	s.joinText()
+	s.Require().Contains(s.agent.prompted(), peanutsHandle)
+
+	s.Require().NoError(s.agent.SetTools(s.ctx, harness.Tools{Tools: []harness.Tool{{Name: forgetMemoriesTool, Description: "mine"}}}, func() {}))
+
+	s.NotContains(s.agent.prompted(), peanutsHandle, "the handles were left for a tool that no longer takes them")
+	s.Contains(s.agent.prompted(), `- "Is allergic to peanuts"`)
+
+	s.Require().NoError(s.agent.SetTools(s.ctx, harness.Tools{}, func() {}))
+	s.Contains(s.agent.prompted(), "["+peanutsHandle+"]", "the router's tool is offered again, with its handles")
+}
