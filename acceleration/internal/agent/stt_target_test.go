@@ -61,7 +61,7 @@ func (s *AgentSuite) TestAMoveOffSpeechToSpeechOntoATranscriberThatDoesNotExistI
 
 func (s *AgentSuite) TestAMoveOntoATranscriberThatDoesNotExistOpensNoOtherModel() {
 	w := s.joinSwappable()
-	moved := Settings{LLMTarget: "other/other-model", STTTarget: madeUpSTT, TTSTarget: "other/other-model"}
+	moved := Settings{LLMTarget: otherTarget, STTTarget: madeUpSTT, TTSTarget: otherTarget}
 
 	err := s.agent.SetSettings(s.ctx, moved)
 

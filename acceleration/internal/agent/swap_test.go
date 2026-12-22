@@ -169,7 +169,7 @@ func swapConfig() routing.ModalityConfig {
 	return routing.ModalityConfig{Providers: []routing.ProviderConfig{
 		{Provider: "stub", Model: "stub-model", Languages: []string{"en"}, Realtime: true},
 		{Provider: "other", Model: "other-model", Languages: []string{"en"}, Realtime: true},
-	}, Aliases: map[string]routing.Alias{"either": {Only: []string{"stub/stub-model", "other/other-model"}}}}
+	}, Aliases: map[string]routing.Alias{"either": {Only: []string{"stub/stub-model", otherTarget}}}}
 }
 
 // joinSwappable joins a cascade on the stub providers, with the other providers and a
@@ -295,6 +295,9 @@ func (s *AgentSuite) hearsIn(w *swappable, participant stt.Participant, utteranc
 	s.eventually(func() bool { return countOf[Spoke](s.reported()) >= answered }, "the turn was never answered")
 }
 
+// otherTarget is the model a session moves onto in the move tests.
+const otherTarget = "other/other-model"
+
 var cascadeOnStub = Settings{LLMTarget: "stub/stub-model", STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model"}
 
 func (s *AgentSuite) TestMovingASessionOntoOtherModelsAnswersTheNextTurnOnThem() {
@@ -305,7 +308,7 @@ func (s *AgentSuite) TestMovingASessionOntoOtherModelsAnswersTheNextTurnOnThem()
 	spoken := len(firstVoice.spoken())
 
 	s.Require().NoError(s.agent.SetSettings(s.ctx, Settings{
-		LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "other/other-model", Voice: "ada",
+		LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: otherTarget, Voice: "ada",
 	}))
 	s.hears(w, alice, "and again", 2)
 
@@ -329,7 +332,7 @@ func (s *AgentSuite) TestAMoveThatCannotOpenEverythingLeavesTheSessionAsItWas() 
 	model := s.agent.LLM()
 
 	err := s.agent.SetSettings(s.ctx, Settings{
-		LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "nobody/nothing",
+		LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: "nobody/nothing",
 	})
 
 	s.Require().Error(err)
@@ -346,7 +349,7 @@ func (s *AgentSuite) TestAMoveOntoAModelThatAnswersNothingIsRefusedRatherThanGoi
 	w.refuse("other", errors.New("403 Forbidden"))
 
 	err := s.agent.SetSettings(s.ctx, Settings{
-		LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
+		LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
 	})
 
 	s.Require().Error(err)
@@ -365,12 +368,12 @@ func (s *AgentSuite) TestAChangeFromSpeechToSpeechToAModelThatFailsTheTestReques
 		w.refuse("other", errors.New("403 Forbidden"))
 
 		err := s.agent.SetSettings(s.ctx, Settings{
-			LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
+			LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
 		})
 
 		failed, ok := errors.AsType[*CannotAnswerError](err)
 		s.Require().True(ok, "the restart path marks the failure of the model: %v", err)
-		s.Equal("other/other-model", failed.Target)
+		s.Equal(otherTarget, failed.Target)
 	})
 }
 
@@ -396,7 +399,7 @@ func (s *AgentSuite) TestASessionCanMoveOffAModelThatFailsEveryTurn() {
 		moving, cancel := context.WithTimeout(s.ctx, settleFor)
 		defer cancel()
 		s.Require().NoError(s.agent.SetSettings(moving, Settings{
-			LLMTarget: "other/other-model", STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
+			LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: "stub/stub-model",
 		}), "a failed turn is over, so the move does not wait for the caller to talk over it")
 		// The failed turn was spoken too, as the apology for it.
 		s.hears(w, alice, "are you there", 2)
@@ -645,7 +648,7 @@ func (s *AgentSuite) TestAMoveOffATranscriberThatFailsToStartHearsTheCallerOnThe
 		synctest.Wait()
 		s.Require().Len(s.hearingFailures(), 1)
 		moved := cascadeOnStub
-		moved.STTTarget = "other/other-model"
+		moved.STTTarget = otherTarget
 		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
 
 		s.speak(alice)
@@ -666,7 +669,7 @@ func (s *AgentSuite) TestAMoveOffATranscriberStillFailingToStartHearsTheCallerOn
 		s.speak(alice)
 		synctest.Wait()
 		moved := cascadeOnStub
-		moved.STTTarget = "other/other-model"
+		moved.STTTarget = otherTarget
 		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
 		release()
 		synctest.Wait()
@@ -688,7 +691,7 @@ func (s *AgentSuite) TestAMoveOffAFailingTranscriberHearsEveryCallerOnTheirNextF
 		s.speak(bob)
 		synctest.Wait()
 		moved := cascadeOnStub
-		moved.STTTarget = "other/other-model"
+		moved.STTTarget = otherTarget
 		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
 
 		s.speak(alice)
@@ -709,7 +712,7 @@ func (s *AgentSuite) TestAMoveOfTheModelAloneKeepsAFailingTranscriberHeldBack() 
 		synctest.Wait()
 		asked := len(w.ears)
 		moved := cascadeOnStub
-		moved.LLMTarget = "other/other-model"
+		moved.LLMTarget = otherTarget
 		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
 
 		s.speak(alice)
