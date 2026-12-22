@@ -38,10 +38,11 @@ that makes the `stt` of the session's config start a transcriber, without sendin
 `invalid_request` that names no field: the deployment's own default `stt` does not exist, voice
 starts on a text session whose `stt` does not exist, or the `stt` is for recordings only. A
 campaign call or a scheduled call is checked the same way before the phone rings. The campaign
-is paused, and the scheduled call fails. An empty `stt` passes a config save or a session create, because the router picks one; on a voice session, a session update
-with `stt: ""` is refused as an empty target. `/v1/stt/stream`
-and priority lists keep their own rules. A transcriber that fails to open for any other reason is
-reported once and asked for again at most once a second (`listenRetry`).
+is paused, and the scheduled call fails. An empty `stt` passes a config save or a session create,
+because the router picks one; on a voice session without an `sts` target, a session update with
+`stt: ""` is refused as an empty target. `/v1/stt/stream` and priority lists keep their own rules.
+A transcriber that fails to open for any other reason is reported once and asked for again at most
+once a second (`listenRetry`).
 
 ## The top five, and what each calls the same thing
 
