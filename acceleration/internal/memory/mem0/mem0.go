@@ -248,8 +248,9 @@ func (s *Store) Recall(ctx context.Context, query memory.Query) (memory.Recalled
 	return recalled, nil
 }
 
-// Remember hands a conversation to mem0 to learn from. Extraction runs on mem0's side, so
-// this returns as soon as the work is queued rather than when memories exist.
+// Remember hands a conversation to mem0 to learn from, without its payment card data
+// (memory.Redact). Extraction runs on mem0's side, so this returns as soon as the work is queued
+// rather than when memories exist.
 func (s *Store) Remember(ctx context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
 	if err := scope.Validate(); err != nil {
 		return memory.Billed{}, err
@@ -272,7 +273,7 @@ func (s *Store) Remember(ctx context.Context, scope memory.Scope, messages []llm
 		if said.Content == "" {
 			continue
 		}
-		body.Messages = append(body.Messages, message{Role: string(said.Role), Content: said.Content})
+		body.Messages = append(body.Messages, message{Role: string(said.Role), Content: memory.Redact(said.Content)})
 	}
 	if len(body.Messages) == 0 {
 		return memory.Billed{}, nil
@@ -735,7 +736,7 @@ func (s *Store) DeleteMemories(ctx context.Context, appID string, ids []string) 
 	return billed, nil
 }
 
-// copy adds original under to's user as it is, and reports whether mem0 stored it, with the
+// copy adds original under to's user as it is but for payment card data, and reports whether mem0 stored it, with the
 // copy's id when mem0 named one: an add without extraction answers SUCCEEDED once the memory is
 // written, or once mem0 found the same memory already there.
 func (s *Store) copy(ctx context.Context, to memory.Scope, original listedMemory) (bool, string, error) {
@@ -745,7 +746,7 @@ func (s *Store) copy(ctx context.Context, to memory.Scope, original listedMemory
 	}
 	metadata[movedLabel] = original.ID
 	body := copyRequest{
-		Messages: []message{{Role: string(llm.User), Content: original.Memory}},
+		Messages: []message{{Role: string(llm.User), Content: memory.Redact(original.Memory)}},
 		UserID:   to.UserID, AppID: to.AppID, AgentID: original.AgentID, RunID: original.SessionID,
 		Metadata: metadata, ExpirationDate: dateOf(original.ExpirationDate),
 	}

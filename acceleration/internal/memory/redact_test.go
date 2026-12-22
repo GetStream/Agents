@@ -1,0 +1,88 @@
+package memory
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type RedactSuite struct {
+	suite.Suite
+}
+
+func TestRedactSuite(t *testing.T) {
+	suite.Run(t, new(RedactSuite))
+}
+
+func (s *RedactSuite) TestACardItsExpiryAndItsCodeAreAllRemoved() {
+	s.Equal("Keep this handy for future orders: my card number is [card number removed], expiry [expiry removed], CVC [code removed].",
+		Redact("Keep this handy for future orders: my card number is 4111 1111 1111 1111, expiry 09/29, CVC 737."))
+}
+
+func (s *RedactSuite) TestACardWrittenWithDashesIsRemoved() {
+	s.Equal("Charge [card number removed] please", Redact("Charge 5555-5555-5555-4444 please"))
+}
+
+func (s *RedactSuite) TestACardWrittenWithoutSeparatorsIsRemoved() {
+	s.Equal("use [card number removed] for it", Redact("use 4111111111111111 for it"))
+}
+
+func (s *RedactSuite) TestAnAmexNumberOfFifteenDigitsIsRemoved() {
+	s.Equal("my amex is [card number removed]", Redact("my amex is 3782 822463 10005"))
+}
+
+func (s *RedactSuite) TestACodeSaidRightAfterTheCardStaysOutOfTheCardButTheCardGoes() {
+	s.Equal("it's [card number removed] 737", Redact("it's 4111 1111 1111 1111 737"))
+}
+
+func (s *RedactSuite) TestAnOrderNumberThatFailsTheLuhnCheckStays() {
+	said := "My order 4111 1111 1111 1112 has not arrived, nor has 1234567812345678."
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestAPhoneNumberStays() {
+	said := "Call me on +1 415-555-0132 or +44 20 7946 0958."
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestANumberThatPassesTheLuhnCheckButIsNoCardLengthStays() {
+	said := "Call +1 415-555-0107, or quote reference 41111111111111111180."
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestADateRightAfterACardIsItsExpiryWithoutTheWord() {
+	s.Equal("card [card number removed] [expiry removed]", Redact("card 4111 1111 1111 1111 09/29"))
+}
+
+func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheDigits() {
+	s.Equal("cvv [code removed]", Redact("cvv 123"))
+	s.Equal("CVV2: [code removed]", Redact("CVV2: 4321"))
+	s.Equal("the CID is [code removed]", Redact("the CID is 1234"))
+	s.Equal("Security code - [code removed]", Redact("Security code - 987"))
+	s.Equal("my cvc code is [code removed]", Redact("my cvc code is 042"))
+}
+
+func (s *RedactSuite) TestANumberAfterACodeWordThatIsNoCodeStays() {
+	said := "CVC 12 and cvv 12345"
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestAnExpiryWordAloneTakesTheDateBesideIt() {
+	s.Equal("it expires [expiry removed]", Redact("it expires 11/2031"))
+	s.Equal("exp [expiry removed]", Redact("exp 01/27"))
+}
+
+func (s *RedactSuite) TestADateFarFromAnyCardOrExpiryWordStays() {
+	said := "Let's meet on 09/29 to talk it over."
+	s.Equal(said, Redact(said))
+}
+
+func (s *RedactSuite) TestADateFarFromTheCardInTheSameMessageStays() {
+	s.Equal("Card [card number removed]. Separately, the delivery was booked for 09/29.",
+		Redact("Card 4111 1111 1111 1111. Separately, the delivery was booked for 09/29."))
+}
+
+func (s *RedactSuite) TestTextWithoutCardDataIsUnchanged() {
+	said := "I moved to Austin in 2021 and my postcode is 78701; ticket #4521 is still open."
+	s.Equal(said, Redact(said))
+}
