@@ -240,39 +240,61 @@ func (s *ConsentDataKeysSuite) TestAHeldGrantWhoseWriteFailedAfterItRanIsNotRevo
 	s.Empty(s.provider.Revoked()[before:], "the write ran, so it may have landed")
 }
 
-// The caller of a user delete hangs up once the delete committed, while the router opens the grant a consent of the
-// user held, and the grant is still revoked.
+// The caller of a user delete hangs up once the delete committed, while another open of the same data key is still
+// unwrapping it. The delete waits for that unwrap and still revokes the grant that a consent of the user held.
 func (s *ConsentDataKeysSuite) TestAUserDeleteWhoseCallerHangsUpAfterItCommittedRevokesTheGrantAConsentHeld() {
 	s.reviseToRevokeOnDelete()
 	owner := "owner-" + rand.Text()
 	s.connection = store.ConnectorConnection{CustomerID: s.app, ConnectorID: s.connection.ConnectorID, DefinitionRevision: 2,
 		OwnerType: store.OwnerUser, OwnerID: owner, AuthScheme: oauth2code.Name}
 	s.Require().NoError(s.db.ConnectorConnections.Insert(s.T().Context(), s.registry, &s.connection))
-	s.held(s.server(s.keys(true)))
+	held := s.held(s.server(s.keys(true)))
+	used, err := s.db.ConnectorAuthorizationAttempts.ConsumedOfConnector(s.T().Context(), s.app, s.connection.ConnectorID)
+	s.Require().NoError(err)
+	s.Require().Len(used, 1)
+	s.Require().Equal(held.ID, used[0].ID)
+	row := used[0]
 	before := len(s.provider.Revoked())
-	gone, hangUp := context.WithCancel(reqctx.WithCustomer(s.T().Context(), s.app))
-	defer hangUp()
 	router := s.server(s.keys(true))
 	s.kms.Hold()
 	s.T().Cleanup(s.kms.Release)
 	opened := s.kms.Unwraps()
+	unwrapping := make(chan struct{})
+	go func() {
+		defer close(unwrapping)
+		router.unconfirmedGrant(s.T().Context(), row)
+	}()
+	s.Require().Eventually(func() bool { return s.kms.Unwraps() > opened }, 5*time.Second, time.Millisecond,
+		"another open began to unwrap the app's data key")
+	gone, hangUp := context.WithCancel(reqctx.WithCustomer(s.T().Context(), s.app))
+	defer hangUp()
 	answered := make(chan error, 1)
 	go func() {
 		_, err := router.deleteUserConnections(gone, &deleteUserConnectionsRequest{UserID: owner})
 		answered <- err
 	}()
-	s.Require().Eventually(func() bool { return s.kms.Unwraps() > opened }, 5*time.Second, time.Millisecond,
-		"the delete committed and began to open the held grant")
+	s.Require().Eventually(func() bool {
+		var left int
+		err := s.db.GlobalDB().QueryRowContext(s.T().Context(),
+			"SELECT count(*) FROM connector_connections WHERE customer_id = ? AND owner_id = ?", s.app, owner).Scan(&left)
+		return err == nil && left == 0
+	}, 5*time.Second, time.Millisecond, "the delete committed")
 
 	hangUp()
-	s.kms.Release()
 
+	select {
+	case <-answered:
+		s.Fail("the delete answered before the unwrap it waits for ended")
+	case <-time.After(250 * time.Millisecond):
+	}
+	s.kms.Release()
 	select {
 	case err := <-answered:
 		s.NoError(err)
 	case <-time.After(5 * time.Second):
 		s.FailNow("the delete did not answer")
 	}
+	<-unwrapping
 	s.Equal(heldGrantRevoked, s.provider.Revoked()[before:])
 }
 
