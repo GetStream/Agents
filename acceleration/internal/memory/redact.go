@@ -21,7 +21,7 @@ var (
 	// digits is one group of a run.
 	digits = regexp.MustCompile(`\d+`)
 	// securityCode is a card's security code after the word for it, which is kept.
-	securityCode = regexp.MustCompile(`(?i)\b(cvc2?|cvv2?|cid|security code)((?:\s+code)?(?:\s*(?:is|:|-|=|,))?\s*)\d{3,4}\b`)
+	securityCode = regexp.MustCompile(`(?i)\b(cvc2?|cvv2?|cid|security code)((?:\s*(?:code|is|:|-|=|,))*\s*)\d{3,4}\b`)
 	// expiryDate is a month and a year as a card's expiry is written.
 	expiryDate = regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])\s?/\s?(?:20\d{2}|\d{2})\b`)
 	// expiryWord is a word that says the date beside it is an expiry.

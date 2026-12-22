@@ -117,6 +117,8 @@ func (s *RedactSuite) TestEachWayOfNamingTheSecurityCodeKeepsTheWordAndDropsTheD
 	s.Equal("CVC2 [code removed]", Redact("CVC2 123"))
 	s.Equal("cvv = [code removed]", Redact("cvv = 123"))
 	s.Equal("CVC, [code removed]", Redact("CVC, 737"))
+	s.Equal("my CVC is: [code removed]", Redact("my CVC is: 737"))
+	s.Equal("my security code is: [code removed]", Redact("my security code is: 737"))
 }
 
 func (s *RedactSuite) TestANumberAfterACodeWordThatIsNoCodeStays() {
