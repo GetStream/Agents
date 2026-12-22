@@ -563,12 +563,7 @@ func (d *dispatcher) watchConsent(ctx context.Context, l *login, consent Consent
 			l.mu.Unlock()
 			// The attempt is read before the connection: a callback uses it up before it stores
 			// the connection, so one read after a connect finds it connected.
-			_, open := d.store.ConnectorAuthorizationAttempts.Get(ctx, consent.AuthorizationID)
-			// A used attempt that still holds the grant waits for the user's confirmation, and ends as an unused one
-			// does when nobody confirms it.
-			if consent.Held && errors.Is(open, store.ErrNoAuthorizationAttempt) {
-				_, open = d.store.ConnectorAuthorizationAttempts.GetConsumed(ctx, consent.AuthorizationID)
-			}
+			open := d.attemptOpen(ctx, consent)
 			// Connected anew since the consent began, as openConnected reads it; loginFinished
 			// checks the rest, and does nothing for a login already open.
 			connection, err := d.store.ConnectorConnections.Get(ctx, d.spec.CustomerID, consent.ConnectionID)

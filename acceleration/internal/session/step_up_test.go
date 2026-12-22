@@ -32,6 +32,8 @@ type StepUpSuite struct {
 	events []Event
 	// refuse makes the router fail to begin a consent.
 	refuse bool
+	// held makes the router begin consents whose callback keeps the grant until the session's user confirms it.
+	held bool
 }
 
 func TestStepUpSuite(t *testing.T) {
@@ -41,7 +43,7 @@ func TestStepUpSuite(t *testing.T) {
 
 func (s *StepUpSuite) SetupTest() {
 	s.connectorFixture.SetupTest()
-	s.asked, s.events, s.refuse = nil, nil, false
+	s.asked, s.events, s.refuse, s.held = nil, nil, false, false
 }
 
 // TestAScopeChallengeOnTheCallersOwnConnectionAsksOnceForAStepUp: the provider refuses every
@@ -93,6 +95,27 @@ func (s *StepUpSuite) TestAStepUpThatWasUsedIsAskedForAgain() {
 	s.Require().NoError(err)
 	s.Len(s.asked, 2)
 	s.Len(s.events, 2)
+}
+
+// TestAStepUpWhoseGrantWaitsForConfirmationIsNotAskedForAgain: the person finished the step-up
+// and its grant waits for the user to confirm it, so the consent is still open. A later refusal
+// in the same reply begins no second consent and sends no second event.
+func (s *StepUpSuite) TestAStepUpWhoseGrantWaitsForConfirmationIsNotAskedForAgain() {
+	s.held = true
+	mine := s.connection("alice", "primary")
+	d := s.attachWithStepUps(s.spec(s.config(s.chosen("crm", "guarded")), "alice", map[string]string{"crm": mine}))
+	first, err := s.guarded(d, "turn-1", `{"scope":"crm:write"}`)
+	s.Require().NoError(err)
+	s.Require().Len(s.events, 1)
+	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, s.events[0].(ConnectorScopeRequired).AuthorizationID)
+	s.Require().NoError(err)
+
+	second, err := s.guarded(d, "turn-1", `{"scope":"crm:write"}`)
+
+	s.Require().NoError(err)
+	s.Equal(first, second)
+	s.Len(s.asked, 1, "no second step-up")
+	s.Len(s.events, 1, "no second event")
 }
 
 // TestAChallengeForMoreThanTheOpenStepUpAsksForIsAskedForAgain: a step-up for crm:write does
@@ -271,7 +294,7 @@ func (s *StepUpSuite) consents(ctx context.Context, request ConsentRequest) (Con
 
 	s.Require().NoError(err)
 	return Consent{ConnectionID: request.ConnectionID, AuthorizationID: id, LaunchURL: "https://router.example/launch/" + id,
-		HandoffToken: "handoff-" + id, ExpiresAt: expires, Name: "CRM"}, nil
+		HandoffToken: "handoff-" + id, ExpiresAt: expires, Name: "CRM", Held: s.held}, nil
 }
 
 // toolCall is the model asking for name with arguments.
