@@ -1975,6 +1975,8 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	a.unbind(attendance.Participant)
 	a.audioFloor.forgetChecks(attendance.Participant.ID)
+	// A turn of the caller gets none of their audio while the rest of the leave is handled.
+	a.audioFloor.forget(attendance.Participant.ID)
 	a.duplex.Forget(attendance.Participant)
 	a.converse.clearOnLeave(attendance.Participant.ID)
 	a.cancelPreSpeculation(attendance.Participant.ID)
@@ -1997,8 +1999,9 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	expiredApprovals := a.expireApprovalsLocked(attendance.Participant.ID)
 	a.mu.Unlock()
-	// The agent marks the caller as departed first, because listen lets no frame of theirs
-	// through after that, and only then does the audio floor forget them.
+	// A frame let through before the caller was marked as departed may have opened a new
+	// stream since the first forget. listen lets no frame of theirs through now, so this one
+	// lets go of that stream for good.
 	a.audioFloor.forget(attendance.Participant.ID)
 	for _, waiting := range expiredApprovals {
 		a.logger.Info("a call's approval lapsed when the caller left", "tool", waiting.call.Name, "tool_call", waiting.call.ID)

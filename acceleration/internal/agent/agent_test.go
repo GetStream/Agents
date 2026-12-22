@@ -2154,6 +2154,25 @@ func (s *AgentSuite) leaveHeldAtThePlayoutLock(participant stt.Participant) (rel
 	return release
 }
 
+// A turn of a caller who is leaving gets none of their audio while the agent handles the leave,
+// so the flow controller rules on it without the model.
+func (s *AgentSuite) TestATurnOfACallerWhoIsLeavingGetsNoAudioWhileTheLeaveIsHandled() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.join(true)
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.asksOnPausesOf(alice.ID) && s.heardByTheModel(alice.ID) > 0 },
+		"the audio never reached what the model hears")
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
+
+	turn := harness.FlowTurn{ID: "t1", Text: "Bye."}
+	s.agent.audioFloor.listen(&turn, alice.ID, turn.Text, 1, true, nil)
+	s.Zero(turn.Audio.Duration, "a turn of a caller who is leaving gets their audio")
+	_, err := s.agent.audioFloor.acting().Hear(context.Background(), turn)
+	s.ErrorIs(err, errNoFloorAudio, "the model is asked about a turn of a caller who is leaving")
+}
+
 // A pause check and its ruling that come in while the agent handles their caller's leave still
 // decide the caller's last turn. The agent lets go of those that came in before the leave. The
 // test holds the leave on the playout lock, as the test above does.
@@ -2233,11 +2252,11 @@ func (s *AgentSuite) TestAFrameFromBeforeALeaveIsNotKeptForSomebodyWhoComesBack(
 		"a caller who came back is not heard by the model")
 }
 
-// leaveAndWaitForTheFloor has the agent handle a participant's leave, and waits until its audio
-// floor has let go of them.
+// leaveAndWaitForTheFloor has the agent handle a participant's leave, and waits until the leave
+// is reported: by then the agent has marked them departed and its audio floor has let go of them.
 func (s *AgentSuite) leaveAndWaitForTheFloor(participant stt.Participant) {
 	s.edge.attending <- Attendance{Participant: participant, Joined: false}
-	s.eventually(func() bool { return s.agent.audioFloor.leaves(participant.ID) > 0 }, "the audio floor never let go of the participant")
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 }, "the departure was never reported")
 }
 
 // A floor that opens after its caller's leave was handled is not kept: listen drops it when it
