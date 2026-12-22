@@ -231,7 +231,9 @@ Slack needs `chat:write`.
 3. A connection is offered only the tools whose `needs_scopes` (in the manifest) are both in
    the app's scopes and in the connection's grant. With `chat:write` alone, an agent gets
    `slack_send_message`, `slack_schedule_message` and `slack_send_message_draft`. It gets none of
-   the search and read tools, even when its person's token holds more scopes. A tool that the
+   the search and read tools, even when its person's token holds more scopes. A connection made
+   before revision 16 keeps the list, reaction, schedule and create-conversation tools until its
+   next consent. A tool that the
    manifest gives no `needs_scopes` is offered as before. Of the tools Slack's server listed on
    2026-12-11, only `slack_send_message_draft` has none, since Slack's scope table has no row for
    drafts.
