@@ -481,8 +481,13 @@ func (s *Server) getConnection(ctx context.Context, request *connectionRequest) 
 // revoking its tokens because an unavailable key blocked reading them before the callback ran.
 const deleteTokenReadWarnLog = "could not read a connection's tokens before its delete"
 
-// afterConnectionDelete is how a revoke log names a grant that a connection's delete ended.
-const afterConnectionDelete = "connection_delete"
+// afterConnectionDelete, afterUserDelete and afterConnectorDelete are how a revoke log names a grant that the delete
+// of a connection, of a user's connections or of a custom connector ended.
+const (
+	afterConnectionDelete = "connection_delete"
+	afterUserDelete       = "user_delete"
+	afterConnectorDelete  = "connector_delete"
+)
 
 // errConnectionDeleted tells pgsealed to skip stale-key rewraps and data-key reseals after
 // deleteConnection removes the row inside the credentials callback.

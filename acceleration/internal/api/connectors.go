@@ -864,6 +864,10 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 				innerErr = listErr
 				return nil
 			}
+			// The delete removes the definitions a revoke reads, so a grant that one of the connector's consents holds
+			// for its user to confirm is revoked before it.
+			consents, readErr := s.store.ConnectorAuthorizationAttempts.ConsumedOfConnector(reads, customerID, request.ID)
+			s.dropConsentsOfDeleted(detached, consents, readErr, afterConnectorDelete)
 			deleteCtx := ctx
 			// With no grant to revoke, the delete stays on the caller's context, so a caller who
 			// hangs up still stops it.
@@ -884,7 +888,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 					innerErr = unread
 					return nil
 				}
-				revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
+				revoked = s.revokeGrants(ctx, granted, held, afterConnectorDelete)
 				var cancelDelete context.CancelFunc
 				deleteCtx, cancelDelete = context.WithTimeout(ctx, s.forcedDeleteBudget())
 				defer cancelDelete()

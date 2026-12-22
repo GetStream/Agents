@@ -496,6 +496,45 @@ func (s *StoreSuite) TestConsumedOfReadsTheUsedAttemptsOfOneConnection() {
 	s.Empty(read, "another app reads none")
 }
 
+// ConsumedOfUser reads the used attempts, expired or not, of each live connection of one user of the app, and no
+// unused one, another user's, the app's own, another app's user of the same id or a deleted connection's.
+func (s *StoreSuite) TestConsumedOfUserReadsTheUsedAttemptsOfTheUsersLiveConnections() {
+	first, second := s.connection("acme-app", userOwned("alice")), s.connection("acme-app", userOwned("alice"))
+	used, expired := s.consumed(first, "first-state"), s.consumed(second, "second-state")
+	s.expire(expired.ID)
+	s.attempt(first, "unused-state")
+	s.consumed(s.connection("acme-app", userOwned("bob")), "bob-state")
+	s.consumed(s.connection("acme-app", nil), "app-state")
+	s.consumed(s.connection("beta-app", userOwned("alice")), "beta-state")
+	deleted := s.connection("acme-app", userOwned("alice"))
+	s.consumed(deleted, "deleted-state")
+	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", deleted.ID))
+
+	read, err := s.store.ConnectorAuthorizationAttempts.ConsumedOfUser(s.ctx, "acme-app", "alice")
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{used.ID, expired.ID}, attemptIDs(read))
+}
+
+// ConsumedOfConnector reads the used attempts, expired or not, of each live connection of the app to one connector,
+// whoever owns it, and no unused one, another connector's, another app's or a deleted connection's.
+func (s *StoreSuite) TestConsumedOfConnectorReadsTheUsedAttemptsOfTheConnectorsLiveConnections() {
+	app, user := s.connection("acme-app", nil), s.connection("acme-app", userOwned("alice"))
+	used, expired := s.consumed(app, "app-state"), s.consumed(user, "user-state")
+	s.expire(expired.ID)
+	s.attempt(app, "unused-state")
+	s.consumed(s.lineConnection("acme-app", lineManifest), "line-state")
+	s.consumed(s.connection("beta-app", nil), "beta-state")
+	deleted := s.connection("acme-app", nil)
+	s.consumed(deleted, "deleted-state")
+	s.Require().NoError(s.store.ConnectorConnections.Delete(s.ctx, "acme-app", deleted.ID))
+
+	read, err := s.store.ConnectorAuthorizationAttempts.ConsumedOfConnector(s.ctx, "acme-app", app.ConnectorID)
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{used.ID, expired.ID}, attemptIDs(read))
+}
+
 // Delete deletes one attempt of its own app, in any state.
 func (s *StoreSuite) TestDeleteDeletesOnlyTheAppsOwnAttempt() {
 	attempts := s.store.ConnectorAuthorizationAttempts

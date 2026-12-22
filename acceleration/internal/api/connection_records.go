@@ -327,7 +327,10 @@ func (s *Server) deleteUserConnections(ctx context.Context, request *deleteUserC
 		return nil, err
 	}
 	held := s.revocableGrants(reads, granted)
+	consents, readErr := s.store.ConnectorAuthorizationAttempts.ConsumedOfUser(reads, customerID, request.UserID)
 	cancel()
+	// The delete removes the user's consents, so a grant one holds for the user to confirm is revoked before it.
+	s.dropConsentsOfDeleted(ctx, consents, readErr, afterUserDelete)
 	deleted, err := s.store.ConnectorConnections.DeleteUser(ctx, customerID, request.UserID)
 	if err != nil {
 		return nil, err
@@ -344,6 +347,6 @@ func (s *Server) deleteUserConnections(ctx context.Context, request *deleteUserC
 				store.AuditGrantRevoked, store.AuditReasonUserDeleted, 0, "", core.CredentialChange{})
 		}
 	}
-	s.revokeGrants(ctx, granted, held, "user_delete")
+	s.revokeGrants(ctx, granted, held, afterUserDelete)
 	return nil, nil
 }
