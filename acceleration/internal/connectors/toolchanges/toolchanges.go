@@ -23,8 +23,8 @@ var labels = []string{"connector", "tool"}
 var changed = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "router",
 	Name:      "connector_tool_changed_total",
-	Help: "Tools of a built-in connector that its provider lists with another schema digest than a connection " +
-		"pinned or a config granted, counted each time a session or a validate finds one",
+	Help: "Times a session or a validate found a tool of a built-in connector that its provider lists " +
+		"with another schema digest than the connection pinned",
 }, labels)
 
 // toolName is MCP's rule for a tool name (2025-11-25, «Tool Names»): 1 to 128 letters, digits,
@@ -32,8 +32,8 @@ var changed = promauto.NewCounterVec(prometheus.CounterOpts{
 var toolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // Count counts each of tools as changed for the built-in connector of manifest: its provider
-// lists them with another schema digest than a connection expects. It counts nothing when the
-// app picks the server, since that server names the tools and the labels would have no bound.
+// lists them with another schema digest than the connection pinned. It counts nothing when the
+// app picks the server, because that server names the tools and the labels would have no bound.
 // The app picks it for a custom connector, and for a built-in whose tool source endpoint takes
 // a value from the connection.
 func Count(manifest core.Manifest, tools []string) {
@@ -61,9 +61,9 @@ func fixedEndpoints(manifest core.Manifest) bool {
 	return true
 }
 
-// Alert is the condition of a changed built-in tool: one alert per connector and tool, at most
-// once per limit. It is a warning, since the tool is only left out until someone approves it
-// or saves the config at its new schema.
+// Alert returns the alert for changed built-in tools: one alert per connector and tool, at most
+// once per limit. It is a warning because the tool is only left out until someone approves its
+// new schema or connects again.
 func Alert(limit time.Duration) alerts.Condition {
 	return alerts.Condition{Name: "connector_tool_changed", Level: alerts.Warn,
 		Items: alerts.IncreasedPer(changed, limit, labels, nil),

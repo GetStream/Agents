@@ -145,8 +145,9 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderDoesNotListIsNotCount
 }
 
 // TestAToolLeftOutWithItsSchemaUnchangedIsNotCounted: a fixed binding that grants whoami by name
-// alone never pins it, and broken's schema does not compile. Neither is offered, and the
-// provider lists both at the digest they always had, the one a session pinned broken at.
+// alone never pins it. A session pins broken, but broken's schema does not compile. So the
+// session offers neither. The provider lists both at the digest they always had, so neither is
+// counted.
 func (s *AttachConnectorsSuite) TestAToolLeftOutWithItsSchemaUnchangedIsNotCounted() {
 	s.builtIn()
 	broken := &mcpsdk.Tool{Name: "broken", Description: "Takes a schema of another host.",

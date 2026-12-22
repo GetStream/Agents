@@ -110,8 +110,8 @@ func (s *RefusalAlertsSuite) TestAMem0RefusalAndARefusedKeySendNoAlertButAreStil
 	s.NotContains(s.fingerprints(), "usage_key_refused:test:"+keyVar+"/quota_exceeded")
 }
 
-// TestAChangedBuiltInToolIsSentToSentry: the metering alerts the router starts include the
-// changed-tool alert, so a tool a session or a validate counts reaches Sentry.
+// TestAChangedBuiltInToolIsSentToSentry: a tool that a session or a validate counts reaches
+// Sentry through the metering alerts the router starts.
 func (s *RefusalAlertsSuite) TestAChangedBuiltInToolIsSentToSentry() {
 	connector := toolchangestest.NewConnectorID()
 	stop := startMeteringAlerts(context.Background(), "router/test", "test", slog.New(slog.NewTextHandler(io.Discard, nil)))

@@ -1596,8 +1596,8 @@ func (s *ConnectionToolsSuite) TestAGrantLackingAScopeIsReportedBeforeAChangedTo
 }
 
 // TestAValidateCountsEachChangedToolOfABuiltIn: the provider lists echo and fail at another
-// digest than their pins, so each is counted for the built-in's alert, and the validate answers
-// as it does for a custom connector.
+// digest than their pins, so the alert holds both. The validate answers as it does for a custom
+// connector.
 func (s *ConnectionToolsSuite) TestAValidateCountsEachChangedToolOfABuiltIn() {
 	id := s.builtInConnected()
 	s.pin(id, map[string]string{"fail": "pinned-before-it-changed", "echo": "pinned-before-it-changed"})
@@ -1656,7 +1656,8 @@ func (s *ConnectionToolsSuite) TestAValidateCountsNoChangedToolOfABuiltInWhoseSe
 	s.Empty(toolchangestest.Held(s.builtinID))
 }
 
-// builtInConnected is a bearer connection of the app to a new built-in at the fake.
+// builtInConnected connects the app to a new built-in connector with a bearer token, served by
+// the fake provider.
 func (s *ConnectionToolsSuite) builtInConnected() string {
 	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
