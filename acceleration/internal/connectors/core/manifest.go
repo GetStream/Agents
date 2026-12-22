@@ -200,9 +200,9 @@ func (m Manifest) connectionReads() Manifest {
 	return m
 }
 
-// connectionToolRules is rules without approved_digests. A rule with approved_digests and no
-// needs_scopes is dropped, and none left is nil, so it compares equal to a source that never
-// named the tool.
+// connectionToolRules returns rules without approved_digests. It drops a rule that has
+// approved_digests and no needs_scopes, so a source that only approves a tool compares equal to
+// one that never names it.
 func connectionToolRules(rules []ToolRule) []ToolRule {
 	var kept []ToolRule
 	for _, rule := range rules {
@@ -486,11 +486,9 @@ type SourceRule struct {
 	// them, so the manifest does. No other kind sets them. Left out of the JSON when empty, so
 	// the JSON of every manifest stored before it stays as it was.
 	HTTPTools []HTTPTool `yaml:"http_tools,omitempty" json:"http_tools,omitempty"`
-	// MaskedCaptures name captured values that the provider writes into its tool descriptions,
-	// such as the signed-in user's id. Each is replaced by {metadata.<name>} before a listed tool
-	// is compared with its approved_digests, so one approved digest fits every connection. Read
-	// from the latest revision (Approval). Left out of the JSON when empty, so the JSON of every
-	// manifest stored before it stays as it was.
+	// MaskedCaptures names captured values that the provider writes into tool descriptions, such
+	// as the signed-in user's id. Each is replaced by {metadata.<name>} before the digest is
+	// compared with approved_digests.
 	MaskedCaptures []string `yaml:"masked_captures,omitempty" json:"masked_captures,omitempty"`
 }
 
@@ -534,11 +532,9 @@ type ToolRule struct {
 	// scopes.list does not hold is never asked for at consent, so the source leaves it out
 	// (AI-1394).
 	NeedsScopes []string `yaml:"needs_scopes" json:"needs_scopes"`
-	// ApprovedDigests are schema digests of the tool that Stream reviewed after the provider
-	// changed it. A connection that pinned an older digest is offered the tool as listed when
-	// its digest is one of them, and its pin stays as it is. Read from the latest revision
-	// (Approval), so a connection on an older revision gets them too. Left out of the JSON when
-	// empty, so the JSON of every manifest stored before it stays as it was.
+	// ApprovedDigests are the schema digests of the tool that Stream reviewed after the provider
+	// changed it. A connection whose pin is older is offered the tool at any of them, and its pin
+	// stays.
 	ApprovedDigests []string `yaml:"approved_digests,omitempty" json:"approved_digests,omitempty"`
 }
 

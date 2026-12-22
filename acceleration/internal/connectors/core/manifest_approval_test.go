@@ -18,9 +18,9 @@ func approving() []byte {
 		"      - name: send\n        approved_digests: [" + approvedDigest + ", " + otherDigest + "]\n")
 }
 
-// A later revision that only approves digests, for a tool it names already or for one it does
-// not, or masks a captured value, reads as the one before: a session and a validate read both
-// from the latest revision. Defect caught: a connection shown outdated by an approval.
+// A revision that only adds approved digests or masked captures reads as the one before, since
+// sessions and validates read both from the latest revision. Defect caught: a connection shown
+// outdated after an approval.
 func (s *ManifestSuite) TestARevisionThatOnlyApprovesDigestsOrMasksAValueReadsAsTheOneBefore() {
 	pinned := s.revisedFrom("    read_only_tools:", "    tools:\n      - name: run_select\n        needs_scopes: [read]\n    read_only_tools:")
 	later := s.revisedFrom("    read_only_tools:", "    tools:\n      - name: run_select\n        needs_scopes: [read]\n"+

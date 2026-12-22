@@ -281,8 +281,8 @@ func (s *AttachConnectorsSuite) rule(tool *mcpsdk.Tool) string {
 	return "      - name: " + tool.Name + "\n        approved_digests: [" + digest + "]\n"
 }
 
-// seedRevision seeds revision of the test's built-in, with source added to its MCP source and
-// top after it.
+// seedRevision stores the given revision of the test's built-in connector. It adds source to the
+// MCP source and appends top to the manifest.
 func (s *AttachConnectorsSuite) seedRevision(revision int, source, top string) {
 	manifest := strings.Replace(s.crmManifest(s.connectorID, revision), "{account}", "primary", 1) + source + top
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(manifest)}}))

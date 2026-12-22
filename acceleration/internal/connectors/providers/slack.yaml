@@ -176,11 +176,9 @@ rate_limit:
 tool_sources:
   - kind: mcp
     endpoint: mcp
-    # Slack's server ends the descriptions of slack_send_message, slack_search_public,
-    # slack_search_public_and_private and slack_search_users with the signed-in user's id, the
-    # user_id captured above, so each user lists another digest of them. Seen in the tools lists
-    # that staging connections cached, last listed 2026-10-20 and read 2026-12-21. The other
-    # tools there carry no id. # unverified: a fresh tools/list.
+    # Slack ends the descriptions of slack_send_message, slack_search_public, slack_search_public_and_private
+    # and slack_search_users with the signed-in user's id, so each user lists another digest.
+    # unverified: from tools lists cached on staging (last listed 2026-10-20), no fresh tools/list.
     masked_captures: [user_id]
     # The tools that only read. [mcp] describes the tools without naming them; Slack's audit
     # logs reference, «Slack Model Context Protocol (MCP) Server»

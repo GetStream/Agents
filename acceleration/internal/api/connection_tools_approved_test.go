@@ -104,8 +104,8 @@ func (s *ConnectionToolsSuite) TestAValidateReportsAnHTTPToolWhoseNameALaterRevi
 	s.Empty(toolchangestest.Held(s.builtinID), "an http tool is never counted, and echo is approved")
 }
 
-// seedApproval seeds revision of the suite's built-in at the fake, taking a bearer token, with
-// source added to its MCP source and top after it.
+// seedApproval stores the given revision of the suite's built-in connector with a bearer scheme.
+// It adds source to the MCP source and appends top to the manifest.
 func (s *ConnectionToolsSuite) seedApproval(revision int, top, source string) {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{s.builtinID + ".yaml": {
 		Data: []byte(s.manifest(s.builtinID, revision, bearer.Name, source) + top)}}))

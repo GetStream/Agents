@@ -105,7 +105,7 @@ func (s *SourceSuite) listed(name string) core.ToolSpec {
 	return core.ToolSpec{}
 }
 
-// offeredWith is the names Open offers for grant.
+// offeredWith returns the names that Open offers for grant.
 func (s *SourceSuite) offeredWith(grant core.ToolGrant) []string {
 	set, err := s.source.Open(s.ctx, s.binding(), []core.ToolGrant{grant})
 	s.Require().NoError(err)
