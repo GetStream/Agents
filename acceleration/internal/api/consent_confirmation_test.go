@@ -107,9 +107,7 @@ func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredIsRefused() {
 	_, events, asked := s.askedReturningTo(nativeReturnURL)
 	id := asked["authorization_id"].(string)
 	code := s.finishedElsewhere(asked).Query().Get("confirmation_code")
-	_, err := s.store.GlobalDB().ExecContext(context.Background(),
-		"UPDATE connector_authorization_attempts SET expires_at = now() - interval '1 second' WHERE id = ?", id)
-	s.Require().NoError(err)
+	s.expireConsent(id)
 
 	s.Equal(refusedConfirmation, s.confirm(events, id, code))
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
@@ -315,12 +313,7 @@ func (s *ChatLoginsSuite) TestASettingTurnedOnAfterAConsentBeganStoresItsGrantAt
 // as it does for any grant it leaves unstored.
 func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevoked() {
 	s.confirmingConsents(true)
-	connector, grant := s.connectorWith(optInRevoke)
-	s.revise(connector, func(m *core.Manifest) { m.Endpoints["revoke"] = s.provider.URL + fakeprovider.PathRevoke })
-	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
-	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
-	s.ask(opened.Id)
-	asked := s.loginOn(events, "")
+	_, events, asked := s.askedAtARevokingConnector(fakeprovider.PathRevoke)
 	b, authorize := s.handedOffElsewhere(asked)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 	s.failQueries("attempt_data_key_version = ")
@@ -332,6 +325,36 @@ func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevoked() {
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke), "the tokens nothing stored are revoked")
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
 	s.Contains(s.carryOn(events).ran["result"], `"status":"failed"`, "the waiting call ends")
+}
+
+// A new revision that no longer takes a user's connection ends the confirmation without storing the grant. Nothing
+// can store it later, so the router revokes it.
+func (s *ChatLoginsSuite) TestAHeldGrantThatAConfirmationCannotStoreIsRevoked() {
+	connector, events, asked, code := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	s.revise(connector, func(m *core.Manifest) { m.Owners = []string{core.OwnerApp} })
+	before := len(s.provider.Revoked())
+
+	s.Equal(consentFailed, s.confirm(events, asked["authorization_id"].(string), code)["status"])
+
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "the held grant is revoked once")
+	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
+}
+
+// The connection is deleted while the confirmation runs, after it took the held grant, so the grant has nowhere to go
+// and the router revokes it.
+func (s *ChatLoginsSuite) TestAHeldGrantWhoseConnectionIsDeletedDuringTheConfirmationIsRevoked() {
+	connector, events, asked, code := s.heldAtARevokingConnector(fakeprovider.PathRevoke)
+	connection := asked["connection_id"].(string)
+	before := len(s.provider.Revoked())
+	s.hangUpOnQuery("(id = '"+connector+"') ORDER BY", func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_connections SET deleted_at = now() WHERE id = ?", connection)
+		s.NoError(err)
+	})
+
+	s.Equal(consentFailed, s.confirm(events, asked["authorization_id"].(string), code)["status"])
+
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[before:], "the held grant is revoked once")
 }
 
 // These tests expect the same results as the existing tests of the same consents, now with the setting on.
@@ -391,6 +414,35 @@ func (s *ChatLoginsSuite) TestWithConfirmationOnALoginDeniedAtTheProviderEndsAsO
 		back.Query())
 	s.Equal(conversation.AuthorizationDeclined, s.loginEndedOn(events), "the waiting call is told the person declined")
 	s.Zero(s.attemptsOn(asked["connection_id"].(string)), "no used attempt is left that a session could read as a held grant")
+}
+
+// askedAtARevokingConnector is a session of the suite's user returning to a native app that asked for a login at a
+// connector that revokes the grants it leaves unstored, at revoke, a path of the fake provider. It returns the
+// connector, the session's events socket and the login.
+func (s *ChatLoginsSuite) askedAtARevokingConnector(revoke string) (string, *websocket.Conn, map[string]any) {
+	connector, grant := s.connectorWith(optInRevoke)
+	s.revise(connector, func(m *core.Manifest) { m.Endpoints["revoke"] = s.provider.URL + revoke })
+	opened := s.client.createSession(s.returningTo(s.session(s.config(connector, grant), nil), nativeReturnURL))
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.ask(opened.Id)
+	return connector, events, s.loginOn(events, "")
+}
+
+// heldAtARevokingConnector is askedAtARevokingConnector with require_consent_confirmation on, its login finished in
+// another browser, so the router holds its grant. It returns the confirmation code too.
+func (s *ChatLoginsSuite) heldAtARevokingConnector(revoke string) (string, *websocket.Conn, map[string]any, string) {
+	s.confirmingConsents(true)
+	connector, events, asked := s.askedAtARevokingConnector(revoke)
+	back := s.finishedElsewhere(asked)
+	s.Require().Equal(consentAwaitingConfirmation, back.Query().Get("status"))
+	return connector, events, asked, back.Query().Get("confirmation_code")
+}
+
+// expireConsent moves the expiry of the consent id into the past, which no caller can ask for.
+func (s *RouterSuite) expireConsent(id string) {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_authorization_attempts SET expires_at = now() - interval '1 second' WHERE id = ?", id)
+	s.Require().NoError(err)
 }
 
 // confirmingConsents gives the test an app of its own, and sets require_consent_confirmation to confirm.

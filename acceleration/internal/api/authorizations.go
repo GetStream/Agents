@@ -227,6 +227,15 @@ type heldGrant struct {
 	Account     core.AccountInfo       `json:"account"`
 }
 
+// heldState is the grant the consent holds for its user to confirm, as revokeAtProvider takes it. It is zero when the
+// consent holds none, and revokeAtProvider then revokes nothing.
+func (a attempt) heldState() core.CredentialState {
+	if a.Held == nil {
+		return core.CredentialState{}
+	}
+	return core.CredentialState{Credentials: a.Held.Credentials, Metadata: a.Held.Account.Metadata, DefinitionRevision: a.DefinitionRevision}
+}
+
 // registerAuthorizations declares the one Huma operation of the consent flow. It is
 // server-side only, like every connection operation: a user-owned connection's consent is
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
@@ -1183,7 +1192,16 @@ const (
 
 // completeConsent exchanges the callback through the scheme and stores what it got, and
 // says how the consent ended.
-func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt, query url.Values) string {
+func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt, query url.Values) (outcome string) {
+	var connection store.ConnectorConnection
+	ran := false
+	// A confirmation took the consent of a held grant, so a grant it does not store is never stored. It is revoked as
+	// other new tokens nothing stores are; completeConsentLocked revokes the ones it leaves unstored.
+	defer func() {
+		if !ran && outcome == consentFailed {
+			s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
+		}
+	}()
 	ref := core.ConnectionRef{CustomerID: row.CustomerID, ConnectionID: row.ConnectionID}
 	scheme, found := s.connectors.Schemes[sealed.Scheme]
 	if !found {
@@ -1257,10 +1275,10 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			needsClientLock = previousDef.Manifest.RevokeOnDelete
 		}
 	}
-	var outcome string
 	var previous core.CredentialState
 	var credentials core.StoredCredentials
 	finish := func() {
+		ran = true
 		outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)
 		if outcome == consentConnected && previous.Credentials.Scheme != "" &&
 			(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
@@ -1358,6 +1376,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 			asserted, err = s.store.Users.GetEmail(ctx, connection.CustomerID, connection.OwnerID)
 			if err != nil {
 				s.logger.Error("could not read the email a consent is checked against", "connection", row.ConnectionID, "error", err)
+				s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
 				return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 			}
 		}
@@ -1413,6 +1432,7 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	}
 	if err != nil {
 		s.logger.Error("could not store a consent's credentials", "connection", row.ConnectionID, "error", err)
+		s.revokeAtProvider(ctx, connection, sealed.heldState(), "failed_confirmation")
 		return consentFailed, core.CredentialState{}, core.StoredCredentials{}
 	}
 	if notOwner || switched {
