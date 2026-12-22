@@ -2,11 +2,13 @@ package agent
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -575,7 +577,7 @@ func (s *AgentSuite) TestAnInterruptedDialMayStillRing() {
 	s.onFakeClock(func() {
 		s.onACall()
 		dialling := make(chan struct{})
-		s.line.dialling = dialling
+		s.line.dialling, s.line.transferErr = dialling, context.Canceled
 		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
 		s.join(true)
 		s.model.reply = []string{"One moment."}
@@ -589,6 +591,41 @@ func (s *AgentSuite) TestAnInterruptedDialMayStillRing() {
 		s.awaitToolRan()
 		s.Equal(stillRinging, s.asksAgain("call-2", warmTransfer))
 		s.Len(s.line.attempted(), 1)
+	})
+}
+
+func (s *AgentSuite) TestAColdTransferInterruptedAsItIsDialledStillHandsOver() {
+	s.onFakeClock(func() {
+		s.onACall()
+		dialling := make(chan struct{})
+		s.line.dialling = dialling
+		s.offerDestinations(Destination{Name: "Support", Number: supportNumber})
+		s.join(true)
+		s.model.reply = []string{"One moment."}
+		s.asksFor("transfer", coldTransfer)
+		s.speak(alice)
+		s.says(alice, "I want a person")
+		<-dialling
+
+		s.agent.Interrupt()
+
+		s.eventually(s.left, "the agent stayed on a call it had handed over")
+		s.Len(transferredIn(s.reported()), 1)
+	})
+}
+
+func (s *AgentSuite) TestAnInterruptAsThePersonArrivesHoldsUpNoOtherTransfer() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		time.Sleep(5*time.Second + arrivalPoll/2)
+		s.speak(human)
+		s.eventually(func() bool { return s.listening(human.ID) }, "the human was never heard")
+
+		s.agent.Interrupt()
+
+		s.awaitToolRan()
+		s.Empty(transferredIn(s.reported()), "the interrupt came too late for this test")
+		s.Empty(s.asksAgain("call-2", warmTransfer))
 	})
 }
 
@@ -675,6 +712,8 @@ type takingBackSTS struct {
 	promptErr error
 	// next is the session opened once this one is lost.
 	next *takingBackSTS
+	// refused is how many times a new session is refused first.
+	refused atomic.Int32
 }
 
 func newTakingBackSTS() *takingBackSTS {
@@ -748,7 +787,12 @@ func (s *AgentSuite) ringsNative() *takingBackSTS {
 	s.onACall()
 	model := newTakingBackSTS()
 	registry := stsrouter.NewRegistry()
-	registry.Register("openai", func(routing.Spec) (sts.STS, error) { return cmp.Or(model.next, model), nil })
+	registry.Register("openai", func(routing.Spec) (sts.STS, error) {
+		if model.refused.Add(-1) >= 0 {
+			return nil, errors.New("connection refused")
+		}
+		return cmp.Or(model.next, model), nil
+	})
 	destinations := []Destination{{Name: "Sales", Number: salesNumber, Warm: true}}
 	s.joinNative(registry, Options{
 		CustomerID: "acme", STSTarget: "openai/gpt-realtime-2", Telephony: s.line, Destinations: destinations,
@@ -846,12 +890,18 @@ func (s *AgentSuite) TestANativeSessionLostBeforeTheResultIsToldIsReopenedAndTol
 		model.emitter.Send(sts.SpeechStarted{Participant: alice, At: time.Now()})
 		time.Sleep(5 * time.Second)
 
+		// The refusals leave a gap of more than arrivalPoll with no session to prompt.
+		model.refused.Store(2)
 		reopened := model.loses()
 		time.Sleep(10 * time.Second)
 
 		s.False(s.left(), "the agent left the caller alone")
 		prompts, _, _ := reopened.told()
 		s.Len(prompts, 1, "the model was never told that nobody answered")
+		s.False(slices.ContainsFunc(s.reported(), func(event Event) bool {
+			failure, failed := event.(Error)
+			return failed && failure.Context == "sts"
+		}), "the result was sent to the lost session")
 	})
 }
 

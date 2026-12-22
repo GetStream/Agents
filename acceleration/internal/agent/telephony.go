@@ -965,7 +965,7 @@ func (a *Agent) promptLate(call llm.ToolCall, result string) {
 	ticker := time.NewTicker(arrivalPoll)
 	defer ticker.Stop()
 	for {
-		if cmp.Or(a.Finish(a.ctx), a.ctx.Err()) != nil {
+		if a.Finish(a.ctx) != nil {
 			return
 		}
 		a.mu.Lock()
@@ -1493,7 +1493,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	dialled := time.Now()
 	arrived := warm && err == nil && a.awaitArrival(ctx, known)
 	if warm && ctx.Err() != nil {
-		if !arrived {
+		if !a.arrived(known) {
 			// An interrupt ends the wait but not the ringing. Whoever answers now must not be taken
 			// for the person of the next transfer. A dial cut off half way may ring a phone too.
 			a.mu.Lock()

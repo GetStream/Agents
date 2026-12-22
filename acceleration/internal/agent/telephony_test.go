@@ -31,7 +31,8 @@ type stubTelephony struct {
 	placed       bool
 	transferErr  error
 	sendDigitErr error
-	// dialling, if set, is closed by the first transfer, which then waits until it is cancelled.
+	// dialling, if set, is closed by the first transfer, which then waits until it is cancelled
+	// before it answers.
 	dialling chan struct{}
 }
 
@@ -44,7 +45,6 @@ func (t *stubTelephony) Transfer(ctx context.Context, to string, ring time.Durat
 		t.dialling = nil
 		close(dialling)
 		<-ctx.Done()
-		return ctx.Err()
 	}
 	if t.transferErr != nil {
 		return t.transferErr
