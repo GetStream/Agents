@@ -2804,7 +2804,8 @@ differs from the file only when the service itself wrote that tier last. A tier 
 changed through the management API keeps its values, because a restart must not undo that
 change. For such a tier the start logs a warning with the tier, who changed it and which
 settings differ. A tier that only the database has is left alone. A tier edited in the database
-directly is kept the same way, and its warning names the row's `updated_by`. To hand a tier
+directly is kept the same way, and its warning names the row's `updated_by`. A tier whose stored limits
+cannot be read is kept too, and its warning says so; the other tiers still sync. To hand a tier
 back to the file, make the file and the tier equal: the next start takes it back, and later
 changes to the file reach it again. The comparison ignores the order of `countries` and
 `allowed_models`, and a `max_request_cost_micros` or spend hard limit of 0, since none of them
