@@ -197,7 +197,7 @@ func (s *ConfigsSuite) TestPatchingAConfigInAToolTheScopeSubsetCutsIsRefused() {
 }
 
 // TestPatchingAConfigWithoutItsConnectorsAfterAScopeSubsetSavesItAsBefore is the control: a patch that leaves connectors out
-// does not read the subset, so the stored binding the subset cuts stays, as on the base.
+// does not read the subset, so the binding the subset cuts stays in the config saved before it.
 func (s *ConfigsSuite) TestPatchingAConfigWithoutItsConnectorsAfterAScopeSubsetSavesItAsBefore() {
 	created, _, _ := s.savedBeforeTheScopeSubset()
 
@@ -209,8 +209,8 @@ func (s *ConfigsSuite) TestPatchingAConfigWithoutItsConnectorsAfterAScopeSubsetS
 	s.Equal(created.Connectors, s.read(created.Id).Connectors)
 }
 
-// TestSyncingTheStoredHashAfterAScopeSubsetAnswersUnchanged is the control: a sync whose hash the base holds
-// writes nothing, so it does not check the binding the subset now cuts, as on the base.
+// TestSyncingTheStoredHashAfterAScopeSubsetAnswersUnchanged is the control: a sync that sends the hash of the stored config
+// writes nothing, so it does not check the binding the subset now cuts.
 func (s *ConfigsSuite) TestSyncingTheStoredHashAfterAScopeSubsetAnswersUnchanged() {
 	connector := s.narrowableConnector()
 	body := map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{sessionGranting(connector, "crm", "fail", "wide")}}
