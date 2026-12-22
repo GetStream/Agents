@@ -1975,7 +1975,8 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	a.unbind(attendance.Participant)
 	a.audioFloor.forgetChecks(attendance.Participant.ID)
-	// A turn of the caller gets none of their audio while the rest of the leave is handled.
+	// The audio floor lets go of the caller here, as on main. A frame that listen lets through before
+	// the departed mark can still open a stream; the second forget below lets go of it.
 	a.audioFloor.forget(attendance.Participant.ID)
 	a.duplex.Forget(attendance.Participant)
 	a.converse.clearOnLeave(attendance.Participant.ID)

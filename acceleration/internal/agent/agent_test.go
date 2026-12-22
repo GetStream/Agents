@@ -2154,9 +2154,10 @@ func (s *AgentSuite) leaveHeldAtThePlayoutLock(participant stt.Participant) (rel
 	return release
 }
 
-// A turn of a caller who is leaving gets none of their audio while the agent handles the leave,
-// so the flow controller rules on it without the model.
-func (s *AgentSuite) TestATurnOfACallerWhoIsLeavingGetsNoAudioWhileTheLeaveIsHandled() {
+// Once the audio floor has let go of a caller who is leaving, a turn of theirs gets none of their
+// earlier audio while the agent handles the rest of the leave, so the flow controller rules on it
+// without the model.
+func (s *AgentSuite) TestATurnOfACallerWhoIsLeavingGetsNoEarlierAudioOnceTheFloorLetsGoOfThem() {
 	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
 	s.join(true)
 	alice := stt.Participant{ID: "alice"}
@@ -2171,6 +2172,31 @@ func (s *AgentSuite) TestATurnOfACallerWhoIsLeavingGetsNoAudioWhileTheLeaveIsHan
 	s.Zero(turn.Audio.Duration, "a turn of a caller who is leaving gets their audio")
 	_, err := s.agent.audioFloor.acting().Hear(context.Background(), turn)
 	s.ErrorIs(err, errNoFloorAudio, "the model is asked about a turn of a caller who is leaving")
+}
+
+// A frame the agent read before a leave, and let through while the leave is handled, gives a turn
+// of the leaving caller none of their audio: the first forget counts the leave, so heard drops it.
+func (s *AgentSuite) TestAFrameReadBeforeALeaveGivesTheLeavingCallersTurnNoAudio() {
+	s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+	s.earsAfter = newStubSTT()
+	s.join(true)
+	dial := make(chan struct{})
+	s.holdOpen = dial
+	alice, bob := stt.Participant{ID: "alice"}, stt.Participant{ID: "bob"}
+	s.speak(alice)
+	s.eventually(func() bool { return s.opened.Load() == 1 }, "no session was asked for")
+	release := s.leaveHeldAtThePlayoutLock(alice)
+	defer release()
+	s.eventually(func() bool { return s.agent.audioFloor.leaves(alice.ID) == 1 }, "the leave never reached the audio floor")
+	close(dial)
+
+	// The agent handles frames in order, so once bob is kept, alice's frame has been handled.
+	s.speak(bob)
+	s.eventually(func() bool { return s.keptForTheModel(bob.ID) }, "bob's audio never reached what the model hears")
+	s.Zero(s.heardByTheModel(alice.ID), "a frame read before the leave reached a turn of the caller who is leaving")
+	release()
+	s.eventually(func() bool { return countOf[ParticipantLeft](s.reported()) == 1 },
+		"the departure was never reported")
 }
 
 // A pause check and its ruling that come in while the agent handles their caller's leave still
