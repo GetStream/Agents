@@ -544,6 +544,7 @@ func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations
 		s.Empty(s.asksAgain("call-3", warmTransfer))
 		s.nobodyAnswers()
 
+		s.Equal([]string{nobodyAnswered, nobodyAnswered, tooManyUnreached}, resultsOf(s.reported()))
 		s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
 
 		s.Equal([]string{salesNumber, billingNumber, salesNumber}, s.line.attempted())
@@ -610,7 +611,7 @@ func (s *AgentSuite) TestANativeModelIsHeldToTheSameTransferLimits() {
 		}
 
 		_, answers, _ := model.told()
-		s.Equal([]string{nobodyAnswered, callerNotAsked, nobodyAnswered, nobodyAnswered, tooManyUnreached}, answers)
+		s.Equal([]string{nobodyAnswered, callerNotAsked, nobodyAnswered, tooManyUnreached, tooManyUnreached}, answers)
 		s.Len(s.line.attempted(), 3)
 		s.False(s.left(), "the agent left the caller alone")
 	})

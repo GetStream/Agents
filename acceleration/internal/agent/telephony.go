@@ -1185,7 +1185,8 @@ var errStillRinging = harness.Correctable(errors.New("the phone from your last t
 var errCallerNotAsked = harness.Correctable(errors.New("nobody answered your last transfer, and the caller has not spoken " +
 	"since. Say that nobody answered and ask what they want before you try again"))
 
-// errTooManyUnreached refuses a warm transfer after maxUnreached of them reached nobody.
+// errTooManyUnreached is the result of the last warm transfer that maxUnreached allows, if it
+// reaches nobody too, and refuses each one after it.
 var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers on this call did not reach a person, so you cannot "+
 	"start another one. Offer the caller something else", maxUnreached))
 
@@ -1529,7 +1530,11 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			a.mu.Lock()
 			a.unreached++
 			a.redialAt = a.callerTurns + 1
+			spent := a.unreached >= maxUnreached
 			a.mu.Unlock()
+			if spent {
+				return "", false, errTooManyUnreached
+			}
 			return "", false, errNobodyAnswered
 		}
 		// From here, speech over the summary cancels the transfer again, so the agent stays on the
