@@ -183,6 +183,11 @@ func (s *RedactSuite) TestACardWhoseLastDigitsStartADateIsStillRemoved() {
 	s.Equal("card [card number removed]/29", Redact("card 41 11 11 11 11 11 11 11/29"))
 }
 
+func (s *RedactSuite) TestASecondCardBeforeADateIsRemovedWhole() {
+	s.Equal("[card number removed]/29", Redact("4111 1111 1111 1111 3056 9309 0259 04/29"))
+	s.Equal("[card number removed]/29", Redact("4111 1111 1111 1111 4222 2222 2222 2/29"))
+}
+
 func (s *RedactSuite) TestAYearOutsideThisCenturyIsNoExpiry() {
 	said := "expires 09/2999"
 	s.Equal(said, Redact(said))

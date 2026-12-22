@@ -48,59 +48,74 @@ func Redact(text string) string {
 	return securityCode.ReplaceAllString(text, "${1}${2}"+CodeRemoved)
 }
 
-// redactRuns replaces the card numbers in each run of digit groups in text. A group that is part
-// of a date, such as the month of an expiry said right after the card, is left out of its run
-// when the card is found without it, so the card does not take it and the date stays whole for
-// redactExpiries.
+// redactRuns replaces the card numbers in each run of digit groups in text, keeping the rest of
+// each run as it was written.
 func redactRuns(text string) string {
 	dates := expiryDate.FindAllStringIndex(text, -1)
-	inDate := func(from, to int) bool {
-		next := sort.Search(len(dates), func(i int) bool { return dates[i][1] > from })
-		return next < len(dates) && dates[next][0] < to
+	inDate := func(group []int) bool {
+		next := sort.Search(len(dates), func(i int) bool { return dates[i][1] > group[0] })
+		return next < len(dates) && dates[next][0] < group[1]
 	}
 	var b strings.Builder
 	last := 0
 	for _, at := range digitRun.FindAllStringIndex(text, -1) {
 		groups := digits.FindAllStringIndex(text[at[0]:at[1]], -1)
-		if first := groups[0]; inDate(at[0]+first[0], at[0]+first[1]) {
-			groups = groups[1:]
+		for _, group := range groups {
+			group[0], group[1] = group[0]+at[0], group[1]+at[0]
 		}
-		if len(groups) > 0 {
-			if final := groups[len(groups)-1]; inDate(at[0]+final[0], at[0]+final[1]) {
-				groups = groups[:len(groups)-1]
+		card := cardGroups(text, groups, inDate)
+		for i := 0; i < len(groups); i++ {
+			if !card[i] {
+				continue
 			}
+			b.WriteString(text[last:groups[i][0]])
+			b.WriteString(CardRemoved)
+			for i+1 < len(groups) && card[i+1] {
+				i++
+			}
+			last = groups[i][1]
 		}
-		// A card that needs the group a date shares with it, such as one whose last digit
-		// starts "2/29", is still a card: the run is then searched whole.
-		from, to, redacted := at[0], at[1], ""
-		if len(groups) > 0 {
-			from, to = at[0]+groups[0][0], at[0]+groups[len(groups)-1][1]
-			redacted = redactCards(text[from:to])
-		}
-		if len(groups) == 0 || redacted == text[from:to] {
-			from, to = at[0], at[1]
-			redacted = redactCards(text[from:to])
-		}
-		b.WriteString(text[last:from])
-		b.WriteString(redacted)
-		last = to
 	}
 	b.WriteString(text[last:])
 	return b.String()
 }
 
-// redactCards replaces the card numbers in a run of digit groups, keeping the rest of the run as
-// it was written. The run may hold more than a card, such as a code said right after it or a
-// number right before it, and a span joining part of the card with its neighbour can pass the
-// Luhn check too, so every group of every span of whole groups that is a card number is removed.
-func redactCards(run string) string {
-	groups := digits.FindAllStringIndex(run, -1)
+// cardGroups marks the groups of a run that are part of a card number. A run may hold more than
+// a card, such as a code said right after it or a number right before it, and a span joining
+// part of the card with its neighbour can pass the Luhn check too, so every group of every span
+// of whole groups that is a card number is marked.
+//
+// A first or last group that is part of a date, such as the month of an expiry said right after
+// the card, is left out when the cards are found the same without it, so the date stays whole for
+// redactExpiries. A card that needs it, such as one whose last digit starts "2/29", keeps it.
+func cardGroups(text string, groups [][]int, inDate func([]int) bool) []bool {
+	whole := markCards(text, groups, 0, len(groups))
+	lo, hi := 0, len(groups)
+	if inDate(groups[0]) {
+		lo++
+	}
+	if hi > lo && inDate(groups[hi-1]) {
+		hi--
+	}
+	if lo == 0 && hi == len(groups) {
+		return whole
+	}
+	without := markCards(text, groups, lo, hi)
+	if slices.Equal(whole[lo:hi], without[lo:hi]) {
+		return without
+	}
+	return whole
+}
+
+// markCards marks the groups in groups[lo:hi] that are part of a span of 13 to 19 digits that
+// passes the Luhn check.
+func markCards(text string, groups [][]int, lo, hi int) []bool {
 	card := make([]bool, len(groups))
 	var number []byte
-	for start := range groups {
+	for start := lo; start < hi; start++ {
 		number = number[:0]
-		for end := start; end < len(groups); end++ {
-			number = append(number, run[groups[end][0]:groups[end][1]]...)
+		for end := start; end < hi; end++ {
+			number = append(number, text[groups[end][0]:groups[end][1]]...)
 			if len(number) > 19 {
 				break
 			}
@@ -111,25 +126,7 @@ func redactCards(run string) string {
 			}
 		}
 	}
-
-	var b strings.Builder
-	last := 0
-	for at := 0; at < len(groups); at++ {
-		if !card[at] {
-			continue
-		}
-		b.WriteString(run[last:groups[at][0]])
-		b.WriteString(CardRemoved)
-		for at+1 < len(groups) && card[at+1] {
-			at++
-		}
-		last = groups[at][1]
-	}
-	if last == 0 {
-		return run
-	}
-	b.WriteString(run[last:])
-	return b.String()
+	return card
 }
 
 // luhn reports whether digits pass the Luhn check every card number carries.
