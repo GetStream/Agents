@@ -383,12 +383,16 @@ func completedTurns(recorder *orderedRecorder) []string {
 }
 
 // answersWhenAsked has the agent answer a turn as soon as its caller has asked for it, and waits
-// until the turn is recorded as finished, before the caller opens it.
-func (s *SessionSuite) answersWhenAsked(running *Session, recorder *orderedRecorder) {
+// until the turn is recorded as finished, before the caller opens it. The result says whether the
+// session reached that point, so a row cannot pass with the hook never called.
+func (s *SessionSuite) answersWhenAsked(running *Session, recorder *orderedRecorder) *bool {
+	answered := new(bool)
 	running.afterAsk = func(string) {
 		s.gated.answers(1)
 		s.eventually(func() bool { return len(completedTurns(recorder)) > 0 }, "the turn should finish before its caller opens it")
+		*answered = true
 	}
+	return answered
 }
 
 func (s *SessionSuite) TestAQuestionTheModelRefusedLeavesNoClaimForTheAgentsNextTurn() {
@@ -454,9 +458,10 @@ func (s *SessionSuite) TestAFollowUpAnsweredBeforeItsCallerOpenedItIsOneRow() {
 	recorder := newOrderedRecorder(false)
 	s.manager.records = recorder
 	running := s.textSession(true)
-	s.answersWhenAsked(running, recorder)
+	answered := s.answersWhenAsked(running, recorder)
 
 	s.Require().NoError(running.FollowUp(s.ctx, "follow-1", "Remind them to stretch", nil))
+	s.True(*answered, "the agent should have answered before the follow-up was opened")
 
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
@@ -470,10 +475,11 @@ func (s *SessionSuite) TestAQuestionWithoutChatAnsweredBeforeItsCallerOpenedItIs
 	recorder := newOrderedRecorder(false)
 	s.manager.records = recorder
 	running := s.textSession(false)
-	s.answersWhenAsked(running, recorder)
+	answered := s.answersWhenAsked(running, recorder)
 
 	responseID, err := running.Respond(s.ctx, "First question", nil, options.LLM{})
 	s.Require().NoError(err)
+	s.True(*answered, "the agent should have answered before the question was opened")
 
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
