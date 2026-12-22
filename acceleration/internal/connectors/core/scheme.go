@@ -354,10 +354,11 @@ type HostsLogged interface {
 	LoggedWithHostsOnly()
 }
 
-// LoggedError is err as a log line has it: with why its endpoint was refused, when one was, and
-// that endpoint kept to its scheme and host. An error with text written for the log (LoggedText)
-// is logged as that text alone, since its message can quote what a caller or a provider sent.
-// An error that wraps a HostsLogged is logged with every URL kept to its scheme and host, or "<url>".
+// LoggedError is err as a log line has it: with why an EndpointError was refused, when one was,
+// and its endpoint kept to its scheme and host (capped at 200 bytes) or "<url>". An error with
+// text written for the log (LoggedText) is logged as that text alone, since its message can quote
+// what a caller or a provider sent. An error that wraps a HostsLogged is logged with every URL
+// kept to its scheme and host, or "<url>".
 func LoggedError(err error) string {
 	if isNilValue(err) {
 		return ""
