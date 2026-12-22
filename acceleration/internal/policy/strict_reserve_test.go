@@ -3,22 +3,35 @@
 package policy
 
 import (
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/rueidis"
+	"github.com/redis/rueidis/rueidishook"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// unfundedPair is two routers sharing holds through one Redis, for an organization whose only
-// credit is balance of trial credit, which each has read.
-func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a, b *reading) {
+// unfundedPair is two routers sharing holds through Redis, each through a proxy of its own, for
+// an organization whose only credit is balance of trial credit, which each has read.
+func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a, b *reading, proxyA *redisProxy) {
 	s.usage().Trial(s.T(), s.org, balance)
-	_, redisA := s.redis()
+	proxyA, redisA := s.redis()
 	_, redisB := s.redis()
-	return s.sharer(redisA, change...), s.sharer(redisB, change...)
+	return s.sharer(redisA, change...), s.sharer(redisB, change...), proxyA
 }
 
-// race has each router try to reserve units of unit at once, all starting together, and says
-// how many were admitted.
+// manualFlush has holds written to the shared Redis only by a test's own flushPass, so a test
+// knows what reached Redis through the reservation alone.
+func manualFlush(settings *Settings) { settings.FlushEvery = time.Hour }
+
+// race has each router try to reserve units of unit, all starting together, and says how many
+// were admitted.
 func (s *PolicySuite) race(routers []*reading, units int, unit int64) int64 {
 	var admitted atomic.Int64
 	start := make(chan struct{})
@@ -38,9 +51,307 @@ func (s *PolicySuite) race(routers []*reading, units int, unit int64) int64 {
 	return admitted.Load()
 }
 
+// sharedField is what the organization's shared hash holds for one router's hold of id: its
+// micros, or "" when it holds nothing.
+func (s *PolicySuite) sharedField(enforcer *Enforcer, id uuid.UUID) string {
+	client := s.direct()
+	hash := HoldKey(usage.SubjectRef{OrganizationID: s.org, Subject: usage.SubjectOrganization})
+	value, err := client.Do(s.ctx, client.B().Hget().Key(hash).Field(id.String()+":"+enforcer.money.instance).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return ""
+	}
+	s.Require().NoError(err)
+	micros, _, _ := strings.Cut(value, ":")
+	return micros
+}
+
+// checking is whether the shared Redis is checking a reservation of id.
+func checking(enforcer *Enforcer, id uuid.UUID) bool {
+	enforcer.money.mu.Lock()
+	defer enforcer.money.mu.Unlock()
+	return enforcer.money.checking[id] > 0
+}
+
 func (s *PolicySuite) TestTwoRoutersRacingNeverReserveMoreThanTheBalance() {
 	const unit, units = 100_000, 10
-	a, b := s.unfundedPair(units * unit)
+	a, b, _ := s.unfundedPair(units * unit)
 
 	s.EqualValues(units, s.race([]*reading{a, b}, units, unit), "the balance covers ten units, wherever they are asked")
+	s.EqualValues(units*unit, pending(a.Enforcer, s.org)+pending(b.Enforcer, s.org), "and the routers hold the ten")
+}
+
+func (s *PolicySuite) TestAnUnfundedReservationIsInRedisWhenItIsAdmitted() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	id := newID()
+
+	s.Require().NoError(a.Reserve(s.owner(), id, 600_000, time.Minute))
+
+	s.Equal("600000", s.sharedField(a.Enforcer, id), "written by the reservation, with no flush")
+	s.ErrorIs(b.Reserve(s.owner(), newID(), 400_001, time.Minute), ErrNoCredits, "so the other router counts it at once")
+	s.NoError(b.Reserve(s.owner(), newID(), 400_000, time.Minute), "an estimate equal to what is left is admitted")
+	s.EqualValues(400_000, pending(b.Enforcer, s.org))
+}
+
+func (s *PolicySuite) TestARenewalIsNotRefusedForItsOwnAmountAndARefusedOneKeepsTheFirst() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute))
+
+	s.NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute), "its own first reservation is no reason to refuse it")
+	s.NoError(b.Reserve(s.owner(), newID(), 200_000, time.Minute), "the other router takes what is left")
+	refused := a.Reserve(s.owner(), lease, 900_000, time.Minute)
+
+	s.ErrorIs(refused, ErrNoCredits, "the other router's 0.20 leaves 0.80")
+	s.False(Transient(refused))
+	s.EqualValues(800_000, pending(a.Enforcer, s.org), "a refused renewal keeps the first until it expires")
+	s.Equal("800000", s.sharedField(a.Enforcer, lease), "and so does Redis")
+	a.money.flushPass(s.ctx)
+	s.Equal("800000", s.sharedField(a.Enforcer, lease), "the flush writes what this router holds")
+	s.consistent(a.Enforcer, s.org)
+}
+
+func (s *PolicySuite) TestTheSameWorkOnTwoRoutersCountsOnceForEach() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	work := newID()
+	s.Require().NoError(a.Reserve(s.owner(), work, 600_000, time.Minute))
+
+	s.NoError(b.Reserve(s.owner(), work, 600_000, time.Minute), "a double submit is answered as a renewal is")
+	s.ErrorIs(b.Reserve(s.owner(), newID(), 1, time.Minute), ErrNoCredits, "other work counts both routers' holds")
+}
+
+func (s *PolicySuite) TestAnotherRouterSeesTheEstimateUntilTheSettledCostIsFlushed() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	id := newID()
+	s.Require().NoError(a.Reserve(s.owner(), id, 500_000, time.Minute))
+
+	a.Settle(s.owner(), id, 200_000)
+
+	s.ErrorIs(b.Reserve(s.owner(), newID(), 800_000, time.Minute), ErrNoCredits, "the estimate is in Redis until the flush")
+	a.money.flushPass(s.ctx)
+	s.Equal("200000", s.sharedField(a.Enforcer, id))
+	s.NoError(b.Reserve(s.owner(), newID(), 800_000, time.Minute), "the cost once it is")
+}
+
+func (s *PolicySuite) TestAReleasedReservationLeavesRedisWithTheNextFlush() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	id := newID()
+	s.Require().NoError(a.Reserve(s.owner(), id, 600_000, time.Minute))
+
+	a.Release(id)
+
+	s.Equal("600000", s.sharedField(a.Enforcer, id), "until the flush")
+	a.money.flushPass(s.ctx)
+	s.Empty(s.sharedField(a.Enforcer, id), "no reservation is left behind in Redis")
+	s.NoError(b.Reserve(s.owner(), newID(), 1_000_000, time.Minute))
+}
+
+func (s *PolicySuite) TestTheHoldsOfARouterThatStoppedExpireByRedisClock() {
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	// Long enough for the other router's first try to come before it, however slow the machine.
+	const ttl = time.Second
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 600_000, ttl))
+	reserved := time.Now()
+	proxyA.stop()
+
+	s.ErrorIs(b.Reserve(s.owner(), newID(), 600_000, time.Minute), ErrNoCredits)
+	var admitted time.Time
+	s.eventually(func() bool {
+		if b.Reserve(s.owner(), newID(), 600_000, time.Minute) != nil {
+			return false
+		}
+		admitted = time.Now()
+		return true
+	}, 3*ttl, 20*time.Millisecond, "the stopped router's hold expires in Redis")
+	s.GreaterOrEqual(admitted.Sub(reserved), ttl-100*time.Millisecond, "at its ttl, not before")
+}
+
+func (s *PolicySuite) TestAReservationRedisCannotCheckIsRefusedAsUnchecked() {
+	a, _, proxyA := s.unfundedPair(1_000_000)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 300_000, time.Minute))
+	proxyA.stop()
+
+	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
+	renewal := a.Reserve(s.owner(), lease, 300_000, time.Minute)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable, "refused at once, not once a hold waited FlushMaxLag")
+	s.True(Transient(refused), "worth a retry")
+	s.Equal("spend_check_unavailable", Code(refused))
+	s.Equal("the router cannot check the spend now: try again later", refused.Error())
+	s.ErrorIs(renewal, ErrSpendCheckUnavailable, "a renewal too")
+	s.EqualValues(300_000, pending(a.Enforcer, s.org), "the refused renewal keeps the first, and the refusal holds nothing")
+	s.Contains(a.logs.String(), "could not check a reservation against the other routers' holds")
+	s.consistent(a.Enforcer, s.org)
+}
+
+func (s *PolicySuite) TestAReservationRedisAnswersLateIsRefusedAndTheFlushDeletesItsWrite() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	id := newID()
+	proxyA.held.Store(true)
+
+	started := time.Now()
+	refused := a.Reserve(s.owner(), id, 600_000, time.Minute)
+	answered := time.Since(started)
+	proxyA.held.Store(false)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.GreaterOrEqual(answered, reserveTimeout, "it waits its bound")
+	s.Less(answered, 2*time.Second, "and no longer")
+	s.Zero(pending(a.Enforcer, s.org), "the refusal holds nothing here")
+	s.eventually(func() bool { return s.sharedField(a.Enforcer, id) == "600000" }, 2*time.Second, 5*time.Millisecond,
+		"the late reply wrote it")
+	a.money.flushPass(s.ctx)
+	s.Empty(s.sharedField(a.Enforcer, id), "the flush deletes what the late reply wrote")
+}
+
+func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
+	// A pass takes the first amount, and its write reaches Redis only after the renewal is asked.
+	plans, taken := a.money.planFlush(time.Now())
+	renewed := make(chan error, 1)
+	go func() { renewed <- a.Reserve(s.owner(), lease, 900_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	s.Empty(renewed, "the renewal waits for the pass")
+
+	execs := make([]rueidis.LuaExec, 0, len(plans))
+	for key, plan := range plans {
+		execs = append(execs, rueidis.LuaExec{Keys: []string{key}, Args: append([]string{a.money.instance}, plan.args...)})
+	}
+	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
+		s.Require().NoError(result.Error())
+	}
+	answers := map[string]int64{}
+	for key := range plans {
+		answers[key] = 0
+	}
+	a.money.landFlush(plans, taken, answers, nil)
+
+	s.NoError(<-renewed)
+	s.Equal("900000", s.sharedField(a.Enforcer, lease), "the renewal is written after the older amount")
+}
+
+func (s *PolicySuite) TestNoFlushTakesAHoldWhileRedisChecksIt() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	id := newID()
+	proxyA.held.Store(true)
+	reserved := make(chan error, 1)
+	go func() { reserved <- a.Reserve(s.owner(), id, 600_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, id) }, time.Second, time.Millisecond)
+	a.Release(id)
+
+	plans, taken := a.money.planFlush(time.Now())
+	failed := map[string]bool{}
+	for key := range plans {
+		failed[key] = true
+	}
+	a.money.landFlush(plans, taken, nil, failed)
+	proxyA.held.Store(false)
+
+	s.NotContains(taken, id, "a flush taken now could land before the script's write")
+	s.NoError(<-reserved, "the script admitted it before it heard of the release")
+	s.Equal("600000", s.sharedField(a.Enforcer, id))
+	a.money.flushPass(s.ctx)
+	s.Empty(s.sharedField(a.Enforcer, id), "the release reaches Redis after the script")
+	s.Zero(pending(a.Enforcer, s.org))
+}
+
+func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
+	client := s.direct()
+	key := holdPrefix + ":{script-" + newID().String() + "}:organization"
+	s.T().Cleanup(func() { _ = client.Do(s.ctx, client.B().Del().Key(key).Build()).Error() })
+	holds := func(router string, args ...string) {
+		s.Require().NoError(holdsScript.Exec(s.ctx, client, []string{key}, append([]string{router}, args...)).Error())
+	}
+	reserve := func(id, micros string, room int64) []int64 {
+		answered, err := reserveScript.Exec(s.ctx, client, []string{key},
+			[]string{"a", id, micros + ":60000", strconv.FormatInt(room, 10)}).AsIntSlice()
+		s.Require().NoError(err)
+		return answered
+	}
+	holds("b", "u1", "300:60000", "fold", "200:60000", "gone", "5000:1")
+	holds("c", "u2", "100:60000")
+	holds("a", "mine", "7000:60000")
+	time.Sleep(5 * time.Millisecond)
+
+	s.Equal([]int64{0, 600}, reserve("new", "401", 1_000), "the other routers' 600 leave 400; this router's own field is its room's")
+	s.Equal([]int64{1, 600}, reserve("new", "400", 1_000), "an estimate equal to what is left is written")
+	s.Equal([]int64{1, 300}, reserve("u1", "700", 1_000), "another router's hold of the same id is not counted")
+	values, err := holdsScript.Exec(s.ctx, client, []string{key}, []string{"b"}).AsIntSlice()
+	s.Require().NoError(err)
+	s.Equal([]int64{100 + 7_000 + 400 + 700, 6}, values, "a router on the flush alone reads what the script wrote, and the expired field is gone")
+}
+
+func (s *PolicySuite) TestAFundedReservationNeverAsksRedis() {
+	_, redis := s.redis()
+	counted := &roundTrips{}
+	s.usage().Credit(s.T(), s.org, 1_000_000)
+	enforcer := s.sharer(rueidishook.WithHook(redis, counted), manualFlush)
+	before := counted.sent.Load()
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 900_000, time.Minute))
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 900_000, time.Minute), "a funded account may overshoot on its last unit")
+
+	s.Zero(counted.sent.Load()-before, "answered from memory")
+}
+
+func (s *PolicySuite) TestAnUnfundedReservationInShadowIsAnsweredFromMemory() {
+	a, b, _ := s.unfundedPair(1_000_000, func(settings *Settings) { settings.Mode = config.LimitsShadow })
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	s.eventually(func() bool { return remoteHeld(b.Enforcer, s.org) == 600_000 }, 2*time.Second, 5*time.Millisecond)
+
+	s.NoError(b.Reserve(s.owner(), newID(), 500_000, time.Minute), "logged, not refused")
+
+	s.EqualValues(500_000, pending(b.Enforcer, s.org), "and held")
+	s.Contains(b.logs.String(), "would refuse")
+	s.Contains(b.logs.String(), "reason=no_credit", "counting what the other router last flushed")
+}
+
+func (s *PolicySuite) TestAnUnfundedReservationWithLimitsOffHoldsNothing() {
+	s.usage().Trial(s.T(), s.org, 1_000_000)
+	proxy, redis := s.redis()
+	enforcer := s.billed(sharing(redis), func(settings *Settings) { settings.Mode = config.LimitsOff })
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	proxy.held.Store(true)
+	defer proxy.held.Store(false)
+
+	started := time.Now()
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute))
+
+	s.Less(time.Since(started), 100*time.Millisecond)
+	s.Zero(pending(enforcer.Enforcer, s.org))
+}
+
+func (s *PolicySuite) TestAnUnreadUnfundedReservationIsAnsweredFromMemory() {
+	s.usage().Trial(s.T(), s.org, 1_000_000)
+	proxy, redis := s.redis()
+	enforcer := s.billed(sharing(redis), manualFlush)
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
+	enforcer.front.standingsDown.Store(true)
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	proxy.held.Store(true)
+	defer proxy.held.Store(false)
+
+	started := time.Now()
+	err := enforcer.Reserve(s.owner(), newID(), 2_000_000, time.Minute)
+
+	s.NoError(err, "no standing yet, so no balance to check")
+	s.Less(time.Since(started), 100*time.Millisecond)
+	s.EqualValues(2_000_000, pending(enforcer.Enforcer, s.org))
+}
+
+func (s *PolicySuite) TestTheRequestCostCapRefusesAnUnfundedReservationWithoutRedis() {
+	s.usage().SetLimits(s.T(), s.org, usage.Limits{MaxRequestCostMicros: new(int64(500_000))})
+	a, _, proxyA := s.unfundedPair(1_000_000)
+	proxyA.held.Store(true)
+	defer proxyA.held.Store(false)
+
+	started := time.Now()
+	err := a.Reserve(s.owner(), newID(), 500_001, time.Minute)
+
+	s.ErrorIs(err, ErrSystemLimit)
+	s.Less(time.Since(started), 100*time.Millisecond)
+	s.Zero(pending(a.Enforcer, s.org))
 }
