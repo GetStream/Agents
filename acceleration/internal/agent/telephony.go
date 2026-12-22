@@ -1524,7 +1524,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
 	}
-	if err := a.Finish(finishCtx); err != nil {
+	// Finish can return nil because the interruption made the agent quiet, so ctx is checked too.
+	if err := cmp.Or(a.Finish(finishCtx), ctx.Err()); err != nil {
 		a.mu.Lock()
 		if a.speakingTurn == turnID {
 			a.nativeAwaiting = false
