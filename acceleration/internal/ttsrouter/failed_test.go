@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -451,6 +453,7 @@ func (s *TTSRouterSuite) TestTextAfterABargeInDoesNotJoinASentenceThatWasSplitOf
 	s.Require().NoError(voice.Interrupt())
 	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 500})
 	voice.say("u1", "more")
+	s.Contains(slices.Collect(maps.Values(voice.gate.reserved)), int64(200), "it has a hold of its own")
 	voice.ends(provider, tts.SynthesisComplete{Characters: 3, Interrupted: true,
 		Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
 	voice.ends(provider, tts.SynthesisComplete{Characters: 4, AudioDurationMs: 400})
