@@ -119,7 +119,7 @@ func (s *ChatLoginsSuite) TestAConfirmationAfterTheConsentExpiredIsRefused() {
 	s.Equal(ConnectionStatus(store.ConnectionPending), s.connectionOf(s.client, asked["connection_id"].(string)).Status)
 }
 
-// The controls below end as base 4c3fae089 ends them: the existing tests' answers, with the setting on.
+// The controls below expect what the existing tests of the same consents expect, now with the setting on.
 
 func (s *ChatLoginsSuite) TestWithConfirmationOnAChatLoginReturningToAnHTTPSPageConnectsAtTheCallback() {
 	s.confirmingConsents(true)

@@ -118,8 +118,8 @@ const (
 // answer, as store.ErrNoAuthorizationAttempt is one error, so a probe learns nothing.
 var errNoAttempt = invalidRequest("the consent does not exist, expired or ended: start a new consent")
 
-// errNoConsentToConfirm is the one answer for a confirm_consent that confirms nothing: a consent that is unknown,
-// expired or confirmed already, a wrong confirmation_code, or a caller who is not the user of the session.
+// errNoConsentToConfirm answers every confirm_consent that confirms nothing, so a caller cannot tell a wrong code
+// from a consent of another user.
 var errNoConsentToConfirm = invalidRequest("no consent waits for this confirmation: check authorization_id and confirmation_code")
 
 // errAttemptKeyUnavailable is the answer when an attempt could not be opened because the app's
@@ -360,9 +360,9 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 	}
 }
 
-// confirmer is the user who confirms a consent of request before its grant is stored, or "" when the callback
-// stores it. A native app or a CLI's local page gets the browser back with no origin to check, so the app policy
-// can ask for the session's own client to confirm the consent.
+// confirmer is the user who must confirm the consent that request begins, or "" when the callback stores the grant
+// at once. A native app or a CLI's local page gets the browser back with no origin to check, so the app policy can
+// ask the session's own client to confirm.
 func (c consents) confirmer(ctx context.Context, request session.ConsentRequest) (string, error) {
 	if !returnsToNativeApp(request.ReturnURL) && !returnsOverHTTP(request.ReturnURL) {
 		return "", nil
@@ -1083,8 +1083,8 @@ func (s *Server) consentEnded(ctx context.Context, row store.ConnectorAuthorizat
 	}
 }
 
-// confirmConsent stores the grant that a consent holds for its user, once by is that user with the right code,
-// and returns the connection and how the consent ended. The session that asked for the consent carries on as
+// confirmConsent stores the grant that a consent holds when by is the user it waits for and code is right. It
+// returns the connection and how the consent ended, and the session that asked for the consent carries on as
 // after a callback.
 func (s *Server) confirmConsent(ctx context.Context, by session.Owner, authorizationID, code string) (string, string, error) {
 	if s.store == nil || s.connectorSecrets == nil || s.credentials == nil {
@@ -1180,7 +1180,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Error("could not resolve a connection's manifest for its consent", "connection", row.ConnectionID, "error", err)
 		return consentFailed
 	}
-	// A held grant passed the hook at its callback, and its query is gone.
+	// The hook ran at the callback of a held grant, and the router does not keep that callback's query.
 	if sealed.Held == nil {
 		if err := s.beforeComplete(ctx, manifest, query); err != nil {
 			s.logger.Info("a before_complete hook refused a consent", "connection", row.ConnectionID, "error", err)
