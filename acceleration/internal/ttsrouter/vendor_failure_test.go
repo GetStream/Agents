@@ -2,9 +2,12 @@ package ttsrouter
 
 import (
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -21,24 +24,28 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/speechify"
 )
 
-// vendor is how one provider that speaks over a socket is opened on a local server, and what
-// that server says.
+// vendor describes one provider that speaks over a socket: how to open it on a local server, and
+// the frames that server sends.
 type vendor struct {
 	open func(url string) (tts.TTS, error)
 	// ready answers the first frame of a connection, for a provider that waits for it.
 	ready string
-	// audio is a frame of this sound for an utterance. Without it the sound is sent as it is.
+	// audio wraps sound in a frame for utterance id. When it is nil, the sound is sent as a binary message.
 	audio func(id, sound string) string
-	// refusal is the frame that refuses the key once the connection is open, and refusedCode
-	// is what the row of an utterance it ended says.
+	// refusal is the frame that refuses the key on an open connection, and refusedCode is the error
+	// code on the row of an utterance that the refusal ended.
 	refusal, refusedCode string
 	// unnamed is an error frame that names no utterance and leaves the connection open.
 	unnamed string
 	// named is an error frame that ends "u1" on a connection that goes on.
 	named string
+	// finished is the frame that ends "u1" the normal way.
+	finished string
+	// undecodable is a chunk of "u1" whose audio cannot be decoded.
+	undecodable string
 }
 
-// What ElevenLabs says on both of its sockets just before it closes the connection.
+// ElevenLabs sends these frames on both of its sockets just before it closes the connection.
 const (
 	elevenLabsRefusedKey = `{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`
 	elevenLabsOutOfQuota = `{"message":"Out of credits.","error":"quota_exceeded","code":1008}`
@@ -53,6 +60,8 @@ var elevenLabsVendor = vendor{
 	refusedCode: "server",
 	unnamed:     `{"message":"Invalid message.","error":"invalid_message"}`,
 	named:       `{"contextId":"u1","error":"Invalid text."}`,
+	finished:    `{"contextId":"u1","isFinal":true}`,
+	undecodable: `{"contextId":"u1","audio":"%"}`,
 }
 
 var dialogueVendor = vendor{
@@ -62,6 +71,7 @@ var dialogueVendor = vendor{
 	audio:       func(_, sound string) string { return `{"audio":"` + sound + `"}` },
 	refusal:     elevenLabsRefusedKey,
 	refusedCode: "provider_fatal",
+	finished:    `{"is_final_audio_for_turn":true}`,
 }
 
 var inworldVendor = vendor{
@@ -75,6 +85,8 @@ var inworldVendor = vendor{
 	refusedCode: "server",
 	unnamed:     `{"error":{"code":3,"message":"Invalid context","details":[]}}`,
 	named:       `{"result":{"contextId":"u1","status":{"code":3,"message":"Invalid text"}}}`,
+	finished:    `{"result":{"contextId":"u1","contextClosed":{}}}`,
+	undecodable: `{"result":{"contextId":"u1","audioChunk":{"audioContent":"%"}}}`,
 }
 
 var cartesiaVendor = vendor{
@@ -84,24 +96,28 @@ var cartesiaVendor = vendor{
 	audio: func(id, sound string) string {
 		return `{"type":"chunk","context_id":"` + id + `","data":"` + sound + `"}`
 	},
-	unnamed: `{"type":"error","message":"Invalid message."}`,
-	named:   `{"type":"error","context_id":"u1","message":"Invalid text."}`,
+	unnamed:     `{"type":"error","message":"Invalid message."}`,
+	named:       `{"type":"error","context_id":"u1","message":"Invalid text."}`,
+	finished:    `{"type":"done","context_id":"u1"}`,
+	undecodable: `{"type":"chunk","context_id":"u1","data":"%"}`,
 }
 
 var breezeVendor = vendor{
 	open: func(url string) (tts.TTS, error) {
 		return breeze.New(breeze.Options{APIKey: "test-key", URL: url, DrainTimeout: 50 * time.Millisecond})
 	},
-	ready: `{"type":"ready"}`,
-	named: `{"type":"error","id":"u1","error":"Invalid text."}`,
+	ready:    `{"type":"ready"}`,
+	named:    `{"type":"error","id":"u1","error":"Invalid text."}`,
+	finished: `{"type":"final","id":"u1"}`,
 }
 
 var s2proVendor = vendor{
 	open: func(url string) (tts.TTS, error) {
 		return s2pro.New(s2pro.Options{APIKey: "test-key", URL: url, DrainTimeout: 50 * time.Millisecond})
 	},
-	ready: `{"type":"ready"}`,
-	named: `{"type":"error","id":"u1","error":"Invalid text."}`,
+	ready:    `{"type":"ready"}`,
+	named:    `{"type":"error","id":"u1","error":"Invalid text."}`,
+	finished: `{"type":"final","id":"u1"}`,
 }
 
 // vendorCall is a billed voice over a real adapter, and the vendor's side of its connection.
@@ -321,6 +337,63 @@ func (s *TTSRouterSuite) TestS2ProClosingCleanlyIsCharged() {
 	s.closedCleanly(s2proVendor)
 }
 
+// finishedSilently: the vendor ends the utterance the normal way and never sent audio for it.
+func (s *TTSRouterSuite) finishedSilently(vendor vendor) {
+	call := s.call(vendor)
+	call.say("u1", "hello")
+	call.vendorSays(vendor.finished)
+	next[tts.SynthesisComplete](call)
+
+	s.charged(call.synthesis("u1"), "u1", "", 5)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsFinishingWithNoAudioIsCharged() {
+	s.finishedSilently(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsDialogueFinishingWithNoAudioIsCharged() {
+	s.finishedSilently(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestInworldFinishingWithNoAudioIsCharged() {
+	s.finishedSilently(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestCartesiaFinishingWithNoAudioIsCharged() {
+	s.finishedSilently(cartesiaVendor)
+}
+
+func (s *TTSRouterSuite) TestBreezeFinishingWithNoAudioIsCharged() {
+	s.finishedSilently(breezeVendor)
+}
+
+func (s *TTSRouterSuite) TestS2ProFinishingWithNoAudioIsCharged() {
+	s.finishedSilently(s2proVendor)
+}
+
+// undecodable: the vendor sends a chunk that cannot be decoded, which does not end the utterance.
+func (s *TTSRouterSuite) undecodable(vendor vendor) {
+	call := s.call(vendor)
+	call.say("u1", "hello")
+	call.vendorSays(vendor.undecodable)
+	call.vendorSays(vendor.finished)
+	next[tts.SynthesisComplete](call)
+
+	s.charged(call.synthesis("u1"), "u1", "audio", 5)
+}
+
+func (s *TTSRouterSuite) TestAChunkOfElevenLabsThatCannotBeDecodedIsCharged() {
+	s.undecodable(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestAChunkOfInworldThatCannotBeDecodedIsCharged() {
+	s.undecodable(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestAChunkOfCartesiaThatCannotBeDecodedIsCharged() {
+	s.undecodable(cartesiaVendor)
+}
+
 // hungUp: the caller leaves before any audio, on a connection that works.
 func (s *TTSRouterSuite) hungUp(vendor vendor) {
 	call := s.call(vendor)
@@ -348,20 +421,23 @@ func (s *TTSRouterSuite) hungUpWhileATextIsStuck(vendor vendor) {
 	call.say("u1", "hello")
 	sent := make(chan error, 1)
 	go func() {
-		sent <- call.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 8<<20), Final: true})
+		sent <- call.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 16<<20), Final: true})
 	}()
-	// Nothing shows that the write is stuck. A write that starts just after the close began has no
-	// deadline, so the vendor goes away in the end.
-	time.Sleep(100 * time.Millisecond)
+	// What was said before is far shorter, so by then the vendor has read the start of this text.
+	_, err := io.ReadFull(call.conn.NetConn(), make([]byte, 64<<10))
+	s.Require().NoError(err)
+	// The rest of the text can be written with no deadline after the close began, so the timer below
+	// closes the vendor's side to end that write.
 	defer time.AfterFunc(2*time.Second, func() { _ = call.conn.NetConn().Close() }).Stop()
 
-	s.charged(call.synthesis("u1"), "u1", "", 5)
+	s.Require().NoError(call.Close())
 	select {
 	case err := <-sent:
 		s.Error(err)
 	case <-time.After(5 * time.Second):
 		s.FailNow("the text is still being written")
 	}
+	s.charged(call.synthesis("u1"), "u1", "", 5)
 }
 
 func (s *TTSRouterSuite) TestHangingUpWhileATextToElevenLabsIsStuckIsCharged() {
@@ -429,42 +505,44 @@ func (s *TTSRouterSuite) TestInterruptingBreezeIsCharged() { s.interrupted(breez
 
 func (s *TTSRouterSuite) TestInterruptingS2ProIsCharged() { s.interrupted(s2proVendor) }
 
-// unwritable: a write to the connection fails, and nothing said on it before is ever heard.
-func (s *TTSRouterSuite) unwritable(vendor vendor, code string) {
+// unwritable: a write to the connection fails, which does not say why, and nothing said on it
+// before is ever heard.
+func (s *TTSRouterSuite) unwritable(vendor vendor) {
 	call := s.call(vendor)
 	call.say("u1", "hello")
 	call.writesFail()
-	// Whether this one is sent again on a new connection is up to the adapter.
+	// The adapter may or may not send u2 again on a new connection.
 	_ = call.Synthesize(tts.Request{ID: "u2", Text: "bye", Final: true})
 
-	s.free(call.synthesis("u1"), "u1", code)
+	s.charged(call.synthesis("u1"), "u1", "", 5)
 }
 
-func (s *TTSRouterSuite) TestAFailedWriteToElevenLabsIsNotCharged() {
-	s.unwritable(elevenLabsVendor, "provider_fatal")
+func (s *TTSRouterSuite) TestAFailedWriteToElevenLabsIsCharged() {
+	s.unwritable(elevenLabsVendor)
 }
 
-func (s *TTSRouterSuite) TestAFailedWriteToElevenLabsDialogueIsNotCharged() {
-	s.unwritable(dialogueVendor, "write")
+func (s *TTSRouterSuite) TestAFailedWriteToElevenLabsDialogueIsCharged() {
+	s.unwritable(dialogueVendor)
 }
 
-func (s *TTSRouterSuite) TestAFailedWriteToInworldIsNotCharged() {
-	s.unwritable(inworldVendor, "write")
+func (s *TTSRouterSuite) TestAFailedWriteToInworldIsCharged() {
+	s.unwritable(inworldVendor)
 }
 
-func (s *TTSRouterSuite) TestAFailedWriteToCartesiaIsNotCharged() {
-	s.unwritable(cartesiaVendor, "write")
+func (s *TTSRouterSuite) TestAFailedWriteToCartesiaIsCharged() {
+	s.unwritable(cartesiaVendor)
 }
 
-func (s *TTSRouterSuite) TestAFailedWriteToBreezeIsNotCharged() {
-	s.unwritable(breezeVendor, "write")
+func (s *TTSRouterSuite) TestAFailedWriteToBreezeIsCharged() {
+	s.unwritable(breezeVendor)
 }
 
-func (s *TTSRouterSuite) TestAFailedWriteToS2ProIsNotCharged() {
-	s.unwritable(s2proVendor, "write")
+func (s *TTSRouterSuite) TestAFailedWriteToS2ProIsCharged() {
+	s.unwritable(s2proVendor)
 }
 
-// unwritableThenDropped: the connection drops once a write to it has failed.
+// unwritableThenDropped: the connection drops once a write to it has failed, on a voice that
+// leaves it to the read loop to settle what was said before.
 func (s *TTSRouterSuite) unwritableThenDropped(vendor vendor) {
 	call := s.call(vendor)
 	call.say("u1", "hello")
@@ -473,7 +551,7 @@ func (s *TTSRouterSuite) unwritableThenDropped(vendor vendor) {
 	s.Require().NoError(call.conn.NetConn().Close())
 	next[tts.SynthesisComplete](call)
 
-	s.free(call.synthesis("u1"), "u1", "write")
+	s.free(call.synthesis("u1"), "u1", "provider_fatal")
 }
 
 func (s *TTSRouterSuite) TestElevenLabsDialogueDroppingAfterAFailedWriteIsNotCharged() {
@@ -488,42 +566,234 @@ func (s *TTSRouterSuite) TestS2ProDroppingAfterAFailedWriteIsNotCharged() {
 	s.unwritableThenDropped(s2proVendor)
 }
 
-// interruptedAfterAFailedWrite: the caller speaks over an utterance that lost some of its text
-// to a write that failed.
+// interruptedAfterAFailedWrite: the caller speaks over an utterance once a write has failed.
 func (s *TTSRouterSuite) interruptedAfterAFailedWrite(vendor vendor) {
 	call := s.call(vendor)
 	s.Require().NoError(call.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
 	call.writesFail()
-	s.Error(call.Synthesize(tts.Request{ID: "u2", Text: "bye"}))
-	// Breeze and S2 Pro have a cancel frame to write, which fails too.
+	// Most voices have a cancel frame to write, which fails.
 	_ = call.Interrupt()
 	next[tts.SynthesisComplete](call)
 
-	s.free(call.synthesis("u1"), "u1", "write")
+	s.charged(call.synthesis("u1"), "u1", "", 5)
 }
 
-func (s *TTSRouterSuite) TestInterruptingElevenLabsDialogueAfterAFailedWriteIsNotCharged() {
+func (s *TTSRouterSuite) TestInterruptingElevenLabsAfterAFailedWriteIsCharged() {
+	s.interruptedAfterAFailedWrite(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestInterruptingElevenLabsDialogueAfterAFailedWriteIsCharged() {
 	s.interruptedAfterAFailedWrite(dialogueVendor)
 }
 
-func (s *TTSRouterSuite) TestInterruptingBreezeAfterAFailedWriteIsNotCharged() {
+func (s *TTSRouterSuite) TestInterruptingInworldAfterAFailedWriteIsCharged() {
+	s.interruptedAfterAFailedWrite(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestInterruptingCartesiaAfterAFailedWriteIsCharged() {
+	s.interruptedAfterAFailedWrite(cartesiaVendor)
+}
+
+func (s *TTSRouterSuite) TestInterruptingBreezeAfterAFailedWriteIsCharged() {
 	s.interruptedAfterAFailedWrite(breezeVendor)
 }
 
-func (s *TTSRouterSuite) TestInterruptingS2ProAfterAFailedWriteIsNotCharged() {
+func (s *TTSRouterSuite) TestInterruptingS2ProAfterAFailedWriteIsCharged() {
 	s.interruptedAfterAFailedWrite(s2proVendor)
 }
 
-func (s *TTSRouterSuite) TestInterruptingElevenLabsOverADeadConnectionIsNotCharged() {
-	call := s.call(elevenLabsVendor)
+// closedUnseen has the vendor close the connection with code, and holds the read loop so that it
+// has not reported this yet. The connection takes no more writes. Call the result to let it go on.
+func (c *vendorCall) closedUnseen(code int) (seen func()) {
+	client := c.provider.(interface{ Client() *websocket.Conn }).Client()
+	reading, release := make(chan struct{}), make(chan struct{})
+	client.SetCloseHandler(func(code int, text string) error {
+		_ = client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
+		close(reading)
+		<-release
+		return nil
+	})
+	c.vendorCloses(code)
+	c.suite.arrives(reading)
+	seen = sync.OnceFunc(func() { close(release) })
+	c.suite.T().Cleanup(seen)
+	return seen
+}
+
+// closedAsATextGoesOut: a text finds the connection closed before the read loop reports why.
+func (s *TTSRouterSuite) closedAsATextGoesOut(vendor vendor, code int) store.Request {
+	call := s.call(vendor)
 	call.say("u1", "hello")
+	seen := call.closedUnseen(code)
+	_ = call.Synthesize(tts.Request{ID: "u2", Text: "bye", Final: true})
+	seen()
+	s.Equal("u1", next[tts.SynthesisComplete](call).SynthesisID)
+	return call.synthesis("u1")
+}
+
+func (s *TTSRouterSuite) closedCleanlyAsATextGoesOut(vendor vendor) {
+	s.charged(s.closedAsATextGoesOut(vendor, websocket.CloseNormalClosure), "u1", "", 5)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsClosingCleanlyAsATextGoesOutIsCharged() {
+	s.closedCleanlyAsATextGoesOut(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsDialogueClosingCleanlyAsATextGoesOutIsCharged() {
+	s.closedCleanlyAsATextGoesOut(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestInworldClosingCleanlyAsATextGoesOutIsCharged() {
+	s.closedCleanlyAsATextGoesOut(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestCartesiaClosingCleanlyAsATextGoesOutIsCharged() {
+	s.closedCleanlyAsATextGoesOut(cartesiaVendor)
+}
+
+func (s *TTSRouterSuite) TestBreezeClosingCleanlyAsATextGoesOutIsCharged() {
+	s.closedCleanlyAsATextGoesOut(breezeVendor)
+}
+
+func (s *TTSRouterSuite) TestS2ProClosingCleanlyAsATextGoesOutIsCharged() {
+	s.closedCleanlyAsATextGoesOut(s2proVendor)
+}
+
+// These three settle what was said before as soon as they replace the connection, so nobody has
+// told them yet that the vendor failed.
+func (s *TTSRouterSuite) failedAsATextGoesOut(vendor vendor) {
+	s.charged(s.closedAsATextGoesOut(vendor, websocket.ClosePolicyViolation), "u1", "", 5)
+	s.charged(s.closedAsATextGoesOut(vendor, websocket.CloseInternalServerErr), "u1", "", 5)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsClosingWithAnErrorAsATextGoesOutIsCharged() {
+	s.failedAsATextGoesOut(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestInworldClosingWithAnErrorAsATextGoesOutIsCharged() {
+	s.failedAsATextGoesOut(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestCartesiaClosingWithAnErrorAsATextGoesOutIsCharged() {
+	s.failedAsATextGoesOut(cartesiaVendor)
+}
+
+// The other three leave it to the read loop, which reads that the vendor failed.
+func (s *TTSRouterSuite) failedAsATextIsRefused(vendor vendor) {
+	s.free(s.closedAsATextGoesOut(vendor, websocket.ClosePolicyViolation), "u1", "provider_fatal")
+	s.free(s.closedAsATextGoesOut(vendor, websocket.CloseInternalServerErr), "u1", "provider_fatal")
+}
+
+func (s *TTSRouterSuite) TestElevenLabsDialogueClosingWithAnErrorAsATextGoesOutIsNotCharged() {
+	s.failedAsATextIsRefused(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestBreezeClosingWithAnErrorAsATextGoesOutIsNotCharged() {
+	s.failedAsATextIsRefused(breezeVendor)
+}
+
+func (s *TTSRouterSuite) TestS2ProClosingWithAnErrorAsATextGoesOutIsNotCharged() {
+	s.failedAsATextIsRefused(s2proVendor)
+}
+
+// closedAsTheCallerInterrupts: a barge-in finds the connection closed before the read loop
+// reports why, and settles the utterance at once. It is charged whatever the reason is.
+func (s *TTSRouterSuite) closedAsTheCallerInterrupts(vendor vendor) {
+	for _, code := range []int{websocket.CloseNormalClosure, websocket.ClosePolicyViolation} {
+		call := s.call(vendor)
+		s.Require().NoError(call.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		seen := call.closedUnseen(code)
+		_ = call.Interrupt()
+		next[tts.SynthesisComplete](call)
+		seen()
+
+		s.charged(call.synthesis("u1"), "u1", "", 5)
+	}
+}
+
+func (s *TTSRouterSuite) TestElevenLabsClosingAsTheCallerInterruptsIsCharged() {
+	s.closedAsTheCallerInterrupts(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestElevenLabsDialogueClosingAsTheCallerInterruptsIsCharged() {
+	s.closedAsTheCallerInterrupts(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestInworldClosingAsTheCallerInterruptsIsCharged() {
+	s.closedAsTheCallerInterrupts(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestCartesiaClosingAsTheCallerInterruptsIsCharged() {
+	s.closedAsTheCallerInterrupts(cartesiaVendor)
+}
+
+func (s *TTSRouterSuite) TestBreezeClosingAsTheCallerInterruptsIsCharged() {
+	s.closedAsTheCallerInterrupts(breezeVendor)
+}
+
+func (s *TTSRouterSuite) TestS2ProClosingAsTheCallerInterruptsIsCharged() {
+	s.closedAsTheCallerInterrupts(s2proVendor)
+}
+
+// replacedInOrder: a text replaces a connection that fails writes, after the caller has heard u1.
+func (s *TTSRouterSuite) replacedInOrder(vendor vendor) {
+	call := s.call(vendor)
+	call.say("u1", "hello")
+	call.vendorSpeaks("u1")
+	next[tts.AudioChunk](call)
+	call.writesFail()
 	call.say("u2", "bye")
+
+	var order []string
+	for len(order) < 2 {
+		switch event := (<-call.Events()).(type) {
+		case tts.SynthesisComplete:
+			s.True(event.Interrupted)
+			order = append(order, "completed "+event.SynthesisID)
+		case tts.SynthesisStarted:
+			order = append(order, "started "+event.SynthesisID)
+		}
+	}
+	s.Equal([]string{"completed u1", "started u2"}, order)
+	rows := call.syntheses("u1", "u2")
+	s.charged(rows["u1"], "u1", "", 5)
+	s.EqualValues(100, rows["u1"].AudioMs)
+	s.charged(rows["u2"], "u2", "", 3)
+}
+
+func (s *TTSRouterSuite) TestAnUtteranceOfInworldOnAReplacedConnectionSettlesBeforeTheNextStarts() {
+	s.replacedInOrder(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestAnUtteranceOfCartesiaOnAReplacedConnectionSettlesBeforeTheNextStarts() {
+	s.replacedInOrder(cartesiaVendor)
+}
+
+// saidAgain: the caller speaks over u1 on a connection that fails writes, then u1 is said again.
+func (s *TTSRouterSuite) saidAgain(vendor vendor) {
+	call := s.call(vendor)
+	call.say("u1", "hello")
 	call.writesFail()
 	s.Error(call.Interrupt())
+	call.say("u1", "bye")
+	call.conn = call.accepted()
+	call.vendorSpeaks("u1")
+	next[tts.AudioChunk](call)
 
-	rows := call.syntheses("u1", "u2")
-	s.free(rows["u1"], "u1", "provider_fatal")
-	s.free(rows["u2"], "u2", "provider_fatal")
+	// The read loop can record the end of the first connection, in a row that names no utterance.
+	rows := slices.DeleteFunc(call.billed(), func(row store.Request) bool { return row.OperationID == "" })
+	s.Require().Len(rows, 2)
+	s.charged(rows[0], "u1", "", 5)
+	s.charged(rows[1], "u1", "", 3)
+	s.EqualValues(100, rows[1].AudioMs)
+}
+
+func (s *TTSRouterSuite) TestAnIDSaidAgainToInworldAfterAFailedBargeInIsHeard() {
+	s.saidAgain(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestAnIDSaidAgainToCartesiaAfterAFailedBargeInIsHeard() {
+	s.saidAgain(cartesiaVendor)
 }
 
 // failedByName: an error frame ends one utterance. Its completion carries the error too, since
@@ -563,8 +833,8 @@ func (s *TTSRouterSuite) TestAnUtteranceS2ProRefusesIsNotCharged() {
 	s.failedByName(s2proVendor)
 }
 
-// refusedThen: the vendor refuses the key while two utterances wait, and end is what happens
-// before the vendor closes the connection.
+// refusedThen: the vendor refuses the key while two utterances wait. end is what happens next: a
+// close, a barge-in, a hang-up or one more text.
 func (s *TTSRouterSuite) refusedThen(vendor vendor, end func(call *vendorCall)) {
 	call := s.call(vendor)
 	call.say("u1", "hello")
@@ -636,24 +906,72 @@ func (s *TTSRouterSuite) TestElevenLabsDialogueRunningOutOfQuotaIsNotCharged() {
 	s.refusedThen(vendor, closesCleanly)
 }
 
-func (s *TTSRouterSuite) TestARefusedKeyIsKeptOverALaterFailedWriteToElevenLabsDialogue() {
-	s.refusedThen(dialogueVendor, func(call *vendorCall) {
-		call.writesFail()
-		s.Error(call.Synthesize(tts.Request{ID: "u3", Text: "more", Final: true}))
-	})
+// aTextFindsItGone: the next text finds that the connection takes no more writes.
+func aTextFindsItGone(call *vendorCall) {
+	call.writesFail()
+	_ = call.Synthesize(tts.Request{ID: "u3", Text: "more", Final: true})
 }
 
-func (s *TTSRouterSuite) TestARefusedKeyDoesNotFailWhatElevenLabsDialogueIsAskedOnItsNextConnection() {
-	call := s.call(dialogueVendor)
-	call.say("u1", "hello")
-	call.vendorSays(dialogueVendor.refusal)
+func (s *TTSRouterSuite) TestARefusalOfElevenLabsIsKeptWhenATextFindsTheConnectionGone() {
+	s.refusedThen(elevenLabsVendor, aTextFindsItGone)
+}
+
+func (s *TTSRouterSuite) TestARefusalOfElevenLabsDialogueIsKeptWhenATextFindsTheConnectionGone() {
+	s.refusedThen(dialogueVendor, aTextFindsItGone)
+}
+
+func (s *TTSRouterSuite) TestARefusalOfInworldIsKeptWhenATextFindsTheConnectionGone() {
+	s.refusedThen(inworldVendor, aTextFindsItGone)
+}
+
+// saidAfterARefusal: the caller says more on the connection that refused the key.
+func (s *TTSRouterSuite) saidAfterARefusal(vendor vendor) {
+	call := s.call(vendor)
+	call.vendorSays(vendor.refusal)
 	next[tts.Error](call)
-	s.Require().NoError(call.Interrupt())
+	call.say("u1", "hello")
+
+	s.free(call.synthesis("u1"), "u1", vendor.refusedCode)
+}
+
+func (s *TTSRouterSuite) TestTextSentToElevenLabsAfterItRefusedTheKeyIsNotCharged() {
+	s.saidAfterARefusal(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestTextSentToElevenLabsDialogueAfterItRefusedTheKeyIsNotCharged() {
+	s.saidAfterARefusal(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestTextSentToInworldAfterItRefusedTheKeyIsNotCharged() {
+	s.saidAfterARefusal(inworldVendor)
+}
+
+// saidOnTheNextConnection: a refusal is about its own connection, not the one that replaces it.
+func (s *TTSRouterSuite) saidOnTheNextConnection(vendor vendor) {
+	call := s.call(vendor)
+	call.say("u1", "hello")
+	call.vendorSays(vendor.refusal)
+	next[tts.Error](call)
+	call.writesFail()
+	// The dialogue voice replaces its connection here, and the others when they send the text.
+	_ = call.Interrupt()
 	call.say("u2", "bye")
 
 	rows := call.syntheses("u1", "u2")
-	s.free(rows["u1"], "u1", dialogueVendor.refusedCode)
+	s.free(rows["u1"], "u1", vendor.refusedCode)
 	s.charged(rows["u2"], "u2", "", 3)
+}
+
+func (s *TTSRouterSuite) TestARefusalOfElevenLabsDoesNotFailWhatIsSaidOnTheNextConnection() {
+	s.saidOnTheNextConnection(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestARefusalOfElevenLabsDialogueDoesNotFailWhatIsSaidOnTheNextConnection() {
+	s.saidOnTheNextConnection(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestARefusalOfInworldDoesNotFailWhatIsSaidOnTheNextConnection() {
+	s.saidOnTheNextConnection(inworldVendor)
 }
 
 func (s *TTSRouterSuite) TestAnErrorOfElevenLabsDialogueIsAboutItsOldestUtteranceOnly() {
@@ -689,8 +1007,8 @@ func (s *TTSRouterSuite) TestInterruptingInworldBeforeItRefusedTheKeyIsCharged()
 	s.interruptedThenRefused(inworldVendor)
 }
 
-// unnamedErrorThen: an error frame that names no utterance ends none, so what comes after it is
-// charged as if it had not been sent.
+// unnamedErrorThen: an error frame that names no utterance ends none, so both utterances are
+// charged as if the frame never arrived.
 func (s *TTSRouterSuite) unnamedErrorThen(vendor vendor, end func(call *vendorCall)) {
 	call := s.call(vendor)
 	call.say("u1", "hello")
@@ -755,7 +1073,19 @@ func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedWhileItsFirstSentence
 	s.free(rows[1], "u1", "server")
 }
 
-func (s *TTSRouterSuite) TestInworldOutOfContextsIsNotChargedForTheOtherUtterances() {
+func (s *TTSRouterSuite) TestInworldAudioHeardAfterABadChunkAndTheFlushIsCharged() {
+	call := s.call(inworldVendor)
+	call.say("u1", "hello")
+	call.vendorSays(inworldVendor.undecodable)
+	call.vendorSays(inworldFlushed)
+	call.vendorSpeaks("u1")
+	next[tts.SynthesisComplete](call)
+	s.Equal(100.0, next[tts.AudioChunk](call).Audio.DurationMs())
+
+	s.charged(call.synthesis("u1"), "u1", "audio", 5)
+}
+
+func (s *TTSRouterSuite) TestOnlyTheUtteranceInworldRefusesAtItsContextLimitIsNotCharged() {
 	call := s.call(inworldVendor)
 	call.say("u1", "hello")
 	call.say("u2", "bye")
@@ -767,8 +1097,8 @@ func (s *TTSRouterSuite) TestInworldOutOfContextsIsNotChargedForTheOtherUtteranc
 
 	rows := call.syntheses("u1", "u2", "u3")
 	s.free(rows["u1"], "u1", "server")
-	s.free(rows["u2"], "u2", "server")
-	s.free(rows["u3"], "u3", "server")
+	s.charged(rows["u2"], "u2", "", 3)
+	s.charged(rows["u3"], "u3", "", 4)
 }
 
 // overHTTP is a voice that asks for each utterance in a request of its own, answered by handler.

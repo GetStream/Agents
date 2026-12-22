@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -274,8 +275,6 @@ type TTS struct {
 	cancelled      map[string]struct{}
 	cancelledOrder []string
 	state          connState
-	// failures is why a connection failed, until its read loop settles what was said on it.
-	failures map[*websocket.Conn]*tts.Error
 }
 
 // New validates the options and returns an unstarted provider.
@@ -327,7 +326,6 @@ func New(options Options) (*TTS, error) {
 		emitter:   tts.NewEmitter(64),
 		active:    map[string]*utterance{},
 		cancelled: map[string]struct{}{},
-		failures:  map[*websocket.Conn]*tts.Error{},
 		done:      make(chan struct{}),
 	}, nil
 }
@@ -489,6 +487,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 	// A final request with no text still has to go: an empty transcript that does not
 	// continue is how a context is closed when the last words are already sent.
+	var abandoned []*utterance
 	var retErr error
 	if request.Text != "" || request.Final {
 		current.tracker.AddText(request.Text)
@@ -506,8 +505,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			Continue:      !request.Final,
 			AddTimestamps: true,
 		}
-		err = t.sendFor(current, opened, message)
+		abandoned, err = t.sendFor(current, opened, message)
 		if err != nil {
+			current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 			if opened {
 				t.forget(current.tracker.ID, current)
 				current.announce()
@@ -517,6 +517,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	}
 	t.requestMu.Unlock()
 
+	t.emitInterrupted(abandoned, nil)
 	if retErr != nil {
 		return retErr
 	}
@@ -558,9 +559,7 @@ func (t *TTS) Interrupt() error {
 			failures = append(failures, err)
 		}
 		t.mu.Lock()
-		// The read loop of a connection that is gone settles what was being said on it.
-		live := current.conn == nil || current.conn == t.conn
-		if live && t.active[current.tracker.ID] == current {
+		if t.active[current.tracker.ID] == current {
 			delete(t.active, current.tracker.ID)
 			settled = append(settled, current)
 		}
@@ -748,11 +747,12 @@ func checkVoice(voice string) (string, error) {
 }
 
 // sendFor writes a generation frame for current, redialing on a disconnected or broken
-// socket.
-func (t *TTS) sendFor(current *utterance, opened bool, message any) error {
+// socket. When a redial succeeds, sibling utterances bound to the failed socket are returned
+// for the caller to settle after releasing writeMu and requestMu.
+func (t *TTS) sendFor(current *utterance, opened bool, message any) ([]*utterance, error) {
 	payload, err := json.Marshal(message)
 	if err != nil {
-		return stack.Wrap(err)
+		return nil, stack.Wrap(err)
 	}
 
 	t.writeMu.Lock()
@@ -762,17 +762,25 @@ func (t *TTS) sendFor(current *utterance, opened bool, message any) error {
 	conn, state := t.conn, t.state
 	t.mu.Unlock()
 	if state == connShutdown || state == connUnstarted {
-		return stack.Wrap(errors.New("not connected"))
+		return nil, stack.Wrap(errors.New("not connected"))
 	}
+	var failedConn *websocket.Conn
 	if state == connConnected && conn != nil {
-		err := conn.WriteMessage(websocket.TextMessage, payload)
-		if err == nil {
+		if err := conn.WriteMessage(websocket.TextMessage, payload); err == nil {
 			t.mu.Lock()
 			current.conn = conn
 			t.mu.Unlock()
-			return nil
+			return nil, nil
 		}
-		t.dropConn(conn, err)
+		// Close the broken socket before replacing it so its read loop exits.
+		_ = conn.Close()
+		t.mu.Lock()
+		if t.conn == conn && t.state != connShutdown {
+			t.conn = nil
+			t.state = connDisconnected
+		}
+		t.mu.Unlock()
+		failedConn = conn
 	}
 
 	// The keepalive should mean the socket is still up, but a connection can be lost for
@@ -780,14 +788,18 @@ func (t *TTS) sendFor(current *utterance, opened bool, message any) error {
 	// handshake once; not redialling costs the agent its voice for the rest of the call.
 	t.logger.Debug("reconnecting to speak")
 	if err := t.dialLocked(t.ctx, connDisconnected); err != nil {
-		return err
+		return nil, err
+	}
+	var abandoned []*utterance
+	if failedConn != nil {
+		abandoned = t.takeConn(failedConn, current)
 	}
 
 	t.mu.Lock()
 	conn = t.conn
 	t.mu.Unlock()
 	if conn == nil {
-		return stack.Wrap(errors.New("not connected"))
+		return abandoned, stack.Wrap(errors.New("not connected"))
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		// Rebind continuation onto the broken replacement socket (or forget an opening
@@ -801,30 +813,18 @@ func (t *TTS) sendFor(current *utterance, opened bool, message any) error {
 		} else {
 			current.conn = conn
 		}
+		if t.conn == conn && t.state != connShutdown {
+			t.conn = nil
+			t.state = connDisconnected
+		}
 		t.mu.Unlock()
-		t.dropConn(conn, err)
-		return stack.Wrap(err)
+		_ = conn.Close()
+		return abandoned, stack.Wrap(err)
 	}
 	t.mu.Lock()
 	current.conn = conn
 	t.mu.Unlock()
-	return nil
-}
-
-// dropConn closes a connection that refused a write, so that the next send dials another. The
-// read loop of the closed one settles what was being said on it.
-func (t *TTS) dropConn(conn *websocket.Conn, err error) {
-	_ = conn.Close()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.state == connShutdown {
-		return
-	}
-	t.conn = nil
-	t.state = connDisconnected
-	if t.failures[conn] == nil {
-		t.failures[conn] = tts.WriteFailure(ProviderName, t.options.Model, err)
-	}
+	return abandoned, nil
 }
 
 // cancelContext sends a cancel frame only if the socket owning current is still active.
@@ -846,7 +846,14 @@ func (t *TTS) cancelContext(current *utterance) error {
 		return nil
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
-		t.dropConn(conn, err)
+		// Close the broken socket so its read loop reports the disconnect.
+		_ = conn.Close()
+		t.mu.Lock()
+		if t.conn == conn && t.state != connShutdown {
+			t.conn = nil
+			t.state = connDisconnected
+		}
+		t.mu.Unlock()
 		return stack.Wrap(err)
 	}
 	return nil
@@ -877,22 +884,19 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 	t.writeMu.Lock()
 
 	t.mu.Lock()
-	if t.state == connShutdown {
+	if t.state == connShutdown || (t.conn != nil && t.conn != conn) {
 		t.mu.Unlock()
 		t.writeMu.Unlock()
+		// A socket that has already been replaced has nothing left to report: whatever
+		// was in flight on it has moved to the connection that took its place.
 		return
 	}
-	replaced := t.conn != nil && t.conn != conn
-	if !replaced {
-		t.conn = nil
-		t.state = connDisconnected
-	}
-	failure := t.failures[conn]
-	delete(t.failures, conn)
+	t.conn = nil
+	t.state = connDisconnected
 	t.mu.Unlock()
 
 	// The connection is gone, so nothing in flight on it will ever finish on its own.
-	abandoned := t.takeConn(conn)
+	abandoned := t.takeConn(conn, nil)
 	// A socket that dropped without a close frame can still accept writes into nothing,
 	// so it is closed to make the next send redial rather than speak to nobody. It is
 	// closed before the loss is reported: the emitter is buffered, so a caller that
@@ -900,17 +904,9 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 	_ = conn.Close()
 	t.writeMu.Unlock()
 
-	lost := tts.ReadFailure(ProviderName, t.options.Model, err)
-	if failure == nil {
-		failure = lost
-	}
-	t.emitInterrupted(abandoned, failure)
-	// A socket that has already been replaced has nothing left to report.
-	if replaced {
-		return
-	}
+	t.emitInterrupted(abandoned, tts.ReadFailure(ProviderName, t.options.Model, err))
 
-	if lost == nil {
+	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		t.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    t.options.Model,
@@ -922,7 +918,13 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 		goroutine.Go(t.call, t.redial)
 		return
 	}
-	t.emitter.Send(*lost)
+	t.emitter.Send(tts.Error{
+		Provider: ProviderName,
+		Model:    t.options.Model,
+		Err:      providerfailure.Wrap(err),
+		Context:  "read",
+		Fatal:    true,
+	})
 	goroutine.Go(t.call, t.redial)
 }
 
@@ -944,7 +946,7 @@ func (t *TTS) handleMessage(message serverMessage) {
 			t.complete(message.ContextID, nil)
 			return
 		}
-		failure := tts.Error{
+		failure := &tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ContextID,
@@ -952,10 +954,10 @@ func (t *TTS) handleMessage(message serverMessage) {
 			Context:     "server",
 			Fatal:       false,
 		}
-		t.emitter.Send(failure)
+		t.emitter.Send(*failure)
 		// An error ends the context, so the utterance it names will never finish on its
 		// own and would otherwise be left in flight forever.
-		t.complete(message.ContextID, &failure)
+		t.complete(message.ContextID, failure)
 
 	case typeFlushDone:
 		// The audio either side of a flush is one utterance here, and the done frame is
@@ -1054,7 +1056,6 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Lock()
 	outstanding := make([]*utterance, 0, len(t.active))
 	for _, current := range t.active {
-		current.tracker.Fail(t.failures[current.conn])
 		outstanding = append(outstanding, current)
 	}
 	clear(t.active)
@@ -1070,14 +1071,14 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	}
 }
 
-// takeConn removes utterances bound to conn without emitting events.
-func (t *TTS) takeConn(conn *websocket.Conn) []*utterance {
+// takeConn removes utterances bound to conn (except exclude) without emitting events.
+func (t *TTS) takeConn(conn *websocket.Conn, exclude *utterance) []*utterance {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	var outstanding []*utterance
 	for id, current := range t.active {
-		if conn != nil && current.conn != conn {
+		if current == exclude || (conn != nil && current.conn != conn) {
 			continue
 		}
 		delete(t.active, id)
@@ -1086,7 +1087,8 @@ func (t *TTS) takeConn(conn *websocket.Conn) []*utterance {
 	return outstanding
 }
 
-// emitInterrupted reports utterances cut short by failure, or by no failure when it is nil.
+// emitInterrupted reports utterances that were cut short. failure is nil when the provider did not
+// fail, or did not say so yet.
 func (t *TTS) emitInterrupted(outstanding []*utterance, failure *tts.Error) {
 	for _, current := range outstanding {
 		current.waitAnnounced(t.done)

@@ -23,6 +23,7 @@ type Synthesis struct {
 	startedAt   time.Time
 	firstByteAt time.Time
 	characters  int64
+	uncounted   int64
 	audioMs     float64
 	chunks      int
 	failure     *Error
@@ -50,6 +51,14 @@ func (s *Synthesis) AddText(text string) {
 	s.characters += int64(len([]rune(text)))
 }
 
+// Uncount adds characters that the adapter took and AddText did not count. It is negative for text
+// that AddText counted and the adapter then failed to send.
+func (s *Synthesis) Uncount(characters int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.uncounted += int64(characters)
+}
+
 // Chunk records a piece of audio and returns the event to emit for it.
 func (s *Synthesis) Chunk(pcm audio.PcmData) AudioChunk {
 	s.mu.Lock()
@@ -65,12 +74,15 @@ func (s *Synthesis) Chunk(pcm audio.PcmData) AudioChunk {
 	return AudioChunk{SynthesisID: s.ID, Index: index, Audio: pcm}
 }
 
-// Fail keeps the provider failure that ended the utterance, for Complete. Call it only when no
-// more audio can follow: an utterance with a failure and no audio is not charged for.
+// Fail keeps the provider failure that ended the utterance, for Complete. The first one stays, and
+// nil is no failure. Call it only when no audio can follow the completion, since an utterance with
+// a failure and no audio is not charged for.
 func (s *Synthesis) Fail(failure *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failure = failure
+	if s.failure == nil {
+		s.failure = failure
+	}
 }
 
 // Complete returns the event that settles the utterance. An utterance that produced no
@@ -89,6 +101,7 @@ func (s *Synthesis) Complete(provider, model string, interrupted bool) Synthesis
 		Provider:          provider,
 		Model:             model,
 		Characters:        s.characters,
+		Uncounted:         s.uncounted,
 		AudioDurationMs:   s.audioMs,
 		TimeToFirstByteMs: timeToFirstByte,
 		SynthesisTimeMs:   float64(time.Since(s.startedAt).Microseconds()) / 1000,

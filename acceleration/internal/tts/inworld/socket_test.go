@@ -1640,211 +1640,44 @@ func (s *InworldSocketSuite) TestCloseNeverEmitsCompleteBeforeStarted() {
 	}
 }
 
-// failureOf reads the events up to the completion of an utterance and returns its failure. The
-// connection it was on is not reported before that.
-func (s *InworldSocketSuite) failureOf(provider *TTS, id string) *tts.Error {
-	events := s.collect(provider, func(event tts.Event) bool {
-		complete, over := event.(tts.SynthesisComplete)
-		return over && complete.SynthesisID == id
-	})
-	for _, event := range events {
-		switch event.(type) {
-		case tts.Error, tts.Disconnected:
-			s.Failf("reported the connection", "%+v", event)
+func (s *InworldSocketSuite) TestARefusalReadLateOnAReplacedConnectionIsNotOneOfTheConnectionAfterIt() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	replaced := provider.Client()
+	s.Require().NoError(replaced.SetWriteDeadline(time.Now().Add(-time.Second)))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+
+	// The read loop of a replaced connection can still report a refused key, and that must not fail u2.
+	provider.refuse(replaced, "invalid key")
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "bye"}))
+	s.Require().NoError(provider.Close())
+	completed := 0
+	for event := range provider.Events() {
+		if complete, over := event.(tts.SynthesisComplete); over {
+			completed++
+			s.Nil(complete.Failure, complete.SynthesisID)
 		}
 	}
-	provider.mu.Lock()
-	defer provider.mu.Unlock()
-	s.Empty(provider.failures, "a connection that is settled is forgotten")
-	return events[len(events)-1].(tts.SynthesisComplete).Failure
+	s.Equal(2, completed)
 }
 
-// closedAsATextWaits is the failure of an utterance whose connection the server closed with code
-// while the text of the next one waited to be written.
-func (s *InworldSocketSuite) closedAsATextWaits(code int, before ...string) *tts.Error {
+func (s *InworldSocketSuite) TestACompletionSaysThatItCountedTextThatWasNotSent() {
 	fake := newFakeInworld()
 	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	for _, frame := range before {
-		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(frame)))
-		s.collect(provider, func(event tts.Event) bool { _, failed := event.(tts.Error); return failed })
-	}
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
-	s.closedAsItWaits(provider, conn, code, func() error {
-		return provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Final: true})
-	}, func() bool { return provider.active["u2"] != nil })
-	failure := s.failureOf(provider, "u1")
-	s.NotNil(provider.Client(), "the connection that replaced it stays")
-	return failure
-}
-
-// closedAsItWaits has the server close the connection with code while write waits for its turn to
-// write, so the write finds the connection closed before the read loop has reported it. waiting is
-// asked with mu held, and says that write has only the turn left to take.
-func (s *InworldSocketSuite) closedAsItWaits(provider *TTS, conn *websocket.Conn, code int, write func() error, waiting func() bool) {
-	provider.writeMu.Lock()
-	written := make(chan error, 1)
-	go func() { written <- write() }()
-	s.Eventually(func() bool {
-		provider.mu.Lock()
-		defer provider.mu.Unlock()
-		return waiting()
-	}, 5*time.Second, time.Millisecond)
-	// Nothing shows that it has asked for its turn.
-	time.Sleep(20 * time.Millisecond)
-	s.NoError(conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second)))
-	s.NoError(conn.SetReadDeadline(time.Now().Add(5 * time.Second)))
-	var answered error
-	for answered == nil {
-		_, _, answered = conn.ReadMessage()
-	}
-	s.True(websocket.IsCloseError(answered, code), "%v", answered)
-	provider.writeMu.Unlock()
-	select {
-	case <-written:
-	case <-time.After(5 * time.Second):
-		s.FailNow("the write never returned")
-	}
-}
-
-func (s *InworldSocketSuite) TestAConnectionClosedForPolicyFailsItsUtteranceWhenATextFindsItFirst() {
-	failure := s.closedAsATextWaits(websocket.ClosePolicyViolation)
-	s.Require().NotNil(failure)
-	s.ErrorContains(failure.Err, "close 1008")
-}
-
-func (s *InworldSocketSuite) TestAConnectionClosedForAServerErrorFailsItsUtteranceWhenATextFindsItFirst() {
-	failure := s.closedAsATextWaits(websocket.CloseInternalServerErr)
-	s.Require().NotNil(failure)
-	s.ErrorContains(failure.Err, "close 1011")
-}
-
-func (s *InworldSocketSuite) TestAConnectionClosedCleanlyFailsNothingWhenATextFindsItFirst() {
-	s.Nil(s.closedAsATextWaits(websocket.CloseNormalClosure))
-}
-
-func (s *InworldSocketSuite) TestAConnectionClosedForPolicyFailsItsUtteranceWhenABargeInFindsItFirst() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
-
-	s.closedAsItWaits(provider, conn, websocket.ClosePolicyViolation, provider.Interrupt, func() bool {
-		return provider.active["u1"].state == utteranceInterrupted
-	})
-
-	failure := s.failureOf(provider, "u1")
-	s.Require().NotNil(failure)
-	s.ErrorContains(failure.Err, "close 1008")
-}
-
-// unwritable is a voice that has been asked for "u1", and whose connection now fails every write.
-func (s *InworldSocketSuite) unwritable(fake *fakeInworld, request tts.Request) *TTS {
-	provider, _ := s.connect(fake, Options{reconnect: time.Minute})
-	s.Require().NoError(provider.Synthesize(request))
+	provider, _ := s.connect(fake, Options{})
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
 	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
-	return provider
-}
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "byé"}))
+	s.Require().NoError(provider.Close())
 
-func (s *InworldSocketSuite) TestAFailedWriteFailsWhatWasSaidOnTheConnectionBefore() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
-	defer provider.Close()
-
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Final: true}))
-
-	failure := s.failureOf(provider, "u1")
-	s.Require().NotNil(failure)
-	s.Equal("write", failure.Context)
-}
-
-// closeNext closes the next connection unread, so a frame too big for its buffers fails.
-func (f *fakeInworld) closeNext() {
-	select {
-	case conn := <-f.conns:
-		_ = conn.Close()
-	case <-f.done:
+	for event := range provider.Events() {
+		if complete, over := event.(tts.SynthesisComplete); over {
+			s.EqualValues(8, complete.Characters)
+			s.EqualValues(-3, complete.Uncounted)
+			return
+		}
 	}
-}
-
-func (s *InworldSocketSuite) TestAnUtteranceInterruptedOnADeadConnectionFailsWithIt() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
-	defer provider.Close()
-
-	s.Error(provider.Interrupt())
-
-	failure := s.failureOf(provider, "u1")
-	s.Require().NotNil(failure)
-	s.Equal("write", failure.Context)
-}
-
-func (s *InworldSocketSuite) TestARefusedKeyFailsItsUtteranceWhenATextFindsTheConnectionClosedFirst() {
-	failure := s.closedAsATextWaits(websocket.CloseNormalClosure, invalidKeyFrame)
-	s.Require().NotNil(failure)
-	s.ErrorContains(failure.Err, "API key does not exist or was deleted")
-}
-
-func (s *InworldSocketSuite) TestAnIdleConnectionThatWasReplacedReopensNothing() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider, conn := s.connect(fake, Options{reconnect: time.Minute})
-	defer provider.Close()
-	s.collect(provider, func(event tts.Event) bool { _, connected := event.(tts.Connected); return connected })
-	provider.writeMu.Lock()
-	provider.mu.Lock()
-	ended := provider.readDone
-	provider.conn, provider.state = nil, connDisconnected
-	provider.mu.Unlock()
-	redialed := provider.dialLocked(provider.ctx, connDisconnected)
-	dropped := conn.NetConn().Close()
-	provider.writeMu.Unlock()
-	s.Require().NoError(redialed)
-	s.Require().NoError(dropped)
-
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-		s.FailNow("the read loop never ended")
-	}
-	s.Empty(provider.Events())
-}
-
-func (s *InworldSocketSuite) TestAnUtteranceIsSettledWhenAnotherOpensAfterItsWriteFailed() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hel"})
-	defer provider.Close()
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "lo", Final: true}))
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Final: true}))
-
-	events := s.collect(provider, func(event tts.Event) bool {
-		complete, over := event.(tts.SynthesisComplete)
-		return over && complete.SynthesisID == "u1"
-	})
-	failure := events[len(events)-1].(tts.SynthesisComplete).Failure
-	s.Require().NotNil(failure)
-	s.Equal("write", failure.Context)
-}
-
-func (s *InworldSocketSuite) TestAReplacementThatFailsTooStillFailsTheUtteranceBefore() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider := s.unwritable(fake, tts.Request{ID: "u1", Text: "hello", Final: true})
-	defer provider.Close()
-	go fake.closeNext()
-
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: "hello", Voice: strings.Repeat("v", 8<<20)}))
-
-	events := s.collect(provider, func(event tts.Event) bool {
-		complete, over := event.(tts.SynthesisComplete)
-		return over && complete.SynthesisID == "u1"
-	})
-	failure := events[len(events)-1].(tts.SynthesisComplete).Failure
-	s.Require().NotNil(failure)
-	s.Equal("write", failure.Context)
+	s.Fail("the utterance was never settled")
 }

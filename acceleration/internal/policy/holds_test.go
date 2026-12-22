@@ -215,7 +215,8 @@ func TestPastWhatTheProcessRemembersAFoldedIDIsHeldUntilItsFoldsTimer(t *testing
 	require.EqualValues(t, 10, acct.held, "recorded again it is held twice: more refused, never less")
 }
 
-// A voice reserves more text for a sentence that fails, and is recorded at no cost, meanwhile.
+// A voice can reserve more text after a failed row settled the sentence at no cost, so Release has
+// to free that reservation.
 func TestAHoldTakenAgainAfterItsRowCostNothingIsLetGoWhenReleased(t *testing.T) {
 	e, acct := holding(t)
 	acct.read, acct.standing.Funded, acct.standing.BalanceMicros = time.Now(), true, 1_000_000

@@ -204,8 +204,6 @@ type TTS struct {
 	// drained is closed once nothing is in flight, so Close can wait for the tail.
 	drained     chan struct{}
 	drainedOnce sync.Once
-	// failure is why the connection failed, nil while it has not.
-	failure *tts.Error
 }
 
 // New validates the options and returns an unstarted provider.
@@ -424,11 +422,7 @@ func (t *TTS) Interrupt() error {
 	}
 	t.requestMu.Unlock()
 
-	t.mu.Lock()
-	failure := t.failure
-	t.mu.Unlock()
 	for _, current := range unflushed {
-		current.tracker.Fail(failure)
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
 	}
 	return cancelErr
@@ -717,16 +711,7 @@ func (t *TTS) write(messageType int, payload []byte) error {
 	if conn == nil {
 		return stack.Wrap(errors.New("not connected"))
 	}
-	err := conn.WriteMessage(messageType, payload)
-	if err != nil {
-		t.mu.Lock()
-		// Our own Close is no failure.
-		if !t.shutdown {
-			t.failure = tts.WriteFailure(ProviderName, t.options.Model, err)
-		}
-		t.mu.Unlock()
-	}
-	return stack.Wrap(err)
+	return stack.Wrap(conn.WriteMessage(messageType, payload))
 }
 
 // readLoop turns server frames into events until the connection ends.
@@ -739,22 +724,22 @@ func (t *TTS) readLoop(conn *websocket.Conn) {
 				t.conn = nil
 			}
 			closed := t.shutdown
-			if t.failure == nil && !closed {
-				t.failure = tts.ReadFailure(ProviderName, t.options.Model, err)
-			}
 			remaining := t.takeRemainingLocked()
 			t.mu.Unlock()
 
 			// A dropped socket will send no further audio, so wake Close if it is waiting
 			// for the tail to drain.
 			t.drainedOnce.Do(func() { close(t.drained) })
+			var failure *tts.Error
 			if !closed {
+				failure = tts.ReadFailure(ProviderName, t.options.Model, err)
 				t.handleReadError(err)
 			}
 			for _, item := range remaining {
 				if item.flushed && !item.utterance.waitAnnounced(t.done) {
 					continue
 				}
+				item.utterance.tracker.Fail(failure)
 				t.emitter.Send(item.utterance.tracker.Complete(ProviderName, t.options.Model, true))
 			}
 			return
@@ -782,8 +767,7 @@ func (t *TTS) handleReadError(err error) {
 		return
 	}
 
-	lost := tts.ReadFailure(ProviderName, t.options.Model, err)
-	if lost == nil {
+	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		t.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    t.options.Model,
@@ -792,7 +776,13 @@ func (t *TTS) handleReadError(err error) {
 		})
 		return
 	}
-	t.emitter.Send(*lost)
+	t.emitter.Send(tts.Error{
+		Provider: ProviderName,
+		Model:    t.options.Model,
+		Err:      providerfailure.Wrap(err),
+		Context:  "read",
+		Fatal:    true,
+	})
 }
 
 // handleAudio attributes a binary frame to the oldest utterance in flight. The deployment
@@ -820,7 +810,7 @@ func (t *TTS) handleMessage(message serverMessage) {
 	case messageFinal:
 		t.complete(message, nil)
 	case messageError:
-		failure := tts.Error{
+		failure := &tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ID,
@@ -828,9 +818,9 @@ func (t *TTS) handleMessage(message serverMessage) {
 			Context:     "server",
 			Fatal:       message.ID == "",
 		}
-		t.emitter.Send(failure)
+		t.emitter.Send(*failure)
 		if message.ID != "" {
-			t.complete(serverMessage{ID: message.ID, Cancelled: true}, &failure)
+			t.complete(serverMessage{ID: message.ID, Cancelled: true}, failure)
 		}
 	default:
 		t.logger.Debug("unhandled frame", "type", message.Type)
@@ -847,7 +837,6 @@ func (t *TTS) takeRemaining() []remainingUtterance {
 func (t *TTS) takeRemainingLocked() []remainingUtterance {
 	remaining := make([]remainingUtterance, 0, len(t.speaking))
 	for _, current := range t.speaking {
-		current.tracker.Fail(t.failure)
 		remaining = append(remaining, remainingUtterance{utterance: current, flushed: current.flushed})
 	}
 	clear(t.speaking)

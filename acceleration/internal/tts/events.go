@@ -2,6 +2,7 @@ package tts
 
 import (
 	"errors"
+	"net"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -66,6 +67,9 @@ type SynthesisComplete struct {
 	Model       string
 	// Characters is the text that was billed for, in Unicode code points.
 	Characters int64
+	// Uncounted is what to add to Characters to get the text the adapter took: a space it trimmed,
+	// less a text it counted and then failed to send.
+	Uncounted int64
 	// AudioDurationMs is how much speech came back.
 	AudioDurationMs float64
 	// TimeToFirstByteMs is how long the listener waited to hear anything, which is the
@@ -118,22 +122,13 @@ func (e Error) Unwrap() error { return e.Err }
 
 func (Error) isTTSEvent() {}
 
-// ReadFailure is the failure of a connection whose read ended with err. It is nil when the
-// provider closed the connection cleanly.
+// ReadFailure is the failure of a connection whose read ended with err. It is nil when the provider
+// closed the connection cleanly, and when we closed it, since neither says that the provider failed.
 func ReadFailure(provider, model string, err error) *Error {
-	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+	if errors.Is(err, net.ErrClosed) || websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		return nil
 	}
 	return &Error{Provider: provider, Model: model, Err: providerfailure.Wrap(err), Context: "read", Fatal: true}
-}
-
-// WriteFailure is the failure of a connection that refused a write with err. It is nil for
-// ErrCloseSent: the provider closed the connection, and only its read loop learns why.
-func WriteFailure(provider, model string, err error) *Error {
-	if errors.Is(err, websocket.ErrCloseSent) {
-		return nil
-	}
-	return &Error{Provider: provider, Model: model, Err: providerfailure.Wrap(err), Context: "write"}
 }
 
 // Emitter fans provider events out to a single consumer channel. Providers hold one

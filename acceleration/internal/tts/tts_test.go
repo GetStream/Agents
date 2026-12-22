@@ -2,6 +2,7 @@ package tts
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -150,6 +151,33 @@ func (s *TTSSuite) TestACompletionCarriesTheFailureThatEndedItsUtterance() {
 	s.Same(failure, synthesis.Complete("cartesia", "sonic-3", true).Failure)
 }
 
+func (s *TTSSuite) TestTheFirstFailureOfAnUtteranceIsKept() {
+	synthesis := NewSynthesis("s1")
+	refused := &Error{Context: "server", Err: errUnauthorized}
+	synthesis.Fail(refused)
+
+	synthesis.Fail(&Error{Context: "read", Err: errUnauthorized})
+	synthesis.Fail(nil)
+
+	s.Same(refused, synthesis.Complete("cartesia", "sonic-3", true).Failure)
+}
+
+func (s *TTSSuite) TestACompletionSaysHowMuchTextItsCountLeavesOut() {
+	synthesis := NewSynthesis("s1")
+	synthesis.AddText("hello")
+	synthesis.Uncount(1)
+	synthesis.Uncount(-3)
+
+	complete := synthesis.Complete("cartesia", "sonic-3", true)
+
+	s.EqualValues(5, complete.Characters)
+	s.EqualValues(-2, complete.Uncounted)
+}
+
+func (s *TTSSuite) TestAConnectionWeClosedDidNotFail() {
+	s.Nil(ReadFailure("cartesia", "sonic-3", &net.OpError{Op: "read", Err: net.ErrClosed}))
+}
+
 func (s *TTSSuite) TestAConnectionClosedCleanlyDidNotFail() {
 	s.Nil(ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.CloseNormalClosure}))
 	s.Nil(ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.CloseGoingAway}))
@@ -162,17 +190,4 @@ func (s *TTSSuite) TestAConnectionClosedWithAnErrorFailedForGood() {
 	s.Equal([]any{"cartesia", "sonic-3", "", "read", true},
 		[]any{failure.Provider, failure.Model, failure.SynthesisID, failure.Context, failure.Fatal})
 	s.ErrorContains(failure.Err, "close 1008")
-}
-
-func (s *TTSSuite) TestAWriteThatFailedIsAFailureOfItsConnection() {
-	failure := WriteFailure("cartesia", "sonic-3", errUnauthorized)
-
-	s.Require().NotNil(failure)
-	s.Equal([]any{"cartesia", "sonic-3", "", "write", false},
-		[]any{failure.Provider, failure.Model, failure.SynthesisID, failure.Context, failure.Fatal})
-	s.ErrorIs(failure.Err, errUnauthorized)
-}
-
-func (s *TTSSuite) TestAWriteAfterACloseFrameLeavesTheReasonToTheRead() {
-	s.Nil(WriteFailure("cartesia", "sonic-3", websocket.ErrCloseSent))
 }

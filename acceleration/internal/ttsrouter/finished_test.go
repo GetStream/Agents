@@ -16,7 +16,7 @@ func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
 	defer session.Close()
 
 	for i := range finishedKept + 10 {
-		session.settle(fmt.Sprintf("u%d", i))
+		session.settle(fmt.Sprintf("u%d", i), 0)
 	}
 
 	session.mu.Lock()

@@ -388,13 +388,7 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 			if errors.Is(err, context.Canceled) {
 				return true
 			}
-			t.emitter.Send(tts.Error{
-				Provider:    ProviderName,
-				Model:       t.options.Model,
-				SynthesisID: synthesis.ID,
-				Err:         providerfailure.Wrap(fmt.Errorf("fish: %w", err)),
-				Context:     "audio",
-			})
+			t.report(synthesis, providerfailure.Wrap(fmt.Errorf("fish: %w", err)), "audio")
 			return true
 		}
 	}
@@ -440,13 +434,20 @@ func (t *TTS) voiceFor(request tts.Request) string {
 	return t.options.Voice
 }
 
-func (t *TTS) fail(synthesis *tts.Synthesis, err error, context string) {
-	t.emitter.Send(tts.Error{
+// report sends the error that ended an utterance and keeps it for the completion that follows.
+func (t *TTS) report(synthesis *tts.Synthesis, err error, context string) {
+	failure := &tts.Error{
 		Provider:    ProviderName,
 		Model:       t.options.Model,
 		SynthesisID: synthesis.ID,
-		Err:         fmt.Errorf("fish: %w", err),
+		Err:         err,
 		Context:     context,
-	})
+	}
+	synthesis.Fail(failure)
+	t.emitter.Send(*failure)
+}
+
+func (t *TTS) fail(synthesis *tts.Synthesis, err error, context string) {
+	t.report(synthesis, fmt.Errorf("fish: %w", err), context)
 	t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
 }

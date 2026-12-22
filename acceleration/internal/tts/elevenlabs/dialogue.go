@@ -171,9 +171,9 @@ type Dialogue struct {
 	turns    int
 	started  bool
 	shutdown bool
-	// failure is why conn failed, or that its key was refused or out of quota. It is nil while
-	// neither happened.
-	failure *tts.Error
+	// refusal is the error with which the server refused the key of conn or said that it is out of
+	// quota, nil when it did neither.
+	refusal *tts.Error
 }
 
 // NewDialogue validates the options and returns an unstarted dialogue provider.
@@ -294,6 +294,7 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 			d.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
+		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
 	}
 	if request.Final {
@@ -558,7 +559,7 @@ func (d *Dialogue) dial(ctx context.Context) error {
 	}
 	ended := make(chan struct{})
 	d.conn = conn
-	d.failure = nil
+	d.refusal = nil
 	d.readDone = ended
 	d.mu.Unlock()
 
@@ -649,13 +650,12 @@ func (d *Dialogue) remaining() []*dialogueUtterance {
 	return d.takeRemaining()
 }
 
-// takeRemaining is remaining for a caller that already holds the lock. Each utterance keeps the
-// failure of the connection it was on.
+// takeRemaining is remaining for a caller that already holds the lock.
 func (d *Dialogue) takeRemaining() []*dialogueUtterance {
 	abandoned := make([]*dialogueUtterance, 0, len(d.order))
 	for _, id := range d.order {
 		if current, ok := d.speaking[id]; ok {
-			current.tracker.Fail(d.failure)
+			current.tracker.Fail(d.refusal)
 			abandoned = append(abandoned, current)
 		}
 	}
@@ -679,20 +679,7 @@ func (d *Dialogue) send(message dialogueClientMessage) error {
 	if conn == nil {
 		return stack.Wrap(errors.New("not connected"))
 	}
-	err = conn.WriteMessage(websocket.TextMessage, payload)
-	if err != nil {
-		d.fail(conn, tts.WriteFailure(ProviderName, d.options.Model, err))
-	}
-	return stack.Wrap(err)
-}
-
-// fail keeps why conn failed. Our own Close is no failure.
-func (d *Dialogue) fail(conn *websocket.Conn, failure *tts.Error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.conn == conn && !d.shutdown && d.failure == nil {
-		d.failure = failure
-	}
+	return stack.Wrap(conn.WriteMessage(websocket.TextMessage, payload))
 }
 
 // readLoop turns server frames into events until this connection ends. It takes the
@@ -711,22 +698,22 @@ func (d *Dialogue) readLoop(conn *websocket.Conn, key string) {
 			d.conn = nil
 			d.turns = 0
 			shutdown := d.shutdown
-			if d.failure == nil && !shutdown {
-				d.failure = tts.ReadFailure(ProviderName, d.options.Model, err)
-			}
 			abandoned := d.takeRemaining()
 			d.mu.Unlock()
 
+			var failure *tts.Error
 			if shutdown {
 				// Wake Close if it is waiting for the tail to drain on this dropped socket;
 				// do not close drained on mid-call drops so a reopened socket still drains on Close.
 				d.drainedOnce.Do(func() { close(d.drained) })
 			} else {
+				failure = tts.ReadFailure(ProviderName, d.options.Model, err)
 				d.handleReadError(err)
 			}
 			// The connection is gone, so nothing in flight will ever finish on its own.
 			for _, current := range abandoned {
 				current.waitAnnounced(d.done)
+				current.tracker.Fail(failure)
 				d.emitter.Send(current.tracker.Complete(ProviderName, d.options.Model, true))
 			}
 			return
@@ -744,12 +731,8 @@ func (d *Dialogue) readLoop(conn *websocket.Conn, key string) {
 			refused = true
 			d.keys.InvalidKey(d.call)
 		}
-		if message.Error == quotaExceeded || message.Error == invalidAPIKey {
-			refusal := d.serverFailure(message)
-			d.fail(conn, &refusal)
-		}
 		if d.current(conn) {
-			d.handleMessage(message)
+			d.handleMessage(conn, message)
 		}
 	}
 }
@@ -769,8 +752,7 @@ func (d *Dialogue) handleReadError(err error) {
 		return
 	}
 
-	lost := tts.ReadFailure(ProviderName, d.options.Model, err)
-	if lost == nil {
+	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		d.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    d.options.Model,
@@ -779,26 +761,29 @@ func (d *Dialogue) handleReadError(err error) {
 		})
 		return
 	}
-	d.emitter.Send(*lost)
+	d.emitter.Send(tts.Error{
+		Provider: ProviderName,
+		Model:    d.options.Model,
+		Err:      providerfailure.Wrap(err),
+		Context:  "read",
+		Fatal:    true,
+	})
 }
 
-// serverFailure is what an error frame reports. The oldest utterance is the one it is about.
-func (d *Dialogue) serverFailure(message dialogueServerMessage) tts.Error {
-	return tts.Error{
-		Provider:    ProviderName,
-		Model:       d.options.Model,
-		SynthesisID: d.oldest(),
-		Err:         providerfailure.Wrap(errors.New(failureText(message))),
-		Context:     "server",
-		// The server states the close code it is about to send, so an error that
-		// carries one is the end of the connection rather than of one utterance.
-		Fatal: message.Code != 0,
-	}
-}
-
-func (d *Dialogue) handleMessage(message dialogueServerMessage) {
+func (d *Dialogue) handleMessage(conn *websocket.Conn, message dialogueServerMessage) {
 	if message.Error != "" || message.Message != "" {
-		d.emitter.Send(d.serverFailure(message))
+		failure := &tts.Error{
+			Provider:    ProviderName,
+			Model:       d.options.Model,
+			SynthesisID: d.oldest(),
+			Err:         providerfailure.Wrap(errors.New(failureText(message))),
+			Context:     "server",
+			// The server states the close code it is about to send, so an error that
+			// carries one is the end of the connection rather than of one utterance.
+			Fatal: message.Code != 0,
+		}
+		d.fail(conn, message.Error, failure)
+		d.emitter.Send(*failure)
 		return
 	}
 
@@ -811,6 +796,22 @@ func (d *Dialogue) handleMessage(message dialogueServerMessage) {
 	// The closing flush is over, so anything the server still owed is not coming.
 	if message.IsFinal {
 		d.drainedOnce.Do(func() { close(d.drained) })
+	}
+}
+
+// fail keeps the failure for the utterance it names, and for each one on conn when the server refused
+// the key or is out of quota. No audio can follow the completion of an utterance here.
+func (d *Dialogue) fail(conn *websocket.Conn, code string, failure *tts.Error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conn != conn {
+		return
+	}
+	if code == quotaExceeded || code == invalidAPIKey {
+		d.refusal = failure
+	}
+	if current, ok := d.speaking[failure.SynthesisID]; ok {
+		current.tracker.Fail(failure)
 	}
 }
 

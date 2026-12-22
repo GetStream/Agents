@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -305,9 +306,9 @@ type socket struct {
 	once          sync.Once
 	connected     chan struct{}
 	connectedOnce sync.Once
-	// failure is why the connection failed, or that its key was refused or out of quota. It is
-	// nil while neither happened. The session's mu guards it.
-	failure *tts.Error
+	// refusal is the error with which the server refused the key or said that it is out of quota,
+	// nil when it did neither. The session's mu guards it.
+	refusal *tts.Error
 }
 
 func (s *socket) markConnected() {
@@ -627,6 +628,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		if !opened {
 			text = strings.TrimPrefix(text, " ")
 		}
+		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
 		if err := t.writeMessage(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID}); err != nil {
 			writeErr = err
@@ -661,7 +663,8 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		current.announce()
 	}
 	if writeErr != nil {
-		t.connectionEnded(current.socket, writeErr)
+		current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
+		t.connectionEnded(current.socket, writeErr, nil)
 	}
 	return retErr
 }
@@ -704,6 +707,7 @@ func (t *TTS) Interrupt() error {
 		t.mu.Lock()
 		if active, ok := t.active[current.tracker.ID]; ok && active.socket == current.socket {
 			delete(t.active, current.tracker.ID)
+			active.tracker.Fail(active.socket.refusal)
 			settled = append(settled, active)
 		}
 		t.mu.Unlock()
@@ -711,14 +715,10 @@ func (t *TTS) Interrupt() error {
 	t.requestMu.Unlock()
 
 	for _, failed := range endedSocks {
-		t.connectionEnded(failed.sock, failed.err)
+		t.connectionEnded(failed.sock, failed.err, nil)
 	}
 	for _, current := range settled {
 		current.waitAnnounced(t.sessionDone())
-		t.mu.Lock()
-		failure := current.socket.failure
-		t.mu.Unlock()
-		current.tracker.Fail(failure)
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
 	}
 
@@ -990,7 +990,7 @@ func (t *TTS) readLoop(sock *socket) {
 	for {
 		_, raw, err := sock.conn.ReadMessage()
 		if err != nil {
-			t.connectionEnded(sock, err)
+			t.connectionEnded(sock, err, tts.ReadFailure(ProviderName, t.options.Model, err))
 			return
 		}
 
@@ -998,6 +998,11 @@ func (t *TTS) readLoop(sock *socket) {
 		if err := json.Unmarshal(raw, &message); err != nil {
 			t.logger.Debug("undecodable frame", "error", err)
 			continue
+		}
+		if message.Error == quotaExceeded || message.Error == invalidAPIKey {
+			t.mu.Lock()
+			sock.refusal = t.serverFailure(message)
+			t.mu.Unlock()
 		}
 		if message.Error == quotaExceeded {
 			t.keys.QuotaExceeded(t.call, sock.key)
@@ -1010,7 +1015,10 @@ func (t *TTS) readLoop(sock *socket) {
 	}
 }
 
-func (t *TTS) connectionEnded(sock *socket, err error) {
+// connectionEnded drops a connection that ended with err and settles what was being said on it.
+// failure is what the read loop knows the provider did wrong. It is nil after a failed write, which
+// does not say why the connection ended.
+func (t *TTS) connectionEnded(sock *socket, err error, failure *tts.Error) {
 	sock.once.Do(func() {
 		defer func() {
 			t.mu.Lock()
@@ -1027,15 +1035,16 @@ func (t *TTS) connectionEnded(sock *socket, err error) {
 			}
 		}
 		shutdown := t.state == connShutdown
-		if sock.failure == nil && !shutdown {
-			sock.failure = tts.ReadFailure(ProviderName, t.options.Model, err)
+		if shutdown {
+			failure = nil
 		}
-		failure := sock.failure
 		var outstanding []*utterance
 		for id, active := range t.active {
 			if active.socket == sock {
 				delete(t.active, id)
 				t.markTerminalLocked(id)
+				active.tracker.Fail(sock.refusal)
+				active.tracker.Fail(failure)
 				outstanding = append(outstanding, active)
 			}
 		}
@@ -1047,7 +1056,6 @@ func (t *TTS) connectionEnded(sock *socket, err error) {
 		}
 		for _, active := range outstanding {
 			active.waitAnnounced(t.sessionDone())
-			active.tracker.Fail(failure)
 			t.emitter.Send(active.tracker.Complete(ProviderName, t.options.Model, true))
 		}
 	})
@@ -1061,8 +1069,7 @@ func (t *TTS) handleReadError(err error) {
 		return
 	}
 
-	lost := tts.ReadFailure(ProviderName, t.options.Model, err)
-	if lost == nil {
+	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		t.emitter.Send(tts.Disconnected{
 			Provider: ProviderName,
 			Model:    t.options.Model,
@@ -1071,7 +1078,25 @@ func (t *TTS) handleReadError(err error) {
 		})
 		return
 	}
-	t.emitter.Send(*lost)
+	t.emitter.Send(tts.Error{
+		Provider: ProviderName,
+		Model:    t.options.Model,
+		Err:      providerfailure.Wrap(err),
+		Context:  "read",
+		Fatal:    true,
+	})
+}
+
+// serverFailure is the failure that an error frame reports.
+func (t *TTS) serverFailure(message serverMessage) *tts.Error {
+	return &tts.Error{
+		Provider:    ProviderName,
+		Model:       t.options.Model,
+		SynthesisID: message.ContextID,
+		Err:         providerfailure.Wrap(errors.New(failureOf(message))),
+		Context:     "server",
+		Fatal:       false,
+	}
 }
 
 func (t *TTS) handleMessage(sock *socket, message serverMessage) {
@@ -1082,29 +1107,17 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		return
 	}
 
-	if text := failureOf(message); text != "" {
-		failure := &tts.Error{
-			Provider:    ProviderName,
-			Model:       t.options.Model,
-			SynthesisID: message.ContextID,
-			Err:         providerfailure.Wrap(errors.New(text)),
-			Context:     "server",
-			Fatal:       false,
-		}
-		if message.Error == quotaExceeded || message.Error == invalidAPIKey {
-			t.mu.Lock()
-			sock.failure = failure
-			t.mu.Unlock()
-		}
+	if failure := failureOf(message); failure != "" {
 		if message.ContextID != "" && t.isTerminal(message.ContextID) {
 			t.logger.Debug("ignoring server error for closed context",
-				"context_id", message.ContextID, "error", text)
+				"context_id", message.ContextID, "error", failure)
 			t.complete(sock, message.ContextID, nil)
 			return
 		}
-		t.emitter.Send(*failure)
+		reported := t.serverFailure(message)
+		t.emitter.Send(*reported)
 		if message.ContextID != "" {
-			t.complete(sock, message.ContextID, failure)
+			t.complete(sock, message.ContextID, reported)
 		}
 		return
 	}
@@ -1227,6 +1240,8 @@ func (t *TTS) complete(sock *socket, id string, failure *tts.Error) {
 	if ok && current.socket == sock {
 		delete(t.active, id)
 		interrupted = current.state == utteranceInterrupted
+		current.tracker.Fail(failure)
+		current.tracker.Fail(sock.refusal)
 	} else {
 		ok = false
 	}
@@ -1236,7 +1251,6 @@ func (t *TTS) complete(sock *socket, id string, failure *tts.Error) {
 		return
 	}
 	current.waitAnnounced(t.sessionDone())
-	current.tracker.Fail(failure)
 	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, interrupted))
 }
 
@@ -1246,7 +1260,7 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Lock()
 	outstanding := make([]*utterance, 0, len(t.active))
 	for _, current := range t.active {
-		current.tracker.Fail(current.socket.failure)
+		current.tracker.Fail(current.socket.refusal)
 		outstanding = append(outstanding, current)
 	}
 	clear(t.active)
