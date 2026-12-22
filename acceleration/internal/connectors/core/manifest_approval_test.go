@@ -51,6 +51,11 @@ func (s *ManifestSuite) TestAToolWithApprovedDigestsNeedsNoScope() {
 	s.NoError(err)
 }
 
+func (s *ManifestSuite) TestAToolWithNeitherScopesNorApprovedDigestsIsRejected() {
+	_, err := ParseManifest(toolSource("      - name: send\n"))
+	s.ErrorContains(err, `tool_sources[0].tools[0].needs_scopes: is required when approved_digests is empty: a tool that needs no scope is left out`)
+}
+
 func (s *ManifestSuite) TestAnApprovedDigestThatIsNotLowercaseHexSHA256IsRejected() {
 	for _, digest := range []string{strings.ToUpper(approvedDigest), approvedDigest[1:], approvedDigest + "1", "sha256:" + approvedDigest[7:]} {
 		_, err := ParseManifest(toolSource("      - name: send\n        approved_digests: [\"" + digest + "\"]\n"))
