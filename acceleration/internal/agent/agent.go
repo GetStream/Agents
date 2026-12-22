@@ -491,9 +491,9 @@ type Agent struct {
 	sessionsOf map[string]map[string]bool
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time
-	// settling runs after an open of a transcriber returns, just before the agent records its
+	// afterOpen runs after an open of a transcriber returns, just before the agent records its
 	// failure or keeps the session. Tests hold it there to move the session to another stt.
-	settling func()
+	afterOpen func()
 	// hearings tally what each participant has been heard to say, kept for the whole call
 	// so a line at its end covers those who left.
 	hearings map[string]*hearing
@@ -887,7 +887,7 @@ func New(options Options) (*Agent, error) {
 		departed:         map[string]time.Time{},
 		sessionsOf:       map[string]map[string]bool{},
 		now:              time.Now,
-		settling:         func() {},
+		afterOpen:        func() {},
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
@@ -1912,7 +1912,7 @@ type failureRun struct {
 // true for the first failure of a run. over is true when the organization is suspended or the run
 // has lasted `routing.LeaseRenew`.
 func (a *Agent) refusedToHear(participantID, target string, err error) (report, over bool) {
-	a.settling()
+	a.afterOpen()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, gone := a.departed[participantID]; gone {
@@ -2153,7 +2153,7 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, string,
 		}
 	}
 
-	a.settling()
+	a.afterOpen()
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()

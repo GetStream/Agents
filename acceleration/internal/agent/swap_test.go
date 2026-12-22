@@ -156,6 +156,13 @@ func (w *swappable) listener() *stubSTT {
 	return w.ears[len(w.ears)-1]
 }
 
+// opened is how many transcribers the router has built.
+func (w *swappable) opened() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ears)
+}
+
 func (w *swappable) conversing() *stubSTS {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -321,7 +328,7 @@ func (s *AgentSuite) holdSettling() (reached func(), release func()) {
 	arrived, gate := make(chan struct{}), make(chan struct{})
 	arrive := sync.OnceFunc(func() { close(arrived) })
 	s.agent.mu.Lock()
-	s.agent.settling = func() {
+	s.agent.afterOpen = func() {
 		arrive()
 		<-gate
 	}
@@ -894,7 +901,7 @@ func (s *AgentSuite) TestAMoveOfTheModelAloneKeepsAFailingTranscriberHeldBack() 
 		w.deafen("stub", errConnectFailed)
 		s.speak(alice)
 		synctest.Wait()
-		asked := len(w.ears)
+		asked := w.opened()
 		moved := cascadeOnStub
 		moved.LLMTarget = otherTarget
 		s.Require().NoError(s.agent.SetSettings(s.ctx, moved))
@@ -902,7 +909,7 @@ func (s *AgentSuite) TestAMoveOfTheModelAloneKeepsAFailingTranscriberHeldBack() 
 		s.speak(alice)
 		synctest.Wait()
 
-		s.Len(w.ears, asked, "the same target is not asked for again within listenRetry")
+		s.Equal(asked, w.opened(), "the same target is not asked for again within listenRetry")
 		s.Len(s.hearingFailures(), 1)
 	})
 }
