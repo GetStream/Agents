@@ -215,3 +215,19 @@ func (s *MeteringSuite) TestTheCallerWhoLeftIsNotCountedAsAPhoneThatIsLeft() {
 
 	s.notEnded(placed.CallType, placed.CallID)
 }
+
+// Stream does not order its events: the leave of the person of a transfer can come before their
+// join. The leg ends when the join arrives, and the caller who is left alone must not stay on.
+func (s *MeteringSuite) TestACallEndsWhenThePersonOfATransfersLeaveComesBeforeTheirJoin() {
+	s.service.agentJoinTimeout = 0
+	placed := s.place()
+	s.answered(placed.CallType, placed.CallID, personSession)
+	s.transfer(placed.CallID, "+15125550124")
+	s.deployment.PutCallParticipants(placed.CallType, placed.CallID,
+		chattest.Participant{UserID: person, UserSessionID: personSession})
+
+	s.left(placed.CallType, placed.CallID, transferredSession)
+	s.joined(placed.CallType, placed.CallID, transferredSession, "+15125550124")
+
+	s.True(s.endedAtStream(placed.CallType, placed.CallID))
+}

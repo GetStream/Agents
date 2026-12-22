@@ -175,6 +175,7 @@ func (s *Service) Connect(ctx context.Context, scope store.AppScope, callType, c
 	}
 	if leg.EndedAt != nil {
 		s.settleLegs(ctx, []store.CallLeg{leg})
+		s.endIfOnlyPhones(ctx, scope, leg)
 	} else {
 		s.told(ctx, leg)
 		s.awaitAgent(ctx, leg)
@@ -188,6 +189,9 @@ func (s *Service) Connect(ctx context.Context, scope store.AppScope, callType, c
 				return err
 			}
 			s.settleLegs(ctx, ended)
+			if len(ended) > 0 {
+				s.endIfOnlyPhones(ctx, scope, ended[0])
+			}
 		}
 	}
 	return s.store.CallParticipants.Forget(ctx, scope, callType, callID, participant, left)
