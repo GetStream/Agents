@@ -475,6 +475,17 @@ func (s Spec) conversationScope() memory.Scope {
 	return memory.Scope{AppID: s.Memory.AppID, UserID: s.Memory.UserID, Extra: s.Memory.Filter}
 }
 
+// KeepMemory gives a spec carried on from its row the memory its conversation is kept under. One
+// whose user id holds "*" was opened without memory (Create), and goes on without it, as it does
+// when carried on from the spec it ran on: Create then neither checks nor opens memory for it.
+func (s *Spec) KeepMemory(kept MemorySpec) {
+	if wildcardMemoryUser(kept.UserID) {
+		s.Memory, s.unremembered = MemorySpec{}, memory.Scope{AppID: kept.AppID, UserID: kept.UserID, Extra: kept.Filter}
+		return
+	}
+	s.Memory = kept
+}
+
 // MemorySpec is the caller's memory filter: who the memories are about, and what narrows
 // them further.
 type MemorySpec struct {

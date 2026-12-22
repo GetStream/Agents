@@ -913,10 +913,9 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	rowTools(ctx, &spec, *row)
 	spec.MaxToolRounds = row.MaxToolRounds
 	// Its memory too, which its conversation is kept under: without it the conversation would
-	// refuse to open. Create checks it again, as for one carried on in the process that held
-	// it, and opens one whose user id holds "*" without memory again.
+	// refuse to open. It goes through Create as one carried on in the process that held it does.
 	if kept := row.MemoryScope; kept != nil {
-		spec.Memory = session.MemorySpec{UserID: kept.UserID, AppID: kept.AppID, Filter: kept.Filter}
+		spec.KeepMemory(session.MemorySpec{UserID: kept.UserID, AppID: kept.AppID, Filter: kept.Filter})
 	}
 	// The caller's connections go on with the chat; the session checks each against the
 	// config as it is now and the caller asking, as it did when the chat opened.
