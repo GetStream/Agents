@@ -153,6 +153,64 @@ func (r *ConnectorAuthorizationAttempts) Consume(ctx context.Context, state stri
 // router's key.
 func (r *ConnectorAuthorizationAttempts) HandOff(ctx context.Context, id string, previous, sealed []byte, kekVersion int,
 	dataKeyVersion *int) error {
+	return r.reseal(ctx, id, previous, sealed, kekVersion, dataKeyVersion, attemptOpen)
+}
+
+// GetConsumed reads a consumed attempt by id that has not expired, for a consent whose grant
+// waits for its user to confirm it after the callback.
+func (r *ConnectorAuthorizationAttempts) GetConsumed(ctx context.Context, id string) (ConnectorAuthorizationAttempt, error) {
+	if id == "" {
+		return ConnectorAuthorizationAttempt{}, ErrNoAuthorizationAttempt
+	}
+	var attempt ConnectorAuthorizationAttempt
+	err := r.store.global.NewSelect().Model(&attempt).
+		Where("caa.id = ?", id).
+		ApplyQueryBuilder(attemptConsumed).
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConnectorAuthorizationAttempt{}, ErrNoAuthorizationAttempt
+	}
+	if err != nil {
+		return ConnectorAuthorizationAttempt{}, fmt.Errorf("store: consumed authorization attempt: %w", err)
+	}
+	return attempt, nil
+}
+
+// Hold replaces a consumed attempt's sealed blob as HandOff replaces an open one's, so the
+// callback can keep the grant there until the user confirms it.
+func (r *ConnectorAuthorizationAttempts) Hold(ctx context.Context, id string, previous, sealed []byte, kekVersion int,
+	dataKeyVersion *int) error {
+	return r.reseal(ctx, id, previous, sealed, kekVersion, dataKeyVersion, attemptConsumed)
+}
+
+// Take deletes a consumed attempt that still holds previous, the blob the caller read. Of any
+// number of callers racing with the same read exactly one gets nil, so a held grant is stored
+// once.
+func (r *ConnectorAuthorizationAttempts) Take(ctx context.Context, id string, previous []byte) error {
+	if id == "" || len(previous) == 0 {
+		return errors.New("store: a take needs an attempt id and the blob it read")
+	}
+	result, err := r.store.global.NewDelete().Model((*ConnectorAuthorizationAttempt)(nil)).
+		Where("caa.id = ?", id).
+		Where("caa.attempt_sealed = ?", previous).
+		ApplyQueryBuilder(attemptConsumed).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("store: take authorization attempt: %w", err)
+	}
+	taken, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: take authorization attempt: %w", err)
+	}
+	if taken == 0 {
+		return ErrNoAuthorizationAttempt
+	}
+	return nil
+}
+
+// reseal replaces the blob of the attempt that matches where and still holds previous.
+func (r *ConnectorAuthorizationAttempts) reseal(ctx context.Context, id string, previous, sealed []byte, kekVersion int,
+	dataKeyVersion *int, where func(bun.QueryBuilder) bun.QueryBuilder) error {
 	if id == "" || len(previous) == 0 || len(sealed) == 0 || kekVersion < 1 {
 		return errors.New("store: a handoff needs an attempt id, the blob it read and a new one under a key version of 1 or more")
 	}
@@ -162,7 +220,7 @@ func (r *ConnectorAuthorizationAttempts) HandOff(ctx context.Context, id string,
 		Set("attempt_data_key_version = ?", dataKeyVersion).
 		Where("caa.id = ?", id).
 		Where("caa.attempt_sealed = ?", previous).
-		ApplyQueryBuilder(attemptOpen).
+		ApplyQueryBuilder(where).
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("store: hand off authorization attempt: %w", err)
@@ -186,8 +244,16 @@ func AuthorizationStateHash(state string) string {
 
 // attemptOpen keeps the attempts that are unconsumed, unexpired and for a live connection.
 func attemptOpen(q bun.QueryBuilder) bun.QueryBuilder {
+	return attemptLive(q.Where("caa.consumed_at IS NULL"))
+}
+
+// attemptConsumed keeps the attempts that are consumed, unexpired and for a live connection.
+func attemptConsumed(q bun.QueryBuilder) bun.QueryBuilder {
+	return attemptLive(q.Where("caa.consumed_at IS NOT NULL"))
+}
+
+func attemptLive(q bun.QueryBuilder) bun.QueryBuilder {
 	return q.
-		Where("caa.consumed_at IS NULL").
 		Where("caa.expires_at > now()").
 		Where("EXISTS (SELECT 1 FROM connector_connections AS cc WHERE cc.id = caa.connection_id AND cc.customer_id = caa.customer_id AND cc.deleted_at IS NULL)")
 }
