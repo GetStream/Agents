@@ -904,7 +904,7 @@ func (m *Manager) pinGrants(ctx context.Context, alias string, connection store.
 	return "", nil
 }
 
-// pinnedDefinition is spec as its pin keeps it.
+// pinnedDefinition returns the definition that a pin keeps for spec.
 func pinnedDefinition(spec core.ToolSpec) store.PinnedDefinition {
 	return store.PinnedDefinition{SchemaDigest: spec.SchemaDigest, Description: spec.Description, InputSchema: spec.InputSchema}
 }

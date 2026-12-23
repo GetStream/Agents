@@ -842,8 +842,8 @@ func changedTools(specs []core.ToolSpec, pins map[string]string, approved func(c
 	return changed
 }
 
-// toolChanges is the pinned and the listed version of each changed tool, in the order of changed,
-// and of the instructions when changed names them.
+// toolChanges returns the pinned and the listed version of each tool in changed, in that order. It
+// returns the instructions separately, if changed has the name (instructions).
 func toolChanges(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) ([]ConnectionToolChange, *ConnectionInstructionsChange) {
 	listed := make(map[string]core.ToolSpec, len(specs))
 	for _, spec := range specs {

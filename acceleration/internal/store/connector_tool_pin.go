@@ -44,9 +44,9 @@ type PinnedDefinition struct {
 	InputSchema  map[string]any `json:"input_schema,omitempty"`
 }
 
-// KeptDefinition is the definition the pin was taken at. It is false when the pin kept none, or
-// when the definition has another digest than the pin, because a router of an earlier release
-// moves the digest and leaves the definition as it was.
+// KeptDefinition returns the definition the pin was taken at, or false if the pin kept none. A router
+// of an earlier release moves the digest and leaves the old definition, so a definition with another
+// digest than the pin is not the pin's.
 func (p ConnectorToolPin) KeptDefinition() (PinnedDefinition, bool) {
 	if p.Definition == nil || p.Definition.SchemaDigest != p.SchemaDigest {
 		return PinnedDefinition{}, false
@@ -110,14 +110,9 @@ func (r *ConnectorToolPins) selectPins(ctx context.Context, connectionID string,
 	return byName, nil
 }
 
-// Pin pins each tool of tools, by name, at its definition for the grant that
-// began at connectedAt, and returns the pins that hold for that grant afterwards, as
-// Select does.
-//
-// A pin is written once per grant: a tool already pinned for this grant keeps its digest,
-// so of two sessions that pin at once the first one's stands and both read it back. A pin of
-// an older grant is replaced; one of a newer grant, written by a router that read the
-// connection after a reconnect this caller has not seen, is kept.
+// Pin writes the pin of each tool in tools for the grant that began at connectedAt, and returns the
+// digest of each pin of that grant. A pin of an older grant is replaced, and a pin of the same or a
+// newer grant stays, so of two sessions that pin at once the first one wins.
 func (r *ConnectorToolPins) Pin(ctx context.Context, connectionID string, connectedAt *time.Time, tools map[string]PinnedDefinition) (map[string]string, error) {
 	if connectionID == "" {
 		return nil, stack.Wrap(errors.New("store: a connection id is required"))
