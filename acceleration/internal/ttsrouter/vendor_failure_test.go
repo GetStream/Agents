@@ -1109,7 +1109,9 @@ func (s *TTSRouterSuite) TestInworldAudioHeardAfterARefusedKeyAndTheFlushIsCharg
 	s.charged(call.synthesis("u1"), "u1", "", 5)
 }
 
-func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedWhileItsFirstSentenceDrainsIsCharged() {
+// Inworld still passes on sound for "u1" after it refused "bye", and nothing tells whose sound it is. No
+// completion follows, so that sound gets a row of its own for "bye".
+func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedIsChargedOnceWhenItsSoundGoesOn() {
 	call := s.call(inworldVendor)
 	call.say("u1", "hello")
 	call.vendorSpeaks("u1")
@@ -1120,11 +1122,17 @@ func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedWhileItsFirstSentence
 	next[tts.SynthesisComplete](call)
 	call.vendorSpeaks("u1")
 	s.Equal(1, next[tts.AudioChunk](call).Index, "the second chunk of the first sentence, not one of the refused sentence")
+	call.vendorSpeaks("u1")
+	next[tts.AudioChunk](call)
 
 	rows := call.billed()
-	s.Require().Len(rows, 2)
+	s.Require().Len(rows, 3)
 	s.charged(rows[0], "u1", "", 5)
-	s.charged(rows[1], "u1", "server", 3)
+	s.free(rows[1], "u1", "server")
+	s.charged(rows[2], "u1", "", 3)
+	s.Equal("speech", rows[2].Purpose)
+	s.WithinDuration(time.Now(), rows[2].StartedAt, time.Minute)
+	s.EqualValues(3, s.synthesisLines(&call.logs)[2]["characters"])
 }
 
 func (s *TTSRouterSuite) TestInworldAudioHeardAfterABadChunkAndTheFlushIsCharged() {

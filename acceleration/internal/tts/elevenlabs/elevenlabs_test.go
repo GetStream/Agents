@@ -1700,39 +1700,6 @@ func (s *ElevenLabsSuite) TestConnectedPrecedesImmediateDisconnect() {
 	}
 }
 
-func (s *ElevenLabsSuite) TestACompletionSaysThatItsCountLeavesOutATrimmedSpace() {
-	fake := newFakeElevenLabs()
-	defer fake.close()
-	provider, _ := s.connect(fake, Options{})
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: " héllo"}))
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: " bye"}))
-	s.Require().NoError(provider.Interrupt())
-
-	events := s.collect(provider, func(event tts.Event) bool { _, over := event.(tts.SynthesisComplete); return over })
-	complete := events[len(events)-1].(tts.SynthesisComplete)
-	s.EqualValues(9, complete.Characters)
-	s.EqualValues(1, complete.Uncounted)
-}
-
-func (s *ElevenLabsSuite) TestACompletionSaysThatItCountedTextThatWasNotSent() {
-	fake := newFakeElevenLabs()
-	defer fake.close()
-	provider, _ := s.connect(fake, Options{})
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "byé"}))
-	s.Require().NoError(provider.Close())
-
-	for event := range provider.Events() {
-		if complete, over := event.(tts.SynthesisComplete); over {
-			s.EqualValues(8, complete.Characters)
-			s.EqualValues(-3, complete.Uncounted)
-			return
-		}
-	}
-	s.Fail("the utterance was never settled")
-}
-
 func (s *ElevenLabsSuite) TestAnErrorReadDuringABargeInIsNotTheFailureOfItsUtterance() {
 	fake := newFakeElevenLabs()
 	defer fake.close()

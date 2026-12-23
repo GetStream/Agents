@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -517,8 +516,6 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 		if request.Text != "" {
 			current.tracker.AddText(request.Text)
-			// The text is not taken until all of it is sent, since a failed write can end the utterance.
-			current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 			// Continuations belong to the socket where the context was created; redialing a new
 			// socket without Create would send an unknown context ID and orphan sibling utterances.
 			if err := t.sendOn(targetConn, clientFrame{
@@ -544,9 +541,6 @@ func (t *TTS) Synthesize(request tts.Request) error {
 				}
 				retErr = stack.Wrap(fmt.Errorf("inworld: flush: %w", err))
 			}
-		}
-		if retErr == nil {
-			current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 		}
 	}
 	t.requestMu.Unlock()

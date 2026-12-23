@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -296,8 +295,6 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
 		current.tracker.AddText(text)
-		// The text is not taken until its flush is sent too, since a failed flush refuses it.
-		current.tracker.Uncount(-utf8.RuneCountInString(text))
 	}
 	if request.Final {
 		// The server buffers until it has enough words to say something well, so an utterance
@@ -321,7 +318,6 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 			return stack.Wrap(fmt.Errorf("elevenlabs: flush: %w", err))
 		}
 	}
-	current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 	d.requestMu.Unlock()
 
 	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
@@ -802,8 +798,8 @@ func (d *Dialogue) handleMessage(conn *websocket.Conn, message dialogueServerMes
 	}
 }
 
-// fail records the failure on the utterance it names, since no audio can follow a completion here.
-// A refused key or a spent quota also counts for every other utterance on conn.
+// fail records a failure for the utterance it names, and a refused key or a spent quota for all on conn.
+// Recording it is safe, since no audio can follow a completion here.
 func (d *Dialogue) fail(conn *websocket.Conn, code string, failure *tts.Error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

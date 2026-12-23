@@ -1663,25 +1663,6 @@ func (s *InworldSocketSuite) TestARefusalReadLateOnAReplacedConnectionIsNotOneOf
 	s.Equal(2, completed)
 }
 
-func (s *InworldSocketSuite) TestACompletionSaysThatItCountedTextThatWasNotSent() {
-	fake := newFakeInworld()
-	defer fake.close()
-	provider, _ := s.connect(fake, Options{})
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "héllo"}))
-	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
-	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "byé"}))
-	s.Require().NoError(provider.Close())
-
-	for event := range provider.Events() {
-		if complete, over := event.(tts.SynthesisComplete); over {
-			s.EqualValues(8, complete.Characters)
-			s.EqualValues(-3, complete.Uncounted)
-			return
-		}
-	}
-	s.Fail("the utterance was never settled")
-}
-
 func (s *InworldSocketSuite) TestARefusalIsKeptWhenAFlushIsReadDuringABargeIn() {
 	fake := newFakeInworld()
 	defer fake.close()

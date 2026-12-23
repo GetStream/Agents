@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -23,8 +24,8 @@ type lateVoice struct {
 	// before runs once, after the session has counted a text and before the voice has it.
 	before func()
 	events chan tts.Event
-	// ended, when set, gets a value each time the voice completes an utterance. The session reads that
-	// completion only after the test sends a value on read, or closes it.
+	// When ended is set, relay sends on it each time the voice completes an utterance. relay then holds that
+	// completion back until the test sends on the read channel or closes it.
 	ended, read chan struct{}
 }
 
@@ -117,8 +118,8 @@ const long = 16 << 20
 
 var helloAndLong = fmt.Sprintf("u1 %d", len("hello")+long)
 
-// failsWhileATextIsWritten fails "u1" while the voice is still writing a long text of it. The then
-// function decides what happens to that write.
+// failsWhileATextIsWritten fails "u1" while the voice is still writing a long text for it. The then argument
+// says what happens to that write.
 func (s *TTSRouterSuite) failsWhileATextIsWritten(vendor vendor, then func(call *vendorCall)) (*vendorCall, error) {
 	call := s.lateCall(vendor, new(lateVoice))
 	sent := make(chan error, 1)
@@ -286,7 +287,7 @@ func (s *TTSRouterSuite) failsAndTakesATextFirst(vendor vendor) {
 	next[tts.SynthesisComplete](call)
 	call.speaksAndFinishes("u1")
 
-	s.Equal([]string{"u1 0", "u1 3"}, call.charges())
+	s.Equal([]string{"u1 0", "u1 8"}, call.charges(), "\"hello\" may have been said too")
 }
 
 func (s *TTSRouterSuite) TestATextThatElevenLabsTookBeforeItsFailureWasReadIsChargedWhenItIsHeard() {
@@ -377,8 +378,8 @@ func (s *TTSRouterSuite) TestASentenceThatFailsAsItsEmptyFinalTextIsOnItsWayIsNo
 	s.Equal([]string{"u1 0"}, voice.charges())
 }
 
-// The voice took "bye" and "more" after it failed "hello", but before the session read the failure. The
-// session sends "again" before the voice says each of those texts in its own utterance.
+// The voice took "bye" and "more" after it failed "hello", before the session read the failure. The session
+// then sends "again", and the voice says all three texts, each in an utterance of its own.
 func (s *TTSRouterSuite) TestEveryTextTakenAfterAFailureIsChargedWhenItIsHeard() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -391,52 +392,7 @@ func (s *TTSRouterSuite) TestEveryTextTakenAfterAFailureIsChargedWhenItIsHeard()
 	voice.hears(provider, 4)
 	voice.hears(provider, 5)
 
-	s.Equal([]string{"u1 0", "u1 8", "u1 4", "u1 0"}, voice.charges(), "12 characters were heard")
-}
-
-// The voice took " bye" after it failed "hello", and trims the space.
-func (s *TTSRouterSuite) TestATrimmedTextTakenAfterAFailureIsChargedForItsOwnLength() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: " bye"}))
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true, Failure: broken()})
-	provider.emitter.Send(tts.SynthesisStarted{SynthesisID: "u1", At: time.Now()})
-	voice.ends(provider, tts.SynthesisComplete{Characters: 3, Uncounted: 1, AudioDurationMs: 100})
-	voice.say("u1", "again")
-	voice.hears(provider, 5)
-
-	s.Equal([]string{"u1 0", "u1 4", "u1 5"}, voice.charges())
-}
-
-// The voice took "bye" and "more" after it failed "hello". It then fails once more under the same id, and
-// nobody can tell which text that failure is about.
-func (s *TTSRouterSuite) TestATextTakenAfterAFailureIsChargedAtTheSecondFailureOfItsID() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true, Failure: broken()})
-	provider.emitter.Send(tts.SynthesisStarted{SynthesisID: "u1", At: time.Now()})
-	voice.ends(provider, tts.SynthesisComplete{Characters: 3, Interrupted: true, Failure: broken()})
-	voice.hears(provider, 4)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "again"}))
-	voice.hears(provider, 5)
-
-	s.Equal([]string{"u1 0", "u1 3", "u1 4", "u1 5"}, voice.charges())
-}
-
-// The voice counts a text before it sends it, so its count can be higher than what the session handed over.
-func (s *TTSRouterSuite) TestAVoiceThatCountedTooMuchForAFailureOwesNothingLater() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	voice.ends(provider, tts.SynthesisComplete{Characters: 9, Interrupted: true, Failure: broken()})
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "again"}))
-	voice.hears(provider, 5)
-
-	s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
+	s.Equal([]string{"u1 0", "u1 17", "u1 0", "u1 0"}, voice.charges(), "each text is charged once")
 }
 
 // The caller barges in while "bye" is on its way to the voice. The voice cuts "hello" and then takes
@@ -558,7 +514,7 @@ func (s *TTSRouterSuite) TestAWholeSentenceStaysOpenWhenItsFinalTextIsRefusedFor
 	})
 }
 
-// This voice answers each sentence in a request of its own, so a failure is always about that sentence.
+// This voice answers each sentence in a request of its own, so it never says a sentence that failed.
 func (s *TTSRouterSuite) TestAWholeSentenceThatFailsUnderAUsedIDIsNotCharged() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	provider.perSentence = true
@@ -573,6 +529,20 @@ func (s *TTSRouterSuite) TestAWholeSentenceThatFailsUnderAUsedIDIsNotCharged() {
 	s.Equal([]string{"u1 5", "u1 0", "u1 0"}, voice.charges())
 }
 
+// Its request can fail before Synthesize returns.
+func (s *TTSRouterSuite) TestAWholeSentenceThatFailsAsItIsHandedOverIsNotCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	provider.taking = func(tts.Request) error {
+		voice.ends(provider, tts.SynthesisComplete{Interrupted: true, Failure: broken()})
+		return nil
+	}
+	voice.say("u1", "hello")
+
+	s.Equal([]string{"u1 0"}, voice.charges())
+}
+
 // hearsATextAfterAnotherError: the voice says "hello" as "u1". It reports an error for "u1" after it got
 // "bye", and then it still says "bye", together with "more".
 func (s *TTSRouterSuite) hearsATextAfterAnotherError(vendor vendor) {
@@ -585,7 +555,7 @@ func (s *TTSRouterSuite) hearsATextAfterAnotherError(vendor vendor) {
 	call.say("u1", "more")
 	call.speaksAndFinishes("u1")
 
-	s.Equal([]string{"u1 5", "u1 3", "u1 4"}, call.charges())
+	s.Equal([]string{"u1 5", "u1 0", "u1 7"}, call.charges())
 }
 
 func (s *TTSRouterSuite) TestATextThatElevenLabsSaysAfterAnotherErrorForItsIDIsCharged() {
@@ -612,7 +582,145 @@ func (s *TTSRouterSuite) TestATextThatS2ProSaysAfterAnotherErrorForItsIDIsCharge
 	s.hearsATextAfterAnotherError(s2proVendor)
 }
 
-func (s *TTSRouterSuite) TestASilentFailureIsFreeAgainOnceTheSessionForgotItsID() {
+// The failure is about "hello" only. The voice still says "bye", which was sent under the same new id.
+func (s *TTSRouterSuite) hearsTheSecondTextAfterTheFirstIsRefused(vendor vendor) {
+	call := s.lateCall(vendor, new(lateVoice))
+	call.say("u1", "bye")
+	call.fails()
+	s.Zero(next[tts.SynthesisComplete](call).AudioDurationMs)
+	call.say("u1", "more")
+	call.speaksAndFinishes("u1")
+
+	s.Equal([]string{"u1 0", "u1 12"}, call.charges())
+}
+
+func (s *TTSRouterSuite) TestATextThatElevenLabsSaysAfterItRefusedAnotherOfItsSentenceIsCharged() {
+	s.hearsTheSecondTextAfterTheFirstIsRefused(elevenLabsVendor)
+}
+
+func (s *TTSRouterSuite) TestATextThatElevenLabsDialogueSaysAfterItRefusedAnotherOfItsSentenceIsCharged() {
+	s.hearsTheSecondTextAfterTheFirstIsRefused(dialogueVendor)
+}
+
+func (s *TTSRouterSuite) TestATextThatInworldSaysAfterItRefusedAnotherOfItsSentenceIsCharged() {
+	s.hearsTheSecondTextAfterTheFirstIsRefused(inworldVendor)
+}
+
+func (s *TTSRouterSuite) TestATextThatCartesiaSaysAfterItRefusedAnotherOfItsSentenceIsCharged() {
+	s.hearsTheSecondTextAfterTheFirstIsRefused(cartesiaVendor)
+}
+
+func (s *TTSRouterSuite) TestATextThatBreezeSaysAfterItRefusedAnotherOfItsSentenceIsCharged() {
+	s.hearsTheSecondTextAfterTheFirstIsRefused(breezeVendor)
+}
+
+func (s *TTSRouterSuite) TestATextThatS2ProSaysAfterItRefusedAnotherOfItsSentenceIsCharged() {
+	s.hearsTheSecondTextAfterTheFirstIsRefused(s2proVendor)
+}
+
+// opensOthers has the voice end finishedKept ids and start each of them again, so the session forgets none.
+func (v *billedVoice) opensOthers() {
+	v.settlesOthers(finishedKept)
+	for i := range finishedKept {
+		v.observe(tts.SynthesisStarted{SynthesisID: fmt.Sprintf("other%d", i), At: time.Now()})
+	}
+}
+
+func (s *TTSRouterSuite) TestATextThatFailedUnderAUsedIDIsChargedWhenHeardWhileManyOtherIDsAreOpen() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.opensOthers()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.say("u1", "bye")
+	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	voice.hears(provider, 3)
+
+	s.Equal([]string{"u1 5", "u1 0", "u1 3"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestALateTextIsChargedWhenHeardWhileManyOtherIDsAreOpen() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.opensOthers()
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.say("u1", "bye")
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+	voice.settle(tts.SynthesisComplete{SynthesisID: "one more"})
+	voice.say("u1", "more")
+	voice.hears(provider, 7)
+
+	s.Equal([]string{"u1 0", "u1 12"}, voice.charges())
+}
+
+// replies sends "one", "three" and "seventh" as "u1". The next text goes out only after the voice ended the
+// one before, with no audio for a text in failed.
+func (s *TTSRouterSuite) replies(failed ...string) []string {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	for _, text := range []string{"one", "three", "seventh"} {
+		voice.say("u1", text)
+		if slices.Contains(failed, text) {
+			voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+			continue
+		}
+		voice.hears(provider, int64(len(text)))
+	}
+	return voice.charges()
+}
+
+func (s *TTSRouterSuite) TestAReplyWhosePartsAllFailIsNotCharged() {
+	s.Equal([]string{"u1 0", "u1 0", "u1 0"}, s.replies("one", "three", "seventh"))
+}
+
+func (s *TTSRouterSuite) TestAReplyWhoseFirstPartFailsIsChargedInFull() {
+	s.Equal([]string{"u1 0", "u1 8", "u1 7"}, s.replies("one"))
+}
+
+func (s *TTSRouterSuite) TestAReplyWhoseLastPartFailsIsChargedForWhatWasHeard() {
+	s.Equal([]string{"u1 3", "u1 5", "u1 0"}, s.replies("seventh"))
+}
+
+func (s *TTSRouterSuite) TestATextThatFailedTwiceIsChargedOnceWhenItsIDIsHeard() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	for _, text := range []string{"hello", "bye"} {
+		voice.say("u1", text)
+		voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	}
+	voice.hears(provider, 8)
+	voice.hears(provider, 8)
+
+	s.Equal([]string{"u1 0", "u1 0", "u1 8", "u1 0"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestAnUnpaidTextIsNotReportedAsAMistakeInTheCountOfTheVoice() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	// The warning is logged once in a process, and another test may have caused it.
+	miscounted.Delete(voice.config.Name())
+	voice.say("u1", "hello")
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+	voice.say("u1", "bye")
+	voice.hears(provider, 3)
+	voice.hears(provider, 3)
+
+	s.Equal([]string{"u1 0", "u1 8", "u1 0"}, voice.charges())
+	s.NotContains(voice.logs.String(), "the voice counted characters")
+}
+
+func (s *TTSRouterSuite) TestAnUnpaidTextIsNotChargedWhenItsIDEndsInSilence() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	voice.say("u1", "bye")
+	voice.ends(provider, tts.SynthesisComplete{Characters: 3})
+
+	s.Equal([]string{"u1 0", "u1 3"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestAFailureOfOneMoreIDIsChargedWhenTooManyAreUnpaid() {
 	provider := newStubTTS()
 	voice := s.billedVoice(provider)
 	ends := func(id string, complete tts.SynthesisComplete) {
@@ -620,17 +728,146 @@ func (s *TTSRouterSuite) TestASilentFailureIsFreeAgainOnceTheSessionForgotItsID(
 		provider.emitter.Send(complete)
 		voice.heard()
 	}
-	for _, id := range []string{"forgotten", "kept"} {
+	var want []string
+	fails := func(id string, charged int) {
 		voice.say(id, "hello")
-		ends(id, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
-	}
-	voice.settlesOthers(255)
-	for _, id := range []string{"kept", "forgotten"} {
-		voice.say(id, "bye")
 		ends(id, tts.SynthesisComplete{Failure: broken()})
+		want = append(want, fmt.Sprintf("%s %d", id, charged))
+	}
+	for i := 1; i <= 256; i++ {
+		fails(fmt.Sprintf("u%d", i), 0)
+	}
+	fails("u257", 5)
+	fails("u256", 0)
+	fails("u1", 0)
+	for _, id := range []string{"u1", "u256"} {
+		voice.say(id, "bye")
+		ends(id, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 100})
+		want = append(want, id+" 13")
+	}
+	fails("u258", 0)
+
+	s.Equal(want, voice.charges())
+}
+
+// The voice drops "again", as ElevenLabs does after a barge-in, so only the empty utterance completes.
+func (s *TTSRouterSuite) TestATextDroppedAfterABargeInOnAnEmptyUtteranceIsNotCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.say("u1", "")
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "again")
+	voice.ends(provider, tts.SynthesisComplete{Interrupted: true})
+	s.settled(voice.Session)
+
+	lines := s.synthesisLines(&voice.logs)
+	s.Require().Len(lines, 2)
+	s.EqualValues(0, lines[0]["cost_micros"])
+	s.Equal("closed", lines[1]["error_code"], "\"again\" has no row")
+}
+
+// The voice takes the empty text after the cut, so it says "again" in the same utterance.
+func (s *TTSRouterSuite) TestATextAfterAnEmptyOneSentDuringABargeInIsCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	provider.taking = func(tts.Request) error { return voice.Interrupt() }
+	voice.say("u1", "")
+	provider.taking = nil
+	voice.say("u1", "again")
+	voice.hears(provider, 5)
+
+	s.Equal([]string{"u1 5"}, voice.charges())
+}
+
+// The voice cuts "hello" and "late" together, since "late" reached it before the cut.
+func (s *TTSRouterSuite) TestATextThatReachesTheVoiceBeforeItIsCutOffIsChargedWithItsSentence() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	provider.cut = func() { voice.say("u1", "late") }
+	s.Require().NoError(voice.Interrupt())
+	voice.ends(provider, tts.SynthesisComplete{Characters: 9, AudioDurationMs: 100, Interrupted: true})
+
+	s.Equal([]string{"u1 9"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestASecondBargeInEndsTheSecondSentenceOfAnID() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	for _, text := range []string{"hello", "bye"} {
+		s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: text}))
+		s.Require().NoError(voice.Interrupt())
+	}
+	voice.say("u1", "more")
+	for _, characters := range []int64{5, 3, 4} {
+		voice.ends(provider, tts.SynthesisComplete{Characters: characters, AudioDurationMs: 100})
 	}
 
-	s.Equal([]string{"forgotten 5", "kept 5", "kept 3", "forgotten 0"}, voice.charges())
+	s.Equal([]string{"u1 5", "u1 3", "u1 4"}, voice.charges())
+}
+
+// errUnchecked is what a reservation gets when the balance cannot be read at that moment.
+var errUnchecked = policy.Refusal(policy.Code(policy.ErrNoCredits), true)
+
+// bargedInAsATextIsSent returns a session that the caller interrupted while "hello" was on its way to the
+// voice. The balance cannot be checked after that.
+func (s *TTSRouterSuite) bargedInAsATextIsSent() *billedVoice {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	provider.taking = func(tts.Request) error { return voice.Interrupt() }
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	provider.taking = nil
+	voice.gate.refuse = errUnchecked
+	return voice
+}
+
+func (s *TTSRouterSuite) TestTheFirstTextAfterABargeInIsRefusedWhenTheBalanceCannotBeChecked() {
+	voice := s.bargedInAsATextIsSent()
+
+	for range 2 {
+		s.ErrorIs(voice.Synthesize(tts.Request{ID: "u1", Text: "again"}), errUnchecked)
+	}
+}
+
+func (s *TTSRouterSuite) TestTheSecondTextAfterABargeInIsSentWhenTheBalanceCannotBeChecked() {
+	voice := s.bargedInAsATextIsSent()
+	voice.gate.refuse = nil
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "again"}))
+	voice.gate.refuse = errUnchecked
+
+	s.NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
+}
+
+func (s *TTSRouterSuite) TestATextIsSentWithAnUncheckedBalanceWhileTheFirstOneAfterABargeInIsReserved() {
+	voice := s.billedVoice(newStubTTS())
+	s.Require().NoError(voice.Interrupt())
+	voice.gate.hold = true
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}) }()
+	s.arrives(voice.gate.in)
+	voice.gate.mu.Lock()
+	voice.gate.hold, voice.gate.refuse = false, errUnchecked
+	voice.gate.mu.Unlock()
+
+	s.NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
+	close(voice.gate.release)
+	s.NoError(s.returned(sent))
+}
+
+func (s *TTSRouterSuite) TestTheFirstTextOfAnUtteranceIsRefusedWhenTheBalanceCannotBeChecked() {
+	voice := s.billedVoice(newStubTTS())
+	voice.gate.refuse = errUnchecked
+
+	s.ErrorIs(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}), errUnchecked)
+}
+
+func (s *TTSRouterSuite) TestATextOfAnUtteranceUnderWayIsSentWhenTheBalanceCannotBeChecked() {
+	voice := s.billedVoice(newStubTTS())
+	s.Require().NoError(voice.Interrupt())
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.gate.refuse = errUnchecked
+
+	s.NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
 }
 
 func (s *TTSRouterSuite) TestAnUtteranceTheSessionHasNoTextOfIsChargedAsTheVoiceCountedIt() {
@@ -651,33 +888,6 @@ func (s *TTSRouterSuite) TestEachUtteranceOfAWholeSentenceVoiceWithNoTextHereIsC
 	s.Equal([]string{"u1 5", "u1 3"}, voice.charges())
 }
 
-// A failure under "u1" would be free if the session forgot that "u1" had ended before.
-func (s *TTSRouterSuite) TestAnIDWithAnOpenSentenceIsNotForgottenWhileManyOthersFinish() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	voice.say("u1", "hello")
-	voice.hears(provider, 5)
-	voice.say("u1", "bye")
-	voice.settlesOthers(finishedKept)
-	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
-
-	s.Equal([]string{"u1 5", "u1 3"}, voice.charges())
-}
-
-// "bye" follows a barge-in, so the voice has two sentences under "u1".
-func (s *TTSRouterSuite) TestAnIDWithASentenceBehindOneThatWasCutOffIsNotForgottenWhileManyOthersFinish() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	voice.say("u1", "hello")
-	s.Require().NoError(voice.Interrupt())
-	voice.say("u1", "bye")
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100, Interrupted: true})
-	voice.settlesOthers(finishedKept)
-	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
-
-	s.Equal([]string{"u1 5", "u1 3"}, voice.charges())
-}
-
 func (s *TTSRouterSuite) TestAnIDIsRememberedFromTheLastTimeItEnded() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -687,13 +897,12 @@ func (s *TTSRouterSuite) TestAnIDIsRememberedFromTheLastTimeItEnded() {
 	voice.say("u1", "hello")
 	voice.hears(provider, 5)
 	voice.settle(tts.SynthesisComplete{SynthesisID: "one more"})
-	voice.say("u1", "bye")
-	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	voice.hears(provider, 3)
 
-	s.Equal([]string{"u1 5", "u1 5", "u1 3"}, voice.charges())
+	s.Equal([]string{"u1 5", "u1 5", "u1 0"}, voice.charges(), "the third utterance says text that was charged before")
 }
 
-// The row of "hello" is written while the voice refuses the end of it, and it keeps its reservation.
+// The row of "hello" is written while the voice refuses the end of that sentence. The row keeps its reservation.
 func (s *TTSRouterSuite) TestAnEndThatIsRefusedAsItsSentenceSettlesReleasesNothing() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -792,14 +1001,14 @@ func (s *TTSRouterSuite) chargedAfterARefusedText(vendor vendor) {
 	next[tts.SynthesisComplete](call)
 	call.speaksAndFinishes("u1")
 
-	s.Equal([]string{"u1 0", "u1 3"}, call.charges())
+	s.Equal([]string{"u1 0", "u1 8"}, call.charges(), "\"hello\" may have been said too")
 }
 
-func (s *TTSRouterSuite) TestATextThatInworldSaysAfterOneItCouldNotSendIsChargedInFull() {
+func (s *TTSRouterSuite) TestATextThatInworldSaysAfterOneItCouldNotSendIsChargedWithTheOneThatFailed() {
 	s.chargedAfterARefusedText(inworldVendor)
 }
 
-func (s *TTSRouterSuite) TestATextThatCartesiaSaysAfterOneItCouldNotSendIsChargedInFull() {
+func (s *TTSRouterSuite) TestATextThatCartesiaSaysAfterOneItCouldNotSendIsChargedWithTheOneThatFailed() {
 	s.chargedAfterARefusedText(cartesiaVendor)
 }
 
@@ -845,8 +1054,8 @@ func (s *TTSRouterSuite) waitsIn(state, call string) {
 	}, 10*time.Second, 5*time.Millisecond)
 }
 
-// flushFails has the voice send "bad" and then fail to send its flush. The read loop does not report the
-// close until you call seen.
+// flushFails closes the connection, so the voice sends "bad" and then fails to send its flush. The read loop
+// does not report that close until you call seen.
 func (c *vendorCall) flushFails() (seen func()) {
 	client := c.provider.(interface{ Client() *websocket.Conn }).Client()
 	raw := client.NetConn().(*net.TCPConn)
@@ -862,7 +1071,8 @@ func (c *vendorCall) flushFails() (seen func()) {
 	sent := make(chan error, 1)
 	go func() { sent <- c.Synthesize(tts.Request{ID: "u1", Text: "bad", Final: true}) }()
 	c.suite.waitsIn("IO wait", "websocket.(*Conn).WriteMessage")
-	// The answer to this close is the next frame after "bad", and no frame can follow it.
+	// This handler answers the close while "bad" is still being written. The answer goes out right after "bad",
+	// and no frame can follow the answer, so the flush fails.
 	reading, release := make(chan struct{}), make(chan struct{})
 	client.SetCloseHandler(func(code int, _ string) error {
 		close(reading)
@@ -881,7 +1091,7 @@ func (c *vendorCall) flushFails() (seen func()) {
 	return seen
 }
 
-func (s *TTSRouterSuite) TestATextThatInworldSaysAfterAFailedFlushIsChargedInFull() {
+func (s *TTSRouterSuite) TestATextThatInworldSaysAfterAFailedFlushIsChargedWithTheOneThatFailed() {
 	late := heldBack()
 	call := s.lateCall(inworldVendor, late)
 	call.flushFails()()
@@ -892,11 +1102,11 @@ func (s *TTSRouterSuite) TestATextThatInworldSaysAfterAFailedFlushIsChargedInFul
 	next[tts.SynthesisComplete](call)
 	call.speaksAndFinishes("u1")
 
-	s.Equal([]string{"u1 0", "u1 4"}, call.charges())
+	s.Equal([]string{"u1 0", "u1 9"}, call.charges())
 }
 
 // Dialogue opens a lost connection again only after a barge-in.
-func (s *TTSRouterSuite) TestATextThatElevenLabsDialogueSaysAfterAFailedFlushIsChargedInFull() {
+func (s *TTSRouterSuite) TestATextThatElevenLabsDialogueSaysAfterAFailedFlushIsChargedWithTheOneThatFailed() {
 	late := heldBack()
 	call := s.lateCall(dialogueVendor, late)
 	call.vendorSays(dialogueVendor.refusal)
@@ -907,19 +1117,10 @@ func (s *TTSRouterSuite) TestATextThatElevenLabsDialogueSaysAfterAFailedFlushIsC
 	call.say("u1", "more")
 	call.conn = call.accepted()
 	close(late.read)
-	completed := next[tts.SynthesisComplete](call)
-	s.EqualValues(5, completed.Characters+completed.Uncounted, "\"bad\" was refused")
+	next[tts.SynthesisComplete](call)
 	call.speaksAndFinishes("u1")
 
-	s.Equal([]string{"u1 0", "u1 4"}, call.charges())
-}
-
-func (s *TTSRouterSuite) TestElevenLabsDoesNotReportATextWhoseFlushFailedAsTaken() {
-	call := s.lateCall(elevenLabsVendor, new(lateVoice))
-	call.flushFails()
-
-	completed := next[tts.SynthesisComplete](call)
-	s.EqualValues(5, completed.Characters+completed.Uncounted, "\"bad\" was refused")
+	s.Equal([]string{"u1 0", "u1 9"}, call.charges())
 }
 
 // chargedAfterDeltasThatFail: the deltas of a model start with a space, which some voices trim. The voice
@@ -937,30 +1138,30 @@ func (s *TTSRouterSuite) chargedAfterDeltasThatFail(vendor vendor) {
 	call.say("u1", "hello, again")
 	call.speaksAndFinishes("u1")
 
-	s.Equal([]string{"u1 0", "u1 12"}, call.charges())
+	s.Equal([]string{"u1 0", "u1 27"}, call.charges(), "15 characters failed, and 12 came after them")
 }
 
-func (s *TTSRouterSuite) TestAReplyOfElevenLabsAfterDeltasThatFailedIsChargedForItsOwnLength() {
+func (s *TTSRouterSuite) TestAReplyOfElevenLabsAfterDeltasThatFailedIsChargedWithThem() {
 	s.chargedAfterDeltasThatFail(elevenLabsVendor)
 }
 
-func (s *TTSRouterSuite) TestAReplyOfElevenLabsDialogueAfterDeltasThatFailedIsChargedForItsOwnLength() {
+func (s *TTSRouterSuite) TestAReplyOfElevenLabsDialogueAfterDeltasThatFailedIsChargedWithThem() {
 	s.chargedAfterDeltasThatFail(dialogueVendor)
 }
 
-func (s *TTSRouterSuite) TestAReplyOfInworldAfterDeltasThatFailedIsChargedForItsOwnLength() {
+func (s *TTSRouterSuite) TestAReplyOfInworldAfterDeltasThatFailedIsChargedWithThem() {
 	s.chargedAfterDeltasThatFail(inworldVendor)
 }
 
-func (s *TTSRouterSuite) TestAReplyOfCartesiaAfterDeltasThatFailedIsChargedForItsOwnLength() {
+func (s *TTSRouterSuite) TestAReplyOfCartesiaAfterDeltasThatFailedIsChargedWithThem() {
 	s.chargedAfterDeltasThatFail(cartesiaVendor)
 }
 
-func (s *TTSRouterSuite) TestAReplyOfBreezeAfterDeltasThatFailedIsChargedForItsOwnLength() {
+func (s *TTSRouterSuite) TestAReplyOfBreezeAfterDeltasThatFailedIsChargedWithThem() {
 	s.chargedAfterDeltasThatFail(breezeVendor)
 }
 
-func (s *TTSRouterSuite) TestAReplyOfS2ProAfterDeltasThatFailedIsChargedForItsOwnLength() {
+func (s *TTSRouterSuite) TestAReplyOfS2ProAfterDeltasThatFailedIsChargedWithThem() {
 	s.chargedAfterDeltasThatFail(s2proVendor)
 }
 
@@ -986,7 +1187,7 @@ func (s *TTSRouterSuite) TestTextThatJoinsATextRefusedByABargeInIsChargedWithThe
 	s.Equal([]string{"u1 6"}, voice.charges())
 }
 
-// ElevenLabs drops "bye", which was on its way during the barge-in, and "more".
+// ElevenLabs drops "bye" and "more". "bye" was on its way to the voice during the barge-in.
 func (s *TTSRouterSuite) TestTextThatElevenLabsDropsAfterABargeInDuringAHandoverIsNotAddedToTheRow() {
 	late := new(lateVoice)
 	call := s.lateCall(elevenLabsVendor, late)

@@ -685,17 +685,3 @@ func (s *DialogueSuite) TestAFailureOfAReplacedConnectionIsNotOneOfTheConnection
 	}
 	s.Fail("the utterance was never settled")
 }
-
-func (s *DialogueSuite) TestACompletionSaysThatItsCountLeavesOutATrimmedSpace() {
-	fake := newFakeElevenLabs()
-	defer fake.close()
-	provider, _ := s.connect(fake, Options{})
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: " héllo"}))
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: " bye"}))
-	s.Require().NoError(provider.Interrupt())
-
-	events := s.collect(provider, func(event tts.Event) bool { _, over := event.(tts.SynthesisComplete); return over })
-	complete := events[len(events)-1].(tts.SynthesisComplete)
-	s.EqualValues(9, complete.Characters)
-	s.EqualValues(1, complete.Uncounted)
-}
