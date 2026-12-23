@@ -3446,8 +3446,9 @@ func (a *Agent) backchannel(participant stt.Participant, phrase string) {
 //
 // The model takes a moment to write it, so it is written off the loop that decided it.
 // A line that cannot be written is not worth failing the turn over: the caller hears
-// nothing, which is what they would have heard anyway. An update is asked for again later,
-// because the caller is still waiting.
+// nothing, which is what they would have heard anyway. An update nobody wrote is asked for
+// again later, because the caller is still waiting. One the prompt injection screen refused
+// is not, because the same words would get another chance to pass the screen.
 func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 	kind := composedKind(purpose)
 	if participant.ID == "" {
@@ -3456,16 +3457,23 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 	} else {
 		a.logHeard("checkin", participant.ID, "kind", kind)
 	}
+	asked := time.Now()
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.composing || a.tts == nil {
+	if a.closed {
 		a.mu.Unlock()
+		return
+	}
+	if a.switching.Load() || a.composing || a.tts == nil {
+		a.mu.Unlock()
+		if purpose == updatePurpose {
+			a.duplex.UpdateUnwritten(asked)
+		}
 		return
 	}
 	a.composing = true
 	ctx := a.ctx
 	a.mu.Unlock()
 
-	asked := time.Now()
 	goroutine.Go(a.ctx, func() {
 		defer func() {
 			a.mu.Lock()
@@ -3473,7 +3481,7 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 			a.mu.Unlock()
 		}()
 		line, err := a.compose(ctx, purpose, a.converse.peekAside(participant.ID))
-		if line == "" && purpose == updatePurpose {
+		if line == "" && purpose == updatePurpose && !errors.Is(err, policy.ErrPromptInjection) {
 			a.duplex.UpdateUnwritten(asked)
 		}
 		if err != nil {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"testing/synctest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -162,6 +163,87 @@ func (s *AgentSuite) TestAnUpdateWrittenAfterTheAgentSpokeCountsAsOneOfTheTwo() 
 
 		s.Equal([]string{willLook, "The depot is open.", "Looking further."}, s.heard())
 		s.Equal([]int{10, 26}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateTheScreenRefusesIsNotAskedForAgain() {
+	s.onFakeClock(func() {
+		s.asksForBoth([]string{}, []string{"Calling Sales.", "Still ringing."}, "Moving you to billing.",
+			quickAndSlow(badResult, "", 0), quickLookup, toSales)
+		s.screensInjection()
+		start := time.Now()
+
+		s.nobodyAnswers()
+
+		s.Equal([]int{0, 10, 15}, s.askedAfter(start))
+		s.False(s.spokenText("Still ringing."))
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateDueWhileAProviderIsSwitchedLeavesTheCallerBothUpdates() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, time.Minute, 0)
+		time.Sleep(9 * time.Second)
+		s.agent.switching.Store(true)
+		time.Sleep(3 * time.Second)
+		s.agent.switching.Store(false)
+
+		time.Sleep(47 * time.Second)
+
+		s.Equal([]int{15, 30}, s.askedAfter(start))
+		s.Equal([]string{willLook, "Still looking.", "Looking further."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateDueWhileAnotherLineIsWrittenLeavesTheCallerBothUpdates() {
+	s.onFakeClock(func() {
+		s.tracksParcels([]string{}, time.Minute, 2*time.Second, 0)
+		s.model.composes = []string{"", "Still looking.", "Looking further."}
+		time.Sleep(20 * time.Second)
+		start := time.Now()
+		s.asksForTheParcel()
+		time.Sleep(time.Second)
+
+		// The hold line can start right after the agent looked at the floor to decide on an update.
+		before := s.agent.floor()
+		s.Require().True(before.Composing)
+		before.Composing = false
+		s.agent.act(s.agent.converse.Tick(before))
+		time.Sleep(50 * time.Second)
+
+		s.Equal([]int{0, 6, 21}, s.askedAfter(start))
+		s.Equal([]string{"Still looking.", "Looking further."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAClosedAgentGivesNoUpdateBack() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.Require().NoError(s.agent.Close())
+		silent := time.Now().Add(-time.Hour)
+		s.True(s.agent.duplex.Update("the render", silent))
+
+		s.agent.checkIn(alice, updatePurpose)
+		synctest.Wait()
+
+		s.True(s.agent.duplex.Update("the render", silent), "a closed agent waits for a retry")
+		s.False(s.agent.duplex.Update("the render", silent), "a closed agent got an update back")
+	})
+}
+
+func (s *AgentSuite) TestAHoldLineThatIsNotAskedForGivesNoUpdateBack() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.agent.switching.Store(true)
+		silent := time.Now().Add(-time.Hour)
+		s.True(s.agent.duplex.Update("the render", silent))
+
+		s.agent.checkIn(alice, holdPurpose)
+
+		s.True(s.agent.duplex.Update("the render", silent), "a hold line delays an update")
+		s.False(s.agent.duplex.Update("the render", silent), "a hold line gives an update back")
+		s.agent.switching.Store(false)
 	})
 }
 

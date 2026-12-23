@@ -110,6 +110,8 @@ type duplex struct {
 	// often they were told about it since they last spoke.
 	updating string
 	updates  int
+	// updatingSince is when that work was first asked about.
+	updatingSince time.Time
 	// retryAt is the earliest time to ask for an update again after one was never written.
 	retryAt time.Time
 }
@@ -214,6 +216,7 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 
 	if work != d.updating {
 		d.updating = work
+		d.updatingSince = time.Now()
 		d.updates = 0
 		d.retryAt = time.Time{}
 	}
@@ -232,6 +235,10 @@ func (d *duplex) UpdateUnwritten(asked time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	// The line was about older work, so it changes nothing for the work that runs now.
+	if asked.Before(d.updatingSince) {
+		return
+	}
 	// The count is already zero if the caller spoke while the model was writing.
 	d.updates = max(d.updates-1, 0)
 	d.retryAt = asked.Add(updateRetryGap)

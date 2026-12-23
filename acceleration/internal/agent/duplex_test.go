@@ -2,6 +2,7 @@ package agent
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -131,16 +132,35 @@ func (s *DuplexSuite) TestNewWorkDoesNotWaitForTheRetryOfAnOlderUpdate() {
 }
 
 func (s *DuplexSuite) TestACallerWhoSpokeWhileAnUpdateFailedIsStillToldTwice() {
-	listener := newDuplex(DuplexOptions{})
-	silent := time.Now().Add(-time.Hour)
+	synctest.Test(s.T(), func(*testing.T) {
+		listener := newDuplex(DuplexOptions{})
+		silent := time.Now().Add(-time.Hour)
 
-	s.True(listener.Update("the render", silent))
-	listener.Heard(stt.Participant{ID: "alice"}, "is it done yet?", true)
-	listener.UpdateUnwritten(time.Now().Add(-updateRetryGap))
+		s.True(listener.Update("the render", silent))
+		listener.Heard(stt.Participant{ID: "alice"}, "is it done yet?", true)
+		listener.UpdateUnwritten(time.Now())
+		time.Sleep(updateRetryGap)
 
-	s.True(listener.Update("the render", silent))
-	s.True(listener.Update("the render", silent))
-	s.False(listener.Update("the render", silent))
+		s.True(listener.Update("the render", silent))
+		s.True(listener.Update("the render", silent))
+		s.False(listener.Update("the render", silent))
+	})
+}
+
+func (s *DuplexSuite) TestAnUpdateThatFailsAfterNewWorkStartedChangesNothingForTheNewWork() {
+	synctest.Test(s.T(), func(*testing.T) {
+		listener := newDuplex(DuplexOptions{})
+		silent := time.Now().Add(-time.Hour)
+		s.True(listener.Update("the render", silent))
+		asked := time.Now()
+		time.Sleep(time.Second)
+		s.True(listener.Update("the search places lookup", silent))
+
+		listener.UpdateUnwritten(asked)
+
+		s.True(listener.Update("the search places lookup", silent), "the new work waits for a retry of the old one")
+		s.False(listener.Update("the search places lookup", silent), "the new work got a third update")
+	})
 }
 
 func (s *DuplexSuite) TestWorkIsNotUpdatedOnBeforeTheCallerHasWaited() {
