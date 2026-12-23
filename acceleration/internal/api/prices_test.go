@@ -54,12 +54,17 @@ func (s *PriceListsSuite) TestPricesAreTheListInForce() {
 
 	read, raw := s.readPrices(s.serverClient, "modality=llm")
 
-	inForce, ok := priceOfModel(read.Entries, model)
-	s.Require().True(ok)
-	s.Equal(1.0, inForce.Rates["input_tokens"].USD, "the price of today, not of tomorrow")
-	s.Require().NotNil(inForce.EffectiveAt)
-	s.True(inForce.EffectiveAt.Equal(now.EffectiveAt))
-	for _, staffOnly := range []string{now.Name, scheduled.Name, later.Reason, `"change"`, `"upcoming"`} {
+	ofModel := slices.DeleteFunc(slices.Clone(read.Entries), func(price Price) bool { return price.Model != model })
+	s.Require().Len(ofModel, 2, "today's price and today's BYOK fee, and nothing of tomorrow")
+	s.False(ofModel[0].BYOK)
+	s.Equal(1.0, ofModel[0].Rates["input_tokens"].USD, "the price of today, not of tomorrow")
+	s.True(ofModel[1].BYOK)
+	for _, price := range ofModel {
+		s.Require().NotNil(price.EffectiveAt)
+		s.True(price.EffectiveAt.Equal(now.EffectiveAt))
+	}
+	for _, staffOnly := range []string{now.Name, scheduled.Name, later.Reason, `"change"`, `"upcoming"`, `"withdrawn"`,
+		`"description"`} {
 		s.NotContains(raw, staffOnly)
 	}
 	for _, price := range read.Entries {
