@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
@@ -319,6 +320,14 @@ func (s *Server) Deliver(ctx context.Context, req *bridgev1.DeliverRequest) (*br
 
 func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bridgev1.DeliverResponse_Status, error) {
 	appID, err := validDelivery(req)
+	if errors.Is(err, errUnknownEvent) {
+		// Chat never retries an INVALID_ARGUMENT, so an event of a type added to the contract
+		// after this router was built would fail for good; it is IGNORED, as a channel this
+		// router does not bridge is.
+		s.options.Logger.InfoContext(ctx, "ignored a ChatBridge delivery of an event type this router does not know",
+			"app_id", req.GetAppId(), "fields", unknownFields(req))
+		return bridgev1.DeliverResponse_STATUS_IGNORED, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -503,8 +512,30 @@ func (s *Server) bridged(ctx context.Context, app App, cid string) (store.Channe
 	return thread, thread.CID() == cid && (thread.StreamAppPK == app.ID || (thread.StreamAppPK == 0 && app.Deployment)), nil
 }
 
-// validDelivery returns the app a DeliverRequest names, or INVALID_ARGUMENT for one the proto
-// does not allow.
+// errUnknownEvent is a DeliverRequest with no event this router's contract knows: one added
+// after it was built arrives as an unknown field.
+var errUnknownEvent = errors.New("chatbridge: the event is of a type this router does not know")
+
+// unknownFields are the numbers of the fields of req this router's contract does not know, which
+// name the type of an event added after it was built.
+func unknownFields(req *bridgev1.DeliverRequest) []protowire.Number {
+	var numbers []protowire.Number
+	for raw := req.ProtoReflect().GetUnknown(); len(raw) > 0; {
+		number, kind, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			return numbers
+		}
+		m := protowire.ConsumeFieldValue(number, kind, raw[n:])
+		if m < 0 {
+			return numbers
+		}
+		numbers, raw = append(numbers, number), raw[n+m:]
+	}
+	return numbers
+}
+
+// validDelivery returns the app a DeliverRequest names, INVALID_ARGUMENT for one the proto does
+// not allow, or errUnknownEvent for one with no event it knows.
 func validDelivery(req *bridgev1.DeliverRequest) (int64, error) {
 	if req.GetIdempotencyKey() == "" {
 		return 0, status.Error(codes.InvalidArgument, "idempotency_key is required")
@@ -514,7 +545,7 @@ func validDelivery(req *bridgev1.DeliverRequest) (int64, error) {
 		return 0, status.Error(codes.InvalidArgument, "app_id must be a positive integer")
 	}
 	if req.GetEvent() == nil {
-		return 0, status.Error(codes.InvalidArgument, "the event is required")
+		return appID, errUnknownEvent
 	}
 	if req.GetUserDeleted() != nil {
 		if req.GetChannelCid() != "" {

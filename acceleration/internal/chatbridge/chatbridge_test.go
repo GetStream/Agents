@@ -17,6 +17,7 @@ import (
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 )
@@ -246,14 +247,17 @@ func (s *ServerSuite) TestAChannelEventWithoutAChannelIsAnInvalidArgument() {
 	s.Equal(codes.InvalidArgument, status.Code(err))
 }
 
-func (s *ServerSuite) TestADeliveryWithoutAnEventIsAnInvalidArgument() {
-	_, err := s.bridge.Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{
-		IdempotencyKey: "m1",
-		AppId:          "1",
-		ChannelCid:     "agent:c1",
-	})
+// Defect: an event of a type added to the contract after this router was built was answered
+// INVALID_ARGUMENT, which Chat never retries, so it failed for good. It is IGNORED.
+func (s *ServerSuite) TestAnEventOfATypeThisRouterDoesNotKnowIsIgnored() {
+	req := &bridgev1.DeliverRequest{IdempotencyKey: "m1", AppId: "1", ChannelCid: "bridge:c1"}
+	later := protowire.AppendTag(nil, 999, protowire.BytesType)
+	req.ProtoReflect().SetUnknown(protowire.AppendBytes(later, []byte{}))
 
-	s.Equal(codes.InvalidArgument, status.Code(err))
+	answer, err := s.bridge.Deliver(asChat(s.T().Context()), req)
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer.GetStatus())
 }
 
 func (s *ServerSuite) TestTypingFromChatIsAnsweredOK() {
