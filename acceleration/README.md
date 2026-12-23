@@ -3238,7 +3238,9 @@ the router ends the call only if that phone is alone two times in a row, with a 
 time, so by default the call ends 10 to 20 seconds after the last leave. It can end sooner if the
 phone was answered less than 10 seconds before, because the check after the answer still runs. While
 another phone can still ring, a check that a leave started does not end the call. `0` turns all these
-checks off.
+checks off. One case is still open. If a phone's join arrived before the router wrote its leg, that
+leg has no Stream session. A caller who hung up before the transfer was dialled is then not counted,
+and the agent's leave starts no check for the transferred phone.
 
 Vendors do not agree on what a call can be asked for, so a provider declares which terms its
 API can express and a call naming one it cannot is refused rather than placed without it. A

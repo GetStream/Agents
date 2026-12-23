@@ -492,7 +492,7 @@ func (r *CallLegs) LeftBehind(ctx context.Context, scope AppScope, callType, cal
 	if len(joined) != 1 {
 		return CallLeg{}, false, nil
 	}
-	// A phone of an earlier call with the same id has another Stream session and left before the dial.
+	// A phone that left before the dial counts only if it was in the same Stream session.
 	found, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
 		Where("call_type = ?", callType).Where("call_id = ?", callID).
 		Where("participant_session <> ''").Where("ended_at IS NOT NULL").
