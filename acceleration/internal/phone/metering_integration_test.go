@@ -885,7 +885,9 @@ func (s *MeteringSuite) TestALegWrittenLongAfterItsCallEndedIsBilledToTheEndOfTh
 	s.failing.fail(`INSERT INTO "call_legs"`, openAttempts)
 	s.arrived(callID)
 	s.clock.advance(90 * time.Second)
-	s.ended(defaultCallType, callID)
+	made := s.clock.now()
+	s.clock.advance(time.Minute)
+	s.Require().NoError(s.service.EndLegs(s.ctx, everyApp, defaultCallType, callID, made))
 	s.clock.advance(eventLateness + time.Minute)
 
 	_, err := s.service.SweepLegs(s.ctx)
@@ -914,7 +916,7 @@ func (s *MeteringSuite) TestALegWhosePhoneJoinedAfterTheKeptEndEndsWhenItIsWritt
 		s.row(ModelCallMinutes).Meters)
 }
 
-func (s *MeteringSuite) TestAnEndOlderThanAnEventMayBeCountsAsNow() {
+func (s *MeteringSuite) TestAnEndOlderThanFifteenMinutesCountsAsNow() {
 	callID := "call-" + uuid.NewString()
 	s.arrived(callID)
 	s.clock.advance(20 * time.Minute)
