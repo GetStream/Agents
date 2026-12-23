@@ -186,6 +186,9 @@ type floor struct {
 	// Introducing is set once the person of a warm transfer has joined, while the agent introduces the caller.
 	// Speech does not stop the introduction, since that person would not know why they are on the call.
 	Introducing bool
+	// EarlierReply is set while a reply from before the introduction still plays. Speech can stop that
+	// reply until the introduction starts.
+	EarlierReply bool
 }
 
 // active is when anything last happened on the call, either end of it. It is zero on a
@@ -595,7 +598,7 @@ func (c *converse) spent(ready candidate) Action {
 // is replaced rather than waited on, so "okay" does not occupy the controller while the
 // caller has already said "wait, make it seven".
 func (c *converse) overlap(transcript stt.Transcript, saying string, state floor) []Action {
-	if state.Quiet || state.Speaking == "" || state.Introducing || transcript.Final() {
+	if state.Quiet || state.Speaking == "" || state.Introducing && !state.EarlierReply || transcript.Final() {
 		return nil
 	}
 	// A murmur is meant to overlap, so hearing the caller carry on is not a reason to stop:
@@ -1043,9 +1046,13 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 	}
 
 	if state.Introducing {
-		// Speech does not stop the introduction, so the ruling treats the agent as quiet.
-		// Agent.keepOverIntroduction adds the words to the history.
-		state.Quiet, state.PlayoutPending = true, false
+		// Speech does not stop the introduction, so the ruling treats the agent as quiet. It still stops
+		// an earlier reply. Agent.keepOverIntroduction adds the words to the history.
+		stops := state.EarlierReply && ruling.Floor != harness.Continue
+		if stops {
+			ruling.Floor = harness.Stop
+		}
+		state.Quiet, state.PlayoutPending = !stops, false
 	}
 
 	clarify, clarified := "", ""
@@ -1338,7 +1345,7 @@ func (c *converse) overlapRuled(ruling harness.Decided, seen overlapState, state
 		}
 		c.mu.Unlock()
 	}
-	if state.Quiet || state.Speaking == "" || state.Introducing || state.Speaking != seen.turnID || strings.HasPrefix(state.Speaking, backchannelPrefix) {
+	if state.Quiet || state.Speaking == "" || state.Introducing && !state.EarlierReply || state.Speaking != seen.turnID || strings.HasPrefix(state.Speaking, backchannelPrefix) {
 		c.logger.Debug("not acting on a provisional ruling, the moment has passed",
 			"candidate", ruling.CandidateID, "quiet", state.Quiet,
 			"speaking", state.Speaking, "asked", seen.turnID)

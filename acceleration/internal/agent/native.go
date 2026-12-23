@@ -101,7 +101,7 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 	// spoken one is written when the model reports having heard it.
 	a.mu.Lock()
 	if callerTyped(sender, scheduled) {
-		a.heardLocked(drained)
+		a.heardLocked(drained, caller.ID)
 	}
 	a.history = append(a.history, llm.Message{Role: llm.User, Content: harness.Defang(text)})
 	// A typed turn is a turn of the caller's, so it starts the count of tool rounds again as respondTurn does.
@@ -311,7 +311,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Lock()
 			a.nativeListening = false
 			a.nativeAnswerDue = !typed.Answered
-			a.heardLocked(drained)
+			a.heardLocked(drained, a.participantOr(typed.Participant).ID)
 			// The caller had their turn, so the tool rounds of the reply to it are counted from zero.
 			a.toolRounds = 0
 			a.mu.Unlock()

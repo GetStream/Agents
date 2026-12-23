@@ -1218,8 +1218,8 @@ var errTransferring = harness.Correctable(errors.New("another transfer in this c
 var errStillRinging = harness.Correctable(errors.New("the phone from the last transfer may still be ringing. " +
 	"Wait a minute before you start a new transfer"))
 
-// errCallerNotAsked refuses a warm transfer when the last one left the agent on the call and nobody has
-// spoken since.
+// errCallerNotAsked refuses a warm transfer when the last one left the agent on the call and the caller has
+// not spoken since.
 var errCallerNotAsked = harness.Correctable(errors.New("the last transfer did not finish, and the caller has not spoken " +
 	"since. Say what happened and ask what they want before you try again"))
 
@@ -1597,18 +1597,24 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	}
 
 	left := false
+	joined := a.newcomers(known)
 	defer func() {
 		if !left {
+			joined = append(joined, a.newcomers(known)...)
+			callers := map[string]bool{}
 			a.mu.Lock()
+			defer a.mu.Unlock()
 			a.introduction = nil
-			a.mu.Unlock()
+			for id := range known {
+				_, gone := a.departed[id]
+				callers[id] = !gone
+			}
 			// A closed agent is not on the call, and the limits belong to the next agent then.
 			if a.ctx.Err() == nil {
-				a.transfers.awaitCaller()
+				a.transfers.awaitCaller(joined, callers)
 			}
 		}
 	}()
-	joined := a.newcomers(known)
 	a.awaitGreeting(ctx)
 	if ctx.Err() != nil || a.allLeft(joined, known) {
 		return "", false, a.introductionCut(joined, known)
@@ -1659,6 +1665,11 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	}
 	// Finish can return nil because the interruption made the agent quiet, so ctx is checked too.
 	err = cmp.Or(a.Finish(finishCtx), ctx.Err())
+	if ctx.Err() != nil && a.ctx.Err() == nil {
+		// Interrupt cancels ctx before it stops the reply, and it does not find the reply once the turn is
+		// cleared below.
+		a.abandonReply(stt.Participant{}, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, false)
+	}
 	gone := a.allLeft(joined, known)
 	if gone && errors.Is(err, context.DeadlineExceeded) {
 		// The agent stays, so it must not go on with a summary that has nobody to hear it.

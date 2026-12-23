@@ -89,10 +89,13 @@ meantime goes into the history without a reply. An interrupt from the API or a p
 stops the summary, and then the agent stays and speaks again. A speech-to-speech model can also stop
 on its own when it hears the caller, and the agent stays then too. If the person leaves before the
 summary has ended, the agent stays and tells the caller. A summary that has not ended after a minute
-does not hold the agent: it leaves.
+does not hold the agent: it leaves, also when the summary is only long.
 
-After a warm transfer that kept the agent on the call, somebody has to speak before the model can
-start another one.
+If the agent still says an earlier answer when the person joins, speech stops that answer until the
+summary starts.
+
+After a warm transfer that kept the agent on the call, the caller has to speak before the model can
+start another one. The words of the person who joined count only after the caller has left.
 
 Nobody announces a participant joining, so "the human answered" is inferred from a
 transcription session opening for someone new. The first thing a person does on answering a

@@ -382,6 +382,12 @@ type Agent struct {
 	// introduction is set once the person of a warm transfer has joined. It stays set while the agent
 	// leaves, so no new reply starts in that moment.
 	introduction *introduction
+	// unscreened are words said over an introduction that the guardrail has not judged yet. No reply
+	// answers them at once, so they are screened with the next reply that starts.
+	unscreened string
+	// toolless is the reply that was being written when somebody spoke over an introduction. Its tool
+	// calls do not run, since they would run as if that person had asked for them.
+	toolless string
 	// transfers holds the conversation's transfer limits, so Continue takes them over from the
 	// previous agent before Join.
 	transfers *transferLimits
@@ -2007,6 +2013,7 @@ func (a *Agent) attend(attendance Attendance) {
 		a.carried.attended.Store(true)
 		a.mu.Lock()
 		delete(a.departed, attendance.Participant.ID)
+		a.transfers.attends(attendance.Participant.ID, true)
 		a.sessionsLocked(attendance.Participant.UserID)[attendance.Participant.ID] = true
 		a.mu.Unlock()
 		a.logger.Debug("a participant joined",
@@ -2029,6 +2036,7 @@ func (a *Agent) attend(attendance Attendance) {
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
+	a.transfers.attends(attendance.Participant.ID, false)
 	// A leave can come with no join before it, and still says the user has no session.
 	delete(a.sessionsLocked(attendance.Participant.UserID), attendance.Participant.ID)
 	listener := a.listeners[attendance.Participant.ID]
@@ -2591,6 +2599,8 @@ func (a *Agent) floor() floor {
 		LastParticipant: a.lastParticipant,
 		Asked:           owesAnAnswer(lastAssistantSaid(a.history)),
 		Introducing:     a.introduction != nil,
+		EarlierReply: a.introduction != nil && !a.introduction.asked && a.recoveringVoice == nil &&
+			(a.generating || a.audioOutstandingLocked(a.speakingTurn)),
 	}
 	if state.Introducing {
 		state.Talking = true
@@ -3087,7 +3097,7 @@ func (a *Agent) respondTurn(
 	// A spoken turn, or one the caller typed, is counted before its reply starts, so that reply
 	// is not taken for a question still playing.
 	if !listened.typed || callerTyped(sender, scheduled) {
-		a.heardLocked(drained)
+		a.heardLocked(drained, participant.ID)
 	}
 	said := participant
 	switch {
@@ -3677,6 +3687,7 @@ func (a *Agent) generate(turn harness.Turn, screen string) error {
 	}
 	current, model := a.harness, a.llm
 	turn.Documents = a.pinnedLocked()
+	screen = strings.TrimSpace(a.unscreened + " " + screen)
 	ctx, cancel := context.WithCancel(a.chargedLocked(a.ctx, a.scheduled))
 	a.generatingCancel[turn.ID] = cancel
 	a.pumps.Add(1)
@@ -3912,6 +3923,12 @@ func (a *Agent) screening(ctx context.Context, turnID, text string, history []ll
 			started.decided <- checked{verdict: guardrail.Verdict{Allowed: true}}
 			return
 		}
+		a.mu.Lock()
+		// Words said since this reply started are not in text, so they wait for the next one.
+		if strings.HasPrefix(text, a.unscreened) {
+			a.unscreened = ""
+		}
+		a.mu.Unlock()
 		check := guardrailCheckOf(policy, decided, latencyMs, err != nil)
 		if err != nil {
 			// A check that could not be made allows the turn. This is the one place that
@@ -4301,6 +4318,11 @@ func (a *Agent) finish(response llm.Response) {
 	if response.Status == llm.StatusFailed {
 		calls = nil
 	}
+	a.mu.Lock()
+	if a.toolless == response.ID {
+		calls = nil
+	}
+	a.mu.Unlock()
 	// A reply offered no tools has none to run, whatever the provider returned: following
 	// them is how a model that ignores that chains past the tool rounds.
 	calls = a.harness.DropUnoffered(response.ID, calls)
@@ -5921,6 +5943,7 @@ func (a *Agent) Continue(previous *Agent) {
 	documents, pinned := previous.documents, previous.pinnedLocked()
 	// Both agents share one set of limits, so a transfer that the old agent ends later still counts.
 	transfers := previous.transfers
+	unscreened := previous.unscreened
 	previous.mu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -5932,6 +5955,7 @@ func (a *Agent) Continue(previous *Agent) {
 	a.knows = knows
 	a.documents, a.pinned = slices.Clone(documents), pinned
 	a.transfers = transfers
+	a.unscreened = unscreened
 	a.searched.Store(previous.searched.Load())
 }
 

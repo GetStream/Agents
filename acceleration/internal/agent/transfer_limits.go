@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -19,6 +21,10 @@ type transferLimits struct {
 	// awaitsCaller is set until the caller speaks, when nobody answered a warm transfer or when the
 	// person joined and the agent did not leave.
 	awaitsCaller bool
+	// joined are the people who joined through the last transfer that kept the agent on the call.
+	joined []string
+	// callers are the people who were on the call before that transfer, and whether each one still is.
+	callers map[string]bool
 }
 
 // begin returns why agent cannot start a transfer now, or nil if it can. When it returns nil for a
@@ -66,17 +72,32 @@ func (l *transferLimits) unanswered() bool {
 	return l.unreached >= maxUnreached
 }
 
-// awaitCaller refuses the next warm transfer until somebody speaks, or a model could keep dialling on its own.
-func (l *transferLimits) awaitCaller() {
+// awaitCaller refuses the next warm transfer until a caller speaks, or a model could keep dialling on its own.
+func (l *transferLimits) awaitCaller(joined []string, callers map[string]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.awaitsCaller = true
+	l.joined, l.callers = joined, callers
 }
 
-func (l *transferLimits) callerSpoke() {
+// spoke allows the next warm transfer. The words of a person who joined through a transfer do not count
+// while a caller is on the call, since the caller decides whether to try again.
+func (l *transferLimits) spoke(participantID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if slices.Contains(l.joined, participantID) && slices.Contains(slices.Collect(maps.Values(l.callers)), true) {
+		return
+	}
 	l.awaitsCaller = false
+}
+
+// attends notes that somebody has come to the call or left it.
+func (l *transferLimits) attends(participantID string, here bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, caller := l.callers[participantID]; caller {
+		l.callers[participantID] = here
+	}
 }
 
 // inTransfer reports whether the warm transfer in progress is agent's own.
