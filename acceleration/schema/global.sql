@@ -454,6 +454,7 @@ TABLE channel_threads
     thread_parts jsonb NOT NULL DEFAULT '{}'::jsonb
     unfrozen_at timestamp with time zone
     CONSTRAINT channel_threads_pkey PRIMARY KEY (channel_id)
+    CREATE INDEX channel_threads_key ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key)
     CREATE INDEX channel_threads_last_inbound_idx ON public.channel_threads USING btree (last_inbound_at)
     CREATE UNIQUE INDEX channel_threads_open_thread ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key) WHERE (closed_at IS NULL)
 

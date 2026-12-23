@@ -3,8 +3,12 @@
 package store
 
 import (
+	"context"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // thread is a link for a Slack-shaped thread of the acme-app customer, which a test changes
@@ -323,4 +327,27 @@ func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedGetsANewChannel() {
 	open, err := s.store.ChannelThreads.GetByKey(s.ctx, "acme-app", ChannelThreadKey{ConnectorID: "acme", ProviderUnitID: "T0000TEAM", ThreadKey: "C0000CHAN:1"})
 	s.Require().NoError(err)
 	s.Equal("thread-two", open.ChannelID)
+}
+
+// Catches the thread-key lookups left to read every thread once channel_threads_thread is
+// dropped: a status of a message sent before the channel closed (GetByKey), every line's threads
+// with a number (ByThreadKey), and an erasure read a thread's rows, closed ones included, by an
+// index.
+func (s *StoreSuite) TestAThreadsRowsAreReadByTheirKeyByAnIndex() {
+	for name, query := range map[string]string{
+		"by key":        "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme' AND ct.provider_unit_id = 'T0000TEAM' AND ct.thread_key = 'C0000CHAN:1' ORDER BY ct.closed_at DESC NULLS FIRST LIMIT 1",
+		"by thread key": "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme' AND ct.thread_key = 'C0000CHAN:1'",
+		"erasure":       "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme'",
+	} {
+		var plan []string
+		err := s.store.global.RunInTx(s.ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			if _, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
+				return err
+			}
+			return tx.NewRaw("EXPLAIN " + query).Scan(ctx, &plan)
+		})
+
+		s.Require().NoError(err, name)
+		s.Contains(strings.Join(plan, "\n"), "channel_threads_key", name)
+	}
 }

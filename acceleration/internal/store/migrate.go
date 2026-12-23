@@ -421,6 +421,10 @@ var usageIndexes = []struct{ set, name, create string }{
 	// closed_at IS NULL) fails without it.
 	{"global", "channel_threads_open_thread", "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS channel_threads_open_thread " +
 		"ON channel_threads (customer_id, connector_id, provider_unit_id, thread_key) WHERE closed_at IS NULL"},
+	// A thread's rows by its key, closed ones included: a status of a message sent before the
+	// channel closed, and an erasure, read them.
+	{"global", "channel_threads_key", "CREATE INDEX CONCURRENTLY IF NOT EXISTS channel_threads_key " +
+		"ON channel_threads (customer_id, connector_id, provider_unit_id, thread_key)"},
 }
 
 // ensureUsageIndexes builds each usage index of the set that is missing, dropping one a failed
