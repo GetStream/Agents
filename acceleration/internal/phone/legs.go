@@ -443,8 +443,7 @@ func (s *Service) openUnopened(ctx context.Context, stop bool) {
 		}
 		s.recorded(ctx, leg, opened, err)
 		if opened && leg.EndedAt == nil && !kept[i].ended.IsZero() {
-			scope := store.AppScope{App: leg.StreamAppPK, Unpinned: leg.StreamAppPK == 0}
-			if err := s.EndLegs(ctx, scope, leg.CallType, leg.CallID, kept[i].ended); err != nil {
+			if err := s.EndLegs(ctx, s.appOf(leg.StreamAppPK), leg.CallType, leg.CallID, kept[i].ended); err != nil {
 				s.logger.Error("could not end a call leg written after its call ended; the sweep ends it at the longest a call lasts",
 					"call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor, "error", err)
 			}

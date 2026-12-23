@@ -879,6 +879,51 @@ func (s *MeteringSuite) TestALegWrittenAfterItsCallEndedEndsWithTheCall() {
 	s.True(minutes.Billable)
 }
 
+// writeLateAfterAFailedEnd opens a leg pinned to first, and one pinned to late that only the sweep can
+// write. The hook that ends the call fails to end the legs, and Stream does not send it again.
+func (s *MeteringSuite) writeLateAfterAFailedEnd(first, late int64, hook store.AppScope) {
+	callID := "call-" + uuid.NewString()
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1",
+		StreamAppPK: first, Vendor: s.vendor.vendor, Direction: store.Inbound, LocalNumber: s.e164, Country: "US"}, true)
+	s.failing.fail(`INSERT INTO "call_legs"`, openAttempts)
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1",
+		StreamAppPK: late, Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: transferredNumber}, false)
+	s.clock.advance(90 * time.Second)
+	s.failing.fail("SET ended_at = ", 1)
+	s.Require().Error(s.service.EndLegs(s.ctx, hook, defaultCallType, callID, time.Time{}))
+	s.clock.advance(10 * time.Minute)
+
+	_, err := s.service.SweepLegs(s.ctx)
+	s.Require().NoError(err)
+}
+
+func (s *MeteringSuite) TestALegPinnedToTheDeploymentsAppWrittenLateEndsTheUnpinnedPhoneOfItsCall() {
+	pin := s.service.apps.DeploymentApp()
+
+	s.writeLateAfterAFailedEnd(0, pin, store.AppScope{App: pin, Unpinned: true})
+
+	s.Empty(s.openLegs())
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 90}, s.row(ModelCallMinutes).Meters)
+}
+
+func (s *MeteringSuite) TestAnUnpinnedLegWrittenLateEndsThePhonePinnedToTheDeploymentsApp() {
+	pin := s.service.apps.DeploymentApp()
+
+	s.writeLateAfterAFailedEnd(pin, 0, store.AppScope{App: pin, Unpinned: true})
+
+	s.Empty(s.openLegs())
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 90}, s.row(ModelCallMinutes).Meters)
+}
+
+// Two apps can each have a call with the same type and id.
+func (s *MeteringSuite) TestALegOfAnotherAppWrittenLateLeavesThePhoneOfTheDeploymentsApp() {
+	s.writeLateAfterAFailedEnd(0, 4242, store.AppScope{App: 4242})
+
+	open := s.openLegs()
+	s.Require().Len(open, 1)
+	s.Equal(store.Inbound, open[0].Direction)
+}
+
 // The legs the sweep still holds when the router stops get a last write, once the database is
 // back, and are billed as the sweep would have.
 func (s *MeteringSuite) TestALegKeptWhenTheRouterStopsIsWrittenOnceMore() {
