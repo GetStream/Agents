@@ -31,11 +31,9 @@ type Forgetter interface {
 // task is tried (chatbridgetasks.DeliverAttempts): one that never goes would hold its channel back.
 const sendAttempts = chatbridgetasks.DeliverAttempts
 
-// busyRetry is when a task whose channel another task is draining tries again.
-const busyRetry = 5 * time.Second
-
-// errChannelBusy is a task whose channel another task is draining.
-var errChannelBusy = errors.New("chatbridge: another task is sending the channel's events")
+// errChannelBusy is a task whose channel another task is draining, or whose channel waits for an
+// earlier event whose task has not run yet.
+var errChannelBusy = errors.New("chatbridge: the channel's events cannot be sent by this task now")
 
 // Worker acts on the deliveries Deliver queued: it sends each staff event to the external
 // thread of its channel, in the order Chat wrote a channel's events (Outbox), and erases a
@@ -62,33 +60,35 @@ func (w Worker) HandleChatBridgeDelivery(ctx context.Context, task chatbridgetas
 	_, channelID, _ := strings.Cut(req.GetChannelCid(), ":")
 	appID, _ := strconv.ParseInt(req.GetAppId(), 10, 64)
 	// The task's event is ready now its hold is over; one queued before the outbox is added here.
+	key := deliveryKey(appID, req)
 	err := w.Outbox.Ready(ctx, &store.ChatBridgeEvent{
-		Key: deliveryKey(appID, req), ChannelID: channelID, OccurredAt: occurredAt(req),
-		StreamAppPK: task.StreamAppPK, Request: task.Request,
+		Key: key, ChannelID: channelID, OccurredAt: occurredAt(req), StreamAppPK: task.StreamAppPK, Request: task.Request,
 	})
 	if err != nil {
 		return err
 	}
-	locked, err := w.Outbox.Drain(ctx, channelID, w.send)
+	again, err := w.Outbox.Drain(ctx, channelID, key, w.send)
 	if err != nil {
 		return err
 	}
-	if !locked {
-		// Why: the drain holding the channel may have read it just before this event was ready.
-		return tasks.RetryAfter(errChannelBusy, busyRetry)
+	if again > 0 {
+		// Why: the drain holding the channel may have read it just before this event was ready,
+		// and a head whose task was lost is sent only by a drain that runs once it is due.
+		return tasks.RetryAfter(errChannelBusy, again)
 	}
 	return nil
 }
 
-// send acts on one event of a channel as Drain hands it over. An event that failed for good,
-// or as often as its task would be retried, is dropped so the channel's next ones still go.
+// send acts on one event of a channel as Drain hands it over. An event that failed for good, was
+// tried as often as its task is (counted only on its own task's tries), or arrived over
+// store.ChatBridgeGiveUpAfter ago, is dropped so the channel's next ones still go.
 func (w Worker) send(ctx context.Context, event store.ChatBridgeEvent) error {
 	req := &bridgev1.DeliverRequest{}
 	if err := proto.Unmarshal(event.Request, req); err != nil {
 		w.Logger.ErrorContext(ctx, "dropped a ChatBridge event that does not parse", "key", event.Key, "error", err)
 		return nil
 	}
-	last := event.Attempts+1 >= sendAttempts
+	last := (event.Counted && event.Attempts >= sendAttempts) || event.Expired
 	err := w.channelEvent(ctx, event.StreamAppPK, req, last)
 	if err != nil && (tasks.IsSkipRetry(err) || last) {
 		w.Logger.ErrorContext(ctx, "dropped a ChatBridge event that could not be sent", "app_id", event.StreamAppPK,
@@ -109,8 +109,10 @@ func (w Worker) channelEvent(ctx context.Context, appID int64, req *bridgev1.Del
 	if err != nil {
 		return err
 	}
-	// Chat froze or deleted the channel after the event was queued.
-	if !thread.ClosedAt.IsZero() {
+	// Chat froze or deleted the channel after it wrote the event. An event it wrote before, still
+	// in its hold when the freeze arrived, is sent. Chat's times are whole milliseconds, so an
+	// event of the freeze's own millisecond counts as after it.
+	if !thread.ClosedAt.IsZero() && !occurredAt(req).Before(thread.ClosedAt.Truncate(time.Millisecond)) {
 		return nil
 	}
 	switch event := req.GetEvent().(type) {
@@ -158,7 +160,7 @@ func (w Worker) messageNew(ctx context.Context, appID int64, req *bridgev1.Deliv
 	}
 	err = w.Sender.SendStaffMessage(ctx, thread, channelbridge.StaffMessage{
 		ID: message.GetMessageId(), Text: message.GetText(), Files: files, ReplyTo: message.GetReplyToMessageId(),
-		CallbackData: message.GetCallbackData(), StreamAppPK: appID,
+		CallbackData: message.GetCallbackData(), StreamAppPK: appID, WrittenAt: at,
 	})
 	if err != nil {
 		// Chat was answered ACCEPTED and does not retry, so staff are told when the message is

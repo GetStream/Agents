@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -49,6 +50,9 @@ type StaffMessage struct {
 	// Send counts the sends of this message: 0 for the first, and one more for each resend after
 	// Meta reported a temporary failure (Bridge.Resend). Each send is claimed on its own.
 	Send int
+	// WrittenAt is when Chat wrote the message. One written before its thread closed is still
+	// sent; zero, as for a resend, holds it back once the thread is closed.
+	WrittenAt time.Time
 }
 
 // SendStaffMessage sends a staff member's message to a WhatsApp thread the way Reply sends an
@@ -60,8 +64,8 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
 	}
-	// Chat froze or deleted the channel since the message was queued or first sent (a resend).
-	if !thread.ClosedAt.IsZero() {
+	// Chat froze or deleted the channel since the message was written or first sent (a resend).
+	if !thread.ClosedAt.IsZero() && (message.WrittenAt.IsZero() || !message.WrittenAt.Before(thread.ClosedAt.Truncate(time.Millisecond))) {
 		return nil
 	}
 	files := make([]sandbox.Attachment, len(message.Files))
@@ -297,7 +301,7 @@ func whatsAppEmoji(reactionType string) (string, bool) {
 var droppedReactions = promauto.NewCounter(prometheus.CounterOpts{
 	Namespace: "router",
 	Name:      "channelbridge_dropped_reactions_total",
-	Help:      "Staff reactions not sent to WhatsApp because their Chat type is no emoji",
+	Help:      "Staff reactions not sent to WhatsApp because their Chat reaction type has no emoji",
 })
 
 // SendReadReceipt marks the person's messages of a WhatsApp thread read up to the one staff read

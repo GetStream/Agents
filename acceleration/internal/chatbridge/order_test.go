@@ -30,13 +30,18 @@ type sentEvents struct {
 	sent  map[string][]string
 	block map[string]chan struct{}
 	fail  func(messageID string) error
+	// inSend, when set, runs at the start of every send.
+	inSend func(ctx context.Context)
 }
 
 func (e *sentEvents) record(ctx context.Context, thread store.ChannelThread, kind, messageID string) error {
 	e.mu.Lock()
 	gate := e.block[thread.ChannelID]
-	fail := e.fail
+	fail, inSend := e.fail, e.inSend
 	e.mu.Unlock()
+	if inSend != nil {
+		inSend(ctx)
+	}
 	if gate != nil {
 		select {
 		case <-gate:
