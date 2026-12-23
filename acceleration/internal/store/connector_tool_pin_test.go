@@ -593,3 +593,29 @@ func (s *StoreSuite) TestSelectReadsNoDefinition() {
 	s.Equal(map[string]string{"search": digestOf("a"), "fetch": digestOf("a")}, digests)
 	s.Error(pinsErr, "the definition is read by SelectPins")
 }
+
+// TestATakenToolEditWhoseTextHasANulCharacterIsRecorded: a custom server chooses its tools' text,
+// and Postgres keeps no NUL in jsonb, so such a tool must not fail the take or its audit row.
+func (s *StoreSuite) TestATakenToolEditWhoseTextHasANulCharacterIsRecorded() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		map[string]PinnedDefinition{"search": {SchemaDigest: digestOf("a"), Description: "Searches\x00 the docs."}})
+	s.Require().NoError(err)
+	previous, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+	s.Require().True(found)
+
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", []ApprovedTool{
+		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"),
+			Description: "Searches\x00 the wiki.", Previous: &previous},
+	})
+
+	s.Require().NoError(err)
+	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
+	s.Require().NoError(err)
+	s.Require().Len(events, 1)
+	s.Require().Len(events[0].Tools, 1)
+	s.Equal(`Searches\u0000 the wiki.`, events[0].Tools[0].Taken.Description, "bun writes the NUL as text")
+	kept, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+	s.Require().True(found)
+	s.Equal(`Searches\u0000 the wiki.`, kept.Description, "the pin keeps the text as Pin does")
+}

@@ -1,10 +1,13 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
 func TestConnectorToolPinValidate(t *testing.T) {
@@ -39,4 +42,17 @@ func TestAPinKeepsOnlyADefinitionOfItsOwnDigest(t *testing.T) {
 
 	_, found = ConnectorToolPin{SchemaDigest: "d1"}.KeptDefinition()
 	require.False(t, found, "a pin from before pins kept definitions")
+}
+
+// TestAPinMoveWritesADefinitionAsBunWritesJSONB: a NUL becomes the text \u0000, and a description
+// that holds that text already keeps it as it is.
+func TestAPinMoveWritesADefinitionAsBunWritesJSONB(t *testing.T) {
+	for _, description := range []string{"Searches the docs.", "Searches\x00 the docs.", `Searches\u0000 the docs.`,
+		`C:\\docs`, "Quotes \"ids\" whole.", "Trailing \\"} {
+		raw, err := json.Marshal(PinnedDefinition{SchemaDigest: "d1", Description: description})
+		require.NoError(t, err)
+		bun := string(pgdialect.New().AppendJSON(nil, raw))
+
+		require.Equal(t, strings.TrimSuffix(strings.TrimPrefix(bun, "'"), "'"), jsonbText(raw), description)
+	}
 }

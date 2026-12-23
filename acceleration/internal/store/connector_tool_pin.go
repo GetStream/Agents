@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -233,7 +234,7 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 		if action == AuditToolEditTaken {
 			ordered[i].Taken = &pinned
 		}
-		names[i], digests[i], previous[i], definitions[i] = tool.Name, tool.SchemaDigest, tool.PreviousSchemaDigest, string(definition)
+		names[i], digests[i], previous[i], definitions[i] = tool.Name, tool.SchemaDigest, tool.PreviousSchemaDigest, jsonbText(definition)
 	}
 	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// FOR SHARE: a consent or a credentials write that begins a new grant updates this row,
@@ -292,4 +293,24 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 		return stack.Wrap(fmt.Errorf("store: move connector tool pins: %w", err))
 	}
 	return nil
+}
+
+// jsonbText is raw with each escaped NUL written as the text \u0000, as bun writes a jsonb value,
+// since Postgres refuses the escape in jsonb and a custom server can put a NUL in a tool's text.
+func jsonbText(raw []byte) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' || i+1 == len(raw) {
+			b.WriteByte(raw[i])
+			continue
+		}
+		if bytes.HasPrefix(raw[i+1:], []byte("u0000")) {
+			b.WriteString(`\\u0000`)
+			i += len("u0000")
+			continue
+		}
+		b.WriteString(string(raw[i : i+2]))
+		i++
+	}
+	return b.String()
 }
