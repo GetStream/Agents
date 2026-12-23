@@ -101,7 +101,6 @@ type Threads interface {
 type Seen interface {
 	First(ctx context.Context, scope, key string) (bool, error)
 	Seen(ctx context.Context, scope, key string) (bool, error)
-	Forget(ctx context.Context, scope, key string) error
 }
 
 // Sender sends staff events to a thread's external thread (channelbridge.Bridge). Each returns
@@ -248,6 +247,23 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	// The event is not checked for staleness: the contract promises Chat that a retry inside
 	// the 3-day dedupe window is still handled, however old its occurred_at_ms.
 	key := strconv.FormatInt(appID, 10) + ":" + req.GetIdempotencyKey()
+	seen, err := s.options.Seen.Seen(ctx, store.DeliveryScopeChatBridge, key)
+	if err != nil {
+		s.options.Logger.ErrorContext(ctx, "could not read a ChatBridge delivery", "app_id", appID, "error", err)
+		return 0, status.Error(codes.Unavailable, "the router cannot take the event now: try again later")
+	}
+	if seen {
+		return bridgev1.DeliverResponse_STATUS_DUPLICATE, nil
+	}
+	if err := s.queue(ctx, app, key, req); err != nil {
+		s.options.Logger.ErrorContext(ctx, "could not queue a ChatBridge delivery", "app_id", appID, "error", err)
+		return 0, status.Error(codes.Unavailable, "the router cannot queue the event now: try again later")
+	}
+	// Why: a router that stops between the two steps must not leave a key with no task, which
+	// would answer Chat's retry DUPLICATE and never send the event. So the key is recorded after
+	// the task is queued. A retry that finds no key queues again: the queue refuses a task id
+	// still queued, and a task already run sends nothing twice, since each send is claimed by its
+	// message id or key for a day (channelbridge.Bridge.outbound), longer than Chat retries.
 	first, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridge, key)
 	if err != nil {
 		s.options.Logger.ErrorContext(ctx, "could not record a ChatBridge delivery", "app_id", appID, "error", err)
@@ -256,21 +272,14 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	if !first {
 		return bridgev1.DeliverResponse_STATUS_DUPLICATE, nil
 	}
-	if err := s.queue(ctx, app, key, req); err != nil {
-		// The key is forgotten so Chat's retry of the event is taken, not answered DUPLICATE.
-		if err := s.options.Seen.Forget(context.WithoutCancel(ctx), store.DeliveryScopeChatBridge, key); err != nil {
-			s.options.Logger.ErrorContext(ctx, "could not forget a ChatBridge delivery; its retry is dropped as a duplicate", "app_id", appID, "error", err)
-		}
-		s.options.Logger.ErrorContext(ctx, "could not queue a ChatBridge delivery", "app_id", appID, "error", err)
-		return 0, status.Error(codes.Unavailable, "the router cannot queue the event now: try again later")
-	}
 	return bridgev1.DeliverResponse_STATUS_ACCEPTED, nil
 }
 
 // onChannel acts on what an event says of its channel before it is queued, and answers for the
 // events it needs no worker for: a freeze, unfreeze or delete of the channel is recorded on its
 // thread, after which every event but an unfreeze is IGNORED; a deleted message is remembered for
-// 3 days, and a MessageNew of one IGNORED. done is false for an event still to queue.
+// 3 days, on a closed thread too, and a MessageNew of one IGNORED. done is false for an event
+// still to queue.
 func (s *Server) onChannel(ctx context.Context, appID int64, thread store.ChannelThread, req *bridgev1.DeliverRequest) (answer bridgev1.DeliverResponse_Status, done bool, err error) {
 	at := occurredAt(req)
 	switch event := req.GetEvent().(type) {
@@ -283,6 +292,12 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetClosed(ctx, thread.ChannelID, at)
 	}
 	if !thread.ClosedAt.IsZero() {
+		// A message queued before the freeze stays queued, so its delete is still recorded: an
+		// unfreeze must not let it be sent.
+		if event, ok := req.GetEvent().(*bridgev1.DeliverRequest_MessageDeleted); ok {
+			_, err := s.options.Seen.First(ctx, store.DeliveryScopeChatBridgeDeleted, deletedKey(appID, event.MessageDeleted.GetMessageId()))
+			return bridgev1.DeliverResponse_STATUS_IGNORED, true, err
+		}
 		return bridgev1.DeliverResponse_STATUS_IGNORED, true, nil
 	}
 	switch event := req.GetEvent().(type) {
