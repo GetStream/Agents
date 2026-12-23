@@ -324,7 +324,7 @@ func (s *TransferLimitsSuite) TestATransferCutByAVoiceStopNeedsNoNewWordFromTheC
 	})
 }
 
-func (s *TransferLimitsSuite) TestAnIntroductionCutByAVoiceStopNeedsNoNewWordFromTheCaller() {
+func (s *TransferLimitsSuite) TestAnIntroductionCutByAVoiceStopCountsAndNeedsNoNewWordFromTheCaller() {
 	s.onFakeClock(func() {
 		p := s.opens()
 		s.Equal(dialled, p.speaks(toSales))
@@ -332,6 +332,10 @@ func (s *TransferLimitsSuite) TestAnIntroductionCutByAVoiceStopNeedsNoNewWordFro
 		p.stopsVoice()
 
 		s.Equal(dialled, p.isPrompted(toSales))
+		s.Contains(p.nobodyAnswers(), transferUnanswered)
+		p.startsVoice()
+		s.Equal(dialled, p.speaks(toSales))
+		s.Contains(p.nobodyAnswers(), transferSpent, "the introduction that was cut was not counted")
 	})
 }
 

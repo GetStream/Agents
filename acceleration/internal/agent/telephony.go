@@ -1550,10 +1550,9 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 			// The dialled phone may keep ringing, since some vendors cannot hang up and an interrupted
 			// dial returns no leg. Whoever answers must not be counted as the person of the next transfer.
 			a.transfers.interrupted(dialled.Add(arrivalTimeout))
-		} else if a.ctx.Err() == nil {
-			return "", false, a.keptByTransfer(ctx.Err())
+			return "", false, ctx.Err()
 		}
-		return "", false, ctx.Err()
+		return "", false, a.keptByTransfer(ctx.Err())
 	}
 	if err != nil {
 		if len(a.options.Destinations) > 0 {
@@ -1601,10 +1600,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 			a.mu.Lock()
 			a.introduction = nil
 			a.mu.Unlock()
-			// A closed agent is not on the call, and the limits belong to the next agent then.
-			if a.ctx.Err() == nil {
-				err = a.keptByTransfer(err)
-			}
+			err = a.keptByTransfer(err)
 		}
 	}()
 	a.awaitGreeting(ctx)
@@ -1687,9 +1683,14 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
 }
 
-// keptByTransfer counts a warm transfer that ended with the agent still on the call. It returns err with what
+// keptByTransfer counts a warm transfer that did not hand the caller over. It returns err with what
 // the model may do next.
 func (a *Agent) keptByTransfer(err error) error {
+	if a.ctx.Err() != nil {
+		// The app stopped voice during the transfer. It counts, but the next agent needs no new word.
+		a.transfers.interrupted(time.Time{})
+		return err
+	}
 	if a.transfers.keptAgent() {
 		if !errors.Is(err, harness.ErrCorrectable) {
 			// The text below hides this failure from the model, and so from the log of the tool call too.
