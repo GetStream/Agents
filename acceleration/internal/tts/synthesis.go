@@ -66,8 +66,8 @@ func (s *Synthesis) Chunk(pcm audio.PcmData) AudioChunk {
 }
 
 // Fail keeps the provider failure that ended the utterance, for Complete. The first one stays, and
-// nil is no failure. Call it only when no audio can follow the completion, since an utterance with
-// a failure and no audio is not charged for.
+// nil is no failure. Call it only when no audio can follow the completion, since, as a
+// rule, an utterance with a failure and no audio is not charged for when it completes.
 func (s *Synthesis) Fail(failure *Error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

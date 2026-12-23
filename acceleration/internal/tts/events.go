@@ -76,8 +76,8 @@ type SynthesisComplete struct {
 	SynthesisTimeMs float64
 	// Interrupted is true when barge-in cut the utterance short.
 	Interrupted bool
-	// Failure is the provider failure that ended the utterance, nil when none did. An utterance
-	// with a failure and no audio is not charged for.
+	// Failure is the provider failure that ended the utterance, nil when none did. As a rule, an
+	// utterance with a failure and no audio is charged for only if sound comes later under its id.
 	Failure *Error
 }
 
