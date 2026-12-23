@@ -210,15 +210,25 @@ func (s *VerifierSuite) TestARequestSignedMoreThanFiveMinutesAheadIsRefused() {
 	})
 }
 
-func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAgoOrAheadIsTaken() {
+func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAgoIsTaken() {
 	s.onFakeClock(func() {
 		body := s.event("linq.received.json")
 
-		for _, at := range []time.Time{time.Now().Add(-5 * time.Minute), time.Now().Add(5 * time.Minute)} {
-			event, err := s.verifier.Verify(s.signed(body, at), body, s.linq, secret)
-			s.Require().NoError(err, "signed at %v", at)
-			s.Len(event.Messages, 1)
-		}
+		event, err := s.verifier.Verify(s.signed(body, time.Now().Add(-5*time.Minute)), body, s.linq, secret)
+
+		s.Require().NoError(err)
+		s.Len(event.Messages, 1)
+	})
+}
+
+func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAheadIsTaken() {
+	s.onFakeClock(func() {
+		body := s.event("linq.received.json")
+
+		event, err := s.verifier.Verify(s.signed(body, time.Now().Add(5*time.Minute)), body, s.linq, secret)
+
+		s.Require().NoError(err)
+		s.Len(event.Messages, 1)
 	})
 }
 

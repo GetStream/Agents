@@ -170,15 +170,25 @@ func (s *VerifierSuite) TestARequestSignedMoreThanFiveMinutesAheadIsRefused() {
 	})
 }
 
-func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAgoOrAheadIsTaken() {
+func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAgoIsTaken() {
 	s.onFakeClock(func() {
 		body := s.event("slack_bot.tokens_revoked.json")
 
-		for _, at := range []time.Time{time.Now().Add(-5 * time.Minute), time.Now().Add(5 * time.Minute)} {
-			event, err := s.verifier.Verify(s.signed(body, at), body, s.slack, []byte(signingSecret))
-			s.Require().NoError(err, "signed at %v", at)
-			s.Len(event.Signals, 2)
-		}
+		event, err := s.verifier.Verify(s.signed(body, time.Now().Add(-5*time.Minute)), body, s.slack, []byte(signingSecret))
+
+		s.Require().NoError(err)
+		s.Len(event.Signals, 2)
+	})
+}
+
+func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAheadIsTaken() {
+	s.onFakeClock(func() {
+		body := s.event("slack_bot.tokens_revoked.json")
+
+		event, err := s.verifier.Verify(s.signed(body, time.Now().Add(5*time.Minute)), body, s.slack, []byte(signingSecret))
+
+		s.Require().NoError(err)
+		s.Len(event.Signals, 2)
 	})
 }
 
