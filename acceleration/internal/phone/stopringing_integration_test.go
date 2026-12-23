@@ -225,7 +225,7 @@ func (s *MeteringSuite) TestAStoppingRouterGivesUpOnAHangUpWhenItsTimeIsOver() {
 	case <-time.After(3 * time.Second):
 		s.FailNow("the router waited past its time")
 	}
-	s.Equal(1, s.logs.count("WARN", gaveUp))
+	s.Equal(1, s.logs.count("WARN", gaveUp+`" hang_ups=1 `))
 	answered()
 	s.service.hangingUp.Wait()
 	s.NotNil(s.legCalled(leg).EndedAt)
