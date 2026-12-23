@@ -188,14 +188,8 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	thread.LastInboundAt, thread.CreatedAt = now, now
 	thread.ThreadParts = orEmptyMap(thread.ThreadParts)
-	// The predicate makes both channel_threads_open_thread and the full channel_threads_thread
-	// arbiters while both exist, so two first messages at once never fail on the other index.
-	// shortcut: while channel_threads_thread exists, the key of a closed thread conflicts on it
-	// and this updates and returns the closed row, so the person is written into the closed
-	// channel as the release before does, until the contract migration drops
-	// channel_threads_thread. Reopening the closed row on a new channel is not done instead,
-	// since channel_id is the key its members, messages and inbound rows hang off, and erasure
-	// and notices still need the closed channel's row.
+	// The predicate infers channel_threads_open_thread, so a thread whose channel closed gets a
+	// new row and channel, and the closed row stays for erasure and notices.
 	_, err = r.store.global.NewInsert().Model(thread).
 		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) WHERE closed_at IS NULL DO UPDATE").
 		Set("connection_id = EXCLUDED.connection_id").
@@ -369,7 +363,7 @@ const (
 // older than the change recorded last is left out, since Chat retries an event late and the
 // thread would otherwise take back a state staff already changed; a delete is final, so nothing
 // after it reopens the thread. A closed thread channel lets go of its external thread (Link opens
-// a new one, once channel_threads_thread is dropped).
+// a new one).
 func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state ChannelState, at time.Time) error {
 	if channelID == "" {
 		return stack.Wrap(errors.New("store: a channel id is required"))
