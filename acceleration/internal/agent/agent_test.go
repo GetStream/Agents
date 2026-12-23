@@ -209,6 +209,10 @@ type stubSTT struct {
 	// panics, if set, is the value that a goroutine from Start panics with. It is like a bug
 	// in the read loop of a provider.
 	panics any
+	// startErr, if set, is what Start fails with, as a vendor that cannot be reached.
+	startErr error
+	// startGate, if set, holds Start until it is closed.
+	startGate chan struct{}
 }
 
 func newStubSTT() *stubSTT { return &stubSTT{emitter: stt.NewEmitter(64)} }
@@ -232,12 +236,22 @@ func (s *stubSTT) keyterms() []string {
 
 func (s *stubSTT) Start(ctx context.Context) error {
 	s.mu.Lock()
-	panics := s.panics
+	panics, failed, gate := s.panics, s.startErr, s.startGate
 	s.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	if panics != nil {
 		goroutine.Go(ctx, func() { panic(panics) })
 	}
-	return nil
+	return failed
+}
+
+// failStart has every later Start fail with err, or succeed again with nil.
+func (s *stubSTT) failStart(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.startErr = err
 }
 
 func (s *stubSTT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
@@ -857,12 +871,18 @@ func (s *heldCompletionTTS) Events() <-chan tts.Event { return s.events }
 // stubMemory is a memory store with no network in it: it returns whatever the test has
 // put in it and keeps whatever the agent hands over.
 type stubMemory struct {
-	mu        sync.Mutex
-	knows     []memory.Memory
+	mu    sync.Mutex
+	knows []memory.Memory
+	// others are memories of another user of the same app, which a recall of this one's never
+	// finds but a deletion by id would.
+	others    []memory.Memory
 	scope     memory.Scope
 	learnedAs memory.Scope
 	learned   [][]llm.Message
 	recallErr error
+	deleteErr error
+	// forgotTurns are the turns ForgetTurns was asked for.
+	forgotTurns []string
 }
 
 func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recalled, error) {
@@ -872,7 +892,20 @@ func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recal
 	if m.recallErr != nil {
 		return memory.Recalled{}, m.recallErr
 	}
-	return memory.Recalled{Memories: m.knows, Billed: memory.Billed{Requests: 1}}, nil
+	return memory.Recalled{Memories: slices.Clone(m.knows), Billed: memory.Billed{Requests: 1}}, nil
+}
+
+// kept is what the store still holds of this user's and of the other user's.
+func (m *stubMemory) kept() (mine, others []memory.Memory) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.knows), slices.Clone(m.others)
+}
+
+func (m *stubMemory) turnsForgotten() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.forgotTurns)
 }
 
 func (m *stubMemory) Remember(_ context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
@@ -905,11 +938,22 @@ func (m *stubMemory) MoveUser(context.Context, string, string, string, func(cont
 	return memory.Moved{}, nil
 }
 
-func (m *stubMemory) DeleteMemories(context.Context, string, []string) (memory.Billed, error) {
-	return memory.Billed{}, nil
+func (m *stubMemory) DeleteMemories(_ context.Context, _ string, ids []string) (memory.Billed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.deleteErr != nil {
+		return memory.Billed{}, m.deleteErr
+	}
+	deleted := func(kept memory.Memory) bool { return slices.Contains(ids, kept.ID) }
+	m.knows = slices.DeleteFunc(m.knows, deleted)
+	m.others = slices.DeleteFunc(m.others, deleted)
+	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *stubMemory) ForgetTurns(context.Context, string, string, []string) (memory.Billed, error) {
+func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []string) (memory.Billed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forgotTurns = append(m.forgotTurns, turnIDs...)
 	return memory.Billed{Requests: 1}, nil
 }
 
@@ -1058,8 +1102,10 @@ type AgentSuite struct {
 	speculates bool
 	// unified has the reply rule on its own turn in place of the flow controller.
 	unified bool
-	// remembers is the memory store the agent joins with, when a test gives it one.
-	remembers *stubMemory
+	// remembers is the memory store the agent joins with, when a test gives it one, and
+	// memoryUser who the memories are about, empty for the customer.
+	remembers  *stubMemory
+	memoryUser string
 	// incognito holds the session off the record.
 	incognito bool
 	// knows is what the agent may look things up in, when a test gives it a knowledge
@@ -1102,7 +1148,7 @@ type AgentSuite struct {
 	callID string
 	// timezone is the user's zone a text agent joins with, empty unless a test names one.
 	timezone string
-	// toolRoundLimit is the MaxToolRounds a text agent joins with, zero unless a test names one.
+	// toolRoundLimit is the MaxToolRounds the agent joins with, zero unless a test names one.
 	toolRoundLimit int
 	// region is where the agent's work is done, and twinned a region every router also
 	// declares its stub in, beside the default one: both empty unless a test is about
@@ -1258,6 +1304,7 @@ func (s *AgentSuite) SetupTest() {
 	s.holdOpen = nil
 	s.openFails = nil
 	s.remembers = nil
+	s.memoryUser = ""
 	s.incognito = false
 	s.knows = nil
 	s.namespace = ""
@@ -1391,6 +1438,12 @@ func (s *AgentSuite) joinText() {
 	if s.shelf != nil {
 		publish = s.shelf.publish
 	}
+	var remembering *metered.Memory
+	sessionID := ""
+	if s.remembers != nil {
+		remembering = metered.NewMemory(s.remembers, s.metering)
+		sessionID = "session-1"
+	}
 	var draws Drawer
 	imageTarget := ""
 	if s.drawings != nil {
@@ -1422,6 +1475,9 @@ func (s *AgentSuite) joinText() {
 		ScreenKnowledge:    s.screensKnowledge,
 		Guardrail:          s.screening(),
 		Logger:             logger,
+		Memory:             remembering,
+		SessionID:          sessionID,
+		MemoryUserID:       s.memoryUser,
 
 		ReadsOutsideText:     s.readsOutside,
 		OperatorInstructions: s.operatorWrote,
@@ -1577,6 +1633,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 	}
 
 	agent, err := New(Options{
+		MaxToolRounds:      s.toolRoundLimit,
 		Edge:               edge,
 		Instructions:       "be brief",
 		CustomerID:         cmp.Or(s.owner.CustomerID, "acme"),
@@ -1587,6 +1644,7 @@ func (s *AgentSuite) joinWithVoice(streamingVoice bool, wrapVoice func(*stubTTS)
 		CallID:             s.callID,
 		Region:             s.region,
 		Incognito:          s.incognito,
+		MemoryUserID:       s.memoryUser,
 		Store:              s.records,
 		SubagentTarget:     subagentTarget,
 		Skills:             s.skills,
@@ -6044,7 +6102,7 @@ func (s *AgentSuite) TestATranscriberTheVendorRefusesIsTakenOverByTheNextModel()
 func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoins() {
 	// On 6d4d0d4a the agent joined and every inbound frame opened a transcriber that was
 	// refused: 100 frames gave 100 "stt" errors (rev1-probes/agent_head_probe.go.txt).
-	agent, built := s.buildTranscribing("stub/batch", nil)
+	agent, built := s.buildTranscribing("stub/batch")
 
 	err := agent.Join(s.ctx)
 
@@ -6055,34 +6113,82 @@ func (s *AgentSuite) TestAnAgentPinnedToABatchTranscriberIsRefusedOnceWhenItJoin
 	s.False(s.edge.joined, "the call was never joined, so no frame is heard and refused")
 }
 
-func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartTriesAgainOnEachFrame() {
-	// On d1654d42 each frame opened a transcriber, and each failure was one "stt" error.
-	agent, built := s.buildTranscribing("stub/stub-model", errors.New("stub: connect failed"))
-	s.Require().NoError(agent.Join(s.ctx))
-	events := collect(agent)
-	s.T().Cleanup(func() { <-events.done })
-	s.T().Cleanup(func() { _ = agent.Close() })
+func (s *AgentSuite) TestAnAgentWhoseLiveTranscriberFailsToStartReportsItOnceAndTriesAgainOnceASecond() {
+	// Without the check, each frame opened a transcriber and each failure logged an "stt" error:
+	// about 50 a second for a caller on a target that never opens.
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
 
-	for range 3 {
-		s.speak(stt.Participant{ID: "alice"})
-	}
-
-	failed := func() int {
-		count := 0
-		for _, event := range events.seen() {
-			if failure, ok := event.(Error); ok && failure.Context == "stt" {
-				count++
+		const seconds = 5
+		for range seconds {
+			for range 50 {
+				s.speak(stt.Participant{ID: "alice"})
 			}
+			synctest.Wait()
+			time.Sleep(listenRetry)
+			synctest.Wait()
 		}
-		return count
-	}
-	s.eventually(func() bool { return failed() == 3 }, "a failed start was not tried again on the next frame")
-	s.EqualValues(3, built.Load())
+
+		failures := s.hearingFailures()
+		s.Require().Len(failures, 1, "the failure is reported once, not for each frame")
+		s.ErrorContains(failures[0], errConnectFailed.Error())
+		s.LessOrEqual(s.opened.Load(), int64(seconds+1), "a transcriber is asked for at most once a second")
+		s.GreaterOrEqual(s.opened.Load(), int64(seconds), "a transcriber is asked for again each second")
+		s.Empty(s.ears.transcribed())
+	})
+}
+
+func (s *AgentSuite) TestAFailingTranscriberIsAskedForAgainEachSecondWhileTheCallerKeepsTalking() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+
+		for range 30 {
+			s.speak(stt.Participant{ID: "alice"})
+			synctest.Wait()
+			time.Sleep(listenRetry / 10)
+			synctest.Wait()
+		}
+
+		s.GreaterOrEqual(s.opened.Load(), int64(3), "frames held back do not push the next try further away")
+		s.Len(s.hearingFailures(), 1)
+	})
+}
+
+func (s *AgentSuite) TestATranscriberThatStartsAgainHearsTheCallerWithinASecond() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+		s.talks(3)
+
+		s.ears.failStart(nil)
+		s.talks(1)
+
+		s.NotEmpty(s.ears.transcribed(), "the caller is heard again once a transcriber starts")
+		s.Len(s.hearingFailures(), 1)
+	})
+}
+
+func (s *AgentSuite) TestTheFloorHearsEveryFrameOfACallerWhoseTranscriberFailsToStart() {
+	s.onFakeClock(func() {
+		s.floor, s.floorMode = audiofloor.New("http://127.0.0.1:1", audiofloor.Opus, nil), audiofloor.Act
+		s.join(true)
+		s.ears.failStart(errConnectFailed)
+
+		for range 50 {
+			s.speak(stt.Participant{ID: "alice"})
+		}
+		synctest.Wait()
+
+		s.EqualValues(50, streamOf(s.agent.audioFloor, "alice").Frames(), "the floor still times the caller's pauses")
+		s.Len(s.hearingFailures(), 1)
+	})
 }
 
 // buildTranscribing builds an agent whose transcriber is pinned to target, over a config
-// that also declares the batch model stub/batch. A start error fails every session opened.
-func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *atomic.Int64) {
+// that also declares the batch model stub/batch.
+func (s *AgentSuite) buildTranscribing(target string) (*Agent, *atomic.Int64) {
 	s.edge = newLoopbackEdge()
 	s.model = newStubLLM()
 	s.flow = newStubLLM()
@@ -6095,7 +6201,7 @@ func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *ato
 	transcription := sttrouter.NewRegistry()
 	transcription.Register("stub", func(routing.Spec) (stt.STT, error) {
 		built.Add(1)
-		return &unstartableSTT{stubSTT: newStubSTT(), err: start}, nil
+		return newStubSTT(), nil
 	})
 	transcriber, err := sttrouter.New(sttrouter.Options{Config: config, Registry: transcription, Logger: logger})
 	s.Require().NoError(err)
@@ -6115,14 +6221,6 @@ func (s *AgentSuite) buildTranscribing(target string, start error) (*Agent, *ato
 	s.Require().NoError(err)
 	return agent, &built
 }
-
-// unstartableSTT is a transcriber whose Start fails with err, when it is set.
-type unstartableSTT struct {
-	*stubSTT
-	err error
-}
-
-func (u *unstartableSTT) Start(context.Context) error { return u.err }
 
 func (s *AgentSuite) TestSomeoneCarryingOnAfterAMurmurIsNotAnInterruption() {
 	// A murmur is meant to overlap. Treating the caller carrying on as barge-in would
