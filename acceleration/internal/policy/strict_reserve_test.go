@@ -806,15 +806,20 @@ func (s *PolicySuite) TestAReservationWhoseAppMovesWhileItWaitsForItsTurnIsRefus
 	s.usage().Trial(s.T(), otherOrg, 1_000_000)
 	s.joinTier(a, otherApp, otherOrg, openTier)
 	s.read(a.Enforcer, otherOrg)
-	mover := routing.Owner{CustomerID: s.app + "-mover", Attribution: routing.Attribution{APIKey: "key-a"}}
-	a.Join(s.ctx, mover.CustomerID, s.org)
+	mover := routing.Owner{CustomerID: s.app + "-mover", Attribution: routing.Attribution{OrganizationID: s.org, APIKey: "key-a"}}
+	s.joinTier(a, mover.CustomerID, s.org, openTier)
+	s.eventually(func() bool { _, ok := a.decided(mover.CustomerID); return ok }, 2*time.Second, time.Millisecond, "the app's policies are read")
 	s.holdTurn(a, proxyA)
 	id := newID()
 	answered := make(chan error, 1)
 	go func() { answered <- a.Reserve(mover, id, 100_000, time.Minute) }()
 	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
 
+	// The app moves the way an upsert through the management API moves it.
+	s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: mover.CustomerID, OrganizationID: otherOrg, Name: mover.CustomerID}))
+	a.DropOrganization("", mover.CustomerID)
 	a.Join(s.ctx, mover.CustomerID, otherOrg)
+	s.eventually(func() bool { return a.accountOf(mover) == otherOrg }, 2*time.Second, time.Millisecond, "the app is in the organization it joined")
 	proxyA.held.Store(false)
 
 	s.ErrorIs(<-answered, ErrSpendCheckUnavailable, "its turn is the organization it left")
