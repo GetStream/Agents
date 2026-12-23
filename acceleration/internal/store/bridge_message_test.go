@@ -41,13 +41,18 @@ func (s *StoreSuite) TestABridgeMessageOlderThanThirtyDaysIsPruned() {
 	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.old", "chat-old")))
 	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE bridge_messages SET created_at = ?", time.Now().Add(-bridgeMessageKeep-time.Hour))
 	s.Require().NoError(err)
-	s.store.BridgeMessages.pruned.Store(0)
-
 	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, bridgeMessage("wamid.new", "chat-new")))
 
+	pruned, err := s.store.BridgeMessages.Prune(s.ctx, time.Now())
+	s.Require().NoError(err)
+
+	s.EqualValues(1, pruned)
 	old, err := s.store.BridgeMessages.WAMID(s.ctx, "acme-app", "chat-old")
 	s.Require().NoError(err)
 	s.Empty(old)
+	kept, err := s.store.BridgeMessages.WAMID(s.ctx, "acme-app", "chat-new")
+	s.Require().NoError(err)
+	s.Equal("wamid.new", kept)
 }
 
 func (s *StoreSuite) TestBridgeMessageQueryBudgets() {

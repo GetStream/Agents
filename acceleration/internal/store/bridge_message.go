@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -17,10 +16,6 @@ import (
 // statuses for a message and than Chat retries an event, so a quoted reply, a reaction or a
 // status of a month-old message still finds it.
 const bridgeMessageKeep = 30 * 24 * time.Hour
-
-// bridgeMessagesPrunedEvery is how often rows older than bridgeMessageKeep are deleted, rarely
-// enough that a busy line does not pay for it on every send.
-const bridgeMessagesPrunedEvery = time.Minute
 
 // BridgeMessage is one WhatsApp message the router sent for a staff message in Chat.
 type BridgeMessage struct {
@@ -73,17 +68,12 @@ var ErrNoBridgeMessage = errors.New("store: no bridge message has this wamid")
 // database.
 type BridgeMessages struct {
 	store *Store
-	// pruned is when old rows were last deleted, in Unix nanoseconds.
-	pruned atomic.Int64
 }
 
 // Insert records a sent message. A second insert of the same wamid changes nothing.
 func (r *BridgeMessages) Insert(ctx context.Context, message *BridgeMessage) error {
 	if err := message.Validate(); err != nil {
 		return stack.Wrap(err)
-	}
-	if err := r.prune(ctx); err != nil {
-		return err
 	}
 	_, err := r.store.global.NewInsert().Model(message).
 		Column("wamid", "customer_id", "stream_app_pk", "chat_message_id", "phone_number_id", "recipient").
@@ -180,14 +170,12 @@ func (r *BridgeMessages) Sends(ctx context.Context, customerID, chatMessageID st
 	return count, nil
 }
 
-// prune deletes rows older than bridgeMessageKeep, at most once every bridgeMessagesPrunedEvery.
-func (r *BridgeMessages) prune(ctx context.Context) error {
-	now := time.Now().UTC()
-	if last := r.pruned.Load(); now.UnixNano()-last < int64(bridgeMessagesPrunedEvery) || !r.pruned.CompareAndSwap(last, now.UnixNano()) {
-		return nil
+// Prune deletes the rows older than bridgeMessageKeep at now. The channel bridge's worker calls
+// it with its other prunes, so rows go even when no staff message is sent.
+func (r *BridgeMessages) Prune(ctx context.Context, now time.Time) (int64, error) {
+	pruned, err := r.store.deleteInBatches(ctx, r.store.global, "bridge_messages", "created_at < ?", now.Add(-bridgeMessageKeep).UTC())
+	if err != nil {
+		return pruned, stack.Wrap(fmt.Errorf("store: prune bridge messages: %w", err))
 	}
-	if _, err := r.store.deleteInBatches(ctx, r.store.global, "bridge_messages", "created_at < ?", now.Add(-bridgeMessageKeep)); err != nil {
-		return stack.Wrap(fmt.Errorf("store: prune bridge messages: %w", err))
-	}
-	return nil
+	return pruned, nil
 }
