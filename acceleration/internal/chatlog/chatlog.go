@@ -166,7 +166,8 @@ type Options struct {
 	// get a card of their own; empty shows search and web_search.
 	VisibleTools []string
 	// CustomerID is stamped on a channel this log creates, so reading it back can tell
-	// whose it is. A bound conversation's channel already carries the stamp.
+	// whose it is. A bound conversation's channel already carries the stamp. Start refuses
+	// a channel stamped for another customer.
 	CustomerID string
 	// Team is the Chat team a channel this log creates is in, none for "". A bound
 	// conversation's channel was made in its team already.
@@ -328,8 +329,14 @@ func (l *Log) Start(ctx context.Context) error {
 				request.Data.Team = &l.team
 			}
 		}
-		if _, err := l.client.Chat().GetOrCreateChannel(ctx, l.channelType, l.channel, request); err != nil {
+		got, err := l.client.Chat().GetOrCreateChannel(ctx, l.channelType, l.channel, request)
+		if err != nil {
 			return stack.Wrap(err)
+		}
+		// The data of a request for a channel that already exists is ignored, so a channel
+		// made for another customer comes back with its own stamp.
+		if got.Data.Channel != nil && conversation.StampedForAnother(got.Data.Channel.Custom, l.customer) {
+			return stack.Wrap(fmt.Errorf("chatlog: start %s:%s: %w", l.channelType, l.channel, conversation.ErrChannelOfAnother))
 		}
 	}
 

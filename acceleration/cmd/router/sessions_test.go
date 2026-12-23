@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent/streamedge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -37,6 +39,24 @@ func (s *TranscriptForSuite) TestAVoiceTranscriptsChannelIsMadeInTheSessionsChan
 	created, ok := chat.Channel("front-desk")
 	s.Require().True(ok)
 	s.Equal("red", created["team"])
+}
+
+// A voice session of one customer that names an agent channel of another customer in the same
+// Stream app writes into none of it.
+func (s *TranscriptForSuite) TestAVoiceTranscriptIsNotOpenedOnAnotherCustomersChannel() {
+	chat := chattest.NewServer(s.T())
+	creator := "agent"
+	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), "agent", "front-desk", &getstream.GetOrCreateChannelRequest{
+		Data: &getstream.ChannelInput{CreatedByID: &creator, Custom: map[string]any{conversation.CustomerField: "customer-2"}},
+	})
+	s.Require().NoError(err)
+	spec := session.Spec{Origin: session.OriginBackend, AgentID: "front-desk", UserID: "agent", CustomerID: "customer-1"}
+
+	transcript, err := transcriptFor(false)(context.Background(), spec, streamapp.Bound{Client: chat.Client}, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	s.ErrorIs(transcript.Start(context.Background()), conversation.ErrChannelOfAnother)
+	transcript.Close()
 }
 
 // EdgeForSuite covers the call edge a voice session joins with.
