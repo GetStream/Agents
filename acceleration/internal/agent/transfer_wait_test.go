@@ -34,8 +34,8 @@ const (
 
 	stillRinging = "That did not work: the phone from your last transfer may still be ringing. " +
 		"Wait a minute before you start a new transfer. Tell the caller, in your own words."
-	callerNotAsked = "That did not work: nobody answered your last transfer, and the caller has not spoken since. " +
-		"Say that nobody answered and ask what they want before you try again. Tell the caller, in your own words."
+	callerNotAsked = "That did not work: your last transfer did not finish, and the caller has not spoken since. " +
+		"Say what happened and ask what they want before you try again. Tell the caller, in your own words."
 	tooManyUnreached = "That did not work: 3 transfers on this call did not reach a person, so you cannot start another one. " +
 		"Offer the caller something else. Tell the caller, in your own words."
 
@@ -589,6 +589,8 @@ func (s *AgentSuite) TestASummaryTalkedOverDoesNotCountTowardsTheLimit() {
 			s.agent.Interrupt()
 			s.edge.holdSpeech(false)
 			s.eventually(func() bool { return len(toolsRanIn(s.reported())) == i+1 }, "the summary was not dropped")
+			// The people on the call get a reply before the caller asks again.
+			time.Sleep(time.Second)
 			s.Empty(s.asksAgain(fmt.Sprintf("again-%d", i), warmTransfer))
 		}
 	})

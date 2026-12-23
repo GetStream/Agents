@@ -183,8 +183,8 @@ type floor struct {
 	Asked bool
 	// Unheard is the caller turn being answered while none of its reply has gone out.
 	Unheard unheardReply
-	// Introducing reports that the person of a warm transfer has joined and the agent introduces the
-	// caller to them. Nothing people say stops it, since the person would then not know why they are on.
+	// Introducing is set once the person of a warm transfer has joined, while the agent introduces the caller.
+	// Speech does not stop the introduction, since that person would not know why they are on the call.
 	Introducing bool
 }
 
@@ -1043,8 +1043,8 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 	}
 
 	if state.Introducing {
-		// The words cannot take the floor, so nobody is asked to give it up. Agent.keepOverIntroduction
-		// puts them in the history.
+		// Speech does not stop the introduction, so the ruling treats the agent as quiet.
+		// Agent.keepOverIntroduction adds the words to the history.
 		state.Quiet, state.PlayoutPending = true, false
 	}
 

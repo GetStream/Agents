@@ -83,11 +83,16 @@ The caller hears it too. Stream publishes one agent track, so a private consult 
 second call and hold audio; the model is told to write the summary as though the caller were
 listening, because they are.
 
-Nothing people say stops the summary. The agent waits up to 5 seconds for the person to finish
-their greeting, says the summary to its end, and leaves. What people said in the meantime goes into
-the history without a reply. An interrupt from the API or a pressed key still stops the summary, and
-then the agent stays and speaks again. A speech-to-speech model can also stop on its own when it
-hears the caller, and the agent stays then too.
+The agent does not stop the summary when somebody speaks. The agent waits up to 5 seconds for the
+person to finish their greeting, says the summary to its end, and leaves. What people said in the
+meantime goes into the history without a reply. An interrupt from the API or a pressed key still
+stops the summary, and then the agent stays and speaks again. A speech-to-speech model can also stop
+on its own when it hears the caller, and the agent stays then too. If the person leaves before the
+summary has ended, the agent stays and tells the caller. A summary that has not ended after a minute
+does not hold the agent: it leaves.
+
+After a warm transfer that kept the agent on the call, somebody has to speak before the model can
+start another one.
 
 Nobody announces a participant joining, so "the human answered" is inferred from a
 transcription session opening for someone new. The first thing a person does on answering a

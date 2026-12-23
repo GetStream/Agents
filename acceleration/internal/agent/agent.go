@@ -390,7 +390,7 @@ type Agent struct {
 	// unreached counts the warm transfers this agent dialled that reached nobody. When voice stops
 	// and starts again, the session has a new agent, and the count starts again.
 	unreached int
-	// redialAt is the callerTurns that allows a new warm transfer after nobody answered one.
+	// redialAt is the callerTurns that allows a new warm transfer after one left the agent on the call.
 	redialAt int
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's
@@ -4723,7 +4723,7 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				a.voicedMs += typed.AudioDurationMs
 				a.mu.Unlock()
 			}
-			// Noted before the utterance settles, since a transfer waits for that and then reads it.
+			// A transfer checks whether the introduction played once the utterance settles, so we record that first.
 			a.mu.Lock()
 			a.introduction.sent(turnOf(typed.SynthesisID), spokenWhole(typed))
 			a.mu.Unlock()
@@ -5472,7 +5472,8 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 		a.mu.Unlock()
 		return false
 	}
-	// People may speak just before the introduction, and the ruling on their words then arrives during it.
+	// A ruling on words spoken before the introduction can arrive while the introduction plays, so we
+	// ignore speech from here on.
 	if a.introduction.started() && why.bySpeech() {
 		a.mu.Unlock()
 		return false

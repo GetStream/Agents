@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -17,17 +19,19 @@ const greetingDue = time.Second
 // or three seconds, and a recording or a loud room may never be quiet.
 const greetingLimit = 5 * time.Second
 
-// introduction is the summary of a warm transfer, from the moment the person joins. Agent.mu guards it.
+// introduction tracks the progress of a warm transfer's introduction from when the person joins. Agent.mu
+// guards it.
 type introduction struct {
 	// asked is set once the voice or the native model has been given the summary.
 	asked bool
-	// turn is the turn that says it. A native model names it only when its reply starts.
+	// turn is the id of the reply that says the introduction. A native model gives that id only when the
+	// reply starts.
 	turn string
 	// played is set once the voice has sent the whole introduction.
 	played bool
 }
 
-// started reports whether the introduction has begun, so nothing people say may stop the agent.
+// started reports whether the introduction has begun. From then on, speech does not stop the agent.
 func (i *introduction) started() bool { return i != nil && i.asked }
 
 // awaited reports whether a native model was asked for the introduction and has not begun it.
@@ -76,8 +80,8 @@ func (a *Agent) introducedLocked() bool {
 	return !cut
 }
 
-// keepOverIntroduction adds a turn said during a warm transfer's introduction to the history, and
-// reports whether it did. It starts no reply, since the agent is about to leave and would cut it.
+// keepOverIntroduction adds words said during an introduction to the history, and reports whether it did.
+// It starts no reply, since the agent is about to leave and leaving would cut the reply off.
 func (a *Agent) keepOverIntroduction(answer Action) bool {
 	ready := answer.Candidate
 	a.mu.Lock()
@@ -87,8 +91,14 @@ func (a *Agent) keepOverIntroduction(answer Action) bool {
 	}
 	a.heardLocked(false)
 	a.keepTurnLocked(ready.Participant, strings.TrimSpace(answer.Unanswered+" "+ready.Said()), 0, nil, false)
-	a.lastParticipant = ready.Participant
 	a.toolRounds = 0
+	// The next reply answers these words, so it is no longer the turn before that asked for it.
+	a.asked = options.LLM{}
+	a.sender = routing.Caller{}
+	a.scheduled = false
+	a.lastParticipant = ready.Participant
+	a.lastWriter = writer{}
+	a.heardCaller = true
 	a.mu.Unlock()
 	a.dropSpeculation(ready.ID)
 	if answer.Aside != "" {
@@ -97,11 +107,14 @@ func (a *Agent) keepOverIntroduction(answer Action) bool {
 	return true
 }
 
-// introductionCut is the error of an introduction that did not play to its end. A closed agent speaks
-// to nobody, so it gets the reason it closed.
-func (a *Agent) introductionCut() error {
+// introductionCut returns the error for a transfer that keeps the agent on the call after the person
+// joined. If the agent is closed, the error says why the agent closed, since there is nobody to speak to.
+func (a *Agent) introductionCut(joined []string, known map[string]struct{}) error {
 	if err := a.ctx.Err(); err != nil {
 		return fmt.Errorf("agent: finish the handover summary: %w", err)
+	}
+	if a.allLeft(joined, known) {
+		return errPersonLeft
 	}
 	return errIntroductionCut
 }
