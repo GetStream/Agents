@@ -206,6 +206,8 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
+		s.logger.Info("dropped a provider app's event: the customer has no definition of the connector",
+			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
 		writeError(w, errUnsigned)
 		return
 	}
