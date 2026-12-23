@@ -3310,7 +3310,8 @@ go run ./cmd/phone release -number +1719XXXXXXX
 `cmd/router` applies migrations on startup, unless `router migrate` does
 ([below](#a-serving-role-that-owns-no-table)): the global set and the shard set, each with its own
 goose version table (`goose_global_version`, `goose_shard_version`). After changing a migration,
-regenerate the schema description from `acceleration/`; a test fails while it is out of date:
+regenerate the schema description from `acceleration/`, with the test stack running
+(`docker compose -f compose.test.yaml up -d` at the repo root); a test fails while it is out of date:
 
 ```bash
 go run ./cmd/schema
