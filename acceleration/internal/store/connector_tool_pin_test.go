@@ -518,3 +518,21 @@ func (s *StoreSuite) TestAToolWhoseDescriptionHasANulCharacterIsPinned() {
 	s.True(found)
 	s.Equal(digestOf("a"), kept.SchemaDigest)
 }
+
+// TestSelectReadsNoDefinition: a session opens with Select on every start, and a definition can be
+// large, so Select must not read it. A definition that cannot be decoded makes a read of it fail.
+func (s *StoreSuite) TestSelectReadsNoDefinition() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		map[string]PinnedDefinition{"search": definitionOf("a"), "fetch": definitionOf("a")})
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, `UPDATE connector_tool_pins SET definition = '"not a definition"' WHERE connection_id = ?`, connection.ID)
+	s.Require().NoError(err)
+
+	digests, err := s.store.ConnectorToolPins.Select(s.ctx, connection.ID, connection.ConnectedAt)
+	_, pinsErr := s.store.ConnectorToolPins.SelectPins(s.ctx, connection.ID, connection.ConnectedAt)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"search": digestOf("a"), "fetch": digestOf("a")}, digests)
+	s.Error(pinsErr, "the definition is read by SelectPins")
+}

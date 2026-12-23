@@ -70,9 +70,9 @@ type ConnectorToolPins struct {
 
 // Select is the digests a connection's tools are pinned at, by tool name, for the
 // grant that began at connectedAt: the connection's ConnectedAt as the caller read it. A pin
-// taken under another grant is not one.
+// taken under another grant is not one. It does not read the definitions the pins kept.
 func (r *ConnectorToolPins) Select(ctx context.Context, connectionID string, connectedAt *time.Time) (map[string]string, error) {
-	pins, err := r.SelectPins(ctx, connectionID, connectedAt)
+	pins, err := r.selectPins(ctx, connectionID, connectedAt, "tool_name", "schema_digest")
 	if err != nil {
 		return nil, err
 	}
@@ -85,15 +85,22 @@ func (r *ConnectorToolPins) Select(ctx context.Context, connectionID string, con
 
 // SelectPins is the pins Select reads, by tool name, with what each pin kept.
 func (r *ConnectorToolPins) SelectPins(ctx context.Context, connectionID string, connectedAt *time.Time) (map[string]ConnectorToolPin, error) {
+	return r.selectPins(ctx, connectionID, connectedAt)
+}
+
+// selectPins reads the given columns of the pins, or every column with none.
+func (r *ConnectorToolPins) selectPins(ctx context.Context, connectionID string, connectedAt *time.Time, columns ...string) (map[string]ConnectorToolPin, error) {
 	if connectionID == "" {
 		return nil, stack.Wrap(errors.New("store: a connection id is required"))
 	}
 	var pins []ConnectorToolPin
-	err := r.store.global.NewSelect().Model(&pins).
+	query := r.store.global.NewSelect().Model(&pins).
 		Where("ctp.connection_id = ?", connectionID).
-		Where("ctp.connected_at IS NOT DISTINCT FROM ?", connectedAt).
-		Scan(ctx)
-	if err != nil {
+		Where("ctp.connected_at IS NOT DISTINCT FROM ?", connectedAt)
+	if len(columns) > 0 {
+		query = query.Column(columns...)
+	}
+	if err := query.Scan(ctx); err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: connector tool pins: %w", err))
 	}
 	byName := make(map[string]ConnectorToolPin, len(pins))
