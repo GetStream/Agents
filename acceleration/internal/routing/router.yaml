@@ -3754,7 +3754,7 @@ llm:
 
     # llm-fast prefers this model, so a conversation uses this model when it is available.
     # It uses the minimal thinking level, the lowest level of the models older than 3.8 Flash.
-    # It starts to respond in about 0.45 s. 3.8 Flash takes about 1.6 s. The rates are from
+    # It starts to respond sooner than 3.8 Flash. The rates are from
     # Google's price page of 23 December 2026. The data terms are the terms of the paid
     # Developer API. 3.8 Flash has the same terms. Artificial Analysis scores this model only
     # at the high thinking level, so this model has no benchmark here.
