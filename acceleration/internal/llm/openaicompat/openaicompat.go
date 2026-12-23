@@ -850,7 +850,7 @@ var gemmaControl = strings.NewReplacer(
 func (p *puller) textCall(w *llm.ResponseWriter, call string) {
 	name, arguments, ok := parseGemmaCall(call)
 	if !ok {
-		p.llm.logger.Warn("a tool call written as text could not be read", "bytes", len(call))
+		p.llm.logger.Warn("a tool call written as text could not be read", "turn", p.turn, "call_bytes", len(call))
 		w.ReasoningText(call)
 		return
 	}
