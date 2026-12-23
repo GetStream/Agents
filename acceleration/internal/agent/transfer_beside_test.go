@@ -246,3 +246,28 @@ func (s *AgentSuite) TestACallerHearsThatAWarmTransferRingsBesideAQuickAndASlowT
 		s.Equal([]string{orderShips, parcelInUtrecht, nobodyAnswered}, s.lastAsked())
 	})
 }
+
+// A reply can come due after sayComposed looked at the floor and before it takes the line.
+func (s *AgentSuite) TestALineIsNotSaidWhenTheOwedReplyComesDueAsItIsSaid() {
+	s.asksForBoth([]string{"I will try both."}, []string{"Still at it."}, "Done.", &stubToolRunner{result: orderShips}, quickLookup, toSales)
+	s.Require().False(s.agent.floor().Owed)
+	// The lock holds sayComposed between its two checks.
+	s.agent.converse.mu.Lock()
+	said := make(chan struct{})
+	go func() {
+		defer close(said)
+		s.agent.sayComposed(alice, "Still at it.", updatePurpose, time.Now())
+	}()
+	time.Sleep(100 * time.Millisecond)
+	s.agent.mu.Lock()
+	s.agent.pendingTools = 0
+	s.agent.mu.Unlock()
+	s.agent.converse.mu.Unlock()
+	select {
+	case <-said:
+	case <-time.After(settleFor):
+		s.FailNow("sayComposed never came back")
+	}
+
+	s.Equal([]string{"I will try both."}, s.heard())
+}
