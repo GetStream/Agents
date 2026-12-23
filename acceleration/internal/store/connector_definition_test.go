@@ -236,8 +236,9 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 // came at revision 2 and revision 4 is the latest, so its build before is revision 4 without the
 // list, stored at 3. gong and calcom are the same at 4: their list came at 3 and revision 4
 // added setup steps (calcom: `cimd`), so the build before is revision 4 without the list, stored
-// at 3. linear is at 4 and linear_app at 5 because those revisions added Linear's new tool names
-// to their lists, so their builds before are those revisions without the list, stored at 3 and 4.
+// at 3. linear is at 4 and linear_app at 5, the revisions that add Linear's new tool names. Their
+// real builds before already listed the old names, so stripping the list here only checks that a
+// list at a new revision seeds over a build without one.
 func (s *StoreSuite) TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored() {
 	listed := map[string]int{"calcom": 4, "calendly": 3, "github": 12, "gong": 4, "hubspot": 4, "linear": 4, "linear_app": 5,
 		"metabase": 3, "notion": 2, "sentry": 2}
