@@ -1130,12 +1130,13 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// unverifiedRefusal is what base da7146a9 answered an unsigned event on a registered app's
-// events URL, its duration taken out.
+// unverifiedRefusal is the answer base da7146a9 gave to an unsigned event on a registered app's
+// events URL, without its duration.
 var unverifiedRefusal = providerAppRefusal{status: http.StatusUnauthorized, contentType: "application/json",
 	body: `{"error":{"message":"the request is not signed by the provider","type":"authentication","code":"unauthenticated","doc_url":"https://getstream.io/agents/docs/api/errors/#unauthenticated"}}`}
 
-// providerAppRefusal is what a caller can tell an answer of the provider app route apart by.
+// providerAppRefusal holds the parts of an answer that a caller can compare: the status, the
+// Content-Type, the names of the headers and the body without its duration.
 type providerAppRefusal struct {
 	status      int
 	contentType string
@@ -1144,7 +1145,7 @@ type providerAppRefusal struct {
 }
 
 // answeredAsABadSignature checks that an unsigned event on the provider app route <connector>/<app
-// id> gets the answer that the test app's own Slack app gets for one.
+// id> gets the same answer as an unsigned event on the test app's own Slack app.
 func (s *SlackChannelSuite) answeredAsABadSignature(route string) {
 	s.T().Helper()
 	registered := s.unverified("slack_bot/" + s.app.ProviderAppID)

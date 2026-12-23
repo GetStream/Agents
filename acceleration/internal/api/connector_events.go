@@ -61,8 +61,8 @@ const signingSecretSuffix = "_MCP_SIGNING_SECRET"
 var errNoConnectorEvents = notFound("this connector takes no events here")
 
 // errUnsigned is the answer to a request the verifier did not prove the provider sent. The
-// provider app route also gives it for an app id it cannot verify a request for, so that a
-// known and an unknown app id get the same answer.
+// provider app route gives it to every request it does not verify, so that a known and an
+// unknown app id get the same answer.
 var errUnsigned = unauthenticated("the request is not signed by the provider")
 
 // EventSecretLookup finds the secret a connector's events are verified with on a connector's

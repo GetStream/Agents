@@ -97,7 +97,7 @@ func (s *SlackChannelSuite) TestAnEventForAProviderAppNobodyHoldsIsLoggedAtInfo(
 }
 
 // A provider app of a connector whose channel does not read the app's events (github has no
-// channel) takes none: the answer to a bad signature, and a line that says why.
+// channel) takes none. It gets the answer to a bad signature, and the log has a line that says why.
 func (s *SlackChannelSuite) TestAnEventForAProviderAppOfAConnectorWithoutAChannelIsLoggedAtInfo() {
 	appID := "synthetic-github-" + s.utils.uuid()
 	secret := "synthetic-github-signing-" + s.utils.uuid()
