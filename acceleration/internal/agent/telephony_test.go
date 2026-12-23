@@ -713,6 +713,7 @@ func (s *AgentSuite) TestAWarmTransferNeedsASummaryAndNoGoodbye() {
 	tool, ok := s.offeredTool("transfer")
 	s.Require().True(ok)
 	s.Equal([]string{"destination", "summary"}, tool.Parameters["required"])
+	s.Contains(tool.Description, "You stay on the call until the human answers, introduce the caller to them with your summary, and then leave.")
 	s.Contains(tool.Description, askToHold)
 	s.NotContains(tool.Description, sayGoodbye)
 	s.Contains(tool.Description, "Choose who to hand them to:\n- Sales: buying\n- Billing")
