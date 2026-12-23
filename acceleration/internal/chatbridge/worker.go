@@ -96,6 +96,14 @@ func (w Worker) messageNew(ctx context.Context, task chatbridgetasks.Deliver, re
 		CallbackData: message.GetCallbackData(), StreamAppPK: task.StreamAppPK,
 	})
 	if err != nil {
+		// Chat was answered ACCEPTED and does not retry, so on the last attempt staff are told.
+		if retried, ok := tasks.RetryCount(ctx); ok && !tasks.IsSkipRetry(err) {
+			if most, _ := tasks.MaxRetry(ctx); retried >= most {
+				if err := w.Sender.NoticeNotSent(ctx, thread, message.GetMessageId()); err != nil {
+					w.Logger.ErrorContext(ctx, "could not tell staff a staff message was not sent", "channel", thread.ChannelID, "error", err)
+				}
+			}
+		}
 		return err
 	}
 	if err := w.Threads.SetBridgeSent(ctx, thread.ChannelID, at); err != nil {

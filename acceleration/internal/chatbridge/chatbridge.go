@@ -110,6 +110,8 @@ type Sender interface {
 	SendStaffReaction(ctx context.Context, thread store.ChannelThread, key, messageID, emoji string) error
 	SendReadReceipt(ctx context.Context, thread store.ChannelThread, lastRead string) error
 	SendTyping(ctx context.Context, thread store.ChannelThread) error
+	// NoticeNotSent tells staff in the thread channel that a staff message was not sent.
+	NoticeNotSent(ctx context.Context, thread store.ChannelThread, messageID string) error
 }
 
 // Options are what a Server needs.
