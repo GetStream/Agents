@@ -248,6 +248,23 @@ func (s *AgentSuite) TestAHoldLineThatIsNotAskedForGivesNoUpdateBack() {
 	})
 }
 
+func (s *AgentSuite) TestAHoldLineTheModelFailsToWriteGivesNoUpdateBack() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.model.mu.Lock()
+		s.model.composeFails = errors.New("down")
+		s.model.mu.Unlock()
+		silent := time.Now().Add(-time.Hour)
+		s.True(s.agent.duplex.Update("the render", silent))
+
+		s.agent.checkIn(alice, holdPurpose)
+		synctest.Wait()
+
+		s.True(s.agent.duplex.Update("the render", silent), "a hold line delays an update")
+		s.False(s.agent.duplex.Update("the render", silent), "a hold line gives an update back")
+	})
+}
+
 func (s *AgentSuite) TestAnAgentThatClosesWhileAnUpdateIsWrittenAsksForNoOther() {
 	s.onFakeClock(func() {
 		start := time.Now()
