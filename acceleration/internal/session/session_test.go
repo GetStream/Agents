@@ -325,9 +325,11 @@ type stubMemory struct {
 	scope memory.Scope
 	// knows is what a recall finds, less what was deleted by id.
 	knows []memory.Memory
-	// writes is how long a write takes before it is kept, as a store across a network does.
-	writes  time.Duration
-	learned [][]llm.Message
+	// holdFirstWrite, when set, holds the first write back until the store is first asked to
+	// forget a turn, so that write lands after the deletion. held counts the writes held.
+	holdFirstWrite chan struct{}
+	held           int
+	learned        [][]llm.Message
 	// turns is the turn each of learned was said in.
 	turns []string
 	// forgot is every session the store was asked to forget.
@@ -345,10 +347,16 @@ func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recal
 
 func (m *stubMemory) Remember(_ context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
 	m.mu.Lock()
-	writes := m.writes
-	m.mu.Unlock()
-	time.Sleep(writes)
-	m.mu.Lock()
+	hold := m.holdFirstWrite
+	if hold != nil && m.held == 0 {
+		m.held++
+		m.mu.Unlock()
+		select {
+		case <-hold:
+		case <-time.After(5 * time.Second):
+		}
+		m.mu.Lock()
+	}
 	defer m.mu.Unlock()
 	m.learned = append(m.learned, messages)
 	m.turns = append(m.turns, scope.TurnID)
@@ -367,6 +375,13 @@ func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []strin
 		}
 	}
 	m.learned, m.turns = learned, turns
+	if m.holdFirstWrite != nil {
+		select {
+		case <-m.holdFirstWrite:
+		default:
+			close(m.holdFirstWrite)
+		}
+	}
 	return memory.Billed{Requests: 1}, nil
 }
 

@@ -395,6 +395,31 @@ func (s *MemoryWriterSuite) TestAnExchangeWrittenAsItsTurnIsForgottenIsForgotten
 		backend.forgotten(), "forgotten as asked, once the exchange in flight was written, and by Close")
 }
 
+// Close's own last deletion forgets a turn whose exchange was written as Close cancelled the
+// deletions under way, so the writer does not ask the store again with a cancelled context.
+func (s *MemoryWriterSuite) TestAnExchangeWrittenAsTheWriterClosesIsForgottenByCloseAlone() {
+	backend := &countingBackend{hold: make(chan struct{})}
+	writer := s.writerOver(backend, 0)
+	writer.lateAfter = time.Hour
+	writer.drainTimeout = 3 * time.Second
+	writer.Remember("turn-1", []llm.Message{{Role: llm.User, Content: "I am vegetarian"}})
+	s.Require().Eventually(func() bool { return backend.holding.Load() == 1 }, 3*time.Second, 5*time.Millisecond)
+	writer.Forget([]string{"turn-1"})
+	s.Require().Eventually(func() bool { return len(backend.forgotten()) == 1 }, 3*time.Second, 5*time.Millisecond)
+
+	closed := make(chan struct{})
+	go func() {
+		writer.Close()
+		close(closed)
+	}()
+	s.Require().Eventually(func() bool { return writer.forgetCtx.Err() != nil }, 3*time.Second, 5*time.Millisecond)
+	close(backend.hold)
+	<-closed
+
+	s.Equal([][]string{{"router", "session-1", "turn-1"}, {"router", "session-1", "turn-1"}}, backend.forgotten(),
+		"forgotten as asked and by Close, with no call under the cancelled context between them")
+}
+
 // An edit reaching the writer while it drains still deletes what the turn taught the store,
 // which may have been written before the edit.
 func (s *MemoryWriterSuite) TestATurnForgottenWhileTheWriterDrainsIsForgottenByClose() {

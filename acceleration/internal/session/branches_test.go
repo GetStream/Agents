@@ -424,9 +424,10 @@ func (s *BranchesSuite) TestAPersonWhoAsksTheAgentToForgetANoteHasItDeleted() {
 		{ID: "mem-peanuts", Text: "Is allergic to peanuts"},
 		{ID: "mem-al", Text: "Prefers to be called Al"},
 	}
-	// The asking turn's exchange is queued before the tool runs, so a write that takes as long
-	// as a real store's is still landing when the tool forgets the turn.
-	s.memory.writes = 100 * time.Millisecond
+	// The asking turn's exchange is queued before the tool runs, so it can still be being
+	// written when the tool forgets the turn. The store holds that write until the first
+	// deletion, so it always lands after it.
+	s.memory.holdFirstWrite = make(chan struct{})
 	session := s.opensRemembering()
 	s.answering.mu.Lock()
 	s.answering.forgets = memory.Handle("mem-peanuts")
@@ -447,6 +448,9 @@ func (s *BranchesSuite) TestAPersonWhoAsksTheAgentToForgetANoteHasItDeleted() {
 	s.Require().Eventually(func() bool {
 		return slices.Equal([]string{"What do you know about me?"}, s.rememberedQuestions())
 	}, 5*time.Second, 5*time.Millisecond, "the turn that asked was kept, so memory could learn the note again from it: %v", s.rememberedQuestions())
+	s.memory.mu.Lock()
+	defer s.memory.mu.Unlock()
+	s.Equal(1, s.memory.held, "the asking turn's exchange was not being written as the turn was forgotten")
 }
 
 // A regenerated reply brought back is sent again as 1 of 2, not as the 1 of 1 it was hidden
