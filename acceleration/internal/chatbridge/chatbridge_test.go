@@ -201,3 +201,14 @@ func (s *ServerSuite) TestTheHealthCheckIsServingWithoutASpiffeIDUntilTheDrain()
 	s.Equal(healthv1.HealthCheckResponse_SERVING, before.GetStatus())
 	s.Equal(healthv1.HealthCheckResponse_NOT_SERVING, after.GetStatus())
 }
+
+// Catches a router that shut down while it waited to bind chat.bridge_addr ending as a failure:
+// Serve on a server already stopped answers nil, as after a stop while serving.
+func (s *ServerSuite) TestServeOnAStoppedServerIsNoFailure() {
+	stopped := chatbridge.New(chatbridge.Options{Callers: []string{chatShard}})
+	stopped.Stop(s.T().Context())
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	s.Require().NoError(err)
+
+	s.NoError(stopped.Serve(listener))
+}
