@@ -38,9 +38,10 @@ import (
 )
 
 // spiffeHeader names the calling Chat shard. The load balancer overwrites whatever the caller
-// sends, and sends it empty for a certificate it could not tie to an identity. A caller that
-// reaches the port some other way can send any value, so the id must also be one of
-// Options.Callers.
+// sends, and sends it empty for a certificate it could not tie to an identity. Options.Callers
+// limits which of the identities behind the load balancer are served. It does not stop a caller
+// that reaches the port some other way, which can send any value, a listed one included: only
+// the network keeps chat.bridge_addr reachable from the load balancer alone.
 const spiffeHeader = "x-stream-client-spiffe-id"
 
 // idleTimeout is how long a connection with no call stays open. The load balancer keeps one
@@ -155,9 +156,13 @@ func New(options Options) *Server {
 	return s
 }
 
-// Serve answers calls on listener until Stop.
+// Serve serves calls on listener until Stop, and returns nil then, also for a server stopped
+// before Serve was called (a router that shut down while it waited to bind).
 func (s *Server) Serve(listener net.Listener) error {
-	return s.grpc.Serve(listener)
+	if err := s.grpc.Serve(listener); !errors.Is(err, grpc.ErrServerStopped) {
+		return err
+	}
+	return nil
 }
 
 // Drain reports the server NOT_SERVING, so the load balancer sends new calls to other routers
