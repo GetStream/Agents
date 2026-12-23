@@ -407,7 +407,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightConsentWi
 	defer unblock()
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
-	awaitWithin(s, entered, "consent did not reach the audit row of its grant")
+	awaitWithin(s, entered, "consent with no grants did not reach the audit row of its grant")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1004,7 +1004,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWaitsForInFlightCredentia
 	go func() {
 		putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope)
 	}()
-	awaitWithin(s, entered, "PUT credentials did not reach the audit row of its grant")
+	awaitWithin(s, entered, "PUT credentials before the client delete did not reach the audit row of its grant")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1357,7 +1357,7 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteWaitsForInFlightConsentWi
 	defer unblock()
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
-	awaitWithin(s, entered, "consent did not reach the audit row of its grant")
+	awaitWithin(s, entered, "consent before the forced delete did not reach the audit row of its grant")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() { deleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
@@ -1432,7 +1432,7 @@ func (s *AuthorizationsSuite) TestForcedConnectorDeleteWaitsForInFlightCredentia
 
 	putDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() { putDone <- s.servePutFreshOAuthCredentials(context.Background(), id, 1, fakeCustomScope) }()
-	awaitWithin(s, entered, "PUT credentials did not reach the audit row of its grant")
+	awaitWithin(s, entered, "PUT credentials before the forced delete did not reach the audit row of its grant")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() { deleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
@@ -1862,7 +1862,7 @@ func (s *AuthorizationsSuite) assertForcedDeleteWaitsForInFlightDiscoveringConse
 	defer unblock()
 	consentDone := make(chan string, 1)
 	go func() { consentDone <- b.finish(callback).Header.Get("Location") }()
-	awaitWithin(s, entered, "consent did not reach the audit row of its grant")
+	awaitWithin(s, entered, "discovering consent did not reach the audit row of its grant")
 
 	deleted := make(chan *httptest.ResponseRecorder, 1)
 	go func() { deleted <- s.serveDeleteAnswer(context.Background(), s.forcedConnectorPath(connector)) }()
@@ -1871,7 +1871,7 @@ func (s *AuthorizationsSuite) assertForcedDeleteWaitsForInFlightDiscoveringConse
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
 	unblock()
 
-	s.Equal(s.landing(id, consentConnected), awaitWithin(s, consentDone, "consent did not finish after releasing the audit row of its grant"))
+	s.Equal(s.landing(id, consentConnected), awaitWithin(s, consentDone, "discovering consent did not finish after releasing the audit row of its grant"))
 	answer := awaitWithin(s, deleted, "forced delete did not finish after releasing consent")
 	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(beforeRevoke+1, s.provider.Hits(fakeprovider.PathRevoke))
