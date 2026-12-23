@@ -7,10 +7,13 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -163,7 +166,7 @@ func (s *SlackChannelSuite) TestAnAppPutThroughTheAPIHasItsSignedEventsWrittenIn
 	s.Equal("Can you check the build?", stored[0]["text"])
 	stale, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+replaced, replacedSecret,
 		s.message("U0000ALICE", "still there?", "1759740000.000200", ""), 0)
-	s.Equal(http.StatusNotFound, stale, "the app the put replaced takes no events")
+	s.Equal(http.StatusUnauthorized, stale, "the app the put replaced takes no events")
 }
 
 // One Slack thread is one thread channel however many people write in it: a mention starts
@@ -466,12 +469,28 @@ func (s *SlackChannelSuite) TestAnEventSignedWithAnotherAppsSecretIsRefusedOnThi
 	s.nothingLinked()
 }
 
-func (s *SlackChannelSuite) TestAProviderAppNobodyHasTakesNoEvents() {
-	status, answer := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/A"+s.utils.uuid(), s.secret,
-		s.message("U0000ALICE", "hello", "1759740000.000100", ""), 0)
+func (s *SlackChannelSuite) TestAProviderAppNobodyHasIsAnsweredAsABadSignature() {
+	s.answeredAsABadSignature("slack_bot/A" + s.utils.uuid())
+	s.nothingLinked()
+}
 
-	s.Equal(http.StatusNotFound, status)
-	s.Contains(answer, "this connector takes no events here")
+func (s *SlackChannelSuite) TestAProviderAppWithoutASigningSecretIsAnsweredAsABadSignature() {
+	app := "1" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), &store.ConnectorOAuthClient{
+		CustomerID: s.customerID(), ConnectorID: "whatsapp", Registration: core.ClientCustomer,
+		ClientID: "synthetic-client", AuthMethod: core.AuthClientSecretPost, ProviderAppID: app,
+		SecretSealed: []byte("sealed"), KEKVersion: 1,
+	})
+	s.Require().NoError(err)
+
+	s.answeredAsABadSignature("whatsapp/" + app)
+}
+
+// The suite's router registers hmac_header alone, so nothing here verifies telnyx's ed25519.
+func (s *SlackChannelSuite) TestAProviderAppNothingHereCanVerifyIsAnsweredAsABadSignature() {
+	app := seedSlackProviderApp(&s.RouterSuite, "telnyx", "synthetic-telnyx-signing-"+s.utils.uuid())
+
+	s.answeredAsABadSignature("telnyx/" + app.ProviderAppID)
 }
 
 // https://docs.slack.dev/reference/events/url_verification
@@ -1109,6 +1128,49 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// unverifiedRefusal is what base da7146a9 answered an unsigned event on a registered app's
+// events URL, its duration taken out.
+var unverifiedRefusal = providerAppRefusal{status: http.StatusUnauthorized, contentType: "application/json",
+	body: `{"error":{"message":"the request is not signed by the provider","type":"authentication","code":"unauthenticated","doc_url":"https://getstream.io/agents/docs/api/errors/#unauthenticated"}}`}
+
+// providerAppRefusal is what a caller can tell an answer of the provider app route apart by.
+type providerAppRefusal struct {
+	status      int
+	contentType string
+	headers     []string
+	body        string
+}
+
+// answeredAsABadSignature checks that an unsigned event on the provider app route <connector>/<app
+// id> gets the answer that the test app's own Slack app gets for one.
+func (s *SlackChannelSuite) answeredAsABadSignature(route string) {
+	s.T().Helper()
+	registered := s.unverified("slack_bot/" + s.app.ProviderAppID)
+	pinned := registered
+	pinned.headers = nil
+	s.Equal(unverifiedRefusal, pinned)
+	s.Equal(registered, s.unverified(route), route)
+}
+
+// unverified posts an event with a signature that matches no secret to the provider app route
+// <connector>/<app id>.
+func (s *SlackChannelSuite) unverified(route string) providerAppRefusal {
+	s.T().Helper()
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+route,
+		strings.NewReader(`{"type":"event_callback"}`))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Slack-Request-Timestamp", fmt.Sprint(time.Now().Unix()))
+	request.Header.Set("X-Slack-Signature", "v0="+strings.Repeat("0", 64))
+	response, err := http.DefaultClient.Do(request)
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	return providerAppRefusal{status: response.StatusCode, contentType: response.Header.Get("Content-Type"),
+		headers: slices.Sorted(maps.Keys(response.Header)), body: withoutDuration(body)}
 }
 
 // providerApp is a Slack app of the test's customer, its record written as T40's store

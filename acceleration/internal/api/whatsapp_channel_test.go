@@ -238,9 +238,10 @@ func (s *WhatsAppChannelSuite) TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMe
 	s.Equal("1158201444", string(body))
 }
 
-// A handshake with another token, another mode or a challenge that is not digits is refused
-// with PubSubHubbub 0.3's 404 (6.2.1), and nothing of it is echoed.
-func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsRefused() {
+// A handshake with another token, another mode or a challenge that is not digits gets the
+// answer that an app nobody put gets for the same query, and nothing of it is echoed.
+func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsAnsweredAsAnAppNobodyPut() {
+	unknown := s.digits()
 	for name, query := range map[string]url.Values{
 		"another token":       {"hub.mode": {"subscribe"}, "hub.verify_token": {s.app + "0"}, "hub.challenge": {"1158201444"}},
 		"no token":            {"hub.mode": {"subscribe"}, "hub.challenge": {"1158201444"}},
@@ -248,11 +249,16 @@ func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsRefused() {
 		"a challenge of html": {"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"<b>1158201444</b>"}},
 	} {
 		response, body := s.handshake(s.app, query)
+		nobodys, nobodysBody := s.handshake(unknown, query)
 
-		s.Equal(http.StatusNotFound, response.StatusCode, name)
+		s.Equal(http.StatusMethodNotAllowed, response.StatusCode, name)
 		s.Equal("application/json", response.Header.Get("Content-Type"), name)
-		s.Contains(body, `"error":{"message":"this events URL does not agree to that handshake","type":"not_found","code":"not_found"`, name)
-		s.NotContains(body, "1158201444", name)
+		s.Empty(response.Header.Get("Allow"), name)
+		s.Equal(`{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`,
+			withoutDuration([]byte(body)), name)
+		s.Equal(slices.Sorted(maps.Keys(nobodys.Header)), slices.Sorted(maps.Keys(response.Header)), name)
+		s.Equal(nobodys.StatusCode, response.StatusCode, name)
+		s.Equal(withoutDuration([]byte(nobodysBody)), withoutDuration([]byte(body)), name)
 	}
 }
 
