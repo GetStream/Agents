@@ -162,6 +162,14 @@ type LLM struct {
 	*openaicompat.LLM
 }
 
+// maxImageTokens is what one image costs at ultra_high, the highest media resolution of Gemini 3 and 4:
+// https://aistudio.google.com/docs/media-resolution
+const maxImageTokens = 2_240
+
+// mostImageTokens counts every image and video frame at the most. A frame goes out as an image, and
+// the OpenAI-compatible endpoint documents no detail setting that costs less.
+func mostImageTokens(llm.ImagePart) int64 { return maxImageTokens }
+
 // MostBilled is the most Google may bill for one response to request. It assumes the whole
 // output cap is written. Google publishes no cache write rate, so the prompt counts as input.
 func (l *LLM) MostBilled(request llm.ResponseParams) pricing.Quantities {
@@ -169,7 +177,7 @@ func (l *LLM) MostBilled(request llm.ResponseParams) pricing.Quantities {
 	if output <= 0 {
 		output = outputCaps.For(l.Model())
 	}
-	return pricing.Quantities{pricing.OutputTokens: output, pricing.InputTokens: llm.Compose(request).Total()}
+	return pricing.Quantities{pricing.OutputTokens: output, pricing.InputTokens: llm.ComposeWith(request, mostImageTokens).Total()}
 }
 
 func withVision(c llm.Capabilities) llm.Capabilities {
