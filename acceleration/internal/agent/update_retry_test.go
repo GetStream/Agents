@@ -10,9 +10,12 @@ import (
 // tooSlow is longer than the agent waits for a line.
 const tooSlow = composeTimeout + time.Second
 
-// waitsForTheParcel has alice ask for a parcel that takes work to find. The agent answers with said, and the
-// model then takes each of takes in turn to write a line.
-func (s *AgentSuite) waitsForTheParcel(said []string, work time.Duration, takes ...time.Duration) {
+// willLook is what the agent says before it starts to look for the parcel.
+const willLook = "One second."
+
+// tracksParcels joins an agent that needs work to find a parcel. It answers with said, and the model then takes
+// each of takes in turn to write a line.
+func (s *AgentSuite) tracksParcels(said []string, work time.Duration, takes ...time.Duration) {
 	s.ownsTools("")
 	s.tools.Tools = append(s.tools.Tools, harness.Tool{Name: slowParcel.Name, Description: "track a parcel"})
 	s.join(true)
@@ -21,8 +24,17 @@ func (s *AgentSuite) waitsForTheParcel(said []string, work time.Duration, takes 
 	s.model.composes = []string{"Still looking.", "Looking further.", "Nearly there.", "One more depot.", "Last depot."}
 	s.model.composeTakes = takes
 	s.asksFor(slowParcel.Name, slowParcel.Arguments)
+}
+
+func (s *AgentSuite) asksForTheParcel() {
 	s.speak(alice)
 	s.says(alice, "where is my parcel")
+}
+
+// waitsForTheParcel has alice ask tracksParcels' agent for a parcel.
+func (s *AgentSuite) waitsForTheParcel(said []string, work time.Duration, takes ...time.Duration) {
+	s.tracksParcels(said, work, takes...)
+	s.asksForTheParcel()
 }
 
 // askedAfter returns how long after start the model was asked for each line, to the second.
@@ -39,11 +51,11 @@ func (s *AgentSuite) askedAfter(start time.Time) []int {
 func (s *AgentSuite) TestACallerHearsAnUpdateOnceTheModelStopsBeingTooSlow() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, time.Minute, tooSlow, tooSlow, 0)
+		s.waitsForTheParcel([]string{willLook}, time.Minute, tooSlow, tooSlow, 0)
 
 		time.Sleep(59 * time.Second)
 
-		s.Equal([]string{"One second.", "Nearly there.", "One more depot."}, s.heard())
+		s.Equal([]string{willLook, "Nearly there.", "One more depot."}, s.heard())
 		s.Equal([]int{10, 15, 20, 35}, s.askedAfter(start))
 	})
 }
@@ -51,11 +63,11 @@ func (s *AgentSuite) TestACallerHearsAnUpdateOnceTheModelStopsBeingTooSlow() {
 func (s *AgentSuite) TestAnUpdateTheModelIsTooSlowForLeavesTheCallerBothUpdates() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, time.Minute, tooSlow, 0)
+		s.waitsForTheParcel([]string{willLook}, time.Minute, tooSlow, 0)
 
 		time.Sleep(59 * time.Second)
 
-		s.Equal([]string{"One second.", "Looking further.", "Nearly there."}, s.heard())
+		s.Equal([]string{willLook, "Looking further.", "Nearly there."}, s.heard())
 		s.Equal([]int{10, 15, 30}, s.askedAfter(start))
 	})
 }
@@ -63,7 +75,7 @@ func (s *AgentSuite) TestAnUpdateTheModelIsTooSlowForLeavesTheCallerBothUpdates(
 func (s *AgentSuite) TestAModelThatIsAlwaysTooSlowIsAskedForAnUpdateEveryFiveSeconds() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, arrivalTimeout, tooSlow)
+		s.waitsForTheParcel([]string{willLook}, arrivalTimeout, tooSlow)
 
 		time.Sleep(arrivalTimeout)
 
@@ -74,7 +86,7 @@ func (s *AgentSuite) TestAModelThatIsAlwaysTooSlowIsAskedForAnUpdateEveryFiveSec
 func (s *AgentSuite) TestAModelThatFailsAtOnceIsNotAskedAgainAtOnce() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, time.Minute)
+		s.waitsForTheParcel([]string{willLook}, time.Minute)
 		s.model.mu.Lock()
 		s.model.composeFails = errors.New("down")
 		s.model.mu.Unlock()
@@ -87,25 +99,25 @@ func (s *AgentSuite) TestAModelThatFailsAtOnceIsNotAskedAgainAtOnce() {
 
 func (s *AgentSuite) TestAnUpdateTheModelLeavesEmptyIsAskedForAgain() {
 	s.onFakeClock(func() {
-		s.waitsForTheParcel([]string{"One second."}, time.Minute)
+		s.waitsForTheParcel([]string{willLook}, time.Minute)
 		s.model.mu.Lock()
 		s.model.composes = []string{"", "", "Still looking."}
 		s.model.mu.Unlock()
 
 		time.Sleep(29 * time.Second)
 
-		s.Equal([]string{"One second.", "Still looking."}, s.heard())
+		s.Equal([]string{willLook, "Still looking."}, s.heard())
 	})
 }
 
 func (s *AgentSuite) TestAModelThatWritesInTimeIsAskedForTwoUpdatesOnly() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, 2*time.Minute, time.Second)
+		s.waitsForTheParcel([]string{willLook}, 2*time.Minute, time.Second)
 
 		time.Sleep(119 * time.Second)
 
-		s.Equal([]string{"One second.", "Still looking.", "Looking further."}, s.heard())
+		s.Equal([]string{willLook, "Still looking.", "Looking further."}, s.heard())
 		s.Equal([]int{10, 26}, s.askedAfter(start))
 	})
 }
@@ -122,17 +134,33 @@ func (s *AgentSuite) TestAHoldLineTheModelIsTooSlowForDoesNotDelayTheFirstUpdate
 	})
 }
 
+func (s *AgentSuite) TestAHoldLineTheModelIsTooSlowForDoesNotDelayAnUpdateThatIsAlreadyDue() {
+	s.onFakeClock(func() {
+		s.tracksParcels([]string{}, time.Minute, tooSlow, 0)
+		// The agent has looked for a parcel before, so this is not new work that starts the updates over.
+		s.False(s.agent.duplex.Update(workingOn(nil, []string{slowParcel.Name}), time.Now()))
+		time.Sleep(20 * time.Second)
+		start := time.Now()
+		s.asksForTheParcel()
+
+		time.Sleep(10 * time.Second)
+
+		s.Equal([]int{0, 3}, s.askedAfter(start))
+		s.Equal([]string{"Looking further."}, s.heard())
+	})
+}
+
 func (s *AgentSuite) TestAnUpdateWrittenAfterTheAgentSpokeCountsAsOneOfTheTwo() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, 2*time.Minute, 2*time.Second, 0)
+		s.waitsForTheParcel([]string{willLook}, 2*time.Minute, 2*time.Second, 0)
 		time.Sleep(11 * time.Second)
 		s.Require().Equal([]int{10}, s.askedAfter(start))
 
 		s.Require().NoError(s.agent.Say(s.ctx, "The depot is open."))
 		time.Sleep(100 * time.Second)
 
-		s.Equal([]string{"One second.", "The depot is open.", "Looking further."}, s.heard())
+		s.Equal([]string{willLook, "The depot is open.", "Looking further."}, s.heard())
 		s.Equal([]int{10, 26}, s.askedAfter(start))
 	})
 }
@@ -140,7 +168,7 @@ func (s *AgentSuite) TestAnUpdateWrittenAfterTheAgentSpokeCountsAsOneOfTheTwo() 
 func (s *AgentSuite) TestAnAgentThatClosesWhileAnUpdateIsWrittenAsksForNoOther() {
 	s.onFakeClock(func() {
 		start := time.Now()
-		s.waitsForTheParcel([]string{"One second."}, time.Minute, tooSlow)
+		s.waitsForTheParcel([]string{willLook}, time.Minute, tooSlow)
 		time.Sleep(11 * time.Second)
 		s.Require().Equal([]int{10}, s.askedAfter(start))
 

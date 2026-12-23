@@ -60,8 +60,8 @@ const lostReply = "Sorry, something went wrong on my side. Could you ask me that
 // out every few seconds is nagging, and the answer is what they are waiting for.
 var updateGaps = []time.Duration{10 * time.Second, 15 * time.Second}
 
-// updateRetryGap is how long after asking for an update that was never written the agent asks again. It is
-// longer than composeTimeout, so a model that is too slow gets a pause between two requests.
+// updateRetryGap is the time between two requests for an update while the model fails to write one. It is
+// a little longer than composeTimeout, so one request has ended before the next one is due.
 const updateRetryGap = 5 * time.Second
 
 // uncertainNote is what the model is told about a turn the transcriber was doubtful
@@ -226,8 +226,8 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 	return true
 }
 
-// UpdateUnwritten takes back the update asked for at asked, because the model wrote nothing and the caller is
-// still waiting in silence.
+// UpdateUnwritten gives back an update that the model did not write, so the agent can ask for it again. asked is
+// when the agent asked for this one.
 func (d *duplex) UpdateUnwritten(asked time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
