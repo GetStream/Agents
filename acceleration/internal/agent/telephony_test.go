@@ -723,8 +723,8 @@ func (s *AgentSuite) TestWarmAndColdDestinationsEachGetTheirOwnRule() {
 	s.offerDestinations(
 		Destination{Name: "Sales", Number: salesNumber, When: "buying", Warm: true},
 		Destination{Name: "Billing", Number: billingNumber},
-		Destination{Name: "Support", Number: supportNumber, Warm: true},
-		Destination{Name: "Returns", Number: salesNumber},
+		Destination{Name: "Support", SipURI: "sips:support@pbx.example.com", Warm: true},
+		Destination{Name: "Returns", SipURI: "sips:returns@pbx.example.com"},
 	)
 	s.join(false)
 
@@ -744,6 +744,7 @@ func (s *AgentSuite) TestWarmAndColdDestinationsEachGetTheirOwnRule() {
 	encoded, err := json.Marshal(tool)
 	s.Require().NoError(err)
 	s.NotContains(string(encoded), "555000")
+	s.NotContains(string(encoded), "pbx.example.com")
 }
 
 func (s *AgentSuite) TestATransferToASipDestinationHandsOverItsAddress() {
