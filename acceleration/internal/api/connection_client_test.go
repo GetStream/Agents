@@ -169,6 +169,22 @@ func (s *AuthorizationsSuite) TestARefreshKeepsTheRecordedClient() {
 	s.Equal(before.Client, after.Client)
 }
 
+// A reconnect through another client id of the same registration method records the new id.
+func (s *AuthorizationsSuite) TestAReconnectThroughAnotherClientIDRecordsTheNewID() {
+	connector := s.withFakeClient(s.connectorRegistering("customer", ""))
+	id := s.appConnection(connector)
+	s.connect(id)
+	s.Require().NoError(s.store.ConnectorConnections.SetClient(context.Background(), s.customerID(), id,
+		store.ConnectorConnectionClient{Registration: core.ClientCustomer, ClientID: "an-older-client"}))
+
+	s.connect(id)
+
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Equal(core.ClientCustomer, connection.Client.Registration)
+	s.Equal(s.provider.ClientID, connection.Client.ClientID)
+}
+
 // A bearer token names no OAuth client, so saving one leaves the client an earlier grant recorded
 // as it was, its time included.
 func (s *ConnectionToolsSuite) TestABearerTokenLeavesTheRecordedClient() {
