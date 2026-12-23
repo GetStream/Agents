@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -899,6 +900,17 @@ func (s *TTSRouterSuite) TestATextThatS2ProRefusesAfterOneItCouldNotSendIsNotCha
 	s.refusedAfterARefusedText(s2proVendor)
 }
 
+// waitsIn returns once a goroutine waits in call. state is what the runtime calls that wait.
+func (s *TTSRouterSuite) waitsIn(state, call string) {
+	stacks := make([]byte, 4<<20)
+	s.Require().Eventually(func() bool {
+		all := string(stacks[:runtime.Stack(stacks, true)])
+		return slices.ContainsFunc(strings.Split(all, "\n\n"), func(goroutine string) bool {
+			return strings.Contains(goroutine, "["+state) && strings.Contains(goroutine, call)
+		})
+	}, 10*time.Second, 5*time.Millisecond)
+}
+
 // flushFails has the voice send "bad" and then fail to send its flush. The read loop does not report the
 // close until you call seen.
 func (c *vendorCall) flushFails() (seen func()) {
@@ -915,9 +927,8 @@ func (c *vendorCall) flushFails() (seen func()) {
 	c.suite.Require().NoError(raw.SetWriteDeadline(time.Time{}))
 	sent := make(chan error, 1)
 	go func() { sent <- c.Synthesize(tts.Request{ID: "u1", Text: "bad", Final: true}) }()
-	time.Sleep(100 * time.Millisecond)
-	// The answer to this close is the next frame after "bad", and no frame can follow it. If the pause
-	// was too short, "bad" itself is not sent, and the charges are the same.
+	c.suite.waitsIn("IO wait", "websocket.(*Conn).WriteMessage")
+	// The answer to this close is the next frame after "bad", and no frame can follow it.
 	reading, release := make(chan struct{}), make(chan struct{})
 	client.SetCloseHandler(func(code int, _ string) error {
 		close(reading)
@@ -927,7 +938,7 @@ func (c *vendorCall) flushFails() (seen func()) {
 	})
 	c.vendorCloses(websocket.CloseInternalServerErr)
 	c.suite.arrives(reading)
-	time.Sleep(100 * time.Millisecond)
+	c.suite.waitsIn("select", "websocket.(*Conn).WriteControl")
 	conn := c.conn.NetConn()
 	go func() { _, _ = io.Copy(io.Discard, conn) }()
 	c.suite.Require().Error(c.suite.returned(sent))
