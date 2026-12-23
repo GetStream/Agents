@@ -267,16 +267,17 @@ func (s *StoreSuite) TestThreadsByThreadKeyCoverEveryLine() {
 	s.ElementsMatch([]string{"thread-one", "thread-two"}, channels)
 }
 
-// Catches a router of this release and one of the release before writing one WhatsApp person
-// as two Chat users while both run: a person's first thread is the unsalted user both derive.
-func (s *StoreSuite) TestAWhatsAppPersonsFirstThreadIsTheUserTheReleaseBeforeWrites() {
+// A WhatsApp person's first thread is a salted user, not the one derived from their number
+// alone, so a person whose threads an erasure deleted comes back as a new user.
+func (s *StoreSuite) TestAWhatsAppPersonsFirstThreadIsASaltedUser() {
 	first := &ChannelThread{ChannelID: "thread-first", CustomerID: "acme-app", ConnectorID: WhatsAppConnector,
 		ProviderUnitID: "PNID", ThreadKey: "15550003", ConnectionID: "connection-one"}
 
 	_, err := s.store.ChannelThreads.Link(s.ctx, first)
 
 	s.Require().NoError(err)
-	s.Equal(ChannelAuthorUserID("acme-app", WhatsAppConnector, "PNID", "15550003"), first.PersonUserID())
+	s.NotEmpty(first.PersonSalt)
+	s.NotEqual(ChannelAuthorUserID("acme-app", WhatsAppConnector, "PNID", "15550003"), first.PersonUserID())
 }
 
 // Catches a WhatsApp thread linked before bridge channels orphaned by them: its channel is of

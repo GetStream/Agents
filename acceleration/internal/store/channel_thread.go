@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -59,8 +60,8 @@ type ChannelThread struct {
 	Notices   int16 `bun:"notices,notnull"`
 	NoticeSeq int64 `bun:"notice_seq,notnull"`
 	// PersonSalt makes the user the thread's person writes as a new one (AuthorUserID): set when
-	// Chat refused the old user as deleted or deactivated (SetPersonSalt), and taken from a
-	// WhatsApp person's latest earlier thread (Link), "" before either.
+	// Chat refused the old user as deleted or deactivated (SetPersonSalt), and on a WhatsApp
+	// person's first thread (Link), "" before either.
 	PersonSalt string `bun:"person_salt,notnull"`
 	// Type is the Stream Chat channel type of the thread channel (ChannelType): agent for a
 	// thread linked before WhatsApp threads moved to bridge channels.
@@ -203,12 +204,10 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 }
 
 // personSaltOf is the salt a new thread of a WhatsApp person starts with: their latest earlier
-// thread's, so a person writing after their channel closed stays the same Chat user, or "" for a
-// person with none, the user a router of the release before writes them as.
-//
-// shortcut: a person whose threads an erasure deleted comes back as the erased user, as on the
-// release before; the next release gives a person with no thread a random salt, once no router
-// that writes the unsalted user, or erases only it, runs.
+// thread's, so a person writing after their channel closed stays the same Chat user, or a new
+// random one for a person with none, such as one whose threads an erasure deleted, so the user
+// they become is not the erased one's (AuthorUserID). Every router writes salted users by now:
+// this release deploys only once every shard runs the one that keeps a person's salt.
 func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread) (string, error) {
 	var salt string
 	err := r.store.global.NewSelect().Model((*ChannelThread)(nil)).Column("person_salt").
@@ -216,7 +215,7 @@ func (r *ChannelThreads) personSaltOf(ctx context.Context, thread *ChannelThread
 			thread.CustomerID, thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey).
 		OrderExpr("created_at DESC").Limit(1).Scan(ctx, &salt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return rand.Text(), nil
 	}
 	if err != nil {
 		return "", stack.Wrap(fmt.Errorf("store: channel thread person salt: %w", err))
