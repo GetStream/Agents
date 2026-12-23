@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"testing/synctest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
 // tooSlow is longer than the agent waits for a line.
@@ -88,9 +90,7 @@ func (s *AgentSuite) TestAModelThatFailsAtOnceIsNotAskedAgainAtOnce() {
 	s.onFakeClock(func() {
 		start := time.Now()
 		s.waitsForTheParcel([]string{willLook}, time.Minute)
-		s.model.mu.Lock()
-		s.model.composeFails = errors.New("down")
-		s.model.mu.Unlock()
+		s.composeIsDown()
 
 		time.Sleep(29 * time.Second)
 
@@ -251,9 +251,7 @@ func (s *AgentSuite) TestAHoldLineThatIsNotAskedForGivesNoUpdateBack() {
 func (s *AgentSuite) TestAHoldLineTheModelFailsToWriteGivesNoUpdateBack() {
 	s.onFakeClock(func() {
 		s.join(true)
-		s.model.mu.Lock()
-		s.model.composeFails = errors.New("down")
-		s.model.mu.Unlock()
+		s.composeIsDown()
 		silent := time.Now().Add(-time.Hour)
 		s.True(s.agent.duplex.Update("the render", silent))
 
@@ -386,5 +384,124 @@ func (s *AgentSuite) TestAModelThatRecoversBeforeTheLimitStillWritesBothUpdates(
 
 		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50, 65}, s.askedAfter(start))
 		s.Len(s.heard(), 3)
+	})
+}
+
+// waitsForTwoTools has alice wait for an order lookup and a parcel lookup at once. The agent names the order lookup
+// as its work first, and the parcel lookup after the order lookup ends.
+func (s *AgentSuite) waitsForTwoTools(order, parcel time.Duration, takes ...time.Duration) {
+	s.tracksParcels([]string{willLook}, 0, takes...)
+	s.agent.options.ToolRunner = callsLast(map[string]time.Duration{quickLookup.ID: order, slowParcel.ID: parcel})
+	s.model.calls = []llm.ToolCall{{ID: quickLookup.ID, Name: quickLookup.Name, Arguments: slowParcel.Arguments}, slowParcel}
+	s.asksForTheParcel()
+}
+
+// callsLast runs each call for the time that lasts gives its ID.
+func callsLast(lasts map[string]time.Duration) *stubToolRunner {
+	return &stubToolRunner{run: func(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
+		select {
+		case <-time.After(lasts[call.ID]):
+		case <-ctx.Done():
+		}
+		return llm.TextParts(parcelInUtrecht), nil
+	}}
+}
+
+// nextParcel is the ID of the lookup that tracksAnotherParcel has the model ask for.
+const nextParcel = "next"
+
+// tracksAnotherParcel has the model answer the parcel lookup with a second one, a moment after the first ends.
+func (s *AgentSuite) tracksAnotherParcel() {
+	s.model.mu.Lock()
+	defer s.model.mu.Unlock()
+	s.model.takes, s.model.then = 1500*time.Millisecond, []string{}
+	s.model.callsOn = 2
+	s.model.calls = []llm.ToolCall{{ID: nextParcel, Name: slowParcel.Name, Arguments: `{"parcel":"second"}`}}
+}
+
+func (s *AgentSuite) composeIsDown() {
+	s.model.mu.Lock()
+	defer s.model.mu.Unlock()
+	s.model.composeFails = errors.New("down")
+}
+
+func (s *AgentSuite) TestTheLimitOfNineHoldsWhenOneOfTwoToolsEnds() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTwoTools(32*time.Second, 10*time.Minute)
+		s.composeIsDown()
+
+		time.Sleep(10*time.Minute - time.Second)
+
+		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestALineThatFailsAfterOneOfTwoToolsEndedIsOneOfTheNineTries() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTwoTools(12*time.Second, 10*time.Minute, tooSlow)
+
+		time.Sleep(10*time.Minute - time.Second)
+
+		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestTheCallerHearsTwoMoreUpdatesWhenOneOfTwoToolsEnds() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTwoTools(32*time.Second, 2*time.Minute, 0)
+
+		time.Sleep(119 * time.Second)
+
+		s.Equal([]int{10, 25, 35, 50}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestAToolThatRunsAgainIsUpdatedOnAfterTheAgentStoppedAskingAboutItsFirstRun() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, 2*time.Minute)
+		s.composeIsDown()
+		time.Sleep(time.Minute)
+		s.Require().Len(s.askedAfter(start), 9)
+		s.tracksAnotherParcel()
+
+		time.Sleep(3 * time.Minute)
+
+		// The request at 121 s is for the first line about the second lookup, which is not an update.
+		s.Equal([]int{121, 122, 127, 132, 137, 142, 147, 152, 157, 162}, s.askedAfter(start)[9:])
+	})
+}
+
+func (s *AgentSuite) TestALineThatFailsAfterItsToolEndedGivesTheNextRunNoUpdateBack() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.tracksParcels([]string{willLook}, 0, tooSlow, 0)
+		s.model.calls = []llm.ToolCall{slowParcel}
+		s.agent.options.ToolRunner = callsLast(map[string]time.Duration{slowParcel.ID: 11 * time.Second, nextParcel: 2 * time.Minute})
+		s.asksForTheParcel()
+		time.Sleep(5 * time.Second)
+		s.tracksAnotherParcel()
+
+		time.Sleep(100 * time.Second)
+
+		s.Equal([]int{10, 15}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestACallerWhoSpeaksIsUpdatedOnAgainAfterTheAgentStoppedAsking() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, 10*time.Minute)
+		s.composeIsDown()
+		time.Sleep(time.Minute)
+		s.Require().Len(s.askedAfter(start), 9)
+
+		s.agent.duplex.Heard(alice, "hmm", true)
+		time.Sleep(time.Minute)
+
+		s.Len(s.askedAfter(start), 18)
 	})
 }

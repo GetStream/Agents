@@ -119,55 +119,42 @@ func (s *DuplexSuite) TestNewWorkIsUpdatedOnFromTheStart() {
 	s.True(listener.Update("the search places lookup", silent))
 }
 
-func (s *DuplexSuite) TestNewWorkDoesNotWaitForTheRetryOfAnOlderUpdate() {
-	listener := newDuplex(DuplexOptions{})
-	silent := time.Now().Add(-time.Hour)
-
-	s.True(listener.Update("the render", silent))
-	listener.UpdateUnwritten(time.Now())
-
-	s.False(listener.Update("the render", silent))
-	s.True(listener.Update("the search places lookup", silent))
-}
-
 func (s *DuplexSuite) TestACallerWhoSpokeWhileAnUpdateFailedIsStillToldTwice() {
 	listener := newDuplex(DuplexOptions{})
 	silent := time.Now().Add(-time.Hour)
 
 	s.True(listener.Update("the render", silent))
+	asked := time.Now()
 	listener.Heard(stt.Participant{ID: "alice"}, "is it done yet?", true)
-	listener.UpdateUnwritten(time.Now())
+	listener.UpdateUnwritten(asked)
 
 	s.True(listener.Update("the render", silent), "a late failure delays the caller's next update")
 	s.True(listener.Update("the render", silent))
 	s.False(listener.Update("the render", silent))
 }
 
-// writesNoUpdate fails every try at an update on work that the agent makes before it stops asking. Each try is
-// old enough that the next one is due at once.
-func (s *DuplexSuite) writesNoUpdate(listener *duplex, work string) {
+func (s *DuplexSuite) TestAnUpdateThatFailsAfterTheWorkChangedGivesTheNewWorkNoExtraOne() {
+	listener := newDuplex(DuplexOptions{})
 	silent := time.Now().Add(-time.Hour)
-	for range maxUnwrittenUpdates {
-		s.Require().True(listener.Update(work, silent))
-		listener.UpdateUnwritten(time.Now().Add(-updateRetryGap))
-	}
-	s.Require().False(listener.Update(work, silent))
+
+	s.True(listener.Update("the render", silent))
+	s.False(listener.Update("the search places lookup", time.Now()))
+	listener.UpdateUnwritten(time.Now())
+
+	s.False(listener.Update("the search places lookup", silent), "the failed line is not a try")
+	s.Zero(listener.updates)
 }
 
-func (s *DuplexSuite) TestACallerWhoSpeaksIsUpdatedOnAgainAfterTheAgentStoppedAsking() {
+func (s *DuplexSuite) TestACallerWhoSpeaksDoesNotWaitForTheRetryOfAnOlderUpdate() {
 	listener := newDuplex(DuplexOptions{})
-	s.writesNoUpdate(listener, "the render")
+	silent := time.Now().Add(-time.Hour)
+
+	s.True(listener.Update("the render", silent))
+	listener.UpdateUnwritten(time.Now())
+	s.False(listener.Update("the render", silent))
 
 	listener.Heard(stt.Participant{ID: "alice"}, "is it done yet?", true)
-
-	s.True(listener.Update("the render", time.Now().Add(-time.Hour)))
-}
-
-func (s *DuplexSuite) TestNewWorkIsUpdatedOnAfterTheAgentStoppedAskingAboutOlderWork() {
-	listener := newDuplex(DuplexOptions{})
-	s.writesNoUpdate(listener, "the render")
-
-	s.True(listener.Update("the search places lookup", time.Now().Add(-time.Hour)))
+	s.True(listener.Update("the render", silent))
 }
 
 func (s *DuplexSuite) TestWorkIsNotUpdatedOnBeforeTheCallerHasWaited() {
