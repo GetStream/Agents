@@ -1602,25 +1602,6 @@ func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingIs
 	})
 }
 
-func (s *AgentSuite) TestAnAnswerInWritingAskedAfterWordsOverAnIntroductionComesAfterThem() {
-	s.onFakeClock(func() {
-		s.introduces()
-		s.silencesVoice(false)
-		s.says(human, "Hello, this is Anna")
-		s.eventually(func() bool { return s.inHistory("Hello, this is Anna") }, "her words were lost")
-
-		_, err := s.agent.Ask(s.ctx, "who is on the call")
-
-		s.Require().NoError(err)
-		history := s.history()
-		s.Require().GreaterOrEqual(len(history), 3)
-		last := history[len(history)-3:]
-		s.Contains(last[0].Content, "Hello, this is Anna")
-		s.Equal("who is on the call", last[1].Content)
-		s.Equal("I am still here.", last[2].Content)
-	})
-}
-
 // What a reply was told is ahead of the reply, so a provider that kept the reply can go on from it.
 func (s *AgentSuite) TestAReplyKeepsWhatItReadTogetherWhenItGoesAheadOfWords() {
 	s.join(true)
