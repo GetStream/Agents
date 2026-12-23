@@ -40,11 +40,7 @@ func (s *AuthorizationsSuite) failQueries(marker string) {
 func (s *AuthorizationsSuite) ownSlackAtFake() (connector, appID, signingSecret string) {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	connector = s.slackBuiltInAtFake()
-	appID = "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
-	signingSecret = "synthetic-own-app-signing-" + s.utils.uuid()
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(connector), ConnectorOAuthClientRequest{
-		ClientID: s.provider.ClientID, ClientSecret: s.provider.ClientSecret, ProviderAppID: appID, SigningSecret: signingSecret,
-	}, nil))
+	appID, signingSecret = s.ownSlackAppOf(connector, s.provider.ClientID, s.provider.ClientSecret)
 	return connector, appID, signingSecret
 }
 
