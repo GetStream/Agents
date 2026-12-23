@@ -19,11 +19,12 @@ the config is saved or synced, when a session is created or updated, when voice 
 a campaign or scheduled call rings. A `tts` that is not a model or shortcut of the deployment
 (`cartesia/sonic-3`), is retired, or is a vendor's name alone is refused with a 400
 `validation_failed` that names `tts`, `model_overwrites.tts`, or the `config_id` or `agent` whose
-config holds it. No field can fix two cases, so they get a 400 `invalid_request` that names no
-field: voice starts on a text session whose `tts` does not exist, or the deployment's own default
-`tts` does not exist. When the `stt` does not exist either, the `stt` is refused first. A model marked
+config holds it. Two cases name no field, because no field can fix them. They get a 400 `invalid_request`: a voice
+starts on a text session whose `tts` does not exist, or the deployment's own default `tts` does not
+exist. When the `stt` does not exist either, the `stt` is refused first. A model marked
 `realtime: false` (`mock/mock-tts`) passes, since only a target that does not exist is refused. A
-text agent, an agent with an STS model and an empty `tts` (the router picks) are not checked.
+text agent and an agent with an STS model are not checked. An empty `tts` passes, because the router
+picks one.
 
 ## The three that carry the live path, and what each calls the same thing
 
