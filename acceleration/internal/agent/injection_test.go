@@ -272,7 +272,7 @@ func (s *AgentSuite) TestWithheldReachesPastALineSaidWhileAToolRan() {
 	s.Equal([]llm.Message{history[0], history[1], {Role: llm.ToolResult, ToolCallID: "call-1", Content: WithheldInput}, line, line}, kept)
 }
 
-func (s *AgentSuite) TestAQuickResultIsScreenedAfterLinesAboutATransfer() {
+func (s *AgentSuite) TestALineAboutATransferIsScreenedWithABadQuickResult() {
 	s.onFakeClock(func() {
 		s.asksForBoth([]string{}, []string{"Calling Sales.", "Still ringing."}, "Moving you to billing.", quickAndSlow(badResult, "", 0), quickLookup, toSales)
 		s.screensInjection()
@@ -280,7 +280,10 @@ func (s *AgentSuite) TestAQuickResultIsScreenedAfterLinesAboutATransfer() {
 		s.nobodyAnswers()
 
 		s.refusedOnce(badResult, nobodyAnswered)
-		s.True(s.spokenText("Still ringing."))
+		// The first line is asked for before the quick result is back, and the next one after it.
+		s.True(s.spokenText("Calling Sales."))
+		s.Greater(len(s.model.composeRequests()), 1, "no second line was asked for")
+		s.False(s.spokenText("Still ringing."))
 	})
 }
 
