@@ -549,6 +549,7 @@ func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations
 				s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
 
 				s.Equal([]string{salesNumber, billingNumber, salesNumber}, s.line.attempted())
+				s.Equal([]string{"leg-1", "leg-2", "leg-3"}, s.line.hungUp())
 				s.Empty(s.asksAgain("call-5", coldTransfer), "a cold transfer has no limit")
 			})
 		})

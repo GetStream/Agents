@@ -633,6 +633,7 @@ func (s *AgentSuite) dialsNobodyElse() {
 	time.Sleep(time.Minute)
 	s.Contains(resultsOf(s.reported()), callerNotAsked, "the model did not try again")
 	s.Len(s.line.attempted(), 1, "a phone rang that nobody asked for")
+	s.Empty(s.line.hungUp(), "a person who had joined was hung up")
 	s.False(s.left())
 }
 
@@ -776,6 +777,7 @@ func (s *AgentSuite) staysWithTheCaller() {
 	s.False(s.left(), "the agent left the caller alone")
 	s.Len(s.model.requests(), 2)
 	s.False(s.agent.Busy())
+	s.Empty(s.line.hungUp(), "a person who had joined was hung up")
 }
 
 func (s *AgentSuite) TestAPersonWhoLeavesBeforeTheIntroductionIsNotIntroduced() {
