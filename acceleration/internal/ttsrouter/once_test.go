@@ -1062,10 +1062,13 @@ func (c *vendorCall) flushFails() (seen func()) {
 	// Buffers of a fixed size do not grow later.
 	c.suite.Require().NoError(raw.SetWriteBuffer(64 << 10))
 	c.suite.Require().NoError(c.conn.NetConn().(*net.TCPConn).SetReadBuffer(64 << 10))
-	// The buffers are full after this, so the voice waits as it sends "bad".
-	for written := 1; written > 0; {
+	// The buffers are full after this, so the voice waits as it sends "bad". A write that returns at once
+	// proves nothing, since on a slow machine its deadline can pass before it starts.
+	for full := false; !full; {
 		c.suite.Require().NoError(raw.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)))
-		written, _ = raw.Write(make([]byte, 64<<10))
+		started := time.Now()
+		written, _ := raw.Write(make([]byte, 64<<10))
+		full = written == 0 && time.Since(started) > 10*time.Millisecond
 	}
 	c.suite.Require().NoError(raw.SetWriteDeadline(time.Time{}))
 	sent := make(chan error, 1)
