@@ -346,9 +346,15 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 			}
 		}
 	} else {
-		// Checked before anything opens, so a move onto an stt that does not exist sends nothing.
+		// Checked before anything opens, so a move onto an stt or a tts that does not exist sends
+		// nothing.
 		if !a.options.Text && next.STTTarget != current.STTTarget {
 			if err := CheckSTT(a.options.STT, next.STTTarget); err != nil {
+				return fail(err)
+			}
+		}
+		if !a.options.Text && next.TTSTarget != current.TTSTarget {
+			if err := CheckTTS(a.options.TTS, next.TTSTarget); err != nil {
 				return fail(err)
 			}
 		}
@@ -701,9 +707,13 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 // voice a cascade runs on. A text cascade opens only the model and the harness.
 func (a *Agent) openCascade(s Settings) (*prepared, error) {
 	// A transcriber is opened per participant from their frames until one starts, so a target that
-	// is missing or batch-only is refused here once, not on every frame.
+	// is missing or batch-only is refused here once, not on every frame. A missing tts is refused
+	// here too, so the model and the harness are not opened for a voice that cannot start.
 	if !a.options.Text {
 		if err := CheckSTTStart(a.options.STT, s.STTTarget); err != nil {
+			return nil, err
+		}
+		if err := CheckTTS(a.options.TTS, s.TTSTarget); err != nil {
 			return nil, err
 		}
 	}
@@ -1305,17 +1315,37 @@ func (a *Agent) unsay(held *heldReply) {
 	}
 }
 
-// UnknownSTTError is a transcriber refused before it opens, since its target names no model or
-// shortcut of this deployment. It wraps the routing.UnknownTargetError that says which.
-type UnknownSTTError struct{ error }
+// The session fields that name a speech model, as UnknownModelError.Model holds them.
+const (
+	ModelSTT = "stt"
+	ModelTTS = "tts"
+)
 
-func (e *UnknownSTTError) Unwrap() error { return e.error }
+// UnknownModelError is a transcriber or a voice refused before it opens, since its target names
+// no model or shortcut of this deployment. Model is ModelSTT or ModelTTS. It wraps the
+// routing.UnknownTargetError that says which target.
+type UnknownModelError struct {
+	Model string
+	error
+}
+
+func (e *UnknownModelError) Unwrap() error { return e.error }
 
 // CheckSTT refuses a transcriber target that names no model or shortcut of this deployment,
-// with an UnknownSTTError. An empty target passes, since the router picks one for it.
+// with an UnknownModelError. An empty target passes, since the router picks one for it.
 func CheckSTT(router *sttrouter.Router, target string) error {
-	if err := router.Config().CheckTarget(target); err != nil {
-		return stack.Wrap(&UnknownSTTError{cannotStart("stt", err)})
+	return checkTarget(ModelSTT, router.Config(), target)
+}
+
+// CheckTTS refuses a voice target that names no model or shortcut of this deployment, as
+// CheckSTT does for a transcriber.
+func CheckTTS(router *ttsrouter.Router, target string) error {
+	return checkTarget(ModelTTS, router.Config(), target)
+}
+
+func checkTarget(model string, config routing.ModalityConfig, target string) error {
+	if err := config.CheckTarget(target); err != nil {
+		return stack.Wrap(&UnknownModelError{Model: model, error: cannotStart(model, err)})
 	}
 	return nil
 }
