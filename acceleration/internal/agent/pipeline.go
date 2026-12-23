@@ -374,7 +374,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		}
 		if !a.options.Text && (next.TTSTarget != current.TTSTarget || next.Voice != current.Voice) {
 			if prep.tts, err = a.startVoice(next, nil); err != nil {
-				return fail(cannotStart("tts", err))
+				return fail(cannotStart(ModelTTS, err))
 			}
 		}
 		// A transcriber opens per participant on first hearing them, so the new target is
@@ -382,7 +382,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		if !a.options.Text && next.STTTarget != current.STTTarget {
 			probe, err := a.startListener(next.STTTarget)
 			if err != nil {
-				return fail(cannotStart("stt", err))
+				return fail(cannotStart(ModelSTT, err))
 			}
 			_ = probe.Close()
 		}
@@ -706,8 +706,8 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 // openCascade opens the conversation model, the flow controller, the harness and the
 // voice a cascade runs on. A text cascade opens only the model and the harness.
 func (a *Agent) openCascade(s Settings) (*prepared, error) {
-	// Both are refused before anything opens: a missing or batch-only transcriber would fail on every
-	// frame, and a missing voice only after the model and the harness had opened.
+	// The stt and the tts are refused before anything opens. A missing or batch-only stt would fail on every
+	// frame. A missing tts would fail only after the model and the harness had opened.
 	if !a.options.Text {
 		if err := CheckSTTStart(a.options.STT, s.STTTarget); err != nil {
 			return nil, err
@@ -779,7 +779,7 @@ func (a *Agent) openCascade(s Settings) (*prepared, error) {
 	if !a.options.Text {
 		if prep.tts, err = a.startVoice(s, nil); err != nil {
 			prep.close()
-			return nil, stack.Wrap(cannotStart("tts", err))
+			return nil, stack.Wrap(cannotStart(ModelTTS, err))
 		}
 	}
 	return prep, nil
@@ -1314,7 +1314,7 @@ func (a *Agent) unsay(held *heldReply) {
 	}
 }
 
-// The session fields that name a speech model, as UnknownModelError.Model holds them.
+// ModelSTT and ModelTTS are the two values of UnknownModelError.Model: the session fields that name a speech model.
 const (
 	ModelSTT = "stt"
 	ModelTTS = "tts"
@@ -1357,7 +1357,7 @@ func CheckSTTStart(router *sttrouter.Router, target string) error {
 		return err
 	}
 	if err := router.Live(sttrouter.Request{Target: target}); err != nil {
-		return stack.Wrap(cannotStart("stt", err))
+		return stack.Wrap(cannotStart(ModelSTT, err))
 	}
 	return nil
 }
