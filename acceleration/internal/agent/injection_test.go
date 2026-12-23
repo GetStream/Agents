@@ -423,6 +423,19 @@ func (s *AgentSuite) TestResultsAreScreenedAfterALineSaidAsTheLastOneComesIn() {
 	})
 }
 
+func (s *AgentSuite) TestALineSaidWithNoResultWaitingEndsWhatIsScreenedNext() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.agent.mu.Lock()
+		s.agent.history = []llm.Message{{Role: llm.User, Content: "hold on"}}
+		s.agent.mu.Unlock()
+
+		s.Require().NoError(s.agent.Say(s.ctx, "Take your time."))
+
+		s.Empty(unread(s.history()))
+	})
+}
+
 // countOfCalls counts the tool calls the history holds.
 func countOfCalls(history []llm.Message) int {
 	var calls int
