@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,6 +31,27 @@ type ConnectorToolPin struct {
 	// connected before connected_at was kept.
 	ConnectedAt *time.Time `bun:"connected_at"`
 	PinnedAt    time.Time  `bun:"pinned_at,notnull"`
+	// Definition is the tool as it was pinned, so a validate can show what changed; nil for a pin
+	// taken before pins kept it.
+	Definition *PinnedDefinition `bun:"definition,type:jsonb"`
+}
+
+// PinnedDefinition is a tool as a pin keeps it. For the server's instructions, Description is their
+// text.
+type PinnedDefinition struct {
+	SchemaDigest string         `json:"schema_digest"`
+	Description  string         `json:"description"`
+	InputSchema  map[string]any `json:"input_schema,omitempty"`
+}
+
+// KeptDefinition is the definition the pin was taken at. It is false when the pin kept none, or
+// when its definition is of another digest: a router of an earlier release moves a pin's digest
+// and leaves its definition as it was.
+func (p ConnectorToolPin) KeptDefinition() (PinnedDefinition, bool) {
+	if p.Definition == nil || p.Definition.SchemaDigest != p.SchemaDigest {
+		return PinnedDefinition{}, false
+	}
+	return *p.Definition, true
 }
 
 // Validate refuses a pin with no tool or no digest to compare a later listing with.
@@ -50,6 +72,19 @@ type ConnectorToolPins struct {
 // grant that began at connectedAt: the connection's ConnectedAt as the caller read it. A pin
 // taken under another grant is not one.
 func (r *ConnectorToolPins) Select(ctx context.Context, connectionID string, connectedAt *time.Time) (map[string]string, error) {
+	pins, err := r.SelectPins(ctx, connectionID, connectedAt)
+	if err != nil {
+		return nil, err
+	}
+	digests := make(map[string]string, len(pins))
+	for name, pin := range pins {
+		digests[name] = pin.SchemaDigest
+	}
+	return digests, nil
+}
+
+// SelectPins is the pins Select reads, by tool name, with what each pin kept.
+func (r *ConnectorToolPins) SelectPins(ctx context.Context, connectionID string, connectedAt *time.Time) (map[string]ConnectorToolPin, error) {
 	if connectionID == "" {
 		return nil, stack.Wrap(errors.New("store: a connection id is required"))
 	}
@@ -61,14 +96,14 @@ func (r *ConnectorToolPins) Select(ctx context.Context, connectionID string, con
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: connector tool pins: %w", err))
 	}
-	digests := make(map[string]string, len(pins))
+	byName := make(map[string]ConnectorToolPin, len(pins))
 	for _, pin := range pins {
-		digests[pin.ToolName] = pin.SchemaDigest
+		byName[pin.ToolName] = pin
 	}
-	return digests, nil
+	return byName, nil
 }
 
-// Pin pins each tool of digests, by name, at its digest for the grant that
+// Pin pins each tool of tools, by name, at its definition for the grant that
 // began at connectedAt, and returns the pins that hold for that grant afterwards, as
 // Select does.
 //
@@ -76,18 +111,19 @@ func (r *ConnectorToolPins) Select(ctx context.Context, connectionID string, con
 // so of two sessions that pin at once the first one's stands and both read it back. A pin of
 // an older grant is replaced; one of a newer grant, written by a router that read the
 // connection after a reconnect this caller has not seen, is kept.
-func (r *ConnectorToolPins) Pin(ctx context.Context, connectionID string, connectedAt *time.Time, digests map[string]string) (map[string]string, error) {
+func (r *ConnectorToolPins) Pin(ctx context.Context, connectionID string, connectedAt *time.Time, tools map[string]PinnedDefinition) (map[string]string, error) {
 	if connectionID == "" {
 		return nil, stack.Wrap(errors.New("store: a connection id is required"))
 	}
-	if len(digests) > 0 {
+	if len(tools) > 0 {
 		now := time.Now().UTC()
-		pins := make([]ConnectorToolPin, 0, len(digests))
+		pins := make([]ConnectorToolPin, 0, len(tools))
 		// In one order, so two sessions pinning the same tools at once take the rows' locks in
 		// the same order and neither waits on the other in a cycle.
-		for _, name := range slices.Sorted(maps.Keys(digests)) {
-			pin := ConnectorToolPin{ConnectionID: connectionID, ToolName: name,
-				SchemaDigest: digests[name], ConnectedAt: connectedAt, PinnedAt: now}
+		for _, name := range slices.Sorted(maps.Keys(tools)) {
+			definition := tools[name]
+			pin := ConnectorToolPin{ConnectionID: connectionID, ToolName: name, SchemaDigest: definition.SchemaDigest,
+				ConnectedAt: connectedAt, PinnedAt: now, Definition: &definition}
 			if err := pin.Validate(); err != nil {
 				return nil, stack.Wrap(err)
 			}
@@ -98,6 +134,7 @@ func (r *ConnectorToolPins) Pin(ctx context.Context, connectionID string, connec
 			Set("schema_digest = EXCLUDED.schema_digest").
 			Set("connected_at = EXCLUDED.connected_at").
 			Set("pinned_at = EXCLUDED.pinned_at").
+			Set("definition = EXCLUDED.definition").
 			Where("EXCLUDED.connected_at > ctp.connected_at OR (ctp.connected_at IS NULL AND EXCLUDED.connected_at IS NOT NULL)").
 			Exec(ctx)
 		if err != nil {
@@ -119,6 +156,10 @@ type ApprovedTool struct {
 	Name                 string `json:"name"`
 	SchemaDigest         string `json:"schema_digest"`
 	PreviousSchemaDigest string `json:"previous_schema_digest,omitempty"`
+	// Description and InputSchema are what the pin keeps of the tool listed now. The audit row
+	// records only the digests.
+	Description string         `json:"-"`
+	InputSchema map[string]any `json:"-"`
 }
 
 // reapprovePins writes every pin of a re-approval in one statement, in the order given, which
@@ -127,12 +168,13 @@ type ApprovedTool struct {
 // It returns each row it wrote, and whether it inserted it: an insert of a tool that was to be
 // moved, or fewer rows than tools, is a pin that moved.
 const reapprovePins = `WITH approved AS (
-    SELECT * FROM unnest(?::text[], ?::text[], ?::text[]) WITH ORDINALITY AS a (tool_name, schema_digest, previous, n)
+    SELECT * FROM unnest(?::text[], ?::text[], ?::text[], ?::jsonb[]) WITH ORDINALITY AS a (tool_name, schema_digest, previous, definition, n)
 )
-INSERT INTO connector_tool_pins AS ctp (connection_id, tool_name, schema_digest, connected_at, pinned_at)
-SELECT ?, tool_name, schema_digest, ?::timestamptz, ? FROM approved ORDER BY n
+INSERT INTO connector_tool_pins AS ctp (connection_id, tool_name, schema_digest, connected_at, pinned_at, definition)
+SELECT ?, tool_name, schema_digest, ?::timestamptz, ?, definition FROM approved ORDER BY n
 ON CONFLICT (connection_id, tool_name) DO UPDATE
-SET schema_digest = EXCLUDED.schema_digest, connected_at = EXCLUDED.connected_at, pinned_at = EXCLUDED.pinned_at
+SET schema_digest = EXCLUDED.schema_digest, connected_at = EXCLUDED.connected_at, pinned_at = EXCLUDED.pinned_at,
+    definition = EXCLUDED.definition
 WHERE CASE (SELECT previous FROM approved WHERE approved.tool_name = EXCLUDED.tool_name)
     WHEN '' THEN EXCLUDED.connected_at > ctp.connected_at OR (ctp.connected_at IS NULL AND EXCLUDED.connected_at IS NOT NULL)
     ELSE ctp.schema_digest = (SELECT previous FROM approved WHERE approved.tool_name = EXCLUDED.tool_name)
@@ -159,12 +201,18 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 	// Pin does.
 	ordered := slices.SortedFunc(slices.Values(tools), func(a, b ApprovedTool) int { return strings.Compare(a.Name, b.Name) })
 	names, digests, previous := make([]string, len(ordered)), make([]string, len(ordered)), make([]string, len(ordered))
+	definitions := make([]string, len(ordered))
 	for i, tool := range ordered {
 		pin := ConnectorToolPin{ConnectionID: connection.ID, ToolName: tool.Name, SchemaDigest: tool.SchemaDigest}
 		if err := pin.Validate(); err != nil {
 			return stack.Wrap(err)
 		}
-		names[i], digests[i], previous[i] = tool.Name, tool.SchemaDigest, tool.PreviousSchemaDigest
+		definition, err := json.Marshal(PinnedDefinition{SchemaDigest: tool.SchemaDigest, Description: tool.Description,
+			InputSchema: tool.InputSchema})
+		if err != nil {
+			return stack.Wrap(err)
+		}
+		names[i], digests[i], previous[i], definitions[i] = tool.Name, tool.SchemaDigest, tool.PreviousSchemaDigest, string(definition)
 	}
 	err := r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// FOR SHARE: a consent or a credentials write that begins a new grant updates this row,
@@ -189,7 +237,7 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 			Inserted bool   `bun:"inserted"`
 		}
 		err = tx.NewRaw(reapprovePins, pgdialect.Array(names), pgdialect.Array(digests), pgdialect.Array(previous),
-			connection.ID, connection.ConnectedAt, now).Scan(ctx, &written)
+			pgdialect.Array(definitions), connection.ID, connection.ConnectedAt, now).Scan(ctx, &written)
 		if err != nil {
 			return err
 		}
