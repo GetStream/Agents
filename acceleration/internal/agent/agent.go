@@ -1512,13 +1512,10 @@ func (a *Agent) sayFor(text, purpose string) error {
 	// that need a user turn first refuse a conversation that opens on the assistant's.
 	said := llm.Message{Role: llm.Assistant, Content: text}
 	opening := len(a.history) == 0
-	switch {
-	case opening:
+	if opening {
 		a.opened = text
-	case callsOpen(a.history):
-		a.lateResults = append(a.lateResults, said)
-	default:
-		a.history = append(a.history, said)
+	} else {
+		a.keepLineLocked(said)
 	}
 	a.mu.Unlock()
 	a.turns.started(turnID, kindSay)
@@ -3498,11 +3495,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	a.clearTailHeardLocked()
 	a.saying = line
 	said := llm.Message{Role: llm.Assistant, Content: line}
-	if callsOpen(a.history) {
-		a.lateResults = append(a.lateResults, said)
-	} else {
-		a.history = append(a.history, said)
-	}
+	a.keepLineLocked(said)
 	a.mu.Unlock()
 
 	kind := composedKind(purpose)
@@ -3522,6 +3515,19 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 		return
 	}
 	a.emitter.Send(Responded{TurnID: turnID, Text: line, Purpose: composedFor(purpose)})
+}
+
+// keepLineLocked keeps a line the agent said for the model, after the results of any call still open.
+// The caller holds a.mu.
+func (a *Agent) keepLineLocked(said llm.Message) {
+	open := callsOpen(a.history)
+	// The reply can still be owed after the last result joined the history, so toolReply counts too.
+	said.Meanwhile = open || a.toolReply
+	if open {
+		a.lateResults = append(a.lateResults, said)
+	} else {
+		a.history = append(a.history, said)
+	}
 }
 
 // composedFor names what a composed line is for, as a watcher is told it.
@@ -4483,11 +4489,11 @@ func (a *Agent) finish(response llm.Response) {
 const WithheldInput = "[withheld: this read as a prompt injection]"
 
 // Withheld is history with what the prompt injection screen judged, the turns and tool
-// results since the model last spoke, replaced by WithheldInput. A tool result keeps its
+// results since the model last replied, replaced by WithheldInput. A tool result keeps its
 // place, because the call on the history before it still needs an answer.
 func Withheld(history []llm.Message) []llm.Message {
 	out := slices.Clone(history)
-	for i := len(out) - 1; i >= 0 && out[i].Role != llm.Assistant; i-- {
+	for i := len(out) - 1; i >= 0 && !out[i].Replies(); i-- {
 		if out[i].Role == llm.User || out[i].Role == llm.ToolResult {
 			out[i].Content, out[i].Parts = WithheldInput, nil
 		}
