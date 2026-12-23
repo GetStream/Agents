@@ -905,7 +905,8 @@ asked for, a text's segments), an LLM response its prompt and `max_output_tokens
 unset, see below), renewed every minute while it streams, a TTS utterance its characters, raised as more
 text follows (what it already holds counts toward the room that text needs; text refused is not
 sent, what was sent before it is spoken and billed, and money that could not be checked lets an
-utterance already speaking finish), and a stream
+utterance already speaking finish, except for an organization with no paid credit whose added
+text Redis could not hold: that text is refused), and a stream
 (STT, STS, `routing.Slices`) a lease of one minute of its meters, renewed every 30 s and
 released when it ends. A transcription is also renewed after each minute of audio it takes, so
 audio sent faster than real time is checked as fast as it arrives. A speech-to-speech session
