@@ -2129,22 +2129,20 @@ type cuttingEdge struct {
 }
 
 func (e *cuttingEdge) PublishAudio(pcm audio.PcmData) error {
-	e.cutIn()
+	if e.cutIn != nil {
+		e.cutIn()
+	}
 	return e.loopbackEdge.PublishAudio(pcm)
 }
 
 func (s *AgentSuite) TestANativeChunkQueuedAfterACutIsDroppedBeforeItIsHeard() {
 	s.onFakeClock(func() {
 		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
-		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-		s.Require().NoError(err)
-		a.ctx, a.cancel = context.WithCancel(s.T().Context())
+		a, _ := s.lateNativeReply(edge)
 		defer a.Close()
-		edge.cutIn = a.Interrupt
 
-		a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
-		a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "Hello there"})
-		a.replyAudio(replySilence(time.Second))
+		edge.cutIn = a.Interrupt
+		a.replyAudio(replySilence(2 * time.Second))
 
 		s.Empty(edge.heard(), "a chunk queued after the cut must not stay in the edge's queue")
 	})
