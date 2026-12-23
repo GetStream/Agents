@@ -260,6 +260,23 @@ func (s *AgentSuite) TestANoThatStoppedAnEarlierAnswerClosesTheQuestion() {
 	})
 }
 
+// Without an introduction the model hears about the caller's no, so the router leaves the question open.
+func (s *AgentSuite) TestANoThatStoppedAnAnswerLeavesTheQuestionOpenWithoutAnIntroduction() {
+	s.onFakeClock(func() {
+		s.join(true)
+		turnID := s.replyGoingOut("Here is the menu.")
+		s.waitsForAYes("call-9", nash)
+		s.overhears(nash, "No.", harness.Stop)
+		s.eventually(func() bool { return s.cutOff(turnID) }, "the answer went on")
+
+		s.utters(nash, 1, stt.ModeFinal, "No.")
+		s.eventually(func() bool { return s.wasHeard("No.") }, callerLost)
+		time.Sleep(10 * time.Millisecond)
+
+		s.True(s.isOpen("call-9"))
+	})
+}
+
 // runsATool gives the agent a running tool, and returns whether it was cancelled. A held tool is one that
 // the app did not ask to cancel.
 func (s *AgentSuite) runsATool(held bool) func() bool {
