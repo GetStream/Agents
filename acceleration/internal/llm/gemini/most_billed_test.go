@@ -36,6 +36,15 @@ func (s *GeminiSuite) TestACappedResponseMayBillItsOwnCap() {
 	s.Equal(pricing.Quantities{pricing.OutputTokens: 1_000, pricing.InputTokens: 300}, s.mostBilled(params))
 }
 
+// Each picture may cost the 2,240 tokens of an image at the highest media resolution, a frame of a
+// video and one sent at low detail too.
+func (s *GeminiSuite) TestEveryPictureMayBillTheMostGoogleBillsForOneImage() {
+	params := billedPrompt()
+	params.Input = append(params.Input, llmtest.Pictures())
+
+	s.Equal(pricing.Quantities{pricing.OutputTokens: 65_536, pricing.InputTokens: 300 + 3*2_240}, s.mostBilled(params))
+}
+
 // A catalog model without its own cap falls back to the largest cap in the table. A new model
 // that writes more than that would then be held for too little.
 func (s *GeminiSuite) TestEveryCatalogModelHasAnOutputCap() {

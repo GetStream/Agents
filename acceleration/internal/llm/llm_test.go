@@ -37,6 +37,20 @@ func (s *LLMSuite) TestAPromptIsSplitByWhatItCarried() {
 	s.Equal(int64(imageTokens), composed.Video)
 }
 
+// Only the most a provider may bill counts a picture at that provider's own figure. The shares of a
+// prompt and the estimate of a response its provider never counted keep 765 tokens, and 85 at low detail.
+func (s *LLMSuite) TestTheSharedEstimateCountsAPictureAt765TokensAndALowDetailOneAt85() {
+	jpeg := []byte{0xff, 0xd8, 0xff}
+	params := ResponseParams{Input: []Message{{Role: User, Parts: []ContentPart{
+		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg}},
+		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "low"}},
+		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg, Video: true}},
+	}}}}
+
+	s.Equal(Composition{Images: 765 + 85, Video: 765}, Compose(params))
+	s.Equal(pricing.Quantities{pricing.InputTokens: 1615, pricing.OutputTokens: 0}, Estimate(params, Response{}))
+}
+
 func (s *LLMSuite) TestAScaledPromptSumsToWhatTheProviderCounted() {
 	scaled := Composition{Instructions: 3, Messages: 3, Images: 3}.Scaled(100)
 
