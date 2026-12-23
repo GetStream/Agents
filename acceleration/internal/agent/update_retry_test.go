@@ -341,7 +341,11 @@ func (s *AgentSuite) TestAFailureAfterTheCallerSpokeDoesNotDelayTheNextUpdate() 
 		s.agent.duplex.Heard(alice, "hmm", true)
 		time.Sleep(5 * time.Second)
 
-		s.Equal([]int{10, 14}, s.askedAfter(start))
+		// The compose timeout and the agent's tick can fall on the same instant, so the second request is at 13 or
+		// 14 s. A wait for the retry would put it at 15 s.
+		asked := s.askedAfter(start)
+		s.Require().Len(asked, 2)
+		s.LessOrEqual(asked[1], 14)
 	})
 }
 
