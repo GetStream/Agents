@@ -747,6 +747,8 @@ func (s *TTSRouterSuite) TestAFailureOfOneMoreTextIsChargedWhenTooManyAreUnpaid(
 		want = append(want, id+" 8")
 	}
 	fails("u258", 0)
+	fails("u259", 0)
+	fails("u260", 5)
 
 	s.Equal(want, voice.charges())
 }

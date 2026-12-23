@@ -61,15 +61,15 @@ func (s *TTSRouterSuite) TestAnUnpaidTextIsChargedWhenTheCallerBargesInAfterSome
 func (s *TTSRouterSuite) TestSoundWithNoUtterancePaysOnlyForItsOwnID() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
-	for _, id := range []string{"u2", "u1"} {
-		voice.say(id, "hello")
-		provider.emitter.Send(tts.SynthesisComplete{SynthesisID: id, Characters: 5, Failure: broken()})
+	for id, text := range map[string]string{"u1": "hello", "u2": "bye"} {
+		voice.say(id, text)
+		provider.emitter.Send(tts.SynthesisComplete{SynthesisID: id, Failure: broken()})
 		voice.heard()
 	}
-	voice.sends(provider, tts.AudioChunk{SynthesisID: "u1"})
-	s.Equal([]int64{250}, voice.amounts(), "only \"u2\" is still unpaid")
+	voice.sends(provider, tts.AudioChunk{SynthesisID: "u2"})
+	s.Equal([]int64{250}, voice.amounts(), "only \"u1\" is still unpaid")
 
-	s.Equal([]string{"u2 0", "u1 0", "u1 5"}, voice.charges())
+	s.ElementsMatch([]string{"u1 0", "u2 0", "u2 3"}, voice.charges())
 }
 
 // The barge-in ended the sentence of "hello". "bye" is a sentence of its own, and it is on its way to the
@@ -138,6 +138,20 @@ func (s *TTSRouterSuite) TestARepeatedSilentEndOfAnUnpaidTextHasNoRow() {
 	voice.ends(provider, tts.SynthesisComplete{Characters: 5})
 
 	s.Equal([]string{"u1 0"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestARepeatedEndHasNoRowWhileATextOfAnotherIDIsUnpaid() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.say("u2", "hello")
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u2", Characters: 5, Failure: broken()})
+	voice.heard()
+	voice.say("u1", "bye")
+	for range 2 {
+		voice.ends(provider, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 100})
+	}
+
+	s.Equal([]string{"u2 0", "u1 3"}, voice.charges())
 }
 
 // The caller hears "hello" and barges in. The request of "x" fails before the cut request of "hello" ends.
@@ -277,6 +291,7 @@ func (s *TTSRouterSuite) TestATextThatFailsLateStaysReserved() {
 		time.Sleep(30 * time.Second)
 		voice.say("u1", "hello")
 		time.Sleep(100 * time.Second)
+		s.Equal([]int64{250}, voice.amounts())
 		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
 		time.Sleep(40 * time.Second)
 
