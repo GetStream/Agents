@@ -16,13 +16,8 @@ import (
 
 const (
 	notHungUp = "could not hang up a transfer that nobody answered"
-	// otherHuman is the person of a second transfer.
-	otherHuman = "+15125550188"
 	// onTheCall is why a phone must not be hung up.
 	onTheCall = "the person is on the call"
-	// callerSession and callerNumber are the caller's phone in the call.
-	callerSession = "caller-1"
-	callerNumber  = "+15125550125"
 )
 
 // line returns an agent's Line for an inbound call that the caller has already joined.
@@ -281,7 +276,7 @@ func (s *MeteringSuite) TestAPersonIsNotHungUpAfterAnUnansweredAPITransferToTheS
 
 func (s *MeteringSuite) TestAPersonWhoJoinsAsTheNumberThatCalledIsNotHungUp() {
 	line := s.line()
-	s.transfer(line.options.CallID, otherHuman)
+	s.transfer(line.options.CallID, secondNumber)
 	s.clock.advance(time.Second)
 	leg := s.rings(line)
 	s.joined(defaultCallType, line.options.CallID, transferredSession, s.e164)
@@ -305,10 +300,10 @@ func (s *MeteringSuite) TestAPersonWithNoNumberIsNotHungUpWhenTheFirstLegWasPlac
 
 func (s *MeteringSuite) TestAPhoneRingsOnWhenAnotherJoinedAfterItsDialAndLeft() {
 	line := s.line()
-	s.transfer(line.options.CallID, otherHuman)
+	s.transfer(line.options.CallID, secondNumber)
 	s.clock.advance(time.Second)
 	leg := s.rings(line)
-	s.joined(defaultCallType, line.options.CallID, transferredSession, otherHuman)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, secondNumber)
 	s.left(defaultCallType, line.options.CallID, transferredSession)
 
 	s.stopped(line, leg)
@@ -318,8 +313,8 @@ func (s *MeteringSuite) TestAPhoneRingsOnWhenAnotherJoinedAfterItsDialAndLeft() 
 
 func (s *MeteringSuite) TestAPhoneIsHungUpWhenAnEarlierTransfersPersonIsOnTheCall() {
 	line := s.line()
-	s.transfer(line.options.CallID, otherHuman)
-	s.joined(defaultCallType, line.options.CallID, transferredSession, otherHuman)
+	s.transfer(line.options.CallID, secondNumber)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, secondNumber)
 	s.clock.advance(time.Second)
 	leg := s.rings(line)
 
@@ -392,10 +387,10 @@ func (s *MeteringSuite) TestAPhoneRingsOnWhenWhoJoinedCannotBeRead() {
 // otherLeg opens a second ringing phone in the call of line, in app, placed from local.
 func (s *MeteringSuite) otherLeg(line *Line, app int64, local string) {
 	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{StreamAppPK: app, CallType: defaultCallType, CallID: line.options.CallID,
-		Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: local, RemoteNumber: otherHuman}, false)
+		Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: local, RemoteNumber: secondNumber}, false)
 }
 
 // connected is a phone joining the call, as a participant event of scope's app says.
 func (s *MeteringSuite) connected(scope store.AppScope, callID string) {
-	s.Require().NoError(s.service.Connect(s.ctx, scope, defaultCallType, callID, "session-1", transferredSession, otherHuman, time.Time{}))
+	s.Require().NoError(s.service.Connect(s.ctx, scope, defaultCallType, callID, "session-1", transferredSession, secondNumber, time.Time{}))
 }
