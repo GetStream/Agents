@@ -263,6 +263,45 @@ func (s *StoreSuite) TestThreadsByThreadKeyCoverEveryLine() {
 	s.ElementsMatch([]string{"thread-one", "thread-two"}, channels)
 }
 
+// Catches a router of this release and one of the release before writing one WhatsApp person
+// as two Chat users while both run: a person's first thread is the unsalted user both derive.
+func (s *StoreSuite) TestAWhatsAppPersonsFirstThreadIsTheUserTheReleaseBeforeWrites() {
+	first := &ChannelThread{ChannelID: "thread-first", CustomerID: "acme-app", ConnectorID: WhatsAppConnector,
+		ProviderUnitID: "PNID", ThreadKey: "15550003", ConnectionID: "connection-one"}
+
+	_, err := s.store.ChannelThreads.Link(s.ctx, first)
+
+	s.Require().NoError(err)
+	s.Equal(ChannelAuthorUserID("acme-app", WhatsAppConnector, "PNID", "15550003"), first.PersonUserID())
+}
+
+// Catches a WhatsApp thread linked before bridge channels orphaned by them: its channel is of
+// the agent type, as the release before made it, so its next message and its staff go on in that
+// channel, not a new bridge one. A new WhatsApp thread is a bridge channel.
+func (s *StoreSuite) TestAWhatsAppThreadFromBeforeBridgeChannelsKeepsItsAgentChannel() {
+	_, err := s.store.global.ExecContext(s.ctx, `INSERT INTO channel_threads
+		(channel_id, customer_id, connector_id, provider_unit_id, thread_key, connection_id, last_inbound_at, created_at)
+		VALUES ('thread-before', 'acme-app', ?, 'PNID', '15550001', 'connection-one', now(), now())`, WhatsAppConnector)
+	s.Require().NoError(err)
+	again := &ChannelThread{ChannelID: "thread-again", CustomerID: "acme-app", ConnectorID: WhatsAppConnector,
+		ProviderUnitID: "PNID", ThreadKey: "15550001", ConnectionID: "connection-one"}
+	fresh := &ChannelThread{ChannelID: "thread-fresh", CustomerID: "acme-app", ConnectorID: WhatsAppConnector,
+		ProviderUnitID: "PNID", ThreadKey: "15550002", ConnectionID: "connection-one"}
+
+	_, err = s.store.ChannelThreads.Link(s.ctx, again)
+	s.Require().NoError(err)
+	_, err = s.store.ChannelThreads.Link(s.ctx, fresh)
+	s.Require().NoError(err)
+
+	s.Equal("agent:thread-before", again.CID())
+	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-before")
+	s.Require().NoError(err)
+	s.Equal("agent:thread-before", found.CID())
+	stored, err := s.store.ChannelThreads.Get(s.ctx, "thread-fresh")
+	s.Require().NoError(err)
+	s.Equal(BridgeChannelType+":thread-fresh", stored.CID())
+}
+
 // Defect: dropping channel_threads_thread in the release that adds the open-thread index broke
 // every router of the release before, which links with ON CONFLICT on the thread's columns and
 // no predicate: Postgres infers no partial index from that. Its link still finds the thread.
