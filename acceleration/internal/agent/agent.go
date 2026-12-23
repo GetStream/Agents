@@ -3457,8 +3457,8 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 	} else {
 		a.logHeard("checkin", participant.ID, "kind", kind)
 	}
-	asked := time.Now()
 	a.mu.Lock()
+	asked := time.Now()
 	if a.closed {
 		a.mu.Unlock()
 		return
