@@ -1995,19 +1995,24 @@ func (s *AgentSuite) TestANativeReplyCutWhileItsChunkPlaysKeepsWhatWasHeardInHis
 	})
 }
 
+// The cut comes two seconds after the publish, so a reply taken as heard at its publish would
+// be kept whole.
 func (s *AgentSuite) TestAnInterruptedNativeReplyUnheardIsOmittedFromHistory() {
-	edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
-	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-	s.Require().NoError(err)
-	a.ctx, a.cancel = context.WithCancel(s.ctx)
-	defer a.Close()
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		require.NoError(t, err)
+		a.ctx, a.cancel = context.WithCancel(t.Context())
+		defer a.Close()
 
-	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
-	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "First sentence heard. Second sentence never heard."})
-	a.replyAudio(sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 48_000), SampleRate: 24_000, Channels: 1}})
-	a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
+		a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+		a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "First sentence heard. Second sentence never heard."})
+		a.replyAudio(sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 48_000), SampleRate: 24_000, Channels: 1}})
+		time.Sleep(2 * time.Second)
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
 
-	s.Empty(a.History(), "an interrupted native reply whose audio was never played must not be written to history")
+		require.Empty(t, a.History(), "an interrupted native reply whose audio was never played must not be written to history")
+	})
 }
 
 func (s *AgentSuite) TestAnInterruptedNativeReplyWithNoAudioIsOmittedFromHistory() {
