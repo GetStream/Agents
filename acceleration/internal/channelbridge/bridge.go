@@ -63,10 +63,9 @@ const agentField = "support_agent_id"
 // fields too, so its name is this router's own: a customer's plain bridged: true marks nothing.
 const BridgedField = "stream_agents_bridged"
 
-// SkipBridgeField is the custom field Chat's bridge reads (GetStream/chat
-// lib/chat/bridge/routergrpc convert.go skipBridgeField): a message of a bridge channel that
-// has it set to true is not sent back to the Router as a staff message. The bridge sets it on
-// every message it writes, so a WhatsApp person's own message never comes back to them.
+// SkipBridgeField is the custom field that Chat's bridge client reads. A message of a bridge
+// channel that has it set to true is not sent back to the Router as a staff message. The bridge
+// sets it on every message it writes, so a WhatsApp person's own message never comes back to them.
 const SkipBridgeField = "skip_bridge"
 
 // skipBridge is custom with SkipBridgeField set when thread's channel is a bridge channel.
@@ -605,9 +604,9 @@ func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued 
 	if err != nil || admitted || message.ConnectorID != store.WhatsAppConnector {
 		return admitted, false, err
 	}
-	// Why: Deliver records a STOP before its webhook is answered, so one that races this message
-	// can land between keyword's check and the gate's; the message is still the person's, written
-	// quietly as keyword writes it (RC3).
+	// Why: Deliver records a STOP before it answers the webhook, so a STOP that races this message
+	// can land between keyword's check and the gate's check. The message is still the person's, so
+	// it is written quietly, as keyword writes it.
 	optedOut, err := b.store.OptOuts.OptedOut(ctx, thread.CustomerID, to, source.optOuts)
 	return false, optedOut && err == nil, err
 }

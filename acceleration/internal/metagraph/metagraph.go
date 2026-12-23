@@ -109,9 +109,6 @@ type Refusal struct {
 	Subcode int
 	// TraceID is Meta's fbtrace_id, which Meta's support asks for.
 	TraceID string
-	// Message is Meta's message of the error, such as "(#131030) Recipient phone number not in
-	// allowed list". It may quote the request, so it is never logged.
-	Message string
 }
 
 // ReadRefusal reads Meta's error answer from body. It is false when body is not one or has no
@@ -122,13 +119,12 @@ func ReadRefusal(body []byte) (Refusal, bool) {
 			Code      int    `json:"code"`
 			Subcode   int    `json:"error_subcode"`
 			FbtraceID string `json:"fbtrace_id"`
-			Message   string `json:"message"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &refused) != nil || refused.Error.Code == 0 {
 		return Refusal{}, false
 	}
-	return Refusal{Code: refused.Error.Code, Subcode: refused.Error.Subcode, TraceID: refused.Error.FbtraceID, Message: refused.Error.Message}, true
+	return Refusal{Code: refused.Error.Code, Subcode: refused.Error.Subcode, TraceID: refused.Error.FbtraceID}, true
 }
 
 // nextPage is the URL of the page after answer, or "" on the last page.
