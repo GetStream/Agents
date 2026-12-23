@@ -110,8 +110,6 @@ type duplex struct {
 	// often they were told about it since they last spoke.
 	updating string
 	updates  int
-	// updatingSince is when that work was first asked about.
-	updatingSince time.Time
 	// retryAt is the earliest time to ask for an update again after one was never written.
 	retryAt time.Time
 }
@@ -148,7 +146,7 @@ func (d *duplex) Heard(participant stt.Participant, text string, quiet bool) str
 	// Somebody is talking, so a silence that had been given up on is over and a later
 	// one is worth asking about again.
 	d.asked = 0
-	d.updates = 0
+	d.startUpdatesOverLocked()
 	current := d.speakerFor(participant)
 
 	if !d.options.Backchannel || !quiet {
@@ -216,9 +214,7 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 
 	if work != d.updating {
 		d.updating = work
-		d.updatingSince = time.Now()
-		d.updates = 0
-		d.retryAt = time.Time{}
+		d.startUpdatesOverLocked()
 	}
 	gaps := d.options.updateGaps
 	if work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) ||
@@ -235,13 +231,18 @@ func (d *duplex) UpdateUnwritten(asked time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	// The line was about older work, so it changes nothing for the work that runs now.
-	if asked.Before(d.updatingSince) {
+	// The caller spoke, or new work began, while the line was written. The updates have started over, so this
+	// line changes nothing.
+	if d.updates == 0 {
 		return
 	}
-	// The count is already zero if the caller spoke while the model was writing.
-	d.updates = max(d.updates-1, 0)
+	d.updates--
 	d.retryAt = asked.Add(updateRetryGap)
+}
+
+// startUpdatesOverLocked makes the next update the first one again. It must be called with the lock held.
+func (d *duplex) startUpdatesOverLocked() {
+	d.updates, d.retryAt = 0, time.Time{}
 }
 
 // Note is what the model should know about a turn beyond its words, which for now is

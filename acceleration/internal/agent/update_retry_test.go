@@ -328,3 +328,18 @@ func (s *AgentSuite) TestASecondUpdateThatFailsLeavesTheCallerOneMore() {
 		s.Equal([]int{10, 25, 30}, s.askedAfter(start))
 	})
 }
+
+func (s *AgentSuite) TestAFailureAfterTheCallerSpokeDoesNotDelayTheNextUpdate() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, time.Minute, tooSlow, 0)
+		time.Sleep(11 * time.Second)
+		s.Require().Equal([]int{10}, s.askedAfter(start))
+
+		// What the agent does with words it decides not to answer: the updates start over.
+		s.agent.duplex.Heard(alice, "hmm", true)
+		time.Sleep(5 * time.Second)
+
+		s.Equal([]int{10, 14}, s.askedAfter(start))
+	})
+}
