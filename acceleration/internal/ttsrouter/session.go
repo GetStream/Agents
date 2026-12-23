@@ -110,9 +110,9 @@ type voiced struct {
 	// settled is set once the voice completed the id, and cut when it was interrupted that time. The
 	// id is then kept, since a voice may drop late text for an id that was cut.
 	settled, cut bool
-	// free is set once a sentence of it was not charged. The voice may still say text of that sentence,
-	// so from then on each utterance is charged for at least what the voice counted.
-	free bool
+	// late is how many characters of sentences that were not charged the voice took too late for the
+	// utterance that failed. It may still say them, and they are charged then.
+	late int64
 }
 
 // utterance is what the session remembers about one synthesis until it completes.
@@ -797,18 +797,22 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 		// A text on its way to the voice may still be heard, so its sentence is charged.
 		done.free = done.free && queue[0].taking == 0
 		done.characters, done.reserved = queue[0].characters, queue[0].reserved
-		if streaming && voice.free {
-			done.characters = max(done.characters, typed.Characters)
-		}
-		voice.free = voice.free || done.free
 		if len(queue) == 1 {
 			delete(s.sentences, voice.id)
 			s.finish(voice)
 		} else {
 			s.sentences[voice.id] = queue[1:]
 		}
-	} else if streaming && voice.settled && !voice.free {
+	} else if streaming && voice.settled {
 		done.characters = 0
+	}
+	if streaming {
+		late := min(voice.late, typed.Characters)
+		done.characters += late
+		voice.late -= late
+		if done.free {
+			voice.late = max(voice.late+done.characters-typed.Characters, 0)
+		}
 	}
 	voice.inFlight, voice.settled, voice.cut = nil, true, typed.Interrupted
 	return done, false
