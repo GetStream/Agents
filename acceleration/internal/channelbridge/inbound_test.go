@@ -1100,7 +1100,7 @@ func (p *failsOnce) Enqueue(ctx context.Context, event eventforward.Event) error
 func (s *InboundSuite) newBridge(options *Options) *Bridge {
 	all := Options{
 		Store: s.store, Stream: s.stream, Transports: s.transports, Resolver: s.resolver,
-		Logger: slog.New(slog.NewTextHandler(s.logs, nil)), InboundPoll: 10 * time.Millisecond,
+		Logger: slog.New(slog.NewTextHandler(s.logs, nil)), InboundPoll: 10 * time.Millisecond, ChatBridge: true,
 	}
 	if options != nil {
 		all.InboundRetries, all.Unhandled, all.Tasks = options.InboundRetries, options.Unhandled, options.Tasks
