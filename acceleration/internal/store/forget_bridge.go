@@ -28,6 +28,8 @@ var contactNumberKinds = []string{ContactPhone, "whatsapp", "sms", "imessage"}
 type userBridge struct {
 	addresses []string
 	threads   []string
+	// streamApp is the Stream app the forget keeps to, nil for every app (userBridgeOf).
+	streamApp *int64
 }
 
 // addressForms are an address as E.164 writes it and as WhatsApp writes it, digits with no
@@ -46,12 +48,22 @@ func addressForms(address string) []string {
 // (ChannelAuthorUserID): the user a bridged person is in Stream Chat. A matched thread's
 // person's numbers count as theirs too, so their deliveries go with it.
 //
+// streamApp, when set, keeps to one Stream app of the customer: a Chat user id is the app's,
+// so the same id in another app of the customer is another person. nil is every app, as
+// `router usage forget-user` forgets.
+//
 // It runs before the forget unlinks the user's phones and contact map rows.
-func userBridgeOf(ctx context.Context, db bun.IDB, appID, userID string) (userBridge, error) {
+func userBridgeOf(ctx context.Context, db bun.IDB, appID string, streamApp *int64, userID string) (userBridge, error) {
+	inApp := func(q *bun.SelectQuery, column string) *bun.SelectQuery {
+		if streamApp == nil {
+			return q
+		}
+		return q.Where("coalesce("+column+", 0) = ?", *streamApp)
+	}
 	var linked []string
-	err := db.NewSelect().Model((*UserPhone)(nil)).Column("phone").Where("customer_id = ? AND user_id = ?", appID, userID).
-		Union(db.NewSelect().Model((*ContactMapEntry)(nil)).Column("address").
-			Where("customer_id = ? AND user_id = ? AND kind IN (?)", appID, userID, bun.In(contactNumberKinds))).
+	err := inApp(db.NewSelect().Model((*UserPhone)(nil)).Column("phone").Where("customer_id = ? AND user_id = ?", appID, userID), "stream_app_pk").
+		Union(inApp(db.NewSelect().Model((*ContactMapEntry)(nil)).Column("address").
+			Where("customer_id = ? AND user_id = ? AND kind IN (?)", appID, userID, bun.In(contactNumberKinds)), "stream_app_pk")).
 		Scan(ctx, &linked)
 	if err != nil {
 		return userBridge{}, err
@@ -63,10 +75,17 @@ func userBridgeOf(ctx context.Context, db bun.IDB, appID, userID string) (userBr
 		}
 	}
 	known := slices.Collect(maps.Keys(addresses))
+	// A user the bridge writes as is "<connector>-<digest>" (ChannelAuthorUserID), and the
+	// digest has no "-". Equality on the connector uses channel_threads_thread (customer_id,
+	// connector_id, ...), where a starts_with on the column scanned every thread of the customer.
+	connector := ""
+	if cut := strings.LastIndex(userID, "-"); cut > 0 {
+		connector = userID[:cut]
+	}
 	var threads []ChannelThread
-	q := db.NewSelect().Model(&threads).Where("ct.customer_id = ?", appID).
+	q := inApp(db.NewSelect().Model(&threads).Where("ct.customer_id = ?", appID), "ct.stream_app_pk").
 		WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
-			q = q.Where("starts_with(?, ct.connector_id || '-')", userID)
+			q = q.Where("ct.connector_id = ?", connector)
 			if len(known) == 0 {
 				return q
 			}
@@ -78,7 +97,7 @@ func userBridgeOf(ctx context.Context, db bun.IDB, appID, userID string) (userBr
 	if err := q.Order("ct.channel_id").Scan(ctx); err != nil {
 		return userBridge{}, err
 	}
-	var bridge userBridge
+	bridge := userBridge{streamApp: streamApp}
 	for _, thread := range threads {
 		authors := append([]string{thread.ThreadKey, thread.ChatPerson}, slices.Collect(maps.Values(thread.ThreadParts))...)
 		theirs := addresses[thread.ThreadKey] || addresses[thread.ChatPerson] || addresses[thread.Starter] || addresses[thread.ThreadParts["from"]]
@@ -135,8 +154,12 @@ func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 	var sets []bridgeRows
 	if len(b.addresses) > 0 {
 		sets = append(sets, bridgeRows{(*channelThreadMember)(nil), func(q bun.QueryBuilder) bun.QueryBuilder {
-			return q.Where("member IN (?)", bun.In(b.addresses)).
-				Where("channel_id IN (SELECT channel_id FROM channel_threads WHERE customer_id = ?)", appID)
+			threads := "SELECT channel_id FROM channel_threads WHERE customer_id = ?"
+			if b.streamApp != nil {
+				return q.Where("member IN (?)", bun.In(b.addresses)).
+					Where("channel_id IN ("+threads+" AND coalesce(stream_app_pk, 0) = ?)", appID, *b.streamApp)
+			}
+			return q.Where("member IN (?)", bun.In(b.addresses)).Where("channel_id IN ("+threads+")", appID)
 		}, &counts.ThreadMembers})
 	}
 	if len(b.threads) > 0 {
@@ -153,7 +176,11 @@ func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 		bridgeRows{(*channelLinkFailure)(nil), ofLines, &counts.LinkFailures})
 	// The WhatsApp ids and statuses of staff messages sent to their numbers.
 	sets = append(sets, bridgeRows{(*BridgeMessage)(nil), func(q bun.QueryBuilder) bun.QueryBuilder {
-		return q.Where("customer_id = ? AND recipient IN (?)", appID, bun.In(b.addresses))
+		q = q.Where("customer_id = ? AND recipient IN (?)", appID, bun.In(b.addresses))
+		if b.streamApp != nil {
+			q = q.Where("coalesce(stream_app_pk, 0) = ?", *b.streamApp)
+		}
+		return q
 	}, new(int64)})
 	if !forgetKeepsOptOuts {
 		sets = append(sets, bridgeRows{(*OptOut)(nil), func(q bun.QueryBuilder) bun.QueryBuilder {
@@ -165,7 +192,7 @@ func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 
 // countUserBridge counts the bridge's rows that forgetting an app's end user deletes.
 func countUserBridge(ctx context.Context, db bun.IDB, appID, userID string, counts *UserSettings) error {
-	bridge, err := userBridgeOf(ctx, db, appID, userID)
+	bridge, err := userBridgeOf(ctx, db, appID, nil, userID)
 	if err != nil {
 		return err
 	}
@@ -179,9 +206,10 @@ func countUserBridge(ctx context.Context, db bun.IDB, appID, userID string, coun
 	return nil
 }
 
-// forgetUserBridge deletes the bridge's rows of an app's end user in tx, counting them.
-func forgetUserBridge(ctx context.Context, tx bun.Tx, appID, userID string, counts *UserSettings) error {
-	bridge, err := userBridgeOf(ctx, tx, appID, userID)
+// forgetUserBridge deletes the bridge's rows of an app's end user in tx, counting them, in
+// streamApp alone when it is set (userBridgeOf).
+func forgetUserBridge(ctx context.Context, tx bun.Tx, appID string, streamApp *int64, userID string, counts *UserSettings) error {
+	bridge, err := userBridgeOf(ctx, tx, appID, streamApp, userID)
 	if err != nil {
 		return err
 	}
@@ -197,14 +225,15 @@ func forgetUserBridge(ctx context.Context, tx bun.Tx, appID, userID string, coun
 	return nil
 }
 
-// ForgetUserBridge deletes the channel bridge's and the lines' rows of an app's end user
-// (forgetUserBridge) on their own, in one transaction, and returns their counts: what a Chat
-// user delete (ChatBridge UserDeleted) erases. The rest of `router usage forget-user`, the
-// user's links, contact map rows, profile and usage, is still the command's.
-func (s *Store) ForgetUserBridge(ctx context.Context, appID, userID string) (UserSettings, error) {
+// ForgetUserBridge deletes the channel bridge's and the lines' rows of an end user of one
+// Stream app of a customer (forgetUserBridge) on their own, in one transaction, and returns
+// their counts: what a Chat user delete (ChatBridge UserDeleted) erases. The same user id in
+// another app of the customer is kept. The rest of `router usage forget-user`, the user's
+// links, contact map rows, profile and usage, is still the command's.
+func (s *Store) ForgetUserBridge(ctx context.Context, appID string, streamApp int64, userID string) (UserSettings, error) {
 	var counts UserSettings
 	err := s.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		return forgetUserBridge(ctx, tx, appID, userID, &counts)
+		return forgetUserBridge(ctx, tx, appID, &streamApp, userID, &counts)
 	})
 	if err != nil {
 		return UserSettings{}, stack.Wrap(fmt.Errorf("store: forget user bridge: %w", err))

@@ -257,7 +257,7 @@ func (s *Store) ForgetUserSettings(ctx context.Context, appID, userID, replaceme
 	var counts UserSettings
 	err := s.detachedWrite(ctx, func(ctx context.Context, tx bun.Tx) error {
 		// Before the links and the contact map rows go, as they say which numbers are the user's.
-		if err := forgetUserBridge(ctx, tx, appID, userID, &counts); err != nil {
+		if err := forgetUserBridge(ctx, tx, appID, nil, userID, &counts); err != nil {
 			return err
 		}
 		// The links first, as Link and Unlink take the link's lock before they touch contact_map.
