@@ -1422,11 +1422,7 @@ func (a *Agent) Ask(ctx context.Context, text string, images ...llm.ImagePart) (
 	turnID := writtenPrefix + turnStamp()
 	a.overtaken[turnID] = ""
 	a.mu.Unlock()
-	defer func() {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		delete(a.overtaken, turnID)
-	}()
+	defer func() { a.mu.Lock(); delete(a.overtaken, turnID); a.mu.Unlock() }()
 
 	screening := a.screening(ctx, turnID, asked, history)
 	if screening != nil && screening.blocking {
@@ -3302,7 +3298,7 @@ func (a *Agent) addReplyLocked(turnID string, messages ...llm.Message) {
 	if words := a.overtaken[turnID]; words != "" {
 		for at := len(a.history) - 1; at >= 0; at-- {
 			if a.history[at].Role == llm.User && a.history[at].Content == words {
-				a.history = slices.Insert(slices.Clone(a.history), at, messages...)
+				a.history = slices.Insert(a.history, at, messages...)
 				return
 			}
 		}

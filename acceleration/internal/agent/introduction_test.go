@@ -1568,6 +1568,7 @@ func (s *AgentSuite) judgesWordsSaidOver(reply string, asks func(question string
 
 	s.False(s.inHistory(injected), "the model reads words that no screen judged")
 	s.True(s.inHistory(WithheldInput))
+	s.Empty(s.agent.overtaken)
 }
 
 func (s *AgentSuite) asksInWriting(question string) error {
@@ -1616,20 +1617,20 @@ func (s *AgentSuite) TestAReplyKeepsWhatItReadTogetherWhenItGoesAheadOfWords() {
 	s.join(true)
 	s.agent.mu.Lock()
 	defer s.agent.mu.Unlock()
-	s.agent.history = []llm.Message{{Role: llm.User, Content: "question"}}
+	s.agent.history = []llm.Message{{Role: llm.User, Content: "hello"}, {Role: llm.User, Content: "question"}}
 	s.agent.overtaken["reply"] = ""
 	s.agent.keepTurnLocked(alice, "hello", 0, nil, false)
 	s.agent.keepTurnLocked(alice, "anybody", 0, nil, false)
 
+	s.agent.addReplyLocked("another", llm.Message{Role: llm.Assistant, Content: "hello"})
 	s.agent.addReplyLocked("reply", llm.Message{Role: llm.User, Content: "note"})
 	s.agent.addReplyLocked("reply", llm.Message{Role: llm.Assistant, Content: "answer"})
-	s.agent.addReplyLocked("another", llm.Message{Role: llm.Assistant, Content: "later"})
 
 	var read []string
 	for _, message := range s.agent.history {
 		read = append(read, message.Content)
 	}
-	s.Equal([]string{"question", "note", "answer", "hello", "anybody", "later"}, read)
+	s.Equal([]string{"hello", "question", "note", "answer", "hello", "anybody", "hello"}, read)
 }
 
 const (
