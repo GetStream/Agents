@@ -1122,9 +1122,11 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 	if !acct.read.IsZero() && acct.standing.Status == usage.AccountSuspended {
 		return ErrSuspended, nil, reasonSuspended, nil
 	}
-	// An organization with paid credit left waits longer before refusal than a trial one, since
-	// most overspend risk sits with trial credit. Trial credit counts as spent last.
-	if m.unshared(now, billing && acct.standing.BalanceMicros > acct.standing.TrialMicros) {
+	// Paid credit is left while the balance, less every hold, is above the trial credit, which
+	// counts as spent last. Such an organization is trusted from memory longer, so a short Redis
+	// outage does not stop its work.
+	paidLeft := acct.standing.BalanceMicros - acct.held - acct.remoteOrganization(key)
+	if m.unshared(now, billing && paidLeft > acct.standing.TrialMicros) {
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {

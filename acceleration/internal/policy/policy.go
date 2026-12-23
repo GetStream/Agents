@@ -107,8 +107,7 @@ type Settings struct {
 	// billable work is refused (ErrSpendCheckUnavailable); 10 s.
 	FlushMaxLag time.Duration
 	// FundedFlushMaxLag is FlushMaxLag for an organization with paid credit left. It is longer
-	// so that a short Redis outage does not stop its work; 5 minutes, a typical Redis failover
-	// with room to spare.
+	// so that a short Redis outage does not stop its work. The default is 5 minutes.
 	FundedFlushMaxLag time.Duration
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.

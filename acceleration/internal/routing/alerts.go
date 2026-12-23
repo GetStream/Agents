@@ -66,7 +66,7 @@ func Alerts(limit time.Duration) []alerts.Condition {
 		// Past this, billable work of organizations without paid credit left is answered 503
 		// spend_check_unavailable.
 		{Name: "holds_flush_failing", Level: alerts.Page, Check: aboveFor(unflushedHoldsSeconds, holdsUnflushedSeconds, 0, "unflushed_oldest_seconds"),
-			Summary: "spend holds are not reaching the other routers, so billable requests of organizations without paid credit left are refused with 503 spend_check_unavailable, and those of organizations with paid credit left are refused later"},
+			Summary: "spend holds are not reaching the other routers. Billable requests of organizations without paid credit left get 503 spend_check_unavailable after 10 s, and those of organizations with paid credit left after FundedFlushMaxLag"},
 		{Name: "ship_stale", Level: alerts.Page, Check: aboveFor(unshippedOldest, shipStaleSeconds, shipStaleFor, "oldest_unshipped_started_seconds_ago"),
 			Summary: "usage rows are not reaching the usage service, so the balances it keeps are stale"},
 		// One alert per app, so each is its own Sentry issue.

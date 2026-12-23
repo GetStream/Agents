@@ -943,13 +943,17 @@ subjects it has nothing to write for are read every second. A shared hold is dro
 the usage service acked its row, by when every router's reads count it, and nothing in a
 router ever writes a total. Once a change has waited 10 s unwritten, work that costs money is
 refused with 503 `spend_check_unavailable` and `Retry-After: 5` until a write lands; free work
-is still served. An organization with paid credit left (its balance is above its trial credit)
-is still admitted from memory until a change has waited `FundedFlushMaxLag` (5 minutes by
-default). A short Redis outage then does not stop its work, but until a write lands the other
-routers do not see its new holds, so it can overspend: each router checks only its own holds
-and the last remote totals it read, so with N routers it can spend up to about N times its
-remaining balance (and the room left under its limits) in that window. With no Redis, holds
-stay in the process and nothing is refused for this.
+is still served. A reservation of an organization with no paid credit (only trial credit ever
+granted) is refused at once while Redis is down, as above. An organization with paid credit left
+(its balance, less every hold, is above the trial credit it was granted) is still admitted from
+memory until a change has waited `FundedFlushMaxLag` (5 minutes by default). An organization
+whose paid credit is spent is refused after 10 s. A short Redis outage then does not stop the
+work of an organization with paid credit left. Until a write lands, the other routers do not see
+its new holds, so it can overspend. Each router checks the balance and the limits against its
+own holds plus the last totals it read from the other routers. With N routers, the organization
+can spend up to about N times its remaining balance in that window, and up to N times the room
+left under its limits. With no Redis, holds stay in the process and nothing is refused for
+this.
 The usage alerts loop pages `holds_flush_failing` once `router_holds_unflushed_oldest_seconds`
 is over 10: billable work of organizations without paid credit left is being refused now, and
 billable work of organizations with paid credit left is refused after `FundedFlushMaxLag`.
