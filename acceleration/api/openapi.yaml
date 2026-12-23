@@ -10019,7 +10019,7 @@ components:
           format: date-time
           type: string
         llm:
-          description: The provider and model that the router selected for the LLM, as provider/model. The router sends each request to this model first. A different model can respond to a request, for example after an error. To see the models that responded, send a GET request to /v1/agents/sessions/{id}/tokens. A client device cannot send this request.
+          description: The provider and model that receive each LLM request first, as provider/model. A different model can respond to a request, for example after an error.
           type: string
         max_duration_seconds:
           description: The maximum duration of a voice call on this session in seconds, or 0 for unlimited. It is absent on a text-only session when neither the session nor its agent config set one.
