@@ -379,6 +379,9 @@ type Agent struct {
 	// toolHolds are the calls still running that an interruption answers with
 	// stillRunning rather than cancels, by call.
 	toolHolds map[string]*toolHold
+	// introduction is set once the person of a warm transfer has joined. It stays set while the agent
+	// leaves, so no new reply starts in that moment.
+	introduction *introduction
 	// transfers holds the conversation's transfer limits, so Continue takes them over from the
 	// previous agent before Join.
 	transfers *transferLimits
@@ -1512,13 +1515,10 @@ func (a *Agent) sayFor(text, purpose string) error {
 	// that need a user turn first refuse a conversation that opens on the assistant's.
 	said := llm.Message{Role: llm.Assistant, Content: text}
 	opening := len(a.history) == 0
-	switch {
-	case opening:
+	if opening {
 		a.opened = text
-	case callsOpen(a.history):
-		a.lateResults = append(a.lateResults, said)
-	default:
-		a.history = append(a.history, said)
+	} else {
+		a.keepLineLocked(said)
 	}
 	a.mu.Unlock()
 	a.turns.started(turnID, kindSay)
@@ -1629,7 +1629,8 @@ func (a *Agent) Interrupt() {
 	a.toolReply = false
 	a.mu.Unlock()
 	a.abandon(turnID)
-	a.interrupt(participant, interruption{cause: causeAPI})
+	// A reply can start after the unlock, and it must not be stopped too.
+	a.abandonReply(participant, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, true)
 }
 
 // ForgetTurns deletes what turns turnIDs of the session taught the memory store, off the
@@ -1710,6 +1711,11 @@ func (a *Agent) told() string {
 // the last sentence. Work still running counts as talking: the caller was told an answer
 // was coming. It returns the context's error if the wait outlasts it.
 func (a *Agent) Finish(ctx context.Context) error {
+	return a.finishUnless(ctx, func() bool { return false })
+}
+
+// finishUnless is Finish, but it also returns once cut reports true, since a voice may never say that it stopped.
+func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -1719,6 +1725,9 @@ func (a *Agent) Finish(ctx context.Context) error {
 	var stalledSince, sampledAt time.Time
 
 	for {
+		if cut() {
+			return nil
+		}
 		busy := a.Busy() || a.reportingReply()
 		if !busy {
 			if !a.speechPending() {
@@ -2579,13 +2588,19 @@ func (a *Agent) floor() floor {
 		Talking:         phase.talking(),
 		Recovering:      a.recoveringVoice != nil,
 		Interrupting:    a.interrupting,
-		Owed:            a.toolReply,
+		Owed:            a.owesReplyLocked(),
 		Composing:       a.composing,
 		Speaking:        a.speakingTurn,
 		LastSpokeAt:     a.lastSpokeAt,
 		LastHeardAt:     a.lastHeardAt,
 		LastParticipant: a.lastParticipant,
 		Asked:           owesAnAnswer(lastAssistantSaid(a.history)),
+		Introducing:     a.introduction != nil,
+		EarlierReply: a.introduction != nil && !a.introduction.asked && a.recoveringVoice == nil && !a.interrupting &&
+			(a.generating || a.audioOutstandingLocked(a.speakingTurn)),
+	}
+	if state.Introducing {
+		state.Talking = true
 	}
 	// A reply cut off, or followed by a murmur or a tool's reply, is no reply to drop, and
 	// nor is one that ended with nothing said: the agent is quiet again.
@@ -2706,7 +2721,10 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		// taking back what was asked, and the model drops it when the caller did. Only drop
 		// optional prefetches so another speaker's sole-ruler decision is not orphaned.
 		a.dropPrefetches()
-		a.stopTools()
+		// A ruling to shorten the reply takes back nothing that the caller asked for.
+		if action.Interruption.cause != causeShortened {
+			a.stopTools()
+		}
 		a.abandonReply(action.Participant, nil, action.Interruption, !followedByAnswer)
 
 	case ActHoldUnheard:
@@ -2741,6 +2759,16 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		}
 		if err := a.respondCandidate(action.Candidate, note, speculated); err != nil && !errors.Is(err, errNotJoined) {
 			a.fail(err, "llm")
+		}
+
+	case ActIgnore:
+		if action.StopsTools {
+			a.mu.Lock()
+			a.cancelToolsLocked()
+			a.mu.Unlock()
+		}
+		if action.Dropped {
+			a.lapseHeardApprovals(action.Participant.ID)
 		}
 
 	case ActFail:
@@ -3489,7 +3517,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	// Re-check under a.mu so a reply started after a.floor() cannot have its speakingTurn
 	// clobbered (which would drop its deltas and leave a.generating wedged true).
 	if a.closed || a.switching.Load() || a.tts == nil ||
-		a.turnPhaseLocked().talking() || a.toolReply ||
+		a.turnPhaseLocked().talking() || a.owesReplyLocked() ||
 		a.lastHeardAt.After(asked) || a.lastSpokeAt.After(asked) {
 		a.mu.Unlock()
 		return
@@ -3498,11 +3526,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	a.clearTailHeardLocked()
 	a.saying = line
 	said := llm.Message{Role: llm.Assistant, Content: line}
-	if callsOpen(a.history) {
-		a.lateResults = append(a.lateResults, said)
-	} else {
-		a.history = append(a.history, said)
-	}
+	a.keepLineLocked(said)
 	a.mu.Unlock()
 
 	kind := composedKind(purpose)
@@ -3522,6 +3546,19 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 		return
 	}
 	a.emitter.Send(Responded{TurnID: turnID, Text: line, Purpose: composedFor(purpose)})
+}
+
+// keepLineLocked keeps a line the agent said for the model, after the results of any call still open.
+// The caller holds a.mu.
+func (a *Agent) keepLineLocked(said llm.Message) {
+	open := callsOpen(a.history)
+	// The reply can still be owed after the last result joined the history, so toolReply counts too.
+	said.Meanwhile = open || a.toolReply
+	if open {
+		a.lateResults = append(a.lateResults, said)
+	} else {
+		a.history = append(a.history, said)
+	}
 }
 
 // composedFor names what a composed line is for, as a watcher is told it.
@@ -4408,7 +4445,7 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	switch {
 	case refused:
-		// The screen judges only what came after the model last spoke, so a reply recorded
+		// The screen judges only what came after the model last replied, so a reply recorded
 		// here would leave the refused input behind it, read by every later request and
 		// judged by none.
 		a.history = Withheld(a.history)
@@ -4483,11 +4520,11 @@ func (a *Agent) finish(response llm.Response) {
 const WithheldInput = "[withheld: this read as a prompt injection]"
 
 // Withheld is history with what the prompt injection screen judged, the turns and tool
-// results since the model last spoke, replaced by WithheldInput. A tool result keeps its
+// results since the model last replied, replaced by WithheldInput. A tool result keeps its
 // place, because the call on the history before it still needs an answer.
 func Withheld(history []llm.Message) []llm.Message {
 	out := slices.Clone(history)
-	for i := len(out) - 1; i >= 0 && out[i].Role != llm.Assistant; i-- {
+	for i := len(out) - 1; i >= 0 && !out[i].Replies(); i-- {
 		if out[i].Role == llm.User || out[i].Role == llm.ToolResult {
 			out[i].Content, out[i].Parts = WithheldInput, nil
 		}
@@ -4706,6 +4743,11 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				a.voicedMs += typed.AudioDurationMs
 				a.mu.Unlock()
 			}
+			// A transfer waits until the agent is quiet and then checks played, so we set it before we settle
+			// the voice.
+			a.mu.Lock()
+			a.introduction.sent(turnOf(typed.SynthesisID), spokenWhole(typed))
+			a.mu.Unlock()
 			if heardID == typed.SynthesisID {
 				heard, abandoned, heardID = nil, nil, ""
 			}
@@ -5048,10 +5090,8 @@ func (a *Agent) Busy() bool {
 	phase := a.turnPhaseLocked()
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
-	working := phase.talking() || a.composing ||
-		slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
-			return !telephonyTool(name) && name != toolEndCall
-		})
+	working := phase.talking() || a.composing || a.ordinaryToolRunsLocked()
+	owed := a.owesReplyLocked()
 	current := a.harness
 	a.mu.Unlock()
 
@@ -5061,12 +5101,24 @@ func (a *Agent) Busy() bool {
 	if current == nil {
 		return false
 	}
-	a.mu.Lock()
-	// The transfer waits in Finish until the agent is not busy. A reply that waits for the transfer
-	// must not count, or both wait forever.
-	owed := a.toolReply && !(a.pendingTools > 0 && a.transfers.inTransfer(a))
-	a.mu.Unlock()
 	return current.Delegating() || current.Pending() || owed
+}
+
+// ordinaryToolRunsLocked reports whether a tool other than a transfer, a key press or end_call is running.
+func (a *Agent) ordinaryToolRunsLocked() bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
+		return !telephonyTool(name) && name != toolEndCall
+	})
+}
+
+// owesReplyLocked reports whether a reply to a tool result is due now. A reply that waits for a warm transfer or an
+// ordinary tool is not due, so the transfer can finish and the caller is told that the agent is still working. An
+// ordinary tool does not count beside a cold transfer or end_call, since the agent is leaving the call.
+func (a *Agent) owesReplyLocked() bool {
+	names := slices.Collect(maps.Values(a.toolsRunning))
+	leaving := slices.Contains(names, toolTransfer) || slices.Contains(names, toolEndCall)
+	waits := a.pendingTools > 0 && (a.transfers.inTransfer(a) || a.ordinaryToolRunsLocked() && !leaving)
+	return a.toolReply && !waits
 }
 
 // delegating reports whether the subagent is still working on something.
@@ -5448,6 +5500,12 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	// A murmur is meant to overlap with what someone is saying, so hearing them carry on
 	// is not an interruption: there is no reply to abandon and nothing was cut short.
 	if strings.HasPrefix(turnID, backchannelPrefix) || still != nil && !still(turnID) {
+		a.mu.Unlock()
+		return false
+	}
+	// A ruling on words spoken before the introduction can arrive while the introduction plays, so we
+	// ignore speech from here on.
+	if a.introduction.started() && why.bySpeech() {
 		a.mu.Unlock()
 		return false
 	}

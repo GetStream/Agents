@@ -3083,11 +3083,10 @@ docker compose up -d --build router && docker compose exec router router prices 
 
 Customers read the list with `GET /v1/prices` (`getPrices`, any credential, a device's
 included): every entry in force from the router's memory, its `region`, `byok`, `sku` and its
-price in `rates` and `tiers` (what they are charged), with the change that wrote it, and
-`upcoming`, what the scheduled changes will set, soonest first, with their reason. `region` and
-`modality` in the query keep one region's or one modality's prices alone. The vendor's cost, the
-unpriced items and each change's source and author stay on the staff operations, whose list in
-force and preview name each item's `region` and `byok` too.
+price in `rates` and `tiers` (what they are charged). `region` and `modality` in the query keep
+one region's or one modality's prices alone. The vendor's cost, the unpriced items, the scheduled
+changes and each change's name, reason, source and author stay on the staff operations, whose
+list in force and preview name each item's `region` and `byok` too.
 
 Staff change the list with `createPriceChange` (`/v1/manage/price-lists/changes`): each entry
 names its `region` (an entry without one, or with one of another form, fails validation with a
@@ -3311,7 +3310,8 @@ go run ./cmd/phone release -number +1719XXXXXXX
 `cmd/router` applies migrations on startup, unless `router migrate` does
 ([below](#a-serving-role-that-owns-no-table)): the global set and the shard set, each with its own
 goose version table (`goose_global_version`, `goose_shard_version`). After changing a migration,
-regenerate the schema description from `acceleration/`; a test fails while it is out of date:
+regenerate the schema description from `acceleration/`, with the test stack running
+(`docker compose -f compose.test.yaml up -d --wait` at the repo root); a test fails while it is out of date:
 
 ```bash
 go run ./cmd/schema
@@ -3608,9 +3608,7 @@ go test -tags integration -run TestConversationSuite ./internal/agent
 Postgres and Redis for local runs:
 
 ```bash
-docker run -d --name va-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=model_router \
-  -p 55432:5432 postgres:19-alpine
-docker run -d --name va-redis -p 56379:6379 redis:7-alpine
+docker compose -f compose.test.yaml up -d --wait   # at the repo root: Postgres on :55434, Redis on :56381
 ```
 
 The API suites run as one database by default. To run them as a shard does, against a
@@ -3618,7 +3616,7 @@ second database and Redis:
 
 ```bash
 docker run -d --name va-redis-shard -p 56380:6379 redis:7-alpine
-ROUTER_POSTGRES_SHARD_DSN='postgres://postgres:postgres@localhost:55432/model_router_shard?sslmode=disable' \
+ROUTER_POSTGRES_SHARD_DSN='postgres://postgres:postgres@localhost:55434/model_router_shard?sslmode=disable' \
 ROUTER_REDIS_SHARD_ADDR=localhost:56380 go test -tags integration ./internal/api
 ```
 
