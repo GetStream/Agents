@@ -60,6 +60,10 @@ const lostReply = "Sorry, something went wrong on my side. Could you ask me that
 // out every few seconds is nagging, and the answer is what they are waiting for.
 var updateGaps = []time.Duration{10 * time.Second, 15 * time.Second}
 
+// updateRetryGap is how long after asking for an update that was never written the agent asks again. It is
+// longer than composeTimeout, so a model that is too slow gets a pause between two requests.
+const updateRetryGap = 5 * time.Second
+
 // uncertainNote is what the model is told about a turn the transcriber was doubtful
 // about. Checking is cheaper than confidently answering the wrong question.
 const uncertainNote = "You did not catch all of that. Check what they meant before " +
@@ -106,6 +110,8 @@ type duplex struct {
 	// often they were told about it since they last spoke.
 	updating string
 	updates  int
+	// retryAt is the earliest time to ask for an update again after one was never written.
+	retryAt time.Time
 }
 
 // speaker is what one participant is in the middle of.
@@ -209,14 +215,26 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 	if work != d.updating {
 		d.updating = work
 		d.updates = 0
+		d.retryAt = time.Time{}
 	}
 	gaps := d.options.updateGaps
 	if work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) ||
-		time.Since(lastSpokeAt) < gaps[d.updates] {
+		time.Since(lastSpokeAt) < gaps[d.updates] || time.Now().Before(d.retryAt) {
 		return false
 	}
 	d.updates++
 	return true
+}
+
+// UpdateUnwritten takes back the update asked for at asked, because the model wrote nothing and the caller is
+// still waiting in silence.
+func (d *duplex) UpdateUnwritten(asked time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	// The count is already zero if the caller spoke while the model was writing.
+	d.updates = max(d.updates-1, 0)
+	d.retryAt = asked.Add(updateRetryGap)
 }
 
 // Note is what the model should know about a turn beyond its words, which for now is
