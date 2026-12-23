@@ -1652,10 +1652,10 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 		}
 	}
 	// Finish can return nil because the interruption made the agent quiet, so ctx is checked too.
-	err = cmp.Or(a.Finish(finishCtx), ctx.Err())
+	err = cmp.Or(a.finishUnless(finishCtx, func() bool { return a.abandonedTurn(turnID) }), ctx.Err())
 	if ctx.Err() != nil && a.ctx.Err() == nil {
-		// Interrupt cancels ctx before it stops the reply, and it does not find the reply once the turn is
-		// cleared below.
+		// An API interrupt cancels ctx before it stops the reply. We clear the turn below, so Interrupt would
+		// not find the reply, and we stop it here.
 		a.abandonReply(stt.Participant{}, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, false)
 	}
 	gone := a.allLeft(joined, known)
@@ -1687,7 +1687,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 // the model may do next.
 func (a *Agent) keptByTransfer(err error) error {
 	if a.ctx.Err() != nil {
-		// The app stopped voice during the transfer. It counts, but the next agent needs no new word.
+		// The app stopped voice during the transfer. It counts towards the limit, but the next agent may transfer
+		// before anybody speaks.
 		a.transfers.interrupted(time.Time{})
 		return err
 	}
@@ -1705,7 +1706,7 @@ func (a *Agent) keptByTransfer(err error) error {
 }
 
 // speakSummary gives the voice the summary, and waits for the voice to take it until ctx ends. A voice
-// whose connection is stuck can hold that call for much longer.
+// whose connection is stuck can block speakWhole for much longer.
 func (a *Agent) speakSummary(ctx context.Context, turnID, summary string) error {
 	taken := make(chan error, 1)
 	a.running.Add(1)

@@ -32,7 +32,7 @@ func (s *AgentSuite) TestANativeModelCannotTransferForACallerWhoOnlySpokeToTheAg
 func (s *AgentSuite) TestAReplyOwedWhileTheAgentBeforeIsInATransferKeepsTheAgentBusy() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
-		// The agent before is busy until it has said its last words.
+		// The first agent is still busy until it has said its last words.
 		time.Sleep(time.Second)
 		before := s.agent
 		s.join(true)

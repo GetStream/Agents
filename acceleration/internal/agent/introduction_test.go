@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,8 +11,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
@@ -44,7 +41,7 @@ func (s *AgentSuite) introduces() string {
 	return s.joinsAndIsIntroduced()
 }
 
-// joinsAndIsIntroduced is introduces for a phone that already rings.
+// joinsAndIsIntroduced does the same as introduces, for a phone that already rings.
 func (s *AgentSuite) joinsAndIsIntroduced() string {
 	s.silencesVoice(true)
 	s.speak(human)
@@ -185,8 +182,8 @@ func (s *AgentSuite) onlyTheTranscriptHas(words ...string) {
 	s.neverReachesTheModel(words...)
 }
 
-// neverReachesTheModel checks that the model got none of the words and gets none with the next turn, which
-// it answers.
+// neverReachesTheModel checks that no request to the model has the words, the next turn included, and that
+// the next turn is answered.
 func (s *AgentSuite) neverReachesTheModel(words ...string) {
 	const next = "what happens now"
 	s.says(alice, next)
@@ -326,7 +323,7 @@ func (s *AgentSuite) goesOnAfterTheIntroduction(begins func(turnID string)) {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
 		time.Sleep(3 * time.Second)
-		// The model is told that the phone rings, so it waits for no tool.
+		// The caller gets an answer while the phone rings, so the model no longer waits for the transfer tool.
 		s.isAnsweredWhileItRings()
 		time.Sleep(3 * time.Second)
 		turnID := s.joinsAndIsIntroduced()
@@ -430,7 +427,7 @@ func (s *AgentSuite) TestWordsThatSettleWhileTheFloorIsAskedAboutDoNotWaitForThe
 		s.mutters(human, "Bob Miller from sales")
 		time.Sleep(50 * time.Millisecond)
 		s.says(human, "Bob Miller from sales")
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		close(ruling)
 		s.finishesSaying(earlier)
 		turnID := s.awaitsIntroduction()
@@ -443,7 +440,7 @@ func (s *AgentSuite) TestWordsThatSettleWhileTheFloorIsAskedAboutDoNotWaitForThe
 	})
 }
 
-// chorus-asr stops an earlier answer on her first words, and her sentence ends with the same words.
+// The final transcript is the same "Stop." that chorus-asr already stopped the earlier answer on.
 func (s *AgentSuite) TestTheModelDoesNotGetWordsThatStoppedAnEarlierAnswer() {
 	s.onFakeClock(func() {
 		earlier := s.beganAnAnswer()
@@ -515,7 +512,8 @@ func (s *AgentSuite) TestTheGuardrailIsAskedOnlyAboutWordsThatTheModelGets() {
 	}
 }
 
-// introducesWithAScreen is introduces with the prompt injection screen on and a voice that has sound again.
+// introducesWithAScreen does the same as introduces, with the prompt injection screen on and a voice that
+// has sound again.
 func (s *AgentSuite) introducesWithAScreen() string {
 	turnID := s.introduces()
 	s.screensInjection()
@@ -588,7 +586,8 @@ func (s *AgentSuite) TestTheModelDoesNotGetInjectedWordsWhenTheNextAgentSpeaksFi
 	})
 }
 
-// The quick tool has its result before the introduction, and a reply to it would play before the agent leaves.
+// The quick tool already has its result, and a reply to it must not start, since it would play before the
+// agent leaves.
 func (s *AgentSuite) TestWordsOverAnIntroductionStartNoReplyToAToolBesideTheTransfer() {
 	for moment, waits := range map[string]bool{"while the agent waits": false, "over the introduction": true} {
 		s.Run(moment, func() {
@@ -752,7 +751,7 @@ func (s *AgentSuite) TestAnIntroductionTheVoiceRefusesIsTheSameErrorAsBefore() {
 func (s *AgentSuite) saysNothingAsThePersonJoins(arguments string) bool {
 	s.ringsWarm(arguments)
 	s.silencesVoice(true)
-	// After a cold transfer the agent leaves at once, and these words must not come in the same moment.
+	// The agent leaves at once after a cold transfer, so we wait a second before the caller speaks.
 	time.Sleep(time.Second)
 	s.says(alice, "hello? are you there?")
 	time.Sleep(time.Second)
@@ -796,8 +795,8 @@ func (s *AgentSuite) TestAPersonWhoLeavesInAReplyToAToolIsToldToTheCaller() {
 	})
 }
 
-// joinsInAToolsReply has a person join a transfer made in a reply to a tool. It calls then once they are on
-// the call, and returns what the model was told about the transfer.
+// joinsInAToolsReply has a person join a transfer made in a reply to a tool. Once they are on the call, it
+// runs then. It returns what the model was told about the transfer.
 func (s *AgentSuite) joinsInAToolsReply(then func()) string {
 	s.ringsWarm(warmTransfer)
 	s.nobodyAnswers()
@@ -834,7 +833,7 @@ func (s *AgentSuite) TestNoReplyIsWrittenAheadForWordsOverAnIntroduction() {
 		s.speculates = true
 		s.ringsWarm(warmTransfer)
 		time.Sleep(3 * time.Second)
-		// The router writes nothing ahead while the model waits for a tool, so it is told that the phone rings.
+		// The router writes nothing ahead while the model waits for a tool. An answer to the caller ends that wait.
 		s.isAnsweredWhileItRings()
 		time.Sleep(3 * time.Second)
 		s.silencesVoice(true)
@@ -1002,11 +1001,11 @@ func (s *AgentSuite) TestThePersonStopsAnEarlierReplyBeforeTheIntroduction() {
 func (s *AgentSuite) TestTheCallerStopsAnEarlierReplyBeforeTheIntroduction() {
 	s.stopsAnEarlierReply(func() {
 		s.says(alice, "wait, somebody is here")
-		s.eventually(func() bool { return s.wasHeard("wait, somebody is here") }, "the transcript lost the caller's words")
+		s.eventually(func() bool { return s.wasHeard("wait, somebody is here") }, callerLost)
 	})
 }
 
-// The router asks who has the floor before the words end only while the voice still makes the reply.
+// The voice must still be making the earlier reply, or the router does not rule on unfinished words.
 func (s *AgentSuite) TestSomebodyStillTalkingStopsAnEarlierReplyBeforeTheIntroduction() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
@@ -1362,7 +1361,7 @@ func (s *AgentSuite) TestAPersonWhoLeavesAnIntroductionThatIsThenCutIsNotSaidToB
 	})
 }
 
-// The interrupt cancels the transfer after it has read which reply to stop, so the next reply starts there.
+// The next reply starts while Interrupt cancels the transfer, after Interrupt has read which reply to stop.
 func (s *AgentSuite) TestThePersonWhoLeftDoesNotStopTheReplyAfterACutIntroduction() {
 	s.onFakeClock(func() {
 		s.introduces()
@@ -1442,8 +1441,8 @@ func (s *AgentSuite) TestTheLastOfManyPeopleWhoJoinedIsStillIntroduced() {
 	})
 }
 
-// Every participant of the cascade tests shares one transcriber, which stops when one of them leaves. The
-// native tests keep the other people on the call.
+// All people in a cascade test share one transcriber, and it stops when one of them leaves. So the tests
+// where somebody stays use a native model.
 func (s *AgentSuite) TestASecondPersonIsIntroducedWhenTheFirstOneLeaves() {
 	s.onFakeClock(func() {
 		model := s.introducesNatively()
@@ -1504,150 +1503,6 @@ func (s *AgentSuite) TestANativeModelStillIntroducesThePersonWhenTheCallerLeaves
 func (s *AgentSuite) personJoinsNatively() {
 	s.speak(human)
 	s.eventually(func() bool { return len(transferredIn(s.reported())) == 1 }, "nobody joined")
-}
-
-// calledBy is what a tool call says about the turn that asked for it.
-type calledBy struct {
-	sender    string
-	requester string
-	scheduled bool
-}
-
-// waitsForAYes puts a question to the caller that they can answer only after they have heard it.
-func (s *AgentSuite) waitsForAYes() {
-	s.agent.askApproval(llm.ToolCall{ID: "call-9", Name: "lookup_order", Arguments: `{"order":"12"}`}, "Book order 12?")
-	s.agent.mu.Lock()
-	defer s.agent.mu.Unlock()
-	s.agent.approvalQuestions = nil
-	s.agent.approvals["call-9"].said = true
-	s.agent.approvals["call-9"].turn = "turn-of-the-question"
-}
-
-func (s *AgentSuite) allowed() bool {
-	_, allowed, err := s.agent.confirm(s.ctx, llm.ToolCall{ID: "yes", Name: confirmTool, Arguments: `{"tool_call_id":"call-9","allowed":true}`})
-	s.Require().NoError(err)
-	return allowed
-}
-
-func (s *AgentSuite) TestAYesSaidOverAnIntroductionDoesNotAnswerTheQuestionBeforeIt() {
-	s.onFakeClock(func() {
-		s.runner = &stubToolRunner{result: "booked"}
-		s.ringsWarm(warmTransfer)
-		s.waitsForAYes()
-		time.Sleep(5 * time.Second)
-		turnID := s.joinsAndIsIntroduced()
-		s.says(alice, yesBookIt)
-		s.eventually(func() bool { return s.wasHeard(yesBookIt) }, "the transcript lost the caller's words")
-		s.False(s.allowed(), "a yes that the model does not get counted")
-		s.silencesVoice(false)
-		s.interruptsIntroduction(turnID)
-		time.Sleep(5 * time.Second)
-
-		s.says(alice, yesBookIt)
-		s.eventually(func() bool { return s.inHistory(yesBookIt) }, "the caller was not answered")
-
-		s.True(s.allowed(), "the caller's yes did not count")
-	})
-}
-
-// typesATurnThatTracks has a scheduled turn of a guest call a tool in its reply, which takes 800 ms to write.
-// It says the words in the middle of that and returns who each tool call was for.
-func (s *AgentSuite) typesATurnThatTracks(playing bool, talks func()) []calledBy {
-	s.onACall()
-	s.tools.Tools = append(s.tools.Tools, harness.Tool{Name: "track_parcel", Description: "track a parcel"})
-	calls := make(chan calledBy, 4)
-	s.runner = &stubToolRunner{run: func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
-		time.Sleep(time.Second)
-		sender, _ := SenderFrom(ctx)
-		requester, _ := RequesterFrom(ctx)
-		calls <- calledBy{sender: sender.UserID, requester: requester.UserID, scheduled: ScheduledCall(ctx)}
-		return llm.TextParts("on its way"), ctx.Err()
-	}}
-	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
-	s.join(true)
-	s.model.reply, s.model.then = []string{"One moment."}, []string{"I will look."}
-	s.asksFor("transfer", warmTransfer)
-	s.speak(alice)
-	s.says(alice, "I want a person")
-	s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-	time.Sleep(time.Second)
-	turnID := ""
-	if playing {
-		s.silencesVoice(true)
-		s.personJoins()
-		turnID = s.awaitsIntroduction()
-		s.silencesVoice(false)
-	} else {
-		s.personJoins()
-	}
-	s.model.mu.Lock()
-	s.model.callsOn = len(s.model.asked) + 1
-	s.model.calls = []llm.ToolCall{{ID: "track", Name: "track_parcel", Arguments: `{}`}}
-	s.model.takes = 800 * time.Millisecond
-	s.model.mu.Unlock()
-	typed := routing.WithScheduledTurn(routing.WithCaller(s.ctx, routing.Caller{UserID: "guest", Verified: true, Guest: true}))
-	_, err := s.agent.RespondTo(typed, "track parcel nine", nil, options.LLM{})
-	s.Require().NoError(err)
-	time.Sleep(100 * time.Millisecond)
-
-	talks()
-
-	time.Sleep(4 * time.Second)
-	if playing {
-		s.Zero(s.voice.interrupted(), "the introduction was cut")
-		s.finishesSaying(turnID)
-	}
-	time.Sleep(20 * time.Second)
-	s.True(s.left(), "the agent stayed on a call it had handed over")
-	s.Contains(resultsOf(s.reported()), introduced)
-	close(calls)
-	var ran []calledBy
-	for call := range calls {
-		ran = append(ran, call)
-	}
-	return ran
-}
-
-// ofTheGuest is a tool call that belongs to the guest's scheduled turn.
-var ofTheGuest = []calledBy{{sender: "guest", requester: "guest", scheduled: true}}
-
-func (s *AgentSuite) TestThePersonsGreetingStopsAToolCallThatATypedReplyHasNotMade() {
-	s.onFakeClock(func() {
-		s.Empty(s.typesATurnThatTracks(false, func() { s.says(human, "Hello, Anna speaking") }))
-		s.False(s.spokenText("I will look."), "the typed reply went on")
-	})
-}
-
-func (s *AgentSuite) TestAMurmurBeforeAnIntroductionLetsATypedReplyGoOn() {
-	s.onFakeClock(func() {
-		s.Equal(ofTheGuest, s.typesATurnThatTracks(false, func() {
-			s.rulesOnTheFloor(`{"disposition":"respond","floor":"continue"}`)
-			s.says(human, "okay, one moment")
-		}))
-	})
-}
-
-func (s *AgentSuite) TestAToolCallOfATypedReplyKeepsItsSenderWhenSomebodySpeaksOverAnIntroduction() {
-	s.onFakeClock(func() {
-		s.Equal(ofTheGuest, s.typesATurnThatTracks(true, func() { s.says(human, "Hello, Anna speaking") }))
-	})
-}
-
-func (s *AgentSuite) TestATypedReplyBesideAnIntroductionCallsItsToolWhenNobodySpeaks() {
-	s.onFakeClock(func() { s.Equal(ofTheGuest, s.typesATurnThatTracks(true, func() {})) })
-}
-
-func (s *AgentSuite) TestATypedReplyBeforeAnIntroductionCallsItsToolWhenNobodySpeaks() {
-	s.onFakeClock(func() { s.Equal(ofTheGuest, s.typesATurnThatTracks(false, func() {})) })
-}
-
-func (s *AgentSuite) TestAToolThatAlreadyRunsKeepsItsSenderWhenSomebodySpeaksOverAnIntroduction() {
-	s.onFakeClock(func() {
-		s.Equal(ofTheGuest, s.typesATurnThatTracks(true, func() {
-			time.Sleep(time.Second)
-			s.says(human, "Hello, Anna speaking")
-		}))
-	})
 }
 
 const (

@@ -782,7 +782,7 @@ func (s *AgentSuite) TestAnInterruptDropsTheReplyHeldForTheNextVoice() {
 	})
 }
 
-// The interrupt cancels the tools after it has read which reply to stop, so the next reply starts there.
+// The next reply starts while Interrupt cancels the tools, after Interrupt has read which reply to stop.
 func (s *AgentSuite) TestAnInterruptDoesNotStopTheReplyThatStartsAfterTheOneItStops() {
 	s.onFakeClock(func() {
 		s.join(true)

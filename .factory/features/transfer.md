@@ -85,15 +85,20 @@ listening, because they are.
 
 The agent does not stop the summary when somebody speaks. The agent waits up to 5 seconds for the
 person to finish their greeting, says the summary to its end, and leaves. What people say from the
-moment the person joins until then is in the transcript, but the model never gets it and nothing
-answers it. An interrupt from the API or a pressed key still stops the summary, and then the agent
-stays and speaks again. A speech-to-speech model hears the caller itself, and it can also stop
-on its own when it hears the caller, and the agent stays then too. If the person leaves before the
-summary has ended, the agent stays and tells the caller. A summary that has not ended after a minute
-does not hold the agent: it leaves, also when the summary is only long.
+moment the person joins until then is in the transcript, but the model does not get it and nothing
+answers it. The router can take up to about three seconds to rule on words. If the summary is cut in
+that time, the agent answers them. Words that the model does not get close a question that the agent
+has asked their speaker before a tool runs, so the agent has to ask again. A "stop" still cancels
+the tools that the app wants cancelled when somebody interrupts.
 
-If the agent still says an earlier answer when the person joins, speech stops that answer until the
-summary starts.
+An interrupt from the API or a pressed key still stops the summary, and then the agent stays and
+speaks again. A speech-to-speech model hears the caller itself. Such a model can stop the summary on
+its own when it hears the caller, and then the agent stays too. If the person leaves before the
+summary has ended, the agent stays and tells the caller. The agent waits at most one minute for the
+summary to end, and then leaves, so a longer summary is cut.
+
+If the agent is still saying an earlier answer when the person joins, somebody can stop that answer
+by speaking, until the summary starts.
 
 Nobody announces a participant joining, so "the human answered" is inferred from a
 transcription session opening for someone new. The first thing a person does on answering a

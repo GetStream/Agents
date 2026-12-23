@@ -141,6 +141,10 @@ type Action struct {
 	Err error
 	// At is when a held reply may go out: the caller holds the floor until then.
 	At time.Time
+	// Dropped says that the model never gets these words, since they were said during an introduction.
+	Dropped bool
+	// StopsTools says that ignored words still cancel the tools that an interruption cancels.
+	StopsTools bool
 }
 
 // floor is what the agent is doing at the moment a judgement has to be made.
@@ -811,7 +815,9 @@ func (c *converse) Settled(ready candidate, state floor) Action {
 	if c.stoppedOn(ready) {
 		// Talking again, the agent has moved on from them. Nothing answers words over an introduction.
 		if !state.Quiet || state.Introducing {
-			return c.spent(ready)
+			spent := c.spent(ready)
+			spent.Dropped = state.Introducing
+			return spent
 		}
 		ready.Stopped = true
 	}
@@ -1048,8 +1054,9 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		}
 	}
 
+	stopsTools := ruling.Floor == harness.Stop
 	if state.Introducing {
-		// Speech does not stop the introduction, so the ruling treats the agent as quiet. It still stops
+		// Speech does not stop the introduction, so the ruling treats the agent as quiet. Speech can still stop
 		// an earlier reply.
 		stops := state.EarlierReply && ruling.Floor != harness.Continue
 		if stops {
@@ -1123,7 +1130,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 
 	ignore := ""
 	switch {
-	case !state.Quiet && overlapNoise(ready.Text):
+	case (!state.Quiet || state.Introducing) && overlapNoise(ready.Text):
 		ignore = "a cough or other non-speech noise overlapping the reply, so the agent keeps talking"
 	case aside:
 		// Heard, as the caller said it, and the next reply to them sees it; nothing is said
@@ -1173,7 +1180,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 	// than what they might have been saying.
 	shown, line := c.closeLine(ready.Participant.ID, ready.Text, true)
 	var unanswered string
-	// Words over an introduction get no answer, so a turn that waits from before it stays.
+	// Words over an introduction get no answer, so they do not drop a turn that was already waiting.
 	if !queue && !state.Introducing {
 		unanswered = c.forgetQueuedAnsweredOver(ready)
 	}
@@ -1212,6 +1219,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		// The agent is about to leave and answers none of these words, so only the transcript gets them.
 		answer.Kind = ActIgnore
 		answer.Reason = "said during the introduction of a warm transfer, so it is heard and the model does not get it"
+		answer.Dropped, answer.StopsTools = true, stopsTools
 		if state.Quiet {
 			return []Action{c.decide(answer)}
 		}
@@ -1251,6 +1259,10 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		} else if !state.Introducing {
 			answering.Aside = c.takeAside(ready.Participant.ID)
 		}
+		cause := causeSettled
+		if !stopsTools {
+			cause = causeShortened
+		}
 		return []Action{
 			c.decide(Action{
 				Kind:        ActInterrupt,
@@ -1258,7 +1270,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 				Participant: ready.Participant,
 				TurnID:      state.Speaking,
 				LatencyMs:   ruling.TookMs,
-				Interruption: interruption{cause: causeSettled, ruler: ruling.Ruler, tookMs: ruling.TookMs,
+				Interruption: interruption{cause: cause, ruler: ruling.Ruler, tookMs: ruling.TookMs,
 					words: ready.Text},
 			}),
 			c.decide(answering),
@@ -1358,6 +1370,10 @@ func (c *converse) overlapRuled(ruling harness.Decided, seen overlapState, state
 			c.queued.clarify = ambiguousNote
 		}
 		c.mu.Unlock()
+	}
+	if state.Introducing && !state.EarlierReply && state.Speaking == seen.turnID &&
+		ruling.Floor == harness.Stop && ruling.Disposition != harness.Ignore {
+		return []Action{{Kind: ActIgnore, StopsTools: true}}
 	}
 	if state.Quiet || state.Speaking == "" || state.Introducing && !state.EarlierReply || state.Speaking != seen.turnID || strings.HasPrefix(state.Speaking, backchannelPrefix) {
 		c.logger.Debug("not acting on a provisional ruling, the moment has passed",

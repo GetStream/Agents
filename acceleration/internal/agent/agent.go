@@ -1711,6 +1711,11 @@ func (a *Agent) told() string {
 // the last sentence. Work still running counts as talking: the caller was told an answer
 // was coming. It returns the context's error if the wait outlasts it.
 func (a *Agent) Finish(ctx context.Context) error {
+	return a.finishUnless(ctx, func() bool { return false })
+}
+
+// finishUnless is Finish, but it also returns once cut reports true, since a voice may never say that it stopped.
+func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -1720,6 +1725,9 @@ func (a *Agent) Finish(ctx context.Context) error {
 	var stalledSince, sampledAt time.Time
 
 	for {
+		if cut() {
+			return nil
+		}
 		busy := a.Busy() || a.reportingReply()
 		if !busy {
 			if !a.speechPending() {
@@ -2713,7 +2721,10 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		// taking back what was asked, and the model drops it when the caller did. Only drop
 		// optional prefetches so another speaker's sole-ruler decision is not orphaned.
 		a.dropPrefetches()
-		a.stopTools()
+		// A ruling to shorten the reply takes back nothing that the caller asked for.
+		if action.Interruption.cause != causeShortened {
+			a.stopTools()
+		}
 		a.abandonReply(action.Participant, nil, action.Interruption, !followedByAnswer)
 
 	case ActHoldUnheard:
@@ -2748,6 +2759,16 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		}
 		if err := a.respondCandidate(action.Candidate, note, speculated); err != nil && !errors.Is(err, errNotJoined) {
 			a.fail(err, "llm")
+		}
+
+	case ActIgnore:
+		if action.StopsTools {
+			a.mu.Lock()
+			a.cancelToolsLocked()
+			a.mu.Unlock()
+		}
+		if action.Dropped {
+			a.lapseHeardApprovals(action.Participant.ID)
 		}
 
 	case ActFail:
@@ -4722,7 +4743,8 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				a.voicedMs += typed.AudioDurationMs
 				a.mu.Unlock()
 			}
-			// A transfer checks whether the introduction played once the utterance settles, so we record that first.
+			// A transfer waits until the agent is quiet and then checks played, so we set it before we settle
+			// the voice.
 			a.mu.Lock()
 			a.introduction.sent(turnOf(typed.SynthesisID), spokenWhole(typed))
 			a.mu.Unlock()

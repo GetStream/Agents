@@ -583,6 +583,19 @@ func (a *Agent) expireApprovalsLocked(participantID string) []*approval {
 	return expired
 }
 
+// lapseHeardApprovals closes the questions that participantID was asked, since the model never gets what they
+// just said. That may have been a no, and a later yes to something else must not run the call.
+func (a *Agent) lapseHeardApprovals(participantID string) {
+	a.mu.Lock()
+	for _, waiting := range a.approvals {
+		if waiting.state.pending() && waiting.said && (waiting.participant == "" || waiting.participant == participantID) {
+			waiting.state, waiting.expires = approvalStateExpiring, time.Time{}
+		}
+	}
+	a.mu.Unlock()
+	a.tickApprovals()
+}
+
 // tickApprovals starts each asked question's wait once nothing is being said, and declines
 // a call whose wait has passed.
 func (a *Agent) tickApprovals() {
