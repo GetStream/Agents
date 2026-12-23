@@ -435,11 +435,12 @@ func (s *TTSRouterSuite) hungUpWhileATextIsStuck(vendor vendor) {
 	go func() {
 		sent <- call.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("v", 16<<20), Final: true})
 	}()
-	// What was said before is far shorter, so by then the vendor has read the start of this text.
+	// The earlier frames are much shorter than 64 KB, so this read shows that the vendor has received
+	// the start of this text.
 	_, err := io.ReadFull(call.conn.NetConn(), make([]byte, 64<<10))
 	s.Require().NoError(err)
-	// The rest of the text can be written with no deadline after the close began, so the timer below
-	// closes the vendor's side to end that write.
+	// After Close begins, the write of the remaining text has no deadline and can block. The timer
+	// below closes the vendor's side to end that write.
 	defer time.AfterFunc(2*time.Second, func() { _ = call.conn.NetConn().Close() }).Stop()
 
 	s.Require().NoError(call.Close())
@@ -583,7 +584,7 @@ func (s *TTSRouterSuite) interruptedAfterAFailedWrite(vendor vendor) {
 	call := s.call(vendor)
 	s.Require().NoError(call.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
 	call.writesFail()
-	// Most voices have a cancel frame to write, which fails.
+	// Most voices write a cancel frame here, and that write fails.
 	_ = call.Interrupt()
 	next[tts.SynthesisComplete](call)
 
@@ -614,8 +615,8 @@ func (s *TTSRouterSuite) TestInterruptingS2ProAfterAFailedWriteIsCharged() {
 	s.interruptedAfterAFailedWrite(s2proVendor)
 }
 
-// closedUnseen has the vendor close the connection with code, and holds the read loop so that it
-// has not reported this yet. The connection takes no more writes. Call the result to let it go on.
+// closedUnseen has the vendor close the connection with code, after which it takes no more writes.
+// The read loop does not report the close until you call seen.
 func (c *vendorCall) closedUnseen(code int) (seen func()) {
 	client := c.provider.(interface{ Client() *websocket.Conn }).Client()
 	reading, release := make(chan struct{}), make(chan struct{})
@@ -639,7 +640,7 @@ func (s *TTSRouterSuite) closedAsATextGoesOut(vendor vendor, code int) store.Req
 	seen := call.closedUnseen(code)
 	_ = call.Synthesize(tts.Request{ID: "u2", Text: "bye", Final: true})
 	seen()
-	// ElevenLabs settles u2 with the connection too, in either order.
+	// ElevenLabs also completes u2 when the connection ends, before or after u1, so read until u1.
 	for next[tts.SynthesisComplete](call).SynthesisID != "u1" {
 	}
 	return call.synthesis("u1")
@@ -673,8 +674,8 @@ func (s *TTSRouterSuite) TestS2ProClosingCleanlyAsATextGoesOutIsCharged() {
 	s.closedCleanlyAsATextGoesOut(s2proVendor)
 }
 
-// These three settle what was said before as soon as they replace the connection, so nobody has
-// told them yet that the vendor failed.
+// ElevenLabs, Inworld and Cartesia settle u1 as soon as they replace the connection. The read loop
+// has not reported the failure by then, so u1 is charged.
 func (s *TTSRouterSuite) failedAsATextGoesOut(vendor vendor) {
 	s.charged(s.closedAsATextGoesOut(vendor, websocket.ClosePolicyViolation), "u1", "", 5)
 	s.charged(s.closedAsATextGoesOut(vendor, websocket.CloseInternalServerErr), "u1", "", 5)
@@ -1093,6 +1094,18 @@ func (s *TTSRouterSuite) TestInworldAudioHeardAfterAnUnnamedErrorAndTheFlushIsCh
 	call := s.call(inworldVendor)
 	call.say("u1", "hello")
 	call.vendorSays(inworldVendor.unnamed)
+	call.vendorSays(inworldFlushed)
+	call.vendorSpeaks("u1")
+	next[tts.SynthesisComplete](call)
+	s.Equal(100.0, next[tts.AudioChunk](call).Audio.DurationMs())
+
+	s.charged(call.synthesis("u1"), "u1", "", 5)
+}
+
+func (s *TTSRouterSuite) TestInworldAudioHeardAfterARefusedKeyAndTheFlushIsCharged() {
+	call := s.call(inworldVendor)
+	call.say("u1", "hello")
+	call.vendorSays(inworldVendor.refusal)
 	call.vendorSays(inworldFlushed)
 	call.vendorSpeaks("u1")
 	next[tts.SynthesisComplete](call)

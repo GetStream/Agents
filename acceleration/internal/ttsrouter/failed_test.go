@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-
 	"strings"
 	"time"
 
@@ -350,7 +349,7 @@ func (s *TTSRouterSuite) TestTextRefusedForMoneyDuringABargeInSaysItWasRefused()
 	}
 }
 
-// takingTTS runs taking when the session hands it a text, before it takes the text.
+// takingTTS calls taking from Synthesize, so a test can act before the voice has taken the text.
 type takingTTS struct {
 	*stubTTS
 	taking func(request tts.Request) error
@@ -441,7 +440,8 @@ func (s *TTSRouterSuite) TestAVoiceThatTakesWholeSentencesIsChargedForAllOfOne()
 	s.charged(rows[0], "u1", "", 8)
 }
 
-// The voice refuses "bye". The sentence fails while the session holds again what "hello" costs.
+// The voice refuses "bye". The sentence then fails while the session is reserving the cost of
+// "hello" again.
 func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldIsPutBack() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)

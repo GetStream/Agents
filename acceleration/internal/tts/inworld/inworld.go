@@ -883,14 +883,16 @@ func refusesKey(frameError any) bool {
 			strings.Contains(message, "Invalid authorization credentials"))
 }
 
-// bind says which connection an utterance is on. That connection may have refused the key already.
+// bind puts the utterance on conn and gives the utterance the refusal of conn, since the server
+// can refuse the key before the utterance is bound.
 func (t *TTS) bind(current *utterance, conn *websocket.Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	current.conn, current.refusal = conn, t.refusal
 }
 
-// refuse keeps that the server refused the key of conn, for what is said on it now and later.
+// refuse records that the server refused the key of conn, so that every utterance on conn, now or
+// later, carries the refusal.
 func (t *TTS) refuse(conn *websocket.Conn, frameError any) {
 	failure := t.frameFailure(frameError)
 	t.mu.Lock()
