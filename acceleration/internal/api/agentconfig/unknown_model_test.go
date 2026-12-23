@@ -38,8 +38,11 @@ func (s *ModelRefusalSuite) SetupTest() {
 	s.transcriber = transcriber
 	voice, err := ttsrouter.New(ttsrouter.Options{
 		Config: routing.ModalityConfig{
-			Providers: []routing.ProviderConfig{{Provider: "stub", Model: "voice", Languages: []string{"en"}, Realtime: true}},
-			Retired:   map[string]string{"stub/old-voice": "stub/voice"},
+			Providers: []routing.ProviderConfig{
+				{Provider: "stub", Model: "voice", Languages: []string{"en"}, Realtime: true},
+				{Provider: "stub", Model: "recorded-voice", Languages: []string{"en"}},
+			},
+			Retired: map[string]string{"stub/old-voice": "stub/voice"},
 		},
 		Registry: ttsrouter.NewRegistry(), Logger: slog.New(slog.DiscardHandler),
 	})
@@ -158,4 +161,17 @@ func (s *ModelRefusalSuite) TestAKnownTTSIsNoRefusal() {
 	_, refused := ModelRefusal(agent.CheckTTS(s.voice, "stub/voice"), "tts", ModelOfRequest)
 
 	s.False(refused)
+}
+
+func (s *ModelRefusalSuite) TestAVoiceForRecordingsOnlyIsNoRefusal() {
+	// Only a tts that does not exist is refused: the load benchmark speaks through mock/mock-tts,
+	// which is not marked realtime.
+	s.NoError(agent.CheckTTS(s.voice, "stub/recorded-voice"))
+}
+
+func (s *ModelRefusalSuite) TestAVendorAloneIsNoTTS() {
+	answer, refused := ModelRefusal(agent.CheckTTS(s.voice, "stub"), "tts", ModelOfRequest)
+
+	s.True(refused)
+	s.Equal(refusal("tts", `the target "stub" does not exist`), answer)
 }
