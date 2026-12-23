@@ -1638,7 +1638,8 @@ func (a *Agent) Interrupt() {
 	a.toolReply = false
 	a.mu.Unlock()
 	a.abandon(turnID)
-	a.interrupt(participant, interruption{cause: causeAPI})
+	// A reply can start after the unlock, and it must not be stopped too.
+	a.abandonReply(participant, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, true)
 }
 
 // ForgetTurns deletes what turns turnIDs of the session taught the memory store, off the
