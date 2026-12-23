@@ -219,6 +219,24 @@ func (p *phoneSession) nobodyAnswers() string {
 	return p.result(fmt.Sprintf("call-%d", p.asked))
 }
 
+// cutsARingingTransfer stops voice while a warm transfer rings, and checks that the next transfer is
+// refused until that phone has stopped ringing for sure.
+func (p *phoneSession) cutsARingingTransfer(next string) {
+	p.s.Equal(dialled, p.speaks(toSales))
+	rang := time.Now()
+	time.Sleep(10 * time.Second)
+
+	p.stopsVoice()
+	p.s.Contains(p.isPrompted(next), transferRinging)
+	p.startsVoice()
+	p.s.Contains(p.speaks(next), transferRinging)
+	time.Sleep(time.Until(rang.Add(unansweredAfter - 2*time.Second)))
+	p.s.Contains(p.speaks(next), transferRinging)
+	p.s.Equal(1, p.phone.dialled())
+	time.Sleep(time.Until(rang.Add(unansweredAfter + time.Second)))
+	p.s.Equal(dialled, p.speaks(next))
+}
+
 func (s *TransferLimitsSuite) TestTheCountOfUnansweredTransfersGoesOnWhenVoiceRestarts() {
 	for before := 1; before <= 3; before++ {
 		s.Run(fmt.Sprintf("%d before", before), func() {
@@ -266,33 +284,20 @@ func (s *TransferLimitsSuite) TestTheLimitsStayWhenVoiceStopsAndStartsSeveralTim
 }
 
 func (s *TransferLimitsSuite) TestATransferThatRingsAsVoiceStopsCountsAndHoldsBackTheNextOne() {
-	for name, next := range map[string]string{"warm": toSales, "cold": toSupport} {
-		s.Run(name, func() {
-			s.onFakeClock(func() {
-				p := s.opens()
-				s.Equal(dialled, p.speaks(toSales))
-				rang := time.Now()
-				time.Sleep(10 * time.Second)
+	s.onFakeClock(func() {
+		p := s.opens()
+		p.cutsARingingTransfer(toSales)
 
-				p.stopsVoice()
-				s.Contains(p.isPrompted(next), transferRinging)
-				p.startsVoice()
-				s.Contains(p.speaks(next), transferRinging)
-				time.Sleep(time.Until(rang.Add(unansweredAfter - 2*time.Second)))
-				s.Contains(p.speaks(next), transferRinging)
-				s.Equal(1, p.phone.dialled())
-				time.Sleep(time.Until(rang.Add(unansweredAfter + time.Second)))
-				s.Equal(dialled, p.speaks(next))
-				if next == toSupport {
-					return
-				}
+		s.Contains(p.nobodyAnswers(), transferUnanswered)
+		s.Equal(dialled, p.speaks(toSales))
+		s.Contains(p.nobodyAnswers(), transferSpent, "the transfer that rang as voice stopped was not counted")
+	})
+}
 
-				s.Contains(p.nobodyAnswers(), transferUnanswered)
-				s.Equal(dialled, p.speaks(next))
-				s.Contains(p.nobodyAnswers(), transferSpent, "the transfer that rang as voice stopped was not counted")
-			})
-		})
-	}
+func (s *TransferLimitsSuite) TestAColdTransferAlsoWaitsForAPhoneThatMayStillRing() {
+	s.onFakeClock(func() {
+		s.opens().cutsARingingTransfer(toSupport)
+	})
 }
 
 // Stopping voice cuts each transfer while it rings, so nobody failed to answer and the caller need not speak again.
