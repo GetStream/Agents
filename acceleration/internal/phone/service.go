@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -67,8 +68,10 @@ type Service struct {
 	// heard is the calls whose participant events this process recorded lately (Heard), and
 	// unhooked the apps it lately logged as not delivering them.
 	heard, unhooked recently
-	// hangingUp counts the hang-ups that StopRinging started. StopLegSweep waits for them.
+	// hangingUp and hangUps count the hang-ups that StopRinging started and that still run.
+	// StopLegSweep waits for them.
 	hangingUp sync.WaitGroup
+	hangUps   atomic.Int32
 	// unopened are the legs OpenLeg could not write, for the leg sweep (RunLegSweep) to.
 	unopened unopenedLegs
 	// connecting, when set, runs in Connect between reading the phone's kept leave and

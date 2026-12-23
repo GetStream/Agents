@@ -79,7 +79,8 @@ func (l *Line) Transfer(ctx context.Context, to string, ring time.Duration) (str
 	return dialed.VendorCallID, err
 }
 
-// hangUpTimeout is the time limit for one hang-up, so it covers up to two vendor requests and ending the leg.
+// hangUpTimeout is the time limit for one hang-up: up to two vendor requests and ending the leg.
+// Keeping the call's outcome after that has its own limit, outcomeTimeout.
 const hangUpTimeout = 5 * time.Second
 
 // StopRinging hangs up the leg that Transfer returned, unless its phone may be on the call. It runs
@@ -91,8 +92,10 @@ func (l *Line) StopRinging(ctx context.Context, leg string) {
 	}
 	service, customer := l.service, l.options.Owner.CustomerID
 	service.hangingUp.Add(1)
+	service.hangUps.Add(1)
 	goroutine.Go(ctx, func() {
 		defer service.hangingUp.Done()
+		defer service.hangUps.Add(-1)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpTimeout)
 		defer cancel()
 		if err := service.hangUpTransfer(ctx, customer, leg); err != nil {

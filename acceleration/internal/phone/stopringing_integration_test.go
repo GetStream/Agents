@@ -5,6 +5,7 @@ package phone
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,8 @@ import (
 
 const (
 	notHungUp = "could not hang up a transfer that nobody answered"
+	// gaveUp is logged when a router stops before a hang-up is over.
+	gaveUp = "stopped waiting for a hang-up that was still running"
 	// onTheCall is why a phone must not be hung up.
 	onTheCall = "the person is on the call"
 )
@@ -197,6 +200,46 @@ func (s *MeteringSuite) TestAStoppingRouterWaitsForAHangUpAndTheSessionDoesNot()
 	close(answer)
 	<-stopped
 	s.NotNil(s.legCalled(leg).EndedAt)
+}
+
+// A router's shutdown is bounded, so a slow vendor cannot hold it. The hang-up goes on meanwhile.
+func (s *MeteringSuite) TestAStoppingRouterGivesUpOnAHangUpWhenItsTimeIsOver() {
+	line := s.line()
+	leg := s.rings(line)
+	answer := make(chan struct{})
+	answered := sync.OnceFunc(func() { close(answer) })
+	defer answered()
+	s.vendor.onHangUp = func(context.Context) { <-answer }
+	ctx, cancel := context.WithTimeout(s.ctx, 200*time.Millisecond)
+	defer cancel()
+
+	line.StopRinging(s.ctx, leg)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.service.StopLegSweep(ctx)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		s.FailNow("the router waited past its time")
+	}
+	s.Equal(1, s.logs.count("WARN", gaveUp))
+	answered()
+	s.service.hangingUp.Wait()
+	s.NotNil(s.legCalled(leg).EndedAt)
+}
+
+func (s *MeteringSuite) TestARouterOutOfTimeWithNoHangUpLeftLogsNone() {
+	line := s.line()
+	s.stopped(line, s.rings(line))
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+
+	s.service.StopLegSweep(ctx)
+
+	s.Zero(s.logs.count("WARN", gaveUp))
 }
 
 // A person who answers during the hang-up has joined the call, so the leg ends only when they leave.
