@@ -2290,8 +2290,9 @@ A step's `voicemail` says what happens when an answering machine picks up. `off`
 default, and what a step with no `voicemail` does) does nothing special: nobody is asked who
 answered, and the agent talks to a machine as to a person. `hang_up` ends the call saying
 nothing, and `leave_message` says the step's message, variables
-filled in, once the greeting ends, then hangs up. Telnyx and Twilio are asked who answered. A
-verdict they cannot make counts as a machine while nobody has spoken to the agent, and with no
+filled in, once the greeting ends, then hangs up. Telnyx and Twilio are asked who answered. On
+other vendors and on your own SIP trunk, the router decides from the first words on the call. A
+verdict that cannot be made counts as a machine while nobody has spoken to the agent, and with no
 verdict at all, so does a call where nobody speaks for 40 seconds after answering. Such a dial
 ends as `voicemail`: it uses the attempt like one nobody answered, gets no outcome, and is not
 dialed again at once.
@@ -3136,6 +3137,13 @@ means the agent starts the call knowing nothing rather than not taking it, and r
 queued and dropped under backpressure. `app_id` is the deployment and `user_id` is the
 customer, so two deployments sharing one mem0 account do not read each other's memories.
 Every call is recorded as a `requests` row with modality `memory`.
+
+A session whose memory names a `user_id`, unless it is incognito or the caller has a tool of that
+name, offers the model the built-in `forget_memories(ids)`.
+The recalled notes are shown to it under short ids, and when the person asks the agent to forget
+something about them it deletes those notes, takes them out of the session's instructions and
+forgets what the turn that asked taught memory. It deletes only notes the session recalled for
+that user.
 
 **Phone.** `phone.Provider` is the things vendors agree on: search, buy, release, point at
 the bridge, dial out, press digits. All eleven vendors are declared in
