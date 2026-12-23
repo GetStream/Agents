@@ -279,3 +279,22 @@ func (s *AgentSuite) TestALineIsSaidWhenSomebodyWasHeardBeforeTheAgentStartedOnI
 
 	s.eventually(func() bool { return s.spokenText("Anything else?") }, "the line was dropped")
 }
+
+func (s *AgentSuite) TestAnAgentWithoutAVoiceAsksForNoLine() {
+	s.onFakeClock(func() {
+		s.join(true)
+		voice := s.agent.tts
+		s.agent.mu.Lock()
+		s.agent.tts = nil
+		s.agent.mu.Unlock()
+		start := time.Now()
+
+		s.agent.checkIn(alice, updatePurpose)
+		synctest.Wait()
+
+		s.Empty(s.askedAfter(start))
+		s.agent.mu.Lock()
+		s.agent.tts = voice
+		s.agent.mu.Unlock()
+	})
+}
