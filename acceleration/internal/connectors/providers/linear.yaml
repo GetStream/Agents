@@ -76,7 +76,10 @@ tool_sources:
     # account, so it needs approval.
     # As of December 2026 the server names its tools in PascalCase. The PascalCase names come from its
     # tools/list of 2026-12-23, read with a connection that had only the read scope (58 tools, none with an old
-    # name), by the same rule as above. ReadFile and ViewImage take only the URL of a file uploaded to the
+    # name), by the same rule as above. By their own descriptions, the List, Get, Check, Query, Aggregate,
+    # Retrieve and Search tools return workspace data, and DescribeEntityTypes returns its schema. The Suggest
+    # tools return autocomplete options for a property. ReadSkillGuide returns one of two fixed guides. None
+    # says it changes anything. ReadFile and ViewImage take only the URL of a file uploaded to the
     # workspace. ExtractImages and SearchDocumentation are left out, as extract_images and search_documentation
     # are. No write tool is listed, since that connection was not offered them. The old names stay, since a
     # config saved with them beside a sensitive connector would otherwise open no session.
