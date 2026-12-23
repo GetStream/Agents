@@ -420,3 +420,101 @@ func (s *StoreSuite) TestConnectorToolPinQueryBudgets() {
 		}))
 	}), "Reapprove, three tools")
 }
+
+// definitionOf is a definition of search with its own description, at digestOf(c).
+func definitionOf(c string) PinnedDefinition {
+	return PinnedDefinition{SchemaDigest: digestOf(c), Description: "Searches the issues, version " + c + ".",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}}
+}
+
+// kept is the definition connection's pin of tool kept for the grant that began at connectedAt.
+func (s *StoreSuite) kept(connectionID string, connectedAt *time.Time, tool string) (PinnedDefinition, bool) {
+	pins, err := s.store.ConnectorToolPins.SelectPins(s.ctx, connectionID, connectedAt)
+	s.Require().NoError(err)
+	return pins[tool].KeptDefinition()
+}
+
+// TestAPinKeepsTheDefinitionItWasPinnedAt: a pin of a later grant replaces the definition with its
+// own, as it replaces the digest.
+func (s *StoreSuite) TestAPinKeepsTheDefinitionItWasPinnedAt() {
+	connection := s.connection("acme-app", userOwned("alice"))
+	before := time.Now().UTC().Truncate(time.Microsecond)
+	reconnected := before.Add(time.Minute)
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, &before, map[string]PinnedDefinition{"search": definitionOf("a")})
+	s.Require().NoError(err)
+	first, firstKept := s.kept(connection.ID, &before, "search")
+
+	_, err = s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, &reconnected, map[string]PinnedDefinition{"search": definitionOf("b")})
+	s.Require().NoError(err)
+	again, againKept := s.kept(connection.ID, &reconnected, "search")
+
+	s.True(firstKept)
+	s.Equal(definitionOf("a"), first)
+	s.True(againKept)
+	s.Equal(definitionOf("b"), again)
+}
+
+// TestAReapprovalKeepsTheDefinitionOfTheToolListedNow: the audit row keeps its shape, with the
+// digests alone.
+func (s *StoreSuite) TestAReapprovalKeepsTheDefinitionOfTheToolListedNow() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		map[string]PinnedDefinition{"search": definitionOf("a"), "fetch": definitionOf("a")})
+	s.Require().NoError(err)
+	listed := definitionOf("b")
+
+	err = s.store.ConnectorToolPins.Reapprove(s.ctx, connection, "request-1", []ApprovedTool{
+		{Name: "search", SchemaDigest: listed.SchemaDigest, PreviousSchemaDigest: digestOf("a"),
+			Description: listed.Description, InputSchema: listed.InputSchema},
+		{Name: "fetch", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"), Description: "Fetches one issue."},
+	})
+
+	s.Require().NoError(err)
+	search, searchKept := s.kept(connection.ID, connection.ConnectedAt, "search")
+	fetch, fetchKept := s.kept(connection.ID, connection.ConnectedAt, "fetch")
+	s.True(searchKept)
+	s.Equal(listed, search)
+	s.True(fetchKept)
+	s.Equal(PinnedDefinition{SchemaDigest: digestOf("c"), Description: "Fetches one issue."}, fetch)
+	var tools string
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT tools::text FROM connector_audit WHERE connection_id = ? AND action = ?", connection.ID, AuditToolReapproved).Scan(&tools))
+	s.JSONEq(`[{"name": "fetch", "schema_digest": "`+digestOf("c")+`", "previous_schema_digest": "`+digestOf("a")+`"},
+		{"name": "search", "schema_digest": "`+digestOf("b")+`", "previous_schema_digest": "`+digestOf("a")+`"}]`, tools)
+}
+
+// TestAPinAnEarlierReleaseWroteKeepsNoDefinition: a router of the release before inserts a pin with
+// no definition, and a re-approval of that release moves the digest of a pin without its
+// definition. Neither definition is the pin's.
+func (s *StoreSuite) TestAPinAnEarlierReleaseWroteKeepsNoDefinition() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, map[string]PinnedDefinition{"search": definitionOf("a")})
+	s.Require().NoError(err)
+
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ?",
+		digestOf("b"), connection.ID)
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx,
+		"INSERT INTO connector_tool_pins (connection_id, tool_name, schema_digest, connected_at) VALUES (?, 'fetch', ?, ?)",
+		connection.ID, digestOf("a"), connection.ConnectedAt)
+	s.Require().NoError(err)
+
+	_, searchKept := s.kept(connection.ID, connection.ConnectedAt, "search")
+	_, fetchKept := s.kept(connection.ID, connection.ConnectedAt, "fetch")
+	s.False(searchKept)
+	s.False(fetchKept)
+}
+
+// TestAToolWhoseDescriptionHasANulCharacterIsPinned: a custom server chooses its tools' text,
+// and Postgres keeps no NUL in text or jsonb, so such a tool must not fail a session's pin.
+func (s *StoreSuite) TestAToolWhoseDescriptionHasANulCharacterIsPinned() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		map[string]PinnedDefinition{"search": {SchemaDigest: digestOf("a"), Description: "Searches\x00 the issues."}})
+
+	s.Require().NoError(err)
+	kept, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+	s.True(found)
+	s.Equal(digestOf("a"), kept.SchemaDigest)
+}
