@@ -372,8 +372,8 @@ type stubLLM struct {
 	// holdCompose, if set, is waited on before a line is handed back, so a test can let the
 	// moment it was asked for pass first.
 	holdCompose <-chan struct{}
-	// composeTakes is how long the model takes to write each line, one per request and the
-	// last again after that.
+	// composeTakes is how long the model takes for each line. The n-th request uses the n-th
+	// value, and later requests use the last one.
 	composeTakes []time.Duration
 	// composed are the requests for a line, kept apart from asked so a test counting the
 	// turns the model was asked for is not thrown by them.

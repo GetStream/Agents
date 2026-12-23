@@ -14,8 +14,8 @@ const tooSlow = composeTimeout + time.Second
 // willLook is what the agent says before it starts to look for the parcel.
 const willLook = "One second."
 
-// tracksParcels joins an agent that needs work to find a parcel. It answers with said, and the model then takes
-// each of takes in turn to write a line.
+// tracksParcels joins an agent whose parcel lookup lasts as long as work says. The model answers the caller
+// with said, and takes gives the time the model needs for each later line.
 func (s *AgentSuite) tracksParcels(said []string, work time.Duration, takes ...time.Duration) {
 	s.ownsTools("")
 	s.tools.Tools = append(s.tools.Tools, harness.Tool{Name: slowParcel.Name, Description: "track a parcel"})
@@ -138,7 +138,7 @@ func (s *AgentSuite) TestAHoldLineTheModelIsTooSlowForDoesNotDelayTheFirstUpdate
 func (s *AgentSuite) TestAHoldLineTheModelIsTooSlowForDoesNotDelayAnUpdateThatIsAlreadyDue() {
 	s.onFakeClock(func() {
 		s.tracksParcels([]string{}, time.Minute, tooSlow, 0)
-		// The agent has looked for a parcel before, so this is not new work that starts the updates over.
+		// Update gets the parcel lookup now, so the caller's request below is not new work that resets the updates.
 		s.False(s.agent.duplex.Update(workingOn(nil, []string{slowParcel.Name}), time.Now()))
 		time.Sleep(20 * time.Second)
 		start := time.Now()
@@ -205,7 +205,8 @@ func (s *AgentSuite) TestAnUpdateDueWhileAnotherLineIsWrittenLeavesTheCallerBoth
 		s.asksForTheParcel()
 		time.Sleep(time.Second)
 
-		// The hold line can start right after the agent looked at the floor to decide on an update.
+		// A tick can read the agent's state just before the hold line starts. This tick asks for an update while
+		// the agent is still writing that line.
 		before := s.agent.floor()
 		s.Require().True(before.Composing)
 		before.Composing = false

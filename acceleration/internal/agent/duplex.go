@@ -114,10 +114,10 @@ type duplex struct {
 	// often they were told about it since they last spoke.
 	updating string
 	updates  int
-	// retryAt is the earliest time to ask for an update again after one was never written.
-	retryAt time.Time
-	// unwritten is how many tries at an update produced none.
+	// unwritten is how many tries at an update produced none, and retryAt is the earliest time to ask for an
+	// update again when the last try produced none.
 	unwritten int
+	retryAt   time.Time
 }
 
 // speaker is what one participant is in the middle of.
@@ -231,8 +231,8 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 	return true
 }
 
-// UpdateUnwritten gives back an update that the model did not write, so the agent can ask for it again. asked is
-// when the agent asked for this one.
+// UpdateUnwritten removes an unwritten update from the count, so the agent can ask for it again. asked is
+// when the agent tried to write that update.
 func (d *duplex) UpdateUnwritten(asked time.Time) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

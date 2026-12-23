@@ -3446,9 +3446,10 @@ func (a *Agent) backchannel(participant stt.Participant, phrase string) {
 //
 // The model takes a moment to write it, so it is written off the loop that decided it.
 // A line that cannot be written is not worth failing the turn over: the caller hears
-// nothing, which is what they would have heard anyway. An update nobody wrote is asked for
-// again later, because the caller is still waiting. One the prompt injection screen refused
-// is not, because the same words would get another chance to pass the screen.
+// nothing, which is what they would have heard anyway. The agent asks again later for an
+// update that was not written, since the caller is still waiting. It does not ask again after
+// the prompt injection screen refuses the request. A retry gives the same words a second
+// chance to pass the screen.
 func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 	kind := composedKind(purpose)
 	if participant.ID == "" {
