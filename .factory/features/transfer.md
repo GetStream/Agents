@@ -88,8 +88,10 @@ person to finish their greeting, says the summary to its end, and leaves. What p
 moment the person joins until then is in the transcript, but the model does not get it and nothing
 answers it. The router can take up to about three seconds to rule on words. If the summary is cut in
 that time, the agent answers them. Words that the model does not get close a question that the agent
-has asked their speaker before a tool runs, so the agent has to ask again. A "stop" still cancels
-the tools that the app wants cancelled when somebody interrupts.
+has asked their speaker before a tool runs, so the agent has to ask again. A cough or a "hmm" leaves
+it open. So do words that are not for the agent, unless chorus-asr made that ruling. Words that would
+have stopped the agent, such as "stop" or a greeting, still cancel the tools that the app wants
+cancelled when somebody interrupts.
 
 An interrupt from the API or a pressed key still stops the summary, and then the agent stays and
 speaks again. A speech-to-speech model hears the caller itself. Such a model can stop the summary on
