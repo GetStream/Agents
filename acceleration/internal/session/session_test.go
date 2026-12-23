@@ -325,9 +325,9 @@ type stubMemory struct {
 	scope memory.Scope
 	// knows is what a recall finds, less what was deleted by id.
 	knows []memory.Memory
-	// holdFirstWrite, when set, holds the first write back until the store is first asked to
-	// forget a turn, so that write lands after the deletion. held is what that write said,
-	// once the deletion has released it.
+	// holdFirstWrite, when set, makes a deletion by id wait until the first write has started,
+	// and holds that write back until the store is first asked to forget a turn, so it lands
+	// after that deletion. held is what that write said, once the deletion has released it.
 	holdFirstWrite chan struct{}
 	holding        bool
 	released       bool
@@ -407,7 +407,18 @@ func (m *stubMemory) MoveUser(context.Context, string, string, string, func(cont
 }
 
 func (m *stubMemory) DeleteMemories(_ context.Context, _ string, ids []string) (memory.Billed, error) {
-	m.mu.Lock()
+	// With holdFirstWrite set, the deletion waits until the first write is held. The tool
+	// deletes before it forgets the turn, so that write is then in flight when the turn is
+	// forgotten, and is not dropped from the queue first.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		if m.holdFirstWrite == nil || m.holding || time.Now().After(deadline) {
+			break
+		}
+		m.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
 	defer m.mu.Unlock()
 	m.knows = slices.DeleteFunc(m.knows, func(kept memory.Memory) bool { return slices.Contains(ids, kept.ID) })
 	return memory.Billed{Requests: 1}, nil

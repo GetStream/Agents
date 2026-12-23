@@ -248,7 +248,9 @@ func (w *memoryWriter) run() {
 		// Why: Forget can mark a turn while its exchange is being written, and its first
 		// deletion then runs before the write lands; without this the exchange stays until the
 		// second pass, minutes later, or until Close.
-		// Once Close has cancelled forgetCtx, its own last deletion covers the turn.
+		// Once Close has cancelled forgetCtx, its own last deletion covers the turn. This
+		// deletion is not in w.forgetting, so one already under way when Close starts is
+		// cancelled almost at once: a logged error and a failed metered call, nothing kept.
 		if w.wasForgotten(job.turnID) && w.forgetCtx.Err() == nil {
 			w.forget(w.forgetCtx, []string{job.turnID})
 		}
