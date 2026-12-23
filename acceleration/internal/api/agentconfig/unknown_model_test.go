@@ -88,7 +88,7 @@ func (s *ModelRefusalSuite) TestASessionHoldsAnSTTThatDoesNotExistIsToldToSendOn
 
 	s.True(refused)
 	s.Equal(refusal("stt",
-		`the stt model "`+madeUpSTT+`" of the agent config does not exist: send stt`), answer)
+		`the stt model "`+madeUpSTT+`" of the session does not exist: send stt`), answer)
 }
 
 func (s *ModelRefusalSuite) TestASessionHoldsARetiredSTTIsToldWhatToUse() {
@@ -146,7 +146,7 @@ func (s *ModelRefusalSuite) TestASessionHoldsATTSThatDoesNotExistIsToldToSendTTS
 
 	s.True(refused)
 	s.Equal(refusal("tts",
-		`the tts model "`+madeUpTTS+`" of the agent config does not exist: send tts`), answer)
+		`the tts model "`+madeUpTTS+`" of the session does not exist: send tts`), answer)
 }
 
 func (s *ModelRefusalSuite) TestASessionHoldsARetiredTTSIsToldWhatToSendAsTTS() {
