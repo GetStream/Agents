@@ -5071,10 +5071,13 @@ func (a *Agent) ordinaryToolRunsLocked() bool {
 	})
 }
 
-// owesReplyLocked reports whether a reply to a tool result is due now. One that waits for a warm transfer or an
-// ordinary tool is not, since the transfer would then never finish and the caller would hear only silence.
+// owesReplyLocked reports whether a reply to a tool result is due now. A reply that waits for a warm transfer or an
+// ordinary tool is not due, so the transfer can finish and the caller is told that the agent is still working. An
+// ordinary tool does not count beside a cold transfer or end_call, since the agent is leaving the call.
 func (a *Agent) owesReplyLocked() bool {
-	waits := a.pendingTools > 0 && (a.transfers.inTransfer(a) || a.ordinaryToolRunsLocked())
+	names := slices.Collect(maps.Values(a.toolsRunning))
+	leaving := slices.Contains(names, toolTransfer) || slices.Contains(names, toolEndCall)
+	waits := a.pendingTools > 0 && (a.transfers.inTransfer(a) || a.ordinaryToolRunsLocked() && !leaving)
 	return a.toolReply && !waits
 }
 

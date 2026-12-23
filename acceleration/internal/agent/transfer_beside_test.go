@@ -10,12 +10,16 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
-const orderShips = "order 12 ships tomorrow"
+const (
+	orderShips      = "order 12 ships tomorrow"
+	parcelInUtrecht = "the parcel is in Utrecht"
+)
 
 var (
 	quickLookup = llm.ToolCall{ID: "quick", Name: "lookup_order", Arguments: `{"order":"12"}`}
 	slowParcel  = llm.ToolCall{ID: "slow", Name: "track_parcel", Arguments: `{}`}
 	toSales     = llm.ToolCall{ID: "handover", Name: "transfer", Arguments: warmTransfer}
+	sayBye      = llm.ToolCall{ID: "bye", Name: toolEndCall, Arguments: `{}`}
 	toSupport   = llm.ToolCall{ID: "handover", Name: "transfer", Arguments: coldTransfer}
 )
 
@@ -44,6 +48,20 @@ func (s *AgentSuite) asksForBoth(said, lines []string, answer string, runner *st
 	// The agent handles the result a moment after it reports it.
 	time.Sleep(50 * time.Millisecond)
 	close(written)
+}
+
+// quickAndSlow answers a quick call at once with quick, and the parcel call after wait with slow.
+func quickAndSlow(quick, slow string, wait time.Duration) *stubToolRunner {
+	return &stubToolRunner{run: func(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
+		if call.Name != slowParcel.Name {
+			return llm.TextParts(quick), nil
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		return llm.TextParts(slow), nil
+	}}
 }
 
 // heard returns what the voice was asked to say, in order.
@@ -114,32 +132,19 @@ func (s *AgentSuite) TestACallerToldToWaitStillHearsAboutATransferBesideAQuickTo
 func (s *AgentSuite) TestACallerHearsThatASlowToolRunsAfterAQuickOneCameBack() {
 	s.onFakeClock(func() {
 		lines := []string{"Checking both for you.", "The parcel takes a little longer.", "Almost there with the parcel."}
-		runner := &stubToolRunner{run: func(_ context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
-			if call.Name == slowParcel.Name {
-				time.Sleep(40 * time.Second)
-				return llm.TextParts("the parcel is in Utrecht"), nil
-			}
-			return llm.TextParts(orderShips), nil
-		}}
-		s.asksForBoth([]string{}, lines, "It is in Utrecht.", runner, quickLookup, slowParcel)
+		s.asksForBoth([]string{}, lines, "It is in Utrecht.", quickAndSlow(orderShips, parcelInUtrecht, 40*time.Second), quickLookup, slowParcel)
 
 		time.Sleep(40 * time.Second)
 
 		s.eventually(func() bool { return s.spokenText("It is in Utrecht.") }, "the answer never came")
 		s.Equal(append(lines[:3:3], "It is in Utrecht."), s.heard())
-		s.Equal([]string{orderShips, "the parcel is in Utrecht"}, s.lastAsked())
+		s.Equal([]string{orderShips, parcelInUtrecht}, s.lastAsked())
 	})
 }
 
 func (s *AgentSuite) TestWordsASlowToolAsksToSayAreSaidAfterAQuickOneCameBack() {
 	s.onFakeClock(func() {
-		runner := &stubToolRunner{run: func(_ context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
-			if call.Name == slowParcel.Name {
-				time.Sleep(8 * time.Second)
-			}
-			return llm.TextParts(orderShips), nil
-		}}
-		s.asksForBoth([]string{}, []string{"Checking both for you."}, "Both are fine.", runner, quickLookup, slowParcel)
+		s.asksForBoth([]string{}, []string{"Checking both for you."}, "Both are fine.", quickAndSlow(orderShips, parcelInUtrecht, 8*time.Second), quickLookup, slowParcel)
 
 		s.agent.ToolUpdate(slowParcel.ID, "The courier is on the phone.", true, nil)
 		time.Sleep(5 * time.Second)
@@ -178,7 +183,7 @@ func (s *AgentSuite) TestACallerWhoSpeaksDuringATransferBesideAQuickToolIsAnswer
 func (s *AgentSuite) TestAnAgentOnItsWayOutSaysNothingOfAWaitBesideAQuickTool() {
 	for name, leaving := range map[string]llm.ToolCall{
 		"cold transfer": toSupport,
-		"end of a call": {ID: "bye", Name: toolEndCall, Arguments: `{}`},
+		"end of a call": sayBye,
 	} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
@@ -204,5 +209,40 @@ func (s *AgentSuite) TestALineIsNotSaidOverAReplyThatCanStart() {
 		s.agent.sayComposed(alice, "Still at it.", updatePurpose, time.Now())
 
 		s.Equal([]string{"I will try both."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAnAgentThatHandedACallOverSaysNothingOfASlowToolBesideAQuickOne() {
+	s.onFakeClock(func() {
+		s.asksForBoth([]string{"I am putting you through."}, []string{"This takes a moment."}, "Done.", quickAndSlow(orderShips, parcelInUtrecht, 40*time.Second), quickLookup, slowParcel, toSupport)
+
+		time.Sleep(30 * time.Second)
+
+		s.Len(transferredIn(s.reported()), 1)
+		s.Equal([]string{"I am putting you through."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAnAgentThatSaidGoodbyeSaysNothingOfASlowToolBesideAQuickOne() {
+	s.onFakeClock(func() {
+		s.asksForBoth([]string{"Goodbye then."}, []string{"This takes a moment."}, "Done.", quickAndSlow(orderShips, parcelInUtrecht, 40*time.Second), quickLookup, slowParcel, sayBye)
+
+		time.Sleep(30 * time.Second)
+
+		s.Equal([]string{"Goodbye then."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestACallerHearsThatAWarmTransferRingsBesideAQuickAndASlowTool() {
+	s.onFakeClock(func() {
+		lines := []string{"Calling Sales and checking your parcel.", "Still ringing.", "No answer so far."}
+		s.asksForBoth([]string{}, lines, "They are not there today.", quickAndSlow(orderShips, parcelInUtrecht, 30*time.Second), quickLookup, slowParcel, toSales)
+
+		s.nobodyAnswers()
+
+		heard := s.heard()
+		s.Subset(heard, lines)
+		s.Equal("They are not there today.", heard[len(heard)-1])
+		s.Equal([]string{orderShips, parcelInUtrecht, nobodyAnswered}, s.lastAsked())
 	})
 }
