@@ -175,9 +175,12 @@ const ErrorCancelled = errcode.Cancelled
 const ErrorRefused = errcode.Refused
 
 // measured is the SQL condition that a request says something about its provider, neither
-// cancelled nor refused, on the request row the prefix names.
+// cancelled, refused, nor a hedge's silent loser, on the request row the prefix names. The
+// caller of a hedge's loser was served by the other attempt, so the rollups count the loser as
+// a request and for what it cost, and leave it out of errors, uptime and latency.
 func measured(prefix string) string {
-	return "COALESCE(" + prefix + "error_code, '') NOT IN ('" + ErrorCancelled + "', '" + ErrorRefused + "')"
+	return "COALESCE(" + prefix + "error_code, '') NOT IN ('" + ErrorCancelled + "', '" + ErrorRefused + "')" +
+		" AND COALESCE(" + prefix + "attributes->>'" + HedgeLostAttribute + "', '') <> 'true'"
 }
 
 // requestsPrimaryKey is named for the table's first name: the table was renamed and its key
@@ -257,7 +260,8 @@ const VendorCostAttribute = "vendor_cost_micros"
 
 // HedgeLostAttribute is "true" on the row of the first of two hedged requests, still silent
 // when the other answered. Its error code is a timeout, for its provider's health, but the
-// caller was served by the other, so its agent log row is no error (requestLogEntry).
+// caller was served by the other, so its agent log row is no error (requestLogEntry), and
+// neither is its row in the stats (measured).
 const HedgeLostAttribute = "hedge_lost"
 
 // VendorCostModel is, for one model, how far the cost the price list gave each row is from what
