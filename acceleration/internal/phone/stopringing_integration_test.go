@@ -154,7 +154,7 @@ func (s *MeteringSuite) TestAHangUpOutlivesItsSessionButNotForLong() {
 	s.service.hangingUp.Wait()
 
 	s.NotNil(s.legCalled(leg).EndedAt)
-	s.Positive(left)
+	s.Greater(left, 4*time.Second, "Twilio can need two requests")
 	s.LessOrEqual(left, 5*time.Second)
 }
 

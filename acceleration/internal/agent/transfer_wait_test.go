@@ -683,6 +683,22 @@ func (s *AgentSuite) TestAWarmTransferInterruptedBeforeItsDialDialsNobody() {
 	})
 }
 
+func (s *AgentSuite) TestAColdTransferInterruptedBeforeItsDialStillDials() {
+	s.onFakeClock(func() {
+		s.onACall()
+		s.offerDestinations(Destination{Name: "Support", Number: supportNumber})
+		s.join(true)
+		interrupted, cancel := context.WithCancel(s.ctx)
+		cancel()
+
+		_, left, err := s.agent.transfer(interrupted, llm.ToolCall{ID: "call-1", Name: "transfer", Arguments: coldTransfer})
+
+		s.NoError(err)
+		s.True(left)
+		s.Equal([]string{supportNumber}, s.line.attempted())
+	})
+}
+
 func (s *AgentSuite) TestAColdTransferInterruptedAsItIsDialledStillHandsOver() {
 	s.onFakeClock(func() {
 		s.onACall()
