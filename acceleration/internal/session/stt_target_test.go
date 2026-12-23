@@ -91,17 +91,17 @@ func (s *SessionSuite) TestAVoiceSessionPinnedToABatchTranscriberIsRefusedBefore
 	s.Empty(s.edges, "no call was joined")
 }
 
-func (s *SessionSuite) TestCheckSpeechRefusesATranscriberThatCouldNeverStart() {
+func (s *SessionSuite) TestCheckVoiceModelsRefusesATranscriberThatCouldNeverStart() {
 	s.hearsRecordings = true
 	s.manages()
 
-	s.Error(s.manager.CheckSpeech(voiceOn(madeUpSTT)), "a model that does not exist")
-	s.Error(s.manager.CheckSpeech(voiceOn(recordingSTT)), "a model that serves recordings only")
-	s.NoError(s.manager.CheckSpeech(voiceOn("stub/stub-model")), "a live model")
-	s.NoError(s.manager.CheckSpeech(voiceOn("")), "the router picks")
+	s.Error(s.manager.CheckVoiceModels(voiceOn(madeUpSTT)), "a model that does not exist")
+	s.Error(s.manager.CheckVoiceModels(voiceOn(recordingSTT)), "a model that serves recordings only")
+	s.NoError(s.manager.CheckVoiceModels(voiceOn("stub/stub-model")), "a live model")
+	s.NoError(s.manager.CheckVoiceModels(voiceOn("")), "the router picks")
 }
 
-func (s *SessionSuite) TestCheckSpeechPassesASpecThatOpensNoTranscriber() {
+func (s *SessionSuite) TestCheckVoiceModelsPassesASpecThatOpensNoTranscriber() {
 	s.hearsRecordings = true
 	s.manages()
 	native := voiceOn(madeUpSTT)
@@ -110,7 +110,7 @@ func (s *SessionSuite) TestCheckSpeechPassesASpecThatOpensNoTranscriber() {
 	for _, target := range []string{madeUpSTT, recordingSTT} {
 		written := voiceOn(target)
 		written.Text = true
-		s.NoError(s.manager.CheckSpeech(written), "in writing: %s", target)
+		s.NoError(s.manager.CheckVoiceModels(written), "in writing: %s", target)
 	}
-	s.NoError(s.manager.CheckSpeech(native), "speech to speech")
+	s.NoError(s.manager.CheckVoiceModels(native), "speech to speech")
 }

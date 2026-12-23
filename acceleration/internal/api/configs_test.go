@@ -1556,7 +1556,7 @@ func (s *ConfigsSuite) TestADeploymentWithoutATranscriberRouterRefusesNoConfig()
 		Models: store.AgentModels{STT: "batch/" + batchModel, TTS: madeUpTTS}}
 
 	for name, server := range map[string]*Server{"no streams": {}, "no stt or tts router": {streams: &Streams{}}} {
-		s.NoError(server.speechComplaint(config, store.AgentConfig{}), name)
+		s.NoError(server.voiceModelComplaint(config, store.AgentConfig{}), name)
 	}
 }
 

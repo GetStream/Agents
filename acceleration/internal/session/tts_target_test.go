@@ -88,28 +88,28 @@ func (s *SessionSuite) TestAVoiceSessionThatSetsNoTTSIsRefusedBeforeItJoinsWhenT
 	s.Empty(s.edges, "no call was joined")
 }
 
-func (s *SessionSuite) TestCheckSpeechRefusesAVoiceThatDoesNotExist() {
+func (s *SessionSuite) TestCheckVoiceModelsRefusesAVoiceThatDoesNotExist() {
 	s.manages()
 
-	s.Equal(agent.ModelTTS, refusedModel(s.manager.CheckSpeech(speakingOn(madeUpTTS))), "a model that does not exist")
-	s.NoError(s.manager.CheckSpeech(speakingOn("stub/stub-model")), "a model the router has")
-	s.NoError(s.manager.CheckSpeech(speakingOn("")), "the router picks")
+	s.Equal(agent.ModelTTS, refusedModel(s.manager.CheckVoiceModels(speakingOn(madeUpTTS))), "a model that does not exist")
+	s.NoError(s.manager.CheckVoiceModels(speakingOn("stub/stub-model")), "a model the router has")
+	s.NoError(s.manager.CheckVoiceModels(speakingOn("")), "the router picks")
 }
 
-func (s *SessionSuite) TestCheckSpeechPassesASpecThatOpensNoVoice() {
+func (s *SessionSuite) TestCheckVoiceModelsPassesASpecThatOpensNoVoice() {
 	s.manages()
 	written := speakingOn(madeUpTTS)
 	written.Text = true
 	native := speakingOn(madeUpTTS)
 	native.STSTarget = "en-low-latency"
 
-	s.NoError(s.manager.CheckSpeech(written), "in writing")
-	s.NoError(s.manager.CheckSpeech(native), "speech to speech")
+	s.NoError(s.manager.CheckVoiceModels(written), "in writing")
+	s.NoError(s.manager.CheckVoiceModels(native), "speech to speech")
 }
 
-func (s *SessionSuite) TestCheckSpeechLeavesTheVoiceToCreateOnADeploymentWithNoTTSRouter() {
+func (s *SessionSuite) TestCheckVoiceModelsLeavesTheVoiceToCreateOnADeploymentWithNoTTSRouter() {
 	s.manages()
 	s.manager.options.TTS = nil
 
-	s.NoError(s.manager.CheckSpeech(speakingOn(madeUpTTS)))
+	s.NoError(s.manager.CheckVoiceModels(speakingOn(madeUpTTS)))
 }

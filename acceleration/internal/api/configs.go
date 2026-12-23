@@ -226,7 +226,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure := s.speechComplaint(config, store.AgentConfig{}); failure != nil {
+	if failure := s.voiceModelComplaint(config, store.AgentConfig{}); failure != nil {
 		return nil, failure
 	}
 	if message, ok := s.llmFallbacksComplaint(config, nil); !ok {
@@ -432,7 +432,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if failure := s.speechComplaint(config, existing); failure != nil {
+	if failure := s.voiceModelComplaint(config, existing); failure != nil {
 		return nil, failure
 	}
 	if message, ok := s.llmFallbacksComplaint(config, existing.Models.LLMFallbacks); !ok {
@@ -790,16 +790,16 @@ func storeFailure(err error, taken APIError) error {
 	return err
 }
 
-// speechComplaint refuses a voice config whose stt or tts does not exist with a 400
+// voiceModelComplaint refuses a voice config whose stt or tts does not exist with a 400
 // `validation_failed`, and one whose stt can only be used for recordings with a 400
 // `invalid_request`. A config with an STS model, or a text config, opens neither and passes. `was`
 // is the config before this save: a model it already opened is not checked again, so a config
 // stored earlier stays editable.
-func (s *Server) speechComplaint(config, was store.AgentConfig) error {
-	if s.streams == nil || !opensSpeech(config) {
+func (s *Server) voiceModelComplaint(config, was store.AgentConfig) error {
+	if s.streams == nil || !opensVoice(config) {
 		return nil
 	}
-	opened := opensSpeech(was)
+	opened := opensVoice(was)
 	if s.streams.STT != nil && !(opened && config.Models.STT == was.Models.STT) {
 		if answer, refused := agentconfig.ModelRefusal(agent.CheckSTT(s.streams.STT, config.Models.STT), agent.ModelSTT, agentconfig.ModelOfRequest); refused {
 			return answer
@@ -816,16 +816,16 @@ func (s *Server) speechComplaint(config, was store.AgentConfig) error {
 	return nil
 }
 
-// opensSpeech reports whether the sessions of config hear through a transcriber and speak
+// opensVoice reports whether the sessions of config hear through a transcriber and speak
 // through a tts.
-func opensSpeech(config store.AgentConfig) bool {
+func opensVoice(config store.AgentConfig) bool {
 	return config.Models.STS == "" && config.Mode != store.AgentModeText
 }
 
 // llmFallbacksComplaint refuses a fallback this deployment could never route. llm alone is
 // left to the session, which refuses it on the first turn; a fallback that cannot route is
 // only skipped, so a typo would show once the model it backs had already failed. A list the
-// save leaves as it was is not asked about again, as speechComplaint leaves an stt or a tts.
+// save leaves as it was is not asked about again, as voiceModelComplaint leaves an stt or a tts.
 func (s *Server) llmFallbacksComplaint(config store.AgentConfig, was []string) (string, bool) {
 	if slices.Equal(config.Models.LLMFallbacks, was) {
 		return "", true
