@@ -178,7 +178,7 @@ const ErrorRefused = errcode.Refused
 // provider. It excludes a cancelled request, a refused request and the silent loser of a hedge.
 // The prefix selects the request row. The other attempt served the caller of a hedge's loser.
 // The rollups count the loser as a request and count its cost. The rollups do not count the
-// loser in errors, uptime or latency.
+// loser as an error or as downtime, and do not count its latency.
 func measured(prefix string) string {
 	return "COALESCE(" + prefix + "error_code, '') NOT IN ('" + ErrorCancelled + "', '" + ErrorRefused + "')" +
 		" AND COALESCE(" + prefix + "attributes->>'" + HedgeLostAttribute + "', '') <> 'true'"
