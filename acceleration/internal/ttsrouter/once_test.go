@@ -460,19 +460,19 @@ func (s *TTSRouterSuite) TestTextThatJoinedARefusedOneIsStillCharged() {
 	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}) }()
 	s.arrives(voice.gate.in)
 	voice.gate.mu.Lock()
-	voice.gate.hold, voice.gate.refuse = false, nil
+	voice.gate.refuse = nil
 	voice.gate.mu.Unlock()
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
 	close(voice.gate.release)
 	s.Require().Error(s.returned(sent))
-	s.Contains(slices.Collect(maps.Values(voice.gate.reserved)), int64(200), "4 characters stay reserved")
+	s.Contains(slices.Collect(maps.Values(voice.gate.held())), int64(200), "4 characters stay reserved")
 	voice.hears(provider, 4)
 
 	s.Equal([]string{"u1 5", "u1 4"}, voice.charges())
 }
 
 // The adapter counted 2 of the 5 characters of "hello" when it failed.
-func (s *TTSRouterSuite) TestAWholeSentenceIsChargedForItselfAfterOneThatFailed() {
+func (s *TTSRouterSuite) TestAWholeSentenceThatFailedIsChargedWhenItsIDIsHeard() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	provider.perSentence = true
 	voice := s.billedVoice(provider)
@@ -481,7 +481,7 @@ func (s *TTSRouterSuite) TestAWholeSentenceIsChargedForItselfAfterOneThatFailed(
 	voice.say("u1", "again")
 	voice.hears(provider, 5)
 
-	s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
+	s.Equal([]string{"u1 0", "u1 10"}, voice.charges())
 }
 
 // wholeSentenceStaysOpen: the final text "bye" is refused, and the voice is not told that the sentence of
@@ -514,7 +514,6 @@ func (s *TTSRouterSuite) TestAWholeSentenceStaysOpenWhenItsFinalTextIsRefusedFor
 	})
 }
 
-// This voice answers each sentence in a request of its own, so it never says a sentence that failed.
 func (s *TTSRouterSuite) TestAWholeSentenceThatFailsUnderAUsedIDIsNotCharged() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	provider.perSentence = true
@@ -720,7 +719,7 @@ func (s *TTSRouterSuite) TestAnUnpaidTextIsNotChargedWhenItsIDEndsInSilence() {
 	s.Equal([]string{"u1 0", "u1 3"}, voice.charges())
 }
 
-func (s *TTSRouterSuite) TestAFailureOfOneMoreIDIsChargedWhenTooManyAreUnpaid() {
+func (s *TTSRouterSuite) TestAFailureOfOneMoreTextIsChargedWhenTooManyAreUnpaid() {
 	provider := newStubTTS()
 	voice := s.billedVoice(provider)
 	ends := func(id string, complete tts.SynthesisComplete) {
@@ -738,14 +737,40 @@ func (s *TTSRouterSuite) TestAFailureOfOneMoreIDIsChargedWhenTooManyAreUnpaid() 
 		fails(fmt.Sprintf("u%d", i), 0)
 	}
 	fails("u257", 5)
-	fails("u256", 0)
-	fails("u1", 0)
+	fails("u256", 5)
+	fails("u1", 5)
 	for _, id := range []string{"u1", "u256"} {
 		voice.say(id, "bye")
 		ends(id, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 100})
-		want = append(want, id+" 13")
+		want = append(want, id+" 8")
 	}
 	fails("u258", 0)
+
+	s.Equal(want, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestAFailureIsChargedWhenTooManyTextsOfItsOwnIDAreUnpaid() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	want := slices.Repeat([]string{"u1 0"}, 256)
+	for range 257 {
+		voice.say("u1", "hello")
+		voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	}
+
+	s.Equal(append(want, "u1 5"), voice.charges())
+}
+
+func (s *TTSRouterSuite) TestEmptyUtterancesThatFailAreNotCountedAsUnpaidTexts() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	want := slices.Repeat([]string{"u1 0"}, 257)
+	for range 256 {
+		voice.say("u1", "")
+		voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	}
+	voice.say("u1", "hello")
+	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
 
 	s.Equal(want, voice.charges())
 }
@@ -846,7 +871,7 @@ func (s *TTSRouterSuite) TestATextIsSentWithAnUncheckedBalanceWhileTheFirstOneAf
 	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}) }()
 	s.arrives(voice.gate.in)
 	voice.gate.mu.Lock()
-	voice.gate.hold, voice.gate.refuse = false, errUnchecked
+	voice.gate.refuse = errUnchecked
 	voice.gate.mu.Unlock()
 
 	s.NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
@@ -1178,9 +1203,6 @@ func (s *TTSRouterSuite) TestTextThatJoinsATextRefusedByABargeInIsChargedWithThe
 	sent := make(chan error, 1)
 	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}) }()
 	s.arrives(voice.gate.in)
-	voice.gate.mu.Lock()
-	voice.gate.hold = false
-	voice.gate.mu.Unlock()
 	s.Require().NoError(voice.Interrupt())
 	close(voice.gate.release)
 	s.Require().ErrorIs(s.returned(sent), ErrInterrupted)

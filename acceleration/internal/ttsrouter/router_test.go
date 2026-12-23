@@ -1423,11 +1423,14 @@ func (s *TTSRouterSuite) TestCartesiaRecorderRefusesAnIdThatIsNotItsOwnAsTheCall
 }
 
 type blockingReserver struct {
-	mu       sync.Mutex
-	in       chan struct{}
-	release  chan struct{}
+	mu      sync.Mutex
+	in      chan struct{}
+	release chan struct{}
+	// hold makes the next reservation wait until the test closes release.
 	hold     bool
 	reserved map[uuid.UUID]int64
+	// expires is when each reservation runs out unless it is made again.
+	expires  map[uuid.UUID]time.Time
 	released []uuid.UUID
 	refuse   error
 }
@@ -1436,13 +1439,10 @@ func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admiss
 	return routing.Admission{}, nil
 }
 
-func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
+func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration) error {
 	r.mu.Lock()
-	if r.reserved == nil {
-		r.reserved = map[uuid.UUID]int64{}
-	}
-	r.reserved[usageID] = micros
 	hold, in, rel, refuse := r.hold, r.in, r.release, r.refuse
+	r.hold = false
 	r.mu.Unlock()
 	if hold {
 		select {
@@ -1451,7 +1451,29 @@ func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros in
 		}
 		<-rel
 	}
-	return refuse
+	if refuse != nil {
+		return refuse
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reserved == nil {
+		r.reserved, r.expires = map[uuid.UUID]int64{}, map[uuid.UUID]time.Time{}
+	}
+	r.reserved[usageID], r.expires[usageID] = micros, time.Now().Add(ttl)
+	return nil
+}
+
+// held is every reservation that has not run out.
+func (r *blockingReserver) held() map[uuid.UUID]int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := map[uuid.UUID]int64{}
+	for id, micros := range r.reserved {
+		if time.Now().Before(r.expires[id]) {
+			held[id] = micros
+		}
+	}
+	return held
 }
 
 func (r *blockingReserver) Release(usageID uuid.UUID) {

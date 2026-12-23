@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
@@ -68,7 +66,7 @@ func (v *billedVoice) billed() []store.Request {
 		rows = append(rows, row)
 		total += row.CostMicros
 		if row.CostMicros == 0 {
-			v.suite.NotContains(v.gate.reserved, row.UsageID)
+			v.suite.NotContains(v.gate.held(), row.UsageID)
 		}
 	}
 	lines := v.suite.synthesisLines(bytes.NewBufferString(logged))
@@ -219,9 +217,6 @@ func (s *TTSRouterSuite) textWhileSettling(provider *stubTTS, settle func(voice 
 	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}) }()
 	s.arrives(voice.gate.in)
 	settle(voice)
-	voice.gate.mu.Lock()
-	voice.gate.hold = false
-	voice.gate.mu.Unlock()
 	close(voice.gate.release)
 	select {
 	case err := <-sent:
@@ -266,7 +261,7 @@ func (s *TTSRouterSuite) TestTextReservedAsItsSentenceFailsIsASentenceOfItsOwn()
 			Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
 		voice.heard()
 	})
-	s.Len(voice.gate.reserved, 1, "only the new sentence is held")
+	s.Equal([]int64{150, 250}, voice.amounts(), "\"hello\" may still be heard")
 	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 3, AudioDurationMs: 300})
 
 	rows := voice.billed()
@@ -274,8 +269,8 @@ func (s *TTSRouterSuite) TestTextReservedAsItsSentenceFailsIsASentenceOfItsOwn()
 	s.free(rows[0], "u1", "read")
 	s.charged(rows[1], "u1", "", 8)
 	s.NotEqual(rows[0].UsageID, rows[1].UsageID)
-	s.Len(voice.gate.reserved, 1)
-	s.Contains(voice.gate.reserved, rows[1].UsageID)
+	voice.heldFor(rows)
+	s.Contains(voice.gate.held(), rows[1].UsageID)
 }
 
 func (s *TTSRouterSuite) TestTextReservedAsItsSentenceSettlesIsChargedOnce() {
@@ -312,10 +307,11 @@ func (s *TTSRouterSuite) TestNothingStaysReservedForTextRefusedAsItsSentenceSett
 		s.FailNow("the text was never refused")
 	}
 
+	s.Equal([]int64{250}, voice.amounts(), "\"hello\" may still be heard")
 	rows := voice.billed()
 	s.Require().Len(rows, 1)
 	s.free(rows[0], "u1", "read")
-	s.Empty(voice.gate.reserved)
+	voice.heldFor(rows)
 }
 
 func (s *TTSRouterSuite) TestTextRefusedForMoneyLeavesTheHoldOfWhatWasSent() {
@@ -326,8 +322,8 @@ func (s *TTSRouterSuite) TestTextRefusedForMoneyLeavesTheHoldOfWhatWasSent() {
 
 	s.ErrorIs(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}), voice.gate.refuse)
 
-	s.Require().Len(voice.gate.reserved, 1)
-	for _, held := range voice.gate.reserved {
+	s.Require().Len(voice.gate.held(), 1)
+	for _, held := range voice.gate.held() {
 		s.EqualValues(250, held)
 	}
 }
@@ -380,15 +376,16 @@ func (v *billedVoice) ends(provider *takingTTS, complete tts.SynthesisComplete) 
 	v.heard()
 }
 
-// heldFor checks that nothing is held for text that has no row.
+// heldFor checks that nothing is held for text that has no row. The session lets go of the rest just after
+// its last event.
 func (v *billedVoice) heldFor(rows []store.Request) {
-	var ids []uuid.UUID
-	for _, row := range rows {
-		ids = append(ids, row.UsageID)
-	}
-	for id := range v.gate.reserved {
-		v.suite.Contains(ids, id)
-	}
+	v.suite.Eventually(func() bool {
+		held := v.gate.held()
+		for _, row := range rows {
+			delete(held, row.UsageID)
+		}
+		return len(held) == 0
+	}, 5*time.Second, time.Millisecond, "text with no row is still reserved")
 }
 
 func (s *TTSRouterSuite) TestAnEmptyFinalTextIsNotASentenceOfItsOwn() {
@@ -475,8 +472,9 @@ func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldI
 		s.FailNow("the text was never refused")
 	}
 
+	s.Equal([]int64{250}, voice.amounts(), "\"hello\" may still be heard")
 	rows := voice.billed()
 	s.Require().Len(rows, 1)
 	s.free(rows[0], "u1", "read")
-	s.Empty(voice.gate.reserved)
+	voice.heldFor(rows)
 }
