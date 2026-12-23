@@ -23,8 +23,8 @@ var (
 	toSupport   = llm.ToolCall{ID: "handover", Name: "transfer", Arguments: coldTransfer}
 )
 
-// asksForBoth has alice ask for two things. The model answers with said and with both calls in one reply. Its
-// first line of lines is ready only after the quick call has a result, as on a real call.
+// asksForBoth has alice ask for two things, and the model answers with the words in said and both calls in one reply.
+// The model returns its lines only after the quick call has a result, as on a real call.
 func (s *AgentSuite) asksForBoth(said, lines []string, answer string, runner *stubToolRunner, calls ...llm.ToolCall) {
 	s.onACall()
 	s.runner = runner
@@ -45,7 +45,7 @@ func (s *AgentSuite) asksForBoth(said, lines []string, answer string, runner *st
 	s.speak(alice)
 	s.says(alice, "where is my order, and I need something else too")
 	s.eventually(func() bool { return len(toolsRanIn(s.reported())) > 0 }, "the quick call never came back")
-	// The agent handles the result a moment after it reports it.
+	// The agent reports a tool result a moment before the agent handles the result, so the test waits first.
 	time.Sleep(50 * time.Millisecond)
 	close(written)
 }
@@ -81,7 +81,7 @@ func (s *AgentSuite) lastAsked() []string {
 	var results []string
 	for _, message := range requests[len(requests)-1].Input {
 		if message.Role == llm.ToolResult {
-			// The agent adds a line on how to say a result.
+			// The agent appends a line on how to say a result, so keep only the first line.
 			result, _, _ := strings.Cut(message.Content, "\n")
 			results = append(results, result)
 		}

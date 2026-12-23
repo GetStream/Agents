@@ -5064,7 +5064,7 @@ func (a *Agent) Busy() bool {
 	return current.Delegating() || current.Pending() || owed
 }
 
-// ordinaryToolRunsLocked reports whether a tool runs that is not a transfer, a key press or end_call.
+// ordinaryToolRunsLocked reports whether a tool other than a transfer, a key press or end_call is running.
 func (a *Agent) ordinaryToolRunsLocked() bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
 		return !telephonyTool(name) && name != toolEndCall
