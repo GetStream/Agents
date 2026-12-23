@@ -20,13 +20,15 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// ErrSpendCheckUnavailable is billable work refused because what this router holds could not
-// be shared with the other routers for Settings.FlushMaxLag (FundedFlushMaxLag for an
-// organization with paid credit left): admitting more would let an organization spend on every
-// router at once unseen. Work that costs nothing is still admitted.
+// ErrSpendCheckUnavailable is billable work refused because it could not be checked against the
+// other routers' holds. Either what this router holds went unshared for Settings.FlushMaxLag
+// (FundedFlushMaxLag for an organization with paid credit left), or the shared Redis did not answer
+// a reservation of an organization with no paid credit within reserveTimeout. Admitting more would
+// let an organization spend on every router at once unseen. Work that costs nothing is still admitted.
 var ErrSpendCheckUnavailable = errors.New("the router cannot check the spend now: try again later")
 
-// errUnshared is the refusal of billable work while holds go unshared.
+// errUnshared is the refusal of billable work that could not be checked against the other
+// routers' holds.
 var errUnshared = uncheckedWith(ErrSpendCheckUnavailable, "the router cannot check the spend now: try again later")
 
 // holdPrefix starts the key of a subject's shared holds, in the same cluster slot as its
@@ -271,14 +273,17 @@ type flushing struct {
 	version uint64
 	keys    []string
 	desired []string
+	// done is closed once the pass that took it lands.
+	done chan struct{}
 }
 
 // flushPass writes every hold changed since the last flush to the shared Redis, one script call
 // per key pipelined in one round trip, and every HoldRefresh reads the keys in use that had
 // nothing to write. Each call answers what the other routers hold under the key, which is what
 // admission counts as theirs from then on. A failed flush keeps the holds to write again.
-// Admission then goes on from memory until they have waited FlushMaxLag, or FundedFlushMaxLag
-// for an organization with paid credit left.
+// Admission then goes on from memory until they have waited FlushMaxLag, or FundedFlushMaxLag for
+// an organization with paid credit left, except for a reservation of an organization with no paid
+// credit, which the shared Redis must check (reserve.go).
 func (m *money) flushPass(ctx context.Context) {
 	m.unfunded.sync(ctx)
 	now := time.Now()
@@ -342,7 +347,7 @@ func (m *money) flushPass(ctx context.Context) {
 	if firstErr != nil {
 		holdsFlushErrors.Inc()
 		if m.flushLogged.due(logEvery) {
-			m.enforcer.logger.Error("could not share holds with the other routers, admitting from memory",
+			m.enforcer.logger.Error("could not share holds with the other routers",
 				"keys", len(failed), "unflushed_for", m.unflushedFor(time.Now()).Round(time.Millisecond),
 				"max_lag", m.settings.FlushMaxLag, "funded_max_lag", m.settings.FundedFlushMaxLag, "error", firstErr)
 		}
@@ -369,7 +374,12 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 		return plan
 	}
 	taken := make(map[uuid.UUID]flushing, len(m.dirty))
+	done := make(chan struct{})
 	for id, d := range m.dirty {
+		// A hold the shared Redis is checking is written after the check answers.
+		if m.checking[id] > 0 {
+			continue
+		}
 		var h *hold
 		acct := m.accounts[d.key]
 		if acct != nil {
@@ -377,7 +387,7 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 		}
 		desired := m.shareOf(d.key, h, now)
 		field := id.String()
-		took := flushing{version: d.version}
+		took := flushing{version: d.version, done: done}
 		for key, value := range desired {
 			plan := planFor(key, slotOf(d.key, key))
 			plan.args = append(plan.args, field, value)
@@ -399,6 +409,12 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 			plan.args = append(plan.args, field, "")
 			plan.ids = append(plan.ids, id)
 			took.keys = append(took.keys, key)
+		}
+		if len(took.keys) > 0 {
+			if m.flushing == nil {
+				m.flushing = map[uuid.UUID]chan struct{}{}
+			}
+			m.flushing[id] = done
 		}
 		taken[id] = took
 	}
@@ -469,7 +485,10 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 	if m.shared == nil {
 		m.shared = map[uuid.UUID][]string{}
 	}
+	var done chan struct{}
 	for id, took := range taken {
+		done = took.done
+		delete(m.flushing, id)
 		written := true
 		for _, key := range took.keys {
 			if failed[key] {
@@ -480,9 +499,7 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 		if !written {
 			// Some keys may have taken it: each is let go of when it no longer should.
 			for _, key := range took.desired {
-				if !slices.Contains(m.shared[id], key) {
-					m.shared[id] = append(m.shared[id], key)
-				}
+				m.mayHold(id, key)
 			}
 			continue
 		}
@@ -496,11 +513,25 @@ func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushin
 			delete(m.dirty, id)
 		}
 	}
+	if done != nil {
+		close(done)
+	}
 	m.unflushedSince = time.Time{}
 	for _, d := range m.dirty {
 		if m.unflushedSince.IsZero() || d.since.Before(m.unflushedSince) {
 			m.unflushedSince = d.since
 		}
+	}
+}
+
+// mayHold notes, under m.mu, that key may hold this router's field for id, so a flush lets go of
+// it once the hold no longer should be there.
+func (m *money) mayHold(id uuid.UUID, key string) {
+	if m.shared == nil {
+		m.shared = map[uuid.UUID][]string{}
+	}
+	if !slices.Contains(m.shared[id], key) {
+		m.shared[id] = append(m.shared[id], key)
 	}
 }
 
