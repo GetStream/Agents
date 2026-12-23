@@ -421,21 +421,22 @@ func (s *StoreSuite) TestConnectorToolPinQueryBudgets() {
 	}), "Reapprove, three tools")
 }
 
-// definitionOf is a definition of search with its own description, at digestOf(c).
+// definitionOf returns a definition of the tool search, with the digest digestOf(c) and a
+// description that names c.
 func definitionOf(c string) PinnedDefinition {
 	return PinnedDefinition{SchemaDigest: digestOf(c), Description: "Searches the issues, version " + c + ".",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}}
 }
 
-// kept is the definition connection's pin of tool kept for the grant that began at connectedAt.
+// kept returns the definition that the pin of tool kept for the grant that began at connectedAt.
 func (s *StoreSuite) kept(connectionID string, connectedAt *time.Time, tool string) (PinnedDefinition, bool) {
 	pins, err := s.store.ConnectorToolPins.SelectPins(s.ctx, connectionID, connectedAt)
 	s.Require().NoError(err)
 	return pins[tool].KeptDefinition()
 }
 
-// TestAPinKeepsTheDefinitionItWasPinnedAt: a pin of a later grant replaces the definition with its
-// own, as it replaces the digest.
+// TestAPinKeepsTheDefinitionItWasPinnedAt: a pin of a later grant replaces the definition and the
+// digest.
 func (s *StoreSuite) TestAPinKeepsTheDefinitionItWasPinnedAt() {
 	connection := s.connection("acme-app", userOwned("alice"))
 	before := time.Now().UTC().Truncate(time.Microsecond)
@@ -454,8 +455,8 @@ func (s *StoreSuite) TestAPinKeepsTheDefinitionItWasPinnedAt() {
 	s.Equal(definitionOf("b"), again)
 }
 
-// TestAReapprovalKeepsTheDefinitionOfTheToolListedNow: the audit row keeps its shape, with the
-// digests alone.
+// TestAReapprovalKeepsTheDefinitionOfTheToolListedNow: the audit row still records only the
+// digests.
 func (s *StoreSuite) TestAReapprovalKeepsTheDefinitionOfTheToolListedNow() {
 	connection := s.consented(s.connection("acme-app", userOwned("alice")))
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
@@ -483,9 +484,9 @@ func (s *StoreSuite) TestAReapprovalKeepsTheDefinitionOfTheToolListedNow() {
 		{"name": "search", "schema_digest": "`+digestOf("b")+`", "previous_schema_digest": "`+digestOf("a")+`"}]`, tools)
 }
 
-// TestAPinAnEarlierReleaseWroteKeepsNoDefinition: a router of the release before inserts a pin with
-// no definition, and a re-approval of that release moves the digest of a pin without its
-// definition. Neither definition is the pin's.
+// TestAPinAnEarlierReleaseWroteKeepsNoDefinition: a router of an earlier release writes a pin with
+// no definition, or changes the digest of a pin and leaves its definition. In both cases the pin
+// has no definition to show.
 func (s *StoreSuite) TestAPinAnEarlierReleaseWroteKeepsNoDefinition() {
 	connection := s.consented(s.connection("acme-app", userOwned("alice")))
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, map[string]PinnedDefinition{"search": definitionOf("a")})
@@ -573,4 +574,22 @@ func (s *StoreSuite) TestATakenToolEditOfAPinThatMovedWritesNothing() {
 	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
 	s.Require().NoError(err)
 	s.Empty(events)
+}
+
+// TestSelectReadsNoDefinition: a session opens with Select on every start, and a definition can be
+// large, so Select must not read it. A definition that cannot be decoded makes a read of it fail.
+func (s *StoreSuite) TestSelectReadsNoDefinition() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		map[string]PinnedDefinition{"search": definitionOf("a"), "fetch": definitionOf("a")})
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, `UPDATE connector_tool_pins SET definition = '"not a definition"' WHERE connection_id = ?`, connection.ID)
+	s.Require().NoError(err)
+
+	digests, err := s.store.ConnectorToolPins.Select(s.ctx, connection.ID, connection.ConnectedAt)
+	_, pinsErr := s.store.ConnectorToolPins.SelectPins(s.ctx, connection.ID, connection.ConnectedAt)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"search": digestOf("a"), "fetch": digestOf("a")}, digests)
+	s.Error(pinsErr, "the definition is read by SelectPins")
 }

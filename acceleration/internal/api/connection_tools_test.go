@@ -487,7 +487,7 @@ func (s *ConnectionToolsSuite) TestValidateShowsWhatACustomServerSaysBesideItsTo
 
 	s.Equal(validationConnected, string(validation.Status), "nothing is pinned yet")
 	s.Require().NotNil(tools.Instructions)
-	s.Equal("Quote ticket ids whole.", tools.Instructions.Text)
+	s.Equal(instructionsToQuoteIDs, tools.Instructions.Text)
 	s.Len(tools.Instructions.Digest, 64)
 	var names []string
 	for _, tool := range tools.Tools {
@@ -502,7 +502,7 @@ func (s *ConnectionToolsSuite) TestValidateShowsWhatACustomServerSaysBesideItsTo
 // says now is not reported, and one that differs is.
 func (s *ConnectionToolsSuite) TestInstructionsPinnedAsTheServerSaysThemNowAreNoChange() {
 	id := s.connected(bearer.Name)
-	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.provider.InstructMCP(instructionsToQuoteIDs)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	s.validate(id)
 	var tools ConnectionTools
@@ -523,7 +523,7 @@ func (s *ConnectionToolsSuite) TestInstructionsPinnedAsTheServerSaysThemNowAreNo
 func (s *ConnectionToolsSuite) TestABuiltInConnectionShowsNoInstructions() {
 	id := s.connectionTo(s.builtin(bearer.Name, 1, ""))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
-	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.provider.InstructMCP(instructionsToQuoteIDs)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	s.pin(id, map[string]string{core.InstructionsPin: pinnedBefore})
 

@@ -163,8 +163,8 @@ type ConnectionValidation struct {
 	Code               string                        `json:"code,omitempty" doc:"The code for a status other than connected. With needs_scopes, the code is connector_scope_required. With needs_reapproval, the code is connector_tool_schema_changed. With needs_reauthorization, the code is connector_credential_rejected for a bearer, api_key or none connection: save the credentials again with PUT .../credentials."`
 	MissingScopes      []string                      `json:"missing_scopes,omitempty" doc:"The scopes that the checked tools need and that the grant does not have, sorted. Only with needs_scopes."`
 	ChangedTools       []string                      `json:"changed_tools,omitempty" doc:"The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions."`
-	ToolChanges        []ConnectionToolChange        `json:"tool_changes,omitempty" doc:"The pinned and the listed version of each tool in changed_tools, sorted by name. The server instructions are in instructions_change. It is present only with needs_reapproval. It is not in last_validation."`
-	InstructionsChange *ConnectionInstructionsChange `json:"instructions_change,omitempty" doc:"The pinned and the listed instructions, if changed_tools has (instructions). It is not in last_validation."`
+	ToolChanges        []ConnectionToolChange        `json:"tool_changes,omitempty" doc:"The pinned version and the listed version of each tool in changed_tools, sorted by name. The server instructions are not in this list: they are in instructions_change. This field is present only with needs_reapproval. It is not in last_validation. The digest of a tool of an HTTP source also covers its method, path, read_only, accepted and flags, which this answer does not show. If the two versions show the same description and input schema but different digests, the change is in one of those."`
+	InstructionsChange *ConnectionInstructionsChange `json:"instructions_change,omitempty" doc:"The pinned version and the listed version of the server instructions. This field is present only if changed_tools has the name (instructions). It is not in last_validation."`
 	Error              string                        `json:"error,omitempty" doc:"The reason for a status other than connected, for a person to read."`
 	ToolsDigest        string                        `json:"tools_digest,omitempty" doc:"The digest of the tool list in GET .../tools. It is absent if the validate did not list the tools."`
 	CheckedAt          *time.Time                    `json:"checked_at,omitempty" doc:"The time when the router listed the tools. It is absent if the validate did not list the tools."`
@@ -189,7 +189,7 @@ type ConnectionToolChange struct {
 // ConnectionToolVersion is one version of a tool.
 type ConnectionToolVersion struct {
 	Description  *string        `json:"description,omitempty" doc:"The description of the tool. It is absent in pinned if the router did not keep the old text of the tool."`
-	InputSchema  map[string]any `json:"input_schema,omitempty" doc:"The JSON Schema of the arguments. It is absent in pinned if the router did not keep the old text of the tool."`
+	InputSchema  map[string]any `json:"input_schema,omitempty" doc:"The JSON Schema of the arguments. It is absent if the tool has no input schema, and in pinned if the router did not keep the old text of the tool."`
 	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition."`
 }
 
@@ -895,8 +895,8 @@ func takenTools(changed []string, specs []core.ToolSpec, pins map[string]store.C
 	return tools
 }
 
-// toolChanges is the pinned and the listed version of each changed tool, in the order of changed,
-// and of the instructions when changed names them.
+// toolChanges returns the pinned and the listed version of each tool in changed, in that order. It
+// returns the instructions separately, if changed has the name (instructions).
 func toolChanges(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) ([]ConnectionToolChange, *ConnectionInstructionsChange) {
 	listed := specsByName(specs)
 	var tools []ConnectionToolChange

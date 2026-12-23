@@ -19,79 +19,123 @@ import (
 // baseToolsDigest is the tools_digest of the fake's two tools, as base answers it.
 const baseToolsDigest = "32500f3fae086f0dc7a845b2474495444f39ba84bb098425255d4702422c6a84"
 
-// TestAValidateShowsThePinnedAndTheListedVersionOfEachChangedTool: echo's pin kept the version it
-// was pinned at. fail's pin was moved by a router of an earlier release, which writes only the
-// digest, so its old definition no longer belongs to it and only its digest is shown.
+// instructionsToQuoteIDs is what the fake server says in its instructions in these tests.
+const instructionsToQuoteIDs = "Quote ticket ids whole."
+
+// The digests that echo and fail are pinned at in these tests.
+const (
+	pinnedEchoDigest = "pinned-echo"
+	pinnedFailDigest = "pinned-fail"
+)
+
+// TestAValidateShowsThePinnedAndTheListedVersionOfEachChangedTool: the pins of echo and fail kept
+// the definitions they were pinned at, so both are shown next to the version listed now.
 func (s *ConnectionToolsSuite) TestAValidateShowsThePinnedAndTheListedVersionOfEachChangedTool() {
 	id := s.connected(bearer.Name)
 	s.validate(id)
 	echo, fail := s.listedTool(id, "echo"), s.listedTool(id, "fail")
-	oldSchema := map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
-		"echo": {SchemaDigest: "pinned-echo", Description: "Repeats the text.", InputSchema: oldSchema},
-		"fail": {SchemaDigest: "pinned-fail", Description: "Fails on purpose.", InputSchema: oldSchema},
-	})
-	s.Require().NoError(err)
-	_, err = s.store.GlobalDB().NewUpdate().Table("connector_tool_pins").Set("schema_digest = ?", "moved-by-an-old-router").
-		Where("connection_id = ? AND tool_name = ?", id, "fail").Exec(context.Background())
-	s.Require().NoError(err)
+	pinned := s.pinDefinitions(id)
 
 	answer := s.validateAnswer(id)
 
 	s.Equal([]any{
 		map[string]any{"name": "echo",
-			"pinned": map[string]any{"description": "Repeats the text.", "input_schema": oldSchema, "schema_digest": "pinned-echo"},
+			"pinned": shown(pinned["echo"]),
 			"listed": map[string]any{"description": echo.Description, "input_schema": echo.InputSchema, "schema_digest": echo.SchemaDigest}},
 		map[string]any{"name": "fail",
-			"pinned": map[string]any{"schema_digest": "moved-by-an-old-router"},
+			"pinned": shown(pinned["fail"]),
 			"listed": map[string]any{"description": fail.Description, "input_schema": fail.InputSchema, "schema_digest": fail.SchemaDigest}},
 	}, answer["tool_changes"])
 	s.NotContains(answer, "instructions_change")
 	s.Equal([]any{"echo", "fail"}, answer["changed_tools"])
 }
 
-// TestAPinStoredBeforePinsKeptDefinitionsShowsOnlyItsDigest: a pin with no definition is one a
-// router wrote before this release. An empty description is shown as kept, since a tool may have
-// none.
-func (s *ConnectionToolsSuite) TestAPinStoredBeforePinsKeptDefinitionsShowsOnlyItsDigest() {
+// TestAValidateShowsOnlyTheDigestOfAPinAnEarlierReleaseMoved: a router of an earlier release changed
+// the digest of fail's pin and left its definition, so only the digest is shown for fail. echo's
+// pin is as it was written, and is shown with its definition.
+func (s *ConnectionToolsSuite) TestAValidateShowsOnlyTheDigestOfAPinAnEarlierReleaseMoved() {
 	id := s.connected(bearer.Name)
 	s.validate(id)
-	s.pinKeepingNothing(id, map[string]string{"echo": "pinned-echo"})
-	s.pin(id, map[string]string{"fail": "pinned-fail"})
+	pinned := s.pinDefinitions(id)
+	_, err := s.store.GlobalDB().NewUpdate().Table("connector_tool_pins").Set("schema_digest = ?", "moved-by-an-old-router").
+		Where("connection_id = ? AND tool_name = ?", id, "fail").Exec(context.Background())
+	s.Require().NoError(err)
 
 	changes := s.validateAnswer(id)["tool_changes"].([]any)
 
 	s.Require().Len(changes, 2)
-	s.Equal(map[string]any{"schema_digest": "pinned-echo"}, changes[0].(map[string]any)["pinned"])
-	s.Equal(map[string]any{"description": "", "schema_digest": "pinned-fail"}, changes[1].(map[string]any)["pinned"])
+	s.Equal(shown(pinned["echo"]), changes[0].(map[string]any)["pinned"])
+	s.Equal(map[string]any{"schema_digest": "moved-by-an-old-router"}, changes[1].(map[string]any)["pinned"])
 }
 
-// TestAValidateShowsThePinnedAndTheListedInstructions: the instructions are not a tool, so they
-// are not in tool_changes. A pin that kept no text shows only its digest.
+// TestAPinStoredBeforePinsKeptDefinitionsShowsOnlyItsDigest: a router of an earlier release wrote
+// the pins of echo and fail with no definition, so only their digests are shown.
+func (s *ConnectionToolsSuite) TestAPinStoredBeforePinsKeptDefinitionsShowsOnlyItsDigest() {
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	s.pinKeepingNothing(id, map[string]string{"echo": pinnedEchoDigest, "fail": pinnedFailDigest})
+
+	changes := s.validateAnswer(id)["tool_changes"].([]any)
+
+	s.Require().Len(changes, 2)
+	s.Equal(map[string]any{"schema_digest": pinnedEchoDigest}, changes[0].(map[string]any)["pinned"])
+	s.Equal(map[string]any{"schema_digest": pinnedFailDigest}, changes[1].(map[string]any)["pinned"])
+}
+
+// TestAPinWhoseKeptDescriptionIsEmptyShowsItEmpty: a tool may have no description, which is not the
+// same as a pin that kept none.
+func (s *ConnectionToolsSuite) TestAPinWhoseKeptDescriptionIsEmptyShowsItEmpty() {
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	s.pin(id, map[string]string{"echo": pinnedEchoDigest, "fail": pinnedFailDigest})
+
+	changes := s.validateAnswer(id)["tool_changes"].([]any)
+
+	s.Require().Len(changes, 2)
+	s.Equal(map[string]any{"description": "", "schema_digest": pinnedEchoDigest}, changes[0].(map[string]any)["pinned"])
+	s.Equal(map[string]any{"description": "", "schema_digest": pinnedFailDigest}, changes[1].(map[string]any)["pinned"])
+}
+
+// TestAValidateShowsThePinnedAndTheListedInstructions: the instructions are not a tool, so they are
+// not in tool_changes.
 func (s *ConnectionToolsSuite) TestAValidateShowsThePinnedAndTheListedInstructions() {
-	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.provider.InstructMCP(instructionsToQuoteIDs)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
-	kept, lost := s.connected(bearer.Name), s.connected(bearer.Name)
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), kept, s.connectedAt(kept), map[string]store.PinnedDefinition{
+	id := s.connected(bearer.Name)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
 		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest("Dates are UTC."), Description: "Dates are UTC."},
 	})
 	s.Require().NoError(err)
-	s.pinKeepingNothing(lost, map[string]string{core.InstructionsPin: pinnedBefore})
 
-	keptAnswer, lostAnswer := s.validateAnswer(kept), s.validateAnswer(lost)
+	answer := s.validateAnswer(id)
 
-	listed := map[string]any{"text": "Quote ticket ids whole.", "digest": core.InstructionsDigest("Quote ticket ids whole.")}
-	s.Equal(map[string]any{"pinned": map[string]any{"text": "Dates are UTC.", "digest": core.InstructionsDigest("Dates are UTC.")},
-		"listed": listed}, keptAnswer["instructions_change"])
-	s.Equal(map[string]any{"pinned": map[string]any{"digest": pinnedBefore}, "listed": listed}, lostAnswer["instructions_change"])
-	s.NotContains(keptAnswer, "tool_changes")
-	s.Equal([]any{core.InstructionsPin}, keptAnswer["changed_tools"])
+	s.Equal(map[string]any{
+		"pinned": map[string]any{"text": "Dates are UTC.", "digest": core.InstructionsDigest("Dates are UTC.")},
+		"listed": map[string]any{"text": instructionsToQuoteIDs, "digest": core.InstructionsDigest(instructionsToQuoteIDs)}},
+		answer["instructions_change"])
+	s.NotContains(answer, "tool_changes")
+	s.Equal([]any{core.InstructionsPin}, answer["changed_tools"])
 }
 
-// TestEveryOtherValidateAnswerIsAsOnBase is the control: the expected bodies are those base
-// c35a6468f answers (probe: the same three connections on base, 2026-12-23), with the connection
-// id and the times taken out. A needs_reapproval answer only gains tool_changes or
-// instructions_change.
+// TestAValidateShowsOnlyTheDigestOfInstructionsPinnedWithoutText: a router of an earlier release
+// pinned the instructions with no text.
+func (s *ConnectionToolsSuite) TestAValidateShowsOnlyTheDigestOfInstructionsPinnedWithoutText() {
+	s.provider.InstructMCP(instructionsToQuoteIDs)
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	id := s.connected(bearer.Name)
+	s.pinKeepingNothing(id, map[string]string{core.InstructionsPin: pinnedBefore})
+
+	answer := s.validateAnswer(id)
+
+	s.Equal(map[string]any{
+		"pinned": map[string]any{"digest": pinnedBefore},
+		"listed": map[string]any{"text": instructionsToQuoteIDs, "digest": core.InstructionsDigest(instructionsToQuoteIDs)}},
+		answer["instructions_change"])
+}
+
+// TestEveryOtherValidateAnswerIsAsOnBase is the control: a validate answers as it did before this
+// change. A needs_reapproval answer also has tool_changes or instructions_change. The expected
+// bodies leave out the connection id and the times.
 func (s *ConnectionToolsSuite) TestEveryOtherValidateAnswerIsAsOnBase() {
 	approved := s.builtInConnected()
 	s.validate(approved)
@@ -99,7 +143,7 @@ func (s *ConnectionToolsSuite) TestEveryOtherValidateAnswerIsAsOnBase() {
 	s.seedApproval(2, "", "    tools:\n      - name: echo\n        approved_digests: ["+s.listedDigests(approved)["echo"]+"]\n")
 	changed := s.connected(bearer.Name)
 	s.pin(changed, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
-	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.provider.InstructMCP(instructionsToQuoteIDs)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	said := s.connected(bearer.Name)
 	s.pin(said, map[string]string{core.InstructionsPin: pinnedBefore})
@@ -119,10 +163,10 @@ func (s *ConnectionToolsSuite) TestEveryOtherValidateAnswerIsAsOnBase() {
 		"status": "needs_reapproval", "tools_digest": baseToolsDigest}, saidAnswer)
 }
 
-// TestAnApprovePinsTheVersionTheProviderListsNow: the next change of the tool or of the
-// instructions shows what was approved as the pinned version.
+// TestAnApprovePinsTheVersionTheProviderListsNow: after an approve, the pin keeps the tool and the
+// instructions as the provider lists them now.
 func (s *ConnectionToolsSuite) TestAnApprovePinsTheVersionTheProviderListsNow() {
-	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.provider.InstructMCP(instructionsToQuoteIDs)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, core.InstructionsPin: pinnedBefore})
@@ -144,7 +188,25 @@ func (s *ConnectionToolsSuite) TestAnApprovePinsTheVersionTheProviderListsNow() 
 	s.True(echoKept)
 	s.Equal(store.PinnedDefinition{SchemaDigest: echo.SchemaDigest, Description: echo.Description, InputSchema: echo.InputSchema}, echoPin)
 	s.True(instructionsKept)
-	s.Equal(store.PinnedDefinition{SchemaDigest: tools.Instructions.Digest, Description: "Quote ticket ids whole."}, instructionsPin)
+	s.Equal(store.PinnedDefinition{SchemaDigest: tools.Instructions.Digest, Description: instructionsToQuoteIDs}, instructionsPin)
+}
+
+// pinDefinitions pins echo and fail of the connection at digests of their own, with a description and
+// an input schema, as a session pins them. It returns what it pinned.
+func (s *ConnectionToolsSuite) pinDefinitions(id string) map[string]store.PinnedDefinition {
+	oldSchema := map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}
+	pinned := map[string]store.PinnedDefinition{
+		"echo": {SchemaDigest: pinnedEchoDigest, Description: "Repeats the text.", InputSchema: oldSchema},
+		"fail": {SchemaDigest: pinnedFailDigest, Description: "Fails on purpose.", InputSchema: oldSchema},
+	}
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), pinned)
+	s.Require().NoError(err)
+	return pinned
+}
+
+// shown is the pinned version of a tool as a client reads it in tool_changes.
+func shown(definition store.PinnedDefinition) map[string]any {
+	return map[string]any{"description": definition.Description, "input_schema": definition.InputSchema, "schema_digest": definition.SchemaDigest}
 }
 
 // pinKeepingNothing pins the connection's tools at digests with no definition, as a router of an
