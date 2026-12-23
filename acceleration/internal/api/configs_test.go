@@ -1315,10 +1315,19 @@ func unknownModel(at, message string) ErrorDetail {
 
 // storedVoiceConfig stores a voice config with stt as it is, as one saved before the stt was checked.
 func (s *RouterSuite) storedVoiceConfig(name, stt string) store.AgentConfig {
-	config := store.AgentConfig{CustomerID: s.customerID(), Name: name, Mode: store.AgentModeVoice,
-		Models: store.AgentModels{STT: stt}}
+	return s.storedVoiceConfigWith(name, store.AgentModels{STT: stt})
+}
+
+// storedVoiceConfigWith stores a voice config with models as they are, as one saved before they were checked.
+func (s *RouterSuite) storedVoiceConfigWith(name string, models store.AgentModels) store.AgentConfig {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: name, Mode: store.AgentModeVoice, Models: models}
 	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 	return config
+}
+
+// storedSpeakingConfig stores a voice config with tts as it is, as one saved before the tts was checked.
+func (s *RouterSuite) storedSpeakingConfig(name, tts string) store.AgentConfig {
+	return s.storedVoiceConfigWith(name, store.AgentModels{STT: "en-low-latency", TTS: tts})
 }
 
 func (s *ConfigsSuite) TestAVoiceConfigWhoseTranscriberDoesNotExistIsRefused() {
@@ -1431,14 +1440,6 @@ const ttsDoesNotExist = `the target "` + madeUpTTS + `" does not exist`
 
 // configTTSDoesNotExist is the message for a `config_id` or an agent whose config holds madeUpTTS.
 const configTTSDoesNotExist = `the tts model "` + madeUpTTS + `" of the agent config does not exist: change tts in the agent config`
-
-// storedSpeakingConfig stores a voice config with tts as it is, as one saved before the tts was checked.
-func (s *RouterSuite) storedSpeakingConfig(name, tts string) store.AgentConfig {
-	config := store.AgentConfig{CustomerID: s.customerID(), Name: name, Mode: store.AgentModeVoice,
-		Models: store.AgentModels{STT: "en-low-latency", TTS: tts}}
-	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
-	return config
-}
 
 func (s *ConfigsSuite) TestAVoiceConfigWhoseVoiceDoesNotExistIsRefused() {
 	status, refused := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
