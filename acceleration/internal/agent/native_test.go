@@ -1934,8 +1934,8 @@ func (e *unmarkedPlayout) PublishAudioMarked(pcm audio.PcmData, marks PlayoutMar
 	return nil
 }
 
-// playingPlayout behaves like the real speaker with a chunk longer than its queue: the track
-// starts playing the chunk while its publish still waits for room, until the speech is dropped.
+// playingPlayout acts like the real speaker with a chunk longer than its queue. The track plays
+// the chunk while the publish waits for room, and the publish returns when the speech is dropped.
 type playingPlayout struct {
 	*loopbackEdge
 	dropped chan struct{}
