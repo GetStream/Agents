@@ -16,7 +16,6 @@ import (
 
 const (
 	notHungUp = "could not hang up a transfer that nobody answered"
-	human     = "+15125550124"
 	// otherHuman is the person of a second transfer.
 	otherHuman = "+15125550188"
 )
@@ -29,9 +28,9 @@ func (s *MeteringSuite) line() *Line {
 	return s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: callID})
 }
 
-// rings has line transfer to the human, and returns the id of the ringing leg.
+// rings has line transfer to the transferredNumber, and returns the id of the ringing leg.
 func (s *MeteringSuite) rings(line *Line) string {
-	leg, err := line.Transfer(s.ctx, human, 0)
+	leg, err := line.Transfer(s.ctx, transferredNumber, 0)
 	s.Require().NoError(err)
 	s.Require().Equal(s.vendor.called, leg)
 	return leg
@@ -54,10 +53,10 @@ func (s *MeteringSuite) TestOnlyTheTransferNobodyWaitsForIsHungUp() {
 	s.withVendor("hangs-up-"+uuid.NewString(), dlc.Sandbox{})
 	placed := s.place()
 	line := s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: placed.CallID})
-	s.transfer(placed.CallID, human)
+	s.transfer(placed.CallID, transferredNumber)
 	before := s.vendor.called
 	leg := s.rings(line)
-	s.transfer(placed.CallID, human)
+	s.transfer(placed.CallID, transferredNumber)
 	after := s.vendor.called
 	s.clock.advance(20 * time.Second)
 
@@ -78,7 +77,7 @@ func (s *MeteringSuite) TestOnlyTheTransferNobodyWaitsForIsHungUp() {
 func (s *MeteringSuite) TestAPersonOnTheCallIsNotHungUp() {
 	line := s.line()
 	leg := s.rings(line)
-	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 
 	s.stopped(line, leg)
 
@@ -110,7 +109,7 @@ func (s *MeteringSuite) TestAHangUpTheVendorRefusesLeavesTheLegOpenAndIsLoggedOn
 
 	s.Nil(s.legCalled(leg).EndedAt, "the phone may still ring")
 	s.Equal(1, s.logs.count("WARN", notHungUp))
-	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 	s.True(s.legCalled(leg).Connected(), "the person could still answer")
 }
 
@@ -125,7 +124,7 @@ func (s *MeteringSuite) TestAVendorThatCannotHangUpLetsThePhoneRing() {
 
 	s.Zero(s.logs.count("WARN", notHungUp), "every unanswered transfer at this vendor would log it")
 	s.Nil(s.legCalled(leg).EndedAt)
-	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 	s.True(s.legCalled(leg).Connected(), "the person could still answer")
 }
 
@@ -191,7 +190,7 @@ func (s *MeteringSuite) TestAPersonWhoJoinsDuringTheHangUpIsBilledUntilTheyLeave
 	line := s.line()
 	leg := s.rings(line)
 	s.vendor.onHangUp = func(context.Context) {
-		s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+		s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 		s.clock.advance(2 * time.Second)
 	}
 
@@ -212,7 +211,7 @@ func (s *MeteringSuite) TestAJoinDeliveredAfterTheHangUpIsBilledUntilTheHangUp()
 	s.stopped(line, leg)
 	s.clock.advance(time.Second)
 
-	s.Require().NoError(s.service.Connect(s.ctx, everyApp, defaultCallType, line.options.CallID, "session-1", transferredSession, human, joinedAt))
+	s.Require().NoError(s.service.Connect(s.ctx, everyApp, defaultCallType, line.options.CallID, "session-1", transferredSession, transferredNumber, joinedAt))
 
 	s.True(s.legCalled(leg).Connected())
 	s.NotNil(s.legCalled(leg).EndedAt)
@@ -240,7 +239,7 @@ func (s *MeteringSuite) TestAPersonWhoAnswersTheSecondTryIsGivenTheSecondLeg() {
 	s.clock.advance(time.Minute)
 	second := s.rings(line)
 
-	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 
 	s.False(s.legCalled(first).Connected())
 	s.True(s.legCalled(second).Connected())
@@ -256,7 +255,7 @@ func (s *MeteringSuite) TestAPersonOfASecondTryIsNotHungUpWhenTheFirstLegIsStill
 	s.vendor.err, s.vendor.hungUp = nil, nil
 	s.clock.advance(time.Minute)
 	second := s.rings(line)
-	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 
 	s.stopped(line, second)
 
@@ -265,10 +264,10 @@ func (s *MeteringSuite) TestAPersonOfASecondTryIsNotHungUpWhenTheFirstLegIsStill
 
 func (s *MeteringSuite) TestAPersonIsNotHungUpAfterAnUnansweredAPITransferToTheSameNumber() {
 	line := s.line()
-	s.transfer(line.options.CallID, human)
+	s.transfer(line.options.CallID, transferredNumber)
 	s.clock.advance(2 * time.Minute)
 	leg := s.rings(line)
-	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
 
 	s.stopped(line, leg)
 
