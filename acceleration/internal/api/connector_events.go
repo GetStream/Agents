@@ -243,7 +243,8 @@ func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, _, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
+	// The handshake never uses the signing secret, so it stays sealed.
+	app, err := providerAppWithSecret(r.Context(), s.store, connectorID, appID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		methodNotAllowed(w, r)
 		return
