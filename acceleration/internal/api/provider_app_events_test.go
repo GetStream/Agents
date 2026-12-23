@@ -486,7 +486,7 @@ func (s *SlackChannelSuite) TestAProviderAppWithoutASigningSecretIsAnsweredAsABa
 	s.answeredAsABadSignature("whatsapp/" + app)
 }
 
-// The suite's router registers hmac_header alone, so nothing here verifies telnyx's ed25519.
+// The suite's router registers only the hmac_header verifier, so it cannot verify telnyx's ed25519 signatures.
 func (s *SlackChannelSuite) TestAProviderAppNothingHereCanVerifyIsAnsweredAsABadSignature() {
 	app := seedSlackProviderApp(&s.RouterSuite, "telnyx", "synthetic-telnyx-signing-"+s.utils.uuid())
 
@@ -1130,8 +1130,8 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// unverifiedRefusal is the answer base da7146a9 gave to an unsigned event on a registered app's
-// events URL, without its duration.
+// unverifiedRefusal is the answer that a registered app's events URL gives to an unsigned event,
+// without its duration.
 var unverifiedRefusal = providerAppRefusal{status: http.StatusUnauthorized, contentType: "application/json",
 	body: `{"error":{"message":"the request is not signed by the provider","type":"authentication","code":"unauthenticated","doc_url":"https://getstream.io/agents/docs/api/errors/#unauthenticated"}}`}
 

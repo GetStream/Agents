@@ -238,8 +238,8 @@ func (s *WhatsAppChannelSuite) TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMe
 	s.Equal("1158201444", string(body))
 }
 
-// A handshake with another token, another mode or a challenge that is not digits gets the
-// answer that an app nobody put gets for the same query, and nothing of it is echoed.
+// A handshake with another token, another mode or a challenge that is not digits gets the same
+// answer as a handshake to an unknown app id, and nothing of it is echoed.
 func (s *WhatsAppChannelSuite) TestAHandshakeTheURLDoesNotAgreeWithIsAnsweredAsAnAppNobodyPut() {
 	unknown := s.digits()
 	for name, query := range map[string]url.Values{
