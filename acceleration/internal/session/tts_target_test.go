@@ -59,20 +59,27 @@ func (s *SessionSuite) TestAVoiceSessionWhoseTranscriberAndVoiceDoNotExistIsRefu
 	s.Equal(agent.ModelSTT, refusedModel(err), "the stt is checked first: %v", err)
 }
 
-func (s *SessionSuite) TestASessionThatOpensNoVoiceMayNameOneThatDoesNotExist() {
-	// Both sessions start, because neither opens a voice.
-	s.speech = func() (sts.STS, error) { return &openSpeech{emitter: sts.NewEmitter(sts.EmitterBuffer)}, nil }
+func (s *SessionSuite) TestASessionInWritingMayNameAVoiceThatDoesNotExist() {
 	s.manages()
 	written := Spec{Origin: OriginBackend, Text: true, CustomerID: "acme", LLMTarget: "en-low-latency",
 		TTSTarget: madeUpTTS}
+
+	created, err := s.manager.Create(s.ctx, written)
+
+	s.Require().NoError(err)
+	s.Require().NoError(created.Close())
+}
+
+func (s *SessionSuite) TestASpeechToSpeechSessionMayNameAVoiceThatDoesNotExist() {
+	s.speech = func() (sts.STS, error) { return &openSpeech{emitter: sts.NewEmitter(sts.EmitterBuffer)}, nil }
+	s.manages()
 	native := speakingOn(madeUpTTS)
 	native.STSTarget = "en-low-latency"
 
-	for name, spec := range map[string]Spec{"written": written, "native": native} {
-		created, err := s.manager.Create(s.ctx, spec)
-		s.Require().NoError(err, name)
-		s.Require().NoError(created.Close(), name)
-	}
+	created, err := s.manager.Create(s.ctx, native)
+
+	s.Require().NoError(err)
+	s.Require().NoError(created.Close())
 }
 
 func (s *SessionSuite) TestAVoiceSessionThatSetsNoTTSIsRefusedBeforeItJoinsWhenTheDeploymentHasNoDefault() {
