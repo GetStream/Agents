@@ -19,9 +19,10 @@ func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
 	for i := range finishedKept + 10 {
 		session.settle(tts.SynthesisComplete{SynthesisID: fmt.Sprintf("u%d", i)})
 	}
-
 	session.mu.Lock()
 	defer session.mu.Unlock()
+	// "u0" is forgotten by now, and a text of it is refused only here.
+	session.forget("u0", new(pending))
 	if len(session.finished) != finishedKept || len(session.voiced) != finishedKept {
 		t.Fatalf("a session kept %d settled utterances, not the last %d", len(session.finished), finishedKept)
 	}

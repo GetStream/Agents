@@ -14,7 +14,7 @@ import (
 // lateVoice is a real voice whose events the test can keep from the session.
 type lateVoice struct {
 	tts.TTS
-	// before runs when the session hands a text to the voice, before the voice has it.
+	// before runs once, after the session has counted a text and before the voice has it.
 	before func()
 	events chan tts.Event
 	// ended, when set, gets a value once the voice has completed its first utterance. The session
@@ -190,7 +190,7 @@ func (s *TTSRouterSuite) TestALongTextCutOffAfterS2ProFailedIsChargedAsBefore() 
 }
 
 // endsJustBeforeTheVoiceTakesAText: the utterance ends once the session has counted "bye", and the
-// voice then says "bye" in an utterance of its own. It is charged with the first.
+// voice then says "bye" in an utterance of its own. The first row is charged for both texts.
 func (s *TTSRouterSuite) endsJustBeforeTheVoiceTakesAText(vendor vendor) {
 	for _, end := range []func(call *vendorCall){
 		func(call *vendorCall) { call.fails(); next[tts.SynthesisComplete](call) },
@@ -271,7 +271,7 @@ func (s *TTSRouterSuite) TestATextThatS2ProTookBeforeItsFailureWasReadIsChargedW
 
 func broken() *tts.Error { return &tts.Error{Context: "read", Err: errors.New("socket reset")} }
 
-// starts and ends one more utterance of "u1", which the voice counts as characters long.
+// hears has the voice say one more utterance of "u1", which it counts as that many characters.
 func (v *billedVoice) hears(provider *takingTTS, characters int64) {
 	provider.emitter.Send(tts.SynthesisStarted{SynthesisID: "u1", At: time.Now()})
 	v.ends(provider, tts.SynthesisComplete{Characters: characters, AudioDurationMs: 100})
@@ -441,6 +441,16 @@ func (s *TTSRouterSuite) TestAVoiceThatTakesWholeSentencesKeepsTheCallersID() {
 	voice.say("u1", "again")
 
 	s.Equal([]string{"u1", "u1"}, s.saidUnder(provider))
+}
+
+func (s *TTSRouterSuite) TestASentenceThatABargeInDroppedIsOneOfTheIDsThatCanBeForgotten() {
+	provider := newStubTTS()
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	s.Require().NoError(voice.Interrupt())
+
+	s.Len(voice.finished, 1)
 }
 
 func (s *TTSRouterSuite) TestTheCallerNeverSeesTheIDThatTheVoiceWasGiven() {

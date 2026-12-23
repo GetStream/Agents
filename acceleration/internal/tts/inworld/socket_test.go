@@ -1689,7 +1689,7 @@ func (s *InworldSocketSuite) TestAReplacementThatFailsTooDoesNotFailTheUtterance
 	defer provider.Close()
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
 	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
-	// The next connection closes unread, so a frame too big for its buffers fails.
+	// The server closes the next connection without reading it, so writing the oversized request fails.
 	go func() {
 		select {
 		case conn := <-fake.conns:
