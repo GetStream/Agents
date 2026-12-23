@@ -2006,8 +2006,7 @@ func (s *AgentSuite) cutOneSecondIntoAFourSecondChunk(edge Edge, played *playing
 	source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
 	source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "One two three four five six seven eight nine ten"}
 	source <- replySilence(4 * time.Second)
-	synctest.Wait()
-	s.Require().Len(played.heard(), 1, "the chunk never reached the edge")
+	s.eventually(func() bool { return len(played.heard()) == 1 }, "the chunk never reached the edge")
 	time.Sleep(time.Second)
 	source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
 	close(source)
@@ -2210,13 +2209,11 @@ func (s *AgentSuite) TestAnInterruptedNativeReplyPartiallyHeardIsTruncatedInHist
 		source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
 		source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: full}
 		source <- replySilence(4 * time.Second)
-		synctest.Wait()
-		s.Require().Len(edge.heard(), 1, "audio chunk was never published")
+		s.eventually(func() bool { return len(edge.heard()) == 1 }, "audio chunk was never published")
 
 		// Deliver Interrupted completion through receiveSTS so receiveSTS records cutAt.
 		source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
-		synctest.Wait()
-		s.Require().Equal(1, countOf[Responded](seen.seen()), "interrupted response never settled")
+		s.eventually(func() bool { return countOf[Responded](seen.seen()) == 1 }, "interrupted response never settled")
 
 		close(source)
 		p.running.Wait()
