@@ -121,7 +121,8 @@ func (s *ConnectorInstructionsSuite) TestASessionPinsTheDefinitionOfEachToolAndT
 		Description: "Quote ticket ids whole."}, instructions)
 }
 
-// TestAPatternBindingPinsTheDefinitionOfEachToolItMatches, as a binding by name does.
+// TestAPatternBindingPinsTheDefinitionOfEachToolItMatches: a binding by pattern pins each tool it
+// matches, as a binding by name does.
 func (s *ConnectorInstructionsSuite) TestAPatternBindingPinsTheDefinitionOfEachToolItMatches() {
 	crm := s.connection("", "primary")
 
@@ -250,7 +251,7 @@ func (s *ConnectorInstructionsSuite) pins(id string) map[string]string {
 	return pins
 }
 
-// kept is the definition the connection's pin of tool kept for its current grant.
+// kept returns the definition that the pin of tool kept for the current grant of connection id.
 func (s *ConnectorInstructionsSuite) kept(id, tool string) store.PinnedDefinition {
 	connection, err := s.store.ConnectorConnections.Get(s.ctx, s.customerID, id)
 	s.Require().NoError(err)
