@@ -78,11 +78,24 @@ func (s *MeteringSuite) TestAPersonOnTheCallIsNotHungUp() {
 	line := s.line()
 	leg := s.rings(line)
 	s.joined(defaultCallType, line.options.CallID, transferredSession, transferredNumber)
+	s.clock.advance(time.Second)
 
 	s.stopped(line, leg)
 
 	s.Empty(s.vendor.hungUp)
 	s.Nil(s.legCalled(leg).EndedAt)
+}
+
+func (s *MeteringSuite) TestAPersonOnACallInAnotherAppIsNotHungUp() {
+	line := s.line()
+	leg := "leg-" + uuid.NewString()
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{StreamAppPK: 7, CallType: defaultCallType, CallID: line.options.CallID,
+		Vendor: s.vendor.vendor, VendorCallID: leg, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: secondNumber}, false)
+	s.connected(store.AppScope{App: 7}, line.options.CallID)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp, onTheCall)
 }
 
 // The Stream event that ends the call can arrive before the session's hang-up runs. The leg has then
