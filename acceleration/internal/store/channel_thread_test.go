@@ -4,6 +4,7 @@ package store
 
 import (
 	"sync"
+	"time"
 )
 
 // thread is a link for a Slack-shaped thread of the acme-app customer, which a test changes
@@ -260,4 +261,48 @@ func (s *StoreSuite) TestThreadsByThreadKeyCoverEveryLine() {
 		channels = append(channels, found.ChannelID)
 	}
 	s.ElementsMatch([]string{"thread-one", "thread-two"}, channels)
+}
+
+// Defect: dropping channel_threads_thread in the release that adds the open-thread index broke
+// every router of the release before, which links with ON CONFLICT on the thread's columns and
+// no predicate: Postgres infers no partial index from that. Its link still finds the thread.
+func (s *StoreSuite) TestALinkOfTheReleaseBeforeStillFindsTheThread() {
+	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
+	s.Require().NoError(err)
+
+	before := thread("thread-two", "C0000CHAN:1")
+	before.ConnectionID = "connection-two"
+	before.ThreadParts = map[string]string{}
+	_, err = s.store.global.NewInsert().Model(before).
+		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) DO UPDATE").
+		Set("connection_id = EXCLUDED.connection_id").
+		Set("last_inbound_at = EXCLUDED.last_inbound_at").
+		Returning("*").
+		Exec(s.ctx)
+
+	s.Require().NoError(err)
+	s.Equal("thread-one", before.ChannelID)
+	found, err := s.store.ChannelThreads.Get(s.ctx, "thread-one")
+	s.Require().NoError(err)
+	s.Equal("connection-two", found.ConnectionID)
+}
+
+// Defect: while channel_threads_thread stands, a link after the thread's channel closed would
+// try a second row for the thread and fail on it. It keeps the closed channel instead, as the
+// release before does, until the contract migration drops that index.
+func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedKeepsItWhileTheFullIndexStands() {
+	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ChannelThreads.SetClosed(s.ctx, "thread-one", time.Now()))
+
+	again := thread("thread-two", "C0000CHAN:1")
+	created, err := s.store.ChannelThreads.Link(s.ctx, again)
+
+	s.Require().NoError(err)
+	s.False(created)
+	s.Equal("thread-one", again.ChannelID)
+	s.False(again.ClosedAt.IsZero(), "the closed channel is not reopened")
+	threads, err := s.store.ChannelThreads.ByThreadKey(s.ctx, "acme-app", "acme", "C0000CHAN:1")
+	s.Require().NoError(err)
+	s.Len(threads, 1)
 }
