@@ -72,8 +72,8 @@ func (s *AnthropicSuite) TestExplicitCachingBillsTheConversationAsPlainInput() {
 	s.Equal(pricing.Quantities{pricing.OutputTokens: 64000, pricing.CacheWriteInputTokens: 100, pricing.InputTokens: 200}, most)
 }
 
-// Claude has no detail setting that costs less, so each picture may cost the 4,784 tokens of the
-// largest image. They are written with the conversation that holds them, not with the system prompt.
+// Claude has no detail setting that costs less, so each picture may cost 4,784 tokens, the cost of the
+// largest image. The pictures are written to the cache with the conversation, not with the system prompt.
 func (s *AnthropicSuite) TestEveryPictureMayBillTheMostClaudeBillsForOneImage() {
 	params := billedPrompt()
 	params.PromptCacheOptions.TTL = time.Hour

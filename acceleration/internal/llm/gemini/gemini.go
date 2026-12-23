@@ -166,8 +166,8 @@ type LLM struct {
 // https://aistudio.google.com/docs/media-resolution
 const maxImageTokens = 2_240
 
-// mostImageTokens counts every image and video frame at the most. A frame goes out as an image, and
-// the OpenAI-compatible endpoint documents no detail setting that costs less.
+// mostImageTokens counts every image and video frame at that figure. A video frame is sent as an image,
+// and Google documents no detail setting on its OpenAI-compatible endpoint that costs less.
 func mostImageTokens(llm.ImagePart) int64 { return maxImageTokens }
 
 // MostBilled is the most Google may bill for one response to request. It assumes the whole

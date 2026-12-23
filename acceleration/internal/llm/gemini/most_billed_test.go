@@ -36,8 +36,8 @@ func (s *GeminiSuite) TestACappedResponseMayBillItsOwnCap() {
 	s.Equal(pricing.Quantities{pricing.OutputTokens: 1_000, pricing.InputTokens: 300}, s.mostBilled(params))
 }
 
-// Each picture may cost the 2,240 tokens of an image at the highest media resolution, a frame of a
-// video and one sent at low detail too.
+// Each picture may cost 2,240 tokens, the cost of an image at the highest media resolution. That holds
+// for a video frame and for a picture sent at low detail too.
 func (s *GeminiSuite) TestEveryPictureMayBillTheMostGoogleBillsForOneImage() {
 	params := billedPrompt()
 	params.Input = append(params.Input, llmtest.Pictures())

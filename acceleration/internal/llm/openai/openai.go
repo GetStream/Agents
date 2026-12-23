@@ -316,8 +316,8 @@ func (l *LLM) Model() string { return l.options.Model }
 // Capabilities is what this model accepts.
 func (l *LLM) Capabilities() llm.Capabilities { return l.capabilities }
 
-// maxImageTokens is 30,000 patches, the most the API takes for one image, at the 1.2 tokens a patch
-// of gpt-6-astra and gpt-5.6: https://developers.openai.com/api/docs/guides/images-vision
+// maxImageTokens is the 30,000 patches the API takes at most for one image, at 1.2 tokens a patch on
+// gpt-6-astra and gpt-5.6: https://developers.openai.com/api/docs/guides/images-vision
 const maxImageTokens = 36_000
 
 // lowDetailImageTokens is a 512 × 512 image, the largest that low detail sends on those models:

@@ -637,11 +637,11 @@ func maxTokens(request llm.ResponseParams) int64 {
 	return defaultMaxTokens
 }
 
-// maxImageTokens is the most one image costs, on the high-resolution tier of Claude 4.7 and later:
+// maxImageTokens is the most one image costs on the high-resolution tier of Claude 4.7 and later:
 // https://platform.claude.com/docs/en/build-with-claude/vision
 const maxImageTokens = 4_784
 
-// mostImageTokens counts every image at the most, since Claude has no detail setting that costs less.
+// mostImageTokens counts every image at that figure, since Claude has no detail setting that costs less.
 func mostImageTokens(llm.ImagePart) int64 { return maxImageTokens }
 
 // MostBilled is the most Anthropic may bill for one response to request. It assumes the whole
