@@ -179,18 +179,6 @@ func (c *vendorCall) vendorSays(frame string) {
 	c.suite.Require().NoError(c.conn.WriteMessage(websocket.TextMessage, []byte(frame)))
 }
 
-// asked is the id that the voice now has for a caller's id. A vendor's frames name that one.
-func (c *vendorCall) asked(id string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.current[id].voiceID
-}
-
-// again returns frame with "u1" replaced by the id that the voice now has for "u1".
-func (c *vendorCall) again(frame string) string {
-	return strings.ReplaceAll(frame, `"u1"`, `"`+c.asked("u1")+`"`)
-}
-
 func (c *vendorCall) vendorSpeaks(id string) {
 	sound := make([]byte, 4800)
 	if c.vendor.audio == nil {
@@ -1121,14 +1109,14 @@ func (s *TTSRouterSuite) TestInworldAudioHeardAfterARefusedKeyAndTheFlushIsCharg
 	s.charged(call.synthesis("u1"), "u1", "", 5)
 }
 
-func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedWhileItsFirstSentenceDrains() {
+func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedWhileItsFirstSentenceDrainsIsCharged() {
 	call := s.call(inworldVendor)
 	call.say("u1", "hello")
 	call.vendorSpeaks("u1")
 	call.vendorSays(inworldFlushed)
 	next[tts.SynthesisComplete](call)
 	call.say("u1", "bye")
-	call.vendorSays(call.again(inworldRefused))
+	call.vendorSays(inworldRefused)
 	next[tts.SynthesisComplete](call)
 	call.vendorSpeaks("u1")
 	s.Equal(1, next[tts.AudioChunk](call).Index, "the second chunk of the first sentence, not one of the refused sentence")
@@ -1136,7 +1124,7 @@ func (s *TTSRouterSuite) TestAnInworldIDUsedAgainAndRefusedWhileItsFirstSentence
 	rows := call.billed()
 	s.Require().Len(rows, 2)
 	s.charged(rows[0], "u1", "", 5)
-	s.free(rows[1], "u1", "server")
+	s.charged(rows[1], "u1", "server", 3)
 }
 
 func (s *TTSRouterSuite) TestInworldAudioHeardAfterABadChunkAndTheFlushIsCharged() {
