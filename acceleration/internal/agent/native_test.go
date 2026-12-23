@@ -2199,30 +2199,34 @@ func (s *AgentSuite) TestAnInterruptedNativeReplyWithNoAudioIsOmittedFromHistory
 }
 
 func (s *AgentSuite) TestAnInterruptedNativeReplyPartiallyHeardIsTruncatedInHistory() {
-	edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge(), pullAt: time.Now().Add(-1000 * time.Millisecond)}
-	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-	s.Require().NoError(err)
-	a.ctx, a.cancel = context.WithCancel(s.ctx)
-	defer a.Close()
-	seen := collect(a)
-	source, p := runNative(a)
+	s.onFakeClock(func() {
+		edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge(), pullAt: time.Now().Add(-1000 * time.Millisecond)}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		s.Require().NoError(err)
+		a.ctx, a.cancel = context.WithCancel(s.T().Context())
+		defer a.Close()
+		seen := collect(a)
+		source, p := runNative(a)
 
-	full := "One two three four five six seven eight nine ten"
-	source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
-	source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: full}
-	source <- replySilence(4 * time.Second)
-	s.eventually(func() bool { return len(edge.heard()) == 1 }, "audio chunk was never published")
+		full := "One two three four five six seven eight nine ten"
+		source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
+		source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: full}
+		source <- replySilence(4 * time.Second)
+		synctest.Wait()
+		s.Require().Len(edge.heard(), 1, "audio chunk was never published")
 
-	// Deliver Interrupted completion through receiveSTS so receiveSTS records cutAt.
-	source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
-	s.eventually(func() bool { return countOf[Responded](seen.seen()) == 1 }, "interrupted response never settled")
+		// Deliver Interrupted completion through receiveSTS so receiveSTS records cutAt.
+		source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
+		synctest.Wait()
+		s.Require().Equal(1, countOf[Responded](seen.seen()), "interrupted response never settled")
 
-	close(source)
-	p.running.Wait()
+		close(source)
+		p.running.Wait()
 
-	history := a.History()
-	s.Require().Len(history, 1)
-	s.Equal(llm.Assistant, history[0].Role)
-	s.True(strings.HasPrefix(history[0].Content, "One two"), "got %q", history[0].Content)
-	s.NotContains(history[0].Content, "nine ten", "unheard tail must not stay in history")
+		history := a.History()
+		s.Require().Len(history, 1)
+		s.Equal(llm.Assistant, history[0].Role)
+		s.True(strings.HasPrefix(history[0].Content, "One two"), "got %q", history[0].Content)
+		s.NotContains(history[0].Content, "nine ten", "unheard tail must not stay in history")
+	})
 }
