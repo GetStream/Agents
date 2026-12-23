@@ -69,8 +69,24 @@ func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQ
 		[]byte(`{"entry":[{"changes":[{"value":{"statuses":[{"id":"wamid.1","status":"delivered","recipient_id":"1"}]}}]}]}`))
 
 	s.Require().NoError(statusErr)
+	// Tasks queued while ChatBridge ran, run after it was turned off, are no-ops.
+	// A later message moved the window, so a CloseWindow that ran would set its timer again.
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE channel_threads SET last_inbound_at = now() + interval '1 hour' WHERE channel_id = ?", linked.ChannelID)
+	s.Require().NoError(err)
+	s.Require().NoError(bridge.CloseWindow(s.ctx, linked.ChannelID))
+	sent := &store.BridgeMessage{WAMID: "wamid.1", CustomerID: linked.CustomerID, StreamAppPK: linked.StreamAppPK,
+		ChatMessageID: linked.ChannelID + "-m-1", PhoneNumberID: linked.ProviderUnitID, Recipient: linked.ThreadKey}
+	s.Require().NoError(s.store.BridgeMessages.Insert(s.ctx, sent))
+	s.Require().NoError(bridge.ApplyStatus(s.ctx, bridgetasks.Status{CustomerID: linked.CustomerID, WAMID: "wamid.1", Status: "delivered"}))
+	s.Require().NoError(bridge.Resend(s.ctx, bridgetasks.Resend{CustomerID: linked.CustomerID, ChannelID: linked.ChannelID, ChatMessageID: linked.ChannelID + "-m-1", Send: 1}))
 	s.Zero(runner.PendingCount(), "no window timer and no status task")
 	s.Empty(s.systemMessages(thread.ChannelID))
+	kept, err := s.store.BridgeMessages.Get(s.ctx, linked.CustomerID, "wamid.1")
+	s.Require().NoError(err)
+	s.Empty(kept.Status, "no status written")
+	sends, err := s.store.BridgeMessages.Sends(s.ctx, linked.CustomerID, linked.ChannelID+"-m-1")
+	s.Require().NoError(err)
+	s.Equal(1, sends, "nothing sent again")
 }
 
 // A Slack message has no window, so nothing is scheduled.
