@@ -130,12 +130,21 @@ func (s *Service) recorded(ctx context.Context, leg store.CallLeg, opened bool, 
 		// Only a leg the router dialled can be a transfer's. A router that stops skips the Stream
 		// request, because it has seconds left to write the other legs.
 		if leg.Direction == store.Outbound && !s.stopping() {
-			s.endIfOnlyPhones(ctx, store.AppScope{App: leg.StreamAppPK, Unpinned: leg.StreamAppPK == 0}, leg)
+			s.endIfOnlyPhones(ctx, s.appOf(leg.StreamAppPK), leg)
 		}
 	case leg.StartedAt != nil:
 		s.told(ctx, leg)
 		s.awaitAgent(ctx, leg)
 	}
+}
+
+// appOf is the scope of the Stream app a pin names, the same one a hook of that app has.
+func (s *Service) appOf(pin int64) store.AppScope {
+	var deployment int64
+	if s.apps != nil {
+		deployment = s.apps.DeploymentApp()
+	}
+	return store.AppOf(pin, deployment)
 }
 
 // Connect starts the leg of a phone that joined a call: the caller of a call that arrived, or

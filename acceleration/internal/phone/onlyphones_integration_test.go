@@ -893,6 +893,55 @@ func (s *MeteringSuite) TestACallInTheDeploymentsAppEndsWhenATransfersLegOpensAl
 	s.True(s.endedAtStream(defaultCallType, callID))
 }
 
+// deploymentPinned is an arrived call whose caller has an unpinned leg, and whose transferred person
+// joined and left before the router wrote their leg, which is pinned to the deployment's app. It
+// returns the call, the scope of that app's hooks, and what writes the leg.
+func (s *MeteringSuite) deploymentPinned() (string, store.AppScope, func()) {
+	s.service.agentJoinTimeout = 0
+	pin := s.service.apps.DeploymentApp()
+	hook := store.AppScope{App: pin, Unpinned: true}
+	callID := "call-" + uuid.NewString()
+	s.arrived(callID)
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
+	s.Require().NoError(s.service.Connect(s.ctx, hook, defaultCallType, callID, "session-1", transferredSession, transferredNumber, time.Time{}))
+	s.Require().NoError(s.service.Left(s.ctx, hook, defaultCallType, callID, transferredSession, time.Time{}))
+	return callID, hook, func() {
+		s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{CallType: defaultCallType, CallID: callID, StreamSessionID: "session-1",
+			StreamAppPK: pin, Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: s.e164, RemoteNumber: transferredNumber}, false)
+	}
+}
+
+func (s *MeteringSuite) TestALegPinnedToTheDeploymentsAppFindsTheUnpinnedPhoneOfItsCall() {
+	callID, _, open := s.deploymentPinned()
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn)
+
+	open()
+
+	s.True(s.endedAtStream(defaultCallType, callID))
+}
+
+func (s *MeteringSuite) TestALegPinnedToTheDeploymentsAppSharesTheCheckOfTheHooks() {
+	callID, hook, open := s.deploymentPinned()
+	waits := s.waitsInOrder(s.service)
+	s.deployment.PutCallParticipants(defaultCallType, callID, callerIn, agentIn)
+	open()
+	s.nextWait(waits)
+
+	s.Require().NoError(s.service.OtherLeft(s.ctx, hook, defaultCallType, callID))
+
+	s.Equal(1, s.checking())
+}
+
+// A router with no apps has one Stream app, and its legs have no pin.
+func (s *MeteringSuite) TestACallOfARouterWithOneStreamAppEndsWhenATransfersLegOpensAlreadyEnded() {
+	s.service.apps, s.service.stream = nil, NewStreamFromClient(s.deployment.Client)
+	callID := s.transferredBeforeItsLeg()
+
+	s.transfer(callID, transferredNumber)
+
+	s.True(s.endedAtStream(defaultCallType, callID))
+}
+
 // transferredBeforeItsLeg is an arrived call whose transferred person joined and left before the
 // router wrote their leg. Only the caller is in it.
 func (s *MeteringSuite) transferredBeforeItsLeg() string {

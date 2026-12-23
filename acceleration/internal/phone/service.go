@@ -1497,11 +1497,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 	// the customer's.
 	var on *store.NamedCall
 	if request.SessionID != "" && !request.MintedID {
-		var deployment int64
-		if s.apps != nil {
-			deployment = s.apps.DeploymentApp()
-		}
-		on = &store.NamedCall{Scope: store.AppOf(pin, deployment)}
+		on = &store.NamedCall{Scope: s.appOf(pin)}
 		if request.Holder != nil {
 			app := pin
 			if on.Scope.Unpinned {
