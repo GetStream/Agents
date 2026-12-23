@@ -549,6 +549,11 @@ func validDelivery(req *bridgev1.DeliverRequest) (int64, error) {
 		return 0, status.Error(codes.InvalidArgument, "app_id must be a positive integer")
 	}
 	if req.GetEvent() == nil {
+		// An event added after this router was built arrives as an unknown field; a request with
+		// none is broken, not newer.
+		if len(unknownFields(req)) == 0 {
+			return 0, status.Error(codes.InvalidArgument, "the event is required")
+		}
 		return appID, errUnknownEvent
 	}
 	if req.GetUserDeleted() != nil {

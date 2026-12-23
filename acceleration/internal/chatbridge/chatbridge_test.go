@@ -260,6 +260,14 @@ func (s *ServerSuite) TestAnEventOfATypeThisRouterDoesNotKnowIsIgnored() {
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer.GetStatus())
 }
 
+// Catches a broken request taken for a newer one: with no event and no unknown field, nothing
+// says the event is of a later type, so it is INVALID_ARGUMENT, not IGNORED.
+func (s *ServerSuite) TestADeliveryWithoutAnyEventIsAnInvalidArgument() {
+	_, err := s.bridge.Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{IdempotencyKey: "m1", AppId: "1", ChannelCid: "bridge:c1"})
+
+	s.Equal(codes.InvalidArgument, status.Code(err))
+}
+
 func (s *ServerSuite) TestTypingFromChatIsAnsweredOK() {
 	_, err := s.bridge.SendTyping(asChat(s.T().Context()), &bridgev1.SendTypingRequest{AppId: "1", ChannelCid: "agent:c1", UserId: "u1"})
 

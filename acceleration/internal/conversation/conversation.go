@@ -445,11 +445,12 @@ func RouterOpensThread(ctx context.Context, cid string) context.Context {
 	return context.WithValue(ctx, threadOpen{}, cid)
 }
 
-// Openable is whether cid names a channel a conversation can be held on: an agent channel,
-// or a channel of another type ctx carries the Router's word for (RouterOpensDispatched), which
-// is how a channel of a type an agent config answers in opens. A thread channel is an agent
-// channel too, but opens only for the Router's word (opensThread), which is read once the
-// channel is; a WhatsApp thread channel is of the bridge type, and opens on that word alone.
+// Openable is whether cid names a channel a conversation can be held on. That is an agent
+// channel, or a channel of another type for which ctx carries the Router's word
+// (RouterOpensDispatched), which is how a channel of a type that an agent config answers in opens.
+// A thread channel is an agent channel too, but it opens only on the Router's word (opensThread),
+// which is read once the channel is. A WhatsApp thread channel has the bridge type, so it opens on
+// that word alone.
 func Openable(ctx context.Context, cid string) bool {
 	channelType, id := channelOf(cid)
 	if !validID(id) {

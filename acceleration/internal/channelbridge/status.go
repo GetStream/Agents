@@ -359,7 +359,6 @@ func chatOutcome(err error) error {
 	return err
 }
 
-
 // failureText is the notice of a staff message WhatsApp did not deliver, by Meta's error code.
 // Meta's message or title of it stays out: it can quote the person's text or number.
 func failureText(code int) string {

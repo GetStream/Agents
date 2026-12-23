@@ -557,18 +557,19 @@ func inboundRow(thread store.ChannelThread, config store.AgentConfig, message co
 	}
 }
 
-// admit runs the steps a queued message passes before it is written into its thread channel:
-// it records the chat's person and member, answers a keyword, and asks the sandbox gate.
-// admitted is whether the message goes on to be written, for an agent to answer; quiet, that it
-// is written for staff to read but no agent answers it: on WhatsApp, a keyword or a message of a
-// person who opted out, since Chat staff read the thread channel and an opt-out stops what is
-// sent to the person, not what they send. It reads
-// only the queued row and the row's thread channel, never the chat person the thread arrives
-// with (store.ChannelThread brings the stored one), so an attempt of the row again decides as
-// the first one did. The chat's person it records is thread's too, which the worker hands the
-// agent (Answer): the person a thread's tools serve. A store that fails is the attempt
-// failing: the worker tries the row again after its next wait, and each step before the
-// failure is one a second run leaves as it is.
+// admit runs the steps a queued message passes before it is written into its thread channel: it
+// records the chat's person and member, answers a keyword, and asks the sandbox gate. admitted is
+// true when the message is written for an agent to answer. quiet is true when it is written for
+// staff to read and no agent answers it. On WhatsApp that is a keyword, or a message of a person
+// who opted out, since Chat staff read the thread channel and an opt-out stops what is sent to the
+// person, not what they send.
+//
+// admit reads only the queued row and the row's thread channel, never the chat person the thread
+// arrives with (store.ChannelThread brings the stored one), so a second attempt of the row decides
+// as the first did. The chat's person it records is thread's too, which the worker hands the agent
+// (Answer): the person a thread's tools serve. A store that fails is the attempt failing: the
+// worker tries the row again after its next wait, and a second run leaves each earlier step as it
+// is.
 func (b *Bridge) admit(ctx context.Context, thread *store.ChannelThread, queued store.ChannelInbound) (admitted, quiet bool, err error) {
 	message := queued.Message()
 	// Only for a claimed message, so a retried delivery of an older message, such as a 1:1 one
@@ -935,6 +936,11 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 		ConnectionID:   connection.ID,
 		ThreadParts:    read.ThreadParts,
 		StreamAppPK:    app.StreamAppPK,
+	}
+	// Why: only ChatBridge sends staff events of a bridge channel, and nothing here creates that
+	// channel type, so a deployment without it keeps new WhatsApp threads in agent channels.
+	if !b.chatBridge {
+		thread.Type = streamapp.AgentChannelType
 	}
 	_, err = b.store.ChannelThreads.Link(ctx, &thread)
 	if err != nil {

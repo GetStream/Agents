@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"math/big"
 	"net/http"
@@ -38,6 +39,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	getstream "github.com/GetStream/getstream-go/v5"
 )
 
@@ -2200,4 +2202,26 @@ func texts(messages []map[string]any) []string {
 		found = append(found, text)
 	}
 	return found
+}
+
+// Catches a new WhatsApp thread written into a bridge channel on a deployment without ChatBridge
+// (chat.bridge_addr): nothing there creates that channel type or sends its staff events, so an
+// app without a safe bridge type would stop being answered. The thread stays in an agent channel.
+func (s *WhatsAppChannelSuite) TestWithoutChatBridgeANewWhatsAppThreadIsAnAgentChannel() {
+	options := s.channelBridgeOptions(slog.New(slog.DiscardHandler))
+	options.ChatBridge = false
+	without, err := channelbridge.New(options)
+	s.Require().NoError(err)
+	without.Start(context.Background(), s.router.AnswerQueued)
+	s.T().Cleanup(without.Close)
+	kept := s.router.channelBridge
+	s.router.channelBridge = without
+	s.T().Cleanup(func() { s.router.channelBridge = kept })
+	person := s.digits()
+
+	s.Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "hello")))
+
+	thread, err := s.store.ChannelThreads.Get(context.Background(), s.threadChannel(person))
+	s.Require().NoError(err)
+	s.Equal(streamapp.AgentChannelType+":"+thread.ChannelID, thread.CID())
 }
