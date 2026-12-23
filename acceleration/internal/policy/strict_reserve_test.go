@@ -794,6 +794,33 @@ func (s *PolicySuite) TestAnotherOrganizationNeverWaitsForThisOnesTurn() {
 	s.EqualValues(100_000, pending(a.Enforcer, otherOrg))
 }
 
+// A reservation whose app joins another organization while it waits for its turn holds the turn
+// of the organization it left, so it is refused rather than checked beside that one's own check.
+func (s *PolicySuite) TestAReservationWhoseAppMovesWhileItWaitsForItsTurnIsRefusedAsUnchecked() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	otherApp, otherOrg := "app-turn-"+uuid.NewString(), "org-turn-"+uuid.NewString()
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), otherOrg) })
+	s.usage().Trial(s.T(), otherOrg, 1_000_000)
+	s.joinTier(a, otherApp, otherOrg, openTier)
+	s.read(a.Enforcer, otherOrg)
+	mover := routing.Owner{CustomerID: s.app + "-mover", Attribution: routing.Attribution{APIKey: "key-a"}}
+	a.Join(s.ctx, mover.CustomerID, s.org)
+	s.holdTurn(a, proxyA)
+	id := newID()
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(mover, id, 100_000, time.Minute) }()
+	s.eventually(func() bool { return waiting(a.Enforcer, s.org) == 1 }, time.Second, time.Millisecond)
+
+	a.Join(s.ctx, mover.CustomerID, otherOrg)
+	proxyA.held.Store(false)
+
+	s.ErrorIs(<-answered, ErrSpendCheckUnavailable, "its turn is the organization it left")
+	s.Zero(pending(a.Enforcer, otherOrg), "nothing is held in the organization it joined")
+	s.Empty(s.heldIn(otherOrg, a.Enforcer, id), "and nothing is written to that organization's hash")
+	s.NoError(a.Reserve(mover, id, 100_000, time.Minute), "a retry takes the turn of the organization it joined")
+	s.EqualValues(100_000, pending(a.Enforcer, otherOrg))
+}
+
 func (s *PolicySuite) TestTheReserveScriptCountsEveryOtherRoutersLiveHold() {
 	client := s.direct()
 	key := holdPrefix + ":{script-" + newID().String() + "}:organization"

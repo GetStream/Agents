@@ -60,6 +60,10 @@ type turn struct {
 	users int
 }
 
+// errTurnMoved is why a reservation is refused when its app joined another organization while it
+// waited for its turn: the turn it holds is not that organization's.
+var errTurnMoved = errors.New("policy: the app moved to another organization while its reservation waited for its turn")
+
 // reserveInTurn waits for the organization's turn, then reserves again with what is held then.
 // One reserveTimeout covers the wait and the check, so a queue of reservations never waits a
 // bound each.
@@ -68,11 +72,14 @@ func (e *Enforcer) reserveInTurn(owner routing.Owner, usageID uuid.UUID, micros 
 	ctx, cancel := context.WithTimeout(m.ctx, reserveTimeout)
 	defer cancel()
 	leave, err := m.takeTurn(ctx, organization)
-	if err != nil {
-		return e.refuseChecked(organization, owner, reasonHoldsUnchecked, m.unchecked(organization, err), seen, now)
+	if err == nil {
+		defer leave()
+		err = e.reserve(owner, usageID, micros, ttl, ctx, organization)
+		if !errors.Is(err, errTurnMoved) {
+			return err
+		}
 	}
-	defer leave()
-	return e.reserve(owner, usageID, micros, ttl, ctx)
+	return e.refuseChecked(organization, owner, reasonHoldsUnchecked, m.unchecked(organization, err), seen, now)
 }
 
 // takeTurn waits until no other reservation of the organization is checked in the shared Redis

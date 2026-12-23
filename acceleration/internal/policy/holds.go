@@ -293,13 +293,16 @@ func (e *Enforcer) Reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	if ttl <= 0 {
 		ttl = ReserveTTL
 	}
-	return e.reserve(owner, usageID, micros, ttl, nil)
+	return e.reserve(owner, usageID, micros, ttl, nil, "")
 }
 
 // reserve is Reserve. A reservation that the shared Redis must check comes back here once it
-// has its organization's turn (reserve.go), and so is checked again with what is held then.
-func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration, turn context.Context) error {
+// has the turn of organization turnOf (reserve.go), and so is checked again with what is held then.
+func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration, turn context.Context, turnOf string) error {
 	organization := e.accountOf(owner)
+	if turn != nil && organization != turnOf {
+		return errTurnMoved
+	}
 	decided, _ := e.decided(owner.CustomerID)
 	m := &e.money
 	now, at := time.Now(), m.settings.Now()
