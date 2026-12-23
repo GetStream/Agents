@@ -376,3 +376,16 @@ func (s *AgentSuite) TestAModelThatNeverWritesAnUpdateIsAskedForItNineTimes() {
 		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50}, s.askedAfter(start))
 	})
 }
+
+func (s *AgentSuite) TestAModelThatRecoversBeforeTheLimitStillWritesBothUpdates() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, 2*time.Minute,
+			tooSlow, tooSlow, tooSlow, tooSlow, tooSlow, tooSlow, tooSlow, tooSlow, 0)
+
+		time.Sleep(119 * time.Second)
+
+		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50, 65}, s.askedAfter(start))
+		s.Len(s.heard(), 3)
+	})
+}
