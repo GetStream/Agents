@@ -2097,6 +2097,33 @@ func (s *Service) Machine(ctx context.Context, token, contentType string, body [
 	return nil
 }
 
+// ReportsMachines reports whether the vendor of a placed call posts who picked up. With a database,
+// the stored number's vendor decides; vendor, the one the session names, is used only without one.
+func (s *Service) ReportsMachines(ctx context.Context, customerID, vendor, number string) (bool, error) {
+	// The router places every call from a number the customer holds, so the stored vendor placed
+	// it. A number the customer does not hold is an error: the vendor a session names is then
+	// only the backend's word, and trusting it could let both detectors act on one call.
+	if s.store != nil {
+		held, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, number)
+		if err != nil {
+			return false, err
+		}
+		vendor = held.Vendor
+	}
+	if vendor == "" {
+		return false, stack.Wrap(errors.New("phone: the vendor of the call is not known"))
+	}
+	if vendor == SIPTrunkVendor {
+		return false, nil
+	}
+	provider, err := s.registry.Open(vendor)
+	if err != nil {
+		return false, err
+	}
+	_, detects := provider.(MachineDetector)
+	return detects, nil
+}
+
 // OnMachine sets what is told who picked up a placed call. Called before the service is used.
 // hook is called on the vendor's request, so it must not hold up the answer.
 func (s *Service) OnMachine(hook func(ctx context.Context, customerID, sessionID string, machine Machine)) {
@@ -2520,6 +2547,9 @@ type TransferRequest struct {
 	CallType string
 	// StreamApp is the app that call is in, the session's pin: zero for the deployment's.
 	StreamApp int64
+	// RingTimeout is how long the human's phone may ring. The vendor's default applies when it is zero
+	// or when the vendor cannot set a limit.
+	RingTimeout time.Duration
 }
 
 // Transfer brings a human onto a call that is already happening.
@@ -2682,6 +2712,11 @@ func (s *Service) Transfer(ctx context.Context, request TransferRequest) (Dialed
 	outbound := Outbound{From: request.From, To: request.To, Bridge: bridge, Trunk: trunk}
 	if shared {
 		outbound.CallID = request.CallID
+	}
+	// A vendor that cannot limit the ringing still dials, since the caller asked for a person
+	// and not for a ring time.
+	if provider.Dials(FeatureRingTimeout) {
+		outbound.RingTimeout = request.RingTimeout
 	}
 	placed, err := routing.Call(ctx, s.dialMeter(held.Vendor, request.Owner), func(ctx context.Context) (Dialed, error) {
 		return provider.Dial(ctx, outbound)
