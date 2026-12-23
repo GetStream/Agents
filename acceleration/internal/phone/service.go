@@ -2831,9 +2831,8 @@ func (s *Service) HangUpUnanswered(ctx context.Context, customerID, callID strin
 	return nil
 }
 
-// hangUpTransfer hangs up a transfer's phone that has not joined the call, and ends its leg once the
-// vendor has confirmed. At a vendor that cannot hang up, the phone rings on and the leg stays open,
-// because the person can still answer.
+// hangUpTransfer hangs up an unjoined transfer phone and ends its leg only once the vendor confirms,
+// since a phone that still rings (some vendors cannot hang up) can still be answered.
 func (s *Service) hangUpTransfer(ctx context.Context, customerID, vendorCallID string) error {
 	leg, err := s.store.CallLegs.PlacedLeg(ctx, customerID, "", vendorCallID)
 	if err != nil || leg.Connected() {

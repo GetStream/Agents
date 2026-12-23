@@ -79,14 +79,14 @@ func (l *Line) Transfer(ctx context.Context, to string, ring time.Duration) (str
 	return dialed.VendorCallID, err
 }
 
-// hangUpTimeout bounds one hang-up: up to two requests to the vendor, and the end of the leg.
+// hangUpTimeout is the time limit for one hang-up, so it covers up to two vendor requests and ending the leg.
 const hangUpTimeout = 5 * time.Second
 
 // StopRinging hangs up the leg that Transfer returned, unless its phone has joined the call. It runs
 // in the background, so that neither the caller nor the end of the session waits for the vendor.
 func (l *Line) StopRinging(ctx context.Context, leg string) {
 	if leg == "" {
-		// A dial that was cut off half way returned no id, so there is nothing to hang up by.
+		// An interrupted dial returns no leg id, so the router cannot tell the vendor which phone to hang up.
 		return
 	}
 	service, customer := l.service, l.options.Owner.CustomerID

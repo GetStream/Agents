@@ -1522,8 +1522,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	if warm && ctx.Err() != nil {
 		if !a.arrived(known) {
 			a.options.Telephony.StopRinging(ctx, leg)
-			// The phone can ring on, because not every vendor can hang up and a dial cut off half way
-			// has no leg. Whoever answers now must not be taken for the person of the next transfer.
+			// The dialled phone may keep ringing, since some vendors cannot hang up and an interrupted
+			// dial returns no leg. Whoever answers must not be counted as the person of the next transfer.
 			a.mu.Lock()
 			a.ringingUntil = dialled.Add(arrivalTimeout)
 			a.unreached++

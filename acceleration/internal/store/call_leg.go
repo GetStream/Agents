@@ -484,8 +484,8 @@ func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID
 	}, LegEnded, at, now)
 }
 
-// EndUnanswered ends, at the time at, a leg whose phone has not joined the call. It returns nothing for
-// a leg whose phone joined, because the phone's own leave ends that one and sets what is billed.
+// EndUnanswered ends the leg at the given time only if its phone has not joined the call. For a joined
+// phone it returns nothing, since that phone's leave ends the leg and sets the billed time.
 func (r *CallLegs) EndUnanswered(ctx context.Context, id int64, at time.Time) ([]CallLeg, error) {
 	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
 		return q.Where("id = ?", id).Where("started_at IS NULL")

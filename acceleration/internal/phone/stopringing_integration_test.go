@@ -19,7 +19,7 @@ const (
 	human     = "+15125550124"
 )
 
-// line returns the line of an agent on a call that arrived, with its caller on it.
+// line returns an agent's Line for an inbound call that the caller has already joined.
 func (s *MeteringSuite) line() *Line {
 	callID := "call-" + uuid.NewString()
 	s.arrived(callID)
@@ -27,7 +27,7 @@ func (s *MeteringSuite) line() *Line {
 	return s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: callID})
 }
 
-// rings transfers the call of line to the human, and returns the leg that rings.
+// rings has line transfer to the human, and returns the id of the ringing leg.
 func (s *MeteringSuite) rings(line *Line) string {
 	leg, err := line.Transfer(s.ctx, human, 0)
 	s.Require().NoError(err)
@@ -84,8 +84,8 @@ func (s *MeteringSuite) TestAPersonOnTheCallIsNotHungUp() {
 	s.Nil(s.legCalled(leg).EndedAt)
 }
 
-// Stream can say that the call ended before the session's hang-up runs. The leg is ended then, but
-// the phone still rings at the vendor.
+// The Stream event that ends the call can arrive before the session's hang-up runs. The leg has then
+// ended, but the phone still rings at the vendor.
 func (s *MeteringSuite) TestAPhoneThatRingsAfterItsCallEndedIsHungUp() {
 	line := s.line()
 	leg := s.rings(line)
@@ -184,7 +184,7 @@ func (s *MeteringSuite) TestAStoppingRouterWaitsForAHangUpAndTheSessionDoesNot()
 	s.NotNil(s.legCalled(leg).EndedAt)
 }
 
-// A person who answers as the vendor hangs up has joined the call, so their own leave ends the leg.
+// A person who answers during the hang-up has joined the call, so the leg ends only when they leave.
 func (s *MeteringSuite) TestAPersonWhoJoinsDuringTheHangUpIsBilledUntilTheyLeave() {
 	line := s.line()
 	leg := s.rings(line)
