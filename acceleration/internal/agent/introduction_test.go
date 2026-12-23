@@ -55,6 +55,12 @@ func (s *AgentSuite) finishesSaying(turnID string) {
 	s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: turnID, Characters: int64(len(aliceSummary)), AudioDurationMs: 10})
 }
 
+// interruptsIntroduction has the API interrupt the introduction, and the voice report that it stopped.
+func (s *AgentSuite) interruptsIntroduction(turnID string) {
+	s.agent.Interrupt()
+	s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: turnID, Interrupted: true})
+}
+
 // overhears gives the agent a chorus-asr ruling on what a participant has said while still talking.
 func (s *AgentSuite) overhears(participant stt.Participant, words string, floor harness.Floor) {
 	s.agent.setPausesAsked(participant.ID, true)
@@ -150,7 +156,7 @@ func (s *AgentSuite) TestARulingFromBeforeTheIntroductionDoesNotCutIt() {
 
 func (s *AgentSuite) TestWordsSaidOverAnIntroductionThatIsCutAreAnswered() {
 	s.onFakeClock(func() {
-		s.introduces()
+		turnID := s.introduces()
 		asked := len(s.model.requests())
 		s.agent.converse.keepAside(human.ID, "close the door please")
 		s.says(human, "Hello, this is Anna")
@@ -159,7 +165,7 @@ func (s *AgentSuite) TestWordsSaidOverAnIntroductionThatIsCutAreAnswered() {
 		time.Sleep(time.Second)
 		s.Len(s.model.requests(), asked, "the agent began a reply over its introduction")
 
-		s.agent.Interrupt()
+		s.interruptsIntroduction(turnID)
 
 		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
 		time.Sleep(time.Minute)
@@ -632,8 +638,7 @@ func (s *AgentSuite) TestAModelDoesNotDialAgainByItselfAfterACutIntroductionToAS
 	s.onFakeClock(func() {
 		turnID := s.keepsTransferringTo(func() {})
 
-		s.agent.Interrupt()
-		s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: turnID, Interrupted: true})
+		s.interruptsIntroduction(turnID)
 
 		s.dialsNobodyElse()
 	})
@@ -643,8 +648,7 @@ func (s *AgentSuite) TestAModelDoesNotDialAgainByItselfAfterACutIntroductionToAP
 	s.onFakeClock(func() {
 		turnID := s.keepsTransferringTo(func() { s.says(human, "Hello, Anna speaking") })
 
-		s.agent.Interrupt()
-		s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: turnID, Interrupted: true})
+		s.interruptsIntroduction(turnID)
 
 		s.dialsNobodyElse()
 	})
@@ -802,8 +806,7 @@ func (s *AgentSuite) TestAPersonWhoLeavesAnIntroductionThatIsThenCutIsNotSaidToB
 		s.silencesVoice(false)
 
 		s.leaves(human)
-		s.agent.Interrupt()
-		s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: turnID, Interrupted: true})
+		s.interruptsIntroduction(turnID)
 
 		s.staysWithTheCaller()
 	})
@@ -1003,7 +1006,7 @@ func (s *AgentSuite) tracksAfterATypedTransfer(asked options.LLM) calledBy {
 	time.Sleep(time.Second)
 	s.silencesVoice(true)
 	s.speak(human)
-	s.awaitsIntroduction()
+	turnID := s.awaitsIntroduction()
 
 	// A typed turn can come between the transcript and the ruling on it, so the ruling is sent alone.
 	s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "track my parcel please", Participant: human}})
@@ -1013,7 +1016,7 @@ func (s *AgentSuite) tracksAfterATypedTransfer(asked options.LLM) calledBy {
 	s.model.callsOn = len(s.model.asked) + 1
 	s.model.calls = []llm.ToolCall{{ID: "track", Name: "track_parcel", Arguments: `{}`}}
 	s.model.mu.Unlock()
-	s.agent.Interrupt()
+	s.interruptsIntroduction(turnID)
 	time.Sleep(10 * time.Second)
 	s.Require().Len(calls, 1, "the tool never ran")
 	return <-calls
@@ -1066,10 +1069,10 @@ func (s *AgentSuite) TestWordsOverAnIntroductionLetTheNextTypedTurnUseTools() {
 		s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
 		s.silencesVoice(true)
 		s.speak(human)
-		s.awaitsIntroduction()
+		turnID := s.awaitsIntroduction()
 		s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "hello", Participant: human}})
 		s.silencesVoice(false)
-		s.agent.Interrupt()
+		s.interruptsIntroduction(turnID)
 		time.Sleep(5 * time.Second)
 
 		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "what is next"))
@@ -1139,12 +1142,12 @@ func (s *AgentSuite) TestWordsOverAnIntroductionStartTheToolRoundsAgain() {
 		s.agent.toolRounds = 1
 		s.agent.mu.Unlock()
 		s.speak(human)
-		s.awaitsIntroduction()
+		turnID := s.awaitsIntroduction()
 		asked := len(s.model.requests())
 		s.says(human, "Hello, this is Anna")
 		time.Sleep(time.Second)
 
-		s.agent.Interrupt()
+		s.interruptsIntroduction(turnID)
 
 		s.eventually(func() bool { return len(s.model.requests()) == asked+1 }, "the people on the call heard only silence")
 		s.NotEqual("none", s.model.requests()[asked].ToolChoice, "the reply could call no tool")

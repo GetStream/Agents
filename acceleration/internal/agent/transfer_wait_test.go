@@ -29,12 +29,12 @@ const (
 	nobodyAnswered = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " +
 		"You can try again if the caller wants you to. Tell the caller, in your own words."
 	leftTheCall       = "you have left the call"
-	anotherInProgress = "That did not work: another transfer is still in progress. " +
-		"Wait for its result before you start a new one. Tell the caller, in your own words."
+	anotherInProgress = "That did not work: another transfer in this conversation is still in progress. " +
+		"You cannot start a new one until it ends. Tell the caller, in your own words."
 
-	stillRinging = "That did not work: the phone from your last transfer may still be ringing. " +
+	stillRinging = "That did not work: the phone from the last transfer may still be ringing. " +
 		"Wait a minute before you start a new transfer. Tell the caller, in your own words."
-	callerNotAsked = "That did not work: your last transfer did not finish, and the caller has not spoken since. " +
+	callerNotAsked = "That did not work: the last transfer did not finish, and the caller has not spoken since. " +
 		"Say what happened and ask what they want before you try again. Tell the caller, in your own words."
 	tooManyUnreached = "That did not work: 3 transfers in this conversation did not reach a person, so you cannot start another one. " +
 		"Offer the caller something else. Tell the caller, in your own words."

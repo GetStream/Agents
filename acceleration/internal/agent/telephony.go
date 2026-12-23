@@ -1208,16 +1208,16 @@ var errNobodyAnswered = harness.Correctable(errors.New("nobody answered the tran
 	"with the caller. You can try again if the caller wants you to"))
 
 // errTransferring refuses a transfer asked for while a warm one is not over.
-var errTransferring = harness.Correctable(errors.New("another transfer is still in progress. " +
-	"Wait for its result before you start a new one"))
+var errTransferring = harness.Correctable(errors.New("another transfer in this conversation is still in " +
+	"progress. You cannot start a new one until it ends"))
 
 // errStillRinging refuses a transfer asked for soon after an interrupt ended the wait of a warm one.
-var errStillRinging = harness.Correctable(errors.New("the phone from your last transfer may still be ringing. " +
+var errStillRinging = harness.Correctable(errors.New("the phone from the last transfer may still be ringing. " +
 	"Wait a minute before you start a new transfer"))
 
 // errCallerNotAsked refuses a warm transfer when the last one left the agent on the call and nobody has
 // spoken since.
-var errCallerNotAsked = harness.Correctable(errors.New("your last transfer did not finish, and the caller has not spoken " +
+var errCallerNotAsked = harness.Correctable(errors.New("the last transfer did not finish, and the caller has not spoken " +
 	"since. Say what happened and ask what they want before you try again"))
 
 // errTooManyUnreached is the result of the last warm transfer that maxUnreached allows, if it
@@ -1593,7 +1593,10 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			a.mu.Lock()
 			a.introduction = nil
 			a.mu.Unlock()
-			a.transfers.awaitCaller()
+			// A closed agent is not on the call, and the limits belong to the next agent then.
+			if a.ctx.Err() == nil {
+				a.transfers.awaitCaller()
+			}
 		}
 	}()
 	joined := a.newcomers(known)

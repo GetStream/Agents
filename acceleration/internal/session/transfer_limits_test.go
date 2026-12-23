@@ -38,7 +38,7 @@ const (
 	transferSpent      = "3 transfers in this conversation did not reach a person"
 	transferRinging    = "may still be ringing"
 	transferNotAsked   = "the caller has not spoken since"
-	transferInProgress = "another transfer is still in progress"
+	transferInProgress = "another transfer in this conversation is still in progress"
 )
 
 // ringingPhone is a phone line where every transfer rings and nobody answers.
@@ -176,6 +176,13 @@ func (p *phoneSession) speaks(arguments string) string {
 	})
 }
 
+// personJoins has the person of a ringing transfer make a sound on the call.
+func (p *phoneSession) personJoins() {
+	p.edge.inbound <- agent.InboundAudio{Participant: stt.Participant{ID: "human"},
+		Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16_000, Channels: 1}}
+	time.Sleep(500 * time.Millisecond)
+}
+
 // isPrompted has the app's server write to the agent. The agent does not count that as the caller
 // speaking.
 func (p *phoneSession) isPrompted(arguments string) string {
@@ -275,6 +282,7 @@ func (s *TransferLimitsSuite) TestTheLimitsStayWhenVoiceStopsAndStartsSeveralTim
 		p.restartsVoice()
 		s.Equal(dialled, p.speaks(toSales))
 		s.Contains(p.nobodyAnswers(), transferSpent)
+		s.Contains(p.isPrompted(toSales), transferSpent)
 
 		p.stopsVoice()
 		s.Contains(p.types(byCaller, toSales), transferSpent)
@@ -311,6 +319,32 @@ func (s *TransferLimitsSuite) TestATransferCutByAVoiceStopNeedsNoNewWordFromTheC
 		time.Sleep(unansweredAfter + time.Second)
 
 		s.Equal(dialled, p.isPrompted(toSales))
+	})
+}
+
+func (s *TransferLimitsSuite) TestAnIntroductionCutByAVoiceStopNeedsNoNewWordFromTheCaller() {
+	s.onFakeClock(func() {
+		p := s.opens()
+		s.Equal(dialled, p.speaks(toSales))
+		p.personJoins()
+		p.stopsVoice()
+
+		s.Equal(dialled, p.isPrompted(toSales))
+	})
+}
+
+func (s *TransferLimitsSuite) TestAnIntroductionCutBeforeAVoiceStopStillNeedsANewWordFromTheCaller() {
+	s.onFakeClock(func() {
+		p := s.opens()
+		s.Equal(dialled, p.speaks(toSales))
+		p.personJoins()
+		p.Interrupt()
+		time.Sleep(time.Second)
+		p.stopsVoice()
+
+		s.Contains(p.isPrompted(toSales), transferNotAsked)
+		p.startsVoice()
+		s.Equal(dialled, p.speaks(toSales))
 	})
 }
 
