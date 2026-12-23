@@ -487,8 +487,8 @@ func (s *WhatsAppChannelSuite) TestAStaffEditOrDeleteOfASentMessageIsNoticedOnce
 	notices := s.notices(thread.ChannelID)
 	s.Require().Len(notices, 2)
 	s.Equal([]string{
-		"This edit wasn't delivered to WhatsApp; the customer still sees the original.",
-		"Deleting doesn't remove it from WhatsApp; the customer still sees it.",
+		"This edit was not delivered to WhatsApp. The customer still sees the original message.",
+		"Deleting a message here does not remove it from WhatsApp. The customer still sees the message.",
 	}, s.noticeTexts(thread.ChannelID))
 	s.Equal(id, notices[0]["quoted_message_id"])
 	s.Equal(id, notices[1]["quoted_message_id"])
@@ -612,6 +612,30 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageMetaRefusesOnTheSendGetsANoticeA
 	s.Equal(unnamed, notices[1]["quoted_message_id"])
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131047"}, s.bridgeDelivery(thread, named))
 	s.Equal(map[string]any{"status": "not_delivered", "reason": "131030"}, s.bridgeDelivery(thread, unnamed))
+}
+
+// Catches Meta's message or title in a staff notice: either can quote the person's number or
+// text. A refusal on the send and a failed status of a code with no fixed text say the code alone.
+func (s *WhatsAppChannelSuite) TestANoticeOfAnUnknownCodeLeavesMetasWordsOut() {
+	thread, _ := s.staffThread()
+	refused := s.staffWritten(thread, "Hello there")
+	failed := s.staffWritten(thread, "And again")
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusBadRequest,
+		body: `{"error": {"message": "(#132999) Recipient +` + thread.ThreadKey + ` refused", "code": 132999}}`}
+	s.meta.mu.Unlock()
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: refused, Text: "Hello there"}))
+	s.meta.mu.Lock()
+	s.meta.textRefusal = nil
+	s.meta.mu.Unlock()
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: failed, Text: "And again"})))
+	status := strings.Replace(string(s.statusOf(s.meta.sentID(len(s.meta.sent())), "failed", 132998)),
+		`"title":"synthetic"`, `"title":"Recipient +`+thread.ThreadKey+` failed"`, 1)
+
+	s.Equal(http.StatusOK, s.deliver([]byte(status)))
+
+	s.Equal([]string{"Not delivered to WhatsApp (error 132999).", "Not delivered to WhatsApp (error 132998)."},
+		s.noticeTexts(thread.ChannelID))
 }
 
 // Defect: a staff text over WhatsApp's 4096 characters (Chat takes 5000) went to Meta in one
@@ -783,8 +807,8 @@ func (s *WhatsAppChannelSuite) TestEachMessageMovesTheWindowsEndOnThePersonsMemb
 	s.Require().Eventually(func() bool { return ends().After(first) }, settleFor, 10*time.Millisecond)
 }
 
-// Defect: a message racing the person's own STOP never reached Chat (RC3, 3/10), so staff lost
-// the person's last words. Whichever is taken first, both are written into the channel.
+// Defect: a message racing the person's own STOP never reached Chat, so staff lost the person's
+// last words. Whichever is taken first, both are written into the channel.
 func (s *WhatsAppChannelSuite) TestAMessageRacingItsStopStillReachesStaff() {
 	for i := range 60 {
 		// As the harness does: the person's first message is still being answered when they
@@ -803,3 +827,4 @@ func (s *WhatsAppChannelSuite) TestAMessageRacingItsStopStillReachesStaff() {
 		s.writtenText(thread, "STOP")
 	}
 }
+

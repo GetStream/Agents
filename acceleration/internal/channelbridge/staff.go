@@ -92,9 +92,9 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	if message.Send > 0 {
 		claim = fmt.Sprintf("%s:send:%d", message.ID, message.Send)
 	}
-	// A text past WhatsApp's limit is sent as several messages, in order, each claimed on its
-	// own so a retry sends only the parts not sent yet. The first carries the quote and is the
-	// one the message maps to (store.BridgeMessages).
+	// A text past WhatsApp's limit is sent as several messages, in order. Each is claimed on its
+	// own, so a retry sends only the parts not sent yet. The first part carries the quote, and it
+	// is the one stored for the message in store.BridgeMessages.
 	var err error
 	for i, part := range splitText(withFiles(whatsAppFormat(message.Text), files), whatsAppTextLimit) {
 		sent := maps.Clone(body)
@@ -143,7 +143,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	case errors.As(err, &refused):
 		// Told as a failed status of the message is (failed), under an id of the message.
 		sum := sha256.Sum256([]byte(message.ID))
-		if err := b.post(ctx, thread, "whatsapp-refused-"+hex.EncodeToString(sum[:16]), failureText(refused.code, refused.title), false, message.ID); err != nil {
+		if err := b.post(ctx, thread, "whatsapp-refused-"+hex.EncodeToString(sum[:16]), failureText(refused.code), false, message.ID); err != nil {
 			return chatOutcome(err)
 		}
 		b.markUndelivered(ctx, thread, message.ID, strconv.Itoa(refused.code))
@@ -180,8 +180,8 @@ func (b *Bridge) markUndelivered(ctx context.Context, thread store.ChannelThread
 
 // Staff change notices: the WhatsApp Cloud API can neither edit nor take back a business message.
 const (
-	editNotice   = "This edit wasn't delivered to WhatsApp; the customer still sees the original."
-	deleteNotice = "Deleting doesn't remove it from WhatsApp; the customer still sees it."
+	editNotice   = "This edit was not delivered to WhatsApp. The customer still sees the original message."
+	deleteNotice = "Deleting a message here does not remove it from WhatsApp. The customer still sees the message."
 )
 
 // NoticeStaffChange tells staff, once per message and change, that their edit or delete of a
@@ -385,20 +385,18 @@ func (b *Bridge) postMeta(ctx context.Context, thread store.ChannelThread, out o
 	}
 	b.logger.Warn("WhatsApp refused a staff event", "app_id", thread.CustomerID, "connection", thread.ConnectionID,
 		"channel", thread.ChannelID, "status", answer.Response.StatusCode, "error", refused)
-	code, title := answer.Response.StatusCode, ""
+	code := answer.Response.StatusCode
 	if read, found := metagraph.ReadRefusal(answer.Body); found {
-		code, title = read.Code, read.Message
+		code = read.Code
 	}
-	return nil, refusal{metaRefused{code: code, title: title, err: refused}}
+	return nil, refusal{metaRefused{code: code, err: refused}}
 }
 
 // metaRefused is a send Meta refused for good on its answer, with Meta's error code (the HTTP
 // status when the answer names none).
 type metaRefused struct {
 	code int
-	// title is Meta's message of the error, which a staff notice of a code it does not name shows.
-	title string
-	err   error
+	err  error
 }
 
 func (r metaRefused) Error() string { return r.err.Error() }

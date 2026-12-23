@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -265,7 +264,7 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 			return nil
 		}
 	}
-	text := failureText(status.ErrorCode, status.ErrorTitle)
+	text := failureText(status.ErrorCode)
 	// Under an id of the wamid, so a write repeated after its answer was lost is written once.
 	sum := sha256.Sum256([]byte(message.WAMID))
 	if err := b.post(ctx, thread, "whatsapp-failed-"+hex.EncodeToString(sum[:16]), text, false, message.ChatMessageID); err != nil {
@@ -360,18 +359,12 @@ func chatOutcome(err error) error {
 	return err
 }
 
-// graphCodePrefix is the "(#131030) " a Graph error message starts with.
-var graphCodePrefix = regexp.MustCompile(`^\s*\(#\d+\)\s*`)
 
-// failureText is the notice of a staff message WhatsApp did not deliver, by Meta's error code,
-// or, for a code failureTexts does not name, by Meta's title of it (title) and the code.
-func failureText(code int, title string) string {
+// failureText is the notice of a staff message WhatsApp did not deliver, by Meta's error code.
+// Meta's message or title of it stays out: it can quote the person's text or number.
+func failureText(code int) string {
 	if reason, named := failureTexts[code]; named {
 		return "Not delivered to WhatsApp: " + reason + "."
-	}
-	// Graph's own messages start "(#<code>) ", which the notice already says.
-	if title = strings.TrimSpace(graphCodePrefix.ReplaceAllString(title, "")); title != "" {
-		return fmt.Sprintf("Not delivered to WhatsApp: %s (error %d).", strings.TrimSuffix(title, "."), code)
 	}
 	return fmt.Sprintf("Not delivered to WhatsApp (error %d).", code)
 }

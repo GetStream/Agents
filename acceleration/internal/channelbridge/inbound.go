@@ -398,10 +398,10 @@ func inboundMessageID(channelID, providerMessageID string) string {
 	return channelID + "=" + hex.EncodeToString(sum[:])
 }
 
-// personGone moves the thread's person to a new Stream user when Chat refused their user as
-// deleted or deactivated, which it never writes again (update_users.go: «user <id> was
-// deleted»), and returns an error the next attempt tries again on, as the new user. Any other
-// error is returned as it is.
+// personGone moves the thread's person to a new Stream user when Chat refused their user as deleted
+// or deactivated (the error reads "user <id> was deleted"), since Chat never writes that user
+// again. It returns an error, so the next attempt runs again as the new user. Any other error is
+// returned as it is.
 func (b *Bridge) personGone(ctx context.Context, thread store.ChannelThread, message core.InboundMessage, err error) error {
 	var refused *getstream.StreamError
 	if !errors.As(err, &refused) || refused.StatusCode != http.StatusNotFound || message.AuthorID != thread.ThreadKey ||

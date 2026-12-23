@@ -343,9 +343,9 @@ func (s *Server) PutUser(user map[string]any) {
 	s.db.users[user["id"].(string)] = user
 }
 
-// RemoveUser has Chat delete or deactivate a user, as how says ("deleted" or "deactivated"):
-// a query no longer finds them, and Chat refuses to write the id again, as
-// update_users.go does with 404, code 16 and «user <id> was <how>».
+// RemoveUser has Chat delete or deactivate a user, as how says ("deleted" or "deactivated"). A
+// query no longer finds them, and Chat refuses to write the id again, with a 404, code 16 and "user
+// <id> was <how>".
 func (s *Server) RemoveUser(id, how string) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
@@ -1378,8 +1378,8 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPut && parts[len(parts)-1] != "ephemeral" {
-			// Stream refuses a server-side partial update that names no user (bridge-local-e2e
-			// SUITE.md, 2026-12-17).
+			// Stream refuses a server-side partial update that names no user (seen in a real run on
+			// 2026-12-17).
 			if author, _ := body["user_id"].(string); author == "" && body["user"] == nil {
 				refuse(w, "UpdateMessagePartial failed with error: \"either user or user_id must be provided when using server side auth\"")
 				return
