@@ -256,7 +256,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		if interrupts == s.interrupts {
 			current.ended = finish && !s.provider.Streaming()
 		}
-		if !speaking || left <= 0 {
+		if left <= 0 {
 			s.forget(id, current)
 		}
 		if finish {
@@ -265,7 +265,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		s.mu.Unlock()
 		switch {
 		case characters <= 0:
-		case !speaking || left <= 0:
+		case left <= 0:
 			s.recorder.Release(reserved)
 		default:
 			_ = s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: left}, routing.ReserveTTL)

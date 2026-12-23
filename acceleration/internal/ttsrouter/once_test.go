@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -386,6 +388,28 @@ func (s *TTSRouterSuite) TestTextThatJoinsATextSentDuringABargeInIsChargedWithIt
 	voice.hears(provider, 10)
 
 	s.Equal([]string{"u1 10"}, voice.charges())
+}
+
+// "bye" is refused for money only after "more", from another goroutine, joined its sentence.
+func (s *TTSRouterSuite) TestTextThatJoinedARefusedOneIsStillCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.hears(provider, 5)
+	voice.gate.hold, voice.gate.refuse = true, errors.New("no credit")
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}) }()
+	s.arrives(voice.gate.in)
+	voice.gate.mu.Lock()
+	voice.gate.hold, voice.gate.refuse = false, nil
+	voice.gate.mu.Unlock()
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
+	close(voice.gate.release)
+	s.Require().Error(s.returned(sent))
+	s.Contains(slices.Collect(maps.Values(voice.gate.reserved)), int64(200), "4 characters stay reserved")
+	voice.hears(provider, 4)
+
+	s.Equal([]string{"u1 5", "u1 4"}, voice.charges())
 }
 
 // The adapter counted 2 of the 5 characters of "hello" when it failed.
