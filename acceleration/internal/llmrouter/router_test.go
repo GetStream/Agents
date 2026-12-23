@@ -184,7 +184,7 @@ func (s *LLMRouterSuite) TestLLMFastGoesToTheModelItPins() {
 	}), "3.8 Flash stays behind it as failover")
 }
 
-func (s *LLMRouterSuite) TestTheSimulationCallerGoesToTheModelLLMFastPins() {
+func (s *LLMRouterSuite) TestTheSimulationCallerGetsTheModelThatLLMFastPrefers() {
 	router := s.newRouter()
 
 	candidates, err := router.Resolve(s.ctx, "llm-scenario-runner", nil)

@@ -27,7 +27,8 @@ func TestGeminiIntegrationSuite(t *testing.T) {
 	}})
 }
 
-// 3.8 Flash runs the same suite at low, the floor it is held to as a failover of llm-fast.
+// This suite runs on 3.8 Flash at the low thinking level, the lowest level of 3.8 Flash.
+// 3.8 Flash is a failover of llm-fast.
 func TestGeminiFlashIntegrationSuite(t *testing.T) {
 	suite.Run(t, &GeminiIntegrationSuite{Suite: llmsuite.Suite{
 		New: func() llm.LLM {

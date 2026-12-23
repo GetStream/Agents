@@ -3752,14 +3752,15 @@ llm:
         trains_on_data: "no"
         retention: unspecified
 
-    # What llm-fast prefers, so this is the model a conversation gets unless it is down. It
-    # thinks at minimal, the floor of the models before 3.8 Flash, and starts to answer in
-    # about 0.45 s, where 3.8 Flash takes about 1.6 s. Rates from Google's price page on
-    # 23 December 2026. The data terms are the paid Developer API's, as for 3.8 Flash.
-    # Artificial Analysis scores it only at high thinking, so it has no benchmark here.
+    # llm-fast prefers this model, so a conversation uses this model unless it is not
+    # available. It uses the minimal thinking level, the lowest level of the models before
+    # 3.8 Flash. It starts to respond in about 0.45 s. 3.8 Flash takes about 1.6 s. The rates
+    # are from Google's price page of 23 December 2026. The data terms are those of the paid
+    # Developer API, as for 3.8 Flash. Artificial Analysis scores it only at high thinking,
+    # so it has no benchmark here.
     - provider: gemini
       model: gemini-3.5-flash-lite
-      description: "Quick and cheap, and what llm-fast prefers. Reads images."
+      description: "A quick and cheap model. llm-fast prefers it. It accepts images."
       context_window: 1000000
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
@@ -5068,7 +5069,8 @@ llm:
     #
     # Gemini 3.5 Flash-Lite is preferred outright rather than left to the ranking, so the model
     # a conversation gets is the one this deployment chose. The rest of the tier is still here
-    # to catch it being down. It has no EU entry, so in the EU the ranking chooses.
+    # to catch it being down. Gemini 3.5 Flash-Lite has no EU entry, so in the EU the router
+    # selects the model by its ranking.
     llm-fast:
       title: Fast
       description: "The quickest strong answer in any language, for a live conversation. Prefers Gemini 3.5 Flash-Lite and fails over to the rest of the fast tier."
