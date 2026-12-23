@@ -320,13 +320,18 @@ func (s *PolicySuite) TestAReservationRedisCannotCheckIsRefusedAsUnchecked() {
 	s.Contains(a.logs.String(), "could not check a reservation against the other routers' holds")
 }
 
+// appInNoOrganization is an app of the test's own in no organization, named by suffix.
+func (s *PolicySuite) appInNoOrganization(suffix string) routing.Owner {
+	return routing.Owner{CustomerID: s.app + suffix, Attribution: routing.Attribution{APIKey: "key-a"}}
+}
+
 // shortLag refuses billable work once a hold has waited 200 ms unshared.
 func shortLag(settings *Settings) { settings.FlushMaxLag = 200 * time.Millisecond }
 
 // goUnshared shares a hold of an app in no organization, takes the router's Redis down, lets go
 // of the hold, and waits until that change has waited FlushMaxLag unshared.
 func (s *PolicySuite) goUnshared(enforcer *reading, proxy *redisProxy) {
-	other := routing.Owner{CustomerID: s.app + "-unshared", Attribution: routing.Attribution{APIKey: "key-a"}}
+	other := s.appInNoOrganization("-unshared")
 	s.T().Cleanup(func() { s.dropHolds(s.direct(), other.CustomerID) })
 	id := newID()
 	s.Require().NoError(enforcer.Reserve(other, id, 1_000, time.Minute))
@@ -369,13 +374,13 @@ func (s *PolicySuite) TestAnUnreadOrganizationWhileHoldsGoUnsharedIsNotUnheld() 
 func (s *PolicySuite) TestAnAppInNoOrganizationWhileHoldsGoUnsharedIsNotUnheld() {
 	proxy, redis := s.redis()
 	enforcer := s.sharer(redis, shortLag)
-	alone := routing.Owner{CustomerID: s.app + "-alone", Attribution: routing.Attribution{APIKey: "key-a"}}
-	s.T().Cleanup(func() { s.dropHolds(s.direct(), alone.CustomerID) })
-	s.Require().NoError(enforcer.Reserve(alone, newID(), 100_000, time.Minute))
-	s.read(enforcer.Enforcer, appAccount(alone.CustomerID))
+	free := s.appInNoOrganization("-free")
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), free.CustomerID) })
+	s.Require().NoError(enforcer.Reserve(free, newID(), 100_000, time.Minute))
+	s.read(enforcer.Enforcer, appAccount(free.CustomerID))
 	s.goUnshared(enforcer, proxy)
 
-	refused := enforcer.Reserve(alone, newID(), 100_000, time.Minute)
+	refused := enforcer.Reserve(free, newID(), 100_000, time.Minute)
 
 	s.ErrorIs(refused, ErrSpendCheckUnavailable)
 	s.False(Unheld(refused), "an app in no organization pays nothing, so it has no balance to keep within")
@@ -772,7 +777,7 @@ func (s *PolicySuite) TestAReservationTheScriptRefusesLeavesNoTraceOfItsId() {
 
 func (s *PolicySuite) TestARefusedRenewalPutsBackAHoldOfTheAppsOwnAccount() {
 	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
-	alone := routing.Owner{CustomerID: s.app + "-alone", Attribution: routing.Attribution{APIKey: "key-a"}}
+	alone := s.appInNoOrganization("-alone")
 	s.T().Cleanup(func() { s.dropHolds(s.direct(), alone.CustomerID) })
 	lease := newID()
 	s.Require().NoError(a.Reserve(alone, lease, 100_000, time.Minute))
