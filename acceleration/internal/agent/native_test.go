@@ -1934,6 +1934,67 @@ func (e *unmarkedPlayout) PublishAudioMarked(pcm audio.PcmData, marks PlayoutMar
 	return nil
 }
 
+// playingPlayout behaves like the real speaker with a chunk longer than its queue: the track
+// starts playing the chunk while its publish still waits for room, until the speech is dropped.
+type playingPlayout struct {
+	*loopbackEdge
+	dropped chan struct{}
+	once    sync.Once
+}
+
+func (e *playingPlayout) PublishAudioMarked(pcm audio.PcmData, marks PlayoutMarks) error {
+	if err := e.loopbackEdge.PublishAudio(pcm); err != nil {
+		return err
+	}
+	if marks != nil {
+		marks.FirstFrameQueued(time.Now())
+		marks.FirstAudiblePulled(time.Now())
+	}
+	<-e.dropped
+	return nil
+}
+
+func (e *playingPlayout) DropSpeech() {
+	e.loopbackEdge.DropSpeech()
+	e.once.Do(func() { close(e.dropped) })
+}
+
+func (e *playingPlayout) Leave() error {
+	e.DropSpeech()
+	return e.loopbackEdge.Leave()
+}
+
+// The caller cuts in one second into a four-second chunk, while the publish of that chunk
+// still waits, so the first quarter of the reply was heard.
+func (s *AgentSuite) TestANativeReplyCutWhileItsChunkPlaysKeepsWhatWasHeardInHistory() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := &playingPlayout{loopbackEdge: newLoopbackEdge(), dropped: make(chan struct{})}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		require.NoError(t, err)
+		a.ctx, a.cancel = context.WithCancel(t.Context())
+		defer a.Close()
+		p := &pipeline{}
+		p.ctx, p.cancel = context.WithCancel(a.ctx)
+		source := make(chan sts.Event, 8)
+		ordered := make(chan sts.Event, 8)
+		p.running.Add(2)
+		go a.receiveSTS(p, source, ordered)
+		go a.consumeSTS(p, nil, ordered)
+
+		source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
+		source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "One two three four five six seven eight nine ten"}
+		source <- sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 96_000), SampleRate: 24_000, Channels: 1}}
+		synctest.Wait()
+		require.Len(t, edge.heard(), 1, "the chunk never reached the edge")
+		time.Sleep(time.Second)
+		source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
+		close(source)
+		p.running.Wait()
+
+		require.Equal(t, []llm.Message{{Role: llm.Assistant, Content: "One two"}}, a.History())
+	})
+}
+
 func (s *AgentSuite) TestAnInterruptedNativeReplyUnheardIsOmittedFromHistory() {
 	edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
 	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})

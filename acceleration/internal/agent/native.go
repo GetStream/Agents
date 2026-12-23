@@ -896,11 +896,14 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	if err != nil {
 		a.fail(err, "edge")
 	}
+	// We count the chunk even when the caller cut in while the publish waited, because the
+	// track plays a long chunk during that wait and replyComplete keeps what was heard of it.
+	first := heard.sent(chunk.Audio.DurationMs())
 	if a.abandonedTurn(chunk.ResponseID) {
 		a.dropSpeech()
 		return
 	}
-	if heard.sent(chunk.Audio.DurationMs()) && !marks {
+	if first && !marks {
 		heard.FirstAudiblePulled(time.Now())
 	}
 	a.spoke(queued, time.Now(), chunk.Audio)
