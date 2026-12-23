@@ -548,6 +548,10 @@ type Chat struct {
 	// events to, as h2c on a listener of its own, which only the load balancer that checks
 	// Chat's certificate may reach. Empty means no ChatBridge.
 	BridgeAddr string `koanf:"bridge_addr"`
+	// BridgeCallers are the SPIFFE ids of the Chat shards that may call ChatBridge. The load
+	// balancer puts the id of the caller's certificate in a header, and a call whose id is not
+	// one of these is refused. Required with BridgeAddr.
+	BridgeCallers []string `koanf:"bridge_callers"`
 }
 
 // Agent is how an agent holds a conversation, where that is the deployment's choice.
@@ -813,6 +817,7 @@ var variables = map[string]string{
 
 	"chat.inbound_keys": "ROUTER_CHAT_INBOUND_KEYS",
 	"chat.bridge_addr":  "ROUTER_CHAT_BRIDGE_ADDR",
+	"chat.bridge_callers": "ROUTER_CHAT_BRIDGE_CALLERS",
 
 	"rate_limit.messages_per_day": "ROUTER_RATE_LIMIT_MESSAGES_PER_DAY",
 	"rate_limit.tokens_per_day":   "ROUTER_RATE_LIMIT_TOKENS_PER_DAY",
@@ -905,6 +910,7 @@ var variables = map[string]string{
 var lists = map[string]bool{
 	"trusted_proxies":          true,
 	"chat.inbound_keys":        true,
+	"chat.bridge_callers":      true,
 	"shards":                   true,
 	"async.worker.queues":      true,
 	"permissions.enforce_apps": true,
@@ -1225,6 +1231,12 @@ func (c Config) validate() error {
 			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) is set but public_url " +
 				"(ROUTER_PUBLIC_URL) is not: set public_url as well")
 		}
+	}
+	// Why: the load balancer's header is the only thing that names the caller, and app_id is
+	// trusted, so a ChatBridge that took any caller would act for every app the router serves.
+	if c.Chat.BridgeAddr != "" && len(c.Chat.BridgeCallers) == 0 {
+		return errors.New("config: chat.bridge_addr (ROUTER_CHAT_BRIDGE_ADDR) is set but chat.bridge_callers " +
+			"(ROUTER_CHAT_BRIDGE_CALLERS) is not: list the SPIFFE ids of the Chat shards that may call it, or leave chat.bridge_addr empty")
 	}
 	switch c.Agent.AudioFloorAudio {
 	case "", "opus", "pcm":
@@ -1821,6 +1833,7 @@ func (c Config) export() error {
 		"stream.mint_token":             c.Stream.MintToken,
 		"chat.inbound_keys":             strings.Join(c.Chat.InboundKeys, ","),
 		"chat.bridge_addr":              c.Chat.BridgeAddr,
+		"chat.bridge_callers":           strings.Join(c.Chat.BridgeCallers, ","),
 		"data_move.retention":           c.DataMove.Retention.String(),
 		"rate_limit.messages_per_day":   fmt.Sprint(c.RateLimit.MessagesPerDay),
 		"rate_limit.tokens_per_day":     fmt.Sprint(c.RateLimit.TokensPerDay),

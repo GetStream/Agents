@@ -177,18 +177,20 @@ func (q *probingQueue) Publish(ctx context.Context, t tasks.Task, opts ...tasks.
 // Catches a key recorded before its task is queued: a router that stops between the two would
 // answer Chat's retry DUPLICATE, and the event would never be sent.
 func (s *DeliverSuite) TestAnEventsKeyIsRecordedOnlyAfterItsTaskIsQueued() {
-	probe := &probingQueue{Manager: tasks.NewManager(s.runner), seen: s.Store.DeliveriesSeen, key: "4242:m-1"}
+	cid := s.linked(servedApp)
+	key := "4242:" + cid + ":message_new:m-1"
+	probe := &probingQueue{Manager: tasks.NewManager(s.runner), seen: s.Store.DeliveriesSeen, key: key}
 	_, conn := served(s.T(), chatbridge.Options{
 		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: probe,
 	})
 	bridge := bridgev1.NewChatBridgeClient(conn)
 
-	response, err := bridge.Deliver(asChat(s.T().Context()), messageNew(s.linked(servedApp), "m-1"))
+	response, err := bridge.Deliver(asChat(s.T().Context()), messageNew(cid, "m-1"))
 	s.Require().NoError(err)
 
 	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, response.GetStatus())
 	s.Equal([]bool{false}, probe.recorded, "the key is not recorded while its task is queued")
-	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridge, "4242:m-1")
+	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridge, key)
 	s.Require().NoError(err)
 	s.True(recorded, "the key is recorded once the task is queued")
 }

@@ -1679,6 +1679,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		bridgeOptions := channelbridge.Options{
 			Store: pgStore, Stream: streamClients, Schemes: connectors.Schemes, Transports: connectorTransports,
 			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
+			ChatBridge: settings.Chat.BridgeAddr != "",
 		}
 		bridgeOptions.Unhandled = unhandled
 		bridge, err = channelbridge.New(bridgeOptions)
@@ -1943,31 +1944,37 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	}
 
 	listening := make(chan error, 4)
-	// ChatBridge says an event is accepted once it is queued, which only holds on asynq: the
-	// in-process queue loses it with the process. In an overlap deploy only one of the two
-	// routers can bind the address, so the other must run without it.
+	// ChatBridge answers ACCEPTED once an event is queued, and only asynq keeps a queued event when
+	// the router restarts. In an overlap deploy only one of the two routers can bind the address,
+	// so the other runs without it.
 	var bridgeServer *chatbridge.Server
 	if settings.Chat.BridgeAddr != "" {
 		if pgStore == nil || liveClient == nil || settings.Async.Backend != config.AsyncBackendAsynq {
-			return errors.New("chat.bridge_addr needs postgres, redis and async.backend asynq: ChatBridge answers accepted only for an event queued where a restart keeps it")
+			return errors.New("chat.bridge_addr needs postgres, redis and async.backend asynq: set them, or leave chat.bridge_addr empty")
 		}
 		if bridge == nil {
-			return errors.New("chat.bridge_addr needs the channel bridge, which the connectors' resolver starts: ChatBridge events are sent through it")
+			return errors.New("chat.bridge_addr needs connectors, which are not set up on this router: set them up, or leave chat.bridge_addr empty")
 		}
 		bridgeListener, err := net.Listen("tcp", settings.Chat.BridgeAddr)
-		if err != nil {
-			return err
+		switch {
+		case err != nil && settings.ListenFD != 0:
+			logger.Warn("serving no ChatBridge: the router it takes over from still holds the address",
+				"address", settings.Chat.BridgeAddr, "setting", "chat.bridge_addr", "error", err)
+		case err != nil:
+			return fmt.Errorf("chat.bridge_addr %s cannot be bound: free the address or set another: %w", settings.Chat.BridgeAddr, err)
+		default:
+			bridgeServer = chatbridge.New(chatbridge.Options{
+				Apps:    server,
+				Threads: pgStore.ChannelThreads,
+				Seen:    pgStore.DeliveriesSeen,
+				Sender:  bridge,
+				Tasks:   taskManager,
+				Callers: settings.Chat.BridgeCallers,
+				Logger:  logger,
+			})
+			logger.Info("serving ChatBridge", "address", bridgeListener.Addr().String(), "setting", "chat.bridge_addr")
+			go func() { listening <- bridgeServer.Serve(bridgeListener) }()
 		}
-		bridgeServer = chatbridge.New(chatbridge.Options{
-			Apps:    server,
-			Threads: pgStore.ChannelThreads,
-			Seen:    pgStore.DeliveriesSeen,
-			Sender:  bridge,
-			Tasks:   taskManager,
-			Logger:  logger,
-		})
-		logger.Info("serving ChatBridge", "address", bridgeListener.Addr().String(), "setting", "chat.bridge_addr")
-		go func() { listening <- bridgeServer.Serve(bridgeListener) }()
 	}
 
 	public, err := listen(settings.Addr, settings.ListenFD, "listen_fd")
