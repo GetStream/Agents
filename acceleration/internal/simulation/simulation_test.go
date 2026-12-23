@@ -398,20 +398,9 @@ func (s *SimulationSuite) TestARewriteWrittenAsAConversationInAnotherFormIsNotUs
 }
 
 func (s *SimulationSuite) TestARewriteThatQuotesTheAgentOnceIsKept() {
-	s.script.rewrites = `{"variations": ["Ask the agent: is the battery covered? Then ask how to start a claim."]}`
-
-	rewrites, err := expand(s.ctx, s.router, llmrouter.Request{
-		CustomerID: "customer-1", Target: "scripted/scripted-model",
-	}, "expand-1", "ask about the battery warranty", 1)
-
-	s.Require().NoError(err)
-	s.Equal([]string{"Ask the agent: is the battery covered? Then ask how to start a claim."}, rewrites)
-}
-
-func (s *SimulationSuite) TestARewriterThatOnlyWritesConversationsLeavesTheScenarioAsWritten() {
 	s.script.rewrites = `{"variations": [
-		"Agent: Thanks for calling Acme Corp, how can I help?\nCaller: Hi there! What is the battery warranty?",
-		"caller: Hi, is my battery covered?\nagent: Yes, for two years."
+		"Ask the agent: is the battery covered? Then ask how to start a claim.",
+		"You are in a hurry. Agent: \"How can I help?\" Ask what the battery warranty is, then how to start a claim."
 	]}`
 
 	rewrites, err := expand(s.ctx, s.router, llmrouter.Request{
@@ -419,7 +408,25 @@ func (s *SimulationSuite) TestARewriterThatOnlyWritesConversationsLeavesTheScena
 	}, "expand-1", "ask about the battery warranty", 2)
 
 	s.Require().NoError(err)
-	s.Empty(rewrites)
+	s.Equal([]string{
+		"Ask the agent: is the battery covered? Then ask how to start a claim.",
+		"You are in a hurry. Agent: \"How can I help?\" Ask what the battery warranty is, then how to start a claim.",
+	}, rewrites)
+}
+
+func (s *SimulationSuite) TestARewriterThatOnlyWritesConversationsLeavesTheScenarioAsWritten() {
+	s.script.rewrites = `{"variations": [
+		"Agent: Thanks for calling Acme Corp, how can I help?\nCaller: Hi there! What is the battery warranty?",
+		"caller: Hi, is my battery covered?\nagent: Yes, for two years."
+	]}`
+	runner := &Runner{llm: s.router, logger: slog.New(slog.DiscardHandler)}
+
+	scenarios := runner.scenarios(s.ctx, store.Simulation{
+		ID: "simulation-1", CustomerID: "customer-1", Scenario: "ask about the battery warranty",
+		Variations: 3, CallerTarget: "scripted/scripted-model",
+	}, store.AgentConfig{})
+
+	s.Equal([]string{"ask about the battery warranty"}, scenarios)
 }
 
 func (s *SimulationSuite) TestARunnerNeedsSomewhereToWriteAModelAndAnAgentToTest() {
