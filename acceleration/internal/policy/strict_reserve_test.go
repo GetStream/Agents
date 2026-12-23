@@ -35,6 +35,10 @@ func (s *PolicySuite) unfundedPair(balance int64, change ...func(*Settings)) (a,
 // to Redis.
 func manualFlush(settings *Settings) { settings.FlushEvery = time.Hour }
 
+// keepSettled keeps a pending settled cost for a minute, so a pause of the test does not outlive
+// PendingTTL and drop it before the test reads it.
+func keepSettled(settings *Settings) { settings.PendingTTL = time.Minute }
+
 // longBound is the bound the timing tests give a reservation: a slow machine that stalls the test
 // for a second does not use it up. A test that calls lengthenBound is in SequentialTests.
 const longBound = 5 * time.Second
@@ -256,8 +260,7 @@ func (s *PolicySuite) TestTheReserveScriptCountsTheSameWorkOnAnotherRouterOnce()
 }
 
 func (s *PolicySuite) TestAnotherRouterSeesTheEstimateUntilTheSettledCostIsFlushed() {
-	// A pending settled cost is dropped after PendingTTL, so a pause of the test must not outlive it.
-	a, b, _ := s.unfundedPair(1_000_000, manualFlush, func(settings *Settings) { settings.PendingTTL = time.Minute })
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush, keepSettled)
 	id := newID()
 	s.Require().NoError(a.Reserve(s.owner(), id, 500_000, time.Minute))
 
@@ -454,7 +457,7 @@ func (s *PolicySuite) TestARenewalWaitingOnAPassThatNeverLandsIsRefusedInTime() 
 }
 
 func (s *PolicySuite) TestAReservationSettledWhileRedisRefusesItKeepsItsCost() {
-	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush, keepSettled)
 	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
 	id := newID()
 	proxyA.held.Store(true)
@@ -514,7 +517,7 @@ func (s *PolicySuite) TestNoFlushTakesAHoldWhileRedisChecksIt() {
 }
 
 func (s *PolicySuite) TestACheckOnlyReservationCountsTheOtherRoutersHolds() {
-	a, b, _ := s.unfundedPair(1_000_000)
+	a, b, _ := s.unfundedPair(1_000_000, keepSettled)
 	s.Require().NoError(b.Reserve(s.owner(), newID(), 300_000, time.Minute))
 	id := newID()
 	s.Require().NoError(a.Reserve(s.owner(), id, 400_000, time.Minute))
@@ -525,7 +528,7 @@ func (s *PolicySuite) TestACheckOnlyReservationCountsTheOtherRoutersHolds() {
 }
 
 func (s *PolicySuite) TestACheckOnlyReservationDoesNotWaitForTheCheckOfAnother() {
-	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush, keepSettled)
 	settled := newID()
 	s.Require().NoError(a.Reserve(s.owner(), settled, 100_000, time.Minute))
 	a.Settle(s.owner(), settled, 100_000)
@@ -595,7 +598,7 @@ func (s *PolicySuite) holdTurn(a *reading, proxyA *redisProxy) {
 }
 
 func (s *PolicySuite) TestARenewalWaitingForItsTurnWhileItsHoldIsSettledOnlyChecks() {
-	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush, keepSettled)
 	lease := newID()
 	s.Require().NoError(a.Reserve(s.owner(), lease, 100_000, time.Minute))
 	s.holdTurn(a, proxyA)
