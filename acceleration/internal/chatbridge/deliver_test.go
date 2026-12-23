@@ -323,7 +323,9 @@ func (s *DeliverSuite) TestAfterAFreezeAMessageIsIgnoredAndAfterTheUnfreezeAccep
 	s.Require().NoError(err)
 	whileFrozen, err := s.deliver(messageNew(cid, uuid.NewString()))
 	s.Require().NoError(err)
-	unfrozen, err := s.deliver(channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false}))
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs++
+	unfrozen, err := s.deliver(unfreeze)
 	s.Require().NoError(err)
 	after, err := s.deliver(messageNew(cid, uuid.NewString()))
 	s.Require().NoError(err)
@@ -365,6 +367,47 @@ func (s *DeliverSuite) TestADeleteWhileFrozenIsStillRecorded() {
 	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridgeDeleted, "4242:"+id)
 	s.Require().NoError(err)
 	s.True(recorded)
+}
+
+// Defect: a freeze Chat retried after staff unfroze the channel closed the thread again, so
+// every later staff message was IGNORED. A freeze older than the unfreeze changes nothing.
+func (s *DeliverSuite) TestAFreezeRetriedAfterTheUnfreezeIsLeftOut() {
+	cid := s.linked(servedApp)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = freeze.OccurredAtMs + 1000
+	_, err := s.deliver(freeze)
+	s.Require().NoError(err)
+	_, err = s.deliver(unfreeze)
+	s.Require().NoError(err)
+
+	retried := proto.Clone(freeze).(*bridgev1.DeliverRequest)
+	retried.IdempotencyKey = uuid.NewString()
+	_, err = s.deliver(retried)
+	s.Require().NoError(err)
+	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, after)
+}
+
+// Defect: an unfreeze Chat retried after it deleted the channel reopened the deleted channel.
+// Nothing reopens a deleted one, however late in Chat the unfreeze happened.
+func (s *DeliverSuite) TestAnUnfreezeAfterTheDeleteIsLeftOut() {
+	cid := s.linked(servedApp)
+	deleted := channelEvent(cid, &bridgev1.ChannelDeleted{})
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = deleted.OccurredAtMs + 1000
+	_, err := s.deliver(deleted)
+	s.Require().NoError(err)
+	_, err = s.deliver(unfreeze)
+	s.Require().NoError(err)
+
+	after, err := s.deliver(messageNew(cid, uuid.NewString()))
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, after)
+	s.Empty(s.queued())
 }
 
 // Catches a message sent although Chat deleted it first: WhatsApp cannot take it back.

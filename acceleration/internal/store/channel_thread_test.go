@@ -293,7 +293,7 @@ func (s *StoreSuite) TestALinkOfTheReleaseBeforeStillFindsTheThread() {
 func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedKeepsItWhileTheFullIndexStands() {
 	_, err := s.store.ChannelThreads.Link(s.ctx, thread("thread-one", "C0000CHAN:1"))
 	s.Require().NoError(err)
-	s.Require().NoError(s.store.ChannelThreads.SetClosed(s.ctx, "thread-one", time.Now()))
+	s.Require().NoError(s.store.ChannelThreads.SetState(s.ctx, "thread-one", ChannelFrozen, time.Now()))
 
 	again := thread("thread-two", "C0000CHAN:1")
 	created, err := s.store.ChannelThreads.Link(s.ctx, again)

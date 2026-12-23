@@ -253,7 +253,7 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageDeletedBeforeItsSendIsNotSent() 
 func (s *WhatsAppChannelSuite) TestAStaffMessageInAFrozenChannelIsNotSent() {
 	one := s.utils.uuid()
 	thread, _ := s.staffThread()
-	s.Require().NoError(s.store.ChannelThreads.SetClosed(context.Background(), thread.ChannelID, time.Now()))
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
 
 	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: one, Text: "Closed"})))
 

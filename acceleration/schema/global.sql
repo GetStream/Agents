@@ -438,6 +438,7 @@ TABLE channel_threads
     connector_id text NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
+    deleted boolean NOT NULL DEFAULT false
     last_inbound_at timestamp with time zone NOT NULL
     notice_seq bigint NOT NULL DEFAULT 0
     notices smallint NOT NULL DEFAULT 0
@@ -445,6 +446,7 @@ TABLE channel_threads
     provider_unit_id text NOT NULL
     retired_person_salts text[] NOT NULL DEFAULT '{}'::text[]
     starter text NOT NULL DEFAULT ''::text
+    state_changed_at timestamp with time zone
     stream_app_pk bigint
     thread_key text NOT NULL
     thread_parts jsonb NOT NULL DEFAULT '{}'::jsonb

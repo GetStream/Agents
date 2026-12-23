@@ -379,7 +379,7 @@ func (s *WhatsAppChannelSuite) TestAResendAfterTheChannelClosedSendsNothing() {
 	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
 	s.Require().NoError(runner.Drain(context.Background()))
 
-	s.Require().NoError(s.store.ChannelThreads.SetClosed(context.Background(), thread.ChannelID, time.Now()))
+	s.Require().NoError(s.store.ChannelThreads.SetState(context.Background(), thread.ChannelID, store.ChannelFrozen, time.Now()))
 	runner.Advance(2 * time.Minute)
 	s.Require().NoError(runner.Drain(context.Background()))
 

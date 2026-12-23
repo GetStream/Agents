@@ -99,7 +99,7 @@ type Apps interface {
 // the channel (store.ChannelThreads).
 type Threads interface {
 	Get(ctx context.Context, channelID string) (store.ChannelThread, error)
-	SetClosed(ctx context.Context, channelID string, at time.Time) error
+	SetState(ctx context.Context, channelID string, state store.ChannelState, at time.Time) error
 	SetBridgeSent(ctx context.Context, channelID string, at time.Time) error
 }
 
@@ -389,12 +389,13 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 	at := occurredAt(req)
 	switch event := req.GetEvent().(type) {
 	case *bridgev1.DeliverRequest_ChannelFrozen:
+		state := store.ChannelFrozen
 		if !event.ChannelFrozen.GetFrozen() {
-			at = time.Time{}
+			state = store.ChannelOpen
 		}
-		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetClosed(ctx, thread.ChannelID, at)
+		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetState(ctx, thread.ChannelID, state, at)
 	case *bridgev1.DeliverRequest_ChannelDeleted:
-		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetClosed(ctx, thread.ChannelID, at)
+		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetState(ctx, thread.ChannelID, store.ChannelDeleted, at)
 	}
 	if !thread.ClosedAt.IsZero() {
 		// A message queued before the freeze stays queued, so its delete is still recorded: an
