@@ -3607,9 +3607,7 @@ go test -tags integration -run TestConversationSuite ./internal/agent
 Postgres and Redis for local runs:
 
 ```bash
-docker run -d --name va-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=model_router \
-  -p 55432:5432 postgres:19-alpine
-docker run -d --name va-redis -p 56379:6379 redis:7-alpine
+docker compose up -d postgres-test redis   # at the repo root: Postgres on :55434, Redis on :56379
 ```
 
 The API suites run as one database by default. To run them as a shard does, against a
@@ -3617,7 +3615,7 @@ second database and Redis:
 
 ```bash
 docker run -d --name va-redis-shard -p 56380:6379 redis:7-alpine
-ROUTER_POSTGRES_SHARD_DSN='postgres://postgres:postgres@localhost:55432/model_router_shard?sslmode=disable' \
+ROUTER_POSTGRES_SHARD_DSN='postgres://postgres:postgres@localhost:55434/model_router_shard?sslmode=disable' \
 ROUTER_REDIS_SHARD_ADDR=localhost:56380 go test -tags integration ./internal/api
 ```
 

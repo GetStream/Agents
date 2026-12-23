@@ -31,8 +31,8 @@ a mistake that actually happened.
   database on it. Do not start a Postgres container per agent. Eight of them, with fsync on, put
   the Docker VM into swap. Run the shared server with `fsync=off`, `synchronous_commit=off` and
   `full_page_writes=off`: the suites truncate their tables before every test, and each `TRUNCATE`
-  waits on fsync. `testing.yaml` points at `localhost:55432`, which is the compose router's
-  Postgres (fsync on). Start the shared server on its own port once, and put that port in each
+  waits on fsync. `testing.yaml` points at `localhost:55434`, which is compose's
+  `postgres-test`. Start the shared server on its own port once, and put that port in each
   agent's `testing.yaml` copy:
   ```bash
   docker run -d --name va-test-pg --restart unless-stopped --shm-size=2g -p 127.0.0.1:55433:5432 \

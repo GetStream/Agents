@@ -24,6 +24,26 @@ services:
       interval: 5s
       retries: 10
 
+  # The integration suites' server (internal/config/testing.yaml). It never waits on a disk
+  # flush, so a crash of the Docker VM can corrupt its volume: delete the volume, and the
+  # suites create their databases again. The data stays on disk, since the suites keep
+  # their databases and these grow past the memory of a laptop's Docker VM.
+  postgres-test:
+    image: postgres:19-alpine
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=500"]
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:${POSTGRES_TEST_PUBLISH_PORT:-55434}:5432"
+    volumes:
+      - pgtest19:/var/lib/postgresql
+    # Postgres keeps the statistics of every table in shared memory; Docker gives 64 MB.
+    shm_size: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 10
+
   redis:
     image: redis:7-alpine
     ports:
@@ -112,3 +132,4 @@ services:
 
 volumes:
   pgdata19:
+  pgtest19:

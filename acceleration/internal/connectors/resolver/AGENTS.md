@@ -86,7 +86,7 @@ RevokeOfClient(ref, why, registration, clientID)
 
 ## Tests
 
-From `acceleration/`, with Postgres on `:55432`:
+From `acceleration/`, with Postgres on `:55434`:
 
 ```bash
 go test -tags integration -count=1 -race ./internal/connectors/resolver
