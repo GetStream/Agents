@@ -79,11 +79,11 @@ func (a *Agent) introducedLocked() bool {
 
 // introductionCut returns the error for a transfer that keeps the agent on the call after the person
 // joined. If the agent is closed, the error says why the agent closed, since there is nobody to speak to.
-func (a *Agent) introductionCut(joined []string, known map[string]struct{}) error {
+func (a *Agent) introductionCut(joined []string) error {
 	if err := a.ctx.Err(); err != nil {
 		return fmt.Errorf("agent: finish the handover summary: %w", err)
 	}
-	if a.allLeft(joined, known) {
+	if a.allLeft(joined) {
 		return errPersonLeft
 	}
 	return errIntroductionCut

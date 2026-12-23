@@ -1606,8 +1606,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 		}
 	}()
 	a.awaitGreeting(ctx)
-	if ctx.Err() != nil || a.allLeft(joined, known) {
-		return "", false, a.introductionCut(joined, known)
+	if ctx.Err() != nil || a.allLeft(joined) {
+		return "", false, a.introductionCut(joined)
 	}
 	turnID := handoffPrefix + turnStamp()
 	a.lockAfterAbandoningGenerating()
@@ -1660,7 +1660,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 		// not find the reply, and we stop it here.
 		a.abandonReply(stt.Participant{}, func(speaking string) bool { return speaking == turnID }, interruption{cause: causeAPI}, false)
 	}
-	gone := a.allLeft(joined, known)
+	gone := a.allLeft(joined)
 	if gone && errors.Is(err, context.DeadlineExceeded) {
 		// The agent stays, so it must not go on with a summary that has nobody to hear it.
 		a.abandonReply(stt.Participant{}, nil, interruption{}, false)
@@ -1680,7 +1680,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
 			return "The caller has been transferred and you have left the call.", true, nil
 		}
-		return "", false, a.introductionCut(joined, known)
+		return "", false, a.introductionCut(joined)
 	}
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
 }
@@ -2203,12 +2203,12 @@ func (a *Agent) newcomers(known map[string]struct{}) []string {
 }
 
 // allLeft reports whether everybody who joined for a transfer has left the call. It asks who left and
-// not only who is listened to, since a transcriber can stop while the person is still there.
-func (a *Agent) allLeft(joined []string, known map[string]struct{}) bool {
-	people := append(a.newcomers(known), joined...)
+// not who is listened to, since a transcriber can stop while the person is still there. A voice first heard
+// after they joined does not count, since it can be the caller's.
+func (a *Agent) allLeft(joined []string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !slices.ContainsFunc(people, func(id string) bool {
+	return !slices.ContainsFunc(joined, func(id string) bool {
 		_, left := a.departed[id]
 		return !left
 	})

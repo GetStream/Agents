@@ -1411,14 +1411,19 @@ func (s *AgentSuite) TestThePersonIsStillIntroducedWhenTheCallerLeaves() {
 	})
 }
 
+// losesTheTranscriber stops the transcriber of the person who joined. The person stays on the call.
+func (s *AgentSuite) losesTheTranscriber() {
+	s.agent.mu.Lock()
+	listener := s.agent.listeners[human.ID]
+	s.agent.mu.Unlock()
+	s.agent.dropListener(human.ID, listener)
+}
+
 func (s *AgentSuite) TestAPersonWhoseTranscriberStopsHasNotLeft() {
 	s.onFakeClock(func() {
 		turnID := s.introduces()
-		s.agent.mu.Lock()
-		listener := s.agent.listeners[human.ID]
-		s.agent.mu.Unlock()
 
-		s.agent.dropListener(human.ID, listener)
+		s.losesTheTranscriber()
 		s.finishesSaying(turnID)
 
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
@@ -1441,8 +1446,8 @@ func (c afterArrival) Err() error {
 	return c.Context.Err()
 }
 
-// transfersAndThen runs a warm transfer, and next as soon as the transfer has found the person.
-func (s *AgentSuite) transfersAndThen(next func()) (told string, left bool, err error) {
+// transfersAndThen runs a warm transfer under ctx, and next as soon as the transfer has found the person.
+func (s *AgentSuite) transfersAndThen(ctx context.Context, next func()) (told string, left bool, err error) {
 	s.onACall()
 	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
 	s.join(true)
@@ -1450,18 +1455,13 @@ func (s *AgentSuite) transfersAndThen(next func()) (told string, left bool, err 
 	s.eventually(func() bool { return s.listening(alice.ID) }, "the caller was never heard")
 	time.AfterFunc(5*time.Second, func() { s.speak(human) })
 	var ran sync.Once
-	return s.agent.transfer(afterArrival{s.ctx, func() bool { return s.listening(human.ID) }, func() { ran.Do(next) }},
+	return s.agent.transfer(afterArrival{ctx, func() bool { return s.listening(human.ID) }, func() { ran.Do(next) }},
 		llm.ToolCall{ID: "call-1", Name: "transfer", Arguments: warmTransfer})
 }
 
 func (s *AgentSuite) TestAPersonWhoseTranscriberStopsAsTheyJoinIsIntroduced() {
 	s.onFakeClock(func() {
-		told, left, err := s.transfersAndThen(func() {
-			s.agent.mu.Lock()
-			listener := s.agent.listeners[human.ID]
-			s.agent.mu.Unlock()
-			s.agent.dropListener(human.ID, listener)
-		})
+		told, left, err := s.transfersAndThen(s.ctx, s.losesTheTranscriber)
 
 		s.Require().NoError(err)
 		s.Equal(introduced, told)
@@ -1472,11 +1472,84 @@ func (s *AgentSuite) TestAPersonWhoseTranscriberStopsAsTheyJoinIsIntroduced() {
 
 func (s *AgentSuite) TestAPersonWhoLeavesAsTheyJoinIsNotIntroduced() {
 	s.onFakeClock(func() {
-		_, left, err := s.transfersAndThen(func() { s.leaves(human) })
+		_, left, err := s.transfersAndThen(s.ctx, func() { s.leaves(human) })
 
 		s.ErrorIs(err, errPersonLeft)
 		s.False(left, "the agent left the caller alone")
 		s.False(s.spokenText(aliceSummary), "the agent introduced the caller to nobody")
+	})
+}
+
+// quietCaller is on the call from the start and says nothing before the phone rings, so the agent does not
+// know them when the person joins.
+var quietCaller = stt.Participant{ID: "quiet-caller"}
+
+func (s *AgentSuite) speaksForTheFirstTime() {
+	s.speak(quietCaller)
+	s.eventually(func() bool { return s.listening(quietCaller.ID) }, "the caller was never heard")
+}
+
+func (s *AgentSuite) TestACallerWhoFirstSpeaksBeforeTheIntroductionIsNotLeftAlone() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.personJoins()
+
+		s.speaksForTheFirstTime()
+		s.leavesTheOthersHeard(human)
+
+		s.Require().True(s.listening(quietCaller.ID))
+		s.staysWithTheCaller()
+		s.False(s.spokenText(aliceSummary), "the summary was said to nobody")
+	})
+}
+
+func (s *AgentSuite) TestACallerWhoFirstSpeaksDuringTheIntroductionIsNotLeftAlone() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		s.silencesVoice(false)
+
+		s.speaksForTheFirstTime()
+		s.leavesTheOthersHeard(human)
+		s.Require().True(s.listening(quietCaller.ID))
+		s.finishesSaying(turnID)
+
+		s.staysWithTheCaller()
+	})
+}
+
+func (s *AgentSuite) TestAPersonIsIntroducedWhenACallerFirstSpeaksAfterTheyJoined() {
+	for name, then := range map[string]func(){
+		"the person stays":               func() {},
+		"the person's transcriber stops": s.losesTheTranscriber,
+	} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				s.ringsWarm(warmTransfer)
+				s.silencesVoice(true)
+				s.personJoins()
+				s.speaksForTheFirstTime()
+				then()
+
+				s.finishesSaying(s.awaitsIntroduction())
+
+				s.eventually(s.left, "the agent stayed on a call it had handed over")
+				s.Equal([]string{introduced}, resultsOf(s.reported()))
+			})
+		})
+	}
+}
+
+func (s *AgentSuite) TestTwoPeopleHeardBeforeTheSameCheckHaveBothArrived() {
+	s.onFakeClock(func() {
+		s.join(true)
+		known := s.agent.heardSoFar()
+		s.speak(human)
+		s.speak(secondHuman)
+		s.eventually(func() bool { return s.listening(human.ID) && s.listening(secondHuman.ID) }, "one of them was never heard")
+
+		joined := s.agent.awaitArrival(s.ctx, known, arrivalTimeout)
+
+		s.ElementsMatch([]string{human.ID, secondHuman.ID}, joined)
 	})
 }
 
@@ -1502,19 +1575,22 @@ func (s *AgentSuite) TestTheLastOfManyPeopleWhoJoinedIsStillIntroduced() {
 	})
 }
 
-// All people in a cascade test share one transcriber, and it stops when one of them leaves. So the tests
-// where somebody stays use a native model.
-func (s *AgentSuite) TestASecondPersonIsIntroducedWhenTheFirstOneLeaves() {
+var secondHuman = stt.Participant{ID: "second-human"}
+
+// The agent cannot tell a second person from a caller who first speaks now, so it stays with whoever is there.
+func (s *AgentSuite) TestTheAgentStaysWhenThePersonLeavesAndASecondOneHasJoined() {
 	s.onFakeClock(func() {
 		model := s.introducesNatively()
-		s.speak(stt.Participant{ID: "second-human"})
+		s.speak(secondHuman)
 		time.Sleep(time.Second)
 
 		s.leaves(human)
 		model.replies()
 
-		s.eventually(s.left, "the agent stayed on a call it had handed over")
-		s.Equal([]string{introduced}, resultsOf(s.reported()))
+		time.Sleep(10 * time.Second)
+		_, answers, _ := model.told()
+		s.Equal([]string{personLeft}, answers)
+		s.False(s.left(), "the agent left the people on the call alone")
 	})
 }
 
