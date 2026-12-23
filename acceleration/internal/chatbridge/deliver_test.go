@@ -157,6 +157,84 @@ func (s *DeliverSuite) TestAnEventThatCouldNotBeQueuedIsUnavailableAndItsRetryIs
 	s.Len(s.queued(), 1)
 }
 
+// probingQueue reads, as each task is published, whether its delivery key is recorded yet.
+type probingQueue struct {
+	tasks.Manager
+	seen     *store.DeliveriesSeen
+	key      string
+	recorded []bool
+}
+
+func (q *probingQueue) Publish(ctx context.Context, t tasks.Task, opts ...tasks.Option) (string, error) {
+	recorded, err := q.seen.Seen(ctx, store.DeliveryScopeChatBridge, q.key)
+	if err != nil {
+		return "", err
+	}
+	q.recorded = append(q.recorded, recorded)
+	return q.Manager.Publish(ctx, t, opts...)
+}
+
+// Catches a key recorded before its task is queued: a router that stops between the two would
+// answer Chat's retry DUPLICATE, and the event would never be sent.
+func (s *DeliverSuite) TestAnEventsKeyIsRecordedOnlyAfterItsTaskIsQueued() {
+	probe := &probingQueue{Manager: tasks.NewManager(s.runner), seen: s.Store.DeliveriesSeen, key: "4242:m-1"}
+	_, conn := served(s.T(), chatbridge.Options{
+		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: probe,
+	})
+	bridge := bridgev1.NewChatBridgeClient(conn)
+
+	response, err := bridge.Deliver(asChat(s.T().Context()), messageNew(s.linked(servedApp), "m-1"))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, response.GetStatus())
+	s.Equal([]bool{false}, probe.recorded, "the key is not recorded while its task is queued")
+	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridge, "4242:m-1")
+	s.Require().NoError(err)
+	s.True(recorded, "the key is recorded once the task is queued")
+}
+
+// slowFailingQueue holds its first publish until released, then fails it.
+type slowFailingQueue struct {
+	tasks.Manager
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (q *slowFailingQueue) Publish(ctx context.Context, t tasks.Task, opts ...tasks.Option) (string, error) {
+	if q.calls.Add(1) == 1 {
+		close(q.entered)
+		<-q.release
+		return "", errors.New("queue unreachable")
+	}
+	return q.Manager.Publish(ctx, t, opts...)
+}
+
+// Catches Chat's retry answered DUPLICATE while the first call is still queueing the event,
+// which then fails: Chat stops retrying and the event is never sent.
+func (s *DeliverSuite) TestARetryDuringAFailingPublishIsQueued() {
+	queue := &slowFailingQueue{Manager: s.queue.Manager, entered: make(chan struct{}), release: make(chan struct{})}
+	_, conn := served(s.T(), chatbridge.Options{
+		Apps: servedApps{}, Threads: s.Store.ChannelThreads, Seen: s.Store.DeliveriesSeen, Tasks: queue,
+	})
+	client := bridgev1.NewChatBridgeClient(conn)
+	req := messageNew(s.linked(servedApp), uuid.NewString())
+
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := client.Deliver(asChat(s.T().Context()), req)
+		firstErr <- err
+	}()
+	<-queue.entered
+	retry, err := client.Deliver(asChat(s.T().Context()), req)
+	s.Require().NoError(err)
+	close(queue.release)
+
+	s.Equal(codes.Unavailable, status.Code(<-firstErr))
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, retry.GetStatus())
+	s.Len(s.queued(), 1, "the event Chat was told is handled is queued")
+}
+
 // Chat retries for up to 30 minutes, and the router acts on a retry however late it comes.
 func (s *DeliverSuite) TestAnEventFromTwentyFiveMinutesAgoIsAccepted() {
 	req := messageNew(s.linked(servedApp), "m-1")
@@ -264,6 +342,22 @@ func (s *DeliverSuite) TestAfterTheChannelIsDeletedEveryEventIsIgnored() {
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, message)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, messageDeleted)
 	s.Empty(s.queued())
+}
+
+// Catches a delete dropped while the channel is frozen: the message, queued before the freeze,
+// would be sent after the unfreeze.
+func (s *DeliverSuite) TestADeleteWhileFrozenIsStillRecorded() {
+	cid, id := s.linked(servedApp), uuid.NewString()
+	_, err := s.deliver(channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true}))
+	s.Require().NoError(err)
+
+	deleted, err := s.deliver(channelEvent(cid, &bridgev1.MessageDeleted{MessageId: id}))
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, deleted)
+	recorded, err := s.Store.DeliveriesSeen.Seen(s.Ctx, store.DeliveryScopeChatBridgeDeleted, "4242:"+id)
+	s.Require().NoError(err)
+	s.True(recorded)
 }
 
 // Catches a message sent although Chat deleted it first: WhatsApp cannot take it back.
