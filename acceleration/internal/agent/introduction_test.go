@@ -1480,6 +1480,29 @@ func (s *AgentSuite) TestAPersonWhoLeavesAsTheyJoinIsNotIntroduced() {
 	})
 }
 
+func (s *AgentSuite) TestAnInterruptJustAfterThePersonIsFoundDoesNotHangThemUp() {
+	for name, next := range map[string]func(){
+		"they are heard":          func() {},
+		"their transcriber stops": s.losesTheTranscriber,
+	} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				ctx, interrupt := context.WithCancel(s.ctx)
+				defer interrupt()
+
+				_, left, err := s.transfersAndThen(ctx, func() { next(); interrupt() })
+
+				s.ErrorIs(err, context.Canceled)
+				s.False(left)
+				s.Empty(s.line.hungUp(), "the person is on the call")
+				_, _, err = s.agent.transfer(s.ctx, llm.ToolCall{ID: "call-2", Name: "transfer", Arguments: warmTransfer})
+				s.NotErrorIs(err, errStillRinging)
+				s.ErrorIs(err, errCallerNotAsked)
+			})
+		})
+	}
+}
+
 // quietCaller is on the call from the start and says nothing before the phone rings, so the agent does not
 // know them when the person joins.
 var quietCaller = stt.Participant{ID: "quiet-caller"}
