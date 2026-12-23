@@ -7,6 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -345,4 +348,45 @@ func (s *TTSRouterSuite) TestATextIsChargedAfterItCouldNotBeReservedAgain() {
 
 		s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
 	})
+}
+
+// missingUsage is how many rows of the voice were reported as work with no usage. The tests of this suite run
+// one at a time.
+func (v *billedVoice) missingUsage() (reported float64) {
+	families, err := prometheus.DefaultGatherer.Gather()
+	v.suite.Require().NoError(err)
+	for _, family := range families {
+		if family.GetName() != "router_usage_missing_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			reported += metric.GetCounter().GetValue()
+		}
+	}
+	return reported
+}
+
+func (s *TTSRouterSuite) TestAnUtteranceOfChargedTextIsNotReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.hears(provider, 5)
+
+	rows := voice.billed()
+	s.Require().Len(rows, 2)
+	s.Zero(rows[1].Characters)
+	s.Equal(map[string]string{routing.AttributeMeasuredBy: routing.MeasuredByRouter}, rows[1].Attributes)
+	s.Zero(voice.missingUsage() - before)
+}
+
+func (s *TTSRouterSuite) TestAnUtteranceThatTheVoiceDidNotCountIsReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.hears(provider, 0)
+
+	s.Equal([]string{"u1 0"}, voice.charges())
+	s.EqualValues(1, voice.missingUsage()-before)
 }

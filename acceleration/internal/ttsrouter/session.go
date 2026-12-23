@@ -580,6 +580,10 @@ func (s *Session) observe(event tts.Event) {
 			Success:   settled.errorCode == "",
 			ErrorCode: settled.errorCode,
 		}
+		if settled.counted {
+			// Without this, a row of 0 characters is reported as usage that the voice did not count.
+			stat.MeasuredByRouter()
+		}
 		s.recorder.Record(s.config, stat)
 		s.release(settled.paid)
 		if settled.unpaidNow != nil {
@@ -736,6 +740,8 @@ type settled struct {
 	paid []*pending
 	// unpaidNow is the sentence that this completion left unpaid.
 	unpaidNow *pending
+	// counted is set when an earlier row charged for all the text of this utterance.
+	counted bool
 	// sent is false for an utterance that never went through Synthesize here, whose
 	// characters only the adapter counted.
 	sent bool
@@ -783,7 +789,7 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 			s.sentences[id] = queue[1:]
 		}
 	} else if known && (streaming || !started) {
-		done.characters = 0
+		done.characters, done.counted = 0, true
 	}
 	// The caller does not pay when the provider failed and nobody heard a word. The voice may still say the
 	// text later, so the session remembers it as unpaid. The text is charged now if the sound of its id may
