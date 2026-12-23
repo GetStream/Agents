@@ -425,9 +425,10 @@ func (u *unopenedLegs) take(stop bool) []unopenedLeg {
 }
 
 // openUnopened writes the row of each leg OpenLeg could not, and follows it as OpenLeg would.
-// A leg whose call ended meanwhile ends then, as EndLegs would have ended its row: its phone's
-// leave may never come. A write that fails in a way a retry may pass leaves it and those after
-// it for the next sweep, or, once the sweep has stopped, logs them.
+// A leg whose call ended meanwhile ends then, and so does every other open leg of that call in
+// its app, as EndLegs would have ended them: their phones' leaves may never come. A write that
+// fails in a way a retry may pass leaves it and those after it for the next sweep, or, once the
+// sweep has stopped, logs them.
 func (s *Service) openUnopened(ctx context.Context, stop bool) {
 	kept := s.unopened.take(stop)
 	for i := range kept {
