@@ -450,7 +450,7 @@ func (s *BranchesSuite) TestAPersonWhoAsksTheAgentToForgetANoteHasItDeleted() {
 	}, 5*time.Second, 5*time.Millisecond, "the turn that asked was kept, so memory could learn the note again from it: %v", s.rememberedQuestions())
 	s.memory.mu.Lock()
 	defer s.memory.mu.Unlock()
-	s.Equal(1, s.memory.held, "the asking turn's exchange was not being written as the turn was forgotten")
+	s.Equal(1, s.memory.held, "the asking turn's exchange was not waiting to be written when the first deletion released it")
 }
 
 // A regenerated reply brought back is sent again as 1 of 2, not as the 1 of 1 it was hidden

@@ -399,6 +399,8 @@ func (s *MemoryWriterSuite) TestAnExchangeWrittenAsItsTurnIsForgottenIsForgotten
 // deletions under way, so the writer does not ask the store again with a cancelled context.
 func (s *MemoryWriterSuite) TestAnExchangeWrittenAsTheWriterClosesIsForgottenByCloseAlone() {
 	backend := &countingBackend{hold: make(chan struct{})}
+	var release sync.Once
+	defer release.Do(func() { close(backend.hold) })
 	writer := s.writerOver(backend, 0)
 	writer.lateAfter = time.Hour
 	writer.drainTimeout = 3 * time.Second
@@ -413,8 +415,12 @@ func (s *MemoryWriterSuite) TestAnExchangeWrittenAsTheWriterClosesIsForgottenByC
 		close(closed)
 	}()
 	s.Require().Eventually(func() bool { return writer.forgetCtx.Err() != nil }, 3*time.Second, 5*time.Millisecond)
-	close(backend.hold)
-	<-closed
+	release.Do(func() { close(backend.hold) })
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		s.FailNow("Close did not return")
+	}
 
 	s.Equal([][]string{{"router", "session-1", "turn-1"}, {"router", "session-1", "turn-1"}}, backend.forgotten(),
 		"forgotten as asked and by Close, with no call under the cancelled context between them")

@@ -326,8 +326,10 @@ type stubMemory struct {
 	// knows is what a recall finds, less what was deleted by id.
 	knows []memory.Memory
 	// holdFirstWrite, when set, holds the first write back until the store is first asked to
-	// forget a turn, so that write lands after the deletion. held counts the writes held.
+	// forget a turn, so that write lands after the deletion. held counts the writes that were
+	// waiting when the deletion released them.
 	holdFirstWrite chan struct{}
+	holding        bool
 	held           int
 	learned        [][]llm.Message
 	// turns is the turn each of learned was said in.
@@ -347,20 +349,31 @@ func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recal
 
 func (m *stubMemory) Remember(_ context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
 	m.mu.Lock()
-	hold := m.holdFirstWrite
-	if hold != nil && m.held == 0 {
-		m.held++
+	if hold := m.holdFirstWrite; hold != nil && !m.holding && !closedYet(hold) {
+		m.holding = true
 		m.mu.Unlock()
 		select {
 		case <-hold:
+			m.mu.Lock()
+			m.held++
 		case <-time.After(5 * time.Second):
+			m.mu.Lock()
 		}
-		m.mu.Lock()
 	}
 	defer m.mu.Unlock()
 	m.learned = append(m.learned, messages)
 	m.turns = append(m.turns, scope.TurnID)
 	return memory.Billed{Requests: 1}, nil
+}
+
+// closedYet is whether c was closed already.
+func closedYet(c chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 // ForgetTurns drops what the turns taught it, as a store finding them by their turn would.
@@ -375,12 +388,8 @@ func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []strin
 		}
 	}
 	m.learned, m.turns = learned, turns
-	if m.holdFirstWrite != nil {
-		select {
-		case <-m.holdFirstWrite:
-		default:
-			close(m.holdFirstWrite)
-		}
+	if m.holdFirstWrite != nil && !closedYet(m.holdFirstWrite) {
+		close(m.holdFirstWrite)
 	}
 	return memory.Billed{Requests: 1}, nil
 }
