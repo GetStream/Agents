@@ -829,8 +829,9 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 }
 
 // Catches a status of a staff message sent before its channel closed acting on the channel the
-// thread opened after: a failure is told in the channel the message was sent in.
-func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedActsOnThatChannel() {
+// thread opened after, or written into the closed one, which Chat may refuse: the failure is
+// recorded on the message, and no notice is written into either channel.
+func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedIsOnlyRecorded() {
 	ctx := context.Background()
 	thread, _ := s.staffThread()
 	id := s.staffWritten(thread, "We ship it in blue.")
@@ -841,8 +842,13 @@ func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedAc
 	next := s.threadChannel(thread.ThreadKey)
 	s.Require().NotEqual(thread.ChannelID, next)
 
-	s.Equal(http.StatusOK, s.deliver(s.statusOf(s.meta.sentID(2), "failed", 131026)))
+	wamid := s.meta.sentID(2)
 
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131026)))
+
+	stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+	s.Require().NoError(err)
+	s.Equal("failed", stored.Status)
 	quoting := func(channel string) (n int) {
 		for _, notice := range s.notices(channel) {
 			if notice["quoted_message_id"] == id {
@@ -851,7 +857,7 @@ func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedAc
 		}
 		return n
 	}
-	s.Equal(1, quoting(thread.ChannelID), "the failure is told where the message was sent")
+	s.Zero(quoting(thread.ChannelID))
 	s.Zero(quoting(next))
 }
 

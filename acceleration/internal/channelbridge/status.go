@@ -195,6 +195,12 @@ func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) err
 	if err != nil {
 		return err
 	}
+	// Why: Chat froze or deleted the message's channel since it was sent, so staff no longer
+	// write there and Chat may refuse a notice or mark into it; the status is recorded above.
+	if !thread.ClosedAt.IsZero() {
+		count("closed")
+		return nil
+	}
 	if status.Status == "failed" {
 		return b.failed(ctx, thread, message, status, count)
 	}
