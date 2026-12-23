@@ -95,9 +95,9 @@ voice in the session. If the API interrupts the agent while the phone
 rings, no new transfer starts until 45 seconds after that dial.
 
 When the agent stops waiting and the person has not joined the call, the router hangs up their phone.
+The router also does this when the session ends, about 10 seconds after the caller hangs up.
 It leaves the phone ringing if another phone it dialled into the call joined after this one was dialled,
-because the router may have recorded this person's join on that other phone.
-This also happens when the session ends, about 10 seconds after the caller hangs up. Only Telnyx and
+because the router may have recorded this person's join on that other phone. Only Telnyx and
 Twilio can hang up. At the other vendors the phone rings until its limit.
 
 ### Pressing digits
