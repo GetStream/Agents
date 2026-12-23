@@ -343,3 +343,14 @@ func (s *AgentSuite) TestAFailureAfterTheCallerSpokeDoesNotDelayTheNextUpdate() 
 		s.Equal([]int{10, 14}, s.askedAfter(start))
 	})
 }
+
+func (s *AgentSuite) TestAModelThatNeverWritesAnUpdateIsAskedForItNineTimes() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, 10*time.Minute, tooSlow)
+
+		time.Sleep(10*time.Minute - time.Second)
+
+		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50}, s.askedAfter(start))
+	})
+}

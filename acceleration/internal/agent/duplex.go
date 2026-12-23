@@ -64,6 +64,10 @@ var updateGaps = []time.Duration{10 * time.Second, 15 * time.Second}
 // a little longer than composeTimeout, so one request has ended before the next one is due.
 const updateRetryGap = 5 * time.Second
 
+// maxUnwrittenUpdates is how many updates may go unwritten before the agent stops asking. It is the number of
+// tries that fit in a transfer's ring, one every updateRetryGap for arrivalTimeout (45 s).
+const maxUnwrittenUpdates = 9
+
 // uncertainNote is what the model is told about a turn the transcriber was doubtful
 // about. Checking is cheaper than confidently answering the wrong question.
 const uncertainNote = "You did not catch all of that. Check what they meant before " +
@@ -112,6 +116,8 @@ type duplex struct {
 	updates  int
 	// retryAt is the earliest time to ask for an update again after one was never written.
 	retryAt time.Time
+	// unwritten is how many tries at an update produced none.
+	unwritten int
 }
 
 // speaker is what one participant is in the middle of.
@@ -217,7 +223,7 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 		d.startUpdatesOverLocked()
 	}
 	gaps := d.options.updateGaps
-	if work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) ||
+	if work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) || d.unwritten >= maxUnwrittenUpdates ||
 		time.Since(lastSpokeAt) < gaps[d.updates] || time.Now().Before(d.retryAt) {
 		return false
 	}
@@ -237,12 +243,13 @@ func (d *duplex) UpdateUnwritten(asked time.Time) {
 		return
 	}
 	d.updates--
+	d.unwritten++
 	d.retryAt = asked.Add(updateRetryGap)
 }
 
 // startUpdatesOverLocked makes the next update the first one again. It must be called with the lock held.
 func (d *duplex) startUpdatesOverLocked() {
-	d.updates, d.retryAt = 0, time.Time{}
+	d.updates, d.unwritten, d.retryAt = 0, 0, time.Time{}
 }
 
 // Note is what the model should know about a turn beyond its words, which for now is
