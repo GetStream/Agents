@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -149,20 +150,36 @@ func (s *VerifierSuite) TestATimestampChangedAfterSigningIsRefused() {
 
 // Slack: «The request timestamp is more than five minutes from local time», refuse it.
 func (s *VerifierSuite) TestARequestSignedMoreThanFiveMinutesAgoIsRefused() {
-	body := s.event("slack_bot.tokens_revoked.json")
+	s.onFakeClock(func() {
+		body := s.event("slack_bot.tokens_revoked.json")
 
-	event, err := s.verifier.Verify(s.signed(body, time.Now().Add(-5*time.Minute-time.Second)), body, s.slack, []byte(signingSecret))
+		event, err := s.verifier.Verify(s.signed(body, time.Now().Add(-5*time.Minute-time.Second)), body, s.slack, []byte(signingSecret))
 
-	s.ErrorIs(err, hmacheader.ErrStale)
-	s.Zero(event)
+		s.ErrorIs(err, hmacheader.ErrStale)
+		s.Zero(event)
+	})
 }
 
 func (s *VerifierSuite) TestARequestSignedMoreThanFiveMinutesAheadIsRefused() {
-	body := s.event("slack_bot.tokens_revoked.json")
+	s.onFakeClock(func() {
+		body := s.event("slack_bot.tokens_revoked.json")
 
-	_, err := s.verifier.Verify(s.signed(body, time.Now().Add(5*time.Minute+time.Second)), body, s.slack, []byte(signingSecret))
+		_, err := s.verifier.Verify(s.signed(body, time.Now().Add(5*time.Minute+time.Second)), body, s.slack, []byte(signingSecret))
 
-	s.ErrorIs(err, hmacheader.ErrStale)
+		s.ErrorIs(err, hmacheader.ErrStale)
+	})
+}
+
+func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAgoOrAheadIsTaken() {
+	s.onFakeClock(func() {
+		body := s.event("slack_bot.tokens_revoked.json")
+
+		for _, at := range []time.Time{time.Now().Add(-5 * time.Minute), time.Now().Add(5 * time.Minute)} {
+			event, err := s.verifier.Verify(s.signed(body, at), body, s.slack, []byte(signingSecret))
+			s.Require().NoError(err, "signed at %v", at)
+			s.Len(event.Signals, 2)
+		}
+	})
 }
 
 func (s *VerifierSuite) TestARequestSignedWithinFiveMinutesIsTaken() {
@@ -235,6 +252,18 @@ func (s *VerifierSuite) TestAManifestWithAnotherVerifierKindIsRefused() {
 	_, err := s.verifier.Verify(s.signed(body, time.Now()), body, other, []byte(signingSecret))
 
 	s.ErrorContains(err, "has no hmac_header verifier")
+}
+
+// onFakeClock runs body on a clock that starts on a whole second and stands still while the
+// test works, since a timestamp is whole seconds and the real clock can tick past one between
+// signing and verifying.
+func (s *VerifierSuite) onFakeClock(body func()) {
+	outer := s.T()
+	synctest.Test(outer, func(t *testing.T) {
+		s.SetT(t)
+		defer s.SetT(outer)
+		body()
+	})
 }
 
 func (s *VerifierSuite) event(name string) []byte {

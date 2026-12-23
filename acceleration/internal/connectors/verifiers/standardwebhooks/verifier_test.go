@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
@@ -189,20 +190,36 @@ func (s *VerifierSuite) TestARequestWithoutAnIDIsRefused() {
 // Linq: «Reject if the timestamp is more than 5 minutes old»
 // (https://docs.linqapp.com/guides/webhooks/index.md); linq.yaml's max_age.
 func (s *VerifierSuite) TestARequestSignedMoreThanFiveMinutesAgoIsRefused() {
-	body := s.event("linq.received.json")
+	s.onFakeClock(func() {
+		body := s.event("linq.received.json")
 
-	event, err := s.verifier.Verify(s.signed(body, time.Now().Add(-5*time.Minute-time.Second)), body, s.linq, secret)
+		event, err := s.verifier.Verify(s.signed(body, time.Now().Add(-5*time.Minute-time.Second)), body, s.linq, secret)
 
-	s.ErrorIs(err, standardwebhooks.ErrStale)
-	s.Zero(event)
+		s.ErrorIs(err, standardwebhooks.ErrStale)
+		s.Zero(event)
+	})
 }
 
 func (s *VerifierSuite) TestARequestSignedMoreThanFiveMinutesAheadIsRefused() {
-	body := s.event("linq.received.json")
+	s.onFakeClock(func() {
+		body := s.event("linq.received.json")
 
-	_, err := s.verifier.Verify(s.signed(body, time.Now().Add(5*time.Minute+time.Second)), body, s.linq, secret)
+		_, err := s.verifier.Verify(s.signed(body, time.Now().Add(5*time.Minute+time.Second)), body, s.linq, secret)
 
-	s.ErrorIs(err, standardwebhooks.ErrStale)
+		s.ErrorIs(err, standardwebhooks.ErrStale)
+	})
+}
+
+func (s *VerifierSuite) TestARequestSignedExactlyFiveMinutesAgoOrAheadIsTaken() {
+	s.onFakeClock(func() {
+		body := s.event("linq.received.json")
+
+		for _, at := range []time.Time{time.Now().Add(-5 * time.Minute), time.Now().Add(5 * time.Minute)} {
+			event, err := s.verifier.Verify(s.signed(body, at), body, s.linq, secret)
+			s.Require().NoError(err, "signed at %v", at)
+			s.Len(event.Messages, 1)
+		}
+	})
 }
 
 func (s *VerifierSuite) TestARequestSignedWithinFiveMinutesIsTaken() {
@@ -274,6 +291,18 @@ func (s *VerifierSuite) TestAManifestWithAnotherVerifierKindIsRefused() {
 	_, err := s.verifier.Verify(s.signed(body, time.Now()), body, other, secret)
 
 	s.ErrorContains(err, "has no standard_webhooks verifier")
+}
+
+// onFakeClock runs body on a clock that starts on a whole second and stands still while the
+// test works, since a timestamp is whole seconds and the real clock can tick past one between
+// signing and verifying.
+func (s *VerifierSuite) onFakeClock(body func()) {
+	outer := s.T()
+	synctest.Test(outer, func(t *testing.T) {
+		s.SetT(t)
+		defer s.SetT(outer)
+		body()
+	})
 }
 
 func (s *VerifierSuite) event(name string) []byte {
