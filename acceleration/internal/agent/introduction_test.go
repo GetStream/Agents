@@ -315,6 +315,8 @@ func (s *AgentSuite) TestAnIntroductionTheVoiceRefusesIsTheSameErrorAsBefore() {
 func (s *AgentSuite) saysNothingAsThePersonJoins(arguments string) bool {
 	s.ringsWarm(arguments)
 	s.silencesVoice(true)
+	// After a cold transfer the agent leaves at once, and these words must not come in the same moment.
+	time.Sleep(time.Second)
 	s.says(alice, "hello? are you there?")
 	time.Sleep(time.Second)
 	s.speak(human)
