@@ -107,7 +107,7 @@ const arrivalTimeout = 45 * time.Second
 // since Twilio can ring 5 seconds longer and a late answer needs time to connect and speak.
 const transferRing = 30 * time.Second
 
-// maxUnreached is how many warm transfers one agent may dial without reaching a person. Each one is
+// maxUnreached is how many warm transfers a session may dial without reaching a person. Each one is
 // a paid call that rings for up to 30 seconds, and after three misses a fourth is unlikely to help.
 const maxUnreached = 3
 
@@ -1222,7 +1222,7 @@ var errCallerNotAsked = harness.Correctable(errors.New("your last transfer did n
 
 // errTooManyUnreached is the result of the last warm transfer that maxUnreached allows, if it
 // reaches nobody too, and refuses each one after it.
-var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers on this call did not reach a person, so you cannot "+
+var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers in this conversation did not reach a person, so you cannot "+
 	"start another one. Offer the caller something else", maxUnreached))
 
 // errIntroductionCut says that the person has joined, but the introduction did not play to its end.
@@ -1522,22 +1522,12 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		return "", false, harness.Correctable(errors.New("agent: a transfer needs a number to transfer to"))
 	}
 
-	a.mu.Lock()
-	refusal := a.transferRefusalLocked(warm)
-	if refusal == nil {
-		a.transferring = warm
-	}
-	a.mu.Unlock()
-	if refusal != nil {
+	if refusal := a.transfers.begin(a, warm); refusal != nil {
 		return "", false, refusal
 	}
 	var ring time.Duration
 	if warm {
-		defer func() {
-			a.mu.Lock()
-			a.transferring = false
-			a.mu.Unlock()
-		}()
+		defer a.transfers.end()
 		// The caller may speak while the phone rings, and that must not end the transfer.
 		a.HoldTool(call.ID)
 		ring = transferRing
@@ -1551,10 +1541,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		if !a.arrived(known) {
 			// An interrupt ends the wait but not the ringing. Whoever answers now must not be taken
 			// for the person of the next transfer. A dial cut off half way may ring a phone too.
-			a.mu.Lock()
-			a.ringingUntil = dialled.Add(arrivalTimeout)
-			a.unreached++
-			a.mu.Unlock()
+			a.transfers.interrupted(dialled.Add(arrivalTimeout))
 		}
 		return "", false, ctx.Err()
 	}
@@ -1569,13 +1556,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	if warm {
 		if !arrived {
 			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
-			// The caller has to speak again before the next try, or a model could keep dialling on its own.
-			a.mu.Lock()
-			a.unreached++
-			a.redialAt = a.callerTurns + 1
-			spent := a.unreached >= maxUnreached
-			a.mu.Unlock()
-			if spent {
+			if a.transfers.unanswered() {
 				return "", false, errTooManyUnreached
 			}
 			return "", false, errNobodyAnswered
@@ -1611,9 +1592,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		if !left {
 			a.mu.Lock()
 			a.introduction = nil
-			// Somebody has to speak before the next try, or a model could keep dialling on its own.
-			a.redialAt = a.callerTurns + 1
 			a.mu.Unlock()
+			a.transfers.awaitCaller()
 		}
 	}()
 	joined := a.newcomers(known)
@@ -1823,21 +1803,6 @@ func (a *Agent) hangUpAfter(bye *goodbye) {
 	if err := a.Close(); err != nil {
 		a.logger.Error("could not leave after ending the call", "error", err)
 	}
-}
-
-// transferRefusalLocked returns why a transfer cannot start now, or nil. The caller holds the lock.
-func (a *Agent) transferRefusalLocked(warm bool) error {
-	switch {
-	case a.transferring:
-		return errTransferring
-	case time.Now().Before(a.ringingUntil):
-		return errStillRinging
-	case warm && a.unreached >= maxUnreached:
-		return errTooManyUnreached
-	case warm && a.callerTurns < a.redialAt:
-		return errCallerNotAsked
-	}
-	return nil
 }
 
 func (a *Agent) destination(name string) (Destination, bool) {
