@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ const expandInstructions = `You are given a scenario somebody wrote to test an a
 Keep every step, in the same order, and every specific fact exactly as written: the same items, the same times, the same names, the same numbers. If the scenario says 8pm, every rewrite says 8pm.
 
 Vary only how it is asked: the wording, how blunt or chatty the caller is, how much they say per turn, whether they volunteer details or wait to be asked, and how sure of themselves they sound. Some callers should be awkward. None should be impossible.
+
+Each rewrite is a brief to the person who will make the call, written to them as "you": what they want, and how they talk. It is not the call itself. Never write a script or a transcript, never start a line with a speaker's name such as "Agent:" or "Caller:", and never write what the agent says.
 
 Answer with JSON only: {"variations": ["...", "..."]}`
 
@@ -91,7 +94,7 @@ func parseVariations(answer string, count int) ([]string, error) {
 	kept := make([]string, 0, count)
 	for _, variation := range rewritten.Variations {
 		trimmed := strings.TrimSpace(variation)
-		if trimmed == "" {
+		if trimmed == "" || dialogue(trimmed) {
 			continue
 		}
 		kept = append(kept, trimmed)
@@ -100,4 +103,14 @@ func parseVariations(answer string, count int) ([]string, error) {
 		}
 	}
 	return kept, nil
+}
+
+// speakerTurn is a speaker's name and a colon that starts a line or a sentence.
+var speakerTurn = regexp.MustCompile(`(?im)(?:^|[.!?]\s+)(?:agent|caller|you|user|customer)\s*:`)
+
+// dialogue reports whether a rewrite is a written conversation rather than a brief. The caller
+// reads its brief as what it called about, so a conversation there is a call that has already
+// ended, with the agent's answers in it.
+func dialogue(text string) bool {
+	return len(speakerTurn.FindAllStringIndex(text, 2)) == 2
 }

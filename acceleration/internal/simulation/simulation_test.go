@@ -365,6 +365,46 @@ func (s *SimulationSuite) TestFewerWaysOfAskingThanWereWantedIsWhatTheRunUses() 
 	s.Equal([]string{"one", "two"}, rewrites)
 }
 
+func (s *SimulationSuite) TestARewriteWrittenAsAConversationIsNotUsed() {
+	s.script.rewrites = `{"variations": [
+		"Agent: Thanks for calling Acme Corp, how can I help?\nCaller: Hi there! What is the battery warranty?\nAgent: Two years.\nCaller: Great, thanks!",
+		"You are in a hurry. Ask what the battery warranty is, then how to start a claim.",
+		"Agent: Thanks for calling Acme Corp. Caller: Hi there! Agent: How can I help? Caller: Great, thanks!"
+	]}`
+
+	rewrites, err := expand(s.ctx, s.router, llmrouter.Request{
+		CustomerID: "customer-1", Target: "scripted/scripted-model",
+	}, "expand-1", "ask about the battery warranty", 3)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"You are in a hurry. Ask what the battery warranty is, then how to start a claim."}, rewrites)
+}
+
+func (s *SimulationSuite) TestARewriteThatQuotesTheAgentOnceIsKept() {
+	s.script.rewrites = `{"variations": ["Ask the agent: is the battery covered? Then ask how to start a claim."]}`
+
+	rewrites, err := expand(s.ctx, s.router, llmrouter.Request{
+		CustomerID: "customer-1", Target: "scripted/scripted-model",
+	}, "expand-1", "ask about the battery warranty", 1)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"Ask the agent: is the battery covered? Then ask how to start a claim."}, rewrites)
+}
+
+func (s *SimulationSuite) TestARewriterThatOnlyWritesConversationsLeavesTheScenarioAsWritten() {
+	s.script.rewrites = `{"variations": [
+		"Agent: Thanks for calling Acme Corp, how can I help?\nCaller: Hi there! What is the battery warranty?",
+		"caller: Hi, is my battery covered?\nagent: Yes, for two years."
+	]}`
+
+	rewrites, err := expand(s.ctx, s.router, llmrouter.Request{
+		CustomerID: "customer-1", Target: "scripted/scripted-model",
+	}, "expand-1", "ask about the battery warranty", 2)
+
+	s.Require().NoError(err)
+	s.Empty(rewrites)
+}
+
 func (s *SimulationSuite) TestARunnerNeedsSomewhereToWriteAModelAndAnAgentToTest() {
 	_, err := New(Options{})
 	s.Require().Error(err)
