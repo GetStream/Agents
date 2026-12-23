@@ -46,11 +46,7 @@ func (s *OpenAISuite) TestEveryPictureCountsTheMostOpenAIBillsForOneImage() {
 // A picture at detail auto or high counts the same 36,000 tokens as one at low detail or with no detail.
 func (s *OpenAISuite) TestAPictureAtAutoOrHighDetailCountsTheMostOpenAIBillsForOneImage() {
 	params := billedPrompt()
-	jpeg := []byte{0xff, 0xd8, 0xff}
-	params.Input = append(params.Input, llm.Message{Role: llm.User, Parts: []llm.ContentPart{
-		{Image: &llm.ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "auto"}},
-		{Image: &llm.ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "high"}},
-	}})
+	params.Input = append(params.Input, llm.Message{Role: llm.User, Parts: []llm.ContentPart{llmtest.Picture("auto"), llmtest.Picture("high")}})
 
 	s.Equal(pricing.Quantities{pricing.OutputTokens: 128_000, pricing.CacheWriteInputTokens: 300 + 2*36_000}, s.mostBilled(params))
 }
