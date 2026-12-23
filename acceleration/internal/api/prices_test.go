@@ -52,18 +52,16 @@ func (s *PriceListsSuite) TestPricesAreTheListInForce() {
 	later.Reason = "The vendor raises it tomorrow."
 	scheduled := s.tomorrow(later)
 
-	read, _ := s.readPrices(s.serverClient, "modality=llm")
+	read, raw := s.readPrices(s.serverClient, "modality=llm")
 
 	inForce, ok := priceOfModel(read.Entries, model)
 	s.Require().True(ok)
-	s.Equal(now.Name, inForce.Change)
+	s.Equal(1.0, inForce.Rates["input_tokens"].USD, "the price of today, not of tomorrow")
 	s.Require().NotNil(inForce.EffectiveAt)
-	coming, ok := priceOfModel(read.Upcoming, model)
-	s.Require().True(ok, "the change for tomorrow is upcoming only")
-	s.Equal(scheduled.Name, coming.Change)
-	s.Equal(later.Reason, coming.Description)
-	s.Require().NotNil(coming.EffectiveAt)
-	s.True(coming.EffectiveAt.Equal(scheduled.EffectiveAt))
+	s.True(inForce.EffectiveAt.Equal(now.EffectiveAt))
+	for _, staffOnly := range []string{now.Name, scheduled.Name, later.Reason, `"change"`, `"upcoming"`} {
+		s.NotContains(raw, staffOnly)
+	}
 	for _, price := range read.Entries {
 		s.Equal("llm", price.Modality, "the modality asked for alone")
 	}
@@ -72,10 +70,9 @@ func (s *PriceListsSuite) TestPricesAreTheListInForce() {
 	read, _ = s.readPrices(s.serverClient, "")
 	price, ok := priceOfModel(read.Entries, "counted-model")
 	s.Require().True(ok)
-	s.Equal(counted.Name, price.Change)
 	s.runCounted()
 	for _, row := range s.countedRows() {
-		s.Equal(price.Change, row.PriceVersion, "the rows name the change the read named")
+		s.Equal(counted.Name, row.PriceVersion, "the rows name the change that priced them")
 		s.Equal(price.SKU, row.SKU, "and the SKU the read named")
 	}
 }
@@ -83,11 +80,6 @@ func (s *PriceListsSuite) TestPricesAreTheListInForce() {
 func (s *PriceListsSuite) TestPricesAreWhatTheCustomerPays() {
 	model := "m" + s.token()
 	s.created(s.change(pricedAt(entry(model, 4), 4.8)))
-	cancelled := s.change(entry(model, 9))
-	cancelled.EffectiveAt = pointerTo(time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second))
-	called := s.created(cancelled)
-	s.cancel(called.Name)
-	raised := s.tomorrow(s.change(pricedAt(entry(model, 4), 5.2)))
 
 	read, _ := s.readPrices(s.serverClient, "")
 
@@ -96,13 +88,6 @@ func (s *PriceListsSuite) TestPricesAreWhatTheCustomerPays() {
 	s.Equal(4.8, inForce.Rates["input_tokens"].USD, "the price, never the vendor's $4")
 	s.Equal(int64(1_000_000), inForce.Rates["input_tokens"].Per)
 	s.Equal("llm-t1c-"+model+"-us", inForce.SKU)
-	s.False(slices.ContainsFunc(read.Upcoming, func(price Price) bool { return price.Change == called.Name }),
-		"a cancelled change is not upcoming")
-	moved, ok := priceOfModel(read.Upcoming, model)
-	s.Require().True(ok)
-	s.Equal(raised.Name, moved.Change)
-	s.Equal(5.2, moved.Rates["input_tokens"].USD)
-	s.Equal(inForce.SKU, moved.SKU)
 }
 
 func (s *PriceListsSuite) TestPricesLeaveOutWhatOnlyStaffRead() {
@@ -171,5 +156,4 @@ func (s *PriceListsSuite) TestAUserTokenReadsPrices() {
 
 	s.NotEmpty(device.Entries)
 	s.Equal(server.Entries, device.Entries)
-	s.Equal(server.Upcoming, device.Upcoming)
 }
