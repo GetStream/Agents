@@ -1578,6 +1578,10 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		return fmt.Errorf("auth.manage_keys: %w", err)
 	}
 	logger.Info("management API, /v1/manage", "on", !manageKeys.Empty(), "setting", "ROUTER_AUTH_MANAGE_KEYS")
+	signingKeys, err := auth.ParseKeySet(settings.Auth.SigningKeys)
+	if err != nil {
+		return fmt.Errorf("auth.signing_keys: %w", err)
+	}
 
 	documents := api.NewDocumentReader(extract.Options{Logger: logger})
 	defer documents.Close()
@@ -1618,6 +1622,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		DLC:                   registrations,
 		Gate:                  dlcGate,
 		ManageKeys:            manageKeys,
+		SigningKeys:           signingKeys,
 		Dispatch:              workers,
 		Quota:                 limiter,
 		RunsPerApp:            settings.Runs.ConcurrentPerApp,

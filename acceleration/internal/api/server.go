@@ -178,6 +178,9 @@ type Options struct {
 	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
 	// Empty turns off /v1/manage/*: every management operation answers 400 not_configured.
 	ManageKeys auth.KeySet
+	// SigningKeys are the proxy's HS256 keys (ROUTER_AUTH_SIGNING_KEYS). In proxy mode they check the
+	// hook token that names a forwarded hook's app.
+	SigningKeys auth.KeySet
 	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
 	ManageAuth auth.ManageAuthenticator
 	// Documents reads the files a person sends with a question (createResponse files). Nil
@@ -419,6 +422,7 @@ type Server struct {
 	manageAuth       auth.ManageAuthenticator
 	authenticator    auth.Authenticator
 	authMode         auth.Mode
+	signingKeys      auth.KeySet
 	permissions      *permission.Checker
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
@@ -697,6 +701,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
+		signingKeys:        options.SigningKeys,
 		permissions:        options.Permissions,
 		dataRetention:      retention,
 		exportWritesWait:   exportWritesWait,

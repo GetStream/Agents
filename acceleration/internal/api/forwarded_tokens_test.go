@@ -12,10 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -61,6 +64,12 @@ func (s *ForwardedTokensSuite) router(mode auth.Mode) *httptest.Server {
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
+	return s.serve(mode, forwarded)
+}
+
+// serve runs a router in mode. forwarded keeps the tokens the gateway forwards, and nil is a
+// deployment that forwards no clients.
+func (s *ForwardedTokensSuite) serve(mode auth.Mode, forwarded *streamapp.Forwarded) *httptest.Server {
 	stored, err := streamapp.NewStored(streamapp.StoredOptions{
 		Store: s.store, Forwarded: forwarded, Logger: slog.New(slog.DiscardHandler),
 		Deployment: streamapp.NewDeployment(streamapp.DeploymentOptions{APIKey: "deploy-key", Secret: "deploy-secret", App: 1, Strict: true}),
@@ -81,6 +90,7 @@ func (s *ForwardedTokensSuite) router(mode auth.Mode) *httptest.Server {
 		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth:        authenticator,
 		AuthMode:    mode,
+		SigningKeys: keys,
 		Stream:      streamapp.NewClients(stored, streamapp.ClientsOptions{}),
 		Logger:      slog.New(slog.DiscardHandler),
 	})
@@ -107,33 +117,185 @@ func (s *ForwardedTokensSuite) hook() string {
 	return `{"type":"message.new","channel_type":"agent","channel_id":"room-1","message":{"id":"m-1","text":"hi","user":{"id":"u-1"}}}`
 }
 
-func (s *ForwardedTokensSuite) TestAHookTheGatewayVouchedForIsTakenWithoutTheAppsSecret() {
+// hookClaims are the claims the gateway signs for a hook of the suite's app whose signature it checked.
+func (s *ForwardedTokensSuite) hookClaims() auth.TokenClaims {
+	return auth.TokenClaims{Kind: auth.KindHook, AppID: s.customer, ExpiresAt: time.Now().Add(time.Minute)}
+}
+
+// bearer is the Authorization header holding a token signed with secret under kid.
+func (s *ForwardedTokensSuite) bearer(kid, secret string, claims auth.TokenClaims) map[string]string {
+	token, err := auth.SignTokenHS256(kid, secret, claims)
+	s.Require().NoError(err)
+	return map[string]string{"Authorization": "Bearer " + token}
+}
+
+// sendHook sends the suite's chat hook to its app's path with the token given, and no signature.
+func (s *ForwardedTokensSuite) sendHook(claims auth.TokenClaims) int {
+	return s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims))
+}
+
+func (s *ForwardedTokensSuite) TestTheAppHeaderAloneIsNoVouchForAHook() {
 	headers := map[string]string{auth.HookAppHeader: s.customer}
 
-	status := s.send(s.router(auth.Proxy), http.MethodPost, "/v1/chat/hooks/stream/"+s.customer, s.hook(), headers)
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAChatHookTheGatewaySignedATokenForIsTakenWithoutTheAppsSecret() {
+	s.Equal(http.StatusOK, s.sendHook(s.hookClaims()))
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenNeedsNoAppInThePath() {
+	headers := s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims())
+
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(), headers)
+
+	s.Equal(http.StatusOK, status)
+}
+
+func (s *ForwardedTokensSuite) TestACallHookTheGatewaySignedATokenForIsTakenWithoutTheAppsSecret() {
+	headers := s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims())
+	event := `{"type":"call.created","call_cid":"agent:c-1"}`
+
+	status := s.send(s.router(auth.Proxy), http.MethodPost, phone.CallHookPath+"/"+s.customer, event, headers)
+
+	s.Equal(http.StatusOK, status)
+}
+
+func (s *ForwardedTokensSuite) TestTheTokenNotTheAppHeaderSaysWhoseAHookIs() {
+	other := strconv.FormatInt(s.app+1, 10)
+	headers := s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims())
+	headers[auth.HookAppHeader] = other
+	router := s.router(auth.Proxy)
+
+	toTokenApp := s.send(router, http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
+	toHeaderApp := s.send(router, http.MethodPost, chat.MessageHookPath+"/"+other, s.hook(), headers)
+
+	s.Equal([]int{http.StatusOK, http.StatusUnauthorized}, []int{toTokenApp, toHeaderApp})
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenForAnotherAppIsNoVouch() {
+	claims := s.hookClaims()
+	claims.AppID = strconv.FormatInt(s.app+1, 10)
+
+	s.Equal(http.StatusUnauthorized, s.sendHook(claims))
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenForTheDeploymentsOwnAppIsNoVouch() {
+	claims := s.hookClaims()
+	claims.AppID = "1"
+
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(),
+		s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims))
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAnExpiredHookTokenIsNoVouch() {
+	claims := s.hookClaims()
+	claims.IssuedAt = time.Now().Add(-2 * time.Minute)
+	claims.ExpiresAt = time.Now().Add(-time.Minute)
+
+	s.Equal(http.StatusUnauthorized, s.sendHook(claims))
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenUnderAnUnknownKeyIdIsNoVouch() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		s.bearer("p9", suiteProxySigningKey, s.hookClaims()))
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenWithoutAKeyIdIsNoVouch() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		s.bearer("", suiteProxySigningKey, s.hookClaims()))
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenSignedWithAnotherSecretIsNoVouch() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		s.bearer(suiteProxyKeyID, "another-signing-key-of-32-bytes!", s.hookClaims()))
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAServerTokenOfTheProxyIsNoVouchForAHook() {
+	claims := s.hookClaims()
+	claims.Kind = auth.KindServer
+
+	s.Equal(http.StatusUnauthorized, s.sendHook(claims))
+}
+
+func (s *ForwardedTokensSuite) TestATokenThatNamesNoKindIsNoVouch() {
+	claims := s.hookClaims()
+	claims.Kind = ""
+
+	s.Equal(http.StatusUnauthorized, s.sendHook(claims))
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenThatNamesNoAppIsNoVouch() {
+	claims := s.hookClaims()
+	claims.AppID = ""
+
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(),
+		s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims))
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenWhoseAppIsNotANumberIsNoVouch() {
+	claims := s.hookClaims()
+	claims.AppID = "0" + s.customer
+
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(),
+		s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims))
+
+	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenOpensNoAPIRoute() {
+	server := s.hookClaims()
+	server.Kind = auth.KindServer
+	router := s.router(auth.Proxy)
+
+	asHook := s.send(router, http.MethodGet, "/v1/agents/logs", "", s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims()))
+	asServer := s.send(router, http.MethodGet, "/v1/agents/logs", "", s.bearer(suiteProxyKeyID, suiteProxySigningKey, server))
+
+	// The server token gets past auth, and this router has no store to read logs from.
+	s.Equal([]int{http.StatusUnauthorized, http.StatusServiceUnavailable}, []int{asHook, asServer})
+}
+
+func (s *ForwardedTokensSuite) TestAHookStreamSignedIsTakenWithoutAToken() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(),
+		map[string]string{signatureHeader: sign(s.hook(), "deploy-secret")})
 
 	s.Equal(http.StatusOK, status)
 }
 
 func (s *ForwardedTokensSuite) TestAHookNobodyVouchedForIsRefused() {
-	status := s.send(s.router(auth.Proxy), http.MethodPost, "/v1/chat/hooks/stream/"+s.customer, s.hook(),
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
 		map[string]string{signatureHeader: "not-a-signature"})
 
 	s.Equal(http.StatusUnauthorized, status)
 }
 
-func (s *ForwardedTokensSuite) TestAHookVouchedForAnotherAppIsRefused() {
-	headers := map[string]string{auth.HookAppHeader: strconv.FormatInt(s.app+1, 10)}
+func (s *ForwardedTokensSuite) TestAVouchIsNotBelievedOutsideProxyMode() {
+	headers := s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims())
+	headers[auth.HookAppHeader] = s.customer
 
-	status := s.send(s.router(auth.Proxy), http.MethodPost, "/v1/chat/hooks/stream/"+s.customer, s.hook(), headers)
+	status := s.send(s.router(auth.NoAuth), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
 
 	s.Equal(http.StatusUnauthorized, status)
 }
 
-func (s *ForwardedTokensSuite) TestAVouchIsNotBelievedOutsideProxyMode() {
-	headers := map[string]string{auth.HookAppHeader: s.customer}
+func (s *ForwardedTokensSuite) TestAVouchIsNotBelievedWithoutForwardedClients() {
+	headers := s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims())
+	headers[auth.HookAppHeader] = s.customer
 
-	status := s.send(s.router(auth.NoAuth), http.MethodPost, "/v1/chat/hooks/stream/"+s.customer, s.hook(), headers)
+	status := s.send(s.serve(auth.Proxy, nil), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
 
 	s.Equal(http.StatusUnauthorized, status)
 }

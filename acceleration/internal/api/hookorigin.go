@@ -162,12 +162,13 @@ func (s *Server) noteMessageCustomer(ctx context.Context, origin hookOrigin, cus
 	}
 }
 
-// vouchedHook is a hook the proxy checked the signature of with its app's secret.
+// vouchedHook is a hook the proxy checked the signature of with its app's secret. The proxy
+// names the app in a hook token signed with its key, since only that key proves the proxy sent it.
 func (s *Server) vouchedHook(r *http.Request, pathApp int64) (hookOrigin, bool) {
 	if _, forwarded := s.stream.Forwarded(); !forwarded || s.authMode != auth.Proxy {
 		return hookOrigin{}, false
 	}
-	app, ok := streamapp.ParseAppID(strings.TrimSpace(r.Header.Get(auth.HookAppHeader)))
+	app, ok := streamapp.ParseAppID(auth.HookApp(r, s.signingKeys))
 	if !ok || (pathApp != 0 && pathApp != app) || app == s.stream.DeploymentApp() {
 		return hookOrigin{}, false
 	}

@@ -55,8 +55,8 @@ func ParseMode(value string) (Mode, error) {
 }
 
 const (
-	// HookAppHeader is the app a Stream webhook came from, written by the proxy only once
-	// it checked the webhook's signature with that app's secret.
+	// HookAppHeader is the app a Stream webhook came from, as the proxy writes it. The router does not
+	// read it, because only the signed hook token (HookApp) says whose a hook is.
 	HookAppHeader = "X-Stream-Hook-App"
 	// APIKeyParam is the query parameter carrying the public API key id on HTTP and WS.
 	APIKeyParam = "api_key"
@@ -113,6 +113,10 @@ const (
 	// KindAnonymous is an unauthenticated or anonymous caller with no verified user id.
 	KindAnonymous Kind = "anonymous"
 )
+
+// KindHook is the kind of token the proxy signs for a Stream hook whose signature it checked.
+// It names no caller, so Valid refuses it and the token opens no API route.
+const KindHook Kind = "hook"
 
 // Valid reports whether k is one of the four recognised kinds.
 func (k Kind) Valid() bool {
@@ -567,6 +571,16 @@ func verifyHS256(token string, keys KeySet, requireKID bool) (jwt.MapClaims, err
 		}
 	}
 	return nil, ErrUnauthenticated
+}
+
+// HookApp is the app named by the proxy's hook token on r, or "" when r holds no valid one.
+// The kid is required because the proxy always sets one.
+func HookApp(r *http.Request, keys KeySet) string {
+	claims, err := verifyHS256(ExtractBearerToken(r), keys, true)
+	if err != nil || stringClaim(claims, "kind") != string(KindHook) {
+		return ""
+	}
+	return stringClaim(claims, "app_id")
 }
 
 // IsWebSocketUpgrade reports whether r is a WebSocket upgrade handshake.
