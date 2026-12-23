@@ -432,6 +432,7 @@ TABLE channel_thread_waiting
 TABLE channel_threads
     bridge_sent_at timestamp with time zone
     channel_id text NOT NULL
+    channel_type text NOT NULL DEFAULT 'agent'::text
     chat_person text NOT NULL DEFAULT ''::text
     closed_at timestamp with time zone
     connection_id text NOT NULL
