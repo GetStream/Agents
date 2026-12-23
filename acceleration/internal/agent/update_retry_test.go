@@ -298,3 +298,33 @@ func (s *AgentSuite) TestAnAgentWithoutAVoiceAsksForNoLine() {
 		s.agent.mu.Unlock()
 	})
 }
+
+func (s *AgentSuite) TestAFailedUpdateDoesNotGiveARefusedOneAnotherTry() {
+	s.onFakeClock(func() {
+		s.asksForBoth([]string{}, []string{"Calling Sales.", "Still ringing."}, "Moving you to billing.",
+			quickAndSlow(badResult, "", 0), quickLookup, toSales)
+		s.screensInjection()
+		s.model.mu.Lock()
+		s.model.composeTakes = []time.Duration{0, 0, tooSlow, 0}
+		s.model.mu.Unlock()
+		start := time.Now()
+
+		s.nobodyAnswers()
+
+		// The hold line, a refused update, one the model was too slow for, and its retry, which is refused too.
+		s.Equal([]int{0, 10, 15, 20}, s.askedAfter(start))
+		s.False(s.spokenText("Still ringing."))
+	})
+}
+
+func (s *AgentSuite) TestASecondUpdateThatFailsLeavesTheCallerOneMore() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTheParcel([]string{willLook}, 2*time.Minute, 0, tooSlow, 0)
+
+		time.Sleep(119 * time.Second)
+
+		s.Equal([]string{willLook, "Still looking.", "Nearly there."}, s.heard())
+		s.Equal([]int{10, 25, 30}, s.askedAfter(start))
+	})
+}
