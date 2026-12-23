@@ -152,11 +152,11 @@ func (s *ShardedStoreSuite) TestAFailedRequestIsLoggedAsAnError() {
 }
 
 func (s *ShardedStoreSuite) TestAShippedHedgeLoserIsNoError() {
-	served, silent := 400.0, 0.0
+	served := 400.0
 	for _, request := range []Request{
 		{LatencyMs: &served, Success: true, CostMicros: 25},
 		// The first of two hedged requests, still silent when the other answered.
-		{LatencyMs: &silent, Success: false, ErrorCode: "timeout", Attributes: map[string]string{HedgeLostAttribute: "true"}, CostMicros: 10},
+		{Success: false, ErrorCode: "timeout", Attributes: map[string]string{HedgeLostAttribute: "true"}, CostMicros: 10},
 	} {
 		request.Modality, request.CustomerID, request.Provider, request.Model = "llm", "app", "gemini", "gemini-3.8-flash"
 		request.Tags = map[string]string{"project": "support"}

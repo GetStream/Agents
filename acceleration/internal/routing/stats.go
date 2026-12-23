@@ -105,7 +105,9 @@ type Stat struct {
 	// HedgeLost marks a timeout that is the first of two hedged requests, still silent when the
 	// other answered. Its row and health are any timeout's: only router_requests_total counts it
 	// as hedge_lost, so a timeout there is a deadline run past, and the row's hedge_lost
-	// attribute (AttributeHedgeLost) keeps its agent log row from reading as a failure.
+	// attribute (AttributeHedgeLost) keeps its agent log row from reading as a failure. The
+	// attribute also keeps the row out of errors, uptime and latency in the usage stats (store
+	// measured).
 	HedgeLost    bool
 	ErrorCode    string
 	ErrorMessage string

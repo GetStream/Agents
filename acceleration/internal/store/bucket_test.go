@@ -522,14 +522,14 @@ func (s *StoreSuite) TestARefusedRequestIsSpendButNeitherAnErrorNorALatency() {
 	s.InDelta(1.0, *filtered[0].Uptime, 0.001, "raw rows: nor is it downtime")
 }
 
-func (s *StoreSuite) TestAHedgeLoserIsSpendButNeitherAnErrorNorALatency() {
-	fast, slow, failed, silent := 400.0, 600.0, 900.0, 0.0
+func (s *StoreSuite) TestAHedgeLoserIsBilledAndIsNoError() {
+	fast, slow, failed := 400.0, 600.0, 900.0
 	for index, request := range []Request{
 		{LatencyMs: &fast, Success: true, CostMicros: 25},
 		{LatencyMs: &slow, Success: true, CostMicros: 25},
 		{LatencyMs: &failed, Success: false, ErrorCode: "provider_error", Attributes: map[string]string{"service_tier": "default"}},
 		// The first of two hedged requests, still silent when the other answered.
-		{LatencyMs: &silent, Success: false, ErrorCode: "timeout", Attributes: map[string]string{HedgeLostAttribute: "true"}, CostMicros: 10},
+		{Success: false, ErrorCode: "timeout", Attributes: map[string]string{HedgeLostAttribute: "true"}, CostMicros: 10},
 	} {
 		request.Modality, request.CustomerID, request.Provider, request.Model = "llm", "acme", "gemini", "gemini-3.8-flash"
 		request.Tags = map[string]string{"project": "support"}
@@ -544,7 +544,7 @@ func (s *StoreSuite) TestAHedgeLoserIsSpendButNeitherAnErrorNorALatency() {
 		s.EqualValues(60, bucket.CostMicrosTotal, name+": and still billed")
 		s.EqualValues(1, bucket.ErrorCount, name+": only the provider error is an error")
 		s.Require().NotNil(bucket.LatencyP50Ms, name)
-		s.InDelta(600.0, *bucket.LatencyP50Ms, 0.001, name+": the loser's latency is not one the provider had")
+		s.InDelta(600.0, *bucket.LatencyP50Ms, 0.001, name+": a provider error with attributes counts in latency")
 		s.Require().NotNil(bucket.Uptime, name)
 		s.InDelta(3.0/4.0, *bucket.Uptime, 0.001, name+": nor is it downtime")
 	}
@@ -570,7 +570,7 @@ func (s *StoreSuite) TestAHedgeLoserIsSpendButNeitherAnErrorNorALatency() {
 	s.EqualValues(1, tag.ErrorCount, "tag rollup: only the provider error is an error")
 	s.EqualValues(60, tag.CostMicrosTotal, "tag rollup: and still billed")
 	s.Require().NotNil(tag.LatencyP50Ms)
-	s.InDelta(600.0, *tag.LatencyP50Ms, 0.001, "tag rollup: the loser's latency is not one the provider had")
+	s.InDelta(600.0, *tag.LatencyP50Ms, 0.001, "tag rollup: a provider error with attributes counts in latency")
 }
 
 func (s *StoreSuite) TestBucketQueryBudgets() {

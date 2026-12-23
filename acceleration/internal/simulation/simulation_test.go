@@ -380,6 +380,23 @@ func (s *SimulationSuite) TestARewriteWrittenAsAConversationIsNotUsed() {
 	s.Equal([]string{"You are in a hurry. Ask what the battery warranty is, then how to start a claim."}, rewrites)
 }
 
+func (s *SimulationSuite) TestARewriteWrittenAsAConversationInAnotherFormIsNotUsed() {
+	s.script.rewrites = `{"variations": [
+		"**Agent:** Hi.\n**Caller:** Hello.",
+		"- Agent: Hi.\n- Caller: Hello.",
+		"Caller: \"Is my battery covered?\" Agent: \"Yes, for two years.\"",
+		"Assistant: Thanks for calling Acme Corp, how can I help?\nCaller: What is the battery warranty?",
+		"You are in a hurry. Ask what the battery warranty is, then how to start a claim."
+	]}`
+
+	rewrites, err := expand(s.ctx, s.router, llmrouter.Request{
+		CustomerID: "customer-1", Target: "scripted/scripted-model",
+	}, "expand-1", "ask about the battery warranty", 5)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"You are in a hurry. Ask what the battery warranty is, then how to start a claim."}, rewrites)
+}
+
 func (s *SimulationSuite) TestARewriteThatQuotesTheAgentOnceIsKept() {
 	s.script.rewrites = `{"variations": ["Ask the agent: is the battery covered? Then ask how to start a claim."]}`
 

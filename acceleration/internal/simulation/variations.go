@@ -106,7 +106,7 @@ func parseVariations(answer string, count int) ([]string, error) {
 }
 
 // speakerTurn is a speaker's name and a colon that starts a line or a sentence.
-var speakerTurn = regexp.MustCompile(`(?im)(?:^|[.!?]\s+)(?:agent|caller|you|user|customer)\s*:`)
+var speakerTurn = regexp.MustCompile(`(?im)(?:^|[.!?]["'“”‘’]*\s+)[*>"'“”‘’\s-]*(?:agent|assistant|caller|you|user|customer)\s*:`)
 
 // dialogue reports whether a rewrite is a written conversation rather than a brief. The caller
 // reads its brief as what it called about, so a conversation there is a call that has already
