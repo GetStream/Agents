@@ -91,8 +91,8 @@ The phone of a warm transfer rings for at most 30 seconds, if the vendor can set
 nobody is on the call after 45 seconds, the agent stays with the caller and says that nobody
 answered. The next warm transfer needs a new word from the caller, and the agent makes none once
 three warm transfers have reached nobody. If the API interrupts the agent while the phone
-rings, no new transfer starts until 45 seconds after that dial. These limits are the session's:
-they stay when the app stops and starts voice.
+rings, no new transfer starts until 45 seconds after that dial. The session keeps these
+limits when the app stops and starts voice.
 
 ### Pressing digits
 

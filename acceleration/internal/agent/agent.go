@@ -379,7 +379,7 @@ type Agent struct {
 	// toolHolds are the calls still running that an interruption answers with
 	// stillRunning rather than cancels, by call.
 	toolHolds map[string]*toolHold
-	// transfers are the limits on the conversation's transfers. Continue replaces them before Join.
+	// transfers holds the limits on the conversation's transfers. Continue replaces it before Join.
 	transfers *transferLimits
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's

@@ -5,9 +5,8 @@ import (
 	"time"
 )
 
-// transferLimits decides when a conversation may start another transfer. When voice stops or starts,
-// a new agent continues the conversation, and both agents use the same limits, since the old agent
-// can still be ending its transfer.
+// transferLimits decides when a conversation may start another transfer. When voice stops or starts, the
+// old and the new agent share it, since the old one may still be ending a transfer.
 type transferLimits struct {
 	mu sync.Mutex
 	// transferring is the agent whose warm transfer rings or introduces the caller, so no other
@@ -21,9 +20,9 @@ type transferLimits struct {
 	awaitsCaller bool
 }
 
-// begin returns why a cannot start a transfer now, or nil. A warm one that may start is in progress
-// until end.
-func (l *transferLimits) begin(a *Agent, warm bool) error {
+// begin returns why agent cannot start a transfer now, or nil if it can. A warm transfer is then in
+// progress until end is called.
+func (l *transferLimits) begin(agent *Agent, warm bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch {
@@ -37,7 +36,7 @@ func (l *transferLimits) begin(a *Agent, warm bool) error {
 		return errCallerNotAsked
 	}
 	if warm {
-		l.transferring = a
+		l.transferring = agent
 	}
 	return nil
 }
@@ -72,9 +71,9 @@ func (l *transferLimits) callerSpoke() {
 	l.awaitsCaller = false
 }
 
-// inTransfer reports whether a itself has a warm transfer in progress.
-func (l *transferLimits) inTransfer(a *Agent) bool {
+// inTransfer reports whether the warm transfer in progress is agent's own.
+func (l *transferLimits) inTransfer(agent *Agent) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.transferring == a
+	return l.transferring == agent
 }
