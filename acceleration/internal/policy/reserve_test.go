@@ -26,8 +26,8 @@ import (
 
 // sharing is how fast the reservation tests share holds: a flush every 10 ms and the other
 // routers' holds read every 50 ms. Billable work is refused only after a hold waits a minute
-// unshared (5 minutes for an organization with paid credit left), so a flush that a loaded machine holds up
-// refuses nothing. A test of that refusal sets its own lag.
+// unshared (5 minutes for an organization with paid credit left), so a slow flush on a loaded
+// machine refuses nothing. A test of that refusal sets its own lag.
 func sharing(redis rueidis.Client) func(*Settings) {
 	return func(settings *Settings) {
 		settings.Holds = redis
@@ -396,7 +396,7 @@ func (s *PolicySuite) TestRedisDownRefusesAReservationOfAnOrganizationWithNoPaid
 	proxy.stop()
 
 	refused := enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute)
-	s.ErrorIs(refused, ErrSpendCheckUnavailable, "the shared Redis must check it")
+	s.ErrorIs(refused, ErrSpendCheckUnavailable, "Redis must check this reservation, and it is down")
 	s.Equal("spend_check_unavailable", Code(refused))
 	_, err := enforcer.Admit(s.ctx, ownerOf(s.app))
 	s.NoError(err, "free work is admitted")
