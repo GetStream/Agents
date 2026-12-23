@@ -329,10 +329,10 @@ func (s *StoreSuite) TestAThreadLinkedAfterItsChannelClosedGetsANewChannel() {
 	s.Equal("thread-two", open.ChannelID)
 }
 
-// Catches the thread-key lookups left to read every thread once channel_threads_thread is
-// dropped: a status of a message sent before the channel closed (GetByKey), every line's threads
-// with a number (ByThreadKey), and an erasure read a thread's rows, closed ones included, by an
-// index.
+// Catches thread-key lookups that scan every thread once channel_threads_thread is dropped. Three
+// lookups need an index: a status of a message sent before the channel closed (GetByKey), every
+// line's threads with a number (ByThreadKey), and an erasure of a thread's rows, closed ones
+// included.
 func (s *StoreSuite) TestAThreadsRowsAreReadByTheirKeyByAnIndex() {
 	for name, query := range map[string]string{
 		"by key":        "SELECT * FROM channel_threads ct WHERE ct.customer_id = 'acme-app' AND ct.connector_id = 'acme' AND ct.provider_unit_id = 'T0000TEAM' AND ct.thread_key = 'C0000CHAN:1' ORDER BY ct.closed_at DESC NULLS FIRST LIMIT 1",

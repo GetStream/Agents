@@ -156,6 +156,7 @@ TABLE audit_log
     CREATE INDEX audit_log_resource_idx ON public.audit_log USING btree (customer_id, resource_type, created_at DESC, id DESC)
 
 TABLE bridge_messages
+    channel_id text
     chat_message_id text NOT NULL
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL

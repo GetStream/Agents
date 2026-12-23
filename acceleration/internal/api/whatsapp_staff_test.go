@@ -828,6 +828,52 @@ func (s *WhatsAppChannelSuite) TestAPersonWritingAfterTheirChannelClosedGetsANew
 	s.Equal(second, s.threadChannel(person))
 }
 
+// Catches a status of a staff message sent before its channel closed acting on the channel the
+// thread opened after: a failure is told in the channel the message was sent in.
+func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedActsOnThatChannel() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "Hello again")))
+	next := s.threadChannel(thread.ThreadKey)
+	s.Require().NotEqual(thread.ChannelID, next)
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(s.meta.sentID(2), "failed", 131026)))
+
+	quoting := func(channel string) (n int) {
+		for _, notice := range s.notices(channel) {
+			if notice["quoted_message_id"] == id {
+				n++
+			}
+		}
+		return n
+	}
+	s.Equal(1, quoting(thread.ChannelID), "the failure is told where the message was sent")
+	s.Zero(quoting(next))
+}
+
+// A STOP after the person's channel closed is announced in their open channel alone: staff no
+// longer write in the closed one. Catches the notice written into every row of the key.
+func (s *WhatsAppChannelSuite) TestAnOptOutIsNotAnnouncedInAClosedChannel() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	next := s.threadChannel(person)
+	s.Require().NotEqual(first, next)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "STOP")))
+	s.settled()
+
+	s.Equal([]string{optedOutNotice}, s.noticeTexts(next))
+	s.NotContains(s.noticeTexts(first), optedOutNotice)
+}
+
 // Defect: Chat never learned when the person's 24-hour window ends, so staff could not see it.
 // Each message the person writes sets bridge.window_expires_at on their member of the thread
 // channel to 24 hours after it, the end the Router sends by.

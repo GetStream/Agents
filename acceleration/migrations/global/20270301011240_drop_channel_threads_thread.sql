@@ -1,11 +1,11 @@
 -- +goose NO TRANSACTION
 -- +goose Up
 
--- Every router links a thread with ON CONFLICT ... WHERE closed_at IS NULL, which
--- channel_threads_open_thread answers, so the full index goes: a thread whose channel closed then
--- gets a new, open row and channel, and the closed row stays for erasure and notices. A router of
--- a release before the open-thread index cannot link once this runs, so deploy it only after
--- every shard runs that release.
+-- Routers of this release link a thread with ON CONFLICT ... WHERE closed_at IS NULL, which
+-- channel_threads_open_thread answers, so the full index can go. After that, a thread whose
+-- channel closed gets a new open row and channel, and the closed row stays for erasure and
+-- notices. A router from before the open-thread index cannot link once this runs, so deploy it
+-- only after every shard runs the release that added that index.
 -- A thread's rows, closed ones included, are still looked up by its key (GetByKey, ByThreadKey,
 -- erasure), so a plain index on the same columns takes the full one's place before it goes.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS channel_threads_key
@@ -28,6 +28,9 @@ BEGIN
     END IF;
 END $$;
 -- +goose StatementEnd
+-- An invalid index left by an earlier try, such as one a concurrent insert of a second row of a
+-- thread failed, would be skipped by IF NOT EXISTS, so it goes first and is built anew.
+DROP INDEX CONCURRENTLY IF EXISTS channel_threads_thread;
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS channel_threads_thread
     ON channel_threads (customer_id, connector_id, provider_unit_id, thread_key);
 DROP INDEX CONCURRENTLY IF EXISTS channel_threads_key;
