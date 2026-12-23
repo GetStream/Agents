@@ -110,8 +110,8 @@ type voiced struct {
 	// settled is set once the voice completed the id, and cut when it was interrupted that time. The
 	// id is then kept, since a voice may drop late text for an id that was cut.
 	settled, cut bool
-	// free is set when the last sentence settled was not charged. Text the voice said later in an
-	// utterance of its own is then charged by what the voice counted, since no row has it.
+	// free is set once a sentence of it was not charged. The voice may still say text of that sentence,
+	// so from then on each utterance is charged for at least what the voice counted.
 	free bool
 }
 
@@ -800,7 +800,7 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 		if streaming && voice.free {
 			done.characters = max(done.characters, typed.Characters)
 		}
-		voice.free = done.free
+		voice.free = voice.free || done.free
 		if len(queue) == 1 {
 			delete(s.sentences, voice.id)
 			s.finish(voice)
