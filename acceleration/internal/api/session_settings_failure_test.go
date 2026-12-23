@@ -116,16 +116,16 @@ func TestAMoveOntoATTSThatDoesNotExistNamesTheTTSItSent(t *testing.T) {
 	refusal, refused := errors.AsType[APIError](answered)
 	require.True(t, refused)
 	require.Equal(t, errcode.ValidationFailed, refusal.Code)
-	require.Equal(t, map[string]string{"tts": `the target "cartesia/sonic-3" does not exist`}, refusal.ExceptionFields())
+	require.Equal(t, map[string]string{"tts": `the target "` + madeUpTTS + `" does not exist`}, refusal.ExceptionFields())
 }
 
-func TestAMoveOntoTheConfigsTTSThatDoesNotExistIsToldToSendATTSThoughItSentAnSTT(t *testing.T) {
+func TestAMoveOntoTheSessionsTTSThatDoesNotExistIsToldToSendATTSThoughItSentAnSTT(t *testing.T) {
 	answered := settingsRefused(t.Context(), refusedTTS(t, madeUpTTS), new("stub/stt"), nil)
 
 	refusal, refused := errors.AsType[APIError](answered)
 	require.True(t, refused)
 	require.Equal(t, errcode.ValidationFailed, refusal.Code)
 	require.Equal(t, map[string]string{
-		"tts": `the tts model "cartesia/sonic-3" of the agent config does not exist: send tts`,
+		"tts": `the tts model "` + madeUpTTS + `" of the session does not exist: send tts`,
 	}, refusal.ExceptionFields())
 }

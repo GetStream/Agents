@@ -529,7 +529,7 @@ func settingsRefused(ctx context.Context, err error, stt, tts *string) error {
 		if unknown.Model == agent.ModelTTS {
 			sent = tts
 		}
-		from := agentconfig.ModelOfSessionConfig
+		from := agentconfig.ModelOfSession
 		if value(sent) != "" {
 			from = agentconfig.ModelOfRequest
 		}

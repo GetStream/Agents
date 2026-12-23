@@ -83,20 +83,20 @@ func (s *ModelRefusalSuite) TestAnAgentConfigWhoseSTTIsRetiredIsToldWhatToChange
 		`the stt model "stub/old" of the agent config is retired: change stt in the agent config to "stub/live"`), answer)
 }
 
-func (s *ModelRefusalSuite) TestASessionWhoseConfigHoldsAnSTTThatDoesNotExistIsToldToSendOne() {
-	answer, refused := ModelRefusal(agent.CheckSTT(s.transcriber, madeUpSTT), "stt", ModelOfSessionConfig)
+func (s *ModelRefusalSuite) TestASessionHoldsAnSTTThatDoesNotExistIsToldToSendOne() {
+	answer, refused := ModelRefusal(agent.CheckSTT(s.transcriber, madeUpSTT), "stt", ModelOfSession)
 
 	s.True(refused)
 	s.Equal(refusal("stt",
 		`the stt model "`+madeUpSTT+`" of the agent config does not exist: send stt`), answer)
 }
 
-func (s *ModelRefusalSuite) TestASessionWhoseConfigHoldsARetiredSTTIsToldWhatToUse() {
-	answer, refused := ModelRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "stt", ModelOfSessionConfig)
+func (s *ModelRefusalSuite) TestASessionHoldsARetiredSTTIsToldWhatToUse() {
+	answer, refused := ModelRefusal(agent.CheckSTT(s.transcriber, "stub/old"), "stt", ModelOfSession)
 
 	s.True(refused)
 	s.Equal(refusal("stt",
-		`the stt model "stub/old" of the agent config is retired: send "stub/live" as stt`), answer)
+		`the stt model "stub/old" of the session is retired: send "stub/live" as stt`), answer)
 }
 
 func (s *ModelRefusalSuite) TestAnotherModelThatDoesNotExistIsNoModelRefusal() {
@@ -141,20 +141,20 @@ func (s *ModelRefusalSuite) TestAnAgentConfigWhoseTTSIsRetiredIsToldWhatToChange
 		`the tts model "stub/old-voice" of the agent config is retired: change tts in the agent config to "stub/voice"`), answer)
 }
 
-func (s *ModelRefusalSuite) TestASessionWhoseConfigHoldsATTSThatDoesNotExistIsToldToSendTTS() {
-	answer, refused := ModelRefusal(agent.CheckTTS(s.voice, madeUpTTS), "tts", ModelOfSessionConfig)
+func (s *ModelRefusalSuite) TestASessionHoldsATTSThatDoesNotExistIsToldToSendTTS() {
+	answer, refused := ModelRefusal(agent.CheckTTS(s.voice, madeUpTTS), "tts", ModelOfSession)
 
 	s.True(refused)
 	s.Equal(refusal("tts",
 		`the tts model "`+madeUpTTS+`" of the agent config does not exist: send tts`), answer)
 }
 
-func (s *ModelRefusalSuite) TestASessionWhoseConfigHoldsARetiredTTSIsToldWhatToSendAsTTS() {
-	answer, refused := ModelRefusal(agent.CheckTTS(s.voice, "stub/old-voice"), "tts", ModelOfSessionConfig)
+func (s *ModelRefusalSuite) TestASessionHoldsARetiredTTSIsToldWhatToSendAsTTS() {
+	answer, refused := ModelRefusal(agent.CheckTTS(s.voice, "stub/old-voice"), "tts", ModelOfSession)
 
 	s.True(refused)
 	s.Equal(refusal("tts",
-		`the tts model "stub/old-voice" of the agent config is retired: send "stub/voice" as tts`), answer)
+		`the tts model "stub/old-voice" of the session is retired: send "stub/voice" as tts`), answer)
 }
 
 func (s *ModelRefusalSuite) TestAKnownTTSIsNoRefusal() {
