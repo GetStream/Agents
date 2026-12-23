@@ -140,7 +140,7 @@ type Telephony interface {
 	// Transfer dials a human onto the call and returns the id of their leg before they answer. ring
 	// limits how long their phone rings, if the vendor can set that. Zero keeps the vendor's default.
 	Transfer(ctx context.Context, to string, ring time.Duration) (leg string, err error)
-	// StopRinging hangs up a leg that Transfer returned, unless its phone is on the call. It returns
+	// StopRinging hangs up a leg that Transfer returned, unless its phone may be on the call. It returns
 	// at once. An empty leg is ignored.
 	StopRinging(ctx context.Context, leg string)
 	// SendDigits presses digits on the keypad of the call the agent placed, which is how

@@ -499,6 +499,52 @@ func (s *StoreSuite) TestEndUnansweredLeavesALegWhosePhoneJoined() {
 	s.Empty(ended)
 }
 
+func (s *StoreSuite) TestOutboundJoinedSinceCountsAPhoneThatJoinedAndThenLeft() {
+	s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base.Add(time.Second))
+	_, err := s.store.CallLegs.EndParticipant(s.ctx, AppScope{Unpinned: true}, "default", "call", "phone +15125550101",
+		s.base.Add(time.Minute), s.base.Add(time.Minute))
+	s.Require().NoError(err)
+
+	s.Equal(1, s.countQueries(func() {
+		joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base.Add(time.Second))
+		s.Require().NoError(err)
+		s.True(joined)
+	}))
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceDoesNotCountAPhoneThatJoinedBefore() {
+	s.ringingLeg(Outbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base)
+
+	joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base.Add(time.Second))
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceDoesNotCountTheCaller() {
+	s.ringingLeg(Inbound, "default", "call", "+15125550101")
+	s.joinedAt("default", "call", "+15125550101", s.base)
+
+	joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base)
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
+func (s *StoreSuite) TestOutboundJoinedSinceDoesNotCountAnotherCall() {
+	for _, call := range [][2]string{{"default", "another"}, {"livestream", "call"}} {
+		s.ringingLeg(Outbound, call[0], call[1], "+15125550101")
+		s.joinedAt(call[0], call[1], "+15125550101", s.base)
+	}
+
+	joined, err := s.store.CallLegs.OutboundJoinedSince(s.ctx, AppScope{Unpinned: true}, "default", "call", s.base)
+
+	s.Require().NoError(err)
+	s.False(joined)
+}
+
 func (s *StoreSuite) TestCallLegQueryBudgets() {
 	scope := AppScope{App: 7}
 	open := func(callID, remote string, direction string) CallLeg {

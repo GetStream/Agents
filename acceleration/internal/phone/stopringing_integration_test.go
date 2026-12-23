@@ -17,6 +17,8 @@ import (
 const (
 	notHungUp = "could not hang up a transfer that nobody answered"
 	human     = "+15125550124"
+	// otherHuman is the person of a second transfer.
+	otherHuman = "+15125550188"
 )
 
 // line returns an agent's Line for an inbound call that the caller has already joined.
@@ -244,4 +246,152 @@ func (s *MeteringSuite) TestAPersonWhoAnswersTheSecondTryIsGivenTheSecondLeg() {
 	s.True(s.legCalled(second).Connected())
 	s.stopped(line, second)
 	s.Equal([]string{first}, s.vendor.hungUp, "the person is on the call")
+}
+
+func (s *MeteringSuite) TestAPersonOfASecondTryIsNotHungUpWhenTheFirstLegIsStillOpen() {
+	line := s.line()
+	first := s.rings(line)
+	s.vendor.err = errors.New("vendor down")
+	s.stopped(line, first)
+	s.vendor.err, s.vendor.hungUp = nil, nil
+	s.clock.advance(time.Minute)
+	second := s.rings(line)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+
+	s.stopped(line, second)
+
+	s.Empty(s.vendor.hungUp, "the person is on the call")
+}
+
+func (s *MeteringSuite) TestAPersonIsNotHungUpAfterAnUnansweredAPITransferToTheSameNumber() {
+	line := s.line()
+	s.transfer(line.options.CallID, human)
+	s.clock.advance(2 * time.Minute)
+	leg := s.rings(line)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp, "the person is on the call")
+}
+
+func (s *MeteringSuite) TestAPersonWhoJoinsAsTheNumberThatCalledIsNotHungUp() {
+	line := s.line()
+	s.transfer(line.options.CallID, otherHuman)
+	s.clock.advance(time.Second)
+	leg := s.rings(line)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, s.e164)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp, "the person is on the call")
+}
+
+func (s *MeteringSuite) TestAPersonWithNoNumberIsNotHungUpWhenTheFirstLegWasPlacedFromAnotherOne() {
+	line := s.line()
+	s.otherLeg(line, 0, "+15125550999")
+	s.clock.advance(time.Second)
+	leg := s.rings(line)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, "")
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp, "the person is on the call")
+}
+
+func (s *MeteringSuite) TestAPhoneRingsOnWhenAnotherJoinedAfterItsDialAndLeft() {
+	line := s.line()
+	s.transfer(line.options.CallID, otherHuman)
+	s.clock.advance(time.Second)
+	leg := s.rings(line)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, otherHuman)
+	s.left(defaultCallType, line.options.CallID, transferredSession)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp)
+}
+
+func (s *MeteringSuite) TestAPhoneIsHungUpWhenAnEarlierTransfersPersonIsOnTheCall() {
+	line := s.line()
+	s.transfer(line.options.CallID, otherHuman)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, otherHuman)
+	s.clock.advance(time.Second)
+	leg := s.rings(line)
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+}
+
+func (s *MeteringSuite) TestAPhoneIsHungUpWhenThePlacedCallsPersonIsOnTheCall() {
+	placed := s.place()
+	s.joined(defaultCallType, placed.CallID, transferredSession, "+15125550123")
+	s.clock.advance(time.Second)
+	line := s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: placed.CallID})
+	leg := s.rings(line)
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+}
+
+func (s *MeteringSuite) TestAPhoneIsHungUpWhenOnlyTheCallerJoinedAfterItsDial() {
+	callID := "call-" + uuid.NewString()
+	line := s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: callID})
+	leg := s.rings(line)
+	s.clock.advance(time.Second)
+	s.arrived(callID)
+	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+}
+
+func (s *MeteringSuite) TestAPhoneIsHungUpWhenAnotherAppsCallWithTheSameIDWasJoined() {
+	line := s.line()
+	leg := s.rings(line)
+	s.otherLeg(line, 7, s.e164)
+	s.connected(store.AppScope{App: 7}, line.options.CallID)
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+}
+
+// A leg pinned to the deployment's own app is of the same call as one with no pin.
+func (s *MeteringSuite) TestAPhoneRingsOnWhenAPhonePinnedToTheDeploymentsAppJoined() {
+	line := s.line()
+	leg := s.rings(line)
+	app := s.service.apps.DeploymentApp()
+	s.otherLeg(line, app, s.e164)
+	s.connected(store.AppScope{App: app}, line.options.CallID)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp)
+}
+
+func (s *MeteringSuite) TestAPhoneRingsOnWhenWhoJoinedCannotBeRead() {
+	line := s.line()
+	leg := s.rings(line)
+	s.failing.fail(`started_at >= `, 1)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp)
+	s.Equal(1, s.logs.count("WARN", notHungUp))
+	s.Nil(s.legCalled(leg).EndedAt)
+}
+
+// otherLeg opens a second ringing phone in the call of line, in app, placed from local.
+func (s *MeteringSuite) otherLeg(line *Line, app int64, local string) {
+	s.service.OpenLeg(s.ctx, s.owner(), store.CallLeg{StreamAppPK: app, CallType: defaultCallType, CallID: line.options.CallID,
+		Vendor: s.vendor.vendor, Direction: store.Outbound, LocalNumber: local, RemoteNumber: otherHuman}, false)
+}
+
+// connected is a phone joining the call, as a participant event of scope's app says.
+func (s *MeteringSuite) connected(scope store.AppScope, callID string) {
+	s.Require().NoError(s.service.Connect(s.ctx, scope, defaultCallType, callID, "session-1", transferredSession, otherHuman, time.Time{}))
 }

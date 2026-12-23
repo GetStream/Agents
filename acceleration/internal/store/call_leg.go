@@ -492,6 +492,20 @@ func (r *CallLegs) EndUnanswered(ctx context.Context, id int64, at time.Time) ([
 	}, LegUnanswered, at, at)
 }
 
+// OutboundJoinedSince reports whether a phone the router dialled into the call joined it at since or
+// later. It counts a phone that has left again.
+func (r *CallLegs) OutboundJoinedSince(ctx context.Context, scope AppScope, callType, callID string, since time.Time) (bool, error) {
+	// Only a leg with a participant has joined, and the condition lets the query use their index.
+	joined, err := r.store.shard.NewSelect().Model((*CallLeg)(nil)).
+		Where("call_type = ?", callType).Where("call_id = ?", callID).Where("participant_session <> ''").
+		Where("direction = ?", Outbound).Where("started_at >= ?", since.UTC()).
+		ApplyQueryBuilder(scope.where).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: phones that joined a call: %w", err))
+	}
+	return joined, nil
+}
+
 // endLegs ends the open legs where narrows to at at, or when each began if that is later, for
 // reason, or as unanswered when the leg's phone never joined. If a connected leg receives an
 // end timestamp strictly earlier than started_at (e.g. a backdated hook created_at), it falls

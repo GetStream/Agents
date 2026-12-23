@@ -82,7 +82,7 @@ func (l *Line) Transfer(ctx context.Context, to string, ring time.Duration) (str
 // hangUpTimeout is the time limit for one hang-up, so it covers up to two vendor requests and ending the leg.
 const hangUpTimeout = 5 * time.Second
 
-// StopRinging hangs up the leg that Transfer returned, unless its phone has joined the call. It runs
+// StopRinging hangs up the leg that Transfer returned, unless its phone may be on the call. It runs
 // in the background, so that neither the caller nor the end of the session waits for the vendor.
 func (l *Line) StopRinging(ctx context.Context, leg string) {
 	if leg == "" {
