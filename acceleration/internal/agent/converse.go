@@ -1157,6 +1157,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 			Text:        shown,
 			LatencyMs:   ruling.TookMs,
 			LineID:      line,
+			Dropped:     state.Introducing,
 		})}
 	case ruling.Disposition == harness.Ignore:
 		ignore = "this was background speech or meant for somebody else"

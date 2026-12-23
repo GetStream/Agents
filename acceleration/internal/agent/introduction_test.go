@@ -461,23 +461,28 @@ func (s *AgentSuite) TestTheModelDoesNotGetWordsThatStoppedAnEarlierAnswer() {
 	})
 }
 
+// rulesByAudioNotForTheAgent has the participant say words that chorus-asr rules are not for the agent.
+func (s *AgentSuite) rulesByAudioNotForTheAgent(participant stt.Participant, words string) {
+	ruling := make(chan struct{})
+	defer close(ruling)
+	s.flow.mu.Lock()
+	s.flow.holdCreate = ruling
+	s.flow.mu.Unlock()
+	asked := len(s.flow.requests())
+	s.says(participant, words)
+	s.eventually(func() bool { return len(s.flow.requests()) == asked+1 }, "nobody was asked about the words")
+	s.agent.act(s.agent.converse.Ruled(harness.Decided{CandidateID: s.flow.requests()[asked].ID, Ruler: harness.Heard,
+		Disposition: harness.Ignore, Floor: harness.Continue}, s.agent.floor()))
+	s.flow.mu.Lock()
+	s.flow.holdCreate = nil
+	s.flow.mu.Unlock()
+}
+
 // chorus-asr can rule that words are not for the agent. The next reply to that person reads such words.
 func (s *AgentSuite) TestTheModelDoesNotGetWordsOverAnIntroductionThatAreNotForTheAgent() {
 	s.onFakeClock(func() {
 		turnID := s.introduces()
-		ruling := make(chan struct{})
-		defer close(ruling)
-		s.flow.mu.Lock()
-		s.flow.holdCreate = ruling
-		s.flow.mu.Unlock()
-		asked := len(s.flow.requests())
-		s.says(alice, closeTheDoor)
-		s.eventually(func() bool { return len(s.flow.requests()) == asked+1 }, "nobody was asked about the words")
-		s.agent.act(s.agent.converse.Ruled(harness.Decided{CandidateID: s.flow.requests()[asked].ID, Ruler: harness.Heard,
-			Disposition: harness.Ignore, Floor: harness.Continue}, s.agent.floor()))
-		s.flow.mu.Lock()
-		s.flow.holdCreate = nil
-		s.flow.mu.Unlock()
+		s.rulesByAudioNotForTheAgent(alice, closeTheDoor)
 		s.silencesVoice(false)
 
 		s.interruptsIntroduction(turnID)

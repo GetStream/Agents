@@ -215,6 +215,35 @@ func (s *AgentSuite) TestWordsOverAnIntroductionCloseEveryQuestionThatTheirSpeak
 	})
 }
 
+func (s *AgentSuite) TestANoThatChorusASRRulesNotForTheAgentClosesTheQuestionOverAnIntroduction() {
+	for moment, begun := range moments {
+		s.Run(moment, func() {
+			s.onFakeClock(func() {
+				s.asksThenIntroduces(begun, func() { s.waitsForAYes("call-9", alice) })
+
+				s.rulesByAudioNotForTheAgent(alice, "No.")
+				time.Sleep(10 * time.Millisecond)
+
+				s.False(s.isOpen("call-9"))
+			})
+		})
+	}
+}
+
+func (s *AgentSuite) TestANoThatChorusASRRulesNotForTheAgentLeavesTheQuestionOpenWithoutAnIntroduction() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.speak(alice)
+		s.waitsForAYes("call-9", alice)
+
+		s.rulesByAudioNotForTheAgent(alice, "No.")
+		s.eventually(func() bool { return s.wasHeard("No.") }, callerLost)
+		time.Sleep(10 * time.Millisecond)
+
+		s.True(s.isOpen("call-9"))
+	})
+}
+
 func (s *AgentSuite) TestAQuestionStaysOpenOverAnIntroductionWhenNobodyAnswers() {
 	for name, talks := range map[string]func(){
 		"nobody speaks": func() {},
