@@ -26,8 +26,10 @@ const (
 	aliceSummary = "Alice needs a refund on order 12."
 	warmTransfer = `{"destination":"Sales","summary":"` + aliceSummary + `"}`
 
-	nobodyAnswered = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " +
-		"You can try again if the caller wants you to. Tell the caller, in your own words."
+	inYourOwnWords    = "Tell the caller, in your own words."
+	mayTryAgain       = "You can try again if the caller wants you to. " + inYourOwnWords
+	unansweredText    = "That did not work: nobody answered the transfer, so you are still on the call with the caller. "
+	nobodyAnswered    = unansweredText + mayTryAgain
 	leftTheCall       = "you have left the call"
 	anotherInProgress = "That did not work: another transfer in this conversation is still in progress. " +
 		"You cannot start a new one until it ends. Tell the caller, in your own words."
@@ -39,7 +41,7 @@ const (
 	noMoreTransfers = "3 transfers in this conversation did not finish, so you cannot start another one. " +
 		"Offer the caller something else. Tell the caller, in your own words."
 	tooManyUnfinished = "That did not work: " + noMoreTransfers
-	lastUnanswered    = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " + noMoreTransfers
+	lastUnanswered    = unansweredText + noMoreTransfers
 
 	introductionCut = "That did not work: the person you transferred the caller to is on the call, " +
 		"but your introduction was interrupted. Tell the caller, in your own words."

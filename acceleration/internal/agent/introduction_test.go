@@ -23,8 +23,10 @@ import (
 const (
 	introduced  = "The caller has been introduced and transferred, and you have left the call."
 	transferred = "The caller has been transferred and you have left the call."
-	personLeft  = "That did not work: the person you transferred the caller to joined and then left, so you are still on " +
-		"the call with the caller. You can try again if the caller wants you to. Tell the caller, in your own words."
+	leftText    = "That did not work: the person you transferred the caller to joined and then left, so you are still on " +
+		"the call with the caller. "
+	personLeft = leftText + mayTryAgain
+	toolFailed = "That did not work: the tool failed. "
 
 	blankSummary = `{"destination":"Sales","summary":" "}`
 )
@@ -307,7 +309,7 @@ func (s *AgentSuite) TestAnIntroductionTheVoiceRefusesIsTheSameErrorAsBefore() {
 		s.voice.mu.Unlock()
 		s.speak(human)
 
-		s.Equal("That did not work: the tool failed. Tell the caller, in your own words.", s.awaitToolRan().Result)
+		s.Equal(toolFailed+inYourOwnWords, s.awaitToolRan().Result)
 		s.never(s.left, "the agent left without an introduction")
 	})
 }
@@ -810,7 +812,7 @@ func (s *AgentSuite) TestANativeModelDoesNotDialAgainByItselfAfterItRefusedTheIn
 
 		time.Sleep(time.Minute)
 		_, answers, _ := model.told()
-		s.Equal([]string{"That did not work: the tool failed. Tell the caller, in your own words.", callerNotAsked}, answers[:2])
+		s.Equal([]string{toolFailed + inYourOwnWords, callerNotAsked}, answers[:2])
 		s.Len(s.line.attempted(), 1, "a phone rang that nobody asked for")
 	})
 }
@@ -1643,9 +1645,8 @@ func (s *AgentSuite) TestAReplyKeepsWhatItReadTogetherWhenItGoesAheadOfWords() {
 const (
 	lastCut = "That did not work: the person you transferred the caller to is on the call, but your introduction was interrupted. " +
 		noMoreTransfers
-	lastLeft = "That did not work: the person you transferred the caller to joined and then left, so you are still on " +
-		"the call with the caller. " + noMoreTransfers
-	lastRefused = "That did not work: the tool failed. " + noMoreTransfers
+	lastLeft    = leftText + noMoreTransfers
+	lastRefused = toolFailed + noMoreTransfers
 )
 
 // Each of these ends the i-th transfer with the agent still on the call.
@@ -1747,7 +1748,7 @@ func (s *AgentSuite) TestATransferThatNobodyAnswersCountsTogetherWithCutIntroduc
 func (s *AgentSuite) TestAVoiceThatRefusesTheIntroductionCountsAndTheModelIsToldOnTheLastOne() {
 	s.onFakeClock(func() {
 		s.logs = &logLines{}
-		s.Equal([]string{"That did not work: the tool failed. Tell the caller, in your own words.", nobodyAnswered, lastRefused},
+		s.Equal([]string{toolFailed + inYourOwnWords, nobodyAnswered, lastRefused},
 			s.endsTransfers(byCaller, s.refusesTheIntroduction, s.rings, s.refusesTheIntroduction))
 
 		failed := s.logs.records("the last transfer that the limit allows failed")
@@ -1791,7 +1792,7 @@ func (s *AgentSuite) TestAnInterruptInTheMomentThePersonJoinsCountsToo() {
 	s.onFakeClock(func() {
 		s.keepsTransferring()
 		s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-		time.Sleep(time.Second)
+		time.Sleep(1100 * time.Millisecond)
 		s.speak(human)
 		time.Sleep(10 * time.Millisecond)
 		s.agent.Interrupt()
