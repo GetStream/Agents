@@ -275,6 +275,8 @@ func (s *AgentSuite) TestAWarmTransferBesideAnotherCallInTheSameReplyStillHandsO
 				s.speak(alice)
 				s.says(alice, "I want a person")
 				s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 1 }, "the other call was not answered")
+				// A person who is there before the dial is not the one who answers it.
+				s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
 
 				s.speak(human)
 
