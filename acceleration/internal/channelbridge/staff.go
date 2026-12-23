@@ -44,11 +44,15 @@ type StaffMessage struct {
 // SendStaffMessage sends a staff member's message to a WhatsApp thread the way Reply sends an
 // agent's (outbound), quoting the WhatsApp message of ReplyTo when one is known, and records the
 // id Meta gave it (store.BridgeMessages). It returns what the task that carries the message
-// returns: nil when it was sent or held back on purpose, an error a retry can get past, or one
-// marked to never retry.
+// returns: nil when it was sent or held back on purpose (a closed thread is held back), an error
+// a retry can get past, or one marked to never retry.
 func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThread, message StaffMessage) error {
 	if thread.ConnectorID != store.WhatsAppConnector {
 		return tasks.SkipRetry(stack.Wrap(ErrNotWhatsApp))
+	}
+	// Chat froze or deleted the channel since the message was queued or first sent (a resend).
+	if !thread.ClosedAt.IsZero() {
+		return nil
 	}
 	files := make([]sandbox.Attachment, len(message.Files))
 	for i, url := range message.Files {
