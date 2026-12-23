@@ -155,10 +155,11 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesToAnApproveTakesWhatIsStillChan
 	listed := s.listedDigests(id)
 	s.takeToolEdits(id)
 
-	answer := s.racedTake(id, "fail", "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'",
+	status, body := s.racedTake(id, "fail", "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'",
 		listed["fail"], id)
 
-	s.Equal(nothingChanged, answer)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.Equal(nothingChanged, s.answerOf(id, body))
 	s.Equal(listed, s.pins(id))
 	events := s.takenEdits(id)
 	s.Require().Len(events, 1)
@@ -174,14 +175,70 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesToASessionOfANewGrantLeavesThat
 	listed := s.listedDigests(id)
 	s.takeToolEdits(id)
 
-	answer := s.racedTake(id, "echo", "UPDATE connector_tool_pins SET schema_digest = 'pinned-by-a-new-grant', "+
+	status, body := s.racedTake(id, "echo", "UPDATE connector_tool_pins SET schema_digest = 'pinned-by-a-new-grant', "+
 		"connected_at = connected_at + interval '1 hour' WHERE connection_id = ? AND tool_name = 'echo'", id)
 
-	s.Equal(nothingChanged, answer)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.Equal(nothingChanged, s.answerOf(id, body))
 	s.Equal(map[string]string{"fail": listed["fail"]}, s.pins(id))
 	events := s.takenEdits(id)
 	s.Require().Len(events, 1)
 	s.Equal([]string{"fail"}, auditToolNames(events[0]))
+}
+
+// TestAFailedReadAfterALostTakeIsAnInternalError: the take loses to an approve of fail, and the
+// read of the pins after it fails.
+func (s *ConnectionToolsSuite) TestAFailedReadAfterALostTakeIsAnInternalError() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.validate(id)
+	listed := s.listedDigests(id)
+	s.takeToolEdits(id)
+	s.failQueriesAfter(`FROM "connector_tool_pins" AS "ctp"`, 1, 1)
+
+	status, body := s.racedTake(id, "fail", "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'",
+		listed["fail"], id)
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Contains(string(body), `"code":"internal_error"`)
+	s.Equal(map[string]string{"echo": pinnedBefore, "fail": listed["fail"]}, s.pins(id))
+	s.Empty(s.takenEdits(id))
+}
+
+// TestAConnectionDeletedDuringATakeIsNotFound: the take loses to an approve of fail, and a delete
+// of the connection waits for that attempt and lands before the next one.
+func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringATakeIsNotFound() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.validate(id)
+	listed := s.listedDigests(id)
+	s.takeToolEdits(id)
+	commit := s.holdPin(id, "fail")
+	type answer struct {
+		status int
+		body   []byte
+	}
+	done := make(chan answer, 1)
+	go func() {
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+		done <- answer{status, body}
+	}()
+	s.awaitLockWait("INSERT INTO connector_tool_pins AS ctp")
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_connections SET deleted_at = now() WHERE id = ?", id)
+		deleted <- err
+	}()
+	s.awaitLockWait("SET deleted_at = now()")
+
+	commit("UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'", listed["fail"], id)
+
+	s.Require().NoError(<-deleted)
+	got := <-done
+	s.Equal(http.StatusNotFound, got.status, string(got.body))
+	s.Contains(string(got.body), `"code":"not_found"`)
+	s.Empty(s.takenEdits(id))
 }
 
 // TestTwoValidatesThatTakeTheSameEditRecordItOnce: the second validate runs whole while the first
@@ -259,24 +316,58 @@ func (s *ConnectionToolsSuite) pinnedAt(id string) map[string]time.Time {
 
 // racedTake runs a validate while the test holds the pin row of tool. The take waits on that row
 // after it read the pins, so the change, which the test makes and commits then, lands between the
-// take's read and its write. It returns the validate's answer as validateAnswer does.
-func (s *ConnectionToolsSuite) racedTake(id, tool, change string, args ...any) map[string]any {
+// take's read and its write. It returns the status and the body of the validate.
+func (s *ConnectionToolsSuite) racedTake(id, tool, change string, args ...any) (int, []byte) {
+	commit := s.holdPin(id, tool)
+	type answer struct {
+		status int
+		body   []byte
+	}
+	done := make(chan answer, 1)
+	go func() {
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+		done <- answer{status, body}
+	}()
+	s.awaitLockWait("INSERT INTO connector_tool_pins AS ctp")
+	commit(change, args...)
+	got := <-done
+	return got.status, got.body
+}
+
+// holdPin locks the pin row of tool in a transaction. The returned function makes the change in
+// that transaction and commits it.
+func (s *ConnectionToolsSuite) holdPin(id, tool string) func(change string, args ...any) {
 	ctx := context.Background()
 	tx, err := s.store.GlobalDB().BeginTx(ctx, nil)
 	s.Require().NoError(err)
-	defer func() { _ = tx.Rollback() }()
+	s.T().Cleanup(func() { _ = tx.Rollback() })
 	_, err = tx.ExecContext(ctx, "SELECT 1 FROM connector_tool_pins WHERE connection_id = ? AND tool_name = ? FOR UPDATE", id, tool)
 	s.Require().NoError(err)
-	done := make(chan map[string]any, 1)
-	go func() { done <- s.validateAnswer(id) }()
+	return func(change string, args ...any) {
+		_, err := tx.ExecContext(ctx, change, args...)
+		s.Require().NoError(err)
+		s.Require().NoError(tx.Commit())
+	}
+}
+
+// awaitLockWait waits until a statement whose text contains query waits on a lock.
+func (s *ConnectionToolsSuite) awaitLockWait(query string) {
 	s.Require().Eventually(func() bool {
 		var waiting int
-		_ = s.store.GlobalDB().QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "+
-			"AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO connector_tool_pins AS ctp%'").Scan(&waiting)
+		_ = s.store.GlobalDB().QueryRowContext(context.Background(), "SELECT count(*) FROM pg_stat_activity "+
+			"WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ?", "%"+query+"%").Scan(&waiting)
 		return waiting > 0
 	}, 10*time.Second, 10*time.Millisecond)
-	_, err = tx.ExecContext(ctx, change, args...)
-	s.Require().NoError(err)
-	s.Require().NoError(tx.Commit())
-	return <-done
+}
+
+// answerOf is a validate's body, decoded as a client reads it, with the connection id, the time
+// and the duration taken out, as validateAnswer gives it.
+func (s *ConnectionToolsSuite) answerOf(id string, body []byte) map[string]any {
+	var answer map[string]any
+	s.Require().NoError(json.Unmarshal(body, &answer))
+	s.Require().Equal(id, answer["connection_id"])
+	delete(answer, "connection_id")
+	delete(answer, "checked_at")
+	delete(answer, "duration")
+	return answer
 }
