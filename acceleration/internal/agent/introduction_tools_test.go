@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	bookOrder12 = "Book order 12?"
-	doNotBookIt = "no, do not book it"
-	stopIt      = "no stop, do not send the parcel"
-	tryAgain    = "yes, try them again"
-	callerLost  = "the transcript lost the caller's words"
+	bookOrder12    = "Book order 12?"
+	turnOfQuestion = "turn-of-the-question"
+	doNotBookIt    = "no, do not book it"
+	stopIt         = "no stop, do not send the parcel"
+	tryAgain       = "yes, try them again"
+	callerLost     = "the transcript lost the caller's words"
 
 	spokenOver = `Somebody spoke during the introduction of a transfer, and their words were not passed on to you, ` +
 		`so the question "Book order 12?" is closed and lookup_order was not run. If it is still wanted, call lookup_order again to ask again.`
@@ -33,12 +34,12 @@ var moments = map[string]bool{"while the person greets": false, "over the introd
 // waitsForAYes gives the agent a question that it has said to participant. An empty participant leaves the
 // question open to anybody.
 func (s *AgentSuite) waitsForAYes(callID string, participant stt.Participant) {
-	s.agent.askApproval(llm.ToolCall{ID: callID, Name: "lookup_order", Arguments: `{"order":"12"}`}, bookOrder12)
+	s.agent.askApproval(llm.ToolCall{ID: callID, TurnID: turnOfQuestion, Name: "lookup_order", Arguments: `{"order":"12"}`}, bookOrder12)
 	s.agent.mu.Lock()
 	defer s.agent.mu.Unlock()
 	s.agent.approvalQuestions = nil
 	waiting := s.agent.approvals[callID]
-	waiting.said, waiting.turn, waiting.participant = true, "turn-of-the-question", participant.ID
+	waiting.said, waiting.turn, waiting.participant = true, turnOfQuestion, participant.ID
 }
 
 // isOpen reports whether the agent still waits for the answer to a question.
@@ -114,11 +115,30 @@ func (s *AgentSuite) TestWordsOverAnIntroductionCloseTheQuestionBeforeIt() {
 					s.Equal(spokenOver, told)
 					s.Contains(s.historyWith(llm.User), "("+spokenOver+")", "the model does not know that the question is closed")
 					s.False(s.inHistory("did not say yes"), "the model reads that nobody answered")
-					s.Equal([]ToolApprovalDecided{{ID: "call-9", Summary: "Closed during a transfer"}}, s.decisions())
+					s.Empty(unanswered(s.history()), "the note came between the transfer and its result")
+					s.Equal([]ToolApprovalDecided{{ID: "call-9", TurnID: turnOfQuestion, Summary: "Closed during a transfer"}}, s.decisions())
 				})
 			})
 		}
 	}
+}
+
+func (s *AgentSuite) TestWordsCloseAQuestionThatTheVoiceIsStillSaying() {
+	s.onFakeClock(func() {
+		s.beganAnAnswer()
+		s.waitsForAYes("call-9", alice)
+		s.personJoins()
+		s.agent.mu.Lock()
+		played := s.agent.approvals["call-9"].played
+		s.agent.mu.Unlock()
+		s.Require().False(played, "the question has already played to its end")
+
+		s.says(alice, doNotBookIt)
+		s.eventually(func() bool { return s.wasHeard(doNotBookIt) }, callerLost)
+		time.Sleep(10 * time.Millisecond)
+
+		s.False(s.isOpen("call-9"))
+	})
 }
 
 func (s *AgentSuite) TestAQuestionThatNobodyAnswersAfterAnIntroductionLapsesAsUnanswered() {
@@ -136,7 +156,7 @@ func (s *AgentSuite) TestAQuestionThatNobodyAnswersAfterAnIntroductionLapsesAsUn
 			"If they want it, call lookup_order again to ask them again.", told)
 		s.Contains(s.historyWith(llm.User), unansweredNote)
 		s.False(s.inHistory("Somebody spoke"))
-		s.Equal([]ToolApprovalDecided{{ID: "call-9", Summary: "Not confirmed in time"}}, s.decisions())
+		s.Equal([]ToolApprovalDecided{{ID: "call-9", TurnID: turnOfQuestion, Summary: "Not confirmed in time"}}, s.decisions())
 		s.Len(s.logs.records("nobody said yes to a call in time"), 1)
 	})
 }
@@ -294,6 +314,11 @@ func (s *AgentSuite) TestWordsOverAnIntroductionCloseEveryQuestionThatTheirSpeak
 		time.Sleep(10 * time.Millisecond)
 		s.False(s.isOpen("first"))
 		s.False(s.isOpen("second"))
+		var closed []string
+		for _, decision := range s.decisions() {
+			closed = append(closed, decision.ID)
+		}
+		s.ElementsMatch([]string{"anybody", "first", "second"}, closed)
 		s.True(s.isOpen("not-said"), "a question that the voice did not get yet was closed")
 	})
 }
