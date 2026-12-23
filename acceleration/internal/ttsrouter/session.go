@@ -784,7 +784,7 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 		queue = s.sentences[voice.id]
 	}
 	streaming := s.provider.Streaming()
-	if voice.settled && voice.inFlight == nil && len(queue) == 0 && !(streaming && voice.free) {
+	if voice.settled && voice.inFlight == nil && len(queue) == 0 {
 		return settled{}, true
 	}
 	done := settled{utterance: utterance{startedAt: time.Now()}, characters: typed.Characters, sent: len(queue) > 0}
