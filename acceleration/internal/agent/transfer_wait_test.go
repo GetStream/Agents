@@ -338,6 +338,11 @@ func (s *AgentSuite) asksAgain(id, arguments string) string {
 				refusal = ran.Result
 			}
 		}
+		if len(s.line.attempted()) > dialled {
+			// A dial that fails has a result too, and it can come between the two checks.
+			refusal = ""
+			return true
+		}
 		return refusal != ""
 	}, "the model's transfer came to nothing")
 	return refusal
