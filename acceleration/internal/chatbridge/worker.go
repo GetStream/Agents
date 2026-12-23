@@ -19,9 +19,10 @@ import (
 // errNotHandled is a delivery of an event nothing acts on.
 var errNotHandled = errors.New("chatbridge: nothing acts on this ChatBridge event")
 
-// Forgetter erases what the channel bridge keeps of an app's end user (store.ForgetUserBridge).
+// Forgetter erases what the channel bridge keeps of an end user of one Stream app of a customer
+// (store.ForgetUserBridge).
 type Forgetter interface {
-	ForgetUserBridge(ctx context.Context, appID, userID string) (store.UserSettings, error)
+	ForgetUserBridge(ctx context.Context, appID string, streamApp int64, userID string) (store.UserSettings, error)
 }
 
 // Worker acts on the deliveries Deliver queued: it sends each staff event to the external
@@ -104,14 +105,18 @@ func (w Worker) messageNew(ctx context.Context, task chatbridgetasks.Deliver, re
 }
 
 // userDeleted erases the channel bridge's rows of a Chat user deleted in the task's app: the
-// threads of a bridged person who writes as that user, and the rows of their numbers. A user
-// the bridge knows nothing of erases nothing. The deployment's own app has no customer to erase
-// in, so its task stays archived.
+// threads of a bridged person who writes as that user, and the rows of their numbers, in that
+// Stream app alone. A user the bridge knows nothing of erases nothing. The deployment's own app
+// has no customer to erase in: every user deleted there is one, so it is only logged.
 func (w Worker) userDeleted(ctx context.Context, task chatbridgetasks.Deliver, userID string) error {
-	if w.Forgetter == nil || task.CustomerID == "" || userID == "" {
+	if task.CustomerID == "" {
+		w.Logger.InfoContext(ctx, "nothing to erase for a Chat user deleted in the deployment's own app", "app_id", task.StreamAppPK)
+		return nil
+	}
+	if w.Forgetter == nil || userID == "" {
 		return tasks.SkipRetry(errNotHandled)
 	}
-	counts, err := w.Forgetter.ForgetUserBridge(ctx, task.CustomerID, userID)
+	counts, err := w.Forgetter.ForgetUserBridge(ctx, task.CustomerID, task.StreamAppPK, userID)
 	if err != nil {
 		return err
 	}
