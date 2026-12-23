@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,11 @@ const (
 	stopIt      = "no stop, do not send the parcel"
 	tryAgain    = "yes, try them again"
 	callerLost  = "the transcript lost the caller's words"
+
+	spokenOver = `Somebody spoke during the introduction of a transfer, and their words were not passed on to you, ` +
+		`so the question "Book order 12?" is closed and lookup_order was not run. If it is still wanted, call lookup_order again to ask again.`
+	unansweredNote = `(The caller did not say yes to "Book order 12?" within 15 seconds, so lookup_order was not run. ` +
+		`If they want it, call lookup_order again to ask them again.)`
 )
 
 // moments are the two parts of the time in which the model does not get what people say.
@@ -43,9 +49,26 @@ func (s *AgentSuite) isOpen(callID string) bool {
 }
 
 func (s *AgentSuite) allows(callID string) bool {
-	_, ran, err := s.agent.confirm(s.ctx, llm.ToolCall{ID: "yes", Name: confirmTool, Arguments: `{"tool_call_id":"` + callID + `","allowed":true}`})
-	s.Require().NoError(err)
+	_, ran := s.saysYesTo(callID)
 	return ran
+}
+
+// saysYesTo has the model pass on a yes. It returns what the model is told, and whether the tool ran.
+func (s *AgentSuite) saysYesTo(callID string) (string, bool) {
+	parts, ran, err := s.agent.confirm(s.ctx, llm.ToolCall{ID: "yes", Name: confirmTool, Arguments: `{"tool_call_id":"` + callID + `","allowed":true}`})
+	s.Require().NoError(err)
+	return llm.TextOf(parts), ran
+}
+
+// decisions are the reported answers to approval questions.
+func (s *AgentSuite) decisions() []ToolApprovalDecided {
+	var decided []ToolApprovalDecided
+	for _, event := range s.reported() {
+		if decision, ok := event.(ToolApprovalDecided); ok {
+			decided = append(decided, decision)
+		}
+	}
+	return decided
 }
 
 // asksThenIntroduces asks the caller a question while the phone rings, and has the person join. With
@@ -85,14 +108,74 @@ func (s *AgentSuite) TestWordsOverAnIntroductionCloseTheQuestionBeforeIt() {
 					s.cutsAnIntroduction()
 					s.says(alice, tryAgain)
 					time.Sleep(3 * time.Second)
-					s.False(s.allows("call-9"), "a later yes ran the tool")
+					told, ran := s.saysYesTo("call-9")
+					s.False(ran, "a later yes ran the tool")
 					s.Empty(s.runner.asked())
-					s.True(s.inHistory(`The caller did not say yes to "Book order 12?"`), "the model does not know that the question is closed")
-					s.Equal(1, countOf[ToolApprovalDecided](s.reported()))
+					s.Equal(spokenOver, told)
+					s.Contains(s.historyWith(llm.User), "("+spokenOver+")", "the model does not know that the question is closed")
+					s.False(s.inHistory("did not say yes"), "the model reads that nobody answered")
+					s.Equal([]ToolApprovalDecided{{ID: "call-9", Summary: "Closed during a transfer"}}, s.decisions())
 				})
 			})
 		}
 	}
+}
+
+func (s *AgentSuite) TestAQuestionThatNobodyAnswersAfterAnIntroductionLapsesAsUnanswered() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		s.asksThenIntroduces(true, func() { s.waitsForAYes("call-9", alice) })
+		s.agent.askedApproval("call-9")
+		s.cutsAnIntroduction()
+
+		time.Sleep(approvalWait + time.Second)
+
+		s.False(s.isOpen("call-9"))
+		told, _ := s.saysYesTo("call-9")
+		s.Equal("The caller did not say yes in time, so lookup_order was not run and that question is closed. "+
+			"If they want it, call lookup_order again to ask them again.", told)
+		s.Contains(s.historyWith(llm.User), unansweredNote)
+		s.False(s.inHistory("Somebody spoke"))
+		s.Equal([]ToolApprovalDecided{{ID: "call-9", Summary: "Not confirmed in time"}}, s.decisions())
+		s.Len(s.logs.records("nobody said yes to a call in time"), 1)
+	})
+}
+
+func (s *AgentSuite) TestTheModelStillKnowsWhyAQuestionClosedWhenVoiceRestarts() {
+	for moment, begun := range moments {
+		s.Run(moment, func() {
+			s.onFakeClock(func() {
+				s.asksThenIntroduces(begun, func() { s.waitsForAYes("call-9", alice) })
+				s.says(alice, yesBookIt)
+				s.eventually(func() bool { return s.wasHeard(yesBookIt) }, callerLost)
+				time.Sleep(10 * time.Millisecond)
+				s.silencesVoice(false)
+
+				before := s.agent
+				s.Require().NoError(before.Close())
+				s.join(true)
+				s.agent.Continue(before)
+				s.speak(alice)
+				asked := len(s.model.requests())
+				s.says(alice, tryAgain)
+				s.eventually(func() bool { return len(s.model.requests()) > asked }, "the caller was not answered")
+
+				read := fmt.Sprint(s.model.requests()[asked].Input)
+				s.Contains(read, "("+spokenOver+")")
+				s.NotContains(read, "did not say yes")
+				_, ran := s.saysYesTo("call-9")
+				s.False(ran, "a later yes ran the tool")
+			})
+		})
+	}
+}
+
+func (s *AgentSuite) TestANameTakenFromTheNoteThatAQuestionClosedIsNoName() {
+	call := llm.ToolCall{Name: "book_room", Arguments: `{"name":"their words were not passed on"}`}
+
+	_, refused := placeholderName(nil, call)
+
+	s.True(refused)
 }
 
 // answersNext makes the model call confirm_tool_call for call-9 in its next reply.
@@ -118,7 +201,7 @@ func (s *AgentSuite) TestWordsOverAnIntroductionLeaveAnAnsweredQuestionAlone() {
 		time.Sleep(time.Second)
 
 		s.Equal(1, countOf[ToolApprovalDecided](s.reported()), "the question was answered twice")
-		s.False(s.inHistory("The caller did not say yes to"))
+		s.False(s.inHistory("Somebody spoke"), "the model reads that the question closed without an answer")
 	})
 }
 
@@ -211,7 +294,7 @@ func (s *AgentSuite) TestWordsOverAnIntroductionCloseEveryQuestionThatTheirSpeak
 		time.Sleep(10 * time.Millisecond)
 		s.False(s.isOpen("first"))
 		s.False(s.isOpen("second"))
-		s.True(s.isOpen("not-said"), "a question that nobody has heard was closed")
+		s.True(s.isOpen("not-said"), "a question that the voice did not get yet was closed")
 	})
 }
 
