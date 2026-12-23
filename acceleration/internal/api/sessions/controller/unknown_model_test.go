@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -184,4 +185,14 @@ func (s *UnknownModelSuite) TestTheRoutersDefaultTTSNamesNoFieldThoughTheConfigs
 	config := &store.AgentConfig{Models: store.AgentModels{STT: "en-low-latency"}}
 
 	s.Empty(s.refusedVoiceField(request, config, "en-low-latency"), "the config holds no tts")
+}
+
+func (s *UnknownModelSuite) TestATargetThatNoSpeechCheckRefusedNamesNoField() {
+	// Only an UnknownModelError says which model was refused, so a bare routing refusal names no field.
+	refused := fmt.Errorf("the tts model of the session cannot start: %w", s.voice.Config().CheckTarget(madeUpTTS))
+	request := payload.CreateSessionRequest{Tts: new(madeUpTTS)}
+
+	_, ok := UnknownModel(request, nil, refused)
+
+	s.False(ok)
 }
