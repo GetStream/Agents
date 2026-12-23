@@ -41,8 +41,12 @@ type ChannelThread struct {
 	Starter       string    `bun:"starter,notnull"`
 	LastInboundAt time.Time `bun:"last_inbound_at,notnull"`
 	// ClosedAt is when Chat froze or deleted the thread channel, zero while it is open
-	// (SetClosed).
+	// (SetState).
 	ClosedAt time.Time `bun:"closed_at,nullzero"`
+	// StateChangedAt is when, in Chat, the freeze, unfreeze or delete last recorded happened,
+	// and Deleted whether that was a delete (SetState).
+	StateChangedAt time.Time `bun:"state_changed_at,nullzero"`
+	Deleted        bool      `bun:"deleted,notnull"`
 	// BridgeSentAt is when, in Chat, the newest staff message sent to the external thread was
 	// written, zero before the first (SetBridgeSent).
 	BridgeSentAt time.Time `bun:"bridge_sent_at,nullzero"`
@@ -337,18 +341,36 @@ func (r *ChannelThreads) Starter(ctx context.Context, channelID string) (string,
 	return starter[0], nil
 }
 
-// SetClosed records that Chat froze or deleted a thread channel at, or, with a zero at, that it
-// unfroze it. A closed thread channel lets go of its external thread (Link opens a new one, once
-// channel_threads_thread is dropped).
-func (r *ChannelThreads) SetClosed(ctx context.Context, channelID string, at time.Time) error {
+// ChannelState is what Chat last said of a thread channel.
+type ChannelState int
+
+const (
+	ChannelOpen ChannelState = iota
+	ChannelFrozen
+	ChannelDeleted
+)
+
+// SetState records that Chat froze, unfroze or deleted a thread channel at. A freeze or unfreeze
+// older than the change recorded last is left out, since Chat retries an event late and the
+// thread would otherwise take back a state staff already changed; a delete is final, so nothing
+// after it reopens the thread. A closed thread channel lets go of its external thread (Link opens
+// a new one, once channel_threads_thread is dropped).
+func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state ChannelState, at time.Time) error {
 	if channelID == "" {
 		return stack.Wrap(errors.New("store: a channel id is required"))
 	}
-	closedAt := sql.NullTime{Time: at.UTC(), Valid: !at.IsZero()}
+	at = at.UTC()
+	closedAt := sql.NullTime{Time: at, Valid: state != ChannelOpen}
 	query := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
 		Set("closed_at = ?", closedAt).
-		Where("ct.channel_id = ?", channelID)
-	if at.IsZero() {
+		Set("state_changed_at = ?", at).
+		Set("deleted = ?", state == ChannelDeleted).
+		Where("ct.channel_id = ?", channelID).
+		Where("NOT ct.deleted")
+	if state != ChannelDeleted {
+		query = query.Where("(ct.state_changed_at IS NULL OR ct.state_changed_at < ?)", at)
+	}
+	if state == ChannelOpen {
 		// An unfreeze after the person's next message opened a new thread channel leaves the old
 		// one closed: the external thread has one open channel at a time.
 		query = query.Where(`NOT EXISTS (SELECT 1 FROM channel_threads open WHERE open.closed_at IS NULL
@@ -357,7 +379,7 @@ func (r *ChannelThreads) SetClosed(ctx context.Context, channelID string, at tim
 	}
 	_, err := query.Exec(ctx)
 	if err != nil {
-		return stack.Wrap(fmt.Errorf("store: set channel thread closed: %w", err))
+		return stack.Wrap(fmt.Errorf("store: set channel thread state: %w", err))
 	}
 	return nil
 }
