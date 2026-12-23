@@ -4970,7 +4970,7 @@ llm:
       region: eu
       endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral's fast EU-hosted model for low-latency turns. Reads images."
-      context_window: 256000
+      context_window: 262144
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: low-latency

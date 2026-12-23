@@ -44,8 +44,8 @@ func TestMistralSmallIntegrationSuite(t *testing.T) {
 	}})
 }
 
-// Mistral5FlashIntegrationSuite holds Mistral 5 Flash to the same behaviour. It always thinks, and sends its thinking as content chunks rather
-// than as text of the answer.
+// Mistral5FlashIntegrationSuite holds Mistral 5 Flash to the same behaviour. It always thinks,
+// and sends its thinking as content chunks rather than as text of the answer.
 type Mistral5FlashIntegrationSuite struct {
 	llmsuite.Suite
 }
