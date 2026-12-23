@@ -257,7 +257,11 @@ func (s *Service) EndLegs(ctx context.Context, scope store.AppScope, callType, c
 	if s.store == nil {
 		return nil
 	}
-	at = s.eventAt(at)
+	return s.endCallLegs(ctx, scope, callType, callID, s.eventAt(at))
+}
+
+// endCallLegs is EndLegs at a time already judged by eventAt, or kept from then.
+func (s *Service) endCallLegs(ctx context.Context, scope store.AppScope, callType, callID string, at time.Time) error {
 	s.unopened.end(scope, callType, callID, at)
 	ended, err := s.store.CallLegs.EndCall(ctx, scope, callType, callID, at, s.now())
 	if err != nil {
@@ -444,7 +448,7 @@ func (s *Service) openUnopened(ctx context.Context, stop bool) {
 		}
 		s.recorded(ctx, leg, opened, err)
 		if opened && leg.EndedAt == nil && !kept[i].ended.IsZero() {
-			if err := s.EndLegs(ctx, s.appOf(leg.StreamAppPK), leg.CallType, leg.CallID, kept[i].ended); err != nil {
+			if err := s.endCallLegs(ctx, s.appOf(leg.StreamAppPK), leg.CallType, leg.CallID, kept[i].ended); err != nil {
 				s.logger.Error("could not end a call leg written after its call ended; the sweep ends it at the longest a call lasts",
 					"call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor, "error", err)
 			}
