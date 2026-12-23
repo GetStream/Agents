@@ -3555,7 +3555,7 @@ components:
           type: string
         input_schema:
           additionalProperties: {}
-          description: The JSON Schema of the arguments. It is absent in pinned if the router did not keep the old text of the tool.
+          description: The JSON Schema of the arguments. It is absent if the tool has no input schema, and in pinned if the router did not keep the old text of the tool.
           type: object
         schema_digest:
           description: The SHA-256 digest of the tool definition.
@@ -3639,7 +3639,7 @@ components:
           type: string
         instructions_change:
           $ref: '#/components/schemas/ConnectionInstructionsChange'
-          description: The pinned and the listed instructions, if changed_tools has (instructions). It is not in last_validation.
+          description: The pinned version and the listed version of the server instructions. This field is present only if changed_tools has the name (instructions). It is not in last_validation.
         missing_scopes:
           description: The scopes that the checked tools need and that the grant does not have, sorted. Only with needs_scopes.
           items:
@@ -3649,7 +3649,7 @@ components:
         status:
           $ref: '#/components/schemas/ConnectionValidationStatus'
         tool_changes:
-          description: The pinned and the listed version of each tool in changed_tools, sorted by name. The server instructions are in instructions_change. It is present only with needs_reapproval. It is not in last_validation.
+          description: 'The pinned version and the listed version of each tool in changed_tools, sorted by name. The server instructions are not in this list: they are in instructions_change. This field is present only with needs_reapproval. It is not in last_validation. The digest of a tool of an HTTP source also covers its method, path, read_only, accepted and flags, which this answer does not show. If the two versions show the same description and input schema but different digests, the change is in one of those.'
           items:
             $ref: '#/components/schemas/ConnectionToolChange'
           nullable: true
