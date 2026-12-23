@@ -727,7 +727,7 @@ func (s *AgentSuite) arrivesAfterTheLastCheck(ctx context.Context) bool {
 	began := time.Now()
 	arrived := s.agent.awaitArrival(ctx, known, arrivalPoll+arrivalPoll/2)
 	s.Less(time.Since(began), 2*arrivalPoll, "the wait went on to a second check")
-	return arrived
+	return len(arrived) > 0
 }
 
 func (s *AgentSuite) TestAPersonHeardAfterTheLastCheckHasArrived() {
@@ -745,17 +745,39 @@ func (s *AgentSuite) TestAPersonHeardAsTheWaitIsInterruptedHasNotArrived() {
 	})
 }
 
+// interruptsAsThePersonArrives has the API interrupt a transfer after the person has made a sound and before the
+// transfer has found them.
+func (s *AgentSuite) interruptsAsThePersonArrives() {
+	s.ringsWarm(warmTransfer)
+	time.Sleep(5*time.Second + arrivalPoll/2)
+	s.speak(human)
+	s.eventually(func() bool { return s.listening(human.ID) }, "the human was never heard")
+
+	s.agent.Interrupt()
+
+	s.awaitToolRan()
+	s.Empty(transferredIn(s.reported()), "the interrupt came too late for this test")
+}
+
+func (s *AgentSuite) TestTheNextWordsAfterAnInterruptAsThePersonArrivesAreAnswered() {
+	for name, speaker := range map[string]stt.Participant{"the caller": alice, "the person": human} {
+		s.Run(name, func() {
+			s.onFakeClock(func() {
+				s.interruptsAsThePersonArrives()
+
+				s.says(speaker, "hello? is anybody there?")
+
+				s.eventually(func() bool { return s.spokenText("I am still here.") }, "nobody was answered")
+				s.False(s.left())
+			})
+		})
+	}
+}
+
 func (s *AgentSuite) TestAnInterruptAsThePersonArrivesHoldsUpNoOtherTransfer() {
 	s.onFakeClock(func() {
-		s.ringsWarm(warmTransfer)
-		time.Sleep(5*time.Second + arrivalPoll/2)
-		s.speak(human)
-		s.eventually(func() bool { return s.listening(human.ID) }, "the human was never heard")
+		s.interruptsAsThePersonArrives()
 
-		s.agent.Interrupt()
-
-		s.awaitToolRan()
-		s.Empty(transferredIn(s.reported()), "the interrupt came too late for this test")
 		s.Empty(s.line.hungUp(), "the person is on the call")
 		s.Empty(s.asksAgain("call-2", warmTransfer))
 	})

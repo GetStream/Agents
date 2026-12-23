@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -1421,6 +1423,60 @@ func (s *AgentSuite) TestAPersonWhoseTranscriberStopsHasNotLeft() {
 
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 		s.Equal([]string{introduced}, resultsOf(s.reported()))
+	})
+}
+
+// afterArrival is a context that runs next the first time it is asked for its error once a person has joined.
+// The transfer asks for that right after it has found the person.
+type afterArrival struct {
+	context.Context
+	joined func() bool
+	next   func()
+}
+
+func (c afterArrival) Err() error {
+	if c.joined() {
+		c.next()
+	}
+	return c.Context.Err()
+}
+
+// transfersAndThen runs a warm transfer, and next as soon as the transfer has found the person.
+func (s *AgentSuite) transfersAndThen(next func()) (told string, left bool, err error) {
+	s.onACall()
+	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
+	s.join(true)
+	s.speak(alice)
+	s.eventually(func() bool { return s.listening(alice.ID) }, "the caller was never heard")
+	time.AfterFunc(5*time.Second, func() { s.speak(human) })
+	var ran sync.Once
+	return s.agent.transfer(afterArrival{s.ctx, func() bool { return s.listening(human.ID) }, func() { ran.Do(next) }},
+		llm.ToolCall{ID: "call-1", Name: "transfer", Arguments: warmTransfer})
+}
+
+func (s *AgentSuite) TestAPersonWhoseTranscriberStopsAsTheyJoinIsIntroduced() {
+	s.onFakeClock(func() {
+		told, left, err := s.transfersAndThen(func() {
+			s.agent.mu.Lock()
+			listener := s.agent.listeners[human.ID]
+			s.agent.mu.Unlock()
+			s.agent.dropListener(human.ID, listener)
+		})
+
+		s.Require().NoError(err)
+		s.Equal(introduced, told)
+		s.True(left)
+		s.True(s.spokenText(aliceSummary))
+	})
+}
+
+func (s *AgentSuite) TestAPersonWhoLeavesAsTheyJoinIsNotIntroduced() {
+	s.onFakeClock(func() {
+		_, left, err := s.transfersAndThen(func() { s.leaves(human) })
+
+		s.ErrorIs(err, errPersonLeft)
+		s.False(left, "the agent left the caller alone")
+		s.False(s.spokenText(aliceSummary), "the agent introduced the caller to nobody")
 	})
 }
 

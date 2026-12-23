@@ -1543,7 +1543,10 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 	known := a.heardSoFar()
 	leg, err := a.options.Telephony.Transfer(ctx, arguments.To, ring)
 	dialled := time.Now()
-	arrived := warm && err == nil && a.awaitArrival(ctx, known, arrivalTimeout)
+	var joined []string
+	if warm && err == nil {
+		joined = a.awaitArrival(ctx, known, arrivalTimeout)
+	}
 	if warm && ctx.Err() != nil {
 		if !a.arrived(known) {
 			a.options.Telephony.StopRinging(ctx, leg)
@@ -1563,7 +1566,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 		return "", false, fmt.Errorf("agent: transfer to %s: %w", arguments.To, err)
 	}
 	if warm {
-		if !arrived {
+		if len(joined) == 0 {
 			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
 			a.options.Telephony.StopRinging(ctx, leg)
 			return "", false, a.keptByTransfer(errNobodyAnswered)
@@ -1594,7 +1597,6 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 
-	joined := a.newcomers(known)
 	defer func() {
 		if !left {
 			a.mu.Lock()
@@ -2155,14 +2157,15 @@ func (a *Agent) heardSoFar() map[string]struct{} {
 	return known
 }
 
-// awaitArrival waits up to timeout for a voice the agent had not heard before, reporting
-// whether one arrived.
+// awaitArrival waits up to timeout for a voice the agent had not heard before, and returns
+// who arrived. The transfer keeps these ids, since a transcriber that stops takes its person
+// off the list of listeners while they are still on the call.
 //
 // Someone joining is not announced to the agent, but the first thing a person does on
 // answering a call is say hello, and a participant the agent has never heard is a
 // participant who has just started talking. That is close enough to an arrival to introduce
 // the caller to.
-func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, timeout time.Duration) bool {
+func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, timeout time.Duration) []string {
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -2173,10 +2176,13 @@ func (a *Agent) awaitArrival(ctx context.Context, known map[string]struct{}, tim
 		select {
 		case <-deadline.Done():
 			// Somebody may have spoken since the last check.
-			return ctx.Err() == nil && a.arrived(known)
+			if ctx.Err() != nil {
+				return nil
+			}
+			return a.newcomers(known)
 		case <-ticker.C:
-			if a.arrived(known) {
-				return true
+			if joined := a.newcomers(known); len(joined) > 0 {
+				return joined
 			}
 		}
 	}
