@@ -16,6 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Staff write in a WhatsApp thread channel in Chat, and Chat hands each event to the router over
@@ -51,13 +52,18 @@ func (s *WhatsAppChannelSuite) userDeleted(thread store.ChannelThread, userID st
 
 // worked has the worker act on req in thread's app, as the task Deliver queued.
 func (s *WhatsAppChannelSuite) worked(thread store.ChannelThread, req *bridgev1.DeliverRequest) error {
+	return s.workedIn(context.Background(), thread, req)
+}
+
+// workedIn is worked on ctx, which may carry the task's attempt (tasks.WithMeta).
+func (s *WhatsAppChannelSuite) workedIn(ctx context.Context, thread store.ChannelThread, req *bridgev1.DeliverRequest) error {
 	payload, err := proto.Marshal(req)
 	s.Require().NoError(err)
 	worker := chatbridge.Worker{
 		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen, Forgetter: s.store,
 		Sender: s.bridge.(*channelbridge.Bridge), Logger: slog.New(slog.DiscardHandler),
 	}
-	return worker.HandleChatBridgeDelivery(context.Background(), chatbridgetasks.Deliver{
+	return worker.HandleChatBridgeDelivery(ctx, chatbridgetasks.Deliver{
 		StreamAppPK: thread.StreamAppPK, CustomerID: thread.CustomerID, Request: payload,
 	})
 }
@@ -252,4 +258,47 @@ func (s *WhatsAppChannelSuite) TestAChatUserDeleteErasesTheBridgedPersonsRows() 
 	wamid, err := s.store.BridgeMessages.WAMID(ctx, s.customerID(), one)
 	s.Require().NoError(err)
 	s.Empty(wamid, "the sent message's WhatsApp id is erased with the person's number")
+}
+
+// Catches a staff message lost in silence: Chat was answered ACCEPTED and does not retry, so when
+// the last attempt of its task fails, staff are told; an earlier attempt that fails tells no one.
+func (s *WhatsAppChannelSuite) TestAStaffMessageNotSentOnItsLastAttemptIsNoticed() {
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+	req := staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})
+	req.ChannelCid = "agent:" + thread.ChannelID
+
+	early := s.workedIn(tasks.WithMeta(context.Background(), tasks.Meta{Retried: 3, MaxRetry: 12}), thread, req)
+	noticedEarly := len(s.notices(thread.ChannelID))
+	last := s.workedIn(tasks.WithMeta(context.Background(), tasks.Meta{Retried: 12, MaxRetry: 12}), thread, req)
+
+	s.Error(early)
+	s.Error(last)
+	s.Zero(noticedEarly, "an attempt that will be retried tells no one")
+	notices := s.notices(thread.ChannelID)
+	s.Require().Len(notices, 1)
+	s.Equal("Not delivered to WhatsApp: the message could not be sent. Send it again to retry.", notices[0]["text"])
+	s.Equal(id, notices[0]["quoted_message_id"])
+}
+
+// A user deleted in the deployment's own app has nothing to erase: the task ends, with no
+// failure for Sentry, and erases nothing.
+func (s *WhatsAppChannelSuite) TestAChatUserDeleteInTheDeploymentsAppEndsQuietly() {
+	thread, _ := s.staffThread()
+	payload, err := proto.Marshal(&bridgev1.DeliverRequest{
+		IdempotencyKey: s.utils.uuid(), OccurredAtMs: time.Now().UnixMilli(),
+		Event: &bridgev1.DeliverRequest_UserDeleted{UserDeleted: &bridgev1.UserDeleted{UserId: person(thread)}},
+	})
+	s.Require().NoError(err)
+	worker := chatbridge.Worker{
+		Threads: s.store.ChannelThreads, Seen: s.store.DeliveriesSeen, Forgetter: s.store,
+		Sender: s.bridge.(*channelbridge.Bridge), Logger: slog.New(slog.DiscardHandler),
+	}
+
+	err = worker.HandleChatBridgeDelivery(context.Background(), chatbridgetasks.Deliver{StreamAppPK: thread.StreamAppPK, Deployment: true, Request: payload})
+
+	s.Require().NoError(err)
+	_, err = s.store.ChannelThreads.Get(context.Background(), thread.ChannelID)
+	s.Require().NoError(err, "nothing is erased")
 }

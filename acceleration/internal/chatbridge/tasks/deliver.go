@@ -14,7 +14,12 @@ const (
 	TypeDeliver tasks.TaskType = "chatbridge:deliver"
 
 	deliverTimeout = 5 * time.Minute
-	deliverRetries = 5
+	// Why: Chat stops retrying once it is answered ACCEPTED, and on a Deliver error it retries
+	// for 30 minutes, so an accepted event must outlast that: an outage of Meta or of the
+	// database inside Chat's window must not lose it. 12 retries at least 5 minutes apart wait
+	// 60 minutes or more, where 5 retries on asynq's default backoff gave up after 11 to 27.
+	deliverRetries    = 12
+	deliverRetryDelay = 5 * time.Minute
 )
 
 // Deliver is a DeliverRequest the router answered STATUS_ACCEPTED, with the app it was
@@ -49,8 +54,16 @@ type DeliverHandler struct {
 	Handler Handler
 }
 
+// Handle retries a failure at least deliverRetryDelay later (deliverRetries).
 func (h *DeliverHandler) Handle(ctx context.Context, task Deliver) error {
-	return h.Handler.HandleChatBridgeDelivery(ctx, task)
+	err := h.Handler.HandleChatBridgeDelivery(ctx, task)
+	if err == nil || tasks.IsSkipRetry(err) {
+		return err
+	}
+	if delay, ok := tasks.RetryDelayOf(err); ok && delay > deliverRetryDelay {
+		return err
+	}
+	return tasks.RetryAfter(err, deliverRetryDelay)
 }
 
 // Deps supplies the handler dependencies for ChatBridge tasks.
