@@ -455,28 +455,42 @@ func (s *StoreSuite) TestAPinKeepsTheDefinitionItWasPinnedAt() {
 	s.Equal(definitionOf("b"), again)
 }
 
-// TestAReapprovalKeepsTheDefinitionOfTheToolListedNow: the audit row still records only the
-// digests.
-func (s *StoreSuite) TestAReapprovalKeepsTheDefinitionOfTheToolListedNow() {
-	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+// reapprovedToListed pins search and fetch at "a" and reapproves both to what the provider lists
+// now; search is listed at "b" with a schema, fetch at "c" with a description only.
+func (s *StoreSuite) reapprovedToListed() (connection ConnectorConnection, searchListed PinnedDefinition) {
+	connection = s.consented(s.connection("acme-app", userOwned("alice")))
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
 		map[string]PinnedDefinition{"search": definitionOf("a"), "fetch": definitionOf("a")})
 	s.Require().NoError(err)
-	listed := definitionOf("b")
+	searchListed = definitionOf("b")
 
 	err = s.store.ConnectorToolPins.Reapprove(s.ctx, connection, "request-1", []ApprovedTool{
-		{Name: "search", SchemaDigest: listed.SchemaDigest, PreviousSchemaDigest: digestOf("a"),
-			Description: listed.Description, InputSchema: listed.InputSchema},
+		{Name: "search", SchemaDigest: searchListed.SchemaDigest, PreviousSchemaDigest: digestOf("a"),
+			Description: searchListed.Description, InputSchema: searchListed.InputSchema},
 		{Name: "fetch", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"), Description: "Fetches one issue."},
 	})
-
 	s.Require().NoError(err)
+	return connection, searchListed
+}
+
+// TestAReapprovalKeepsTheDefinitionOfTheToolListedNow: each reapproved tool keeps the definition
+// it was listed at.
+func (s *StoreSuite) TestAReapprovalKeepsTheDefinitionOfTheToolListedNow() {
+	connection, listed := s.reapprovedToListed()
+
 	search, searchKept := s.kept(connection.ID, connection.ConnectedAt, "search")
 	fetch, fetchKept := s.kept(connection.ID, connection.ConnectedAt, "fetch")
 	s.True(searchKept)
 	s.Equal(listed, search)
 	s.True(fetchKept)
 	s.Equal(PinnedDefinition{SchemaDigest: digestOf("c"), Description: "Fetches one issue."}, fetch)
+}
+
+// TestAReapprovalAuditRowRecordsOnlyTheDigests: the definitions the pins keep stay out of the
+// audit row.
+func (s *StoreSuite) TestAReapprovalAuditRowRecordsOnlyTheDigests() {
+	connection, _ := s.reapprovedToListed()
+
 	var tools string
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT tools::text FROM connector_audit WHERE connection_id = ? AND action = ?", connection.ID, AuditToolReapproved).Scan(&tools))
@@ -484,26 +498,33 @@ func (s *StoreSuite) TestAReapprovalKeepsTheDefinitionOfTheToolListedNow() {
 		{"name": "search", "schema_digest": "`+digestOf("b")+`", "previous_schema_digest": "`+digestOf("a")+`"}]`, tools)
 }
 
-// TestAPinAnEarlierReleaseWroteKeepsNoDefinition: a router of an earlier release writes a pin with
-// no definition, or changes the digest of a pin and leaves its definition. In both cases the pin
-// has no definition to show.
-func (s *StoreSuite) TestAPinAnEarlierReleaseWroteKeepsNoDefinition() {
+// TestAPinWhoseDigestAnEarlierReleaseMovedKeepsNoDefinition: a router of an earlier release
+// changes the digest of a pin and leaves its definition, which then has no definition to show.
+func (s *StoreSuite) TestAPinWhoseDigestAnEarlierReleaseMovedKeepsNoDefinition() {
 	connection := s.consented(s.connection("acme-app", userOwned("alice")))
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, map[string]PinnedDefinition{"search": definitionOf("a")})
 	s.Require().NoError(err)
-
 	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ?",
 		digestOf("b"), connection.ID)
 	s.Require().NoError(err)
-	_, err = s.store.GlobalDB().ExecContext(s.ctx,
+
+	_, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+
+	s.False(found)
+}
+
+// TestAPinAnEarlierReleaseWroteWithNoDefinitionKeepsNone: a router of an earlier release writes
+// a pin with no definition.
+func (s *StoreSuite) TestAPinAnEarlierReleaseWroteWithNoDefinitionKeepsNone() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.GlobalDB().ExecContext(s.ctx,
 		"INSERT INTO connector_tool_pins (connection_id, tool_name, schema_digest, connected_at) VALUES (?, 'fetch', ?, ?)",
 		connection.ID, digestOf("a"), connection.ConnectedAt)
 	s.Require().NoError(err)
 
-	_, searchKept := s.kept(connection.ID, connection.ConnectedAt, "search")
-	_, fetchKept := s.kept(connection.ID, connection.ConnectedAt, "fetch")
-	s.False(searchKept)
-	s.False(fetchKept)
+	_, found := s.kept(connection.ID, connection.ConnectedAt, "fetch")
+
+	s.False(found)
 }
 
 // TestAToolWhoseDescriptionHasANulCharacterIsPinned: a custom server chooses its tools' text,
