@@ -4,7 +4,7 @@
 postgres:
   dsn: postgres://postgres:postgres@localhost:55434/model_router_test?sslmode=disable
 redis:
-  addr: localhost:56379
+  addr: localhost:56381
 async:
   backend: in_process
   worker:

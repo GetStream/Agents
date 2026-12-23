@@ -88,7 +88,7 @@ A fixture is data that many tests read, loaded once: `s.useFixture("standard")` 
 ```bash
 cd acceleration
 ROUTER_POSTGRES_DSN='postgres://postgres:postgres@localhost:55434/model_router?sslmode=disable' \
-  ROUTER_REDIS_ADDR='localhost:56379' \
+  ROUTER_REDIS_ADDR='localhost:56381' \
   go test -tags integration -run TestSessionCreateSuite ./internal/api
 ```
 

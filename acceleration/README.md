@@ -3607,7 +3607,7 @@ go test -tags integration -run TestConversationSuite ./internal/agent
 Postgres and Redis for local runs:
 
 ```bash
-docker compose up -d postgres-test redis   # at the repo root: Postgres on :55434, Redis on :56379
+docker compose -f compose.test.yaml up -d   # at the repo root: Postgres on :55434, Redis on :56381
 ```
 
 The API suites run as one database by default. To run them as a shard does, against a
