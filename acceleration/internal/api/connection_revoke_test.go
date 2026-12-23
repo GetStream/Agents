@@ -237,7 +237,7 @@ func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 			s.router.auditGrant(gone, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 				store.AuditGrantRevoked, store.AuditReasonDeleted, 0, "", core.CredentialChange{})
 		},
-		"proxy":  func() { s.router.auditProxyCall(gone, connection, "example.com", nil, 1) },
+		"proxy": func() { s.router.auditProxyCall(gone, connection, "example.com", nil, 1) },
 	}
 	took := make(map[string]time.Duration, len(writes))
 	var mu sync.Mutex

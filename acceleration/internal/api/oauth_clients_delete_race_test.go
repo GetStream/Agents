@@ -382,7 +382,7 @@ func (s *AuthorizationsSuite) pauseFirstClientRecord() (<-chan struct{}, func())
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	s.T().Cleanup(unblock)
-	s.onQueryRead(`SET client_registration =`, func(ctx context.Context) context.Context {
+	s.onQueryRead(clientWrite, func(ctx context.Context) context.Context {
 		if paused.CompareAndSwap(false, true) {
 			close(entered)
 			<-release

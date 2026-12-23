@@ -549,7 +549,7 @@ func (s *RouterSuite) ownSlackApp() (appID, signingSecret string) {
 	return appID, signingSecret
 }
 
-func (s *ConnectorEventsSuite) post(path string, request *http.Request) (int, string, http.Header) {
+func (s *RouterSuite) post(path string, request *http.Request) (int, string, http.Header) {
 	target, err := http.NewRequest(http.MethodPost, s.server.URL+path, request.Body)
 	s.Require().NoError(err)
 	target.Header = request.Header
@@ -568,7 +568,7 @@ func (s *ConnectorEventsSuite) signed(body []byte, at time.Time) *http.Request {
 
 // signedWith signs body the way Slack's page says: v0= and the hex HMAC-SHA256 of
 // v0:{timestamp}:{body}.
-func (s *ConnectorEventsSuite) signedWith(body []byte, at time.Time, secret string) *http.Request {
+func (s *RouterSuite) signedWith(body []byte, at time.Time, secret string) *http.Request {
 	timestamp := strconv.FormatInt(at.Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("v0:" + timestamp + ":"))
