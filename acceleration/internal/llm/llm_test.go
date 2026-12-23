@@ -39,16 +39,21 @@ func (s *LLMSuite) TestAPromptIsSplitByWhatItCarried() {
 
 // Only MostBilled counts a picture at its provider's own figure. Every other estimate, such as the shares
 // of a prompt or the usage of a response the provider never reported, keeps 765 tokens and 85 at low detail.
-func (s *LLMSuite) TestTheSharedEstimateCountsAPictureAt765TokensAndALowDetailOneAt85() {
+func (s *LLMSuite) TestComposeCountsAPictureAt765TokensAndALowDetailOneAt85() {
+	s.Equal(Composition{Images: 765 + 85, Video: 765}, Compose(threePictures()))
+}
+
+func (s *LLMSuite) TestAResponseTheProviderNeverReportedIsEstimatedAtTheSameCountOfAPicture() {
+	s.Equal(pricing.Quantities{pricing.InputTokens: 1615, pricing.OutputTokens: 0}, Estimate(threePictures(), Response{}))
+}
+
+func threePictures() ResponseParams {
 	jpeg := []byte{0xff, 0xd8, 0xff}
-	params := ResponseParams{Input: []Message{{Role: User, Parts: []ContentPart{
+	return ResponseParams{Input: []Message{{Role: User, Parts: []ContentPart{
 		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg}},
 		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "low"}},
 		{Image: &ImagePart{MIME: "image/jpeg", Data: jpeg, Video: true}},
 	}}}}
-
-	s.Equal(Composition{Images: 765 + 85, Video: 765}, Compose(params))
-	s.Equal(pricing.Quantities{pricing.InputTokens: 1615, pricing.OutputTokens: 0}, Estimate(params, Response{}))
 }
 
 func (s *LLMSuite) TestAScaledPromptSumsToWhatTheProviderCounted() {
