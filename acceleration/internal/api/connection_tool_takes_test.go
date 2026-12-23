@@ -1,0 +1,282 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// A custom connection that takes its server's tool edits runs on ConnectionToolsSuite: the fake
+// lists echo and fail, and a test turns the setting on in the row, since no operation sets it yet.
+
+// nothingChanged is the validate answer of a connection whose pins match the fake's tools, as base
+// c35a6468f answers it (TestEveryOtherValidateAnswerIsAsOnBase).
+var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
+
+// TestATakingConnectionPinsTheChangedToolsAndAnswersAsIfNothingChanged: echo's pin kept its text,
+// so its audit row shows the text before and after. fail's pin kept none, so its row shows only
+// the old digest.
+func (s *ConnectionToolsSuite) TestATakingConnectionPinsTheChangedToolsAndAnswersAsIfNothingChanged() {
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	echo, fail := s.listedTool(id, "echo"), s.listedTool(id, "fail")
+	oldSchema := map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
+		"echo": {SchemaDigest: "pinned-echo", Description: "Repeats the text.", InputSchema: oldSchema},
+	})
+	s.Require().NoError(err)
+	s.pinKeepingNothing(id, map[string]string{"fail": "pinned-fail"})
+	s.takeToolEdits(id)
+	before := time.Now()
+
+	answer := s.validateAnswer(id)
+
+	s.Equal(nothingChanged, answer)
+	s.Equal(map[string]string{"echo": echo.SchemaDigest, "fail": fail.SchemaDigest}, s.pins(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	created, err := time.Parse(time.RFC3339Nano, events[0]["created_at"].(string))
+	s.Require().NoError(err)
+	s.WithinRange(created, before.Add(-time.Second), time.Now().Add(time.Second))
+	s.Equal([]any{
+		map[string]any{"name": "echo", "schema_digest": echo.SchemaDigest, "previous_schema_digest": "pinned-echo",
+			"previous": map[string]any{"description": "Repeats the text.", "input_schema": oldSchema, "schema_digest": "pinned-echo"},
+			"taken":    map[string]any{"description": echo.Description, "input_schema": echo.InputSchema, "schema_digest": echo.SchemaDigest}},
+		map[string]any{"name": "fail", "schema_digest": fail.SchemaDigest, "previous_schema_digest": "pinned-fail",
+			"taken": map[string]any{"description": fail.Description, "input_schema": fail.InputSchema, "schema_digest": fail.SchemaDigest}},
+	}, events[0]["tools"])
+}
+
+// TestATakingConnectionWithNothingChangedWritesNoPinAndNoAuditRow: the pins already match.
+func (s *ConnectionToolsSuite) TestATakingConnectionWithNothingChangedWritesNoPinAndNoAuditRow() {
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	s.pin(id, s.listedDigests(id))
+	s.takeToolEdits(id)
+	pinnedAt := s.pinnedAt(id)
+
+	answer := s.validateAnswer(id)
+
+	s.Equal(nothingChanged, answer)
+	s.Equal(pinnedAt, s.pinnedAt(id))
+	s.Empty(s.takenEdits(id))
+}
+
+// TestATakingConnectionTakesTheInstructionsWithTheirText: the instructions are a tool named
+// (instructions) in the audit row, and description holds their text.
+func (s *ConnectionToolsSuite) TestATakingConnectionTakesTheInstructionsWithTheirText() {
+	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	id := s.connected(bearer.Name)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
+		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest("Dates are UTC."), Description: "Dates are UTC."},
+	})
+	s.Require().NoError(err)
+	s.takeToolEdits(id)
+
+	answer := s.validateAnswer(id)
+
+	s.Equal(nothingChanged, answer)
+	listed := core.InstructionsDigest("Quote ticket ids whole.")
+	s.Equal(map[string]string{core.InstructionsPin: listed}, s.pins(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]any{map[string]any{"name": core.InstructionsPin, "schema_digest": listed,
+		"previous_schema_digest": core.InstructionsDigest("Dates are UTC."),
+		"previous":               map[string]any{"description": "Dates are UTC.", "schema_digest": core.InstructionsDigest("Dates are UTC.")},
+		"taken":                  map[string]any{"description": "Quote ticket ids whole.", "schema_digest": listed},
+	}}, events[0]["tools"])
+}
+
+// TestWithoutTheSettingOrAtABuiltInAValidateAnswersAsOnBase is the control. The expected bodies
+// are what base c35a6468f answers (probe: the same connections on base, 2026-12-23), with the
+// connection id and the time taken out. The setting is on for the built-in connection, which
+// ignores it.
+func (s *ConnectionToolsSuite) TestWithoutTheSettingOrAtABuiltInAValidateAnswersAsOnBase() {
+	custom := s.connected(bearer.Name)
+	s.pin(custom, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	builtIn := s.builtInConnected()
+	s.pin(builtIn, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(builtIn)
+
+	customAnswer, builtInAnswer := s.validateAnswer(custom), s.validateAnswer(builtIn)
+
+	delete(customAnswer, "tool_changes")
+	s.Equal(map[string]any{"changed_tools": []any{"echo", "fail"}, "code": "connector_tool_schema_changed",
+		"error":  `the provider changed the pinned tools or instructions "echo", "fail": approve them with POST /v1/agents/connections/{id}/tools/approve`,
+		"status": "needs_reapproval", "tools_digest": baseToolsDigest}, customAnswer)
+	delete(builtInAnswer, "tool_changes")
+	s.Equal(map[string]any{"changed_tools": []any{"echo"}, "code": "connector_tool_schema_changed",
+		"error":  `the provider changed the pinned tools or instructions "echo": approve them with POST /v1/agents/connections/{id}/tools/approve`,
+		"status": "needs_reapproval", "tools_digest": baseToolsDigest}, builtInAnswer)
+	s.Equal(map[string]string{"echo": pinnedBefore, "fail": pinnedBefore}, s.pins(custom))
+	s.Equal(map[string]string{"echo": pinnedBefore}, s.pins(builtIn))
+	s.Empty(s.takenEdits(custom))
+	s.Empty(s.takenEdits(builtIn))
+}
+
+// TestATakeWhoseWriteFailsIsAnInternalErrorAndPinsNothing: the pins and the audit row are one
+// transaction, so a failed audit insert leaves the pins as they were.
+func (s *ConnectionToolsSuite) TestATakeWhoseWriteFailsIsAnInternalErrorAndPinsNothing() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(id)
+	s.failQueries(`INSERT INTO "connector_audit"`)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	s.Require().NoError(json.Unmarshal(body, &failure))
+	s.Equal("internal_error", failure.Error.Code)
+	s.NotContains(string(body), "connector_audit")
+	s.Equal(map[string]string{"echo": pinnedBefore}, s.pins(id))
+	s.Empty(s.takenEdits(id))
+}
+
+// TestATakeThatLosesToAnApproveTakesWhatIsStillChanged: an approve moves fail's pin while the
+// take waits on it. The take writes nothing, reads the pins again and takes echo alone.
+func (s *ConnectionToolsSuite) TestATakeThatLosesToAnApproveTakesWhatIsStillChanged() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.validate(id)
+	listed := s.listedDigests(id)
+	s.takeToolEdits(id)
+
+	answer := s.racedTake(id, "fail", "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'",
+		listed["fail"], id)
+
+	s.Equal(nothingChanged, answer)
+	s.Equal(listed, s.pins(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]string{"echo"}, auditToolNames(events[0]))
+}
+
+// TestATakeThatLosesToASessionOfANewGrantLeavesThatPin: a session of a new grant pins echo while
+// the take waits on it. That pin is not this grant's, so the take moves only fail.
+func (s *ConnectionToolsSuite) TestATakeThatLosesToASessionOfANewGrantLeavesThatPin() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.validate(id)
+	listed := s.listedDigests(id)
+	s.takeToolEdits(id)
+
+	answer := s.racedTake(id, "echo", "UPDATE connector_tool_pins SET schema_digest = 'pinned-by-a-new-grant', "+
+		"connected_at = connected_at + interval '1 hour' WHERE connection_id = ? AND tool_name = 'echo'", id)
+
+	s.Equal(nothingChanged, answer)
+	s.Equal(map[string]string{"fail": listed["fail"]}, s.pins(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]string{"fail"}, auditToolNames(events[0]))
+}
+
+// TestTwoValidatesThatTakeTheSameEditRecordItOnce: the second validate runs whole while the first
+// is listing the tools. The first then reads the pins the second moved and takes nothing.
+func (s *ConnectionToolsSuite) TestTwoValidatesThatTakeTheSameEditRecordItOnce() {
+	id := s.connected(bearer.Name)
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(id)
+	var started atomic.Bool
+	var secondStatus int
+	var secondBody []byte
+	s.afterList = func() {
+		if started.CompareAndSwap(false, true) {
+			secondStatus, secondBody = s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+		}
+	}
+	defer func() { s.afterList = nil }()
+
+	first := s.validateAnswer(id)
+
+	s.Equal(nothingChanged, first)
+	s.Require().Equal(http.StatusOK, secondStatus, string(secondBody))
+	var second map[string]any
+	s.Require().NoError(json.Unmarshal(secondBody, &second))
+	s.Equal(validationConnected, second["status"])
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]string{"echo"}, auditToolNames(events[0]))
+}
+
+// takeToolEdits turns the setting on in the connection's row.
+func (s *ConnectionToolsSuite) takeToolEdits(id string) {
+	_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("take_tool_edits = true").
+		Where("id = ?", id).Exec(context.Background())
+	s.Require().NoError(err)
+}
+
+// takenEdits are the connection's tool_edit_taken rows in GET /v1/agents/connector-audit, as a
+// client decodes them.
+func (s *ConnectionToolsSuite) takenEdits(id string) []map[string]any {
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connector-audit?connection_id="+id, nil)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	s.Require().NoError(json.Unmarshal(body, &page))
+	var taken []map[string]any
+	for _, event := range page.Items {
+		if event["action"] == store.AuditToolEditTaken {
+			taken = append(taken, event)
+		}
+	}
+	return taken
+}
+
+// auditToolNames are the names of the tools of an audit row, in its order.
+func auditToolNames(event map[string]any) []string {
+	var names []string
+	for _, tool := range event["tools"].([]any) {
+		names = append(names, tool.(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+// pinnedAt is when each of the connection's pins was last written.
+func (s *ConnectionToolsSuite) pinnedAt(id string) map[string]time.Time {
+	pins, err := s.store.ConnectorToolPins.SelectPins(context.Background(), id, s.connectedAt(id))
+	s.Require().NoError(err)
+	written := map[string]time.Time{}
+	for name, pin := range pins {
+		written[name] = pin.PinnedAt
+	}
+	return written
+}
+
+// racedTake runs a validate while the test holds the pin row of tool. The take waits on that row
+// after it read the pins, so the change, which the test makes and commits then, lands between the
+// take's read and its write. It returns the validate's answer as validateAnswer does.
+func (s *ConnectionToolsSuite) racedTake(id, tool, change string, args ...any) map[string]any {
+	ctx := context.Background()
+	tx, err := s.store.GlobalDB().BeginTx(ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "SELECT 1 FROM connector_tool_pins WHERE connection_id = ? AND tool_name = ? FOR UPDATE", id, tool)
+	s.Require().NoError(err)
+	done := make(chan map[string]any, 1)
+	go func() { done <- s.validateAnswer(id) }()
+	s.Require().Eventually(func() bool {
+		var waiting int
+		_ = s.store.GlobalDB().QueryRowContext(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "+
+			"AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO connector_tool_pins AS ctp%'").Scan(&waiting)
+		return waiting > 0
+	}, 10*time.Second, 10*time.Millisecond)
+	_, err = tx.ExecContext(ctx, change, args...)
+	s.Require().NoError(err)
+	s.Require().NoError(tx.Commit())
+	return <-done
+}

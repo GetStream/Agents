@@ -518,3 +518,59 @@ func (s *StoreSuite) TestAToolWhoseDescriptionHasANulCharacterIsPinned() {
 	s.True(found)
 	s.Equal(digestOf("a"), kept.SchemaDigest)
 }
+
+// TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow: search's pin kept its definition,
+// fetch's kept none, so fetch's row has no previous text.
+func (s *StoreSuite) TestATakenToolEditMovesThePinsAndKeepsTheTextInItsAuditRow() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		atDigests(map[string]string{"search": digestOf("a"), "fetch": digestOf("a")}))
+	s.Require().NoError(err)
+	schema := map[string]any{"type": "object"}
+	previous := &PinnedDefinition{SchemaDigest: digestOf("a"), Description: "Searches the docs.", InputSchema: schema}
+
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "request-1", []ApprovedTool{
+		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"),
+			Description: "Searches the docs and the wiki.", InputSchema: schema, Previous: previous},
+		{Name: "fetch", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"), Description: "Fetches a page."},
+	})
+
+	s.Require().NoError(err)
+	pins, err := s.store.ConnectorToolPins.SelectPins(s.ctx, connection.ID, connection.ConnectedAt)
+	s.Require().NoError(err)
+	kept, found := pins["search"].KeptDefinition()
+	s.True(found)
+	s.Equal(PinnedDefinition{SchemaDigest: digestOf("b"), Description: "Searches the docs and the wiki.", InputSchema: schema}, kept)
+	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
+	s.Require().NoError(err)
+	s.Require().Len(events, 1)
+	s.Equal(AuditToolEditTaken, events[0].Action)
+	s.Equal("request-1", events[0].RequestID)
+	s.Equal([]ApprovedTool{
+		{Name: "fetch", SchemaDigest: digestOf("c"), PreviousSchemaDigest: digestOf("a"),
+			Taken: &PinnedDefinition{SchemaDigest: digestOf("c"), Description: "Fetches a page."}},
+		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"), Previous: previous,
+			Taken: &PinnedDefinition{SchemaDigest: digestOf("b"), Description: "Searches the docs and the wiki.", InputSchema: schema}},
+	}, events[0].Tools)
+	s.Empty(s.reapprovals(connection))
+}
+
+// TestATakenToolEditOfAPinThatMovedWritesNothing: an approve came first, so the take writes no
+// pin and no audit row, as a re-approval does.
+func (s *StoreSuite) TestATakenToolEditOfAPinThatMovedWritesNothing() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(map[string]string{"search": digestOf("c")}))
+	s.Require().NoError(err)
+
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", []ApprovedTool{
+		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")},
+	})
+
+	s.Require().ErrorIs(err, ErrConnectorToolPinMoved)
+	pins, err := s.store.ConnectorToolPins.Select(s.ctx, connection.ID, connection.ConnectedAt)
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"search": digestOf("c")}, pins)
+	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
+	s.Require().NoError(err)
+	s.Empty(events)
+}
