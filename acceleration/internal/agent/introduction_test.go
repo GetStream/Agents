@@ -867,6 +867,28 @@ func (s *AgentSuite) TestAPersonWhoseTranscriberStopsHasNotLeft() {
 	})
 }
 
+func (s *AgentSuite) TestTheLastOfManyPeopleWhoJoinedIsStillIntroduced() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		s.silencesVoice(true)
+		s.speak(human)
+		var others []stt.Participant
+		for i := range 20 {
+			others = append(others, stt.Participant{ID: fmt.Sprintf("human-%d", i)})
+			s.speak(others[i])
+		}
+		turnID := s.awaitsIntroduction()
+
+		for _, person := range others {
+			s.leaves(person)
+		}
+		s.finishesSaying(turnID)
+
+		s.eventually(s.left, "the agent stayed on a call it had handed over")
+		s.Equal([]string{introduced}, resultsOf(s.reported()))
+	})
+}
+
 // Every participant of the cascade tests shares one transcriber, which stops when one of them leaves. The
 // native tests keep the other people on the call.
 func (s *AgentSuite) TestASecondPersonIsIntroducedWhenTheFirstOneLeaves() {
