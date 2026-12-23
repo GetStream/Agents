@@ -334,13 +334,15 @@ func (s *TTSRouterSuite) TestATextTakenAfterAFailureThatFailsTooIsNotCharged() {
 	voice := s.billedVoice(provider)
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
 	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true, Failure: broken()})
 	provider.emitter.Send(tts.SynthesisStarted{SynthesisID: "u1", At: time.Now()})
 	voice.ends(provider, tts.SynthesisComplete{Characters: 3, Interrupted: true, Failure: broken()})
+	voice.hears(provider, 4)
 	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "again"}))
 	voice.hears(provider, 5)
 
-	s.Equal([]string{"u1 0", "u1 0", "u1 5"}, voice.charges())
+	s.Equal([]string{"u1 0", "u1 0", "u1 4", "u1 5"}, voice.charges())
 }
 
 // The voice counts a text before it sends it, so its count can be higher than what the session handed over.
@@ -374,6 +376,67 @@ func (s *TTSRouterSuite) TestATextOnItsWayToTheVoiceDuringABargeInIsChargedOnce(
 	s.Equal([]string{"u1 8", "u1 5"}, voice.charges())
 }
 
+func (s *TTSRouterSuite) TestTextThatJoinsATextSentDuringABargeInIsChargedWithIt() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	provider.taking = func(tts.Request) error { return voice.Interrupt() }
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	provider.taking = nil
+	voice.say("u1", "again")
+	voice.hears(provider, 10)
+
+	s.Equal([]string{"u1 10"}, voice.charges())
+}
+
+// The adapter counted 2 of the 5 characters of "hello" when it failed.
+func (s *TTSRouterSuite) TestAWholeSentenceIsChargedForItselfAfterOneThatFailed() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	voice.ends(provider, tts.SynthesisComplete{Characters: 2, Interrupted: true, Failure: broken()})
+	voice.say("u1", "again")
+	voice.hears(provider, 5)
+
+	s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestAnUtteranceTheSessionHasNoTextOfIsChargedAsTheVoiceCountedIt() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.hears(provider, 5)
+	s.Equal([]string{"u1 5"}, voice.charges())
+
+	provider = &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice = s.billedVoice(provider)
+	voice.hears(provider, 5)
+	voice.hears(provider, 3)
+	s.Equal([]string{"u1 5", "u1 3"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestASentenceIsNotForgottenWhileManyOthersFinish() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	voice.hears(provider, 5)
+	voice.say("u1", "again")
+	voice.say("u2", "first")
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u2", Characters: 5, AudioDurationMs: 100})
+	voice.heard()
+	voice.say("u2", "later")
+	given := s.saidUnder(provider.stubTTS)[3]
+	for i := range finishedKept + 1 {
+		voice.settle(tts.SynthesisComplete{SynthesisID: fmt.Sprintf("other%d", i)})
+	}
+	// The voice counts one character too many, so a row with its count shows a forgotten sentence.
+	voice.hears(provider, 6)
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: given, Characters: 6, AudioDurationMs: 100})
+	voice.heard()
+
+	s.Equal([]string{"u1 5", "u2 5", "u1 5", "u2 5"}, voice.charges())
+}
+
 // saidUnder is the id that the voice was given with each text.
 func (s *TTSRouterSuite) saidUnder(provider *stubTTS) (ids []string) {
 	for _, request := range provider.said {
@@ -396,6 +459,7 @@ func (s *TTSRouterSuite) TestTheVoiceGetsANewIDForASentenceSaidUnderTheIDOfAFini
 	ids := s.saidUnder(provider)
 	s.Equal([]string{"u1", "u1"}, ids[:2], "a text joins the sentence that is being said")
 	s.NotEqual("u1", ids[2])
+	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 5, AudioDurationMs: 100})
 
 	finishes(ids[2])
 	voice.say("u1", "fourth")
@@ -413,8 +477,47 @@ func (s *TTSRouterSuite) TestTheVoiceKeepsTheIDOfASentenceWhoseEndItWasNotTold()
 	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 5, AudioDurationMs: 100})
 	voice.heard()
 	voice.say("u1", "again")
+	voice.say("u1", "more")
 
-	s.Equal([]string{"u1", "u1"}, s.saidUnder(provider))
+	s.Equal([]string{"u1", "u1", "u1"}, s.saidUnder(provider))
+}
+
+func (s *TTSRouterSuite) TestTheVoiceKeepsTheIDOfASentenceWhoseEndItRefused() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	provider.taking = func(tts.Request) error { return errors.New("refused") }
+	s.Require().Error(voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}))
+	provider.taking = nil
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
+	voice.say("u1", "again")
+	voice.hears(provider, 5)
+
+	s.Equal([]string{"u1", "u1"}, s.saidUnder(provider.stubTTS))
+	s.Equal([]string{"u1 5", "u1 5"}, voice.charges())
+}
+
+// A final text refused for money is not sent, and the voice is told the end of the sentence instead.
+func (s *TTSRouterSuite) TestTheVoiceGetsANewIDOnlyIfItWasToldTheEndOfASentenceRefusedForMoney() {
+	for _, told := range []bool{true, false} {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		voice := s.billedVoice(provider)
+		s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		voice.gate.refuse = errors.New("no credit")
+		provider.taking = func(tts.Request) error {
+			if told {
+				return nil
+			}
+			return errors.New("refused")
+		}
+		s.Require().Error(voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}))
+		voice.gate.refuse, provider.taking = nil, nil
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
+		voice.say("u1", "again")
+
+		ids := s.saidUnder(provider.stubTTS)
+		s.Equal(told, ids[len(ids)-1] != "u1")
+	}
 }
 
 // A voice may drop late words of a reply that the person cut off, and it knows them by their id.
@@ -435,7 +538,6 @@ func (s *TTSRouterSuite) TestAVoiceThatTakesWholeSentencesKeepsTheCallersID() {
 	provider.perSentence = true
 	voice := s.billedVoice(provider)
 	voice.say("u1", "hello")
-	s.ErrorContains(voice.Synthesize(tts.Request{ID: "u1", Text: "again", Final: true}), `"u1"`)
 	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 5, AudioDurationMs: 100})
 	voice.heard()
 	voice.say("u1", "again")
@@ -460,6 +562,9 @@ func (s *TTSRouterSuite) TestTheCallerNeverSeesTheIDThatTheVoiceWasGiven() {
 	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
 	var given string
 	refused := errors.New("refused")
+	provider.refuse = refused
+	s.Equal(refused, voice.Synthesize(tts.Request{ID: "u2", Text: "again"}), "an error that names no id stays as it is")
+	provider.refuse = nil
 	provider.taking = func(request tts.Request) error {
 		given = request.ID
 		return fmt.Errorf("the utterance %q: %w", request.ID, refused)

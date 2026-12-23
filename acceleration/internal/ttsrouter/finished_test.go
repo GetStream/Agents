@@ -2,6 +2,7 @@ package ttsrouter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -11,20 +12,31 @@ import (
 )
 
 func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
-	session := newSession(context.Background(), newStubTTS(), routing.ProviderConfig{Provider: "stub", Model: "stub-model"},
+	provider := newStubTTS()
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "stub", Model: "stub-model"},
 		routing.Owner{CustomerID: "acme"}, routing.NewRecorder(routing.TTS, nil, nil, nil, slog.New(slog.DiscardHandler)),
 		slog.New(slog.DiscardHandler))
 	defer session.Close()
 
 	for i := range finishedKept + 10 {
-		session.settle(tts.SynthesisComplete{SynthesisID: fmt.Sprintf("u%d", i)})
+		id := fmt.Sprintf("u%d", i)
+		// Every other text is refused, so its utterance is never settled.
+		provider.refuse = nil
+		if i%2 == 1 {
+			provider.refuse = errors.New("refused")
+		}
+		if err := session.Synthesize(tts.Request{ID: id, Text: "hello", Final: true}); err == nil {
+			session.settle(tts.SynthesisComplete{SynthesisID: id})
+		}
 	}
+
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	// "u0" is forgotten by now, and a text of it is refused only here.
+	// A text of the oldest and of the newest utterance is refused only after each one settled.
 	session.forget("u0", new(pending))
-	if len(session.finished) != finishedKept || len(session.voiced) != finishedKept {
-		t.Fatalf("a session kept %d settled utterances, not the last %d", len(session.finished), finishedKept)
+	session.forget(fmt.Sprintf("u%d", finishedKept+9), new(pending))
+	if len(session.finished) != finishedKept || len(session.voiced) != finishedKept || len(session.current) != finishedKept {
+		t.Fatalf("a session kept %d settled utterances, not the last %d", len(session.voiced), finishedKept)
 	}
 	if _, kept := session.voiced["u0"]; kept {
 		t.Fatal("the oldest settled utterance was kept")

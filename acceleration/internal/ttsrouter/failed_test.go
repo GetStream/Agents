@@ -356,10 +356,12 @@ type takingTTS struct {
 }
 
 func (t *takingTTS) Synthesize(request tts.Request) error {
-	if t.taking == nil {
-		return nil
+	if t.taking != nil {
+		if err := t.taking(request); err != nil {
+			return err
+		}
 	}
-	return t.taking(request)
+	return t.stubTTS.Synthesize(request)
 }
 
 // ends completes "u1" and waits until the session has settled it.

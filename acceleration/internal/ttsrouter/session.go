@@ -324,7 +324,7 @@ func (s *Session) voiceFor(id string) *voiced {
 	switch {
 	case voice == nil:
 		voice = s.voice(id)
-	case s.provider.Streaming() && len(s.sentences[id]) == 0 && voice.settled && voice.final && !voice.cut:
+	case s.provider.Streaming() && len(s.sentences[id]) == 0 && voice.final && !voice.cut:
 		voice = &voiced{id: id, voiceID: tts.NewSynthesisID()}
 		s.voiced[voice.voiceID] = voice
 	}
@@ -475,7 +475,7 @@ func (s *Session) Interrupt() error {
 	for _, abandoned := range cut {
 		s.logAbandoned(abandoned, "interrupted")
 	}
-	err := s.callersError(s.provider.Interrupt())
+	err := s.provider.Interrupt()
 	// Text that reached the voice before it was cut is cut too, so a sentence ends only now.
 	s.mu.Lock()
 	for _, sentence := range speaking {
