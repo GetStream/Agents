@@ -373,9 +373,10 @@ func (s *MemoryWriterSuite) TestATurnForgottenAsTheWriterClosesIsNotWritten() {
 	s.Equal([]string{"turn-1"}, backend.rememberedTurns())
 }
 
-// An exchange being written as its turn is forgotten may land after the deletion: Close forgets
-// it once more, since the second pass does not run.
-func (s *MemoryWriterSuite) TestAnExchangeWrittenAsItsTurnIsForgottenIsForgottenAgainOnClose() {
+// An exchange being written as its turn is forgotten may land after the deletion: it is
+// forgotten again as soon as the write is done, not minutes later at the second pass, and once
+// more by Close.
+func (s *MemoryWriterSuite) TestAnExchangeWrittenAsItsTurnIsForgottenIsForgottenAgainOnceWritten() {
 	backend := &countingBackend{hold: make(chan struct{})}
 	writer := s.writerOver(backend, 0)
 	writer.lateAfter = time.Hour
@@ -385,10 +386,13 @@ func (s *MemoryWriterSuite) TestAnExchangeWrittenAsItsTurnIsForgottenIsForgotten
 	writer.Forget([]string{"turn-1"})
 	s.Require().Eventually(func() bool { return len(backend.forgotten()) == 1 }, 3*time.Second, 5*time.Millisecond)
 	close(backend.hold)
-	writer.Close()
 
-	s.Equal([][]string{{"router", "session-1", "turn-1"}, {"router", "session-1", "turn-1"}}, backend.forgotten(),
-		"forgotten as asked, and again once the exchange in flight was written")
+	s.Require().Eventually(func() bool { return len(backend.forgotten()) == 2 }, 3*time.Second, 5*time.Millisecond,
+		"the exchange written after the deletion was kept until the second pass")
+	s.Equal([]string{"turn-1"}, backend.rememberedTurns())
+	writer.Close()
+	s.Equal([][]string{{"router", "session-1", "turn-1"}, {"router", "session-1", "turn-1"}, {"router", "session-1", "turn-1"}},
+		backend.forgotten(), "forgotten as asked, once the exchange in flight was written, and by Close")
 }
 
 // An edit reaching the writer while it drains still deletes what the turn taught the store,

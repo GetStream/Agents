@@ -324,7 +324,9 @@ type stubMemory struct {
 	mu    sync.Mutex
 	scope memory.Scope
 	// knows is what a recall finds, less what was deleted by id.
-	knows   []memory.Memory
+	knows []memory.Memory
+	// writes is how long a write takes before it is kept, as a store across a network does.
+	writes  time.Duration
 	learned [][]llm.Message
 	// turns is the turn each of learned was said in.
 	turns []string
@@ -342,6 +344,10 @@ func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recal
 }
 
 func (m *stubMemory) Remember(_ context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
+	m.mu.Lock()
+	writes := m.writes
+	m.mu.Unlock()
+	time.Sleep(writes)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.learned = append(m.learned, messages)

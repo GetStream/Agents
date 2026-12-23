@@ -424,6 +424,9 @@ func (s *BranchesSuite) TestAPersonWhoAsksTheAgentToForgetANoteHasItDeleted() {
 		{ID: "mem-peanuts", Text: "Is allergic to peanuts"},
 		{ID: "mem-al", Text: "Prefers to be called Al"},
 	}
+	// The asking turn's exchange is queued before the tool runs, so a write that takes as long
+	// as a real store's is still landing when the tool forgets the turn.
+	s.memory.writes = 100 * time.Millisecond
 	session := s.opensRemembering()
 	s.answering.mu.Lock()
 	s.answering.forgets = memory.Handle("mem-peanuts")
