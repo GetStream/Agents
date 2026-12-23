@@ -1426,9 +1426,6 @@ func (s *ConfigsSuite) TestATextConfigWithAnSTTThatDoesNotExistCanStillBeEdited(
 	s.Equal(madeUpSTT, value(patched.Stt))
 }
 
-// madeUpTTS is a tts that no model and no shortcut of the suite's deployment has.
-const madeUpTTS = "cartesia/sonic-3"
-
 // ttsDoesNotExist is the message for a field that set madeUpTTS.
 const ttsDoesNotExist = `the target "` + madeUpTTS + `" does not exist`
 

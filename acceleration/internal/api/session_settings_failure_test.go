@@ -94,6 +94,9 @@ func TestAProviderKeyThatKMSCannotOpenIsAnswered503WithoutSayingWhy(t *testing.T
 	}
 }
 
+// madeUpTTS is a tts that no model and no shortcut of the suites' deployments has.
+const madeUpTTS = "cartesia/sonic-3"
+
 // refusedTTS is the refusal of a move onto a tts that the deployment does not have.
 func refusedTTS(t *testing.T, target string) error {
 	voice, err := ttsrouter.New(ttsrouter.Options{
@@ -108,7 +111,7 @@ func refusedTTS(t *testing.T, target string) error {
 }
 
 func TestAMoveOntoATTSThatDoesNotExistNamesTheTTSItSent(t *testing.T) {
-	answered := settingsRefused(t.Context(), refusedTTS(t, "cartesia/sonic-3"), new("stub/stt"), new("cartesia/sonic-3"))
+	answered := settingsRefused(t.Context(), refusedTTS(t, madeUpTTS), new("stub/stt"), new(madeUpTTS))
 
 	refusal, refused := errors.AsType[APIError](answered)
 	require.True(t, refused)
@@ -117,7 +120,7 @@ func TestAMoveOntoATTSThatDoesNotExistNamesTheTTSItSent(t *testing.T) {
 }
 
 func TestAMoveOntoTheConfigsTTSThatDoesNotExistIsToldToSendATTSThoughItSentAnSTT(t *testing.T) {
-	answered := settingsRefused(t.Context(), refusedTTS(t, "cartesia/sonic-3"), new("stub/stt"), nil)
+	answered := settingsRefused(t.Context(), refusedTTS(t, madeUpTTS), new("stub/stt"), nil)
 
 	refusal, refused := errors.AsType[APIError](answered)
 	require.True(t, refused)
