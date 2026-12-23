@@ -63,7 +63,7 @@ A state change that is more than a column write gets a domain verb on the same r
   written to. A migration that changes it goes in both sets.
 - `schema/global.sql` and `schema/shard.sql` describe what each set leaves. Regenerate them
   with `go run ./cmd/schema`, with the test stack running (`docker compose -f compose.test.yaml
-  up -d` at the repo root); `TestTheSchemaFilesAreCurrent` fails while they are stale.
+  up -d --wait` at the repo root); `TestTheSchemaFilesAreCurrent` fails while they are stale.
 
 ## Redis
 

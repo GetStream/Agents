@@ -3311,7 +3311,7 @@ go run ./cmd/phone release -number +1719XXXXXXX
 ([below](#a-serving-role-that-owns-no-table)): the global set and the shard set, each with its own
 goose version table (`goose_global_version`, `goose_shard_version`). After changing a migration,
 regenerate the schema description from `acceleration/`, with the test stack running
-(`docker compose -f compose.test.yaml up -d` at the repo root); a test fails while it is out of date:
+(`docker compose -f compose.test.yaml up -d --wait` at the repo root); a test fails while it is out of date:
 
 ```bash
 go run ./cmd/schema
@@ -3608,7 +3608,7 @@ go test -tags integration -run TestConversationSuite ./internal/agent
 Postgres and Redis for local runs:
 
 ```bash
-docker compose -f compose.test.yaml up -d   # at the repo root: Postgres on :55434, Redis on :56381
+docker compose -f compose.test.yaml up -d --wait   # at the repo root: Postgres on :55434, Redis on :56381
 ```
 
 The API suites run as one database by default. To run them as a shard does, against a

@@ -3,7 +3,7 @@ name: vision-agents-test
 # The integration suites' Postgres and Redis (acceleration/internal/config/testing.yaml),
 # apart from the dev stack in compose.yaml:
 #
-#   docker compose -f compose.test.yaml up -d
+#   docker compose -f compose.test.yaml up -d --wait
 #
 # A COMPOSE_PROJECT_NAME in .env or the shell wins over the name above, and can put this file
 # in the dev stack's project. The service and volume names differ from compose.yaml's, so the

@@ -32,7 +32,7 @@ a mistake that actually happened.
   the Docker VM into swap. Run the shared server with `fsync=off`, `synchronous_commit=off` and
   `full_page_writes=off`: the suites truncate their tables before every test, and each `TRUNCATE`
   waits on fsync. `testing.yaml` points at `localhost:55434`, which is the Postgres of
-  `compose.test.yaml` (`docker compose -f compose.test.yaml up -d`), with `max_connections=500`
+  `compose.test.yaml` (`docker compose -f compose.test.yaml up -d --wait`), with `max_connections=500`
   and 1 GB of shared memory. For many agents at once, start a larger server on its own port
   instead (below), and put that port in each agent's `testing.yaml` copy:
   ```bash

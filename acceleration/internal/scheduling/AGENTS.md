@@ -582,7 +582,7 @@ go test ./internal/scheduling/
 go test -run 'TestAPeerIsGivenLongEnough|TestInstructionsCannotClose|TestPlainInstructions|TestATurnThatSaidNothing|TestATaskIsRenderedWithout' ./internal/api/
 ```
 
-The suites need Postgres and Redis (`docker compose -f compose.test.yaml up -d` at the repo root:
+The suites need Postgres and Redis (`docker compose -f compose.test.yaml up -d --wait` at the repo root:
 `:55434`, `:56381`). `internal/testenv` loads `internal/config/testing.yaml` over the shell,
 so `testing.yaml` wins over `ROUTER_POSTGRES_DSN` (`TestTheTestingFileWinsOverTheEnvironment`):
 
