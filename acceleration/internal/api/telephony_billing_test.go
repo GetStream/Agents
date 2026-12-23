@@ -490,6 +490,17 @@ func (s *TelephonyBillingSuite) TestAnAgentLeavingLastAfterATransferEndsTheCall(
 	s.Eventually(func() bool { return s.asksStream(callID, "/mark_ended") }, settleFor, 10*time.Millisecond)
 }
 
+// Stream delivers a leave again. A phone's leg has ended by then, so only a check like the agent's
+// could ask Stream about the call.
+func (s *TelephonyBillingSuite) TestAPhonesLeaveThroughTheHookStartsNoCheckLikeTheAgents() {
+	s.checksAgents()
+	callID := s.onePhoneLeft()
+
+	s.Require().Equal(http.StatusOK, s.participant("left", callID, "sip-+15125550123", "phone-1"))
+
+	s.Never(func() bool { return s.asksStream(callID, "") }, 300*time.Millisecond, 10*time.Millisecond)
+}
+
 func (s *TelephonyBillingSuite) TestALegOfACountryWithNoRateIsBillableWorkWithNoPrice() {
 	callID := s.placedLeg("+5511912345678", routing.Attribution{APIKey: s.app.key})
 	s.Require().Equal(http.StatusOK, s.participant("joined", callID, "sip-+5511912345678", "phone-1"))
