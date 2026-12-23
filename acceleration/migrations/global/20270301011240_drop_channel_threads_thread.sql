@@ -6,6 +6,10 @@
 -- gets a new, open row and channel, and the closed row stays for erasure and notices. A router of
 -- a release before the open-thread index cannot link once this runs, so deploy it only after
 -- every shard runs that release.
+-- A thread's rows, closed ones included, are still looked up by its key (GetByKey, ByThreadKey,
+-- erasure), so a plain index on the same columns takes the full one's place before it goes.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS channel_threads_key
+    ON channel_threads (customer_id, connector_id, provider_unit_id, thread_key);
 DROP INDEX CONCURRENTLY IF EXISTS channel_threads_thread;
 
 -- +goose Down
@@ -26,3 +30,4 @@ END $$;
 -- +goose StatementEnd
 CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS channel_threads_thread
     ON channel_threads (customer_id, connector_id, provider_unit_id, thread_key);
+DROP INDEX CONCURRENTLY IF EXISTS channel_threads_key;
