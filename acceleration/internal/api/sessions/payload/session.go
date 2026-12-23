@@ -286,7 +286,7 @@ type Session struct {
 	Incognito          *bool                    `json:"incognito,omitempty" doc:"If true, the router records nothing about the session."`
 	Instructions       *string                  `json:"instructions,omitempty" doc:"The instructions of the agent: the instructions of the session or of its config. Only a server-side caller gets it."`
 	LastResponseAt     *time.Time               `json:"last_response_at,omitempty" doc:"The time of the last answer of the agent. Use it to sort conversations by recent use."`
-	Llm                *string                  `json:"llm,omitempty" doc:"The provider and model that the router selected for the LLM, as provider/model. The router sends each request to this model first. A different model can respond to a request, for example after an error. To see the models that responded, send a GET request to /v1/agents/sessions/{id}/tokens."`
+	Llm                *string                  `json:"llm,omitempty" doc:"The provider and model that the router selected for the LLM, as provider/model. The router sends each request to this model first. A different model can respond to a request, for example after an error. To see the models that responded, send a GET request to /v1/agents/sessions/{id}/tokens. A client device cannot send this request."`
 	MaxDurationSeconds *int                     `json:"max_duration_seconds,omitempty" doc:"The maximum duration of a voice call on this session in seconds, or 0 for unlimited. It is absent on a text-only session when neither the session nor its agent config set one."`
 	Modality           SessionModality          `json:"modality"`
 	Mode               *schema.SessionMode      `json:"mode,omitempty"`
