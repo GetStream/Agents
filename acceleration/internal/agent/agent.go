@@ -382,6 +382,9 @@ type Agent struct {
 	// transferring is set while a warm transfer rings or introduces the caller, so no other
 	// transfer starts.
 	transferring bool
+	// introduction is set once the person of a warm transfer has joined. It stays set while the agent
+	// leaves, so no new reply starts in that moment.
+	introduction *introduction
 	// ringingUntil is when the phone of an interrupted warm transfer has stopped ringing for sure.
 	ringingUntil time.Time
 	// unreached counts the warm transfers this agent dialled that reached nobody. When voice stops
@@ -2592,6 +2595,10 @@ func (a *Agent) floor() floor {
 		LastHeardAt:     a.lastHeardAt,
 		LastParticipant: a.lastParticipant,
 		Asked:           owesAnAnswer(lastAssistantSaid(a.history)),
+		Introducing:     a.introduction != nil,
+	}
+	if state.Introducing {
+		state.Talking = true
 	}
 	// A reply cut off, or followed by a murmur or a tool's reply, is no reply to drop, and
 	// nor is one that ended with nothing said: the agent is quiet again.
@@ -2732,6 +2739,9 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		a.shorten(action.Participant, action.TurnID, action.Interruption)
 
 	case ActAnswer:
+		if a.keepOverIntroduction(action) {
+			return
+		}
 		a.mu.Lock()
 		missed := strings.TrimSpace(a.missedLocked(action.Candidate.Participant) + " " + action.Unanswered)
 		a.unheard = unheardReply{
@@ -4712,6 +4722,10 @@ func (a *Agent) consumeTTS(p *pipeline, voice *ttsrouter.Session) {
 				a.voicedMs += typed.AudioDurationMs
 				a.mu.Unlock()
 			}
+			// Noted before the utterance settles, since a transfer waits for that and then reads it.
+			a.mu.Lock()
+			a.introduction.sent(turnOf(typed.SynthesisID), spokenWhole(typed))
+			a.mu.Unlock()
 			if heardID == typed.SynthesisID {
 				heard, abandoned, heardID = nil, nil, ""
 			}
@@ -5454,6 +5468,11 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	// A murmur is meant to overlap with what someone is saying, so hearing them carry on
 	// is not an interruption: there is no reply to abandon and nothing was cut short.
 	if strings.HasPrefix(turnID, backchannelPrefix) || still != nil && !still(turnID) {
+		a.mu.Unlock()
+		return false
+	}
+	// People may speak just before the introduction, and the ruling on their words then arrives during it.
+	if a.introduction.started() && why.bySpeech() {
 		a.mu.Unlock()
 		return false
 	}

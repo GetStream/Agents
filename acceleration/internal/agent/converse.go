@@ -183,6 +183,9 @@ type floor struct {
 	Asked bool
 	// Unheard is the caller turn being answered while none of its reply has gone out.
 	Unheard unheardReply
+	// Introducing reports that the person of a warm transfer has joined and the agent introduces the
+	// caller to them. Nothing people say stops it, since the person would then not know why they are on.
+	Introducing bool
 }
 
 // active is when anything last happened on the call, either end of it. It is zero on a
@@ -592,7 +595,7 @@ func (c *converse) spent(ready candidate) Action {
 // is replaced rather than waited on, so "okay" does not occupy the controller while the
 // caller has already said "wait, make it seven".
 func (c *converse) overlap(transcript stt.Transcript, saying string, state floor) []Action {
-	if state.Quiet || state.Speaking == "" || transcript.Final() {
+	if state.Quiet || state.Speaking == "" || state.Introducing || transcript.Final() {
 		return nil
 	}
 	// A murmur is meant to overlap, so hearing the caller carry on is not a reason to stop:
@@ -1039,6 +1042,12 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		}
 	}
 
+	if state.Introducing {
+		// The words cannot take the floor, so nobody is asked to give it up. Agent.keepOverIntroduction
+		// puts them in the history.
+		state.Quiet, state.PlayoutPending = true, false
+	}
+
 	clarify, clarified := "", ""
 	if ruling.Disposition == harness.Clarify {
 		clarify = ambiguousNote
@@ -1329,7 +1338,7 @@ func (c *converse) overlapRuled(ruling harness.Decided, seen overlapState, state
 		}
 		c.mu.Unlock()
 	}
-	if state.Quiet || state.Speaking == "" || state.Speaking != seen.turnID || strings.HasPrefix(state.Speaking, backchannelPrefix) {
+	if state.Quiet || state.Speaking == "" || state.Introducing || state.Speaking != seen.turnID || strings.HasPrefix(state.Speaking, backchannelPrefix) {
 		c.logger.Debug("not acting on a provisional ruling, the moment has passed",
 			"candidate", ruling.CandidateID, "quiet", state.Quiet,
 			"speaking", state.Speaking, "asked", seen.turnID)

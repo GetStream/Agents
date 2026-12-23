@@ -750,12 +750,12 @@ func (s *AgentSuite) TestAWarmTransferWithNoSummaryLeavesOnlyOnceThePersonIsOn()
 	})
 }
 
-func (s *AgentSuite) TestTalkingOverTheSummaryKeepsTheAgentOnTheCall() {
+func (s *AgentSuite) TestAnInterruptDuringTheSummaryKeepsTheAgentOnTheCall() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
 		s.startsTheSummary()
 
-		s.says(alice, "wait, one more thing")
+		s.agent.Interrupt()
 
 		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the caller was not answered")
 		s.edge.holdSpeech(false)
@@ -782,15 +782,14 @@ func (s *AgentSuite) wasToldOnce() {
 	s.Equal(1, told, "the model was not told once that the person is on the call")
 }
 
-func (s *AgentSuite) TestAModelLearnsThatThePersonIsOnWhenTheSummaryIsTalkedOver() {
+func (s *AgentSuite) TestAModelLearnsOnceThatThePersonIsOnWhenTheSummaryIsCut() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
 		s.startsTheSummary()
 
-		s.says(alice, "wait, one more thing")
+		s.agent.Interrupt()
 
 		s.awaitToolRan()
-		s.edge.holdSpeech(false)
 		time.Sleep(time.Minute)
 		s.wasToldOnce()
 		s.Empty(unanswered(s.history()))
@@ -798,23 +797,22 @@ func (s *AgentSuite) TestAModelLearnsThatThePersonIsOnWhenTheSummaryIsTalkedOver
 	})
 }
 
-func (s *AgentSuite) TestAModelToldTheTransferStillRunsLearnsThatThePersonIsOnWhenTheSummaryIsTalkedOver() {
+func (s *AgentSuite) TestAModelToldTheTransferStillRunsLearnsThatThePersonIsOnWhenTheSummaryIsCut() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
 		time.Sleep(5 * time.Second)
 		s.isAnsweredWhileItRings()
 		s.startsTheSummary()
 
-		s.says(human, "hello, this is Bob from sales")
+		s.agent.Interrupt()
 
 		s.awaitToolRan()
-		s.edge.holdSpeech(false)
 		time.Sleep(time.Minute)
 		s.True(s.inHistory(fmt.Sprintf(lateResult, "transfer", "call-1")+"\n"+introductionCut), "the model still believes the phone rings")
 		s.wasToldOnce()
 		s.Empty(unanswered(s.history()))
-		s.Len(s.model.requests(), 3, "the interruption earned more than its own reply")
-		s.False(s.left(), "the agent left while they talked to it")
+		s.Len(s.model.requests(), 3, "the interruption did not earn one reply")
+		s.False(s.left(), "the agent left after an introduction that was cut")
 	})
 }
 
@@ -857,18 +855,19 @@ func (s *AgentSuite) TestANativeHistorySaysThePersonIsOnWhenTheIntroductionIsCut
 				s.speak(human)
 				s.eventually(func() bool { prompts, _, _ := model.told(); return len(prompts) == 1 }, "the human was never introduced")
 
-				if spoke {
-					s.agent.Interrupt()
-				} else {
-					model.takesBack("call-1")
-				}
+				s.agent.Interrupt()
 
 				s.awaitToolRan()
 				time.Sleep(time.Minute)
 				s.wasToldOnce()
 				prompts, answers, refusals := model.told()
-				s.Len(prompts, 1, "the model was made to speak again")
-				s.Empty(answers)
+				if spoke {
+					s.Equal([]string{fmt.Sprintf(lateResult, "transfer", "call-1") + "\n" + introductionCut}, prompts[1:])
+					s.Empty(answers)
+				} else {
+					s.Len(prompts, 1)
+					s.Equal([]string{introductionCut}, answers)
+				}
 				s.Zero(refusals)
 			})
 		})
@@ -1264,7 +1263,7 @@ func (s *AgentSuite) TestANativeModelThatTookTheTransferBackStillIntroducesThePe
 		time.Sleep(5 * time.Second)
 
 		s.speak(human)
-		time.Sleep(time.Second)
+		time.Sleep(greetingDue + time.Second)
 		model.replies()
 
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
@@ -1273,20 +1272,6 @@ func (s *AgentSuite) TestANativeModelThatTookTheTransferBackStillIntroducesThePe
 		s.Contains(prompts[0], aliceSummary)
 		s.Zero(refusals, "the model was answered a call it had taken back")
 		s.Len(transferredIn(s.reported()), 1)
-	})
-}
-
-func (s *AgentSuite) TestANativeModelThatTakesTheTransferBackDuringTheIntroductionKeepsTheAgent() {
-	s.onFakeClock(func() {
-		model := s.ringsNative()
-		s.speak(human)
-		s.eventually(func() bool { prompts, _, _ := model.told(); return len(prompts) == 1 }, "the human was never introduced")
-
-		model.takesBack("call-1")
-
-		s.awaitToolRan()
-		model.replies()
-		s.never(s.left, "the agent left while the caller talked to it")
 	})
 }
 
