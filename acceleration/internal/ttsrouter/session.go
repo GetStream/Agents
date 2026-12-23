@@ -811,11 +811,12 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 		done.characters = 0
 	}
 	if streaming {
-		late := min(voice.late, typed.Characters)
+		said := typed.Characters + typed.Uncounted
+		late := min(voice.late, said)
 		done.characters += late
 		voice.late -= late
 		if done.free {
-			voice.late = max(voice.late+done.characters-typed.Characters, 0)
+			voice.late = max(voice.late+done.characters-said, 0)
 		}
 	}
 	voice.inFlight, voice.settled, voice.cut = nil, true, typed.Interrupted

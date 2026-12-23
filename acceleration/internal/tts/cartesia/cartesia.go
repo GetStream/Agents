@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -490,6 +491,8 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	var retErr error
 	if request.Text != "" || request.Final {
 		current.tracker.AddText(request.Text)
+		// The text is not taken until it is sent, since a failed write can end the utterance.
+		current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 		message := generation{
 			ContextID:  current.tracker.ID,
 			ModelID:    t.options.Model,
@@ -511,6 +514,8 @@ func (t *TTS) Synthesize(request tts.Request) error {
 				current.announce()
 			}
 			retErr = stack.Wrap(fmt.Errorf("cartesia: send text: %w", err))
+		} else {
+			current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 		}
 	}
 	t.requestMu.Unlock()
