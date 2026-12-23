@@ -82,8 +82,8 @@ type pending struct {
 	characters int64
 	// asked is characters and the text that is still being reserved, which is what is held.
 	asked int64
-	// taking counts the texts on their way to the provider.
-	taking int
+	// taking is how much of characters is on its way to the provider, which has not answered yet.
+	taking int64
 	// reserved is the usage id its characters are held under, which its row is recorded under.
 	reserved uuid.UUID
 	// ended is set once no more text joins it, which is what the voice does with that text.
@@ -223,7 +223,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 	if handed {
 		// Counted before it is sent, so a completion that comes straight back finds it.
 		current.characters += characters
-		current.taking++
+		current.taking += characters
 		voice.final = request.Final
 	}
 	s.mu.Unlock()
@@ -238,7 +238,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 	if err == nil {
 		err = s.callersError(s.provider.Synthesize(request))
 		s.mu.Lock()
-		current.taking--
+		current.taking -= characters
 		s.mu.Unlock()
 	}
 	if err != nil {
@@ -590,7 +590,7 @@ func (s *Session) observe(event tts.Event) {
 			s.warnMiscounted(typed.Characters, settled.characters)
 		}
 		billed := settled.characters
-		if notCharged(typed) {
+		if settled.free {
 			billed = 0
 			if settled.errorCode == "" {
 				settled.errorCode, settled.errorMessage = errorCode(*typed.Failure), errorMessage(s.callers(*typed.Failure).(tts.Error))
@@ -759,6 +759,7 @@ type settled struct {
 	utterance
 	// characters is what the row charges for, unless the synthesis is free.
 	characters int64
+	free       bool
 	// sent is false for an utterance that never went through Synthesize here, whose
 	// characters only the adapter counted.
 	sent bool
@@ -791,12 +792,15 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 		done.utterance = *voice.inFlight
 	}
 	done.startedAt = done.startedAt.UTC()
+	done.free = notCharged(typed)
 	if done.sent {
+		// A text on its way to the voice may still be heard, so its sentence is charged.
+		done.free = done.free && queue[0].taking == 0
 		done.characters, done.reserved = queue[0].characters, queue[0].reserved
 		if streaming && voice.free {
 			done.characters = max(done.characters, typed.Characters)
 		}
-		voice.free = notCharged(typed)
+		voice.free = done.free
 		if len(queue) == 1 {
 			delete(s.sentences, voice.id)
 			s.finish(voice)
