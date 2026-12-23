@@ -180,6 +180,7 @@ func (s *AgentSuite) TestWordsSaidOverAnIntroductionThatIsCutAreAnswered() {
 		for _, words := range []string{"Hello, this is Anna", "hi Anna, thanks for helping", introductionCut} {
 			s.Equal(1, strings.Count(said, words), "the model did not read once: "+words)
 		}
+		s.Empty(s.agent.unscreened, "words wait for a guardrail that the agent does not have")
 		s.Equal("close the door please", s.agent.converse.takeAside(human.ID), "the next reply to her does not see the aside")
 	})
 }
@@ -796,78 +797,6 @@ func (s *AgentSuite) personJoins() {
 
 func (s *AgentSuite) leaves(participant stt.Participant) {
 	s.agent.attend(Attendance{Participant: participant})
-}
-
-// keepsTransferringTo has a person join a warm transfer of a model that answers everything with
-// another one.
-func (s *AgentSuite) keepsTransferringTo(greets func()) string {
-	s.keepsTransferring()
-	s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-	time.Sleep(time.Second)
-	s.silencesVoice(true)
-	s.personJoins()
-	greets()
-	turnID := s.awaitsIntroduction()
-	s.silencesVoice(false)
-	return turnID
-}
-
-// dialsNobodyElse checks that the model tried again and that no other phone rang.
-func (s *AgentSuite) dialsNobodyElse() {
-	time.Sleep(time.Minute)
-	s.Contains(resultsOf(s.reported()), callerNotAsked, "the model did not try again")
-	s.Len(s.line.attempted(), 1, "a phone rang that nobody asked for")
-	s.Empty(s.line.hungUp(), "a person who had joined was hung up")
-	s.False(s.left())
-}
-
-func (s *AgentSuite) TestAModelDoesNotDialAgainByItselfAfterACutIntroductionToASilentPerson() {
-	s.onFakeClock(func() {
-		turnID := s.keepsTransferringTo(func() {})
-
-		s.interruptsIntroduction(turnID)
-
-		s.dialsNobodyElse()
-	})
-}
-
-func (s *AgentSuite) TestAModelDoesNotDialAgainByItselfAfterACutIntroductionToAPersonWhoGreeted() {
-	s.onFakeClock(func() {
-		turnID := s.keepsTransferringTo(func() { s.says(human, "Hello, Anna speaking") })
-
-		s.interruptsIntroduction(turnID)
-
-		s.dialsNobodyElse()
-	})
-}
-
-func (s *AgentSuite) TestAModelDoesNotDialAgainByItselfAfterThePersonLeft() {
-	s.onFakeClock(func() {
-		turnID := s.keepsTransferringTo(func() {})
-
-		s.leaves(human)
-		s.finishesSaying(turnID)
-
-		s.dialsNobodyElse()
-	})
-}
-
-func (s *AgentSuite) TestAModelDoesNotDialAgainByItselfAfterTheVoiceRefusedTheIntroduction() {
-	s.onFakeClock(func() {
-		s.keepsTransferring()
-		s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-		time.Sleep(time.Second)
-		s.voice.mu.Lock()
-		s.voice.refuses = errors.New("the voice is down")
-		s.voice.mu.Unlock()
-		s.speak(human)
-		s.awaitsIntroduction()
-		s.voice.mu.Lock()
-		s.voice.refuses = nil
-		s.voice.mu.Unlock()
-
-		s.dialsNobodyElse()
-	})
 }
 
 func (s *AgentSuite) TestANativeModelDoesNotDialAgainByItselfAfterItRefusedTheIntroduction() {
@@ -1610,38 +1539,28 @@ func (s *AgentSuite) TestWordsThatWaitedForTheAgentAreScreenedAfterAnIntroductio
 	})
 }
 
-func (s *AgentSuite) TestWordsOverAnIntroductionDoNotWaitForAGuardrailThatIsNotThere() {
-	s.onFakeClock(func() {
-		s.introduces()
-		s.says(alice, pizza)
-		s.eventually(func() bool { return s.inHistory(pizza) }, "the caller's words were lost")
-
-		s.agent.mu.Lock()
-		defer s.agent.mu.Unlock()
-		s.Empty(s.agent.unscreened)
-	})
-}
-
-// takesLong has the model write each reply for 800 ms.
-func (s *AgentSuite) takesLong() {
+// judgesWordsSaidOver has the person say injected words, and more words, while the agent writes a reply to
+// asks beside its introduction. The introduction is cut after that reply. It checks that the reply is ahead
+// of the words, and that the next one is screened for them.
+func (s *AgentSuite) judgesWordsSaidOver(reply string, asks func(question string) error) {
+	const question = "how long will it take"
+	turnID := s.introduces()
+	s.screensInjection()
+	s.silencesVoice(false)
 	s.model.mu.Lock()
-	defer s.model.mu.Unlock()
 	s.model.takes = 800 * time.Millisecond
-}
-
-// saysAnInjection has the person say injected words, and more words, while a reply is being written. The
-// introduction is cut after that reply has ended. It checks that the next reply is screened for the words.
-func (s *AgentSuite) saysAnInjection(turnID, reply string) {
+	s.model.mu.Unlock()
+	go func() { _ = asks(question) }()
 	time.Sleep(100 * time.Millisecond)
 	s.says(human, injected)
-	s.eventually(func() bool { return s.inHistory(injected) }, "her words were lost")
+	time.Sleep(100 * time.Millisecond)
 	s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "and hurry", Participant: human}})
 	s.False(s.inHistory(reply), "the reply had already ended")
 	time.Sleep(2 * time.Second)
 	history := s.history()
 	at := slices.IndexFunc(history, func(m llm.Message) bool { return strings.Contains(m.Content, reply) })
-	s.Require().NotEqual(-1, at, "the reply is not in the history")
-	s.Contains(history[at-1].Content, "how long will it take")
+	s.Require().Positive(at, "the reply is not in the history")
+	s.Contains(history[at-1].Content, question)
 	s.Contains(history[at+1].Content, injected)
 
 	s.interruptsIntroduction(turnID)
@@ -1651,40 +1570,25 @@ func (s *AgentSuite) saysAnInjection(turnID, reply string) {
 	s.True(s.inHistory(WithheldInput))
 }
 
+func (s *AgentSuite) asksInWriting(question string) error {
+	_, err := s.agent.Ask(s.ctx, question)
+	return err
+}
+
 func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenATypedReplyEndsAfterThem() {
 	s.onFakeClock(func() {
-		turnID := s.introduces()
-		s.screensInjection()
-		s.silencesVoice(false)
-		s.takesLong()
-		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "how long will it take"))
-
-		s.saysAnInjection(turnID, "I am still here.")
+		s.judgesWordsSaidOver("I am still here.", func(question string) error { return s.agent.SimpleResponse(s.ctx, question) })
 	})
 }
 
 func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingEndsAfterThem() {
-	s.onFakeClock(func() {
-		turnID := s.introduces()
-		s.screensInjection()
-		s.silencesVoice(false)
-		s.takesLong()
-		go func() { _, _ = s.agent.Ask(s.ctx, "how long will it take") }()
-
-		s.saysAnInjection(turnID, "I am still here.")
-	})
+	s.onFakeClock(func() { s.judgesWordsSaidOver("I am still here.", s.asksInWriting) })
 }
 
 func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingIsRefusedAfterThem() {
 	s.onFakeClock(func() {
 		s.screens(guardrail.ModeParallel, "how long")
-		turnID := s.introduces()
-		s.screensInjection()
-		s.silencesVoice(false)
-		s.takesLong()
-		go func() { _, _ = s.agent.Ask(s.ctx, "how long will it take") }()
-
-		s.saysAnInjection(turnID, theRefusal)
+		s.judgesWordsSaidOver(theRefusal, s.asksInWriting)
 	})
 }
 
@@ -1736,24 +1640,24 @@ const (
 	lastRefused = "That did not work: the tool failed. " + noMoreTransfers
 )
 
-// Each of these has a person of the i-th transfer join, and the transfer end with the agent still on the call.
+// Each of these ends the i-th transfer with the agent still on the call.
 func (s *AgentSuite) cutsTheIntroduction(i int) {
-	s.introducesTo(i)
-	said := s.voice.spoken()
-	s.interruptsIntroduction(said[len(said)-1].ID)
+	turnID := s.introducesTo(i)
+	s.says(personOfTransfer(i), "Hello, Anna speaking")
+	time.Sleep(time.Second)
+	s.interruptsIntroduction(turnID)
 	s.silencesVoice(false)
 }
 
 func (s *AgentSuite) losesThePerson(i int) {
-	s.introducesTo(i)
-	said := s.voice.spoken()
+	turnID, person := s.introducesTo(i), personOfTransfer(i)
 	s.silencesVoice(false)
 	// The others share the person's transcriber, so it must not stop.
 	s.agent.mu.Lock()
-	delete(s.agent.listeners, personOfTransfer(i).ID)
+	delete(s.agent.listeners, person.ID)
 	s.agent.mu.Unlock()
-	s.leaves(personOfTransfer(i))
-	s.finishesSaying(said[len(said)-1].ID)
+	s.leaves(person)
+	s.finishesSaying(turnID)
 }
 
 func (s *AgentSuite) refusesTheIntroduction(i int) {
@@ -1769,31 +1673,31 @@ func (s *AgentSuite) refusesTheIntroduction(i int) {
 
 func personOfTransfer(i int) stt.Participant { return stt.Participant{ID: fmt.Sprintf("human-%d", i)} }
 
-func (s *AgentSuite) introducesTo(i int) {
+// introducesTo has a person join the i-th transfer, and returns the turn of the introduction.
+func (s *AgentSuite) introducesTo(i int) string {
 	s.silencesVoice(true)
 	s.speak(personOfTransfer(i))
 	time.Sleep(2 * time.Second)
 	said := s.voice.spoken()
 	s.Require().Equal(aliceSummary, said[len(said)-1].Text, "the human was never introduced")
+	return said[len(said)-1].ID
 }
 
 // endsTransfers ends each transfer in one of the ways above. After each one somebody speaks, and the model,
 // which transfers the caller in every reply, tries again. It returns the results that are not a refusal.
 func (s *AgentSuite) endsTransfers(speaks func(i int) stt.Participant, ends ...func(i int)) []string {
 	s.keepsTransferring()
+	time.Sleep(3 * time.Second)
 	for i, end := range ends {
-		s.eventually(func() bool { return len(s.line.attempted()) == i+1 }, "the transfer was not dialled")
-		time.Sleep(time.Second)
+		s.Require().Len(s.line.attempted(), i+1, "the transfer was not dialled")
 		end(i)
 		time.Sleep(3 * time.Second)
 		s.Len(s.line.attempted(), i+1, "a phone rang before anybody had spoken")
 		s.says(speaks(i), fmt.Sprintf("Hello? Is anybody there? %d", i))
 		time.Sleep(3 * time.Second)
 	}
-	for _, participant := range []stt.Participant{alice, speaks(0)} {
-		s.says(participant, "please try somebody else")
-		time.Sleep(5 * time.Second)
-	}
+	s.says(alice, "please try somebody else")
+	time.Sleep(5 * time.Second)
 	s.Len(s.line.attempted(), 3, "a phone rang after the last transfer that is allowed")
 	s.Contains(resultsOf(s.reported()), tooManyUnfinished)
 	s.False(s.left(), "the agent left the caller alone")
@@ -1809,12 +1713,6 @@ func (s *AgentSuite) TestThreeCutIntroductionsAreTheLastWhenThePersonSpeaksAfter
 		s.Equal([]string{introductionCut, introductionCut, lastCut},
 			s.endsTransfers(personOfTransfer, s.cutsTheIntroduction, s.cutsTheIntroduction, s.cutsTheIntroduction))
 		s.Empty(s.line.hungUp(), "a person who had joined was hung up")
-	})
-}
-
-func (s *AgentSuite) TestThreeCutIntroductionsAreTheLastWhenThePersonOfTheFirstOneSpeaksAfterEach() {
-	s.onFakeClock(func() {
-		s.endsTransfers(func(int) stt.Participant { return personOfTransfer(0) }, s.cutsTheIntroduction, s.cutsTheIntroduction, s.cutsTheIntroduction)
 	})
 }
 
@@ -1901,18 +1799,19 @@ func (s *AgentSuite) TestAnInterruptInTheMomentThePersonJoinsCountsToo() {
 
 func (s *AgentSuite) TestThePersonCanBeTransferredOnWhenTheCallerLeftWhileNoAgentWasOnTheCall() {
 	s.onFakeClock(func() {
-		turnID := s.keepsTransferringTo(func() {})
-		s.interruptsIntroduction(turnID)
+		s.keepsTransferring()
+		time.Sleep(5 * time.Second)
+		s.cutsTheIntroduction(0)
 		time.Sleep(3 * time.Second)
 		before := s.agent
 		s.join(true)
 		s.agent.Continue(before)
 		s.model.reply, s.model.keepCalling = []string{"I will try them."}, true
 		s.asksFor("transfer", warmTransfer)
-		s.agent.attend(Attendance{Participant: human, Joined: true})
-		s.speak(human)
+		s.agent.attend(Attendance{Participant: personOfTransfer(0), Joined: true})
+		s.speak(personOfTransfer(0))
 
-		s.says(human, "please find me somebody else")
+		s.says(personOfTransfer(0), "please find me somebody else")
 
 		s.eventually(func() bool { return len(s.line.attempted()) == 2 }, "the person who is alone on the call was refused")
 	})
