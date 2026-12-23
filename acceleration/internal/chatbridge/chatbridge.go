@@ -11,6 +11,8 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,7 +38,9 @@ import (
 )
 
 // spiffeHeader names the calling Chat shard. The load balancer overwrites whatever the caller
-// sends, and sends it empty for a certificate it could not tie to an identity.
+// sends, and sends it empty for a certificate it could not tie to an identity. A caller that
+// reaches the port some other way can send any value, so the id must also be one of
+// Options.Callers.
 const spiffeHeader = "x-stream-client-spiffe-id"
 
 // idleTimeout is how long a connection with no call stays open. The load balancer keeps one
@@ -54,8 +58,8 @@ const maxRequest = 1 << 20
 // ErrAppNotServed is an app this router does not act in, which a call is IGNORED for.
 var ErrAppNotServed = errors.New("chatbridge: the app is not served by this router")
 
-// deliveries counts Deliver calls by the Chat shard that made them and how they ended. Callers
-// are the fleet's Chat shards, so the series stay few.
+// deliveries counts Deliver calls by the Chat shard that made them and how they ended. Only a
+// caller of Options.Callers gets this far, so the series stay few.
 var deliveries = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "chat_bridge_deliveries_total",
 	Help: "ChatBridge Deliver calls, by the caller's SPIFFE id and outcome (accepted, duplicate, ignored, or the gRPC code).",
@@ -65,7 +69,7 @@ var deliveries = promauto.NewCounterVec(prometheus.CounterOpts{
 // them (occurred_at_ms): Chat delivers each event on its own, so two quick ones can swap.
 var outOfOrder = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "chatbridge_out_of_order_total",
-	Help: "ChatBridge staff messages sent after a message of the same channel that Chat wrote later.",
+	Help: "ChatBridge staff messages sent after a newer message of the same channel (newer by when Chat wrote it).",
 })
 
 // typingFailures counts typing indicators the router could not send.
@@ -122,7 +126,10 @@ type Options struct {
 	// Sender sends typing indicators; nil sends none.
 	Sender Sender
 	Tasks  tasks.Manager
-	Logger *slog.Logger
+	// Callers are the SPIFFE ids of the Chat shards that may call (chat.bridge_callers). A call
+	// with any other id, or none, is refused, so an empty list refuses every call.
+	Callers []string
+	Logger  *slog.Logger
 }
 
 // Server serves ChatBridge and the gRPC health service on one gRPC server.
@@ -140,7 +147,8 @@ func New(options Options) *Server {
 		grpc.MaxRecvMsgSize(maxRequest),
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: idleTimeout}),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: minPing, PermitWithoutStream: true}),
-		grpc.ChainUnaryInterceptor(s.authenticate),
+		grpc.ChainUnaryInterceptor(s.recoverUnary, s.authenticate),
+		grpc.ChainStreamInterceptor(s.recoverStream, s.authenticateStream),
 	)
 	bridgev1.RegisterChatBridgeServer(s.grpc, s)
 	healthv1.RegisterHealthServer(s.grpc, s.health)
@@ -182,20 +190,64 @@ func caller(ctx context.Context) string {
 	return id
 }
 
-// authenticate refuses a ChatBridge call without a SPIFFE id. The health service answers the
-// load balancer's own checks, which carry none.
+// authenticate refuses a ChatBridge call whose SPIFFE id is not one of Options.Callers. The
+// health service answers the load balancer's own checks, which carry none.
 func (s *Server) authenticate(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	if strings.HasPrefix(info.FullMethod, "/"+healthv1.Health_ServiceDesc.ServiceName+"/") {
-		return handler(ctx, req)
+	ctx, err := s.allowed(ctx, info.FullMethod)
+	if err != nil {
+		return nil, err
+	}
+	return handler(ctx, req)
+}
+
+// authenticateStream refuses a streaming call as authenticate refuses a unary one, so a streaming
+// method added later is checked too.
+func (s *Server) authenticateStream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	if _, err := s.allowed(stream.Context(), info.FullMethod); err != nil {
+		return err
+	}
+	return handler(srv, stream)
+}
+
+// allowed returns ctx with the caller's SPIFFE id, or the error a call of method is refused with.
+func (s *Server) allowed(ctx context.Context, method string) (context.Context, error) {
+	if strings.HasPrefix(method, "/"+healthv1.Health_ServiceDesc.ServiceName+"/") {
+		return ctx, nil
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	ids := md.Get(spiffeHeader)
 	if len(ids) == 0 || ids[0] == "" {
-		s.options.Logger.WarnContext(ctx, "refused a ChatBridge call without a SPIFFE id", "method", info.FullMethod)
+		s.options.Logger.WarnContext(ctx, "refused a ChatBridge call without a SPIFFE id", "method", method)
 		return nil, status.Error(codes.Unauthenticated, "the call has no client identity")
 	}
-	s.options.Logger.DebugContext(ctx, "ChatBridge call", "method", info.FullMethod, "spiffe_id", ids[0])
-	return handler(context.WithValue(ctx, callerKey{}, ids[0]), req)
+	if !slices.Contains(s.options.Callers, ids[0]) {
+		// The id is not logged: it is whatever the caller chose to send.
+		s.options.Logger.WarnContext(ctx, "refused a ChatBridge call from a SPIFFE id not in chat.bridge_callers", "method", method)
+		return nil, status.Error(codes.PermissionDenied, "the client identity may not call ChatBridge")
+	}
+	s.options.Logger.DebugContext(ctx, "ChatBridge call", "method", method, "spiffe_id", ids[0])
+	return context.WithValue(ctx, callerKey{}, ids[0]), nil
+}
+
+// recoverUnary answers a handler that panics with INTERNAL, so one bad call does not end the
+// router with every session on it.
+func (s *Server) recoverUnary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	defer s.recovered(ctx, info.FullMethod, &err)
+	return handler(ctx, req)
+}
+
+// recoverStream is recoverUnary for a streaming call.
+func (s *Server) recoverStream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+	defer s.recovered(stream.Context(), info.FullMethod, &err)
+	return handler(srv, stream)
+}
+
+// recovered turns a panic of the call into INTERNAL in *err and logs it with its stack.
+func (s *Server) recovered(ctx context.Context, method string, err *error) {
+	if p := recover(); p != nil {
+		s.options.Logger.ErrorContext(ctx, "a ChatBridge call panicked", "method", method, "panic", p, "stack", string(debug.Stack()))
+		*err = status.Error(codes.Internal, "the router failed on this call")
+	}
 }
 
 // Deliver answers STATUS_ACCEPTED once the event is queued, STATUS_DUPLICATE for a key seen in
@@ -248,7 +300,7 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 
 	// The event is not checked for staleness: the contract promises Chat that a retry inside
 	// the 3-day dedupe window is still handled, however old its occurred_at_ms.
-	key := strconv.FormatInt(appID, 10) + ":" + req.GetIdempotencyKey()
+	key := deliveryKey(appID, req)
 	seen, err := s.options.Seen.Seen(ctx, store.DeliveryScopeChatBridge, key)
 	if err != nil {
 		s.options.Logger.ErrorContext(ctx, "could not read a ChatBridge delivery", "app_id", appID, "error", err)
@@ -277,11 +329,11 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 	return bridgev1.DeliverResponse_STATUS_ACCEPTED, nil
 }
 
-// onChannel acts on what an event says of its channel before it is queued, and answers for the
-// events it needs no worker for: a freeze, unfreeze or delete of the channel is recorded on its
-// thread, after which every event but an unfreeze is IGNORED; a deleted message is remembered for
-// 3 days, on a closed thread too, and a MessageNew of one IGNORED. done is false for an event
-// still to queue.
+// onChannel acts on what an event says about its channel before the event is queued, and answers
+// the events that need no worker. A freeze, unfreeze or delete of the channel is recorded on its
+// thread, and after that every event but an unfreeze is IGNORED. A deleted message is remembered
+// for 3 days, on a closed thread too, and a MessageNew for it is IGNORED. done is false when the
+// event is still to queue.
 func (s *Server) onChannel(ctx context.Context, appID int64, thread store.ChannelThread, req *bridgev1.DeliverRequest) (answer bridgev1.DeliverResponse_Status, done bool, err error) {
 	at := occurredAt(req)
 	switch event := req.GetEvent().(type) {
@@ -315,6 +367,18 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 		}
 	}
 	return 0, false, nil
+}
+
+// deliveryKey is what a delivery is deduplicated and queued under: its app, channel, event type
+// and idempotency key. The type is the one the router reads from the request, so no value Chat
+// or a Chat user picks can make one event's key another's.
+func deliveryKey(appID int64, req *bridgev1.DeliverRequest) string {
+	var eventType string
+	message := req.ProtoReflect()
+	if field := message.WhichOneof(message.Descriptor().Oneofs().ByName("event")); field != nil {
+		eventType = string(field.Name())
+	}
+	return strconv.FormatInt(appID, 10) + ":" + req.GetChannelCid() + ":" + eventType + ":" + req.GetIdempotencyKey()
 }
 
 // deletedKey is what a deleted message is remembered under.

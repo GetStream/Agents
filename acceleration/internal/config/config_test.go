@@ -867,6 +867,26 @@ func (s *ConfigSuite) TestTheInboundKeysAreASequenceInAFile() {
 	s.Equal("current-key=,previous-key=", os.Getenv("ROUTER_CHAT_INBOUND_KEYS"), "what a file sets reaches the environment")
 }
 
+// Catches a ChatBridge that serves with no callers listed, which would take a call from anyone who
+// reaches its port.
+func (s *ConfigSuite) TestAChatBridgeWithoutCallersIsRefused() {
+	s.T().Setenv("ROUTER_CHAT_BRIDGE_ADDR", ":9443")
+
+	_, _, err := Load("")
+
+	s.ErrorContains(err, "chat.bridge_callers (ROUTER_CHAT_BRIDGE_CALLERS) is not")
+}
+
+func (s *ConfigSuite) TestTheChatBridgeCallersAreACommaSeparatedList() {
+	s.T().Setenv("ROUTER_CHAT_BRIDGE_ADDR", ":9443")
+	s.T().Setenv("ROUTER_CHAT_BRIDGE_CALLERS", "spiffe://chat/c1, spiffe://chat/c2,")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal([]string{"spiffe://chat/c1", "spiffe://chat/c2"}, config.Chat.BridgeCallers)
+}
+
 func (s *ConfigSuite) TestNoInboundKeysIsTheDefault() {
 	config, _, err := Load("")
 
