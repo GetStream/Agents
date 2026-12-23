@@ -2846,12 +2846,7 @@ func (s *Service) hangUpTransfer(ctx context.Context, customerID, vendorCallID s
 	}
 	// This person's join can have gone to another phone of the call (CallLegs.Connect). So the phone
 	// rings on if any dialled phone joined since this dial, this one included.
-	var deployment int64
-	if s.apps != nil {
-		deployment = s.apps.DeploymentApp()
-	}
-	joined, err := s.store.CallLegs.OutboundJoinedSince(ctx, store.AppOf(leg.StreamAppPK, deployment),
-		leg.CallType, leg.CallID, leg.DialedAt)
+	joined, err := s.store.CallLegs.OutboundJoinedSince(ctx, s.appOf(leg.StreamAppPK), leg.CallType, leg.CallID, leg.DialedAt)
 	if err != nil || joined {
 		return err
 	}
