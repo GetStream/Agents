@@ -18,13 +18,18 @@ const (
 	notHungUp = "could not hang up a transfer that nobody answered"
 	// otherHuman is the person of a second transfer.
 	otherHuman = "+15125550188"
+	// onTheCall is why a phone must not be hung up.
+	onTheCall = "the person is on the call"
+	// callerSession and callerNumber are the caller's phone in the call.
+	callerSession = "caller-1"
+	callerNumber  = "+15125550125"
 )
 
 // line returns an agent's Line for an inbound call that the caller has already joined.
 func (s *MeteringSuite) line() *Line {
 	callID := "call-" + uuid.NewString()
 	s.arrived(callID)
-	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
 	return s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: callID})
 }
 
@@ -244,7 +249,7 @@ func (s *MeteringSuite) TestAPersonWhoAnswersTheSecondTryIsGivenTheSecondLeg() {
 	s.False(s.legCalled(first).Connected())
 	s.True(s.legCalled(second).Connected())
 	s.stopped(line, second)
-	s.Equal([]string{first}, s.vendor.hungUp, "the person is on the call")
+	s.Equal([]string{first}, s.vendor.hungUp, onTheCall)
 }
 
 func (s *MeteringSuite) TestAPersonOfASecondTryIsNotHungUpWhenTheFirstLegIsStillOpen() {
@@ -259,7 +264,7 @@ func (s *MeteringSuite) TestAPersonOfASecondTryIsNotHungUpWhenTheFirstLegIsStill
 
 	s.stopped(line, second)
 
-	s.Empty(s.vendor.hungUp, "the person is on the call")
+	s.Empty(s.vendor.hungUp, onTheCall)
 }
 
 func (s *MeteringSuite) TestAPersonIsNotHungUpAfterAnUnansweredAPITransferToTheSameNumber() {
@@ -271,7 +276,7 @@ func (s *MeteringSuite) TestAPersonIsNotHungUpAfterAnUnansweredAPITransferToTheS
 
 	s.stopped(line, leg)
 
-	s.Empty(s.vendor.hungUp, "the person is on the call")
+	s.Empty(s.vendor.hungUp, onTheCall)
 }
 
 func (s *MeteringSuite) TestAPersonWhoJoinsAsTheNumberThatCalledIsNotHungUp() {
@@ -283,7 +288,7 @@ func (s *MeteringSuite) TestAPersonWhoJoinsAsTheNumberThatCalledIsNotHungUp() {
 
 	s.stopped(line, leg)
 
-	s.Empty(s.vendor.hungUp, "the person is on the call")
+	s.Empty(s.vendor.hungUp, onTheCall)
 }
 
 func (s *MeteringSuite) TestAPersonWithNoNumberIsNotHungUpWhenTheFirstLegWasPlacedFromAnotherOne() {
@@ -295,7 +300,7 @@ func (s *MeteringSuite) TestAPersonWithNoNumberIsNotHungUpWhenTheFirstLegWasPlac
 
 	s.stopped(line, leg)
 
-	s.Empty(s.vendor.hungUp, "the person is on the call")
+	s.Empty(s.vendor.hungUp, onTheCall)
 }
 
 func (s *MeteringSuite) TestAPhoneRingsOnWhenAnotherJoinedAfterItsDialAndLeft() {
@@ -341,7 +346,7 @@ func (s *MeteringSuite) TestAPhoneIsHungUpWhenOnlyTheCallerJoinedAfterItsDial() 
 	leg := s.rings(line)
 	s.clock.advance(time.Second)
 	s.arrived(callID)
-	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+	s.joined(defaultCallType, callID, callerSession, callerNumber)
 
 	s.stopped(line, leg)
 
