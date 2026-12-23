@@ -174,7 +174,7 @@ type Destination struct {
 	Warm bool
 }
 
-// The two rules tell the model what to say before it hands the caller to a destination.
+// Each kind of transfer needs its own rule, because only a warm one has the agent introduce the caller.
 const (
 	coldTransferRule = "You stop being on the call once the human answers, so say goodbye in the same reply."
 	// If nobody answers a warm transfer, the agent stays with the caller, so it must not say goodbye first.
