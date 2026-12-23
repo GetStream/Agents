@@ -146,7 +146,9 @@ func newSession(
 // is not sent. Of an utterance already speaking, the text sent before is still spoken, settled
 // and billed: the final text's refusal still ends it, and after any other the caller does, with
 // a final text or an empty one. Money that could not be checked (policy.Transient) lets an
-// utterance already speaking finish on what it reserved. Text for an id whose sentence ended or
+// utterance already speaking finish on what it reserved. For an organization with no paid credit
+// whose hold the shared Redis could not check (policy.Unheld), the added text is refused like any
+// other. Text for an id whose sentence ended or
 // settled is a new sentence, as the voice speaks it: it is reserved on its own and refused as a
 // first text is.
 //
@@ -185,7 +187,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 	var err error
 	if characters > 0 {
 		err = s.reserve(reserved, total, characters)
-		if speaking && policy.Transient(err) {
+		if speaking && policy.Transient(err) && !policy.Unheld(err) {
 			err = nil
 		}
 	}

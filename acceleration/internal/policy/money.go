@@ -83,12 +83,15 @@ func Refusal(code string, unchecked bool) error {
 
 // refused is a refusal of one of the kinds above, which reads as its message alone. resets is
 // when a spent limit's window ends, zero for the rest. unchecked says the money could not be
-// checked, rather than that it ran out. limit is the sandbox limit a sandbox refusal is over.
+// checked, rather than that it ran out. unheld says so for an organization with no paid credit
+// whose hold the shared Redis could not check (Unheld). limit is the sandbox limit a sandbox
+// refusal is over.
 type refused struct {
 	kind      error
 	message   string
 	resets    time.Time
 	unchecked bool
+	unheld    bool
 	limit     string
 }
 
@@ -114,6 +117,14 @@ func uncheckedWith(kind error, format string, args ...any) error {
 func Transient(err error) bool {
 	var refusal *refused
 	return errors.As(err, &refusal) && refusal.unchecked
+}
+
+// Unheld reports whether err is a refusal Transient reports for an organization with no paid
+// credit, because the shared Redis could not check its hold. Work under way must not go on past
+// it with no hold: nothing else keeps that organization within its balance on every router.
+func Unheld(err error) bool {
+	var refusal *refused
+	return errors.As(err, &refusal) && refusal.unheld
 }
 
 // errUnreadable refuses billable work for an organization whose tier fails closed and whose

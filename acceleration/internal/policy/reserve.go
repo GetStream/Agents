@@ -28,6 +28,10 @@ var reserveTimeout = flushTimeout / 2
 // reasonHoldsUnchecked is the refusal of a reservation the shared Redis did not answer in time.
 const reasonHoldsUnchecked = "holds_unchecked"
 
+// errUnheld is the refusal of a reservation that the shared Redis could not check. It reads as
+// errUnshared, and Unheld tells it apart.
+var errUnheld = &refused{kind: ErrSpendCheckUnavailable, message: errUnshared.Error(), unchecked: true, unheld: true}
+
 // sharedCheck is one reservation of an organization with no paid credit while the shared Redis
 // checks it. It keeps the hold already counted here, with its amount and expiry at the start, the
 // balance less this router's other holds, the hold it replaced, and the flush pass in flight for
@@ -129,7 +133,7 @@ func (m *money) unchecked(key string, err error) error {
 		m.enforcer.logger.Warn("could not check a reservation against the other routers' holds, so it was refused",
 			append(who(key), "error", err)...)
 	}
-	return errUnshared
+	return errUnheld
 }
 
 // startCheck notes, under m.mu, that the hold of c.id waits on the shared Redis, so no flush
