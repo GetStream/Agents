@@ -874,8 +874,13 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	queued := time.Now()
 	var err error
 	var abandoned func() bool
+	took := true
 	if heard != nil {
-		abandoned = heard.abandoned.Load
+		abandoned = func() bool {
+			gone := heard.abandoned.Load()
+			took = !gone
+			return gone
+		}
 	}
 	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard))
 	marked, marks := a.options.Edge.(MarkedPlayout)
@@ -896,10 +901,12 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	if err != nil {
 		a.fail(err, "edge")
 	}
-	// We count the chunk even when the caller cut in while the publish waited, because the
-	// track plays a long chunk during that wait and replyComplete keeps what was heard of it.
-	first := heard.sent(chunk.Audio.DurationMs())
-	if a.abandonedTurn(chunk.ResponseID) {
+	cut := a.abandonedTurn(chunk.ResponseID)
+	// We count a chunk the edge took even if the caller cut in during the publish. The track
+	// plays a long chunk while its publish waits, and replyComplete keeps what the caller
+	// heard of it.
+	first := took && (err == nil || !cut) && heard.sent(chunk.Audio.DurationMs())
+	if cut {
 		a.dropSpeech()
 		return
 	}

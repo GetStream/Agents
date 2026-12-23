@@ -1964,35 +1964,204 @@ func (e *playingPlayout) Leave() error {
 	return e.loopbackEdge.Leave()
 }
 
-// The caller cuts in one second into a four-second chunk, while the publish of that chunk
-// still waits, so the first quarter of the reply was heard.
+// gatedPlayingPlayout is playingPlayout behind the real speaker's gate, which drops a chunk
+// whose turn was abandoned before it was queued.
+type gatedPlayingPlayout struct {
+	*playingPlayout
+}
+
+func (e gatedPlayingPlayout) PublishAudioGated(pcm audio.PcmData, marks PlayoutMarks, abandoned func() bool) error {
+	if abandoned != nil && abandoned() {
+		return nil
+	}
+	return e.PublishAudioMarked(pcm, marks)
+}
+
 func (s *AgentSuite) TestANativeReplyCutWhileItsChunkPlaysKeepsWhatWasHeardInHistory() {
-	synctest.Test(s.T(), func(t *testing.T) {
-		edge := &playingPlayout{loopbackEdge: newLoopbackEdge(), dropped: make(chan struct{})}
-		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-		require.NoError(t, err)
-		a.ctx, a.cancel = context.WithCancel(t.Context())
-		defer a.Close()
-		p := &pipeline{}
-		p.ctx, p.cancel = context.WithCancel(a.ctx)
-		source := make(chan sts.Event, 8)
-		ordered := make(chan sts.Event, 8)
-		p.running.Add(2)
-		go a.receiveSTS(p, source, ordered)
-		go a.consumeSTS(p, nil, ordered)
-
-		source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
-		source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "One two three four five six seven eight nine ten"}
-		source <- sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 96_000), SampleRate: 24_000, Channels: 1}}
-		synctest.Wait()
-		require.Len(t, edge.heard(), 1, "the chunk never reached the edge")
-		time.Sleep(time.Second)
-		source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
-		close(source)
-		p.running.Wait()
-
-		require.Equal(t, []llm.Message{{Role: llm.Assistant, Content: "One two"}}, a.History())
+	s.onFakeClock(func() {
+		played := &playingPlayout{loopbackEdge: newLoopbackEdge(), dropped: make(chan struct{})}
+		s.cutOneSecondIntoAFourSecondChunk(played, played)
 	})
+}
+
+// This is the path of the Stream speaker: its gate lets the chunk through, and then the publish
+// waits for room.
+func (s *AgentSuite) TestANativeReplyCutWhileItsGatedChunkPlaysKeepsWhatWasHeardInHistory() {
+	s.onFakeClock(func() {
+		played := &playingPlayout{loopbackEdge: newLoopbackEdge(), dropped: make(chan struct{})}
+		s.cutOneSecondIntoAFourSecondChunk(gatedPlayingPlayout{played}, played)
+	})
+}
+
+// cutOneSecondIntoAFourSecondChunk has the caller cut in one second into a four-second chunk,
+// while the publish of that chunk still waits, and checks that history keeps the first quarter
+// of the reply.
+func (s *AgentSuite) cutOneSecondIntoAFourSecondChunk(edge Edge, played *playingPlayout) {
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	a.ctx, a.cancel = context.WithCancel(s.T().Context())
+	defer a.Close()
+	source, p := runNative(a)
+
+	source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
+	source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "One two three four five six seven eight nine ten"}
+	source <- replySilence(4 * time.Second)
+	synctest.Wait()
+	s.Require().Len(played.heard(), 1, "the chunk never reached the edge")
+	time.Sleep(time.Second)
+	source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
+	close(source)
+	p.running.Wait()
+
+	s.Equal([]llm.Message{{Role: llm.Assistant, Content: "One two"}}, a.History())
+}
+
+// replySilence is d of silence from the model in reply r1, at the 24 kHz its audio comes in.
+func replySilence(d time.Duration) sts.AudioChunk {
+	return sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, int(d/time.Millisecond)*24), SampleRate: 24_000, Channels: 1}}
+}
+
+// runNative starts the two loops a native session runs, and returns the channel the model's
+// events go into. Closing it and waiting on the pipeline ends both loops.
+func runNative(a *Agent) (chan<- sts.Event, *pipeline) {
+	p := &pipeline{}
+	p.ctx, p.cancel = context.WithCancel(a.ctx)
+	source := make(chan sts.Event, 8)
+	ordered := make(chan sts.Event, 8)
+	p.running.Add(2)
+	go a.receiveSTS(p, source, ordered)
+	go a.consumeSTS(p, nil, ordered)
+	return source, p
+}
+
+// skippingPlayout gates like the real speaker: it drops a chunk whose turn was abandoned when
+// the gate checks, and queues nothing. cutIn runs just before that check, as a caller who cuts
+// in while the chunk is on its way. A set refuse fails the chunk before the gate, as the speaker
+// does with audio it cannot play.
+type skippingPlayout struct {
+	*loopbackEdge
+	cutIn  func()
+	refuse error
+}
+
+func (e *skippingPlayout) PublishAudioMarked(pcm audio.PcmData, marks PlayoutMarks) error {
+	return e.PublishAudioGated(pcm, marks, nil)
+}
+
+func (e *skippingPlayout) PublishAudioGated(pcm audio.PcmData, marks PlayoutMarks, abandoned func() bool) error {
+	if e.cutIn != nil {
+		e.cutIn()
+	}
+	if e.refuse != nil {
+		return e.refuse
+	}
+	if abandoned != nil && abandoned() {
+		return nil
+	}
+	if err := e.loopbackEdge.PublishAudio(pcm); err != nil {
+		return err
+	}
+	if marks != nil {
+		marks.FirstFrameQueued(time.Now())
+		marks.FirstAudiblePulled(time.Now())
+	}
+	return nil
+}
+
+var errEncoderRefused = errors.New("the encoder refused the chunk")
+
+// thirdOfTheLateReply is what history keeps of lateNativeReply's twelve words when only its
+// first second of three was heard.
+const thirdOfTheLateReply = "One two three four"
+
+// The model's late audio reaches the gate just after the caller cut in, and the gate drops it.
+// One second of three was heard, so history keeps a third of the words.
+func (s *AgentSuite) TestANativeChunkTheGateDropsAfterACutIsNotCountedAsHeard() {
+	s.onFakeClock(func() {
+		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
+		a, _ := s.lateNativeReply(edge)
+		defer a.Close()
+
+		edge.cutIn = a.Interrupt
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 3000})
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
+	})
+}
+
+func (s *AgentSuite) TestANativeChunkTheEdgeRefusesAfterACutIsNotCountedAsHeard() {
+	s.onFakeClock(func() {
+		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
+		a, _ := s.lateNativeReply(edge)
+		defer a.Close()
+
+		edge.cutIn, edge.refuse = a.Interrupt, errEncoderRefused
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 3000})
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
+	})
+}
+
+// With no cut, a chunk the edge refuses still counts as published, so a cut after all three
+// seconds could have played keeps the whole reply.
+func (s *AgentSuite) TestANativeChunkTheEdgeRefusesWithNoCutStillCountsAsPublished() {
+	s.onFakeClock(func() {
+		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
+		a, said := s.lateNativeReply(edge)
+		defer a.Close()
+
+		edge.refuse = errEncoderRefused
+		a.replyAudio(replySilence(2 * time.Second))
+		a.Interrupt()
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 3000})
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: said}}, a.History())
+	})
+}
+
+// cuttingEdge is a plain edge, such as an audio socket, on which the caller cuts in while a
+// chunk is being published, so the chunk is queued after the cut.
+type cuttingEdge struct {
+	*loopbackEdge
+	cutIn func()
+}
+
+func (e *cuttingEdge) PublishAudio(pcm audio.PcmData) error {
+	e.cutIn()
+	return e.loopbackEdge.PublishAudio(pcm)
+}
+
+func (s *AgentSuite) TestANativeChunkQueuedAfterACutIsDroppedBeforeItIsHeard() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		s.Require().NoError(err)
+		a.ctx, a.cancel = context.WithCancel(s.T().Context())
+		defer a.Close()
+		edge.cutIn = a.Interrupt
+
+		a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+		a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "Hello there"})
+		a.replyAudio(replySilence(time.Second))
+
+		s.Empty(edge.heard(), "a chunk queued after the cut must not stay in the edge's queue")
+	})
+}
+
+// lateNativeReply starts a reply of twelve words on edge, whose first second of audio the track
+// plays in full. The model's next audio is three seconds late, so the track runs dry.
+func (s *AgentSuite) lateNativeReply(edge Edge) (*Agent, string) {
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	a.ctx, a.cancel = context.WithCancel(s.T().Context())
+	said := "One two three four five six seven eight nine ten eleven twelve"
+	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: said})
+	a.replyAudio(replySilence(time.Second))
+	time.Sleep(3 * time.Second)
+	return a, said
 }
 
 // The cut comes two seconds after the publish, so the test fails if the agent counts audio as
@@ -2007,7 +2176,7 @@ func (s *AgentSuite) TestAnInterruptedNativeReplyUnheardIsOmittedFromHistory() {
 
 		a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
 		a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "First sentence heard. Second sentence never heard."})
-		a.replyAudio(sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 48_000), SampleRate: 24_000, Channels: 1}})
+		a.replyAudio(replySilence(2 * time.Second))
 		time.Sleep(2 * time.Second)
 		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
 
@@ -2036,19 +2205,12 @@ func (s *AgentSuite) TestAnInterruptedNativeReplyPartiallyHeardIsTruncatedInHist
 	a.ctx, a.cancel = context.WithCancel(s.ctx)
 	defer a.Close()
 	seen := collect(a)
-
-	p := &pipeline{}
-	p.ctx, p.cancel = context.WithCancel(a.ctx)
-	source := make(chan sts.Event, 8)
-	ordered := make(chan sts.Event, 8)
-	p.running.Add(2)
-	go a.receiveSTS(p, source, ordered)
-	go a.consumeSTS(p, nil, ordered)
+	source, p := runNative(a)
 
 	full := "One two three four five six seven eight nine ten"
 	source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
 	source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: full}
-	source <- sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 96_000), SampleRate: 24_000, Channels: 1}}
+	source <- replySilence(4 * time.Second)
 	s.eventually(func() bool { return len(edge.heard()) == 1 }, "audio chunk was never published")
 
 	// Deliver Interrupted completion through receiveSTS so receiveSTS records cutAt.
