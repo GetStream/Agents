@@ -110,3 +110,16 @@ func (s *AgentSuite) TestAMoveOfTheVoiceAloneKeepsAVoiceTheRouterHas() {
 	defer w.mu.Unlock()
 	s.Len(w.voices["stub"], 2, "the voice was opened again on the same tts")
 }
+
+func (s *AgentSuite) TestAMoveOntoATranscriberAndAVoiceThatDoNotExistIsRefusedForItsTranscriber() {
+	s.joinSwappable()
+	moved := cascadeOnStub
+	moved.STTTarget = madeUpSTT
+	moved.TTSTarget = madeUpTTS
+
+	err := s.agent.SetSettings(s.ctx, moved)
+
+	unknown, ok := errors.AsType[*UnknownModelError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(ModelSTT, unknown.Model, "the stt is checked first")
+}
