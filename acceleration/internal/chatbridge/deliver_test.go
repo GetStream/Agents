@@ -272,11 +272,29 @@ func (s *DeliverSuite) TestAThreadOfAnotherAppIsIgnored() {
 func (s *DeliverSuite) TestAChannelOfAnotherTypeIsIgnored() {
 	_, id, _ := strings.Cut(s.linked(servedApp), ":")
 
-	// agent is the type a thread channel had before WhatsApp threads moved to Chat's bridge type.
+	// agent is the type a thread channel had before WhatsApp threads moved to Chat's bridge type;
+	// this thread was linked as bridge.
 	answer, err := s.deliver(messageNew("agent:"+id, "m-1"))
 
 	s.Require().NoError(err)
 	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer)
+}
+
+// Catches staff of a WhatsApp thread linked before bridge channels ignored: its channel is of the
+// agent type, as stored on its row, and its events are accepted in that channel.
+func (s *DeliverSuite) TestAnEventOfAThreadFromBeforeBridgeChannelsIsAccepted() {
+	channel := uuid.NewString()
+	_, err := s.Store.ChannelThreads.Link(s.Ctx, &store.ChannelThread{
+		ChannelID: channel, CustomerID: "customer-4242", ConnectorID: "whatsapp", ProviderUnitID: "unit",
+		ThreadKey: uuid.NewString(), ConnectionID: "connection", StreamAppPK: servedApp, Type: "agent",
+	})
+	s.Require().NoError(err)
+
+	answer, err := s.deliver(messageNew("agent:"+channel, "m-1"))
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, answer)
+	s.Len(s.queued(), 1)
 }
 
 func (s *DeliverSuite) TestAnAppThisRouterDoesNotServeIsIgnored() {

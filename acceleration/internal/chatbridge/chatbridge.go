@@ -495,10 +495,11 @@ func (s *Server) queue(ctx context.Context, app App, key string, req *bridgev1.D
 }
 
 // bridged returns the thread of a channel and whether the channel is a thread channel of app
-// that an external thread is linked to.
+// that an external thread is linked to. The channel's type must be the one the thread was linked
+// with (ChannelThread.CID): bridge, or agent for a thread from before bridge channels.
 func (s *Server) bridged(ctx context.Context, app App, cid string) (store.ChannelThread, bool, error) {
-	channelType, channelID, _ := strings.Cut(cid, ":")
-	if channelType != store.BridgeChannelType || channelID == "" {
+	_, channelID, _ := strings.Cut(cid, ":")
+	if channelID == "" {
 		return store.ChannelThread{}, false, nil
 	}
 	thread, err := s.options.Threads.Get(ctx, channelID)
