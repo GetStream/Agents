@@ -45,7 +45,7 @@ const (
 type ringingPhone struct {
 	mu    sync.Mutex
 	dials int
-	// stuck, if set, holds each dial until it is closed, even one that was cancelled.
+	// stuck, if set, makes every dial wait until the channel is closed, also a cancelled dial.
 	stuck chan struct{}
 }
 
@@ -69,7 +69,7 @@ func (p *ringingPhone) dialled() int {
 	return p.dials
 }
 
-// phoneSession is a session whose agents can transfer the caller, in voice and in writing.
+// phoneSession is a session whose voice agents and written agents can both transfer the caller.
 type phoneSession struct {
 	*Session
 	s      *TransferLimitsSuite
@@ -96,7 +96,7 @@ func (s *TransferLimitsSuite) onFakeClock(body func()) {
 	})
 }
 
-// opens starts a session in voice, as an app does with a session that begins in writing.
+// opens creates a session in writing and then starts its voice, as an app does.
 func (s *TransferLimitsSuite) opens() *phoneSession {
 	logger := slog.New(slog.DiscardHandler)
 	p := &phoneSession{s: s, phone: &ringingPhone{}, model: &stubLLM{reply: "One moment."}, results: map[string]string{}}
@@ -176,7 +176,8 @@ func (p *phoneSession) speaks(arguments string) string {
 	})
 }
 
-// isPrompted has the app's server write to the agent, which is no word from the caller.
+// isPrompted has the app's server write to the agent. The agent does not count that as the caller
+// speaking.
 func (p *phoneSession) isPrompted(arguments string) string {
 	return p.types(p.s.T().Context(), arguments)
 }
@@ -203,7 +204,7 @@ func (p *phoneSession) transfers(arguments string, ask func()) string {
 	return p.result(id)
 }
 
-// result is what the model was told of a transfer, or empty while it has no result.
+// result is what the model was told about a transfer, or empty while that transfer has no result.
 func (p *phoneSession) result(id string) string {
 	for len(p.events) > 0 {
 		if ran, ok := (<-p.events).(agent.ToolRan); ok {
@@ -300,7 +301,8 @@ func (s *TransferLimitsSuite) TestAColdTransferAlsoWaitsForAPhoneThatMayStillRin
 	})
 }
 
-// Stopping voice cuts each transfer while it rings, so nobody failed to answer and the caller need not speak again.
+// Stopping voice cuts the transfer while it rings, so nobody failed to answer it and the caller does
+// not have to speak again.
 func (s *TransferLimitsSuite) TestATransferCutByAVoiceStopNeedsNoNewWordFromTheCaller() {
 	s.onFakeClock(func() {
 		p := s.opens()
@@ -341,7 +343,7 @@ func (s *TransferLimitsSuite) TestTheCallerHasToSpeakAgainAfterAnUnansweredTrans
 	})
 }
 
-// The agent that wrote is still ending its transfer when the caller speaks to the one on the call.
+// The written agent is still in its transfer when the caller speaks to the new voice agent.
 func (s *TransferLimitsSuite) TestNoTransferStartsWhileTheAgentBeforeIsStillInOne() {
 	s.onFakeClock(func() {
 		p := s.opens()

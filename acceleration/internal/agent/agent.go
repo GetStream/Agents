@@ -379,7 +379,8 @@ type Agent struct {
 	// toolHolds are the calls still running that an interruption answers with
 	// stillRunning rather than cancels, by call.
 	toolHolds map[string]*toolHold
-	// transfers holds the limits on the conversation's transfers. Continue replaces it before Join.
+	// transfers holds the conversation's transfer limits, so Continue takes them over from the
+	// previous agent before Join.
 	transfers *transferLimits
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's
@@ -5897,7 +5898,7 @@ func (a *Agent) Continue(previous *Agent) {
 	knows := previous.knows
 	// The files are the conversation's, not the call's: a chat that goes to voice still reads them.
 	documents, pinned := previous.documents, previous.pinnedLocked()
-	// Not a copy: a transfer of the old agent still counts when it ends after this.
+	// Both agents share one set of limits, so a transfer that the old agent ends later still counts.
 	transfers := previous.transfers
 	previous.mu.Unlock()
 	a.mu.Lock()

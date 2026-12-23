@@ -27,7 +27,8 @@ func (s *AgentSuite) TestANativeModelCannotTransferForACallerWhoOnlySpokeToTheAg
 	})
 }
 
-// Only the agent whose own transfer waits for it to be quiet leaves an owed reply out of Busy.
+// The new agent is busy while it owes a reply, since the transfer in progress belongs to the old
+// agent.
 func (s *AgentSuite) TestAReplyOwedWhileTheAgentBeforeIsInATransferKeepsTheAgentBusy() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)

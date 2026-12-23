@@ -9,8 +9,8 @@ import (
 // old and the new agent share it, since the old one may still be ending a transfer.
 type transferLimits struct {
 	mu sync.Mutex
-	// transferring is the agent whose warm transfer rings or introduces the caller, so no other
-	// transfer starts.
+	// transferring is the agent that is ringing a person or introducing the caller in a warm
+	// transfer, so no other transfer starts.
 	transferring *Agent
 	// ringingUntil is when the phone of an interrupted warm transfer has stopped ringing for sure.
 	ringingUntil time.Time
@@ -20,8 +20,8 @@ type transferLimits struct {
 	awaitsCaller bool
 }
 
-// begin returns why agent cannot start a transfer now, or nil if it can. A warm transfer is then in
-// progress until end is called.
+// begin returns why agent cannot start a transfer now, or nil if it can. When it returns nil for a
+// warm transfer, that transfer is in progress until end is called.
 func (l *transferLimits) begin(agent *Agent, warm bool) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
