@@ -484,14 +484,45 @@ func (s *OpenAICompatSuite) TestTheDebugLogShowsTheStartOfTheStream() {
 	s.NotContains(line, "the end", "the log keeps the first rawBytes of the stream only")
 }
 
-func (s *OpenAICompatSuite) TestTheDebugLogShowsToolCallsAsTheyStreamed() {
-	s.frames = []string{toolFrame(0, "call_1", "lookup", "abc"), toolFrame(0, "", "", "def")}
+func (s *OpenAICompatSuite) TestTheDebugLogShowsAToolCallsNameButNotItsArguments() {
+	s.frames = []string{toolFrame(0, "call_1", "press", `{"digits": "90`), toolFrame(0, "", "", `71#"}`)}
+
+	logged := s.logOf(Options{}, withTools())
+
+	s.Contains(logged, "raw=press")
+	s.Contains(logged, "tool_argument_bytes=19")
+	s.NotContains(logged, "9071", "a tool's arguments can hold what the caller said, such as a PIN")
+}
+
+func (s *OpenAICompatSuite) TestTheDebugLogShowsNoArgumentsOfAToolCallWrittenAsText() {
+	s.frames = []string{
+		textFrame("Pressing them now. <|tool_call>call:press{digits:<|\"|>90"),
+		textFrame("71#<|\"|>}<tool_call|>"),
+	}
+
+	logged := s.logOf(Options{ToolCallText: true}, withTools())
+
+	s.Contains(logged, "Pressing them now.")
+	s.Contains(logged, "press")
+	s.NotContains(logged, "9071")
+}
+
+func (s *OpenAICompatSuite) TestAToolCallWrittenAsTextThatCannotBeReadIsLoggedWithoutItsText() {
+	s.frames = []string{textFrame("<|tool_call>call:press{digits:<|\"|>9071#}<tool_call|>")}
+
+	logged := s.logOf(Options{ToolCallText: true}, withTools())
+
+	s.Contains(logged, "a tool call written as text could not be read")
+	s.NotContains(logged, "9071")
+}
+
+// logOf is what the provider logs, debug included, while it answers params.
+func (s *OpenAICompatSuite) logOf(options Options, params llm.ResponseParams) string {
 	var logged bytes.Buffer
-	provider := s.provider(Options{Logger: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	options.Logger = slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	s.ask(provider, withTools())
-
-	s.Contains(logged.String(), "raw=lookupabcdef")
+	s.ask(s.provider(options), params)
+	return logged.String()
 }
 
 func (s *OpenAICompatSuite) TestTheStreamIsKeptForTheLogOnlyWhenDebugIsOn() {
