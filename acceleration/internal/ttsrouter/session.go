@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -44,23 +45,26 @@ type Session struct {
 	stopped   chan struct{}
 
 	mu sync.Mutex
-	// inFlight tracks utterances that have not been settled into a stat row yet.
-	inFlight map[string]*utterance
 	// sentences is what was sent under each id and not settled yet, oldest first. Text for an
 	// id joins its last sentence until that has ended; after, or once it settled, it is a
 	// sentence of its own. Each completion for the id settles the oldest.
 	sentences map[string][]*pending
-	// finished is the most recent utterances settled, oldest first in finishedOrder. A
-	// completion for one with nothing sent under it since, that has not started again, is a
-	// repeat and records nothing. Only the last finishedKept are kept.
-	finished      map[string]struct{}
-	finishedOrder []string
+	// voiced is what the session knows of each id the voice was given, by that id, and current is
+	// the one that text for a caller's id goes to the voice under, by the caller's id.
+	voiced  map[string]*voiced
+	current map[string]*voiced
+	// finished is the ids in voiced with no sentence left, oldest first. Only the last finishedKept
+	// are kept.
+	finished []*voiced
+	// interrupts counts the barge-ins, so a Synthesize call still in reserve() when one comes aborts
+	// before it sends its text to the provider.
+	interrupts int
 
 	closeOnce sync.Once
 }
 
-// finishedKept is how many settled utterances a session remembers. Late text belongs to the
-// last few, well inside it.
+// finishedKept is how many settled ids of the voice a session remembers. A late completion belongs
+// to the last few, well inside it.
 const finishedKept = 256
 
 // miscounted is the provider and model names whose adapter was seen counting characters other
@@ -78,6 +82,8 @@ type pending struct {
 	characters int64
 	// asked is characters and the text that is still being reserved, which is what is held.
 	asked int64
+	// taking counts the texts on their way to the provider.
+	taking int
 	// reserved is the usage id its characters are held under, which its row is recorded under.
 	reserved uuid.UUID
 	// ended is set once no more text joins it, which is what the voice does with that text.
@@ -85,12 +91,28 @@ type pending struct {
 	// so its final text ends it. A streaming voice completes once for the utterance and speaks
 	// text sent after the final text in it, so only a barge-in ends it before it settles.
 	ended bool
-	// interrupted is set by Interrupt so a Synthesize call still in reserve() aborts before
-	// sending audio to the provider.
-	interrupted bool
 	// abandoned is set once it has the timing line of a sentence that ended with no
 	// completion, so it never has a second.
 	abandoned bool
+}
+
+// voiced is one id that the voice was given, for a caller's id. A streaming voice gets a new id for
+// the sentence after one it finished, so a late completion of the first is not taken for the second.
+type voiced struct {
+	// id is the caller's id and voiceID is the voice's. They are the same until the caller uses its
+	// id again, and always for a voice that takes each sentence as its own request.
+	id, voiceID string
+	// inFlight is the utterance the voice started and has not completed, nil when there is none.
+	inFlight *utterance
+	// final is set when the last text handed to the voice ended the sentence. Text after any other
+	// has to reach the voice under the same id, which may still hold the text before it.
+	final bool
+	// settled is set once the voice completed the id, and cut when it was interrupted that time. The
+	// id is then kept, since a voice may drop late text for an id that was cut.
+	settled, cut bool
+	// free is set when the last sentence settled was not charged. Text the voice said later in an
+	// utterance of its own is then charged by what the voice counted, since no row has it.
+	free bool
 }
 
 // utterance is what the session remembers about one synthesis until it completes.
@@ -131,9 +153,9 @@ func newSession(
 		events:    make(chan tts.Event, 64),
 		forwarded: make(chan struct{}),
 		stopped:   make(chan struct{}),
-		inFlight:  map[string]*utterance{},
 		sentences: map[string][]*pending{},
-		finished:  map[string]struct{}{},
+		voiced:    map[string]*voiced{},
+		current:   map[string]*voiced{},
 	}
 	goroutine.Go(ctx, session.forward)
 	return session
@@ -169,6 +191,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 	}
 	characters := int64(utf8.RuneCountInString(request.Text))
 	s.mu.Lock()
+	voice, interrupts := s.voiceFor(request.ID), s.interrupts
 	queue := s.sentences[request.ID]
 	speaking := len(queue) > 0 && !queue[len(queue)-1].ended
 	var current *pending
@@ -193,13 +216,15 @@ func (s *Session) Synthesize(request tts.Request) error {
 	unpaid := err != nil
 	s.mu.Lock()
 	settled := !slices.Contains(s.sentences[request.ID], current)
-	if err == nil && current.interrupted {
+	if err == nil && interrupts != s.interrupts {
 		err = ErrInterrupted
 	}
 	handed := err == nil && !settled
 	if handed {
 		// Counted before it is sent, so a completion that comes straight back finds it.
 		current.characters += characters
+		current.taking++
+		voice.final = request.Final
 	}
 	s.mu.Unlock()
 	if err == nil && settled {
@@ -208,8 +233,13 @@ func (s *Session) Synthesize(request tts.Request) error {
 		s.recorder.Release(reserved)
 		return s.Synthesize(request)
 	}
+	id := request.ID
+	request.ID = voice.voiceID
 	if err == nil {
-		err = s.provider.Synthesize(request)
+		err = s.callersError(s.provider.Synthesize(request))
+		s.mu.Lock()
+		current.taking--
+		s.mu.Unlock()
 	}
 	if err != nil {
 		// Refused or interrupted before send: what is held goes back to what was.
@@ -217,15 +247,19 @@ func (s *Session) Synthesize(request tts.Request) error {
 		current.asked -= characters
 		if handed {
 			current.characters -= characters
+			voice.final = false
 		}
 		left := current.asked
 		// Its last text refused for money, what was sent of it is still to be spoken.
 		finish := unpaid && left > 0 && request.Final
-		if !current.interrupted {
+		if interrupts == s.interrupts {
 			current.ended = finish && !s.provider.Streaming()
 		}
 		if !speaking || left <= 0 {
-			s.forget(request.ID, current)
+			s.forget(id, current)
+		}
+		if finish {
+			voice.final = true
 		}
 		s.mu.Unlock()
 		switch {
@@ -235,7 +269,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		default:
 			_ = s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: left}, routing.ReserveTTL)
 			s.mu.Lock()
-			settled = !slices.Contains(s.sentences[request.ID], current)
+			settled = !slices.Contains(s.sentences[id], current)
 			s.mu.Unlock()
 			if settled {
 				// Its sentence settled meanwhile, so no row settles this hold.
@@ -244,10 +278,10 @@ func (s *Session) Synthesize(request tts.Request) error {
 		}
 		if finish {
 			request.Text = ""
-			if failed := s.provider.Synthesize(request); failed != nil {
+			if failed := s.callersError(s.provider.Synthesize(request)); failed != nil {
 				// Not told it was over, it is still the caller's to end.
 				s.mu.Lock()
-				current.ended = false
+				current.ended, voice.final = false, false
 				s.mu.Unlock()
 				err = errors.Join(err, failed)
 			}
@@ -276,10 +310,122 @@ func (s *Session) forget(id string, refused *pending) {
 	queue := slices.DeleteFunc(s.sentences[id], func(queued *pending) bool { return queued == refused })
 	if len(queue) == 0 {
 		delete(s.sentences, id)
+		s.finish(s.current[id])
 		return
 	}
 	s.sentences[id] = queue
 }
+
+// voiceFor is the id that text for the caller's id goes to the voice under. It is a new one after a
+// sentence that a streaming voice was told the end of and finished. The caller holds mu.
+func (s *Session) voiceFor(id string) *voiced {
+	voice := s.current[id]
+	switch {
+	case voice == nil:
+		voice = s.voice(id)
+	case s.provider.Streaming() && len(s.sentences[id]) == 0 && voice.settled && voice.final && !voice.cut:
+		voice = &voiced{id: id, voiceID: tts.NewSynthesisID()}
+		s.voiced[voice.voiceID] = voice
+	}
+	s.current[id] = voice
+	s.finished = slices.DeleteFunc(s.finished, func(finished *voiced) bool { return finished == voice })
+	return voice
+}
+
+// voice is what the session knows of an id the voice names. One it was never given is the caller's
+// too. The caller holds mu.
+func (s *Session) voice(voiceID string) *voiced {
+	voice := s.voiced[voiceID]
+	if voice == nil {
+		voice = &voiced{id: voiceID, voiceID: voiceID}
+		s.voiced[voiceID] = voice
+		s.finish(voice)
+	}
+	return voice
+}
+
+// finish keeps an id with no sentence left for a late completion, and forgets the oldest such id
+// when there are too many. The caller holds mu.
+func (s *Session) finish(voice *voiced) {
+	if slices.Contains(s.finished, voice) {
+		return
+	}
+	s.finished = append(s.finished, voice)
+	if len(s.finished) <= finishedKept {
+		return
+	}
+	oldest := s.finished[0]
+	s.finished = s.finished[1:]
+	delete(s.voiced, oldest.voiceID)
+	if s.current[oldest.id] == oldest {
+		delete(s.current, oldest.id)
+	}
+}
+
+// callers is the event as the caller has to see it, with the caller's id in place of the voice's.
+func (s *Session) callers(event tts.Event) tts.Event {
+	switch typed := event.(type) {
+	case tts.SynthesisStarted:
+		typed.SynthesisID = s.callersID(typed.SynthesisID)
+		return typed
+	case tts.AudioChunk:
+		typed.SynthesisID = s.callersID(typed.SynthesisID)
+		return typed
+	case tts.WordTimings:
+		typed.SynthesisID = s.callersID(typed.SynthesisID)
+		return typed
+	case tts.SynthesisComplete:
+		typed.SynthesisID = s.callersID(typed.SynthesisID)
+		if typed.Failure != nil {
+			failure := s.callers(*typed.Failure).(tts.Error)
+			typed.Failure = &failure
+		}
+		return typed
+	case tts.Error:
+		typed.SynthesisID = s.callersID(typed.SynthesisID)
+		typed.Err = s.callersError(typed.Err)
+		return typed
+	}
+	return event
+}
+
+func (s *Session) callersID(voiceID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if voice := s.voiced[voiceID]; voice != nil {
+		return voice.id
+	}
+	return voiceID
+}
+
+// callersError is err with the caller's id in its text, since a provider may name the utterance it
+// refuses.
+func (s *Session) callersError(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	s.mu.Lock()
+	for voiceID, voice := range s.voiced {
+		if voice.id != voiceID {
+			text = strings.ReplaceAll(text, voiceID, voice.id)
+		}
+	}
+	s.mu.Unlock()
+	if text == err.Error() {
+		return err
+	}
+	return renamed{error: err, text: text}
+}
+
+// renamed is an error of the voice whose text has the caller's id.
+type renamed struct {
+	error
+	text string
+}
+
+func (r renamed) Error() string { return r.text }
+func (r renamed) Unwrap() error { return r.error }
 
 // Interrupt drops audio in flight so the agent can stop mid-sentence. Every sentence sent
 // so far ends, so text for its id after this is a sentence of its own. The voice completes
@@ -290,18 +436,27 @@ func (s *Session) Interrupt() error {
 	var dropped []uuid.UUID
 	var cut []abandonment
 	s.mu.Lock()
+	s.interrupts++
+	var speaking []*pending
 	for id, queue := range s.sentences {
+		if streaming {
+			for _, sentence := range queue {
+				// Text the voice has not taken yet may be said after this, and more text then joins it.
+				if sentence.taking == 0 {
+					speaking = append(speaking, sentence)
+				}
+			}
+			continue
+		}
 		var kept []*pending
 		for i, sentence := range queue {
-			sentence.interrupted = true
-			if !streaming && !sentence.ended {
+			if !sentence.ended {
 				dropped = append(dropped, sentence.reserved)
 				if abandoned, ok := s.abandon(id, sentence, i == 0); ok {
 					cut = append(cut, abandoned)
 				}
 				continue
 			}
-			sentence.ended = true
 			kept = append(kept, sentence)
 		}
 		if len(kept) == 0 {
@@ -317,7 +472,14 @@ func (s *Session) Interrupt() error {
 	for _, abandoned := range cut {
 		s.logAbandoned(abandoned, "interrupted")
 	}
-	return s.provider.Interrupt()
+	err := s.callersError(s.provider.Interrupt())
+	// Text that comes before the voice was cut may still join what it cuts, so a sentence ends now.
+	s.mu.Lock()
+	for _, sentence := range speaking {
+		sentence.ended = true
+	}
+	s.mu.Unlock()
+	return err
 }
 
 // Events returns the provider's events. The channel closes when the session closes.
@@ -387,6 +549,7 @@ func (s *Session) forward() {
 
 	for event := range s.provider.Events() {
 		s.observe(event)
+		event = s.callers(event)
 		select {
 		case s.events <- event:
 			continue
@@ -406,43 +569,38 @@ func (s *Session) observe(event tts.Event) {
 	switch typed := event.(type) {
 	case tts.SynthesisStarted:
 		s.mu.Lock()
-		s.inFlight[typed.SynthesisID] = &utterance{startedAt: typed.At}
+		s.voice(typed.SynthesisID).inFlight = &utterance{startedAt: typed.At}
 		s.mu.Unlock()
 
 	case tts.AudioChunk:
 		s.mu.Lock()
-		if current := s.inFlight[typed.SynthesisID]; current != nil && current.firstByteAt.IsZero() {
-			current.firstByteAt = time.Now()
+		if voice := s.voiced[typed.SynthesisID]; voice != nil && voice.inFlight != nil && voice.inFlight.firstByteAt.IsZero() {
+			voice.inFlight.firstByteAt = time.Now()
 		}
 		s.mu.Unlock()
 
 	case tts.SynthesisComplete:
 		// One utterance is one unit of billable work, the way one turn is for
 		// speech-to-text. An interrupted one still produced audio and still cost money.
-		settled, repeated := s.settle(typed.SynthesisID)
+		settled, repeated := s.settle(typed)
 		if repeated {
 			return
 		}
-		characters := typed.Characters
-		if settled.sent {
-			characters = settled.characters
-			if characters != typed.Characters {
-				s.warnMiscounted(typed.Characters, characters)
-			}
+		if settled.sent && settled.characters != typed.Characters {
+			s.warnMiscounted(typed.Characters, settled.characters)
 		}
-		// The provider failed and nobody heard a word, so the row has nothing to charge for.
-		billed := characters
-		if failure := typed.Failure; failure != nil && typed.AudioDurationMs == 0 {
+		billed := settled.characters
+		if notCharged(typed) {
 			billed = 0
 			if settled.errorCode == "" {
-				settled.errorCode, settled.errorMessage = errorCode(*failure), errorMessage(*failure)
+				settled.errorCode, settled.errorMessage = errorCode(*typed.Failure), errorMessage(s.callers(*typed.Failure).(tts.Error))
 			}
 		}
 		stat := routing.Stat{
 			Owner:       s.owner,
 			UsageID:     settled.reserved,
 			StartedAt:   settled.startedAt,
-			OperationID: typed.SynthesisID,
+			OperationID: s.callersID(typed.SynthesisID),
 			Purpose:     "speech",
 			DurationMs:  float64(time.Since(settled.startedAt).Microseconds()) / 1000,
 			Usage: routing.Usage{
@@ -456,12 +614,12 @@ func (s *Session) observe(event tts.Event) {
 			ErrorCode: settled.errorCode,
 		}
 		s.recorder.Record(s.config, stat)
-		s.logTiming(stat, characters, settled.errorMessage)
+		s.logTiming(stat, settled.characters, settled.errorMessage)
 
 	case tts.Error:
 		// A failure that names an utterance is settled by that utterance's completion, so
 		// one synthesis is still one row. Anything else is a session-level failure.
-		message := errorMessage(typed)
+		message := errorMessage(s.callers(typed).(tts.Error))
 		if typed.SynthesisID != "" && s.fail(typed.SynthesisID, errorCode(typed), message) {
 			return
 		}
@@ -518,8 +676,8 @@ func (s *Session) abandon(id string, sentence *pending, first bool) (abandonment
 	}
 	sentence.abandoned = true
 	abandoned := abandonment{id: id, characters: sentence.characters}
-	if current, ok := s.inFlight[id]; ok && first {
-		abandoned.utterance, abandoned.started = *current, true
+	if voice := s.current[id]; first && voice != nil && voice.inFlight != nil {
+		abandoned.utterance, abandoned.started = *voice.inFlight, true
 	}
 	return abandoned, true
 }
@@ -584,10 +742,11 @@ func (s *Session) fail(synthesisID, code, message string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	current, ok := s.inFlight[synthesisID]
-	if !ok {
+	voice := s.voiced[synthesisID]
+	if voice == nil || voice.inFlight == nil {
 		return false
 	}
+	current := voice.inFlight
 	// The first failure is the one that explains the utterance.
 	if current.errorCode == "" {
 		current.errorCode, current.errorMessage = code, message
@@ -598,6 +757,7 @@ func (s *Session) fail(synthesisID, code, message string) bool {
 // settled is an utterance taken out of flight, and the characters sent for it.
 type settled struct {
 	utterance
+	// characters is what the row charges for, unless the synthesis is free.
 	characters int64
 	// sent is false for an utterance that never went through Synthesize here, whose
 	// characters only the adapter counted.
@@ -610,44 +770,50 @@ type settled struct {
 // completion cannot bill twice: one for an utterance already settled that has not started
 // again and has nothing sent under it since is reported repeated, and records nothing. An
 // utterance the session never saw start is stamped with now.
-func (s *Session) settle(synthesisID string) (settled, bool) {
+//
+// A streaming voice that was sent text just as it finished says it in one more utterance. The first
+// completion had that text in it, so this one is charged for nothing, unless the first was free.
+func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	current, ok := s.inFlight[synthesisID]
-	queue := s.sentences[synthesisID]
-	if _, known := s.finished[synthesisID]; known && !ok && len(queue) == 0 {
+	voice := s.voice(typed.SynthesisID)
+	var queue []*pending
+	if s.current[voice.id] == voice {
+		queue = s.sentences[voice.id]
+	}
+	streaming := s.provider.Streaming()
+	if voice.settled && voice.inFlight == nil && len(queue) == 0 && !(streaming && voice.free) {
 		return settled{}, true
 	}
-	var characters int64
-	var reserved uuid.UUID
-	sent := len(queue) > 0
-	if sent {
-		characters, reserved = queue[0].characters, queue[0].reserved
+	done := settled{utterance: utterance{startedAt: time.Now()}, characters: typed.Characters, sent: len(queue) > 0}
+	if voice.inFlight != nil {
+		done.utterance = *voice.inFlight
+	}
+	done.startedAt = done.startedAt.UTC()
+	if done.sent {
+		done.characters, done.reserved = queue[0].characters, queue[0].reserved
+		if streaming && voice.free {
+			done.characters = max(done.characters, typed.Characters)
+		}
+		voice.free = notCharged(typed)
 		if len(queue) == 1 {
-			delete(s.sentences, synthesisID)
+			delete(s.sentences, voice.id)
+			s.finish(voice)
 		} else {
-			s.sentences[synthesisID] = queue[1:]
+			s.sentences[voice.id] = queue[1:]
 		}
+	} else if streaming && voice.settled && !voice.free {
+		done.characters = 0
 	}
-	if _, known := s.finished[synthesisID]; !known {
-		s.finished[synthesisID] = struct{}{}
-		s.finishedOrder = append(s.finishedOrder, synthesisID)
-		if len(s.finishedOrder) > finishedKept {
-			delete(s.finished, s.finishedOrder[0])
-			s.finishedOrder = s.finishedOrder[1:]
-		}
-	}
-	if !ok {
-		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved}, false
-	}
-	delete(s.inFlight, synthesisID)
-	return settled{
-		utterance:  utterance{startedAt: current.startedAt.UTC(), errorCode: current.errorCode, errorMessage: current.errorMessage},
-		characters: characters,
-		sent:       sent,
-		reserved:   reserved,
-	}, false
+	voice.inFlight, voice.settled, voice.cut = nil, true, typed.Interrupted
+	return done, false
+}
+
+// notCharged reports a completion the caller does not pay for: the provider failed and nobody
+// heard a word.
+func notCharged(typed tts.SynthesisComplete) bool {
+	return typed.Failure != nil && typed.AudioDurationMs == 0
 }
 
 // warnMiscounted logs, once a process for each provider and model, an adapter counting

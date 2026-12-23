@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
 func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
@@ -16,15 +17,15 @@ func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
 	defer session.Close()
 
 	for i := range finishedKept + 10 {
-		session.settle(fmt.Sprintf("u%d", i))
+		session.settle(tts.SynthesisComplete{SynthesisID: fmt.Sprintf("u%d", i)})
 	}
 
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if len(session.finished) != finishedKept || len(session.finishedOrder) != finishedKept {
+	if len(session.finished) != finishedKept || len(session.voiced) != finishedKept {
 		t.Fatalf("a session kept %d settled utterances, not the last %d", len(session.finished), finishedKept)
 	}
-	if _, kept := session.finished["u0"]; kept {
+	if _, kept := session.voiced["u0"]; kept {
 		t.Fatal("the oldest settled utterance was kept")
 	}
 }
