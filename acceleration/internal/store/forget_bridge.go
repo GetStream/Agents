@@ -49,8 +49,9 @@ func addressForms(address string) []string {
 // person's numbers count as theirs too, so their deliveries go with it.
 //
 // streamApp, when set, keeps to one Stream app of the customer: a Chat user id is the app's,
-// so the same id in another app of the customer is another person. nil is every app, as
-// `router usage forget-user` forgets.
+// so the same id in another app of the customer is another person. A row pinned to no app
+// (stream_app_pk NULL or 0, as a channel line writes its contact map rows) is every app's, so
+// it still counts. nil is every app, as `router usage forget-user` forgets.
 //
 // It runs before the forget unlinks the user's phones and contact map rows.
 func userBridgeOf(ctx context.Context, db bun.IDB, appID string, streamApp *int64, userID string) (userBridge, error) {
@@ -58,7 +59,7 @@ func userBridgeOf(ctx context.Context, db bun.IDB, appID string, streamApp *int6
 		if streamApp == nil {
 			return q
 		}
-		return q.Where("coalesce("+column+", 0) = ?", *streamApp)
+		return q.Where("coalesce("+column+", 0) IN (0, ?)", *streamApp)
 	}
 	var linked []string
 	err := inApp(db.NewSelect().Model((*UserPhone)(nil)).Column("phone").Where("customer_id = ? AND user_id = ?", appID, userID), "stream_app_pk").
@@ -157,7 +158,7 @@ func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 			threads := "SELECT channel_id FROM channel_threads WHERE customer_id = ?"
 			if b.streamApp != nil {
 				return q.Where("member IN (?)", bun.In(b.addresses)).
-					Where("channel_id IN ("+threads+" AND coalesce(stream_app_pk, 0) = ?)", appID, *b.streamApp)
+					Where("channel_id IN ("+threads+" AND coalesce(stream_app_pk, 0) IN (0, ?))", appID, *b.streamApp)
 			}
 			return q.Where("member IN (?)", bun.In(b.addresses)).Where("channel_id IN ("+threads+")", appID)
 		}, &counts.ThreadMembers})
@@ -178,7 +179,7 @@ func (b userBridge) rows(appID string, counts *UserSettings) []bridgeRows {
 	sets = append(sets, bridgeRows{(*BridgeMessage)(nil), func(q bun.QueryBuilder) bun.QueryBuilder {
 		q = q.Where("customer_id = ? AND recipient IN (?)", appID, bun.In(b.addresses))
 		if b.streamApp != nil {
-			q = q.Where("coalesce(stream_app_pk, 0) = ?", *b.streamApp)
+			q = q.Where("coalesce(stream_app_pk, 0) IN (0, ?)", *b.streamApp)
 		}
 		return q
 	}, new(int64)})
