@@ -17,8 +17,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// clientWrite is in the SQL of a credentials write that also sets the grant's client, and
-// separateClientWrite in the SQL of a write that sets only the client, after the credentials.
+// clientWrite matches the SQL of a credentials write that also sets the grant's client.
+// separateClientWrite matches the SQL of a write that sets only the client, after the credentials.
 const (
 	clientWrite         = `"client_registration" = `
 	separateClientWrite = `SET client_registration =`
@@ -28,15 +28,15 @@ const (
 // statement would, until the test ends.
 func (s *AuthorizationsSuite) failQueries(marker string) {
 	s.onQueryRead(marker, func(context.Context) context.Context {
-		// The driver turns a passed deadline into a passed socket deadline, so the statement never runs.
+		// The driver treats an expired context deadline as an expired socket deadline, so the statement does not run.
 		failed, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		cancel()
 		return failed
 	})
 }
 
-// ownSlackAtFake is a Slack built-in at the fake whose app has put its own Slack app, with the
-// fake's client. It returns the connector and the Slack app's id and signing secret.
+// ownSlackAtFake creates a Slack built-in connector on the fake provider and registers the app's own
+// Slack app with the fake's client. It returns the connector name, the Slack app's id and its signing secret.
 func (s *AuthorizationsSuite) ownSlackAtFake() (connector, appID, signingSecret string) {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	connector = s.slackBuiltInAtFake()
@@ -44,9 +44,8 @@ func (s *AuthorizationsSuite) ownSlackAtFake() (connector, appID, signingSecret 
 	return connector, appID, signingSecret
 }
 
-// assertEndedOnlyByTheAppsOwnEvents delivers Slack's tokens_revoked for user in the fake's team on
-// Stream's route first, which must leave connection id connected, and then on the app's own
-// route, which must end its grant.
+// assertEndedOnlyByTheAppsOwnEvents sends Slack's tokens_revoked for user in the fake's team twice.
+// On Stream's route it must leave connection id connected. On the app's own route it must end the grant.
 func (s *AuthorizationsSuite) assertEndedOnlyByTheAppsOwnEvents(connector, appID, signingSecret, id, user string) {
 	status, answer, _ := s.post(connectorEventsPath+connector, s.signedWith(revocation(s.provider.TeamID, user), time.Now(), eventsSecret))
 	s.Require().Equal(http.StatusOK, status, answer)
@@ -58,8 +57,8 @@ func (s *AuthorizationsSuite) assertEndedOnlyByTheAppsOwnEvents(connector, appID
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, "the app's own Slack app issued the grant")
 }
 
-// A consent through the app's own Slack app keeps its client with its credentials, so the
-// grant is the app's on the events routes even when a write of the client alone would fail.
+// A consent through the app's own Slack app stores its client with its credentials. The events
+// routes then treat the grant as the app's, even if a separate write of the client would fail.
 func (s *AuthorizationsSuite) TestAConsentedSlackGrantOfTheAppsOwnClientIsEndedOnlyByThatAppsEvents() {
 	connector, appID, signingSecret := s.ownSlackAtFake()
 	user := s.provider.SwitchAccount()
@@ -90,8 +89,8 @@ func (s *AuthorizationsSuite) TestAnImportedSlackGrantOfTheAppsOwnClientIsEndedO
 	s.assertEndedOnlyByTheAppsOwnEvents(connector, appID, signingSecret, id, user)
 }
 
-// accountOf gives pending connection id the Slack account of user in the fake's team, as an
-// earlier consent would have left it, with no credentials and no client.
+// accountOf gives the pending connection id the Slack account of user in the fake's team, as an
+// earlier consent would have, with no credentials and no client.
 func (s *AuthorizationsSuite) accountOf(id, user string) {
 	credentials, err := pgsealed.New(s.store, s.sealer)
 	s.Require().NoError(err)
@@ -103,8 +102,8 @@ func (s *AuthorizationsSuite) accountOf(id, user string) {
 		}))
 }
 
-// A consent whose credentials write fails stores neither the credentials nor the client, and
-// the browser lands on the failure it gets for any failed write.
+// If the credentials write of a consent fails, neither the credentials nor the client are stored.
+// The browser lands on the same failure as for any failed write.
 func (s *AuthorizationsSuite) TestAConsentWhoseWriteFailsStoresNeitherItsCredentialsNorItsClient() {
 	connector, _, _ := s.ownSlackAtFake()
 	id := s.appConnection(connector)
@@ -118,8 +117,8 @@ func (s *AuthorizationsSuite) TestAConsentWhoseWriteFailsStoresNeitherItsCredent
 	s.assertNoGrantOrClient(id)
 }
 
-// A PUT .../credentials whose write fails stores neither the credentials nor the client, and
-// answers as any failed write does.
+// If the credentials write of a PUT .../credentials fails, neither the credentials nor the client
+// are stored. The answer is the same as for any failed write.
 func (s *AuthorizationsSuite) TestAnImportWhoseWriteFailsStoresNeitherItsCredentialsNorItsClient() {
 	connector, _, _ := s.ownSlackAtFake()
 	id := s.appConnection(connector)
@@ -135,8 +134,8 @@ func (s *AuthorizationsSuite) TestAnImportWhoseWriteFailsStoresNeitherItsCredent
 	s.assertNoGrantOrClient(id)
 }
 
-// assertNoGrantOrClient checks that connection id is still the pending connection POST made,
-// with no client either.
+// assertNoGrantOrClient checks that connection id is still the pending connection that POST created,
+// with no credentials and no client.
 func (s *AuthorizationsSuite) assertNoGrantOrClient(id string) {
 	s.onQueryRead("", nil)
 	s.assertNothingStored(id)
@@ -149,7 +148,7 @@ func (s *AuthorizationsSuite) assertNoGrantOrClient(id string) {
 // A refresh stores new tokens of the same grant, so the client recorded at the consent stays as
 // it was, its time included.
 func (s *AuthorizationsSuite) TestARefreshKeepsTheRecordedClient() {
-	// A margin longer than CommaScopes' 12-hour access token, so the resolve below refreshes.
+	// The margin is longer than the 12-hour access token of CommaScopes, so the resolve below refreshes.
 	connector := s.withFakeClient(s.connectorRegistering("customer", "refresh:\n  margin: 24h\n"))
 	id := s.appConnection(connector)
 	s.connect(id)
@@ -185,8 +184,8 @@ func (s *AuthorizationsSuite) TestAReconnectThroughAnotherClientIDRecordsTheNewI
 	s.Equal(s.provider.ClientID, connection.Client.ClientID)
 }
 
-// A bearer token names no OAuth client, so saving one leaves the client an earlier grant recorded
-// as it was, its time included.
+// A bearer token names no OAuth client. Saving a bearer token leaves the client of an earlier grant
+// as it was, with its time.
 func (s *ConnectionToolsSuite) TestABearerTokenLeavesTheRecordedClient() {
 	id := s.connected(bearer.Name)
 	ctx := context.Background()

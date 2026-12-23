@@ -208,10 +208,9 @@ func (s *AuthorizationsSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesIts
 	s.Equal(store.AuditReasonDeleted, events[0].Reason)
 }
 
-// A detached write gives up at auditWriteTimeout when the pool has no free connection
-// (AI-2163): database/sql waits for one without a limit. The test holds every connection of
-// the suite's pool, runs the three detached writes at once and reads, per write, how long it
-// took to return.
+// A detached write gives up after auditWriteTimeout when the pool has no free connection, because
+// database/sql waits for a connection without a limit. The test holds every connection of the
+// suite's pool, runs the three detached writes at once and reads how long each took to return.
 func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 	ctx := context.Background()
 	var held []*sql.Conn

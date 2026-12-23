@@ -544,7 +544,7 @@ func (s *RouterSuite) ownSlackApp() (appID, signingSecret string) {
 	return s.ownSlackAppOf("slack", ownSlackClient, "client-secret")
 }
 
-// ownSlackAppOf is ownSlackApp for connector, with the client clientID and its secret.
+// ownSlackAppOf does what ownSlackApp does, for connector, with the OAuth client clientID and its secret.
 func (s *RouterSuite) ownSlackAppOf(connector, clientID, clientSecret string) (appID, signingSecret string) {
 	appID = "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
 	signingSecret = "synthetic-own-app-signing-" + s.utils.uuid()

@@ -118,7 +118,7 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	// request reaches Slack: a consent that cannot start never creates an app.
 	s.slackApps, err = slackapps.New(slackapps.Config{HTTP: s.provider.Client()})
 	s.Require().NoError(err)
-	// hmac_header verifies the events of a Slack connector at the fake, on Stream's route and the app's own.
+	// hmac_header verifies Slack connector events at the fake provider, on Stream's route and on the app's own route.
 	verifier := hmacheader.New()
 	s.connectors = core.Registry{
 		Schemes: map[string]core.Scheme{oauth2code.Name: scheme},

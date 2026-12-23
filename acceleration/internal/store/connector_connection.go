@@ -800,8 +800,8 @@ var credentialColumns = []string{
 	"updated_at",
 }
 
-// clientColumns are the client a grant was issued to (ConnectorConnectionClient). A credentials write
-// sets them only when the locked callback changed the client, so a refresh leaves them as they are.
+// clientColumns hold the OAuth client a grant was issued to (ConnectorConnectionClient). A credentials
+// write sets them only when the locked callback changed the client, so a refresh leaves them as they are.
 var clientColumns = []string{"client_registration", "client_id", "client_updated_at"}
 
 // UpdateAtRevision writes new stored credentials, already sealed for
