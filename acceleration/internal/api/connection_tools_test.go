@@ -615,7 +615,7 @@ func (s *ConnectionToolsSuite) TestANewTokenForARefusedOneBeginsANewGrant() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, "not-a-token-the-fake-issued"), nil))
 	before := s.connectedAt(id)
 	s.Require().NotNil(before, "the first write began a grant")
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, map[string]string{"echo": "pinned"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, atDigests(map[string]string{"echo": "pinned"}))
 	s.Require().NoError(err)
 	s.Require().Equal(validationNeedsReauthorization, string(s.validate(id).Status))
 
@@ -790,7 +790,7 @@ func (s *ConnectionToolsSuite) TestSavingAStaticTokenAgainMovesItOffABrokenRevis
 	id := s.connectionTo(connector)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	before := s.connectedAt(id)
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, map[string]string{"echo": "pinned-on-revision-1"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, atDigests(map[string]string{"echo": "pinned-on-revision-1"}))
 	s.Require().NoError(err)
 	s.builtin(bearer.Name, 2, brokenFirst)
 
@@ -821,7 +821,7 @@ func (s *ConnectionToolsSuite) TestSavingAStaticTokenAgainMovesItOffABrokenRevis
 func (s *ConnectionToolsSuite) TestRotatingAStaticTokenOnTheLatestRevisionKeepsItsGrant() {
 	id := s.connected(bearer.Name)
 	before := s.connectedAt(id)
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, map[string]string{"echo": "pinned"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, before, atDigests(map[string]string{"echo": "pinned"}))
 	s.Require().NoError(err)
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
@@ -1574,7 +1574,7 @@ func (s *ConnectionToolsSuite) TestEveryPinIsCheckedNotOnlyTheToolsTheBodyNames(
 func (s *ConnectionToolsSuite) TestAPinOfAnEarlierGrantIsNotAChange() {
 	id := s.connected(bearer.Name)
 	earlier := s.connectedAt(id).Add(-time.Hour)
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, &earlier, map[string]string{"echo": "pinned-for-the-old-grant"})
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, &earlier, atDigests(map[string]string{"echo": "pinned-for-the-old-grant"}))
 	s.Require().NoError(err)
 
 	validation := s.validate(id)
@@ -1691,8 +1691,17 @@ func (s *ConnectionToolsSuite) builtInConnected() string {
 
 // pin pins the connection's tools at digests for its current grant, as a session does.
 func (s *ConnectionToolsSuite) pin(id string, digests map[string]string) {
-	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), digests)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), atDigests(digests))
 	s.Require().NoError(err)
+}
+
+// atDigests is a pin of each tool at its digest, with no description or input schema.
+func atDigests(digests map[string]string) map[string]store.PinnedDefinition {
+	tools := make(map[string]store.PinnedDefinition, len(digests))
+	for name, digest := range digests {
+		tools[name] = store.PinnedDefinition{SchemaDigest: digest}
+	}
+	return tools
 }
 
 // listedDigests is the schema digest of each tool the connection's last validate listed.
