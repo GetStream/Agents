@@ -280,7 +280,7 @@ func (t *Thinker) Model() string                  { return "stub-thinker" }
 func (t *Thinker) Capabilities() llm.Capabilities { return llm.Capabilities{} }
 func (t *Thinker) Close() error                   { return nil }
 
-// Pictures is a user turn of three pictures: one sent at low detail and one a frame of a video.
+// Pictures is a user turn of three pictures: one plain, one sent at low detail and one that is a video frame.
 func Pictures() llm.Message {
 	jpeg := []byte{0xff, 0xd8, 0xff}
 	return llm.Message{Role: llm.User, Parts: []llm.ContentPart{

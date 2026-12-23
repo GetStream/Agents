@@ -54,7 +54,7 @@ func Compose(params ResponseParams) Composition {
 	return ComposeWith(params, roughImageTokens)
 }
 
-// ComposeWith is Compose with each image and video frame counted at what tokensFor says it costs.
+// ComposeWith is Compose, but the function you pass sets how many tokens each image or video frame counts for.
 func ComposeWith(params ResponseParams, tokensFor func(ImagePart) int64) Composition {
 	composed := Composition{Instructions: textTokens(params.Instructions)}
 	for _, tool := range params.Tools {

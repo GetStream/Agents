@@ -162,7 +162,7 @@ type LLM struct {
 	*openaicompat.LLM
 }
 
-// maxImageTokens is what one image costs at ultra_high, the highest media resolution of Gemini 3 and 4:
+// maxImageTokens is what one image costs at ultra_high, Google's highest media resolution, on Gemini 3 and 4:
 // https://aistudio.google.com/docs/media-resolution
 const maxImageTokens = 2_240
 
