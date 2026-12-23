@@ -478,13 +478,15 @@ func (s *PolicySuite) TestRedisDownRefusesOnceThisRoutersHoldsSpendThePaidCredit
 	s.read(enforcer.Enforcer, s.org)
 	proxy.stop()
 
-	s.NoError(enforcer.Reserve(s.owner(), newID(), 10_000, time.Minute), "the paid part is admitted from memory")
+	lease := newID()
+	s.NoError(enforcer.Reserve(s.owner(), lease, 10_000, time.Minute), "the paid part is admitted from memory")
 	var refused error
 	s.eventually(func() bool {
-		refused = enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute)
+		refused = enforcer.Reserve(s.owner(), lease, 10_000, time.Minute)
 		return refused != nil
-	}, 3*time.Second, 5*time.Millisecond, "the hold spent the paid credit, so the trial credit is not trusted from memory")
+	}, 3*time.Second, 5*time.Millisecond, "a renewal of the hold that spent the paid credit is not trusted from memory")
 	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.ErrorIs(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), ErrSpendCheckUnavailable, "nor is new work")
 }
 
 func (s *PolicySuite) TestRedisDownRefusesAnOrganizationNotReadYetAtFlushMaxLag() {
@@ -494,7 +496,7 @@ func (s *PolicySuite) TestRedisDownRefusesAnOrganizationNotReadYetAtFlushMaxLag(
 		settings.FlushMaxLag, settings.FundedFlushMaxLag = 100*time.Millisecond, time.Minute
 	})
 	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
-	enforcer.front.down.Store(true)
+	enforcer.front.standingsDown.Store(true)
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	proxy.stop()
 

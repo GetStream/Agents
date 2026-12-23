@@ -340,7 +340,11 @@ func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 		}
 	}
 	var grants []int64
-	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, &grants)
+	var renewed int64
+	if previous != nil && previousIn == acct && previous.balance {
+		renewed = previous.micros
+	}
+	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, renewed, &grants)
 	if spend == errUnshared && billed(organization) && !acct.read.IsZero() && !acct.standing.Funded {
 		// The shared Redis cannot hold this organization's reservation either.
 		spend = errUnheld

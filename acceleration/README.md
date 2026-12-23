@@ -944,7 +944,8 @@ the usage service acked its row, by when every router's reads count it, and noth
 router ever writes a total. Once a change has waited 10 s unwritten, work that costs money is
 refused with 503 `spend_check_unavailable` and `Retry-After: 5` until a write lands; free work
 is still served. A reservation of an organization with no paid credit (only trial credit ever
-granted) is refused at once while Redis is down, as above. An organization with paid credit left
+granted) is refused at once while Redis is down, as above, once its standing has been read; one
+not read yet is admitted from memory until a change has waited 10 s. An organization with paid credit left
 (its balance, less every hold, is above the trial credit it was granted) is still admitted from
 memory until a change has waited `FundedFlushMaxLag` (5 minutes by default). An organization
 whose paid credit is spent is refused after 10 s. A short Redis outage then does not stop the
