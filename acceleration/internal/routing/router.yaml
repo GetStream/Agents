@@ -3865,6 +3865,30 @@ llm:
         trains_on_data: "no"
         retention: 30d
 
+    # Claude Opus 5.6, released 21 December 2026: Anthropic's pick for most work, at Opus
+    # 5.5's price. It has no Artificial Analysis numbers here yet. The provider sends no
+    # effort, so it thinks at the medium effort it defaults to. Thinking is adaptive and
+    # cannot be switched off, and it counts against max_output_tokens. Forced tool use is a
+    # 400 on this model, so the provider refuses tool_choice required before it goes out.
+    #
+    # Cache reads are 5% of input, and five-minute cache writes 125%, flat across the 1M
+    # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
+    - provider: anthropic
+      model: claude-opus-5-6
+      description: "Anthropic's Opus 5.6, their pick for most work, at Opus 5.5's price. Reads images."
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      # Anthropic's Commercial Terms say they "may not train models on Customer Content",
+      # and API inputs and outputs are deleted "within 30 days of receipt or generation".
+      # Opus 5.6 requires 30-day retention unless the organization is eligible for zero data
+      # retention with it; nothing in this deployment says we are.
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
     # Claude Fable 5.2, released 9 November 2026: Anthropic's tier above Opus, for long
     # agentic work and the hardest reasoning, and first on the Artificial Analysis
     # Intelligence Index at 65 - at max effort, where its first answer token takes over three
@@ -3916,6 +3940,28 @@ llm:
       # and API inputs and outputs are deleted "within 30 days of receipt or generation".
       # Sonnet 5.5 is not one of the Covered Models that require 30-day retention, so a zero
       # retention agreement would make this none; nothing in this deployment says we have one.
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    # Claude Sonnet 5.6, released 21 December 2026, at Sonnet 5.5's price. It has no
+    # Artificial Analysis numbers here yet. The provider sends no effort, so it thinks at the
+    # medium effort it defaults to, one level below Sonnet 5.5's high. Thinking is adaptive
+    # and cannot be switched off, and it counts against max_output_tokens. Forced tool use is
+    # a 400 on this model, so the provider refuses tool_choice required before it goes out.
+    #
+    # Cache reads are 5% of input, and five-minute cache writes 125%, flat across the 1M
+    # context (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22).
+    - provider: anthropic
+      model: claude-sonnet-5-6
+      description: "Anthropic's Sonnet 5.6, faster than Opus 5.6 at half the price. Reads images."
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      # Anthropic's Commercial Terms say they "may not train models on Customer Content",
+      # and API inputs and outputs are deleted "within 30 days of receipt or generation".
       data_policy:
         trains_on_data: "no"
         retention: 30d
@@ -4642,7 +4688,7 @@ llm:
         trains_on_data: "no"
         retention: none
 
-    # EU regional LLM instances (OpenAI EU, Vertex AI europe-west4 for Gemini & Claude, xAI EU, Mistral EU).
+    # EU regional LLM instances (OpenAI EU, Vertex AI europe-west4 for Gemini, xAI EU, Mistral EU).
     - provider: openai
       model: gpt-5.6-luna
       region: eu
@@ -4728,65 +4774,6 @@ llm:
       realtime: true
       tier: high-quality
       input_modalities: [image]
-
-    - provider: anthropic
-      model: claude-opus-5-5
-      region: eu
-      endpoint: https://europe-west4-aiplatform.googleapis.com
-      description: "Anthropic's Opus 5.5, top of the Artificial Analysis Intelligence Index. Reads images, and costs less than Sol."
-      benchmark: { intelligence_index: 51, output_tokens_per_second: 80 }
-      context_window: 1000000
-      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
-      realtime: true
-      tier: high-quality
-      input_modalities: [image]
-      data_policy:
-        trains_on_data: "no"
-        retention: 30d
-
-    - provider: anthropic
-      model: claude-fable-5-2
-      region: eu
-      endpoint: https://europe-west4-aiplatform.googleapis.com
-      description: "Anthropic's Fable 5.2, top of the Artificial Analysis Intelligence Index. Reads images. Twice Opus 5.5's price, and slow to start."
-      benchmark: { intelligence_index: 62, output_tokens_per_second: 108 }
-      context_window: 1000000
-      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
-      realtime: true
-      tier: high-quality
-      input_modalities: [image]
-      data_policy:
-        trains_on_data: "no"
-        retention: 30d
-
-    - provider: anthropic
-      model: claude-sonnet-5-5
-      region: eu
-      endpoint: https://europe-west4-aiplatform.googleapis.com
-      description: "Anthropic's Sonnet 5.5, faster than Opus 5.5 at half the price. Reads images."
-      benchmark: { intelligence_index: 47, output_tokens_per_second: 107 }
-      context_window: 1000000
-      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
-      realtime: true
-      tier: high-quality
-      input_modalities: [image]
-      data_policy:
-        trains_on_data: "no"
-        retention: 30d
-
-    - provider: anthropic
-      model: claude-haiku-5-5
-      region: eu
-      endpoint: https://europe-west4-aiplatform.googleapis.com
-      description: "Anthropic's Haiku 5.5, their fastest and cheapest model. Reads images, and thinks before it answers."
-      context_window: 1000000
-      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
-      realtime: true
-      tier: low-latency
-      input_modalities: [image]
-      data_policy:
-        trains_on_data: "no"
-        retention: 30d
 
     - provider: xai
       model: grok-4.7
@@ -4958,12 +4945,18 @@ llm:
         trains_on_data: "no"
         retention: unspecified
 
+    # Mistral Large 4 and Small 4, which the -latest names stand for. Both are served from
+    # api.eu.mistral.ai, Mistral's EU endpoint, since the global api.mistral.ai commits to no
+    # inference location. It costs 10% more than the list prices per 1M tokens: $0.70 in,
+    # $0.07 cached and $2.10 out for Large, $0.15 in and $0.60 out for Small, which lists no
+    # cached rate (docs.mistral.ai/inference/pricing and
+    # docs.mistral.ai/inference/regional-inference, read 2026-12-23).
     - provider: mistral
       model: mistral-large-latest
       region: eu
-      endpoint: https://api.mistral.ai/v1
+      endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral's flagship EU-hosted model. Reads images, and keeps inference in the EU."
-      context_window: 128000
+      context_window: 1048576
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: high-quality
@@ -4975,9 +4968,9 @@ llm:
     - provider: mistral
       model: mistral-small-latest
       region: eu
-      endpoint: https://api.mistral.ai/v1
+      endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral's fast EU-hosted model for low-latency turns. Reads images."
-      context_window: 128000
+      context_window: 262144
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true
       tier: low-latency
@@ -5003,6 +4996,26 @@ llm:
       region: eu
       endpoint: https://api.eu.mistral.ai/v1
       description: "Mistral 5 Flash, in preview: fast and cheap, reads images and always thinks first. Mistral may train on what it is sent."
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      explicit_only: true
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    # Mistral 5 Nano, the smaller of the same preview: open weights with about 7B of 95B
+    # parameters active. It thinks as Flash does and comes on Flash's terms, so it is served
+    # from the EU endpoint and reached only by name too. The EU endpoint costs 10% more than
+    # the list price of $0.105 in, $0.0125 cached and $0.30 out per 1M tokens
+    # (docs.mistral.ai/inference/pricing, read 2026-12-23).
+    - provider: mistral
+      model: mistral-5-nano
+      region: eu
+      endpoint: https://api.eu.mistral.ai/v1
+      description: "Mistral 5 Nano, in preview: the cheapest Mistral model here, reads images and always thinks first. Mistral may train on what it is sent."
       context_window: 1048576
       languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
       realtime: true

@@ -195,7 +195,8 @@ type Options struct {
 	OnToolStarted func(ToolStarted)
 	// OnHeard is told of each Heard before it is sent, on the goroutine that heard the
 	// words, so its owner knows of them before the turn answering them runs, however far
-	// behind it reads Events. It must return at once.
+	// behind it reads Events. It may block for up to a second (the session holds a reply while
+	// it reads who picked up a placed call), but it must wait on nothing else.
 	OnHeard func(Heard)
 	// ToolPolicy is what the tool named asks of the agent (its connector binding's policy).
 	// Nil, or the zero ToolPolicy for a tool, is how every tool has always run.
@@ -378,6 +379,9 @@ type Agent struct {
 	// toolHolds are the calls still running that an interruption answers with
 	// stillRunning rather than cancels, by call.
 	toolHolds map[string]*toolHold
+	// transfers holds the conversation's transfer limits, so Continue takes them over from the
+	// previous agent before Join.
+	transfers *transferLimits
 	// skillFiles are the files of each skill a written conversation loaded, by skill, and
 	// writtenFiles the ones already put in the sandbox, so run_code writes a skill's
 	// scripts once and again only when the skill has changed, or the sandbox has: they were
@@ -431,8 +435,10 @@ type Agent struct {
 	// searched is set once a search answered in this call, the agent's own or its subagent's.
 	searched atomic.Bool
 	// recalled is what the agent already knew on joining, rendered as notes that follow
-	// the operator's instructions on every turn.
+	// the operator's instructions on every turn. notes are the memories it was rendered from,
+	// less those forget_memories deleted since.
 	recalled string
+	notes    []memory.Memory
 	// voicePrompt is what the voice asked to have said about it, appended to the
 	// instructions so the model writes lines the voice can actually perform.
 	voicePrompt string
@@ -474,7 +480,7 @@ type Agent struct {
 	// transcribers are the last transcription session opened for each participant, kept once
 	// it is out of use.
 	transcribers map[string]*sttrouter.Session
-	// unheardCallers are the participants on the call whose transcriber is refused for money.
+	// unheardCallers are the participants on the call whose transcriber failed to open.
 	unheardCallers map[string]unheardCaller
 	// departed are the participants who have left and not come back. Their audio and
 	// their departure arrive on separate channels, so a frame can come after the leave,
@@ -491,6 +497,9 @@ type Agent struct {
 	sessionsOf map[string]map[string]bool
 	// now is the clock departedGrace is measured on and the clock line is read from.
 	now func() time.Time
+	// afterOpen runs after an open of a transcriber returns, just before the agent records its
+	// failure or keeps the session. Tests hold it there to move the session to another stt.
+	afterOpen func()
 	// hearings tally what each participant has been heard to say, kept for the whole call
 	// so a line at its end covers those who left.
 	hearings map[string]*hearing
@@ -884,6 +893,7 @@ func New(options Options) (*Agent, error) {
 		departed:         map[string]time.Time{},
 		sessionsOf:       map[string]map[string]bool{},
 		now:              time.Now,
+		afterOpen:        func() {},
 		hearings:         map[string]*hearing{},
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
@@ -898,6 +908,7 @@ func New(options Options) (*Agent, error) {
 		speculations:     map[string]*speculation{},
 		cadence:          settling,
 		duplex:           listening,
+		transfers:        &transferLimits{},
 	}
 
 	// Turns are keyed by agent id and decisions by call id, so an agent missing either is
@@ -1018,7 +1029,11 @@ func (a *Agent) Join(ctx context.Context) error {
 	// first turn is already answered in the light of it rather than the second. A native
 	// model takes it in the instructions its session opens with.
 	if a.memory != nil {
-		a.recalled = memory.Prompt(a.memory.Recall(a.ctx, a.options.RecallLimit))
+		notes := a.memory.Recall(a.ctx, a.options.RecallLimit)
+		a.mu.Lock()
+		a.notes = notes
+		a.mu.Unlock()
+		a.renderNotes()
 	}
 
 	a.mu.Lock()
@@ -1497,13 +1512,10 @@ func (a *Agent) sayFor(text, purpose string) error {
 	// that need a user turn first refuse a conversation that opens on the assistant's.
 	said := llm.Message{Role: llm.Assistant, Content: text}
 	opening := len(a.history) == 0
-	switch {
-	case opening:
+	if opening {
 		a.opened = text
-	case callsOpen(a.history):
-		a.lateResults = append(a.lateResults, said)
-	default:
-		a.history = append(a.history, said)
+	} else {
+		a.keepLineLocked(said)
 	}
 	a.mu.Unlock()
 	a.turns.started(turnID, kindSay)
@@ -1848,11 +1860,17 @@ func (a *Agent) consumeEdge() {
 			a.hear(inbound)
 			continue
 		}
-		listener, err := a.listen(inbound.Participant)
+		// The leave count is read before listen, so a leave that comes while this frame is on its
+		// way keeps the frame off the audio floor.
+		leaves := a.audioFloor.leaves(inbound.Participant.ID)
+		listener, target, err := a.listen(inbound.Participant)
 		if errors.Is(err, errDeparted) || errors.Is(err, errUnheard) {
 			continue
 		}
-		a.audioFloor.heard(inbound)
+		a.audioFloor.heard(inbound, leaves)
+		if errors.Is(err, errRetrying) {
+			continue
+		}
 		opened := err == nil
 		if opened {
 			err = listener.ProcessAudio(inbound.Audio, inbound.Participant)
@@ -1861,8 +1879,8 @@ func (a *Agent) consumeEdge() {
 			continue
 		}
 		report, over := true, true
-		if !opened && refusedMoney(err) {
-			report, over = a.refusedToHear(inbound.Participant.ID, err)
+		if !opened {
+			report, over = a.refusedToHear(inbound.Participant.ID, target, err)
 		}
 		if report {
 			a.fail(err, "stt")
@@ -1879,36 +1897,53 @@ func (a *Agent) consumeEdge() {
 	}
 }
 
-// listenRetry is how often a transcriber refused for money is asked for again.
+// listenRetry is how often a transcriber that failed to open is asked for again.
 const listenRetry = time.Second
 
-// unheardCaller is a participant whose transcriber is refused for money: the first of the
-// refusals in a row and the last, its own lease's included when it ended refused. Refused for
-// routing.LeaseRenew, the participant is not heard, as when two renewals of a lease in a row are
-// refused. One not asked for in two renewals is no longer the same run.
+// unheardCaller records a participant whose transcriber failed to open. A refusal for money and
+// any other failure each have their own run, so one kind of failure never starts, restarts or
+// ends a run of the other.
 type unheardCaller struct {
+	money, other failureRun
+}
+
+// failureRun records when a run of failures began (`since`) and when it last failed (`last`). Two
+// failures belong to one run when they are less than two lease renewals (`routing.LeaseRenew`)
+// apart. A lease that ended refused for money (`keepRefusals`) counts as part of the run.
+type failureRun struct {
 	since, last time.Time
-	// reported is set once a refusal to open one was reported.
+	// reported is true once the first failure of the run has been reported.
 	reported bool
 }
 
-// refusedToHear counts a participant's transcriber refused for money as it opens. report is
-// whether it is the first time in the run one was, and over whether the run has lasted too long.
-func (a *Agent) refusedToHear(participantID string, err error) (report, over bool) {
+// refusedToHear records a failure to open the participant's transcriber for target. report is
+// true for the first failure of a run. over is true when the organization is suspended or the run
+// has lasted `routing.LeaseRenew`.
+func (a *Agent) refusedToHear(participantID, target string, err error) (report, over bool) {
+	a.afterOpen()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, gone := a.departed[participantID]; gone {
 		return false, false
 	}
-	now := a.now()
-	caller, refused := a.unheardCallers[participantID]
-	if !refused || now.Sub(caller.last) > 2*routing.LeaseRenew {
-		caller = unheardCaller{since: now}
+	// A move to another stt cleared the runs since this open began: the failure is the old
+	// target's, so it neither starts a run nor is reported.
+	if a.options.STTTarget != target {
+		return false, false
 	}
-	report = !caller.reported
-	caller.last, caller.reported = now, true
+	now := a.now()
+	caller := a.unheardCallers[participantID]
+	run := &caller.other
+	if refusedMoney(err) {
+		run = &caller.money
+	}
+	if now.Sub(run.last) > 2*routing.LeaseRenew {
+		*run = failureRun{since: now}
+	}
+	report = !run.reported
+	run.last, run.reported = now, true
 	a.unheardCallers[participantID] = caller
-	return report, errors.Is(err, policy.ErrSuspended) || now.Sub(caller.since) >= routing.LeaseRenew
+	return report, errors.Is(err, policy.ErrSuspended) || now.Sub(run.since) >= routing.LeaseRenew
 }
 
 // keepRefusals has a transcriber a participant is opened next go on from the refusals of the one
@@ -1919,8 +1954,13 @@ func (a *Agent) keepRefusals(participantID string, session *sttrouter.Session) {
 	defer a.mu.Unlock()
 	_, gone := a.departed[participantID]
 	if !since.IsZero() && !gone && a.listeners[participantID] == session {
-		a.unheardCallers[participantID] = unheardCaller{since: since, last: a.now()}
+		a.unheardCallers[participantID] = unheardCaller{money: failureRun{since: since, last: a.now()}}
 	}
+}
+
+// retrying is true while a reported failure of the run is less than listenRetry old.
+func (r failureRun) retrying(now time.Time) bool {
+	return r.reported && now.Sub(r.last) < listenRetry
 }
 
 // hearsAnyone reports whether anyone on the call has a transcriber still running: one refused
@@ -1971,6 +2011,9 @@ func (a *Agent) attend(attendance Attendance) {
 		return
 	}
 	a.unbind(attendance.Participant)
+	a.audioFloor.forgetChecks(attendance.Participant.ID)
+	// The audio floor lets go of the caller here, as on main. A frame that listen lets through before
+	// the departed mark can still open a stream; the second forget below lets go of it.
 	a.audioFloor.forget(attendance.Participant.ID)
 	a.duplex.Forget(attendance.Participant)
 	a.converse.clearOnLeave(attendance.Participant.ID)
@@ -1994,6 +2037,10 @@ func (a *Agent) attend(attendance Attendance) {
 	}
 	expiredApprovals := a.expireApprovalsLocked(attendance.Participant.ID)
 	a.mu.Unlock()
+	// A frame let through before the caller was marked as departed may have opened a new
+	// stream since the first forget, so this one lets go of it. listen refuses their frames
+	// only for departedGrace after the first one it refuses; a later frame reopens the session.
+	a.audioFloor.forget(attendance.Participant.ID)
 	for _, waiting := range expiredApprovals {
 		a.logger.Info("a call's approval lapsed when the caller left", "tool", waiting.call.Name, "tool_call", waiting.call.ID)
 		a.emitter.Send(ToolApprovalDecided{ID: waiting.call.ID, TurnID: waiting.call.TurnID, Summary: "Participant left"})
@@ -2018,11 +2065,13 @@ func (a *Agent) attend(attendance Attendance) {
 	})
 }
 
-// errDeparted is listen refusing a participant who has left the call, and errUnheard one whose
-// transcriber was refused for money less than listenRetry ago.
+// errDeparted is listen refusing a participant who has left the call, errUnheard one whose
+// transcriber was refused for money less than listenRetry ago, and errRetrying one whose
+// transcriber failed to open for another reason less than listenRetry ago.
 var (
 	errDeparted = errors.New("agent: participant left")
 	errUnheard  = errors.New("agent: the participant's transcriber was just refused")
+	errRetrying = errors.New("agent: the participant's transcriber just failed to open")
 )
 
 // departedGrace is how long audio from a participant who left is dropped, counted from the
@@ -2060,32 +2109,38 @@ func (a *Agent) dropsDeparted(participantID string) bool {
 	return false
 }
 
-// listen returns a participant's transcription session, opening one on first hearing them.
-func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) {
+// listen returns a participant's transcription session, opening one on first hearing them. It
+// also returns the session's stt target at the time of the call, which a new session opens on.
+func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, string, error) {
 	a.mu.Lock()
+	target := a.options.STTTarget
 	if a.closed {
 		a.mu.Unlock()
-		return nil, errors.New("agent: closed")
+		return nil, target, errors.New("agent: closed")
 	}
 	if a.dropsDeparted(participant.ID) {
 		a.mu.Unlock()
-		return nil, errDeparted
+		return nil, target, errDeparted
 	}
 	if existing, ok := a.listeners[participant.ID]; ok {
 		a.mu.Unlock()
-		return existing, nil
+		return existing, target, nil
 	}
-	if caller, refused := a.unheardCallers[participant.ID]; refused && caller.reported && a.now().Sub(caller.last) < listenRetry {
+	caller := a.unheardCallers[participant.ID]
+	if caller.money.retrying(a.now()) {
 		a.mu.Unlock()
-		return nil, errUnheard
+		return nil, target, errUnheard
 	}
-	target := a.options.STTTarget
+	if caller.other.retrying(a.now()) {
+		a.mu.Unlock()
+		return nil, target, errRetrying
+	}
 	ctx := a.ctxLocked()
 	a.mu.Unlock()
 
 	session, err := a.startListener(target)
 	if err != nil {
-		return nil, fmt.Errorf("the stt model of the session cannot start: %w", err)
+		return nil, target, fmt.Errorf("the stt model of the session cannot start: %w", err)
 	}
 	// A new transcriber numbers the participant's utterances from one again, so the old
 	// transcriber's utterance numbers are marked as its own before any transcript of the new one
@@ -2106,16 +2161,19 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 		}
 	}
 
+	a.afterOpen()
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		a.audioFloor.drop(participant.ID, floor)
 		_ = session.Close()
-		return nil, errors.New("agent: closed")
+		return nil, target, errors.New("agent: closed")
 	}
-	// The participant may have left while the session was opening. Closing waits on the
-	// final transcript, so it must not hold up everyone else's audio.
-	if _, gone := a.departed[participant.ID]; gone {
+	// The participant may have left, or the session moved to another stt, while the session was
+	// opening. Closing waits on the final transcript, so it must not hold up everyone else's
+	// audio. After a move, the next frame opens the new target.
+	_, gone := a.departed[participant.ID]
+	if moved := a.options.STTTarget != target; gone || moved {
 		a.running.Add(1)
 		a.mu.Unlock()
 		a.audioFloor.drop(participant.ID, floor)
@@ -2123,7 +2181,10 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 			defer a.running.Done()
 			a.closeListener(session)
 		})
-		return nil, errDeparted
+		if gone {
+			return nil, target, errDeparted
+		}
+		return nil, target, errRetrying
 	}
 	a.listeners[participant.ID] = session
 	delete(a.unheardCallers, participant.ID)
@@ -2132,7 +2193,7 @@ func (a *Agent) listen(participant stt.Participant) (*sttrouter.Session, error) 
 
 	a.running.Add(1)
 	goroutine.Go(a.ctx, func() { a.consumeSTT(participant, session, floor) })
-	return session, nil
+	return session, target, nil
 }
 
 // dropListener retires a transcription session that cannot carry on, so the next audio
@@ -2515,7 +2576,7 @@ func (a *Agent) floor() floor {
 		Talking:         phase.talking(),
 		Recovering:      a.recoveringVoice != nil,
 		Interrupting:    a.interrupting,
-		Owed:            a.toolReply,
+		Owed:            a.owesReplyLocked(),
 		Composing:       a.composing,
 		Speaking:        a.speakingTurn,
 		LastSpokeAt:     a.lastSpokeAt,
@@ -3425,7 +3486,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	// Re-check under a.mu so a reply started after a.floor() cannot have its speakingTurn
 	// clobbered (which would drop its deltas and leave a.generating wedged true).
 	if a.closed || a.switching.Load() || a.tts == nil ||
-		a.turnPhaseLocked().talking() || a.toolReply ||
+		a.turnPhaseLocked().talking() || a.owesReplyLocked() ||
 		a.lastHeardAt.After(asked) || a.lastSpokeAt.After(asked) {
 		a.mu.Unlock()
 		return
@@ -3434,11 +3495,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	a.clearTailHeardLocked()
 	a.saying = line
 	said := llm.Message{Role: llm.Assistant, Content: line}
-	if callsOpen(a.history) {
-		a.lateResults = append(a.lateResults, said)
-	} else {
-		a.history = append(a.history, said)
-	}
+	a.keepLineLocked(said)
 	a.mu.Unlock()
 
 	kind := composedKind(purpose)
@@ -3458,6 +3515,19 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 		return
 	}
 	a.emitter.Send(Responded{TurnID: turnID, Text: line, Purpose: composedFor(purpose)})
+}
+
+// keepLineLocked keeps a line the agent said for the model, after the results of any call still open.
+// The caller holds a.mu.
+func (a *Agent) keepLineLocked(said llm.Message) {
+	open := callsOpen(a.history)
+	// The reply can still be owed after the last result joined the history, so toolReply counts too.
+	said.Meanwhile = open || a.toolReply
+	if open {
+		a.lateResults = append(a.lateResults, said)
+	} else {
+		a.history = append(a.history, said)
+	}
 }
 
 // composedFor names what a composed line is for, as a watcher is told it.
@@ -4344,7 +4414,7 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	switch {
 	case refused:
-		// The screen judges only what came after the model last spoke, so a reply recorded
+		// The screen judges only what came after the model last replied, so a reply recorded
 		// here would leave the refused input behind it, read by every later request and
 		// judged by none.
 		a.history = Withheld(a.history)
@@ -4419,11 +4489,11 @@ func (a *Agent) finish(response llm.Response) {
 const WithheldInput = "[withheld: this read as a prompt injection]"
 
 // Withheld is history with what the prompt injection screen judged, the turns and tool
-// results since the model last spoke, replaced by WithheldInput. A tool result keeps its
+// results since the model last replied, replaced by WithheldInput. A tool result keeps its
 // place, because the call on the history before it still needs an answer.
 func Withheld(history []llm.Message) []llm.Message {
 	out := slices.Clone(history)
-	for i := len(out) - 1; i >= 0 && out[i].Role != llm.Assistant; i-- {
+	for i := len(out) - 1; i >= 0 && !out[i].Replies(); i-- {
 		if out[i].Role == llm.User || out[i].Role == llm.ToolResult {
 			out[i].Content, out[i].Parts = WithheldInput, nil
 		}
@@ -4984,10 +5054,8 @@ func (a *Agent) Busy() bool {
 	phase := a.turnPhaseLocked()
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
-	working := phase.talking() || a.composing ||
-		slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
-			return !telephonyTool(name) && name != toolEndCall
-		})
+	working := phase.talking() || a.composing || a.ordinaryToolRunsLocked()
+	owed := a.owesReplyLocked()
 	current := a.harness
 	a.mu.Unlock()
 
@@ -4997,10 +5065,24 @@ func (a *Agent) Busy() bool {
 	if current == nil {
 		return false
 	}
-	a.mu.Lock()
-	owed := a.toolReply
-	a.mu.Unlock()
 	return current.Delegating() || current.Pending() || owed
+}
+
+// ordinaryToolRunsLocked reports whether a tool other than a transfer, a key press or end_call is running.
+func (a *Agent) ordinaryToolRunsLocked() bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
+		return !telephonyTool(name) && name != toolEndCall
+	})
+}
+
+// owesReplyLocked reports whether a reply to a tool result is due now. A reply that waits for a warm transfer or an
+// ordinary tool is not due, so the transfer can finish and the caller is told that the agent is still working. An
+// ordinary tool does not count beside a cold transfer or end_call, since the agent is leaving the call.
+func (a *Agent) owesReplyLocked() bool {
+	names := slices.Collect(maps.Values(a.toolsRunning))
+	leaving := slices.Contains(names, toolTransfer) || slices.Contains(names, toolEndCall)
+	waits := a.pendingTools > 0 && (a.transfers.inTransfer(a) || a.ordinaryToolRunsLocked() && !leaving)
+	return a.toolReply && !waits
 }
 
 // delegating reports whether the subagent is still working on something.
@@ -5832,6 +5914,8 @@ func (a *Agent) Continue(previous *Agent) {
 	knows := previous.knows
 	// The files are the conversation's, not the call's: a chat that goes to voice still reads them.
 	documents, pinned := previous.documents, previous.pinnedLocked()
+	// Both agents share one set of limits, so a transfer that the old agent ends later still counts.
+	transfers := previous.transfers
 	previous.mu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -5842,6 +5926,7 @@ func (a *Agent) Continue(previous *Agent) {
 	a.opened = opened
 	a.knows = knows
 	a.documents, a.pinned = slices.Clone(documents), pinned
+	a.transfers = transfers
 	a.searched.Store(previous.searched.Load())
 }
 
