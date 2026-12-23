@@ -1557,6 +1557,11 @@ func (s *StoreSuite) TestAPhoneThatLeftBeforeTheDialCountsOnlyInTheSameStreamSes
 	gone("at-the-dial", "", s.base)
 	s.True(found("at-the-dial"), "a phone that left as the dial was taken is part of this call")
 
+	answered := s.base.Add(10 * time.Second)
+	open("during-the-ring", func(leg *CallLeg) { leg.ParticipantSession, leg.StartedAt = "staying", &answered })
+	gone("during-the-ring", "", s.base.Add(time.Second))
+	s.True(found("during-the-ring"), "a phone that left while the other one rang is part of this call")
+
 	open("caller-stays", func(leg *CallLeg) {
 		leg.Direction, leg.StreamSessionID, leg.ParticipantSession = Inbound, "sfu-1", "caller"
 		leg.DialedAt = s.base.Add(-time.Minute)
