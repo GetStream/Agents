@@ -157,19 +157,20 @@ func (s *MeteringSuite) TestAHangUpOutlivesItsSessionButNotForLong() {
 	leg := s.rings(line)
 	ctx, cancel := context.WithCancel(s.ctx)
 	cancel()
-	var left time.Duration
+	var deadline time.Time
 	s.vendor.onHangUp = func(ctx context.Context) {
 		s.NoError(ctx.Err())
-		deadline, _ := ctx.Deadline()
-		left = time.Until(deadline)
+		deadline, _ = ctx.Deadline()
 	}
 
+	before := time.Now()
 	line.StopRinging(ctx, leg)
 	s.service.hangingUp.Wait()
+	after := time.Now()
 
 	s.NotNil(s.legCalled(leg).EndedAt)
-	s.Greater(left, 4*time.Second, "Twilio can need two requests")
-	s.LessOrEqual(left, 5*time.Second)
+	s.GreaterOrEqual(deadline.Sub(before), 5*time.Second, "Twilio can need two requests")
+	s.LessOrEqual(deadline.Sub(after), 5*time.Second)
 }
 
 func (s *MeteringSuite) TestAStoppingRouterWaitsForAHangUpAndTheSessionDoesNot() {
