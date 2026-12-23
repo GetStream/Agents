@@ -5055,6 +5055,7 @@ func (a *Agent) Busy() bool {
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
 	working := phase.talking() || a.composing || a.ordinaryToolRunsLocked()
+	owed := a.owesReplyLocked()
 	current := a.harness
 	a.mu.Unlock()
 
@@ -5064,9 +5065,6 @@ func (a *Agent) Busy() bool {
 	if current == nil {
 		return false
 	}
-	a.mu.Lock()
-	owed := a.owesReplyLocked()
-	a.mu.Unlock()
 	return current.Delegating() || current.Pending() || owed
 }
 
