@@ -447,6 +447,34 @@ func (s *ShardedStoreSuite) TestUsageAnyShardCouldBillIsBilledByTheFirstToClaimI
 	s.True(again[month], "a claim whose row was never written is billed again by the shard that holds it")
 }
 
+func (s *StoreSuite) TestEndUnansweredEndsOneLegAndOnlyWhileItsPhoneHasNotJoined() {
+	open := func(remote string) CallLeg {
+		leg := CallLeg{CustomerID: "acme", CallType: "default", CallID: "call", Vendor: "telnyx", Direction: Outbound,
+			LocalNumber: "+15125550100", RemoteNumber: remote, DialedAt: s.base}
+		_, err := s.store.CallLegs.Open(s.ctx, &leg)
+		s.Require().NoError(err)
+		return leg
+	}
+	ringing, joined := open("+15125550101"), open("+15125550102")
+	_, _, err := s.store.CallLegs.Connect(s.ctx, AppScope{Unpinned: true}, "default", "call", "session", "phone", "+15125550102", s.base, nil)
+	s.Require().NoError(err)
+	open("+15125550103")
+
+	s.Equal(1, s.countQueries(func() {
+		ended, err := s.store.CallLegs.EndUnanswered(s.ctx, ringing.ID, s.base.Add(time.Minute))
+		s.Require().NoError(err)
+		s.Require().Len(ended, 1)
+		s.Equal(ringing.ID, ended[0].ID)
+		s.Equal(LegUnanswered, ended[0].EndReason)
+		s.True(ended[0].EndedAt.Equal(s.base.Add(time.Minute)))
+	}))
+	for name, id := range map[string]int64{"ended already": ringing.ID, "on the call": joined.ID} {
+		ended, err := s.store.CallLegs.EndUnanswered(s.ctx, id, s.base.Add(time.Hour))
+		s.Require().NoError(err)
+		s.Empty(ended, name)
+	}
+}
+
 func (s *StoreSuite) TestCallLegQueryBudgets() {
 	scope := AppScope{App: 7}
 	open := func(callID, remote string, direction string) CallLeg {

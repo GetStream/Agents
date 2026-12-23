@@ -67,6 +67,8 @@ type Service struct {
 	// heard is the calls whose participant events this process recorded lately (Heard), and
 	// unhooked the apps it lately logged as not delivering them.
 	heard, unhooked recently
+	// hangingUp counts the hang-ups that StopRinging started. StopLegSweep waits for them.
+	hangingUp sync.WaitGroup
 	// unopened are the legs OpenLeg could not write, for the leg sweep (RunLegSweep) to.
 	unopened unopenedLegs
 	// connecting, when set, runs in Connect between reading the phone's kept leave and
@@ -2826,5 +2828,32 @@ func (s *Service) HangUpUnanswered(ctx context.Context, customerID, callID strin
 	if _, err := s.outcomes.Canceled(ctx, call.Key); err != nil {
 		return fmt.Errorf("phone: keep a hung-up call canceled: %w", err)
 	}
+	return nil
+}
+
+// hangUpTransfer hangs up a transfer's phone that has not joined the call, and ends its leg once the
+// vendor has confirmed. At a vendor that cannot hang up, the phone rings on and the leg stays open,
+// because the person can still answer.
+func (s *Service) hangUpTransfer(ctx context.Context, customerID, vendorCallID string) error {
+	leg, err := s.store.CallLegs.PlacedLeg(ctx, customerID, "", vendorCallID)
+	if err != nil || leg.Connected() {
+		return err
+	}
+	provider, err := s.provider(leg.Vendor)
+	if err != nil {
+		return err
+	}
+	hanger, ok := provider.(Hanger)
+	if !ok {
+		return nil
+	}
+	if err := hanger.HangUp(ctx, vendorCallID); err != nil {
+		return err
+	}
+	ended, err := s.store.CallLegs.EndUnanswered(ctx, leg.ID, s.now())
+	if err != nil {
+		return fmt.Errorf("phone: end the leg of a hung-up transfer: %w", err)
+	}
+	s.settleLegs(ctx, ended)
 	return nil
 }

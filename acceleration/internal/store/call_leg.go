@@ -484,6 +484,14 @@ func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID
 	}, LegEnded, at, now)
 }
 
+// EndUnanswered ends, at the time at, a leg whose phone has not joined the call. It returns nothing for
+// a leg whose phone joined, because the phone's own leave ends that one and sets what is billed.
+func (r *CallLegs) EndUnanswered(ctx context.Context, id int64, at time.Time) ([]CallLeg, error) {
+	return r.endLegs(ctx, func(q *bun.UpdateQuery) *bun.UpdateQuery {
+		return q.Where("id = ?", id).Where("started_at IS NULL")
+	}, LegUnanswered, at, at)
+}
+
 // endLegs ends the open legs where narrows to at at, or when each began if that is later, for
 // reason, or as unanswered when the leg's phone never joined. If a connected leg receives an
 // end timestamp strictly earlier than started_at (e.g. a backdated hook created_at), it falls
@@ -609,19 +617,29 @@ func (r *CallLegs) SelectEnded(ctx context.Context, from, to time.Time, limit in
 // vendorCallID, or "" when there is none. An empty vendor matches any vendor, because the SDK
 // helpers send only the call id.
 func (r *CallLegs) Placed(ctx context.Context, customerID, vendor, vendorCallID string) (string, error) {
-	query := r.store.shard.NewSelect().Model((*CallLeg)(nil)).Column("cl.vendor").
+	leg, err := r.PlacedLeg(ctx, customerID, vendor, vendorCallID)
+	if errors.Is(err, ErrNoPlacedCall) {
+		return "", nil
+	}
+	return leg.Vendor, err
+}
+
+// PlacedLeg finds a leg as Placed does and returns all of it. When there is none, it returns
+// ErrNoPlacedCall.
+func (r *CallLegs) PlacedLeg(ctx context.Context, customerID, vendor, vendorCallID string) (CallLeg, error) {
+	var placed CallLeg
+	query := r.store.shard.NewSelect().Model(&placed).
 		Where("cl.vendor_call_id = ?", vendorCallID).
 		Where("cl.customer_id = ?", customerID)
 	if vendor != "" {
 		query = query.Where("cl.vendor = ?", vendor)
 	}
-	var placed string
-	err := query.OrderExpr("cl.id DESC").Limit(1).Scan(ctx, &placed)
+	err := query.OrderExpr("cl.id DESC").Limit(1).Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return CallLeg{}, stack.Wrap(ErrNoPlacedCall)
 	}
 	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("store: placed call leg: %w", err))
+		return CallLeg{}, stack.Wrap(fmt.Errorf("store: placed call leg: %w", err))
 	}
 	return placed, nil
 }

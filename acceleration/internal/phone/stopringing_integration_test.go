@@ -1,0 +1,247 @@
+//go:build integration
+
+package phone
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+const (
+	notHungUp = "could not hang up a transfer that nobody answered"
+	human     = "+15125550124"
+)
+
+// line returns the line of an agent on a call that arrived, with its caller on it.
+func (s *MeteringSuite) line() *Line {
+	callID := "call-" + uuid.NewString()
+	s.arrived(callID)
+	s.joined(defaultCallType, callID, "caller-1", "+15125550125")
+	return s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: callID})
+}
+
+// rings transfers the call of line to the human, and returns the leg that rings.
+func (s *MeteringSuite) rings(line *Line) string {
+	leg, err := line.Transfer(s.ctx, human, 0)
+	s.Require().NoError(err)
+	s.Require().Equal(s.vendor.called, leg)
+	return leg
+}
+
+// stopped stops leg and waits until the hang-up is over.
+func (s *MeteringSuite) stopped(line *Line, leg string) {
+	line.StopRinging(s.ctx, leg)
+	s.service.hangingUp.Wait()
+}
+
+// legCalled returns the leg with a vendor's call id.
+func (s *MeteringSuite) legCalled(vendorCallID string) store.CallLeg {
+	leg, err := s.store.CallLegs.PlacedLeg(s.ctx, s.customer, "", vendorCallID)
+	s.Require().NoError(err)
+	return leg
+}
+
+func (s *MeteringSuite) TestOnlyTheTransferNobodyWaitsForIsHungUp() {
+	s.withVendor("hangs-up-"+uuid.NewString(), dlc.Sandbox{})
+	placed := s.place()
+	line := s.service.Line(s.ctx, LineOptions{Owner: s.owner(), From: s.e164, CallID: placed.CallID})
+	s.transfer(placed.CallID, human)
+	before := s.vendor.called
+	leg := s.rings(line)
+	s.transfer(placed.CallID, human)
+	after := s.vendor.called
+	s.clock.advance(20 * time.Second)
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+	ended := s.legCalled(leg)
+	s.Require().NotNil(ended.EndedAt)
+	s.True(ended.EndedAt.Equal(s.clock.now()))
+	s.Equal(store.LegUnanswered, ended.EndReason)
+	for _, ringing := range []string{placed.VendorCallID, before, after} {
+		s.Nil(s.legCalled(ringing).EndedAt, "another phone of the call still rings")
+	}
+	s.Zero(s.logs.count("WARN", notHungUp))
+	s.EqualValues(1, s.startSeries()["router_phone_call_outcomes_total transfer unknown"])
+}
+
+func (s *MeteringSuite) TestAPersonOnTheCallIsNotHungUp() {
+	line := s.line()
+	leg := s.rings(line)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+
+	s.stopped(line, leg)
+
+	s.Empty(s.vendor.hungUp)
+	s.Nil(s.legCalled(leg).EndedAt)
+}
+
+// Stream can say that the call ended before the session's hang-up runs. The leg is ended then, but
+// the phone still rings at the vendor.
+func (s *MeteringSuite) TestAPhoneThatRingsAfterItsCallEndedIsHungUp() {
+	line := s.line()
+	leg := s.rings(line)
+	s.ended(defaultCallType, line.options.CallID)
+	endedAt := s.legCalled(leg).EndedAt
+	s.clock.advance(10 * time.Second)
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+	s.Equal(endedAt, s.legCalled(leg).EndedAt)
+}
+
+func (s *MeteringSuite) TestAHangUpTheVendorRefusesLeavesTheLegOpenAndIsLoggedOnce() {
+	line := s.line()
+	leg := s.rings(line)
+	s.vendor.err = errors.New("vendor down")
+
+	s.stopped(line, leg)
+
+	s.Nil(s.legCalled(leg).EndedAt, "the phone may still ring")
+	s.Equal(1, s.logs.count("WARN", notHungUp))
+	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.True(s.legCalled(leg).Connected(), "the person could still answer")
+}
+
+func (s *MeteringSuite) TestAVendorThatCannotHangUpLetsThePhoneRing() {
+	line := s.line()
+	leg := s.rings(line)
+	registry := NewRegistry(s.registry.config)
+	registry.Register(s.vendor.vendor, func() (Provider, error) { return plainVendor{s.vendor}, nil })
+	s.service.registry = registry
+
+	s.stopped(line, leg)
+
+	s.Zero(s.logs.count("WARN", notHungUp), "every unanswered transfer at this vendor would log it")
+	s.Nil(s.legCalled(leg).EndedAt)
+	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+	s.True(s.legCalled(leg).Connected(), "the person could still answer")
+}
+
+func (s *MeteringSuite) TestADialCutOffHalfWayHangsNothingUp() {
+	line := s.line()
+	s.rings(line)
+
+	s.stopped(line, "")
+
+	s.Empty(s.vendor.hungUp)
+	s.Zero(s.logs.count("WARN", notHungUp))
+}
+
+// The session is over when the hang-up runs, so its context is cancelled.
+func (s *MeteringSuite) TestAHangUpOutlivesItsSessionButNotForLong() {
+	line := s.line()
+	leg := s.rings(line)
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+	var left time.Duration
+	s.vendor.onHangUp = func(ctx context.Context) {
+		s.NoError(ctx.Err())
+		deadline, _ := ctx.Deadline()
+		left = time.Until(deadline)
+	}
+
+	line.StopRinging(ctx, leg)
+	s.service.hangingUp.Wait()
+
+	s.NotNil(s.legCalled(leg).EndedAt)
+	s.Positive(left)
+	s.LessOrEqual(left, 5*time.Second)
+}
+
+func (s *MeteringSuite) TestAStoppingRouterWaitsForAHangUpAndTheSessionDoesNot() {
+	line := s.line()
+	leg := s.rings(line)
+	answer := make(chan struct{})
+	s.vendor.onHangUp = func(context.Context) { <-answer }
+
+	line.StopRinging(s.ctx, leg)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.service.StopLegSweep(s.ctx)
+	}()
+
+	s.Never(func() bool {
+		select {
+		case <-stopped:
+			return true
+		default:
+			return false
+		}
+	}, 300*time.Millisecond, 10*time.Millisecond, "the router stopped with a phone still to hang up")
+	close(answer)
+	<-stopped
+	s.NotNil(s.legCalled(leg).EndedAt)
+}
+
+// A person who answers as the vendor hangs up has joined the call, so their own leave ends the leg.
+func (s *MeteringSuite) TestAPersonWhoJoinsDuringTheHangUpIsBilledUntilTheyLeave() {
+	line := s.line()
+	leg := s.rings(line)
+	s.vendor.onHangUp = func(context.Context) {
+		s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+		s.clock.advance(2 * time.Second)
+	}
+
+	s.stopped(line, leg)
+
+	s.Nil(s.legCalled(leg).EndedAt)
+	s.clock.advance(time.Second)
+	s.left(defaultCallType, line.options.CallID, transferredSession)
+	s.Equal(store.LegLeft, s.legCalled(leg).EndReason)
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 3}, s.row(ModelCallMinutes).Meters)
+}
+
+func (s *MeteringSuite) TestAJoinDeliveredAfterTheHangUpIsBilledUntilTheHangUp() {
+	line := s.line()
+	leg := s.rings(line)
+	joinedAt := s.clock.now()
+	s.clock.advance(2 * time.Second)
+	s.stopped(line, leg)
+	s.clock.advance(time.Second)
+
+	s.Require().NoError(s.service.Connect(s.ctx, everyApp, defaultCallType, line.options.CallID, "session-1", transferredSession, human, joinedAt))
+
+	s.True(s.legCalled(leg).Connected())
+	s.NotNil(s.legCalled(leg).EndedAt)
+	s.Equal(pricing.Quantities{pricing.CallSeconds: 2}, s.row(ModelCallMinutes).Meters)
+}
+
+func (s *MeteringSuite) TestALegThatCouldNotBeEndedAfterTheHangUpEndsWithTheCall() {
+	line := s.line()
+	leg := s.rings(line)
+	s.failing.fail(`UPDATE "call_legs"`, 1)
+
+	s.stopped(line, leg)
+
+	s.Equal([]string{leg}, s.vendor.hungUp)
+	s.Nil(s.legCalled(leg).EndedAt)
+	s.Equal(1, s.logs.count("WARN", notHungUp))
+	s.ended(defaultCallType, line.options.CallID)
+	s.Equal(store.LegUnanswered, s.legCalled(leg).EndReason)
+}
+
+func (s *MeteringSuite) TestAPersonWhoAnswersTheSecondTryIsGivenTheSecondLeg() {
+	line := s.line()
+	first := s.rings(line)
+	s.stopped(line, first)
+	s.clock.advance(time.Minute)
+	second := s.rings(line)
+
+	s.joined(defaultCallType, line.options.CallID, transferredSession, human)
+
+	s.False(s.legCalled(first).Connected())
+	s.True(s.legCalled(second).Connected())
+	s.stopped(line, second)
+	s.Equal([]string{first}, s.vendor.hungUp, "the person is on the call")
+}

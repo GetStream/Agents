@@ -94,6 +94,10 @@ three warm transfers have reached nobody. That count starts again if the app sto
 voice in the session. If the API interrupts the agent while the phone
 rings, no new transfer starts until 45 seconds after that dial.
 
+When the agent stops waiting and the person has not joined the call, the router hangs up their phone.
+This also happens when the session ends, about 10 seconds after the caller hangs up. Only Telnyx and
+Twilio can hang up. At the other vendors the phone rings until its limit.
+
 ### Pressing digits
 
 `phone.Provider` gained `SendDigits`. Telnyx implements it as a call-control action, which

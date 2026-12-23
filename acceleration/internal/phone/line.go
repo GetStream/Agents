@@ -1,10 +1,12 @@
 package phone
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
@@ -31,7 +33,7 @@ type LineOptions struct {
 // digits at.
 //
 // It exists so the agent can act on a call without knowing what a trunk is. The agent holds
-// this as an interface of two methods; everything about numbers, vendors and SIP stays on
+// this as a small interface; everything about numbers, vendors and SIP stays on
 // this side of it.
 type Line struct {
 	service *Service
@@ -62,9 +64,10 @@ func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
 	return line
 }
 
-// Transfer brings a human onto the call. ring is TransferRequest.RingTimeout.
-func (l *Line) Transfer(ctx context.Context, to string, ring time.Duration) error {
-	_, err := l.service.Transfer(ctx, TransferRequest{
+// Transfer brings a human onto the call, and returns the vendor's id of their leg. ring is
+// TransferRequest.RingTimeout.
+func (l *Line) Transfer(ctx context.Context, to string, ring time.Duration) (string, error) {
+	dialed, err := l.service.Transfer(ctx, TransferRequest{
 		Owner:       l.options.Owner,
 		From:        l.options.From,
 		To:          to,
@@ -73,7 +76,30 @@ func (l *Line) Transfer(ctx context.Context, to string, ring time.Duration) erro
 		StreamApp:   l.options.StreamApp,
 		RingTimeout: ring,
 	})
-	return err
+	return dialed.VendorCallID, err
+}
+
+// hangUpTimeout bounds one hang-up: up to two requests to the vendor, and the end of the leg.
+const hangUpTimeout = 5 * time.Second
+
+// StopRinging hangs up the leg that Transfer returned, unless its phone has joined the call. It runs
+// in the background, so that neither the caller nor the end of the session waits for the vendor.
+func (l *Line) StopRinging(ctx context.Context, leg string) {
+	if leg == "" {
+		// A dial that was cut off half way returned no id, so there is nothing to hang up by.
+		return
+	}
+	service, customer := l.service, l.options.Owner.CustomerID
+	service.hangingUp.Add(1)
+	goroutine.Go(ctx, func() {
+		defer service.hangingUp.Done()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpTimeout)
+		defer cancel()
+		if err := service.hangUpTransfer(ctx, customer, leg); err != nil {
+			service.logger.WarnContext(ctx, "could not hang up a transfer that nobody answered", "app_id", customer,
+				"call", cmp.Or(l.options.CallType, defaultCallType)+":"+l.options.CallID, "vendor_call_id", leg, "error", err)
+		}
+	})
 }
 
 // Placed reports whether the call has a leg that the agent can press digits on.
