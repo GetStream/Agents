@@ -163,7 +163,8 @@ func (b *Bridge) writeDue(ctx context.Context) (wait time.Duration, again bool) 
 }
 
 // prune deletes the rows past their keep, once every pruneEvery: the inbound messages, the idle
-// threads, and the lines' deliveries and link code counts, which no other worker prunes. Only
+// threads, the lines' deliveries and link code counts, and the sent staff messages, which no
+// other worker prunes. Only
 // the worker's goroutine calls it.
 func (b *Bridge) prune(ctx context.Context) {
 	if time.Since(b.pruned) < pruneEvery {
@@ -181,6 +182,9 @@ func (b *Bridge) prune(ctx context.Context) {
 	}
 	if _, err := b.store.ChannelLinkFailures.Prune(ctx, b.pruned); err != nil && ctx.Err() == nil {
 		b.logger.Error("could not delete the link code counts past their keep", "error", err)
+	}
+	if _, err := b.store.BridgeMessages.Prune(ctx, b.pruned); err != nil && ctx.Err() == nil {
+		b.logger.Error("could not delete the sent staff messages past their keep", "error", err)
 	}
 }
 
