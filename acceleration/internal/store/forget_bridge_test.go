@@ -208,3 +208,22 @@ func (s *StoreSuite) TestABridgedPersonsDeleteKeepsToTheirConnector() {
 	s.Zero(s.countOf("channel_threads WHERE channel_id = ?", other.ChannelID))
 	s.Equal(1, s.countOf("channel_threads WHERE channel_id = ?", whatsapp))
 }
+
+// Catches an app-scoped delete that skips a number a channel line linked: its contact map row is
+// pinned to no Stream app, so it is every app's, and the user's chat and deliveries still go.
+func (s *StoreSuite) TestAChatUserDeleteStillErasesANumberLinkedByAChannelLine() {
+	s.agentConfigs()
+	account := s.line("acme-app", "+15559990000")
+	s.Require().NoError(s.store.ContactMapEntries.Upsert(s.ctx, &ContactMapEntry{
+		CustomerID: "acme-app", ConfigID: "agent-one", Kind: "whatsapp", Address: "+15550100", UserID: "anya",
+	}))
+	channel := s.whatsAppThread("acme-app", "15550100")
+	s.wroteTo(account, "+15550100")
+
+	counts, err := s.store.ForgetUserBridge(s.ctx, "acme-app", 4242, "anya")
+	s.Require().NoError(err)
+
+	s.EqualValues(1, counts.Threads)
+	s.EqualValues(1, counts.Deliveries)
+	s.Zero(s.bridgeRowsOf(channel, "+15550100"))
+}
