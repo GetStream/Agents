@@ -1559,8 +1559,9 @@ func (s *AgentSuite) judgesWordsSaidOver(reply string, asks func(question string
 	time.Sleep(2 * time.Second)
 	history := s.history()
 	at := slices.IndexFunc(history, func(m llm.Message) bool { return strings.Contains(m.Content, reply) })
-	s.Require().Positive(at, "the reply is not in the history")
-	s.Contains(history[at-1].Content, question)
+	s.Require().Greater(at, 1, "the reply is not in the history")
+	s.Contains(history[at-2].Content+history[at-1].Content, question)
+	s.Require().Len(history[at+1:], 2, "the reply and what it was told are not ahead of the words")
 	s.Contains(history[at+1].Content, injected)
 
 	s.interruptsIntroduction(turnID)
@@ -1578,7 +1579,13 @@ func (s *AgentSuite) asksInWriting(question string) error {
 
 func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenATypedReplyEndsAfterThem() {
 	s.onFakeClock(func() {
-		s.judgesWordsSaidOver("I am still here.", func(question string) error { return s.agent.SimpleResponse(s.ctx, question) })
+		s.judgesWordsSaidOver("I am still here.", func(question string) error {
+			s.agent.mu.Lock()
+			// The reply is told the time again.
+			s.agent.knows = telling{}
+			s.agent.mu.Unlock()
+			return s.agent.SimpleResponse(s.ctx, question)
+		})
 	})
 }
 
