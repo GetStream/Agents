@@ -1217,7 +1217,7 @@ var errCallerNotAsked = harness.Correctable(errors.New("nobody answered your las
 
 // errTooManyUnreached is the result of the last warm transfer that maxUnreached allows, if it
 // reaches nobody too, and refuses each one after it.
-var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers on this call did not reach a person, so you cannot "+
+var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers in this conversation did not reach a person, so you cannot "+
 	"start another one. Offer the caller something else", maxUnreached))
 
 // errIntroductionCut says that the person has joined, but speech cut the introduction short.

@@ -35,7 +35,7 @@ const (
 
 	dialled            = "dialled"
 	transferUnanswered = "nobody answered the transfer"
-	transferSpent      = "3 transfers on this call did not reach a person"
+	transferSpent      = "3 transfers in this conversation did not reach a person"
 	transferRinging    = "may still be ringing"
 	transferNotAsked   = "the caller has not spoken since"
 	transferInProgress = "another transfer is still in progress"
