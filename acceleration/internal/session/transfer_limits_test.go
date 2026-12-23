@@ -295,6 +295,32 @@ func (s *TransferLimitsSuite) TestATransferThatRingsAsVoiceStopsCountsAndHoldsBa
 	}
 }
 
+// Stopping voice cuts each transfer while it rings, so nobody failed to answer and the caller need not speak again.
+func (s *TransferLimitsSuite) TestATransferCutByAVoiceStopNeedsNoNewWordFromTheCaller() {
+	s.onFakeClock(func() {
+		p := s.opens()
+		s.Equal(dialled, p.speaks(toSales))
+		p.stopsVoice()
+		time.Sleep(unansweredAfter + time.Second)
+
+		s.Equal(dialled, p.isPrompted(toSales))
+	})
+}
+
+func (s *TransferLimitsSuite) TestTheLastTransferCutByAVoiceStopIsSaidToRingBeforeTheLimitIsTold() {
+	s.onFakeClock(func() {
+		p := s.opens()
+		for range 3 {
+			s.Equal(dialled, p.speaks(toSales))
+			p.restartsVoice()
+			s.Contains(p.speaks(toSales), transferRinging)
+			time.Sleep(unansweredAfter + time.Second)
+		}
+
+		s.Contains(p.speaks(toSales), transferSpent)
+	})
+}
+
 func (s *TransferLimitsSuite) TestTheCallerHasToSpeakAgainAfterAnUnansweredTransferWhenVoiceStops() {
 	s.onFakeClock(func() {
 		p := s.opens()
