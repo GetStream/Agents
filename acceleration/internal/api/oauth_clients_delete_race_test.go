@@ -376,13 +376,25 @@ func (s *AuthorizationsSuite) startedCallback(id string) (*browser, *url.URL) {
 	return b, s.consent(b.handOff(s.start(id)))
 }
 
+// pauseFirstClientRecord holds a consent or an import in the write of its credentials and client, under
+// the connection's credential lock.
 func (s *AuthorizationsSuite) pauseFirstClientRecord() (<-chan struct{}, func()) {
+	return s.pauseFirstQuery(clientWrite)
+}
+
+// pauseFirstGrantAudit holds a consent or an import after its credentials committed and their lock
+// was given back, in the audit row of the new grant.
+func (s *AuthorizationsSuite) pauseFirstGrantAudit() (<-chan struct{}, func()) {
+	return s.pauseFirstQuery(`INSERT INTO "connector_audit" `)
+}
+
+func (s *AuthorizationsSuite) pauseFirstQuery(marker string) (<-chan struct{}, func()) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var paused atomic.Bool
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	s.T().Cleanup(unblock)
-	s.onQueryRead(clientWrite, func(ctx context.Context) context.Context {
+	s.onQueryRead(marker, func(ctx context.Context) context.Context {
 		if paused.CompareAndSwap(false, true) {
 			close(entered)
 			<-release
@@ -2202,7 +2214,7 @@ func (s *AuthorizationsSuite) TestDeletingAPendingConnectionAfterConcurrentConse
 	beforeRevoke := s.provider.Hits(fakeprovider.PathRevoke)
 	beforeRevoked := len(s.provider.Revoked())
 	tokenEntered, unblockToken := s.pauseAfterFirstTokenExchange()
-	recordEntered, unblockRecord := s.pauseFirstClientRecord()
+	recordEntered, unblockRecord := s.pauseFirstGrantAudit()
 	defer unblockToken()
 	defer unblockRecord()
 
