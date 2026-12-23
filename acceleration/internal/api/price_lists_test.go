@@ -861,15 +861,11 @@ func (s *PriceListsSuite) TestTheActiveListShowsTheSKUTheCostAndThePrice() {
 
 func (s *PriceListsSuite) TestAPriceChangeCanBeReadBack() {
 	model := "m" + s.token()
-	key := "migration_" + s.token()
-	var written PriceChange
-	s.Require().Equal(http.StatusCreated, s.staff.with(idempotencyHeader, key).do(http.MethodPost, "/v1/manage/price-lists/changes", s.change(entry(model, 1)), &written))
-	s.Equal(key, written.IdempotencyKey)
+	written := s.created(s.change(entry(model, 1)))
 
 	var read PriceChange
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, "/v1/manage/price-lists/changes/"+written.Name, nil, &read))
 	s.Equal(written.Name, read.Name)
-	s.Equal(key, read.IdempotencyKey)
 	s.Equal(PriceChangeKind(store.PriceChangeAPI), read.Kind)
 	s.Require().Len(read.Entries, 2, "the entry and its BYOK twin")
 	s.True(read.Entries[1].BYOK)
@@ -882,7 +878,6 @@ func (s *PriceListsSuite) TestAPriceChangeCanBeReadBack() {
 	var page PriceChangePage
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, "/v1/manage/price-lists/changes?kind=api&limit=5", nil, &page))
 	s.Equal(written.Name, page.Items[0].Name, "newest first")
-	s.Equal(key, page.Items[0].IdempotencyKey)
 	s.Empty(page.Items[0].Entries, "a list of changes leaves the entries out")
 }
 

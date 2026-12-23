@@ -199,18 +199,17 @@ type PriceChangeEntry struct {
 // PriceChange is one write to the price list. None is ever deleted, and none of its entries is
 // ever changed: a correction is a newer change.
 type PriceChange struct {
-	Name           string             `json:"name" doc:"The name of the price change: <UTC yyyymmddhhmmss>_<name>. Each row that its entries price has it as its price_version."`
-	Kind           PriceChangeKind    `json:"kind"`
-	Reason         string             `json:"reason"`
-	Source         string             `json:"source"`
-	EffectiveAt    time.Time          `json:"effective_at"`
-	CreatedBy      string             `json:"created_by" doc:"The actor that made the price change, or the router release that loaded it."`
-	IdempotencyKey string             `json:"idempotency_key,omitempty" doc:"The Idempotency-Key the price change was written under, if any."`
-	CreatedAt      time.Time          `json:"created_at"`
-	CancelledAt    *time.Time         `json:"cancelled_at,omitempty"`
-	CancelledBy    string             `json:"cancelled_by,omitempty"`
-	CancelReason   string             `json:"cancel_reason,omitempty"`
-	Entries        []PriceChangeEntry `json:"entries,omitempty" doc:"The entries of the price change. It is absent in a list of price changes."`
+	Name         string             `json:"name" doc:"The name of the price change: <UTC yyyymmddhhmmss>_<name>. Each row that its entries price has it as its price_version."`
+	Kind         PriceChangeKind    `json:"kind"`
+	Reason       string             `json:"reason"`
+	Source       string             `json:"source"`
+	EffectiveAt  time.Time          `json:"effective_at"`
+	CreatedBy    string             `json:"created_by" doc:"The actor that made the price change, or the router release that loaded it."`
+	CreatedAt    time.Time          `json:"created_at"`
+	CancelledAt  *time.Time         `json:"cancelled_at,omitempty"`
+	CancelledBy  string             `json:"cancelled_by,omitempty"`
+	CancelReason string             `json:"cancel_reason,omitempty"`
+	Entries      []PriceChangeEntry `json:"entries,omitempty" doc:"The entries of the price change. It is absent in a list of price changes."`
 }
 
 // PriceChangePage is one page of price changes, newest first.
@@ -955,16 +954,15 @@ func pricedEntry(entry pricing.Entry) *PricedEntry {
 
 func renderPriceChange(change store.PriceChange, rows []store.PriceEntry) PriceChange {
 	rendered := PriceChange{
-		Name:           change.Name,
-		Kind:           PriceChangeKind(change.Kind),
-		Reason:         change.Reason,
-		Source:         change.Source,
-		EffectiveAt:    change.EffectiveAt.UTC(),
-		CreatedBy:      change.CreatedBy,
-		IdempotencyKey: change.IdempotencyKey,
-		CreatedAt:      change.CreatedAt.UTC(),
-		CancelledBy:    change.CancelledBy,
-		CancelReason:   change.CancelReason,
+		Name:         change.Name,
+		Kind:         PriceChangeKind(change.Kind),
+		Reason:       change.Reason,
+		Source:       change.Source,
+		EffectiveAt:  change.EffectiveAt.UTC(),
+		CreatedBy:    change.CreatedBy,
+		CreatedAt:    change.CreatedAt.UTC(),
+		CancelledBy:  change.CancelledBy,
+		CancelReason: change.CancelReason,
 	}
 	if change.CancelledAt != nil {
 		at := change.CancelledAt.UTC()

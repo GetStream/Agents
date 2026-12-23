@@ -8296,9 +8296,6 @@ components:
             $ref: '#/components/schemas/PriceChangeEntry'
           nullable: true
           type: array
-        idempotency_key:
-          description: The Idempotency-Key the price change was written under, if any.
-          type: string
         kind:
           $ref: '#/components/schemas/PriceChangeKind'
         name:
