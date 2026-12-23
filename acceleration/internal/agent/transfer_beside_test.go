@@ -271,3 +271,15 @@ func (s *AgentSuite) TestALineIsNotSaidWhenTheOwedReplyComesDueAsItIsSaid() {
 
 	s.Equal([]string{"I will try both."}, s.heard())
 }
+
+func (s *AgentSuite) TestAReplyThatWaitsForAKeyPressIsOwed() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.agent.mu.Lock()
+		s.agent.toolReply, s.agent.pendingTools = true, 1
+		s.agent.toolsRunning = map[string]string{"keys": toolPress}
+		s.agent.mu.Unlock()
+
+		s.True(s.agent.floor().Owed)
+	})
+}
