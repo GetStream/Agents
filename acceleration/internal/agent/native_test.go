@@ -1995,8 +1995,8 @@ func (s *AgentSuite) TestANativeReplyCutWhileItsChunkPlaysKeepsWhatWasHeardInHis
 	})
 }
 
-// The cut comes two seconds after the publish, so a reply taken as heard at its publish would
-// be kept whole.
+// The cut comes two seconds after the publish, so the test fails if the agent counts audio as
+// heard the moment it is published.
 func (s *AgentSuite) TestAnInterruptedNativeReplyUnheardIsOmittedFromHistory() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
