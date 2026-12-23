@@ -86,7 +86,7 @@ RevokeOfClient(ref, why, registration, clientID)
 
 ## Tests
 
-From `acceleration/`, with Postgres on `:55434`:
+From `acceleration/`, with the test stack running (`docker compose -f compose.test.yaml up -d` at the repo root):
 
 ```bash
 go test -tags integration -count=1 -race ./internal/connectors/resolver
