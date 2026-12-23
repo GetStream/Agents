@@ -31,8 +31,8 @@ type ConnectorToolPin struct {
 	// connected before connected_at was kept.
 	ConnectedAt *time.Time `bun:"connected_at"`
 	PinnedAt    time.Time  `bun:"pinned_at,notnull"`
-	// Definition is the tool as it was pinned, so a validate can show what changed; nil for a pin
-	// taken before pins kept it.
+	// Definition is the tool as it was pinned, so a validate can show what changed. It is nil for a
+	// pin that a router of an earlier release wrote.
 	Definition *PinnedDefinition `bun:"definition,type:jsonb"`
 }
 
@@ -45,8 +45,8 @@ type PinnedDefinition struct {
 }
 
 // KeptDefinition is the definition the pin was taken at. It is false when the pin kept none, or
-// when its definition is of another digest: a router of an earlier release moves a pin's digest
-// and leaves its definition as it was.
+// when the definition has another digest than the pin, because a router of an earlier release
+// moves the digest and leaves the definition as it was.
 func (p ConnectorToolPin) KeptDefinition() (PinnedDefinition, bool) {
 	if p.Definition == nil || p.Definition.SchemaDigest != p.SchemaDigest {
 		return PinnedDefinition{}, false

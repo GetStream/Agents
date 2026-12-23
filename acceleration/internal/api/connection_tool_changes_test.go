@@ -16,7 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// baseToolsDigest is the tools_digest of the fake's two tools, as base c35a6468f answers it.
+// baseToolsDigest is the tools_digest of the fake's two tools, as base answers it.
 const baseToolsDigest = "32500f3fae086f0dc7a845b2474495444f39ba84bb098425255d4702422c6a84"
 
 // TestAValidateShowsThePinnedAndTheListedVersionOfEachChangedTool: echo's pin kept the version it
@@ -170,7 +170,7 @@ func (s *ConnectionToolsSuite) validateAnswer(id string) map[string]any {
 	return answer
 }
 
-// listedTool is the tool name of the connection's last validate, as GET .../tools shows it.
+// listedTool is the tool called name in the connection's last validate, as GET .../tools shows it.
 func (s *ConnectionToolsSuite) listedTool(id, name string) ConnectionTool {
 	var tools ConnectionTools
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))

@@ -1482,7 +1482,7 @@ func (s *ConnectionToolsSuite) TestAConnectionWithNoChangedToolValidatesAsOnBase
 		delete(answer, "duration")
 
 		s.Equal(map[string]any{"status": "connected",
-			"tools_digest": "32500f3fae086f0dc7a845b2474495444f39ba84bb098425255d4702422c6a84"}, answer, id)
+			"tools_digest": baseToolsDigest}, answer, id)
 		s.Equal(&ConnectionLastValidation{Status: validationConnected, CheckedAt: s.get(id).LastValidation.CheckedAt},
 			s.get(id).LastValidation, id)
 	}

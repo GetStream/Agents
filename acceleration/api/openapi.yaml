@@ -3649,7 +3649,7 @@ components:
         status:
           $ref: '#/components/schemas/ConnectionValidationStatus'
         tool_changes:
-          description: The pinned and the listed version of each tool in changed_tools, sorted by name. It is present only with needs_reapproval. It is not in last_validation.
+          description: The pinned and the listed version of each tool in changed_tools, sorted by name. The server instructions are in instructions_change. It is present only with needs_reapproval. It is not in last_validation.
           items:
             $ref: '#/components/schemas/ConnectionToolChange'
           nullable: true
