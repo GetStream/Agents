@@ -294,3 +294,27 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 	s.Equal("Not delivered to WhatsApp (error 131056).", notices[0]["text"])
 	s.Len(s.meta.sent(), 4, "three sends of the message after the person's answer")
 }
+
+// Catches a resend that goes out after Chat froze or deleted the channel: the worker holds back
+// a closed thread's events, and a resend must too.
+func (s *WhatsAppChannelSuite) TestAResendAfterTheChannelClosedSendsNothing() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	bound, err := s.stream.ForApp(context.Background(), thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	_, err = bound.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, Text: getstream.PtrTo("We ship it in blue."), UserID: getstream.PtrTo("staff")},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	s.Require().NoError(runner.Drain(context.Background()))
+
+	s.Require().NoError(s.store.ChannelThreads.SetClosed(context.Background(), thread.ChannelID, time.Now()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+
+	s.Len(s.meta.sent(), 2, "only the person's answer and the first send")
+}
