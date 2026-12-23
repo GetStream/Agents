@@ -341,6 +341,10 @@ func (e *Enforcer) reserve(owner routing.Owner, usageID uuid.UUID, micros int64,
 	}
 	var grants []int64
 	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, false, &grants)
+	if spend == errUnshared && billed(organization) && !acct.read.IsZero() && !acct.standing.Funded {
+		// The shared Redis cannot hold this organization's reservation either.
+		spend = errUnheld
+	}
 	// shared says the hold is also checked against the other routers' holds in the shared Redis.
 	// room is the balance less this router's holds.
 	shared, room := false, int64(0)

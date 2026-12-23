@@ -320,6 +320,67 @@ func (s *PolicySuite) TestAReservationRedisCannotCheckIsRefusedAsUnchecked() {
 	s.Contains(a.logs.String(), "could not check a reservation against the other routers' holds")
 }
 
+// shortLag refuses billable work once a hold has waited 200 ms unshared.
+func shortLag(settings *Settings) { settings.FlushMaxLag = 200 * time.Millisecond }
+
+// goUnshared shares a hold of an app in no organization, takes the router's Redis down, lets go
+// of the hold, and waits until that change has waited FlushMaxLag unshared.
+func (s *PolicySuite) goUnshared(enforcer *reading, proxy *redisProxy) {
+	other := routing.Owner{CustomerID: s.app + "-unshared", Attribution: routing.Attribution{APIKey: "key-a"}}
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), other.CustomerID) })
+	id := newID()
+	s.Require().NoError(enforcer.Reserve(other, id, 1_000, time.Minute))
+	s.eventually(func() bool { return s.heldIn(other.CustomerID, enforcer.Enforcer, id) != "" }, 2*time.Second, 5*time.Millisecond, "the hold is shared")
+	proxy.stop()
+	enforcer.Release(id)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		return enforcer.money.unshared(time.Now())
+	}, 3*time.Second, 5*time.Millisecond, "the release waits unshared")
+}
+
+func (s *PolicySuite) TestAReservationWhileHoldsGoUnsharedIsUnheldForAnOrganizationWithNoPaidCredit() {
+	a, _, proxyA := s.unfundedPair(1_000_000, shortLag)
+	s.goUnshared(a, proxyA)
+
+	refused := a.Reserve(s.owner(), newID(), 100_000, time.Minute)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.True(Transient(refused), "worth a retry")
+	s.True(Unheld(refused), "the shared Redis cannot hold it either")
+}
+
+func (s *PolicySuite) TestAnUnreadOrganizationWhileHoldsGoUnsharedIsNotUnheld() {
+	s.usage().Trial(s.T(), s.org, 1_000_000)
+	proxy, redis := s.redis()
+	enforcer := s.billed(sharing(redis), shortLag)
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
+	enforcer.front.standingsDown.Store(true)
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.goUnshared(enforcer, proxy)
+
+	refused := enforcer.Reserve(s.owner(), newID(), 100_000, time.Minute)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.False(Unheld(refused), "with no standing read, nothing says it has no paid credit")
+}
+
+func (s *PolicySuite) TestAnAppInNoOrganizationWhileHoldsGoUnsharedIsNotUnheld() {
+	proxy, redis := s.redis()
+	enforcer := s.sharer(redis, shortLag)
+	alone := routing.Owner{CustomerID: s.app + "-alone", Attribution: routing.Attribution{APIKey: "key-a"}}
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), alone.CustomerID) })
+	s.Require().NoError(enforcer.Reserve(alone, newID(), 100_000, time.Minute))
+	s.read(enforcer.Enforcer, appAccount(alone.CustomerID))
+	s.goUnshared(enforcer, proxy)
+
+	refused := enforcer.Reserve(alone, newID(), 100_000, time.Minute)
+
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+	s.False(Unheld(refused), "an app in no organization pays nothing, so it has no balance to keep within")
+}
+
 func (s *PolicySuite) TestAReservationRedisCannotCheckIsCountedAsHoldsUnchecked() {
 	a, _, proxyA := s.unfundedPair(1_000_000)
 	proxyA.stop()

@@ -28,8 +28,9 @@ var reserveTimeout = flushTimeout / 2
 // reasonHoldsUnchecked is the refusal of a reservation the shared Redis did not answer in time.
 const reasonHoldsUnchecked = "holds_unchecked"
 
-// errUnheld is the refusal of a reservation that the shared Redis could not check. It reads as
-// errUnshared, and Unheld tells it apart.
+// errUnheld is the refusal of a reservation of an organization with no paid credit that the
+// shared Redis could not check, or that came while holds went unshared. It reads as errUnshared,
+// and Unheld tells it apart.
 var errUnheld = &refused{kind: ErrSpendCheckUnavailable, message: errUnshared.Error(), unchecked: true, unheld: true}
 
 // sharedCheck is one reservation of an organization with no paid credit while the shared Redis
