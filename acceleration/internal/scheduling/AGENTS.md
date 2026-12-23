@@ -600,7 +600,7 @@ so `testing.yaml` wins over `ROUTER_POSTGRES_DSN` (`TestTheTestingFileWinsOverTh
    another suite or package would take their tasks (AI-1555). Each of their tests deletes its
    tasks when it ends, so the next test's worker finds none.
 2. Keep `redis.addr: localhost:56381` there: `ScheduledTasksSuite` skips without both
-   `ROUTER_POSTGRES_DSN` and `ROUTER_REDIS_ADDR` (`internal/api/router_suite_test.go:367`).
+   `ROUTER_POSTGRES_DSN` and `ROUTER_REDIS_ADDR` (`internal/api/router_suite_test.go:688-690`).
 3. Run one package at a time (`-p 1`), as the `parallel-agents` skill says:
 
 ```bash

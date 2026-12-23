@@ -48,7 +48,7 @@ a mistake that actually happened.
     prefix, so two agents on one Redis share counters, health and session keys.
   - Set the agent's Redis address as `redis: addr:` in its `testing.yaml` copy, next to its `dsn`.
     `ROUTER_REDIS_ADDR` alone is not enough: the embedded `testing.yaml` wins over the
-    environment (`config.go:691-697`), so the suites would still use `localhost:56381`.
+    environment (`acceleration/internal/config/config.go:1045-1052`), so the suites would still use `localhost:56381`.
   - The suites that wipe tables use their own database, named
     `model_router_<suite>_test_<slug>_test`. Find an agent's databases with
     `datname LIKE '%\_<slug>\_test'`.
