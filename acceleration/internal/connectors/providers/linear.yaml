@@ -11,7 +11,8 @@
 id: linear
 # A new revision for any change to what this file says; see AGENTS.md. 2 renames
 # client.policy to client.registration. 3 lists the tools that only read.
-revision: 3
+# 4 adds the names Linear gives those tools as of December 2026.
+revision: 4
 # [proto]:68-70
 name: Linear
 category: Project management
@@ -73,6 +74,14 @@ tool_sources:
     # the model passes, so a URL to any host could carry data out, and search_documentation,
     # which sends the model's free text to Linear's public documentation search, outside the
     # account, so it needs approval. A tool added later is left out too.
+    # As of December 2026 the server names its tools in PascalCase and has other ones: the
+    # tools/list read on 2026-12-23, by a connection granted only the read scope, has 58 tools and
+    # none of the names above. The second part of the list is from it, by the same rule. ReadFile
+    # and ViewImage take only the URL of a file uploaded to the workspace. Left out: ExtractImages
+    # and SearchDocumentation, as extract_images and search_documentation are, and every tool that
+    # writes, which that connection was not offered. The old names stay: Linear announced no
+    # rename, and an agent config saved with them beside a sensitive connector opens no session
+    # once they are gone.
     read_only_tools:
       - get_attachment
       - list_agent_skills
@@ -116,3 +125,59 @@ tool_sources:
       - get_initiative
       - list_initiative_labels
       - get_status_updates
+      - ListAutomationRepositories
+      - ListAutomations
+      - ListCustomerRequests
+      - ListCustomers
+      - ListCycles
+      - ListDocumentTemplates
+      - ListDocuments
+      - ListEligibleTeamsForSkillSharing
+      - ListInboxNotifications
+      - ListInitiativeLabels
+      - ListInitiativeUpdates
+      - ListInitiativeViews
+      - ListInitiativesInView
+      - ListIssueLabels
+      - ListIssueTemplates
+      - ListIssueViews
+      - ListIssues
+      - ListProjectLabels
+      - ListProjectTemplates
+      - ListProjectUpdates
+      - ListProjectViews
+      - ListProjects
+      - ListReleaseNotes
+      - ListReleasePipelines
+      - ListReleases
+      - ListReviewCriteria
+      - ListTeamMembers
+      - ListTeamResources
+      - ListTeams
+      - ListUserSkills
+      - ListUsers
+      - ListWorkspaceResources
+      - GetCurrentUser
+      - GetProjectUpdateDraft
+      - GetRiskAssessment
+      - CheckTriageResponsibility
+      - DescribeEntityTypes
+      - RetrieveEntities
+      - SearchEntities
+      - QueryInitiativeActivity
+      - QueryIssueActivity
+      - QueryProjectActivity
+      - AggregateCustomerRequests
+      - AggregateInitiatives
+      - AggregateProjects
+      - SuggestCustomerProperties
+      - SuggestCustomerRequestProperties
+      - SuggestDocumentProperties
+      - SuggestIconProperties
+      - SuggestInitiativeProperties
+      - SuggestIssueProperties
+      - SuggestProjectProperties
+      - SuggestReleaseProperties
+      - ReadFile
+      - ReadSkillGuide
+      - ViewImage
