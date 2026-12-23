@@ -156,10 +156,14 @@ type ApprovedTool struct {
 	Name                 string `json:"name"`
 	SchemaDigest         string `json:"schema_digest"`
 	PreviousSchemaDigest string `json:"previous_schema_digest,omitempty"`
-	// Description and InputSchema are what the pin keeps of the tool listed now. The audit row
-	// records only the digests.
+	// Description and InputSchema are what the pin keeps of the tool listed now. A tool_reapproved
+	// audit row records only the digests.
 	Description string         `json:"-"`
 	InputSchema map[string]any `json:"-"`
+	// Previous and Taken are the text a tool_edit_taken audit row keeps, so the app can see what
+	// changed. Previous is nil when the pin kept no definition.
+	Previous *PinnedDefinition `json:"previous,omitempty"`
+	Taken    *PinnedDefinition `json:"taken,omitempty"`
 }
 
 // reapprovePins writes every pin of a re-approval in one statement, in the order given, which
@@ -193,8 +197,20 @@ RETURNING ctp.tool_name, ctp.xmax = 0 AS inserted`
 // or a consent never replaces what that one wrote, nor brings back a pin it replaced. A
 // connection deleted since is ErrNoConnectorConnection.
 func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorConnection, requestID string, tools []ApprovedTool) error {
+	return r.move(ctx, connection, requestID, AuditToolReapproved, tools)
+}
+
+// TakeToolEdits pins each of tools at its SchemaDigest by the same compare-and-set as Reapprove,
+// for a validate that takes a custom connector's tool edits without an approval. Its audit row is
+// a tool_edit_taken row, which keeps each tool's Previous and the definition pinned now as Taken.
+func (r *ConnectorToolPins) TakeToolEdits(ctx context.Context, connection ConnectorConnection, requestID string, tools []ApprovedTool) error {
+	return r.move(ctx, connection, requestID, AuditToolEditTaken, tools)
+}
+
+// move is Reapprove and TakeToolEdits, recorded as action.
+func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnection, requestID, action string, tools []ApprovedTool) error {
 	if connection.CustomerID == "" || connection.ID == "" || len(tools) == 0 {
-		return stack.Wrap(errors.New("store: a re-approval needs a customer, a connection and a tool"))
+		return stack.Wrap(errors.New("store: a pin move needs a customer, a connection and a tool"))
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	// By name, so two approves of the same tools take the pins' locks in one order, as
@@ -207,10 +223,13 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 		if err := pin.Validate(); err != nil {
 			return stack.Wrap(err)
 		}
-		definition, err := json.Marshal(PinnedDefinition{SchemaDigest: tool.SchemaDigest, Description: tool.Description,
-			InputSchema: tool.InputSchema})
+		pinned := PinnedDefinition{SchemaDigest: tool.SchemaDigest, Description: tool.Description, InputSchema: tool.InputSchema}
+		definition, err := json.Marshal(pinned)
 		if err != nil {
 			return stack.Wrap(err)
+		}
+		if action == AuditToolEditTaken {
+			ordered[i].Taken = &pinned
 		}
 		names[i], digests[i], previous[i], definitions[i] = tool.Name, tool.SchemaDigest, tool.PreviousSchemaDigest, string(definition)
 	}
@@ -256,7 +275,7 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 		}
 		event := ConnectorAuditEvent{ID: newID(), CustomerID: connection.CustomerID,
 			ConnectionID: connection.ID, ConnectorID: connection.ConnectorID, OwnerType: connection.OwnerType,
-			Action: AuditToolReapproved, Revision: connection.Revision, RequestID: requestID,
+			Action: action, Revision: connection.Revision, RequestID: requestID,
 			Tools: ordered, CreatedAt: now}
 		if err := event.Validate(); err != nil {
 			return err
@@ -268,7 +287,7 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 		return stack.Wrap(err)
 	}
 	if err != nil {
-		return stack.Wrap(fmt.Errorf("store: reapprove connector tools: %w", err))
+		return stack.Wrap(fmt.Errorf("store: move connector tool pins: %w", err))
 	}
 	return nil
 }

@@ -732,8 +732,9 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			return nil, err
 		}
 	}
-	// Read only: a session pins a tool (session.pinGrants), a validate never does, so a tool
-	// whose schema moved stays left out until it is approved again.
+	// A session pins a tool (session.pinGrants). A validate pins one only for a custom connection
+	// that takes its server's tool edits, so elsewhere a tool whose schema moved stays left out
+	// until it is approved again.
 	pins, err := s.store.ConnectorToolPins.SelectPins(ctx, connection.ID, resolved.ConnectedAt)
 	if err != nil {
 		return nil, err
@@ -742,15 +743,33 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		specs = append(specs, core.ToolSpec{Name: instructions.Name, Description: instructions.Description,
 			SchemaDigest: instructions.SchemaDigest})
 	}
-	digests := make(map[string]string, len(pins))
-	for name, pin := range pins {
-		digests[name] = pin.SchemaDigest
-	}
-	changed := changedTools(specs, digests, func(spec core.ToolSpec) bool {
+	approved := func(spec core.ToolSpec) bool {
 		_, approved := latest.ApprovedSpec(mcpListed, spec.Name, resolved.Metadata)
 		return approved
-	})
+	}
+	changed := changedTools(specs, pinDigests(pins), approved)
 	toolchanges.Count(definition.Manifest, changed)
+	takes := resolved.TakeToolEdits && strings.HasPrefix(resolved.ConnectorID, core.CustomPrefix)
+	// An approve or another validate can move a pin between the read and the write. The take
+	// then writes nothing, so the pins are read again and what is still changed is taken once more.
+	for attempt := 0; takes && attempt < 2 && len(changed) > 0; attempt++ {
+		err := s.store.ConnectorToolPins.TakeToolEdits(ctx, resolved, core.CorrelationOf(ctx).RequestID,
+			takenTools(changed, specs, pins))
+		switch {
+		case err == nil:
+			changed = nil
+		case errors.Is(err, store.ErrConnectorToolPinMoved):
+			pins, err = s.store.ConnectorToolPins.SelectPins(ctx, connection.ID, resolved.ConnectedAt)
+			if err != nil {
+				return nil, err
+			}
+			changed = changedTools(specs, pinDigests(pins), approved)
+		case errors.Is(err, store.ErrNoConnectorConnection):
+			return nil, connectionNotFound(connection.ID)
+		default:
+			return nil, err
+		}
+	}
 	validation := ConnectionValidation{ConnectionID: connection.ID, Status: validationConnected,
 		ToolsDigest: digest, CheckedAt: &listedAt}
 	if len(missing) > 0 {
@@ -842,13 +861,44 @@ func changedTools(specs []core.ToolSpec, pins map[string]string, approved func(c
 	return changed
 }
 
-// toolChanges is the pinned and the listed version of each changed tool, in the order of changed,
-// and of the instructions when changed names them.
-func toolChanges(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) ([]ConnectionToolChange, *ConnectionInstructionsChange) {
+// pinDigests is the digest of each pin, by tool name.
+func pinDigests(pins map[string]store.ConnectorToolPin) map[string]string {
+	digests := make(map[string]string, len(pins))
+	for name, pin := range pins {
+		digests[name] = pin.SchemaDigest
+	}
+	return digests
+}
+
+// specsByName is specs by tool name.
+func specsByName(specs []core.ToolSpec) map[string]core.ToolSpec {
 	listed := make(map[string]core.ToolSpec, len(specs))
 	for _, spec := range specs {
 		listed[spec.Name] = spec
 	}
+	return listed
+}
+
+// takenTools is each changed tool at the version listed now, with the definition its pin kept.
+func takenTools(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) []store.ApprovedTool {
+	listed := specsByName(specs)
+	tools := make([]store.ApprovedTool, 0, len(changed))
+	for _, name := range changed {
+		spec, pin := listed[name], pins[name]
+		tool := store.ApprovedTool{Name: name, SchemaDigest: spec.SchemaDigest, PreviousSchemaDigest: pin.SchemaDigest,
+			Description: spec.Description, InputSchema: spec.InputSchema}
+		if kept, found := pin.KeptDefinition(); found {
+			tool.Previous = &kept
+		}
+		tools = append(tools, tool)
+	}
+	return tools
+}
+
+// toolChanges is the pinned and the listed version of each changed tool, in the order of changed,
+// and of the instructions when changed names them.
+func toolChanges(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) ([]ConnectionToolChange, *ConnectionInstructionsChange) {
+	listed := specsByName(specs)
 	var tools []ConnectionToolChange
 	var instructions *ConnectionInstructionsChange
 	for _, name := range changed {
