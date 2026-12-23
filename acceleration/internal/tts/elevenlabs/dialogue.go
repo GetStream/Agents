@@ -798,8 +798,8 @@ func (d *Dialogue) handleMessage(conn *websocket.Conn, message dialogueServerMes
 	}
 }
 
-// fail records a failure for the utterance it names, and a refused key or a spent quota for all on conn.
-// Recording it is safe, since no audio can follow a completion here.
+// fail records a failure for the utterance it names, and a refused key or a spent quota for every
+// utterance on conn. Recording it is safe, since no audio can follow a completion here.
 func (d *Dialogue) fail(conn *websocket.Conn, code string, failure *tts.Error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()

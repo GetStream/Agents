@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -617,7 +618,8 @@ func (s *TTSRouterSuite) TestATextThatS2ProSaysAfterItRefusedAnotherOfItsSentenc
 	s.hearsTheSecondTextAfterTheFirstIsRefused(s2proVendor)
 }
 
-// opensOthers has the voice end finishedKept ids and start each of them again, so the session forgets none.
+// opensOthers settles finishedKept utterances and has the voice start each one again, so the session
+// cannot forget any of them.
 func (v *billedVoice) opensOthers() {
 	v.settlesOthers(finishedKept)
 	for i := range finishedKept {
@@ -652,8 +654,8 @@ func (s *TTSRouterSuite) TestALateTextIsChargedWhenHeardWhileManyOtherIDsAreOpen
 	s.Equal([]string{"u1 0", "u1 12"}, voice.charges())
 }
 
-// replies sends "one", "three" and "seventh" as "u1". The next text goes out only after the voice ended the
-// one before, with no audio for a text in failed.
+// replies sends "one", "three" and "seventh" as "u1", each after the voice ended the one before. The voice
+// ends a text that is in failed with no audio.
 func (s *TTSRouterSuite) replies(failed ...string) []string {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -1079,43 +1081,54 @@ func (s *TTSRouterSuite) waitsIn(state, call string) {
 	}, 10*time.Second, 5*time.Millisecond)
 }
 
-// flushFails closes the connection, so the voice sends "bad" and then fails to send its flush. The read loop
-// does not report that close until you call seen.
+// flushFails has the vendor close the connection while "bad" is being written, so "bad" goes out and the
+// flush fails. The read loop does not report the close until you call seen.
 func (c *vendorCall) flushFails() (seen func()) {
 	client := c.provider.(interface{ Client() *websocket.Conn }).Client()
 	raw := client.NetConn().(*net.TCPConn)
-	// Buffers of a fixed size do not grow later.
+	// The buffers get a fixed size, so they cannot grow and make room after the test has filled them.
 	c.suite.Require().NoError(raw.SetWriteBuffer(64 << 10))
 	c.suite.Require().NoError(c.conn.NetConn().(*net.TCPConn).SetReadBuffer(64 << 10))
-	// The buffers are full after this, so the voice waits as it sends "bad". A write that returns at once
-	// proves nothing, since on a slow machine its deadline can pass before it starts.
-	for full := false; !full; {
-		c.suite.Require().NoError(raw.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)))
-		started := time.Now()
-		written, _ := raw.Write(make([]byte, 64<<10))
-		full = written == 0 && time.Since(started) > 10*time.Millisecond
-	}
-	c.suite.Require().NoError(raw.SetWriteDeadline(time.Time{}))
-	sent := make(chan error, 1)
-	go func() { sent <- c.Synthesize(tts.Request{ID: "u1", Text: "bad", Final: true}) }()
-	c.suite.waitsIn("IO wait", "websocket.(*Conn).WriteMessage")
 	// This handler answers the close while "bad" is still being written. The answer goes out right after "bad",
 	// and no frame can follow the answer, so the flush fails.
-	reading, release := make(chan struct{}), make(chan struct{})
+	reading, answer, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	client.SetCloseHandler(func(code int, _ string) error {
 		close(reading)
+		<-answer
 		_ = client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(10*time.Second))
 		<-release
 		return nil
 	})
+	seen = sync.OnceFunc(func() { close(release) })
+	c.suite.T().Cleanup(seen)
+	// The vendor closes before the buffers are full, since its frame can make room in them.
 	c.vendorCloses(websocket.CloseInternalServerErr)
 	c.suite.arrives(reading)
+	socket, err := raw.SyscallConn()
+	c.suite.Require().NoError(err)
+	fills := func() (full bool) {
+		c.suite.Require().NoError(socket.Write(func(fd uintptr) bool {
+			_, refused := syscall.Write(int(fd), make([]byte, 64<<10))
+			full = refused != nil
+			return true
+		}))
+		return full
+	}
+	// This fills the buffers, so the voice waits as it sends "bad". They count as full once the socket refuses
+	// bytes for half a second, since bytes can still move to the vendor's buffer after it first refuses some.
+	for refusals := 0; refusals < 10; time.Sleep(50 * time.Millisecond) {
+		if refusals++; !fills() {
+			refusals = 0
+		}
+	}
+	sent := make(chan error, 1)
+	go func() { sent <- c.Synthesize(tts.Request{ID: "u1", Text: "bad", Final: true}) }()
+	c.suite.waitsIn("IO wait", "websocket.(*Conn).WriteMessage")
+	close(answer)
 	c.suite.waitsIn("select", "websocket.(*Conn).WriteControl")
 	conn := c.conn.NetConn()
 	go func() { _, _ = io.Copy(io.Discard, conn) }()
 	c.suite.Require().Error(c.suite.returned(sent))
-	seen = sync.OnceFunc(func() { close(release) })
-	c.suite.T().Cleanup(seen)
 	return seen
 }
 
