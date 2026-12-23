@@ -293,8 +293,8 @@ func (s *VerifierSuite) TestAManifestWithAnotherVerifierKindIsRefused() {
 	s.ErrorContains(err, "has no standard_webhooks verifier")
 }
 
-// onFakeClock runs body on a clock that starts on a whole second and does not move, since the
-// real clock can tick into the next second between signing and verifying.
+// onFakeClock runs body on a clock that starts on a whole second and does not move. The real
+// clock can tick into the next second between signing and verifying.
 func (s *VerifierSuite) onFakeClock(body func()) {
 	outer := s.T()
 	synctest.Test(outer, func(t *testing.T) {
