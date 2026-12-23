@@ -1317,7 +1317,7 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 	s.Require().NoError(err)
 	options := channelbridge.Options{
 		Store: s.store, Stream: s.stream, Schemes: s.connectors.Schemes, Transports: transports, Resolver: s.resolver,
-		Gate: s.gate, Logger: logger,
+		Gate: s.gate, Logger: logger, ChatBridge: true,
 		// A reply sent again waits milliseconds here, not the production seconds; so does a
 		// queued inbound message written again, but for the last wait: a test that breaks the
 		// store and mends it once an attempt failed has half a second before the row is given up.

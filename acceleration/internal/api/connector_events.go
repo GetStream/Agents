@@ -385,14 +385,6 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 		forward = eventforward.ProviderEvent(manifest, r.Header, body)
 		forward.CustomerID = app.CustomerID
 	}
-	// The manifest reads no WhatsApp delivery report (value.statuses), so they are read here, on a
-	// provider app's route, whose customer the statuses' messages are.
-	if manifest.ID == store.WhatsAppConnector && app.CustomerID != "" {
-		if err := s.channelBridge.Statuses(r.Context(), app.CustomerID, body); err != nil {
-			writeFailure(w, r, err)
-			return
-		}
-	}
 	// A verified event with no message, no message skipped and no signal, such as a WhatsApp
 	// delivery report, is one the manifest reads nothing from. Answered 200 like any other.
 	if len(event.Messages) == 0 && len(event.Skipped) == 0 && len(event.Signals) == 0 {
@@ -410,6 +402,16 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 			return
 		}
 		handled = handled || answered
+	}
+	// The manifest reads no WhatsApp delivery report (value.statuses), so they are read here, on a
+	// provider app's route, whose customer the statuses' messages are. They are read after the
+	// messages, so a status that cannot be queued never holds a message back. Statuses reads
+	// nothing on a deployment without ChatBridge.
+	if manifest.ID == store.WhatsAppConnector && app.CustomerID != "" {
+		if err := s.channelBridge.Statuses(r.Context(), app.CustomerID, body); err != nil {
+			writeFailure(w, r, err)
+			return
+		}
 	}
 	if forwarding {
 		forward.Handled = handled

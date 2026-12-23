@@ -370,9 +370,9 @@ func (s *Server) chatInboundOrigin(w http.ResponseWriter, app int64) (hookOrigin
 	return hookOrigin{}, false
 }
 
-// chatAppOrigin is the app Stream Chat names on a delivery (chatInboundOrigin) or a ChatBridge
-// call (ChatBridgeApp). served is false for an app this router does not act in, and waiting is
-// true while the deployment does not know its own app yet.
+// chatAppOrigin finds the app that Stream Chat names on a delivery (chatInboundOrigin) or on a
+// ChatBridge call (ChatBridgeApp). served is false when this router does not act in that app.
+// waiting is true while the deployment does not know its own app yet.
 func (s *Server) chatAppOrigin(app int64) (origin hookOrigin, served, waiting bool) {
 	var own int64
 	if s.stream != nil {
