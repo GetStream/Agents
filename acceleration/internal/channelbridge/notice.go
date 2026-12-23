@@ -236,7 +236,9 @@ func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread
 		return
 	}
 	for _, reached := range threads {
-		if !b.staffed(reached) {
+		// A thread channel Chat froze or deleted is one staff no longer write in, and an agent
+		// channel one they never do (staffed).
+		if !reached.ClosedAt.IsZero() || !b.staffed(reached) {
 			continue
 		}
 		_, optedOut, err := b.optedOut(ctx, reached)

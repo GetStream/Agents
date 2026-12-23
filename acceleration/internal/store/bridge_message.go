@@ -28,6 +28,8 @@ type BridgeMessage struct {
 	// deployment's own.
 	StreamAppPK   int64  `bun:"stream_app_pk,nullzero"`
 	ChatMessageID string `bun:"chat_message_id,notnull"`
+	// ChannelID is the thread channel it was sent in, "" for a row from before it was recorded.
+	ChannelID string `bun:"channel_id,nullzero"`
 	// PhoneNumberID is the business number it was sent from.
 	PhoneNumberID string `bun:"phone_number_id,notnull"`
 	// Recipient is the number it was sent to.
@@ -76,7 +78,7 @@ func (r *BridgeMessages) Insert(ctx context.Context, message *BridgeMessage) err
 		return stack.Wrap(err)
 	}
 	_, err := r.store.global.NewInsert().Model(message).
-		Column("wamid", "customer_id", "stream_app_pk", "chat_message_id", "phone_number_id", "recipient").
+		Column("wamid", "customer_id", "stream_app_pk", "chat_message_id", "channel_id", "phone_number_id", "recipient").
 		On("CONFLICT (wamid) DO NOTHING").
 		Exec(ctx)
 	if err != nil {
