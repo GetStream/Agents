@@ -156,3 +156,55 @@ func (s *StoreSuite) TestLineDeliveriesAndLinkCodeCountsArePrunedAfterThirtyDays
 	s.Equal(1, s.countOf("channel_deliveries WHERE message_id = 'wamid.new'"))
 	s.Equal(1, s.countOf("channel_link_failures WHERE from_address = '+15550100'"))
 }
+
+// Catches a Chat user delete that erases by user id across the customer: "u1" of one Stream app
+// is not "u1" of another app of the same customer.
+func (s *StoreSuite) TestAChatUserDeleteErasesTheUserOfItsStreamAppAlone() {
+	s.agentConfigs()
+	account := s.line("acme-app", "+15559990000")
+	now := time.Now().UTC()
+	_, err := s.store.global.NewInsert().Model(&UserPhone{
+		CustomerID: "acme-app", StreamAppPK: 4243, UserID: "u1", Phone: "+15550100", CreatedAt: now, UpdatedAt: now,
+	}).Exec(s.ctx)
+	s.Require().NoError(err)
+	thread := &ChannelThread{
+		ChannelID: "thread-" + newID(), CustomerID: "acme-app", ConnectorID: "whatsapp", ProviderUnitID: "unit-1",
+		ThreadKey: "15550100", ConnectionID: "connection-one", ThreadParts: map[string]string{"from": "15550100"}, StreamAppPK: 4243,
+	}
+	_, err = s.store.ChannelThreads.Link(s.ctx, thread)
+	s.Require().NoError(err)
+	s.wroteTo(account, "+15550100")
+	before := s.bridgeRowsOf(thread.ChannelID, "+15550100")
+
+	inOtherApp, err := s.store.ForgetUserBridge(s.ctx, "acme-app", 4242, "u1")
+	s.Require().NoError(err)
+	kept := s.bridgeRowsOf(thread.ChannelID, "+15550100")
+	inItsApp, err := s.store.ForgetUserBridge(s.ctx, "acme-app", 4243, "u1")
+	s.Require().NoError(err)
+
+	s.Positive(before)
+	s.Equal(before, kept, "a delete of app 4242's u1 keeps app 4243's u1")
+	s.Zero(inOtherApp.Threads)
+	s.EqualValues(1, inItsApp.Threads)
+	s.Zero(s.bridgeRowsOf(thread.ChannelID, "+15550100"))
+}
+
+// Catches a bridged person's Chat user delete that reaches a thread of another connector: the
+// connector is read off the user id ("<connector>-<digest>").
+func (s *StoreSuite) TestABridgedPersonsDeleteKeepsToTheirConnector() {
+	s.agentConfigs()
+	whatsapp := s.whatsAppThread("acme-app", "15550100")
+	other := &ChannelThread{
+		ChannelID: "thread-" + newID(), CustomerID: "acme-app", ConnectorID: "whatsapp-business", ProviderUnitID: "unit-1",
+		ThreadKey: "15550100", ConnectionID: "connection-one", StreamAppPK: 4242,
+	}
+	_, err := s.store.ChannelThreads.Link(s.ctx, other)
+	s.Require().NoError(err)
+
+	counts, err := s.store.ForgetUserBridge(s.ctx, "acme-app", 4242, ChannelAuthorUserID("acme-app", "whatsapp-business", "unit-1", "15550100"))
+	s.Require().NoError(err)
+
+	s.EqualValues(1, counts.Threads)
+	s.Zero(s.countOf("channel_threads WHERE channel_id = ?", other.ChannelID))
+	s.Equal(1, s.countOf("channel_threads WHERE channel_id = ?", whatsapp))
+}
