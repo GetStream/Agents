@@ -143,6 +143,11 @@ func whatsAppStatuses(body []byte) []bridgetasks.Status {
 // as is one of a message the bridge did not send (an agent's reply, a template). A status that
 // does not move its message forward (store.BridgeMessages.SetStatus) changes nothing.
 func (b *Bridge) ApplyStatus(ctx context.Context, status bridgetasks.Status) error {
+	// Why: a task queued while ChatBridge ran can run after chat.bridge_addr is unset (the
+	// rollback step); it ends as a no-op instead of posting, writing or sending.
+	if !b.chatBridge {
+		return nil
+	}
 	count := func(outcome string) { statusesApplied.WithLabelValues(status.Status, outcome).Inc() }
 	retried, _ := tasks.RetryCount(ctx)
 	message, err := b.store.BridgeMessages.Get(ctx, status.CustomerID, status.WAMID)
@@ -275,6 +280,11 @@ const notSentText = "Not delivered to WhatsApp: the message could not be sent. S
 // the channelbridge:resend task. It reads the message back from Chat, so a message deleted
 // since is not sent.
 func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
+	// Why: a task queued while ChatBridge ran can run after chat.bridge_addr is unset (the
+	// rollback step); it ends as a no-op instead of posting, writing or sending.
+	if !b.chatBridge {
+		return nil
+	}
 	thread, err := b.store.ChannelThreads.Get(ctx, resend.ChannelID)
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return nil
