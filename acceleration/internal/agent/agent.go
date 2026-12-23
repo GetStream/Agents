@@ -2579,7 +2579,7 @@ func (a *Agent) floor() floor {
 		Talking:         phase.talking(),
 		Recovering:      a.recoveringVoice != nil,
 		Interrupting:    a.interrupting,
-		Owed:            a.toolReply,
+		Owed:            a.owesReplyLocked(),
 		Composing:       a.composing,
 		Speaking:        a.speakingTurn,
 		LastSpokeAt:     a.lastSpokeAt,
@@ -3489,7 +3489,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	// Re-check under a.mu so a reply started after a.floor() cannot have its speakingTurn
 	// clobbered (which would drop its deltas and leave a.generating wedged true).
 	if a.closed || a.switching.Load() || a.tts == nil ||
-		a.turnPhaseLocked().talking() || a.toolReply ||
+		a.turnPhaseLocked().talking() || a.owesReplyLocked() ||
 		a.lastHeardAt.After(asked) || a.lastSpokeAt.After(asked) {
 		a.mu.Unlock()
 		return
@@ -5048,10 +5048,7 @@ func (a *Agent) Busy() bool {
 	phase := a.turnPhaseLocked()
 	// A transfer or end_call finishes the call from inside itself, so counting it would have
 	// it wait on its own end.
-	working := phase.talking() || a.composing ||
-		slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
-			return !telephonyTool(name) && name != toolEndCall
-		})
+	working := phase.talking() || a.composing || a.ordinaryToolRunsLocked()
 	current := a.harness
 	a.mu.Unlock()
 
@@ -5062,11 +5059,23 @@ func (a *Agent) Busy() bool {
 		return false
 	}
 	a.mu.Lock()
-	// The transfer waits in Finish until the agent is not busy. A reply that waits for the transfer
-	// must not count, or both wait forever.
-	owed := a.toolReply && !(a.pendingTools > 0 && a.transfers.inTransfer(a))
+	owed := a.owesReplyLocked()
 	a.mu.Unlock()
 	return current.Delegating() || current.Pending() || owed
+}
+
+// ordinaryToolRunsLocked reports whether a tool runs that is not a transfer, a key press or end_call.
+func (a *Agent) ordinaryToolRunsLocked() bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(a.toolsRunning)), func(name string) bool {
+		return !telephonyTool(name) && name != toolEndCall
+	})
+}
+
+// owesReplyLocked reports whether a reply to a tool result is due now. One that waits for a warm transfer or an
+// ordinary tool is not, since the transfer would then never finish and the caller would hear only silence.
+func (a *Agent) owesReplyLocked() bool {
+	waits := a.pendingTools > 0 && (a.transfers.inTransfer(a) || a.ordinaryToolRunsLocked())
+	return a.toolReply && !waits
 }
 
 // delegating reports whether the subagent is still working on something.
