@@ -455,8 +455,8 @@ func (s *Service) openUnopened(ctx context.Context, stop bool) {
 
 // StopLegSweep writes the legs OpenLeg could not, a last time, and logs at ERROR each it still
 // could not, and every leg OpenLeg cannot write from then on: their minutes are not billed. It also
-// waits for the hang-ups that StopRinging started, until they are over or ctx ends. A router calls it once what it serves has
-// drained, after RunLegSweep's ctx ended.
+// waits for the hang-ups that StopRinging started, until they are over or ctx ends. A router calls
+// it once what it serves has drained, after RunLegSweep's ctx ended.
 func (s *Service) StopLegSweep(ctx context.Context) {
 	if s.store == nil {
 		return
