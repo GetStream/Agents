@@ -31,7 +31,7 @@ Keep every step, in the same order, and every specific fact exactly as written: 
 
 Vary only how it is asked: the wording, how blunt or chatty the caller is, how much they say per turn, whether they volunteer details or wait to be asked, and how sure of themselves they sound. Some callers should be awkward. None should be impossible.
 
-Each rewrite is a brief to the person who will make the call, written to them as "you": what they want, and how they talk. It is not the call itself. Never write a script or a transcript, never start a line with a speaker's name such as "Agent:" or "Caller:", and never write what the agent says.
+Write each rewrite as a brief to the person who will make the call. Address that person as "you". Say what the person wants and how the person talks. Do not write a script or a transcript. Do not start a line with a speaker's name, for example "Agent:" or "Caller:". Do not write the words of the agent.
 
 Answer with JSON only: {"variations": ["...", "..."]}`
 
@@ -94,7 +94,7 @@ func parseVariations(answer string, count int) ([]string, error) {
 	kept := make([]string, 0, count)
 	for _, variation := range rewritten.Variations {
 		trimmed := strings.TrimSpace(variation)
-		if trimmed == "" || dialogue(trimmed) {
+		if trimmed == "" || isDialogue(trimmed) {
 			continue
 		}
 		kept = append(kept, trimmed)
@@ -108,9 +108,9 @@ func parseVariations(answer string, count int) ([]string, error) {
 // speakerTurn is a speaker's name and a colon that starts a line or a sentence.
 var speakerTurn = regexp.MustCompile(`(?im)(?:^|[.!?]["'“”‘’]*\s+)[*>"'“”‘’\s-]*(?:agent|assistant|caller|you|user|customer)\s*:`)
 
-// dialogue reports whether a rewrite is a written conversation rather than a brief. The caller
-// reads its brief as what it called about, so a conversation there is a call that has already
-// ended, with the agent's answers in it.
-func dialogue(text string) bool {
+// isDialogue reports whether a rewrite is a written conversation. The caller uses its brief as
+// the reason for the call. A conversation in the brief is a call that ended. The conversation
+// contains the answers of the agent.
+func isDialogue(text string) bool {
 	return len(speakerTurn.FindAllStringIndex(text, 2)) == 2
 }

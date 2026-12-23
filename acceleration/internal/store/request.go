@@ -174,10 +174,11 @@ const ErrorCancelled = errcode.Cancelled
 // provider's, and the rollups leave it out of errors, uptime and latency.
 const ErrorRefused = errcode.Refused
 
-// measured is the SQL condition that a request says something about its provider, neither
-// cancelled, refused, nor a hedge's silent loser, on the request row the prefix names. The
-// caller of a hedge's loser was served by the other attempt, so the rollups count the loser as
-// a request and for what it cost, and leave it out of errors, uptime and latency.
+// measured is the SQL condition that selects a request that gives information about its
+// provider. It excludes a cancelled request, a refused request and the silent loser of a hedge.
+// The prefix selects the request row. The other attempt served the caller of a hedge's loser.
+// The rollups count the loser as a request and count its cost. The rollups do not count the
+// loser in errors, uptime or latency.
 func measured(prefix string) string {
 	return "COALESCE(" + prefix + "error_code, '') NOT IN ('" + ErrorCancelled + "', '" + ErrorRefused + "')" +
 		" AND COALESCE(" + prefix + "attributes->>'" + HedgeLostAttribute + "', '') <> 'true'"
@@ -259,9 +260,9 @@ func (f UsageFilter) where() (string, []any) {
 const VendorCostAttribute = "vendor_cost_micros"
 
 // HedgeLostAttribute is "true" on the row of the first of two hedged requests, still silent
-// when the other answered. Its error code is a timeout, for its provider's health, but the
-// caller was served by the other, so its agent log row is no error (requestLogEntry), and
-// neither is its row in the stats (measured).
+// when the other answered. Its error code is a timeout, for the health of its provider. The
+// other request served the caller. Thus the agent log row of the loser is no error
+// (requestLogEntry), and the stats do not count its row as an error (measured).
 const HedgeLostAttribute = "hedge_lost"
 
 // VendorCostModel is, for one model, how far the cost the price list gave each row is from what

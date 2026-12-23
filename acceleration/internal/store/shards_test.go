@@ -155,7 +155,7 @@ func (s *ShardedStoreSuite) TestAShippedHedgeLoserIsNoError() {
 	served := 400.0
 	for _, request := range []Request{
 		{LatencyMs: &served, Success: true, CostMicros: 25},
-		// The first of two hedged requests, still silent when the other answered.
+		// This is the first of two hedged requests. It had no response when the other request returned its response.
 		{Success: false, ErrorCode: "timeout", Attributes: map[string]string{HedgeLostAttribute: "true"}, CostMicros: 10},
 	} {
 		request.Modality, request.CustomerID, request.Provider, request.Model = "llm", "app", "gemini", "gemini-3.8-flash"
@@ -170,16 +170,16 @@ func (s *ShardedStoreSuite) TestAShippedHedgeLoserIsNoError() {
 		s.Require().NoError(err)
 		s.Require().Len(buckets, 1, name)
 		s.EqualValues(2, buckets[0].RequestCount, name+": a hedge loser is still a request")
-		s.EqualValues(0, buckets[0].ErrorCount, name+": and is no error")
+		s.EqualValues(0, buckets[0].ErrorCount, name+": a hedge loser is no error")
 		s.Require().NotNil(buckets[0].Uptime, name)
-		s.InDelta(1.0, *buckets[0].Uptime, 0.001, name+": nor is it downtime")
+		s.InDelta(1.0, *buckets[0].Uptime, 0.001, name+": a hedge loser is not downtime")
 	}
 
 	byTag, err := s.store.TagBuckets.Shipped(s.ctx, "app", TagBucketFilter{Modality: "llm", Key: "project", Granularity: Hourly, From: s.base, To: s.base.Add(time.Hour)})
 	s.Require().NoError(err)
 	s.Require().Len(byTag, 1)
 	s.EqualValues(2, byTag[0].RequestCount, "tag rollup: a hedge loser is still a request")
-	s.EqualValues(0, byTag[0].ErrorCount, "tag rollup: and is no error")
+	s.EqualValues(0, byTag[0].ErrorCount, "tag rollup: a hedge loser is no error")
 }
 
 func (s *ShardedStoreSuite) TestARequestItsCallerCancelledIsLoggedAsNoError() {
