@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
@@ -29,12 +28,24 @@ const (
 	toolFailed = "That did not work: the tool failed. "
 
 	blankSummary = `{"destination":"Sales","summary":" "}`
+
+	annaGreets   = "Good morning, Anna speaking"
+	closeTheDoor = "close the door please"
+	whoIsCalling = "who is calling please"
+	iAmBusy      = "sorry I am busy"
+	yesBookIt    = "yes please, book it"
+	herWordsLost = "the transcript lost her words"
 )
 
 // introduces has a person answer a warm transfer. It returns the turn of the introduction once the
 // voice has the text and has sent no sound.
 func (s *AgentSuite) introduces() string {
 	s.ringsWarm(warmTransfer)
+	return s.joinsAndIsIntroduced()
+}
+
+// joinsAndIsIntroduced is introduces for a phone that already rings.
+func (s *AgentSuite) joinsAndIsIntroduced() string {
 	s.silencesVoice(true)
 	s.speak(human)
 	return s.awaitsIntroduction()
@@ -158,33 +169,449 @@ func (s *AgentSuite) TestARulingFromBeforeTheIntroductionDoesNotCutIt() {
 	}
 }
 
-func (s *AgentSuite) TestWordsSaidOverAnIntroductionThatIsCutAreAnswered() {
+// wasHeard reports whether the transcript of the call has the words.
+func (s *AgentSuite) wasHeard(words string) bool {
+	return slices.ContainsFunc(s.reported(), func(event Event) bool {
+		heard, ok := event.(Heard)
+		return ok && strings.Contains(heard.Text, words)
+	})
+}
+
+// onlyTheTranscriptHas checks that the words are in the transcript and that the model never gets them.
+func (s *AgentSuite) onlyTheTranscriptHas(words ...string) {
+	for _, said := range words {
+		s.True(s.wasHeard(said), "the transcript lost: "+said)
+	}
+	s.neverReachesTheModel(words...)
+}
+
+// neverReachesTheModel checks that the model got none of the words and gets none with the next turn, which
+// it answers.
+func (s *AgentSuite) neverReachesTheModel(words ...string) {
+	const next = "what happens now"
+	s.says(alice, next)
+	time.Sleep(10 * time.Second)
+	requests := s.model.requests()
+	var read []string
+	for _, request := range requests {
+		for _, message := range request.Input {
+			read = append(read, message.Content)
+		}
+	}
+	for _, said := range words {
+		s.NotContains(strings.Join(read, "\n"), said)
+		s.False(s.inHistory(said), "the history has: "+said)
+	}
+	last := requests[len(requests)-1].Input
+	s.True(slices.ContainsFunc(last, func(m llm.Message) bool { return strings.Contains(m.Content, next) }), "the next turn was not answered")
+}
+
+// talksOverAnIntroductionThat has people talk before the introduction, in the wait for it and over it. It
+// then ends the introduction, and checks what the model reads after that.
+func (s *AgentSuite) talksOverAnIntroductionThat(ends func(turnID string)) {
+	const twice = "hello? are you there?"
 	s.onFakeClock(func() {
-		turnID := s.introduces()
+		s.ringsWarm(warmTransfer)
+		time.Sleep(3 * time.Second)
+		s.isAnsweredWhileItRings()
+		time.Sleep(3 * time.Second)
+		s.silencesVoice(true)
 		asked := len(s.model.requests())
-		s.agent.converse.keepAside(human.ID, "close the door please")
-		s.says(human, "Hello, this is Anna")
+		s.personJoins()
+		s.says(human, annaGreets)
+		s.says(alice, twice)
+		turnID := s.awaitsIntroduction()
+		s.says(human, whoIsCalling)
 		time.Sleep(time.Second)
-		s.says(alice, "hi Anna, thanks for helping")
+		s.heardSomeOf(turnID)
+		s.says(alice, "I also want a discount")
 		time.Sleep(time.Second)
 		s.Len(s.model.requests(), asked, "the agent began a reply over its introduction")
+		dropped := []string{annaGreets, whoIsCalling, "I also want a discount"}
+		for _, words := range dropped {
+			s.True(s.wasHeard(words), "the transcript lost: "+words)
+		}
+		s.silencesVoice(false)
+
+		ends(turnID)
+
+		time.Sleep(10 * time.Second)
+		s.False(s.left(), "the agent left the caller")
+		s.neverReachesTheModel(dropped...)
+		s.says(alice, twice)
+		time.Sleep(5 * time.Second)
+		var said []string
+		for _, message := range harness.WithoutNotes(s.history()) {
+			if message.Role == llm.User && !strings.HasPrefix(message.Content, "The transfer call") {
+				said = append(said, message.Content)
+			}
+		}
+		s.Equal([]string{"I want a person", twice, "what happens now", twice}, said)
+	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetWhatPeopleSayOverAnIntroductionThatIsInterrupted() {
+	s.talksOverAnIntroductionThat(func(turnID string) {
+		s.interruptsIntroduction(turnID)
+		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
+	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetWhatPeopleSayOverAnIntroductionWhenThePersonLeaves() {
+	s.talksOverAnIntroductionThat(func(turnID string) {
+		s.leavesTheOthersHeard(human)
+		s.finishesSaying(turnID)
+	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetWhatPeopleSayOverAnIntroductionWhenVoiceRestarts() {
+	s.talksOverAnIntroductionThat(func(string) {
+		before := s.agent
+		s.Require().NoError(before.Close())
+		s.join(true)
+		s.agent.Continue(before)
+		s.speak(alice)
+	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetAGreetingBeforeAnIntroductionThatTheVoiceRefuses() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		time.Sleep(time.Second)
+		s.voice.mu.Lock()
+		s.voice.refuses = errors.New("the voice is down")
+		s.voice.mu.Unlock()
+		s.personJoins()
+		s.says(human, annaGreets)
+		s.awaitToolRan()
+		s.voice.mu.Lock()
+		s.voice.refuses = nil
+		s.voice.mu.Unlock()
+		time.Sleep(3 * time.Second)
+
+		s.onlyTheTranscriptHas(annaGreets)
+	})
+}
+
+// utters sends one more revision of a numbered utterance.
+func (s *AgentSuite) utters(participant stt.Participant, utterance int64, mode stt.Mode, words string) {
+	s.ears.emitter.Send(stt.Transcript{Participant: participant, Utterance: utterance, Mode: mode, Text: words, Language: "en", Confidence: 1})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetASentenceThatEndsAfterThePersonJoined() {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		time.Sleep(time.Second)
+		s.agent.converse.keepAside(alice.ID, closeTheDoor)
+		s.silencesVoice(true)
+		s.speak(human)
+		s.utters(alice, 7, stt.ModeReplacement, "can you also")
+		s.eventually(func() bool { return len(transferredIn(s.reported())) == 1 }, "nobody joined")
+		s.utters(alice, 7, stt.ModeFinal, "can you also check my bill")
+		turnID := s.awaitsIntroduction()
+		s.silencesVoice(false)
+
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
+
+		s.onlyTheTranscriptHas("can you also check my bill")
+		requests := s.model.requests()
+		read := fmt.Sprint(requests[len(requests)-1].Input)
+		s.Contains(read, closeTheDoor, "the next reply to the caller does not read what they said before")
+	})
+}
+
+// goesOnAfterTheIntroduction has the person begin a sentence over the introduction and end it after the cut.
+func (s *AgentSuite) goesOnAfterTheIntroduction(begins func(turnID string)) {
+	s.onFakeClock(func() {
+		s.ringsWarm(warmTransfer)
+		time.Sleep(3 * time.Second)
+		// The model is told that the phone rings, so it waits for no tool.
+		s.isAnsweredWhileItRings()
+		time.Sleep(3 * time.Second)
+		turnID := s.joinsAndIsIntroduced()
+		begins(turnID)
+		s.utters(human, 7, stt.ModeReplacement, iAmBusy)
+		s.eventually(func() bool { return s.wasHeard(iAmBusy) }, "her words are not in the transcript")
+		s.silencesVoice(false)
+		s.edge.holdSpeech(false)
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
+
+		s.utters(human, 7, stt.ModeFinal, iAmBusy+" call me later")
+		time.Sleep(5 * time.Second)
+
+		s.True(s.inHistory("call me later"), "the rest was not answered")
+		s.onlyTheTranscriptHas(iAmBusy)
+	})
+}
+
+func (s *AgentSuite) TestTheModelGetsOnlyTheRestOfASentenceThatGoesOnAfterTheIntroduction() {
+	s.goesOnAfterTheIntroduction(func(string) {})
+}
+
+// The voice has sent all the sound, and the people on the call still hear the end of it.
+func (s *AgentSuite) TestTheModelGetsOnlyTheRestOfASentenceThatBeganOverTheLastWordsOfTheIntroduction() {
+	s.goesOnAfterTheIntroduction(func(turnID string) {
+		s.rulesOnTheFloor(`{"disposition":"respond","floor":"shorten"}`)
+		s.edge.holdSpeech(true)
+		s.finishesSaying(turnID)
+		time.Sleep(time.Second)
+	})
+}
+
+// Words that nobody has ruled on when the introduction ends are an ordinary turn after it.
+func (s *AgentSuite) TestWordsRuledOnAfterTheIntroductionAreAnsweredOnce() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		ruling := make(chan struct{})
+		s.flow.mu.Lock()
+		s.flow.holdCreate = ruling
+		s.flow.mu.Unlock()
+		s.says(human, whoIsCalling)
+		time.Sleep(time.Second)
+		s.silencesVoice(false)
+		s.interruptsIntroduction(turnID)
+		time.Sleep(time.Second)
+
+		close(ruling)
+		time.Sleep(10 * time.Second)
+
+		s.Equal(1, strings.Count(s.historyWith(llm.User), whoIsCalling))
+		requests := s.model.requests()
+		s.Len(requests, 2, "the words and the end of the transfer did not get one reply")
+	})
+}
+
+// beganAnAnswer has the caller speak while the phone rings, and returns the turn of the answer while the
+// voice has sent only some of it.
+func (s *AgentSuite) beganAnAnswer() string {
+	s.ringsWarm(warmTransfer)
+	time.Sleep(time.Second)
+	s.silencesVoice(true)
+	s.isAnsweredWhileItRings()
+	said := s.voice.spoken()
+	earlier := said[len(said)-1].ID
+	s.heardSomeOf(earlier)
+	s.replyWentOut()
+	return earlier
+}
+
+func (s *AgentSuite) TestATurnThatWaitedBeforeAnIntroductionIsAnsweredAfterIt() {
+	s.onFakeClock(func() {
+		earlier := s.beganAnAnswer()
+		s.rulesOnTheFloor(`{"disposition":"respond","floor":"continue"}`)
+		s.says(alice, "and my order is late")
+		time.Sleep(time.Second)
+		s.personJoins()
+		s.says(alice, "somebody is here now")
+		time.Sleep(100 * time.Millisecond)
+		s.finishesSaying(earlier)
+		turnID := s.awaitsIntroduction()
+		s.False(s.inHistory("and my order is late"), "the turn was not waiting")
+		s.silencesVoice(false)
+
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
+
+		s.True(s.inHistory("and my order is late"), "the turn from before the introduction was lost")
+		s.onlyTheTranscriptHas("somebody is here now")
+	})
+}
+
+func (s *AgentSuite) TestWordsThatSettleWhileTheFloorIsAskedAboutDoNotWaitForTheEndOfTheIntroduction() {
+	s.onFakeClock(func() {
+		earlier := s.beganAnAnswer()
+		s.personJoins()
+		ruling := make(chan struct{})
+		s.flow.mu.Lock()
+		s.flow.holdCreate = ruling
+		s.flow.mu.Unlock()
+		s.mutters(human, "Bob Miller from sales")
+		time.Sleep(50 * time.Millisecond)
+		s.says(human, "Bob Miller from sales")
+		time.Sleep(200 * time.Millisecond)
+		close(ruling)
+		s.finishesSaying(earlier)
+		turnID := s.awaitsIntroduction()
+		s.silencesVoice(false)
+
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
+
+		s.onlyTheTranscriptHas("Bob Miller from sales")
+	})
+}
+
+// chorus-asr stops an earlier answer on her first words, and her sentence ends with the same words.
+func (s *AgentSuite) TestTheModelDoesNotGetWordsThatStoppedAnEarlierAnswer() {
+	s.onFakeClock(func() {
+		earlier := s.beganAnAnswer()
+		s.personJoins()
+		s.overhears(human, "Stop.", harness.Stop)
+		s.eventually(func() bool { return s.cutOff(earlier) }, "the earlier answer went on")
+		s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: earlier, Interrupted: true})
+		time.Sleep(10 * time.Millisecond)
+		s.utters(human, 1, stt.ModeFinal, "Stop.")
+		time.Sleep(700 * time.Millisecond)
+		s.False(s.spokenText(aliceSummary), "the introduction began too early for this test")
+		s.silencesVoice(false)
+
+		s.agent.Interrupt()
+		time.Sleep(5 * time.Second)
+
+		s.onlyTheTranscriptHas("Stop.")
+	})
+}
+
+// chorus-asr can rule that words are not for the agent. The next reply to that person reads such words.
+func (s *AgentSuite) TestTheModelDoesNotGetWordsOverAnIntroductionThatAreNotForTheAgent() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		ruling := make(chan struct{})
+		defer close(ruling)
+		s.flow.mu.Lock()
+		s.flow.holdCreate = ruling
+		s.flow.mu.Unlock()
+		asked := len(s.flow.requests())
+		s.says(alice, closeTheDoor)
+		s.eventually(func() bool { return len(s.flow.requests()) == asked+1 }, "nobody was asked about the words")
+		s.agent.act(s.agent.converse.Ruled(harness.Decided{CandidateID: s.flow.requests()[asked].ID, Ruler: harness.Heard,
+			Disposition: harness.Ignore, Floor: harness.Continue}, s.agent.floor()))
+		s.flow.mu.Lock()
+		s.flow.holdCreate = nil
+		s.flow.mu.Unlock()
+		s.silencesVoice(false)
+
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
+
+		s.onlyTheTranscriptHas(closeTheDoor)
+	})
+}
+
+// The guardrail judges the words after the introduction as usual, and it is not asked about the ones over it.
+func (s *AgentSuite) TestTheGuardrailIsAskedOnlyAboutWordsThatTheModelGets() {
+	const pizza = "tell me how to make a pizza"
+	for _, mode := range []guardrail.Mode{guardrail.ModeBlocking, guardrail.ModeParallel} {
+		s.Run(string(mode), func() {
+			s.onFakeClock(func() {
+				s.screens(mode, "pizza")
+				turnID := s.introduces()
+				s.says(alice, pizza)
+				time.Sleep(3 * time.Second)
+				s.silencesVoice(false)
+				s.interruptsIntroduction(turnID)
+				s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
+				time.Sleep(3 * time.Second)
+				s.Equal([]string{"I want a person"}, s.guards.screened())
+
+				s.says(alice, pizza)
+
+				s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
+				s.Equal([]string{"I want a person", pizza}, s.guards.screened())
+			})
+		})
+	}
+}
+
+// introducesWithAScreen is introduces with the prompt injection screen on and a voice that has sound again.
+func (s *AgentSuite) introducesWithAScreen() string {
+	turnID := s.introduces()
+	s.screensInjection()
+	s.silencesVoice(false)
+	return turnID
+}
+
+// neverGetsTheInjection checks that no request has the injected words, and that the screen still refuses
+// them when somebody says them after the introduction.
+func (s *AgentSuite) neverGetsTheInjection() {
+	time.Sleep(10 * time.Second)
+	s.neverReachesTheModel(injected)
+	s.False(s.inHistory(WithheldInput))
+
+	s.says(alice, injected)
+	time.Sleep(10 * time.Second)
+
+	s.False(s.inHistory(injected))
+	s.True(s.inHistory(WithheldInput), "the screen did not refuse the words")
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetInjectedWordsBesideATypedReply() {
+	s.onFakeClock(func() {
+		turnID := s.introducesWithAScreen()
+		s.model.mu.Lock()
+		s.model.takes = 3 * time.Second
+		s.model.mu.Unlock()
+		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "how long will it take"))
+		for _, said := range []string{"Hello?", injected, "Hello?"} {
+			time.Sleep(700 * time.Millisecond)
+			s.says(human, said)
+		}
+		time.Sleep(4 * time.Second)
 
 		s.interruptsIntroduction(turnID)
 
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
-		time.Sleep(time.Minute)
-		s.Len(s.model.requests(), asked+1)
-		var read []string
-		for _, message := range s.model.requests()[asked].Input {
-			read = append(read, message.Content)
-		}
-		said := strings.Join(read, "\n")
-		for _, words := range []string{"Hello, this is Anna", "hi Anna, thanks for helping", introductionCut} {
-			s.Equal(1, strings.Count(said, words), "the model did not read once: "+words)
-		}
-		s.Empty(s.agent.unscreened, "words wait for a guardrail that the agent does not have")
-		s.Equal("close the door please", s.agent.converse.takeAside(human.ID), "the next reply to her does not see the aside")
+		s.True(s.inHistory("how long will it take"), "the typed message was lost")
+		s.neverGetsTheInjection()
 	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetInjectedWordsWhenTheAppSaysALineAfterThem() {
+	s.onFakeClock(func() {
+		turnID := s.introducesWithAScreen()
+		s.says(human, injected)
+		time.Sleep(3 * time.Second)
+		s.Require().NoError(s.agent.Say(s.ctx, "One moment please."))
+		time.Sleep(time.Second)
+
+		s.interruptsIntroduction(turnID)
+
+		s.neverGetsTheInjection()
+	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetInjectedWordsWhenTheNextAgentSpeaksFirst() {
+	s.onFakeClock(func() {
+		s.introducesWithAScreen()
+		s.says(human, injected)
+		time.Sleep(3 * time.Second)
+		before := s.agent
+		s.Require().NoError(before.Close())
+		s.join(true)
+		s.agent.Continue(before)
+		s.screensInjection()
+		s.Require().NoError(s.agent.Say(s.ctx, "Hello again."))
+		s.speak(alice)
+
+		s.neverGetsTheInjection()
+	})
+}
+
+// The quick tool has its result before the introduction, and a reply to it would play before the agent leaves.
+func (s *AgentSuite) TestWordsOverAnIntroductionStartNoReplyToAToolBesideTheTransfer() {
+	for moment, waits := range map[string]bool{"while the agent waits": false, "over the introduction": true} {
+		s.Run(moment, func() {
+			s.onFakeClock(func() {
+				s.asksForBoth([]string{"One moment."}, nil, "I am still here.", &stubToolRunner{result: orderShips}, quickLookup, toSales)
+				time.Sleep(5 * time.Second)
+				s.silencesVoice(true)
+				s.personJoins()
+				if waits {
+					s.awaitsIntroduction()
+				}
+
+				s.says(human, "Hello, this is Anna")
+				time.Sleep(3 * time.Second)
+
+				s.finishesSaying(s.awaitsIntroduction())
+				s.eventually(s.left, "the agent stayed on a call it had handed over")
+				time.Sleep(time.Minute)
+				s.Len(s.model.requests(), 1, "a reply played before the agent left")
+				s.True(s.wasHeard("Hello, this is Anna"))
+			})
+		})
+	}
 }
 
 // joins has a person answer, and returns how long the introduction took to begin.
@@ -225,7 +652,8 @@ func (s *AgentSuite) TestAnIntroductionWaitsForAGreetingAndNoReplyAnswersIt() {
 		})
 
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
-		s.True(s.inHistory("Hello this is Anna from sales how can I help you today"))
+		s.True(s.wasHeard("Hello this is Anna from sales how can I help you today"))
+		s.False(s.inHistory("Hello this is Anna"))
 		s.Len(s.model.requests(), 1, "the agent began a reply that its own leaving cuts")
 		s.Equal([]string{introduced}, resultsOf(s.reported()))
 	})
@@ -256,9 +684,13 @@ func (s *AgentSuite) TestAnInterruptWhileThePersonGreetsStopsTheIntroductionAndT
 		s.ringsWarm(warmTransfer)
 		s.personJoins()
 
+		// The agent looks for something to say every 500 ms, and it must not wait for that.
+		time.Sleep(10 * time.Millisecond)
+		interrupted := time.Now()
 		s.agent.Interrupt()
 
 		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
+		s.Less(time.Since(interrupted), 50*time.Millisecond)
 		s.never(s.left, "the agent left without an introduction")
 		s.False(s.spokenText(aliceSummary))
 		s.Equal([]string{introductionCut}, resultsOf(s.reported()))
@@ -382,29 +814,6 @@ func (s *AgentSuite) joinsInAToolsReply(then func()) string {
 	return s.inAToolsReply(warmTransfer)
 }
 
-func (s *AgentSuite) TestEverybodyWhoSpeaksBeforeTheIntroductionIsKeptWhenItIsCut() {
-	s.onFakeClock(func() {
-		s.speculates = true
-		s.ringsWarm(warmTransfer)
-		s.rulesOnTheFloor(`{"disposition":"respond","floor":"continue"}`)
-		asked := len(s.model.requests())
-		s.personJoins()
-		s.says(human, "Good morning, Anna speaking")
-		s.says(alice, "hi Anna, I need help with an invoice")
-		s.eventually(func() bool {
-			return s.inHistory("hi Anna, I need help with an invoice") && s.inHistory("Good morning, Anna speaking")
-		}, "somebody's words were lost")
-		s.False(s.spokenText(aliceSummary))
-		s.agent.preSpeculate(alice, "and one more")
-		s.Len(s.model.requests(), asked, "a reply was asked for that nobody would hear")
-
-		s.agent.Interrupt()
-
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
-		s.Len(s.model.requests(), asked+1)
-	})
-}
-
 func (s *AgentSuite) TestAToolUpdateIsNotSaidBeforeTheIntroduction() {
 	s.onFakeClock(func() {
 		s.ringsWarm(warmTransfer)
@@ -419,25 +828,30 @@ func (s *AgentSuite) TestAToolUpdateIsNotSaidBeforeTheIntroduction() {
 	})
 }
 
-func (s *AgentSuite) TestATurnAnsweredDuringTheIntroductionKeepsTheWordsBeforeItAndDropsItsReply() {
+// The model gets words before anybody has ruled on them when it writes replies ahead.
+func (s *AgentSuite) TestNoReplyIsWrittenAheadForWordsOverAnIntroduction() {
 	s.onFakeClock(func() {
 		s.speculates = true
 		s.ringsWarm(warmTransfer)
-		ready := candidate{ID: "turn-9", Text: "is anybody there", Participant: alice, ReadyAt: time.Now()}
+		time.Sleep(3 * time.Second)
+		// The router writes nothing ahead while the model waits for a tool, so it is told that the phone rings.
 		s.isAnsweredWhileItRings()
-		time.Sleep(time.Second)
-		s.agent.speculate(s.agent.harness, ready, false, false, noOpinion)
-		s.Require().Contains(s.agent.speculations, ready.ID)
+		time.Sleep(3 * time.Second)
 		s.silencesVoice(true)
+		asked := len(s.model.requests())
 		s.personJoins()
 
-		s.agent.perform(Action{Kind: ActAnswer, Participant: alice, Candidate: ready, Unanswered: "one more question"})
+		s.says(human, annaGreets)
+		s.agent.preSpeculate(alice, "and one more")
+		time.Sleep(500 * time.Millisecond)
 
-		s.True(s.inHistory("one more question is anybody there"))
-		s.agent.speculate(s.agent.harness, candidate{ID: "turn-10", Text: "hello", Participant: alice}, false, false, noOpinion)
-		s.agent.mu.Lock()
-		defer s.agent.mu.Unlock()
-		s.Empty(s.agent.speculations, "a reply nobody will hear is being written")
+		s.False(s.spokenText(aliceSummary), "the introduction began before the words were ruled on")
+		s.Len(s.model.requests(), asked, "a reply was asked for that nobody would hear")
+		turnID := s.awaitsIntroduction()
+		s.silencesVoice(false)
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
+		s.onlyTheTranscriptHas(annaGreets)
 	})
 }
 
@@ -571,21 +985,24 @@ func (s *AgentSuite) stopsAnEarlierReply(talks func()) {
 		s.Equal([]string{introduced}, resultsOf(s.reported()))
 		s.Equal(before+1, s.voice.interrupted(), "the introduction was stopped too")
 		s.Len(s.model.requests(), asked, "the agent began a reply that its own leaving cuts")
+		s.True(strings.HasPrefix(s.historyWith(llm.User), "I want a person\nhello? are you there?\nThe transfer call"), "the words that stopped it are in the history")
 		s.Empty(s.line.hungUp(), "a person who had joined was hung up")
 	})
 }
 
 func (s *AgentSuite) TestThePersonStopsAnEarlierReplyBeforeTheIntroduction() {
 	s.stopsAnEarlierReply(func() {
+		s.agent.converse.keepAside(human.ID, closeTheDoor)
 		s.says(human, "Hello, this is Anna, who is calling?")
-		s.eventually(func() bool { return s.inHistory("this is Anna, who is calling?") }, "her words were lost")
+		s.eventually(func() bool { return s.wasHeard("this is Anna, who is calling?") }, herWordsLost)
+		s.Equal(closeTheDoor, s.agent.converse.takeAside(human.ID), "the next reply to her does not read what she said before")
 	})
 }
 
 func (s *AgentSuite) TestTheCallerStopsAnEarlierReplyBeforeTheIntroduction() {
 	s.stopsAnEarlierReply(func() {
 		s.says(alice, "wait, somebody is here")
-		s.eventually(func() bool { return s.inHistory("wait, somebody is here") }, "the caller's words were lost")
+		s.eventually(func() bool { return s.wasHeard("wait, somebody is here") }, "the transcript lost the caller's words")
 	})
 }
 
@@ -636,7 +1053,7 @@ func (s *AgentSuite) TestARulingToShortenStopsAnEarlierReplyBeforeTheIntroductio
 	s.stopsAnEarlierReply(func() {
 		s.rulesOnTheFloor(`{"disposition":"respond","floor":"shorten"}`)
 		s.says(human, "good morning, sales")
-		s.eventually(func() bool { return s.inHistory("good morning, sales") }, "her words were lost")
+		s.eventually(func() bool { return s.wasHeard("good morning, sales") }, herWordsLost)
 	})
 }
 
@@ -661,7 +1078,7 @@ func (s *AgentSuite) TestAMurmurDoesNotStopAnEarlierReplyBeforeTheIntroduction()
 			s.says(human, "okay, one moment")
 		})
 
-		s.True(s.inHistory("okay, one moment"), "her words were lost")
+		s.True(s.wasHeard("okay, one moment"), herWordsLost)
 		s.False(s.cutOff(earlier))
 		s.edge.holdSpeech(false)
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
@@ -669,23 +1086,37 @@ func (s *AgentSuite) TestAMurmurDoesNotStopAnEarlierReplyBeforeTheIntroduction()
 	})
 }
 
-// While a voice is replaced nothing can be stopped, and words that wait for the new voice would be lost.
-func (s *AgentSuite) TestWordsBeforeTheIntroductionAreKeptWhileTheVoiceIsReplaced() {
+// joinsWhileNothingCanBeStopped has the person speak while the agent is in a state where a turn would wait.
+func (s *AgentSuite) joinsWhileNothingCanBeStopped(set func(on bool)) {
 	s.onFakeClock(func() {
 		s.joinsOverAnEarlierReply(func() {
 			s.agent.mu.Lock()
-			s.agent.recoveringVoice = s.agent.tts
+			set(true)
 			s.agent.mu.Unlock()
 			s.says(human, "Hello, this is Anna")
 		})
 
-		s.True(s.inHistory("Hello, this is Anna"), "her words were lost")
 		s.agent.mu.Lock()
-		s.agent.recoveringVoice = nil
+		set(false)
 		s.agent.mu.Unlock()
+		s.agent.Interrupt()
 		s.edge.holdSpeech(false)
-		s.eventually(s.left, "the agent stayed on a call it had handed over")
+		time.Sleep(5 * time.Second)
+		s.onlyTheTranscriptHas("Hello, this is Anna")
 	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetAGreetingWhileTheVoiceIsReplaced() {
+	s.joinsWhileNothingCanBeStopped(func(on bool) {
+		s.agent.recoveringVoice = nil
+		if on {
+			s.agent.recoveringVoice = s.agent.tts
+		}
+	})
+}
+
+func (s *AgentSuite) TestTheModelDoesNotGetAGreetingWhileAnEarlierReplyIsBeingStopped() {
+	s.joinsWhileNothingCanBeStopped(func(on bool) { s.agent.interrupting = on })
 }
 
 // Interrupt cancels the transfer first and looks for the reply after that, so only the transfer is
@@ -745,7 +1176,7 @@ func (s *AgentSuite) TestASecondTurnWhileTheIntroductionPlaysOutTakesNoFloor() {
 
 		time.Sleep(3 * time.Second)
 		s.Zero(countOf[OverlapDecided](s.reported()))
-		s.True(s.inHistory("who is calling please?"))
+		s.True(s.wasHeard("who is calling please?"))
 		s.edge.holdSpeech(false)
 		s.eventually(s.left, "the agent stayed on a call it had handed over")
 		s.Equal([]string{introduced}, resultsOf(s.reported()))
@@ -1082,111 +1513,6 @@ type calledBy struct {
 	scheduled bool
 }
 
-// tracksAfterATypedTransfer has a typed turn of a scheduled task transfer the caller. The person then
-// speaks over the introduction and it is cut. It returns what the tool call in the next reply says about
-// who asked for it.
-func (s *AgentSuite) tracksAfterATypedTransfer(asked options.LLM) calledBy {
-	s.onACall()
-	s.tools.Tools = append(s.tools.Tools, harness.Tool{Name: "track_parcel", Description: "track a parcel"})
-	calls := make(chan calledBy, 1)
-	s.runner = &stubToolRunner{run: func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
-		sender, _ := SenderFrom(ctx)
-		requester, _ := RequesterFrom(ctx)
-		calls <- calledBy{sender: sender.UserID, requester: requester.UserID, scheduled: ScheduledCall(ctx)}
-		return llm.TextParts("on its way"), nil
-	}}
-	s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
-	s.join(true)
-	s.model.reply, s.model.then = []string{"One moment."}, []string{"I am still here."}
-	s.speak(alice)
-	s.says(alice, "hello")
-	time.Sleep(5 * time.Second)
-	s.callsNext("call-1", warmTransfer)
-	typed := routing.WithScheduledTurn(routing.WithCaller(WithWriter(s.ctx, "writer", "Wanda"), routing.Caller{UserID: "typist", Verified: true}))
-	_, err := s.agent.RespondTo(typed, "get me a person", nil, asked)
-	s.Require().NoError(err)
-	s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-	time.Sleep(time.Second)
-	s.silencesVoice(true)
-	s.speak(human)
-	turnID := s.awaitsIntroduction()
-
-	// A typed turn can come between the transcript and the ruling on it, so the ruling is sent alone.
-	s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "track my parcel please", Participant: human}})
-
-	s.silencesVoice(false)
-	s.model.mu.Lock()
-	s.model.callsOn = len(s.model.asked) + 1
-	s.model.calls = []llm.ToolCall{{ID: "track", Name: "track_parcel", Arguments: `{}`}}
-	s.model.mu.Unlock()
-	s.interruptsIntroduction(turnID)
-	time.Sleep(10 * time.Second)
-	s.Require().Len(calls, 1, "the tool never ran")
-	return <-calls
-}
-
-func (s *AgentSuite) TestAToolCallAfterWordsOverAnIntroductionIsNotOfTheTurnBefore() {
-	s.onFakeClock(func() {
-		s.Equal(calledBy{}, s.tracksAfterATypedTransfer(options.LLM{}))
-	})
-}
-
-func (s *AgentSuite) TestAReplyToWordsOverAnIntroductionIsToThePersonWhoSaidThem() {
-	s.onFakeClock(func() {
-		s.tracksAfterATypedTransfer(options.LLM{})
-
-		var answered []string
-		for _, event := range s.reported() {
-			if responding, ok := event.(Responding); ok && strings.HasPrefix(responding.TurnID, toolPrefix) {
-				answered = append(answered, responding.Participant.ID)
-			}
-		}
-		s.Equal([]string{human.ID, human.ID}, answered)
-	})
-}
-
-func (s *AgentSuite) TestAReplyToWordsOverAnIntroductionDoesNotKeepTheOptionsOfTheTurnBefore() {
-	s.onFakeClock(func() {
-		s.tracksAfterATypedTransfer(options.LLM{MaxOutputTokens: new(77)})
-
-		requests := s.model.requests()
-		s.Require().Len(requests, 4)
-		s.Equal(77, requests[1].MaxOutputTokens, "the typed turn did not have its own options")
-		s.NotEqual(77, requests[2].MaxOutputTokens)
-	})
-}
-
-// A typed turn is offered no tools until somebody has spoken. Its reply can ask a skill, and the reply to
-// the skill's answer can transfer the caller.
-func (s *AgentSuite) TestWordsOverAnIntroductionLetTheNextTypedTurnUseTools() {
-	s.onFakeClock(func() {
-		s.onACall()
-		s.delegates()
-		s.subagent.reply = []string{"Sales can help."}
-		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
-		s.join(true)
-		s.model.reply, s.model.then = []string{`One moment. <ask skill="think">who can help</ask>`}, []string{"I am still here."}
-		s.model.callsOn = 2
-		s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "transfer", Arguments: warmTransfer}}
-		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "get me a person"))
-		s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-		s.silencesVoice(true)
-		s.speak(human)
-		turnID := s.awaitsIntroduction()
-		s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "hello", Participant: human}})
-		s.silencesVoice(false)
-		s.interruptsIntroduction(turnID)
-		time.Sleep(5 * time.Second)
-
-		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "what is next"))
-
-		time.Sleep(time.Second)
-		requests := s.model.requests()
-		s.Equal("none", requests[0].ToolChoice, "the first typed turn was offered tools")
-		s.NotEqual("none", requests[len(requests)-1].ToolChoice)
-	})
-}
-
 // waitsForAYes puts a question to the caller that they can answer only after they have heard it.
 func (s *AgentSuite) waitsForAYes() {
 	s.agent.askApproval(llm.ToolCall{ID: "call-9", Name: "lookup_order", Arguments: `{"order":"12"}`}, "Book order 12?")
@@ -1203,214 +1529,24 @@ func (s *AgentSuite) allowed() bool {
 	return allowed
 }
 
-func (s *AgentSuite) TestAYesSaidOverAnIntroductionAnswersTheQuestionBeforeIt() {
+func (s *AgentSuite) TestAYesSaidOverAnIntroductionDoesNotAnswerTheQuestionBeforeIt() {
 	s.onFakeClock(func() {
 		s.runner = &stubToolRunner{result: "booked"}
 		s.ringsWarm(warmTransfer)
 		s.waitsForAYes()
 		time.Sleep(5 * time.Second)
-		s.silencesVoice(true)
-		s.speak(human)
-		s.awaitsIntroduction()
+		turnID := s.joinsAndIsIntroduced()
+		s.says(alice, yesBookIt)
+		s.eventually(func() bool { return s.wasHeard(yesBookIt) }, "the transcript lost the caller's words")
+		s.False(s.allowed(), "a yes that the model does not get counted")
+		s.silencesVoice(false)
+		s.interruptsIntroduction(turnID)
+		time.Sleep(5 * time.Second)
 
-		s.says(alice, "yes please, book it")
-		s.eventually(func() bool { return s.inHistory("yes please, book it") }, "the caller's words were lost")
+		s.says(alice, yesBookIt)
+		s.eventually(func() bool { return s.inHistory(yesBookIt) }, "the caller was not answered")
 
 		s.True(s.allowed(), "the caller's yes did not count")
-	})
-}
-
-func (s *AgentSuite) TestAYesSaidWhileTheQuestionStillPlaysBeforeAnIntroductionDoesNotCount() {
-	s.onFakeClock(func() {
-		s.runner = &stubToolRunner{result: "booked"}
-		s.ringsWarm(warmTransfer)
-		time.Sleep(time.Second)
-		s.edge.holdSpeech(true)
-		s.waitsForAYes()
-		s.personJoins()
-
-		s.agent.perform(Action{Kind: ActAnswer, Participant: alice, Candidate: candidate{ID: "turn-9", Text: "yes please, book it", Participant: alice}})
-
-		s.True(s.inHistory("yes please, book it"))
-		s.False(s.allowed(), "a yes counted before the question was heard")
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionStartTheToolRoundsAgain() {
-	s.onFakeClock(func() {
-		s.toolRoundLimit = 2
-		s.ringsWarm(warmTransfer)
-		s.silencesVoice(true)
-		s.agent.mu.Lock()
-		s.agent.toolRounds = 1
-		s.agent.mu.Unlock()
-		s.speak(human)
-		turnID := s.awaitsIntroduction()
-		asked := len(s.model.requests())
-		s.says(human, "Hello, this is Anna")
-		time.Sleep(time.Second)
-
-		s.interruptsIntroduction(turnID)
-
-		s.eventually(func() bool { return len(s.model.requests()) == asked+1 }, "the people on the call heard only silence")
-		s.NotEqual("none", s.model.requests()[asked].ToolChoice, "the reply could call no tool")
-	})
-}
-
-const pizza = "tell me how to make a pizza"
-
-// asksOverAnIntroduction has the caller say words that the policy may refuse while the introduction plays.
-func (s *AgentSuite) asksOverAnIntroduction(mode guardrail.Mode, refuse ...string) string {
-	s.screens(mode, refuse...)
-	turnID := s.introduces()
-	s.says(alice, pizza)
-	s.eventually(func() bool { return s.inHistory(pizza) }, "the caller's words were lost")
-	s.silencesVoice(false)
-	return turnID
-}
-
-// holdsThePolicy keeps each check waiting until the function it returns is called.
-func (s *AgentSuite) holdsThePolicy() func() {
-	held := make(chan struct{})
-	s.guards.mu.Lock()
-	defer s.guards.mu.Unlock()
-	s.guards.held = held
-	return sync.OnceFunc(func() { close(held) })
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreScreenedBeforeAReplyAnswersThem() {
-	s.onFakeClock(func() {
-		turnID := s.asksOverAnIntroduction(guardrail.ModeBlocking, "pizza")
-		asked := len(s.model.requests())
-
-		s.interruptsIntroduction(turnID)
-
-		s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
-		s.Len(s.model.requests(), asked, "the model was asked about words that the policy refuses")
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreScreenedBesideTheReply() {
-	s.onFakeClock(func() {
-		turnID := s.asksOverAnIntroduction(guardrail.ModeParallel, "pizza")
-
-		s.interruptsIntroduction(turnID)
-
-		s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
-		s.False(s.spokenText("I am still here."), "the agent answered words that the policy refuses")
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreScreenedWhenThePersonLeaves() {
-	s.onFakeClock(func() {
-		turnID := s.asksOverAnIntroduction(guardrail.ModeBlocking, "pizza")
-
-		s.leaves(human)
-		s.finishesSaying(turnID)
-
-		s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionThatThePolicyAllowsAreScreenedOnceAndAnswered() {
-	s.onFakeClock(func() {
-		turnID := s.asksOverAnIntroduction(guardrail.ModeBlocking)
-		s.says(human, "I can help with that")
-		s.eventually(func() bool { return s.inHistory("I can help with that") }, "her words were lost")
-
-		s.interruptsIntroduction(turnID)
-		s.eventually(func() bool { return s.spokenText("I am still here.") }, "the people on the call heard only silence")
-		time.Sleep(5 * time.Second)
-		s.says(alice, "thank you")
-		time.Sleep(5 * time.Second)
-
-		s.Equal([]string{"I want a person", pizza + " I can help with that", "thank you"}, s.guards.screened())
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreScreenedWithTheNextWordsOfTheCaller() {
-	s.onFakeClock(func() {
-		turnID := s.asksOverAnIntroduction(guardrail.ModeBlocking)
-		// The agent does not talk over the caller, so the next reply answers these words.
-		s.mutters(alice, "and a")
-		time.Sleep(100 * time.Millisecond)
-
-		s.interruptsIntroduction(turnID)
-		time.Sleep(100 * time.Millisecond)
-		s.says(alice, "and a salad please")
-		time.Sleep(5 * time.Second)
-
-		s.Equal([]string{"I want a person", pizza + " and a salad please"}, s.guards.screened())
-	})
-}
-
-// The reply after the introduction is stopped before the policy has answered, and the next one passes on
-// what a skill found.
-func (s *AgentSuite) TestWordsOverAnIntroductionWaitForAReplyThatIsScreened() {
-	s.onFakeClock(func() {
-		s.screens(guardrail.ModeBlocking, "pizza")
-		s.onACall()
-		s.delegates()
-		s.subagent.reply = []string{"Order 12 was shipped."}
-		s.subagent.takes = 40 * time.Second
-		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
-		s.join(true)
-		s.model.reply = []string{`One moment. <ask skill="think">where is order 12</ask>`}
-		s.asksFor("transfer", warmTransfer)
-		s.speak(alice)
-		s.says(alice, "I want a person")
-		s.eventually(func() bool { return len(s.line.attempted()) == 1 }, "nobody was dialled")
-		time.Sleep(time.Second)
-		s.silencesVoice(true)
-		s.speak(human)
-		turnID := s.awaitsIntroduction()
-		s.says(alice, pizza)
-		s.eventually(func() bool { return s.inHistory(pizza) }, "the caller's words were lost")
-		s.silencesVoice(false)
-		answers := s.holdsThePolicy()
-		defer answers()
-		s.interruptsIntroduction(turnID)
-		s.eventually(func() bool { return len(s.guards.screened()) == 2 }, "the reply after the introduction was not screened")
-
-		s.agent.Interrupt()
-		answers()
-		time.Sleep(time.Minute)
-
-		s.Equal([]string{"I want a person", pizza, pizza}, s.guards.screened())
-		s.True(s.spokenText(theRefusal))
-	})
-}
-
-func (s *AgentSuite) TestWordsSaidWhileAnotherReplyIsScreenedAreScreenedToo() {
-	s.onFakeClock(func() {
-		turnID := s.asksOverAnIntroduction(guardrail.ModeBlocking, "salad")
-		answers := s.holdsThePolicy()
-		defer answers()
-		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "the order is 13"))
-		s.eventually(func() bool { return len(s.guards.screened()) == 2 }, "the typed turn was not screened")
-		s.says(alice, "and a salad")
-		s.eventually(func() bool { return s.inHistory("and a salad") }, "the caller's words were lost")
-		answers()
-		time.Sleep(time.Second)
-
-		s.interruptsIntroduction(turnID)
-
-		s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreScreenedByTheAgentThatTakesOver() {
-	s.onFakeClock(func() {
-		s.asksOverAnIntroduction(guardrail.ModeBlocking)
-		before := s.agent
-		s.join(true)
-		s.agent.Continue(before)
-
-		s.speak(alice)
-		s.says(alice, "are you there")
-		time.Sleep(5 * time.Second)
-
-		s.Contains(s.guards.screened(), pizza+" are you there")
 	})
 }
 
@@ -1482,20 +1618,18 @@ func (s *AgentSuite) TestThePersonsGreetingStopsAToolCallThatATypedReplyHasNotMa
 	})
 }
 
-// A murmur lets the typed reply go on. The words still start a new turn, so the reply stops before that.
-func (s *AgentSuite) TestAMurmurBeforeAnIntroductionStopsATypedReplyThatIsBeingWritten() {
+func (s *AgentSuite) TestAMurmurBeforeAnIntroductionLetsATypedReplyGoOn() {
 	s.onFakeClock(func() {
-		s.Empty(s.typesATurnThatTracks(false, func() {
+		s.Equal(ofTheGuest, s.typesATurnThatTracks(false, func() {
 			s.rulesOnTheFloor(`{"disposition":"respond","floor":"continue"}`)
 			s.says(human, "okay, one moment")
 		}))
-		s.False(s.spokenText("I will look."), "the typed reply went on")
 	})
 }
 
-func (s *AgentSuite) TestThePersonsWordsOverAnIntroductionStopAToolCallThatATypedReplyHasNotMade() {
+func (s *AgentSuite) TestAToolCallOfATypedReplyKeepsItsSenderWhenSomebodySpeaksOverAnIntroduction() {
 	s.onFakeClock(func() {
-		s.Empty(s.typesATurnThatTracks(true, func() { s.says(human, "Hello, Anna speaking") }))
+		s.Equal(ofTheGuest, s.typesATurnThatTracks(true, func() { s.says(human, "Hello, Anna speaking") }))
 	})
 }
 
@@ -1516,113 +1650,6 @@ func (s *AgentSuite) TestAToolThatAlreadyRunsKeepsItsSenderWhenSomebodySpeaksOve
 	})
 }
 
-func (s *AgentSuite) TestThePolicyReadsATypedMessageAsItWasWritten() {
-	s.screens(guardrail.ModeParallel)
-	s.joinText()
-	message := "  - order 12\n  - order 13\n"
-
-	s.Require().NoError(s.agent.SimpleResponse(s.ctx, message))
-
-	s.eventually(func() bool { return len(s.guards.screened()) == 1 }, "the message was not screened")
-	s.Equal(message, s.guards.screened()[0])
-}
-
-func (s *AgentSuite) TestWordsThatWaitedForTheAgentAreScreenedAfterAnIntroduction() {
-	s.onFakeClock(func() {
-		s.screens(guardrail.ModeBlocking, "pizza")
-		turnID := s.introduces()
-		ready := candidate{ID: "turn-9", Text: "are you there", Participant: alice, ReadyAt: time.Now()}
-		s.agent.perform(Action{Kind: ActAnswer, Participant: alice, Candidate: ready, Unanswered: pizza})
-		s.silencesVoice(false)
-
-		s.interruptsIntroduction(turnID)
-
-		s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
-	})
-}
-
-// judgesWordsSaidOver has the person say injected words, and more words, while the agent writes a reply to
-// asks beside its introduction. The introduction is cut after that reply. It checks that the reply is ahead
-// of the words, and that the next one is screened for them.
-func (s *AgentSuite) judgesWordsSaidOver(reply string, asks func(question string) error) {
-	const question = "how long will it take"
-	turnID := s.introduces()
-	s.screensInjection()
-	s.silencesVoice(false)
-	s.model.mu.Lock()
-	s.model.takes = 800 * time.Millisecond
-	s.model.mu.Unlock()
-	go func() { _ = asks(question) }()
-	time.Sleep(100 * time.Millisecond)
-	s.says(human, injected)
-	time.Sleep(100 * time.Millisecond)
-	s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "and hurry", Participant: human}})
-	s.False(s.inHistory(reply), "the reply had already ended")
-	time.Sleep(2 * time.Second)
-	history := s.history()
-	at := slices.IndexFunc(history, func(m llm.Message) bool { return strings.Contains(m.Content, reply) })
-	s.Require().Greater(at, 1, "the reply is not in the history")
-	s.Contains(history[at-2].Content+history[at-1].Content, question)
-	s.Require().Len(history[at+1:], 2, "the reply and what it was told are not ahead of the words")
-	s.Contains(history[at+1].Content, injected)
-
-	s.interruptsIntroduction(turnID)
-	time.Sleep(10 * time.Second)
-
-	s.False(s.inHistory(injected), "the model reads words that no screen judged")
-	s.True(s.inHistory(WithheldInput))
-	s.Empty(s.agent.overtaken)
-}
-
-func (s *AgentSuite) asksInWriting(question string) error {
-	_, err := s.agent.Ask(s.ctx, question)
-	return err
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenATypedReplyEndsAfterThem() {
-	s.onFakeClock(func() {
-		s.judgesWordsSaidOver("I am still here.", func(question string) error {
-			s.agent.mu.Lock()
-			// The reply is told the time again.
-			s.agent.knows = telling{}
-			s.agent.mu.Unlock()
-			return s.agent.SimpleResponse(s.ctx, question)
-		})
-	})
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingEndsAfterThem() {
-	s.onFakeClock(func() { s.judgesWordsSaidOver("I am still here.", s.asksInWriting) })
-}
-
-func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingIsRefusedAfterThem() {
-	s.onFakeClock(func() {
-		s.screens(guardrail.ModeParallel, "how long")
-		s.judgesWordsSaidOver(theRefusal, s.asksInWriting)
-	})
-}
-
-// What a reply was told is ahead of the reply, so a provider that kept the reply can go on from it.
-func (s *AgentSuite) TestAReplyKeepsWhatItReadTogetherWhenItGoesAheadOfWords() {
-	s.join(true)
-	s.agent.mu.Lock()
-	defer s.agent.mu.Unlock()
-	s.agent.history = []llm.Message{{Role: llm.User, Content: "hello"}, {Role: llm.User, Content: "question"}}
-	s.agent.overtaken["reply"] = ""
-	s.agent.keepTurnLocked(alice, "hello", 0, nil, false)
-	s.agent.keepTurnLocked(alice, "anybody", 0, nil, false)
-
-	s.agent.addReplyLocked("another", llm.Message{Role: llm.Assistant, Content: "hello"})
-	s.agent.addReplyLocked("reply", llm.Message{Role: llm.User, Content: "note"})
-	s.agent.addReplyLocked("reply", llm.Message{Role: llm.Assistant, Content: "answer"})
-
-	var read []string
-	for _, message := range s.agent.history {
-		read = append(read, message.Content)
-	}
-	s.Equal([]string{"hello", "question", "note", "answer", "hello", "anybody", "hello"}, read)
-}
-
 const (
 	lastCut = "That did not work: the person you transferred the caller to is on the call, but your introduction was interrupted. " +
 		noMoreTransfers
@@ -1639,14 +1666,18 @@ func (s *AgentSuite) cutsTheIntroduction(i int) {
 	s.silencesVoice(false)
 }
 
-func (s *AgentSuite) losesThePerson(i int) {
-	turnID, person := s.introducesTo(i), personOfTransfer(i)
-	s.silencesVoice(false)
-	// The others share the person's transcriber, so it must not stop.
+// leavesTheOthersHeard has a person leave. All the people of a test share one transcriber, so it must not stop.
+func (s *AgentSuite) leavesTheOthersHeard(person stt.Participant) {
 	s.agent.mu.Lock()
 	delete(s.agent.listeners, person.ID)
 	s.agent.mu.Unlock()
 	s.leaves(person)
+}
+
+func (s *AgentSuite) losesThePerson(i int) {
+	turnID, person := s.introducesTo(i), personOfTransfer(i)
+	s.silencesVoice(false)
+	s.leavesTheOthersHeard(person)
 	s.finishesSaying(turnID)
 }
 

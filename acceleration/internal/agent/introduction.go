@@ -3,11 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -78,47 +75,6 @@ func (a *Agent) introducedLocked() bool {
 	}
 	_, cut := a.abandoned[a.introduction.turn]
 	return !cut
-}
-
-// keepOverIntroduction adds words said during an introduction to the history, and reports whether it did.
-// It starts no reply, since the agent is about to leave and leaving would cut the reply off.
-func (a *Agent) keepOverIntroduction(answer Action) bool {
-	ready := answer.Candidate
-	a.mu.Lock()
-	if a.introduction != nil && !a.introduction.asked {
-		a.mu.Unlock()
-		a.lockAfterAbandoningGenerating()
-	}
-	if a.introduction == nil {
-		a.mu.Unlock()
-		return false
-	}
-	if a.generating {
-		// Stopping this reply would stop the voice, and with it the introduction.
-		if _, before := a.overtaken[a.speakingTurn]; !before {
-			a.overtaken[a.speakingTurn] = ""
-		}
-	}
-	said := strings.TrimSpace(answer.Unanswered + " " + ready.Said())
-	a.heardLocked(false)
-	a.keepTurnLocked(ready.Participant, said, 0, nil, false)
-	if a.options.Guardrail != nil {
-		a.unscreened = strings.TrimSpace(a.unscreened + " " + said)
-	}
-	a.toolRounds = 0
-	// The next reply answers these words, so it is no longer the turn before that asked for it.
-	a.asked = options.LLM{}
-	a.sender = routing.Caller{}
-	a.scheduled = false
-	a.lastParticipant = ready.Participant
-	a.lastWriter = writer{}
-	a.heardCaller = true
-	a.mu.Unlock()
-	a.dropSpeculation(ready.ID)
-	if answer.Aside != "" {
-		a.converse.restoreAside(ready.Participant.ID, answer.Aside)
-	}
-	return true
 }
 
 // introductionCut returns the error for a transfer that keeps the agent on the call after the person

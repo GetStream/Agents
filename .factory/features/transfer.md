@@ -84,9 +84,10 @@ second call and hold audio; the model is told to write the summary as though the
 listening, because they are.
 
 The agent does not stop the summary when somebody speaks. The agent waits up to 5 seconds for the
-person to finish their greeting, says the summary to its end, and leaves. What people said in the
-meantime goes into the history without a reply. An interrupt from the API or a pressed key still
-stops the summary, and then the agent stays and speaks again. A speech-to-speech model can also stop
+person to finish their greeting, says the summary to its end, and leaves. What people say from the
+moment the person joins until then is in the transcript, but the model never gets it and nothing
+answers it. An interrupt from the API or a pressed key still stops the summary, and then the agent
+stays and speaks again. A speech-to-speech model hears the caller itself, and it can also stop
 on its own when it hears the caller, and the agent stays then too. If the person leaves before the
 summary has ended, the agent stays and tells the caller. A summary that has not ended after a minute
 does not hold the agent: it leaves, also when the summary is only long.
