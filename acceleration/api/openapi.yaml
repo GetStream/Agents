@@ -1559,7 +1559,7 @@ components:
           type: string
         previous:
           $ref: '#/components/schemas/ConnectionToolVersion'
-          description: For tool_edit_taken in the connector audit, the tool as it was pinned before the edit. For (instructions), description is the text of the instructions. It is absent if the router did not keep the old text of the tool.
+          description: For tool_edit_taken, the tool as it was pinned before the edit. It is absent if the router did not keep the old text of the tool. For (instructions), description is the text of the instructions.
         previous_schema_digest:
           description: The digest at which the tool was pinned before. It is absent if the tool had no pin for the current grant of the connection.
           type: string
@@ -1568,7 +1568,7 @@ components:
           type: string
         taken:
           $ref: '#/components/schemas/ConnectionToolVersion'
-          description: For tool_edit_taken in the connector audit, the tool as the provider listed it when the router pinned it. For (instructions), description is the text of the instructions.
+          description: For tool_edit_taken, the tool as the provider listed it. The router pinned this version. For (instructions), description is the text of the instructions.
       required:
         - name
         - schema_digest
@@ -3915,7 +3915,7 @@ components:
           description: For proxy_call, the host that the call went to.
           type: string
         tools:
-          description: For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval. For tool_edit_taken, the tools that a validate pinned, sorted by name, with their text before and after the edit.
+          description: For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval. For tool_edit_taken, the tools that a validate pinned without an approval, sorted by name. Each tool also has its text before and after the edit.
           items:
             $ref: '#/components/schemas/ApprovedConnectionTool'
           nullable: true

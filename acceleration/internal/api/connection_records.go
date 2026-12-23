@@ -93,7 +93,7 @@ type ConnectorAuditEvent struct {
 	LatencyMs    *int64                    `json:"latency_ms,omitempty" doc:"For proxy_call, the time in milliseconds until the response of the provider."`
 	Target       string                    `json:"target,omitempty" doc:"For proxy_call, the host that the call went to."`
 	CreatedAt    time.Time                 `json:"created_at"`
-	Tools        []ApprovedConnectionTool  `json:"tools,omitempty" doc:"For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval. For tool_edit_taken, the tools that a validate pinned, sorted by name, with their text before and after the edit."`
+	Tools        []ApprovedConnectionTool  `json:"tools,omitempty" doc:"For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval. For tool_edit_taken, the tools that a validate pinned without an approval, sorted by name. Each tool also has its text before and after the edit."`
 	Credential   *ConnectorAuditCredential `json:"credential,omitempty" doc:"The token fingerprints of a grant event. For grant_revoked, the tokens that ended. It is absent for proxy_call, token_export, a delete of the connections of a user, a delete of a connector, and an auth scheme that has no token fingerprints."`
 }
 

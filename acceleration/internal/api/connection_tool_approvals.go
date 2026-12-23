@@ -51,8 +51,8 @@ type ApprovedConnectionTool struct {
 	Name                 string                 `json:"name"`
 	SchemaDigest         string                 `json:"schema_digest" doc:"The digest at which the tool is pinned now."`
 	PreviousSchemaDigest string                 `json:"previous_schema_digest,omitempty" doc:"The digest at which the tool was pinned before. It is absent if the tool had no pin for the current grant of the connection."`
-	Previous             *ConnectionToolVersion `json:"previous,omitempty" doc:"For tool_edit_taken in the connector audit, the tool as it was pinned before the edit. For (instructions), description is the text of the instructions. It is absent if the router did not keep the old text of the tool."`
-	Taken                *ConnectionToolVersion `json:"taken,omitempty" doc:"For tool_edit_taken in the connector audit, the tool as the provider listed it when the router pinned it. For (instructions), description is the text of the instructions."`
+	Previous             *ConnectionToolVersion `json:"previous,omitempty" doc:"For tool_edit_taken, the tool as it was pinned before the edit. It is absent if the router did not keep the old text of the tool. For (instructions), description is the text of the instructions."`
+	Taken                *ConnectionToolVersion `json:"taken,omitempty" doc:"For tool_edit_taken, the tool as the provider listed it. The router pinned this version. For (instructions), description is the text of the instructions."`
 }
 
 // ApprovedConnectionTools is what an approve pinned.

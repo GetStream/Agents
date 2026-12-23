@@ -21,6 +21,9 @@ import (
 // c35a6468f answers it (TestEveryOtherValidateAnswerIsAsOnBase).
 var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
 
+// approveFail moves fail's pin to the digest given first, as an approve of fail does.
+const approveFail = "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'"
+
 // TestAConnectionThatTakesToolEditsPinsTheChangedToolsAndAnswersConnected: echo's pin kept its text,
 // so its audit row shows the text before and after. fail's pin kept none, so its row shows only
 // the old digest.
@@ -98,8 +101,8 @@ func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsTakesTheInstruct
 
 // TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase is the control. The expected bodies
 // are what base c35a6468f answers (probe: the same connections on base, 2026-12-23), with the
-// connection id and the time taken out. The setting is on for the built-in connection, which
-// ignores it.
+// connection id and the time taken out. The built-in connection has the setting on, and a
+// built-in connection ignores it.
 func (s *ConnectionToolsSuite) TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase() {
 	custom := s.connected(bearer.Name)
 	s.pin(custom, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
@@ -155,7 +158,7 @@ func (s *ConnectionToolsSuite) TestAToolEditThatLosesToAnApproveTakesWhatIsStill
 	listed := s.listedDigests(id)
 	s.takeToolEdits(id)
 
-	status, body := s.racedTake(id, "fail", "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'",
+	status, body := s.racedTake(id, "fail", approveFail,
 		listed["fail"], id)
 
 	s.Require().Equal(http.StatusOK, status, string(body))
@@ -196,7 +199,7 @@ func (s *ConnectionToolsSuite) TestAFailedReadAfterALostToolEditIsAnInternalErro
 	s.takeToolEdits(id)
 	s.failQueriesAfter(`FROM "connector_tool_pins" AS "ctp"`, 1, 1)
 
-	status, body := s.racedTake(id, "fail", "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'",
+	status, body := s.racedTake(id, "fail", approveFail,
 		listed["fail"], id)
 
 	s.Equal(http.StatusInternalServerError, status, string(body))
@@ -214,16 +217,8 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringAToolEditIsNotFound()
 	listed := s.listedDigests(id)
 	s.takeToolEdits(id)
 	commit := s.holdPin(id, "fail")
-	type answer struct {
-		status int
-		body   []byte
-	}
-	done := make(chan answer, 1)
-	go func() {
-		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
-		done <- answer{status, body}
-	}()
-	s.awaitLockWait("INSERT INTO connector_tool_pins AS ctp")
+	done := s.startValidate(id)
+	s.awaitLockWait(takeStatement)
 	deleted := make(chan error, 1)
 	go func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(),
@@ -232,7 +227,7 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringAToolEditIsNotFound()
 	}()
 	s.awaitLockWait("SET deleted_at = now()")
 
-	commit("UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'", listed["fail"], id)
+	commit(approveFail, listed["fail"], id)
 
 	s.Require().NoError(<-deleted)
 	got := <-done
@@ -315,23 +310,34 @@ func (s *ConnectionToolsSuite) pinnedAt(id string) map[string]time.Time {
 }
 
 // racedTake runs a validate while the test holds the pin row of tool. The take waits on that row
-// after it read the pins, so the change, which the test makes and commits then, lands between the
-// take's read and its write. It returns the status and the body of the validate.
+// after it read the pins. The test then makes the change and commits it, so the change lands
+// between the take's read and its write. It returns the status and the body of the validate.
 func (s *ConnectionToolsSuite) racedTake(id, tool, change string, args ...any) (int, []byte) {
 	commit := s.holdPin(id, tool)
-	type answer struct {
-		status int
-		body   []byte
-	}
-	done := make(chan answer, 1)
-	go func() {
-		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
-		done <- answer{status, body}
-	}()
-	s.awaitLockWait("INSERT INTO connector_tool_pins AS ctp")
+	done := s.startValidate(id)
+	s.awaitLockWait(takeStatement)
 	commit(change, args...)
 	got := <-done
 	return got.status, got.body
+}
+
+// takeStatement is the start of the statement that moves pins, as Postgres shows it while it waits.
+const takeStatement = "INSERT INTO connector_tool_pins AS ctp"
+
+// validated is the status and the body of a validate.
+type validated struct {
+	status int
+	body   []byte
+}
+
+// startValidate validates the connection in the background.
+func (s *ConnectionToolsSuite) startValidate(id string) <-chan validated {
+	done := make(chan validated, 1)
+	go func() {
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+		done <- validated{status, body}
+	}()
+	return done
 }
 
 // holdPin locks the pin row of tool in a transaction. The returned function makes the change in

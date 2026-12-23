@@ -207,7 +207,7 @@ func (r *ConnectorToolPins) TakeToolEdits(ctx context.Context, connection Connec
 	return r.move(ctx, connection, requestID, AuditToolEditTaken, tools)
 }
 
-// move is Reapprove and TakeToolEdits, recorded as action.
+// move moves the pins for Reapprove and TakeToolEdits, and records action in the audit row.
 func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnection, requestID, action string, tools []ApprovedTool) error {
 	if connection.CustomerID == "" || connection.ID == "" || len(tools) == 0 {
 		return stack.Wrap(errors.New("store: a pin move needs a customer, a connection and a tool"))
