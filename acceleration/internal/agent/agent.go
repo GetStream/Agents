@@ -385,9 +385,10 @@ type Agent struct {
 	// unscreened are words said over an introduction that the guardrail has not judged yet. No reply
 	// answers them at once, so they are screened with the next reply that starts.
 	unscreened string
-	// toolless is the reply that was being written when somebody spoke over an introduction. Its tool
-	// calls do not run, since they would run as if that person had asked for them.
-	toolless string
+	// overtaken are the replies that somebody spoke over while they were being written: the answers of Ask,
+	// and a reply beside an introduction. Each has the first of those words, which it goes ahead of in the
+	// history, since it was written without them. An answer of Ask is here from its start, with no words yet.
+	overtaken map[string]string
 	// transfers holds the conversation's transfer limits, so Continue takes them over from the
 	// previous agent before Join.
 	transfers *transferLimits
@@ -907,6 +908,7 @@ func New(options Options) (*Agent, error) {
 		voices:           map[string]string{},
 		speakers:         map[string]nameTag{},
 		abandoned:        map[string]struct{}{},
+		overtaken:        map[string]string{},
 		toldInterrupts:   map[string]struct{}{},
 		heard:            map[string]*utterance{},
 		tailHeard:        map[string]*utterance{},
@@ -1417,9 +1419,15 @@ func (a *Agent) Ask(ctx context.Context, text string, images ...llm.ImagePart) (
 	history = harness.WithImages(history, images)
 	instructions := a.instructions()
 	model, overwrites := a.llm, a.options.Overwrites
-	a.mu.Unlock()
-
 	turnID := writtenPrefix + turnStamp()
+	a.overtaken[turnID] = ""
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		delete(a.overtaken, turnID)
+	}()
+
 	screening := a.screening(ctx, turnID, asked, history)
 	if screening != nil && screening.blocking {
 		decided, _ := screening.wait()
@@ -1457,7 +1465,7 @@ func (a *Agent) Ask(ctx context.Context, text string, images ...llm.ImagePart) (
 	}
 
 	a.mu.Lock()
-	a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: response.OutputText})
+	a.addReplyLocked(turnID, llm.Message{Role: llm.Assistant, Content: response.OutputText})
 	a.mu.Unlock()
 	return response.OutputText, nil
 }
@@ -1471,7 +1479,7 @@ func (a *Agent) refuseWritten(turnID string, verdict guardrail.Verdict) string {
 	}
 
 	a.mu.Lock()
-	a.history = append(a.history, llm.Message{Role: llm.Assistant, Content: refusal})
+	a.addReplyLocked(turnID, llm.Message{Role: llm.Assistant, Content: refusal})
 	a.mu.Unlock()
 
 	a.logger.Info("a written turn was refused by the guardrail",
@@ -3273,6 +3281,11 @@ func (a *Agent) keepTurnLocked(participant stt.Participant, text string, photos 
 	turn.Typed = typed
 	a.turnSaid = a.userTurnLocked(participant, text, 0).Content
 	a.turnKept = turn.Content
+	for reply, words := range a.overtaken {
+		if words == "" {
+			a.overtaken[reply] = turn.Content
+		}
+	}
 	a.history = append(toolPicturesSeen(a.history), turn)
 	a.turnImages = images
 	if a.missed.participant == participant.ID {
@@ -3281,6 +3294,20 @@ func (a *Agent) keepTurnLocked(participant stt.Participant, text string, photos 
 	if participant.ID != typedCaller {
 		a.speakers[personOf(participant)] = a.speakerLocked(participant)
 	}
+}
+
+// addReplyLocked adds what a reply read and said to the history. A reply that somebody spoke over goes ahead
+// of their words, so the screen of the next reply still reads them as new. The caller holds the lock.
+func (a *Agent) addReplyLocked(turnID string, messages ...llm.Message) {
+	if words := a.overtaken[turnID]; words != "" {
+		for at := len(a.history) - 1; at >= 0; at-- {
+			if a.history[at].Role == llm.User && a.history[at].Content == words {
+				a.history = slices.Insert(slices.Clone(a.history), at, messages...)
+				return
+			}
+		}
+	}
+	a.history = append(a.history, messages...)
 }
 
 // nameTag is how a person counted in speakers is labelled.
@@ -3685,7 +3712,9 @@ func (a *Agent) generate(turn harness.Turn, screen string) error {
 	}
 	current, model := a.harness, a.llm
 	turn.Documents = a.pinnedLocked()
-	screen = strings.TrimSpace(a.unscreened + " " + screen)
+	if a.unscreened != "" {
+		screen = strings.TrimSpace(a.unscreened + " " + screen)
+	}
 	ctx, cancel := context.WithCancel(a.chargedLocked(a.ctx, a.scheduled))
 	a.generatingCancel[turn.ID] = cancel
 	a.pumps.Add(1)
@@ -4317,7 +4346,8 @@ func (a *Agent) finish(response llm.Response) {
 		calls = nil
 	}
 	a.mu.Lock()
-	if a.toolless == response.ID {
+	if _, overtaken := a.overtaken[response.ID]; overtaken {
+		// They would run as if the person who spoke had asked for them.
 		calls = nil
 	}
 	a.mu.Unlock()
@@ -4435,7 +4465,7 @@ func (a *Agent) finish(response llm.Response) {
 	if !refused {
 		// Kept even when the reply said nothing, such as one that only handed work over: it
 		// still read what it was sent, and kept, that can be answered from on the next turn.
-		a.history = append(a.history, carried...)
+		a.addReplyLocked(response.ID, carried...)
 	}
 	switch {
 	case refused:
@@ -4449,7 +4479,7 @@ func (a *Agent) finish(response llm.Response) {
 		// provider refuses a conversation where it answers nothing.
 		// Plain thinking goes back with the turn, so a model that thinks in the open (DeepSeek)
 		// carries its reasoning across a tool loop instead of working it out again each step.
-		a.history = append(a.history, llm.Message{
+		a.addReplyLocked(response.ID, llm.Message{
 			Role:            llm.Assistant,
 			Content:         historyContent,
 			ToolCalls:       calls,
@@ -4461,6 +4491,7 @@ func (a *Agent) finish(response llm.Response) {
 			a.lastInterrupted = ""
 		}
 	}
+	delete(a.overtaken, response.ID)
 	exchange := lastExchange(a.history)
 	history := append([]llm.Message(nil), a.history...)
 	a.mu.Unlock()

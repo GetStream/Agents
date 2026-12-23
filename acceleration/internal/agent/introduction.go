@@ -95,12 +95,16 @@ func (a *Agent) keepOverIntroduction(answer Action) bool {
 	}
 	if a.generating {
 		// Stopping this reply would stop the voice, and with it the introduction.
-		a.toolless = a.speakingTurn
+		if _, before := a.overtaken[a.speakingTurn]; !before {
+			a.overtaken[a.speakingTurn] = ""
+		}
 	}
 	said := strings.TrimSpace(answer.Unanswered + " " + ready.Said())
 	a.heardLocked(false)
 	a.keepTurnLocked(ready.Participant, said, 0, nil, false)
-	a.unscreened = strings.TrimSpace(a.unscreened + " " + said)
+	if a.options.Guardrail != nil {
+		a.unscreened = strings.TrimSpace(a.unscreened + " " + said)
+	}
 	a.toolRounds = 0
 	// The next reply answers these words, so it is no longer the turn before that asked for it.
 	a.asked = options.LLM{}

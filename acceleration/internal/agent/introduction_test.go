@@ -1585,6 +1585,149 @@ func (s *AgentSuite) TestAToolThatAlreadyRunsKeepsItsSenderWhenSomebodySpeaksOve
 	})
 }
 
+func (s *AgentSuite) TestThePolicyReadsATypedMessageAsItWasWritten() {
+	s.screens(guardrail.ModeParallel)
+	s.joinText()
+	message := "  - order 12\n  - order 13\n"
+
+	s.Require().NoError(s.agent.SimpleResponse(s.ctx, message))
+
+	s.eventually(func() bool { return len(s.guards.screened()) == 1 }, "the message was not screened")
+	s.Equal(message, s.guards.screened()[0])
+}
+
+func (s *AgentSuite) TestWordsThatWaitedForTheAgentAreScreenedAfterAnIntroduction() {
+	s.onFakeClock(func() {
+		s.screens(guardrail.ModeBlocking, "pizza")
+		turnID := s.introduces()
+		ready := candidate{ID: "turn-9", Text: "are you there", Participant: alice, ReadyAt: time.Now()}
+		s.agent.perform(Action{Kind: ActAnswer, Participant: alice, Candidate: ready, Unanswered: pizza})
+		s.silencesVoice(false)
+
+		s.interruptsIntroduction(turnID)
+
+		s.eventually(func() bool { return s.spokenText(theRefusal) }, "the policy did not refuse the caller's words")
+	})
+}
+
+func (s *AgentSuite) TestWordsOverAnIntroductionDoNotWaitForAGuardrailThatIsNotThere() {
+	s.onFakeClock(func() {
+		s.introduces()
+		s.says(alice, pizza)
+		s.eventually(func() bool { return s.inHistory(pizza) }, "the caller's words were lost")
+
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		s.Empty(s.agent.unscreened)
+	})
+}
+
+// takesLong has the model write each reply for 800 ms.
+func (s *AgentSuite) takesLong() {
+	s.model.mu.Lock()
+	defer s.model.mu.Unlock()
+	s.model.takes = 800 * time.Millisecond
+}
+
+// saysAnInjection has the person say injected words, and more words, while a reply is being written. The
+// introduction is cut after that reply has ended. It checks that the next reply is screened for the words.
+func (s *AgentSuite) saysAnInjection(turnID, reply string) {
+	time.Sleep(100 * time.Millisecond)
+	s.says(human, injected)
+	s.eventually(func() bool { return s.inHistory(injected) }, "her words were lost")
+	s.agent.perform(Action{Kind: ActAnswer, Participant: human, Candidate: candidate{ID: "turn-9", Text: "and hurry", Participant: human}})
+	s.False(s.inHistory(reply), "the reply had already ended")
+	time.Sleep(2 * time.Second)
+	history := s.history()
+	at := slices.IndexFunc(history, func(m llm.Message) bool { return strings.Contains(m.Content, reply) })
+	s.Require().NotEqual(-1, at, "the reply is not in the history")
+	s.Contains(history[at-1].Content, "how long will it take")
+	s.Contains(history[at+1].Content, injected)
+
+	s.interruptsIntroduction(turnID)
+	time.Sleep(10 * time.Second)
+
+	s.False(s.inHistory(injected), "the model reads words that no screen judged")
+	s.True(s.inHistory(WithheldInput))
+}
+
+func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenATypedReplyEndsAfterThem() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		s.screensInjection()
+		s.silencesVoice(false)
+		s.takesLong()
+		s.Require().NoError(s.agent.SimpleResponse(s.ctx, "how long will it take"))
+
+		s.saysAnInjection(turnID, "I am still here.")
+	})
+}
+
+func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingEndsAfterThem() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		s.screensInjection()
+		s.silencesVoice(false)
+		s.takesLong()
+		go func() { _, _ = s.agent.Ask(s.ctx, "how long will it take") }()
+
+		s.saysAnInjection(turnID, "I am still here.")
+	})
+}
+
+func (s *AgentSuite) TestWordsOverAnIntroductionAreJudgedWhenAnAnswerInWritingIsRefusedAfterThem() {
+	s.onFakeClock(func() {
+		s.screens(guardrail.ModeParallel, "how long")
+		turnID := s.introduces()
+		s.screensInjection()
+		s.silencesVoice(false)
+		s.takesLong()
+		go func() { _, _ = s.agent.Ask(s.ctx, "how long will it take") }()
+
+		s.saysAnInjection(turnID, theRefusal)
+	})
+}
+
+func (s *AgentSuite) TestAnAnswerInWritingAskedAfterWordsOverAnIntroductionComesAfterThem() {
+	s.onFakeClock(func() {
+		s.introduces()
+		s.silencesVoice(false)
+		s.says(human, "Hello, this is Anna")
+		s.eventually(func() bool { return s.inHistory("Hello, this is Anna") }, "her words were lost")
+
+		_, err := s.agent.Ask(s.ctx, "who is on the call")
+
+		s.Require().NoError(err)
+		history := s.history()
+		s.Require().GreaterOrEqual(len(history), 3)
+		last := history[len(history)-3:]
+		s.Contains(last[0].Content, "Hello, this is Anna")
+		s.Equal("who is on the call", last[1].Content)
+		s.Equal("I am still here.", last[2].Content)
+	})
+}
+
+// What a reply was told is ahead of the reply, so a provider that kept the reply can go on from it.
+func (s *AgentSuite) TestAReplyKeepsWhatItReadTogetherWhenItGoesAheadOfWords() {
+	s.join(true)
+	s.agent.mu.Lock()
+	defer s.agent.mu.Unlock()
+	s.agent.history = []llm.Message{{Role: llm.User, Content: "question"}}
+	s.agent.overtaken["reply"] = ""
+	s.agent.keepTurnLocked(alice, "hello", 0, nil, false)
+	s.agent.keepTurnLocked(alice, "anybody", 0, nil, false)
+
+	s.agent.addReplyLocked("reply", llm.Message{Role: llm.User, Content: "note"})
+	s.agent.addReplyLocked("reply", llm.Message{Role: llm.Assistant, Content: "answer"})
+	s.agent.addReplyLocked("another", llm.Message{Role: llm.Assistant, Content: "later"})
+
+	var read []string
+	for _, message := range s.agent.history {
+		read = append(read, message.Content)
+	}
+	s.Equal([]string{"question", "note", "answer", "hello", "anybody", "later"}, read)
+}
+
 const (
 	lastCut = "That did not work: the person you transferred the caller to is on the call, but your introduction was interrupted. " +
 		noMoreTransfers
