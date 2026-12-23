@@ -448,9 +448,14 @@ func (s *BranchesSuite) TestAPersonWhoAsksTheAgentToForgetANoteHasItDeleted() {
 	s.Require().Eventually(func() bool {
 		return slices.Equal([]string{"What do you know about me?"}, s.rememberedQuestions())
 	}, 5*time.Second, 5*time.Millisecond, "the turn that asked was kept, so memory could learn the note again from it: %v", s.rememberedQuestions())
+	// The first write is the asking turn's unless the writer dropped it, and the deletion
+	// released it whether it was already waiting or came in after: either way it landed after
+	// the first deletion.
 	s.memory.mu.Lock()
 	defer s.memory.mu.Unlock()
-	s.Equal(1, s.memory.held, "the asking turn's exchange was not waiting to be written when the first deletion released it")
+	s.Require().NotEmpty(s.memory.held, "the deletion never released the first write")
+	s.Equal("Please forget that I'm allergic to peanuts.", s.memory.held[0].Content,
+		"the asking turn's exchange was not written, so it never landed after the first deletion")
 }
 
 // A regenerated reply brought back is sent again as 1 of 2, not as the 1 of 1 it was hidden
