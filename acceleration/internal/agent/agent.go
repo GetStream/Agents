@@ -4414,7 +4414,7 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	switch {
 	case refused:
-		// The screen judges only what came after the model last spoke, so a reply recorded
+		// The screen judges only what came after the model last replied, so a reply recorded
 		// here would leave the refused input behind it, read by every later request and
 		// judged by none.
 		a.history = Withheld(a.history)
