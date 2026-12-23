@@ -383,9 +383,12 @@ func (s *AgentSuite) TestAMoveThatCannotOpenEverythingLeavesTheSessionAsItWas() 
 	w := s.joinSwappable()
 	alice := stt.Participant{ID: "alice"}
 	model := s.agent.LLM()
+	// The transcriber fails after the model opened, since a target that does not exist is
+	// refused before anything opens.
+	w.deafen("other", errConnectFailed)
 
 	err := s.agent.SetSettings(s.ctx, Settings{
-		LLMTarget: otherTarget, STTTarget: "stub/stub-model", TTSTarget: "nobody/nothing",
+		LLMTarget: otherTarget, STTTarget: otherTarget, TTSTarget: "stub/stub-model",
 	})
 
 	s.Require().Error(err)
