@@ -35,7 +35,7 @@ const (
 
 	dialled            = "dialled"
 	transferUnanswered = "nobody answered the transfer"
-	transferSpent      = "3 transfers in this conversation did not reach a person"
+	transferSpent      = "3 transfers in this conversation did not finish"
 	transferRinging    = "may still be ringing"
 	transferNotAsked   = "the caller has not spoken since"
 	transferInProgress = "another transfer in this conversation is still in progress"
@@ -347,6 +347,22 @@ func (s *TransferLimitsSuite) TestAnIntroductionCutBeforeAVoiceStopStillNeedsANe
 		s.Contains(p.isPrompted(toSales), transferNotAsked)
 		p.startsVoice()
 		s.Equal(dialled, p.speaks(toSales))
+	})
+}
+
+func (s *TransferLimitsSuite) TestTheCountOfCutIntroductionsGoesOnWhenVoiceRestarts() {
+	s.onFakeClock(func() {
+		p := s.opens()
+		for range 3 {
+			s.Equal(dialled, p.speaks(toSales))
+			p.personJoins()
+			p.Interrupt()
+			time.Sleep(time.Second)
+			p.restartsVoice()
+		}
+
+		s.Contains(p.speaks(toSales), transferSpent)
+		s.Equal(3, p.phone.dialled())
 	})
 }
 

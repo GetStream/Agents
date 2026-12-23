@@ -98,7 +98,7 @@ func (a *Agent) keepOverIntroduction(answer Action) bool {
 		a.toolless = a.speakingTurn
 	}
 	said := strings.TrimSpace(answer.Unanswered + " " + ready.Said())
-	a.heardLocked(false, ready.Participant.ID)
+	a.heardLocked(false)
 	a.keepTurnLocked(ready.Participant, said, 0, nil, false)
 	a.unscreened = strings.TrimSpace(a.unscreened + " " + said)
 	a.toolRounds = 0

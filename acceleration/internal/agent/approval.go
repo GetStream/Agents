@@ -245,10 +245,10 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 // heardLocked counts a turn the caller spoke, first marking as played each question said before
 // it when drained, the edge has no speech left to play, and the agent is quiet: the edge is
 // also empty between a question handed to the voice and its first audio. The caller holds the lock.
-func (a *Agent) heardLocked(drained bool, participantID string) {
+func (a *Agent) heardLocked(drained bool) {
 	a.playedLocked(drained && a.quietLocked())
 	a.callerTurns++
-	a.transfers.spoke(participantID)
+	a.transfers.callerSpoke()
 }
 
 // callerTyped says whether a typed turn is the caller's own, written on their device: not a

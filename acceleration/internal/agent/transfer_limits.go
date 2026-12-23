@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"maps"
-	"slices"
 	"sync"
 	"time"
 )
@@ -16,15 +14,11 @@ type transferLimits struct {
 	transferring *Agent
 	// ringingUntil is when the phone of an interrupted warm transfer has stopped ringing for sure.
 	ringingUntil time.Time
-	// unreached counts the warm transfers of the conversation that reached nobody.
-	unreached int
-	// awaitsCaller is set until the caller speaks, when nobody answered a warm transfer or when the
-	// person joined and the agent did not leave.
+	// unfinished counts the warm transfers of the conversation that did not hand the caller over: nobody
+	// answered, an interrupt stopped the ringing, or a person joined and the agent did not leave.
+	unfinished int
+	// awaitsCaller is set after such a transfer until somebody speaks.
 	awaitsCaller bool
-	// joined are the people who joined through the last transfer that kept the agent on the call.
-	joined []string
-	// callers are the people who were on the call before that transfer, and whether each one still is.
-	callers map[string]bool
 }
 
 // begin returns why agent cannot start a transfer now, or nil if it can. When it returns nil for a
@@ -37,8 +31,8 @@ func (l *transferLimits) begin(agent *Agent, warm bool) error {
 		return errTransferring
 	case time.Now().Before(l.ringingUntil):
 		return errStillRinging
-	case warm && l.unreached >= maxUnreached:
-		return errTooManyUnreached
+	case warm && l.unfinished >= maxUnfinished:
+		return errTooManyUnfinished
 	case warm && l.awaitsCaller:
 		return errCallerNotAsked
 	}
@@ -59,45 +53,24 @@ func (l *transferLimits) interrupted(until time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.ringingUntil = until
-	l.unreached++
+	l.unfinished++
 }
 
-// unanswered counts a warm transfer that nobody answered, and reports whether it was the last one allowed.
-func (l *transferLimits) unanswered() bool {
+// keptAgent counts a warm transfer that ended with the agent still on the call, and reports whether it was
+// the last one allowed.
+func (l *transferLimits) keptAgent() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.unreached++
-	// The caller has to speak again before the next try, or a model could keep dialling on its own.
+	l.unfinished++
+	// Somebody has to speak before the next try, or a model could keep dialling on its own.
 	l.awaitsCaller = true
-	return l.unreached >= maxUnreached
+	return l.unfinished >= maxUnfinished
 }
 
-// awaitCaller refuses the next warm transfer until a caller speaks, or a model could keep dialling on its own.
-func (l *transferLimits) awaitCaller(joined []string, callers map[string]bool) {
+func (l *transferLimits) callerSpoke() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.awaitsCaller = true
-	l.joined, l.callers = joined, callers
-}
-
-// spoke allows the next warm transfer. The words of a person who joined through a transfer do not count
-// while a caller is on the call, since the caller decides whether to try again.
-func (l *transferLimits) spoke(participantID string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if slices.Contains(l.joined, participantID) && slices.Contains(slices.Collect(maps.Values(l.callers)), true) {
-		return
-	}
 	l.awaitsCaller = false
-}
-
-// attends notes that somebody has come to the call or left it.
-func (l *transferLimits) attends(participantID string, here bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if _, caller := l.callers[participantID]; caller {
-		l.callers[participantID] = here
-	}
 }
 
 // inTransfer reports whether the warm transfer in progress is agent's own.

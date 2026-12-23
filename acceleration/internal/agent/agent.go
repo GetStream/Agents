@@ -2013,7 +2013,6 @@ func (a *Agent) attend(attendance Attendance) {
 		a.carried.attended.Store(true)
 		a.mu.Lock()
 		delete(a.departed, attendance.Participant.ID)
-		a.transfers.attends(attendance.Participant.ID, true)
 		a.sessionsLocked(attendance.Participant.UserID)[attendance.Participant.ID] = true
 		a.mu.Unlock()
 		a.logger.Debug("a participant joined",
@@ -2036,7 +2035,6 @@ func (a *Agent) attend(attendance Attendance) {
 	a.resumePlayoutFor(attendance.Participant.ID)
 	a.mu.Lock()
 	a.departed[attendance.Participant.ID] = time.Time{}
-	a.transfers.attends(attendance.Participant.ID, false)
 	// A leave can come with no join before it, and still says the user has no session.
 	delete(a.sessionsLocked(attendance.Participant.UserID), attendance.Participant.ID)
 	listener := a.listeners[attendance.Participant.ID]
@@ -3097,7 +3095,7 @@ func (a *Agent) respondTurn(
 	// A spoken turn, or one the caller typed, is counted before its reply starts, so that reply
 	// is not taken for a question still playing.
 	if !listened.typed || callerTyped(sender, scheduled) {
-		a.heardLocked(drained, participant.ID)
+		a.heardLocked(drained)
 	}
 	said := participant
 	switch {

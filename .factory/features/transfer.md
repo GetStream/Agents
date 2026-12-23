@@ -94,19 +94,20 @@ does not hold the agent: it leaves, also when the summary is only long.
 If the agent still says an earlier answer when the person joins, speech stops that answer until the
 summary starts.
 
-After a warm transfer that kept the agent on the call, the caller has to speak before the model can
-start another one. The words of the person who joined count only after the caller has left.
-
 Nobody announces a participant joining, so "the human answered" is inferred from a
 transcription session opening for someone new. The first thing a person does on answering a
 phone is say hello, which is close enough to an arrival to introduce a caller to.
 
 The phone of a warm transfer rings for at most 30 seconds, if the vendor can set a limit. If
 nobody is on the call after 45 seconds, the agent stays with the caller and says that nobody
-answered. The next warm transfer needs a new word from the caller, and the agent makes none once
-three warm transfers have reached nobody. If the API interrupts the agent while the phone
-rings, no new transfer starts until 45 seconds after that dial. The session keeps these
-limits when the app stops and starts voice.
+answered. If the API interrupts the agent while the phone rings, no new transfer starts until 45
+seconds after that dial.
+
+After a warm transfer that leaves the agent on the call, somebody has to speak before the model can
+start another one. This can be the caller or a person who joined. After three such transfers in one
+conversation, no other warm transfer starts. It does not matter whether nobody answered, the
+introduction was cut or the person left. The session keeps these limits when the app stops and
+starts voice.
 
 When the agent stops waiting and the person has not joined the call, the router hangs up their phone.
 The router also does this when the session ends, about 10 seconds after the caller hangs up.

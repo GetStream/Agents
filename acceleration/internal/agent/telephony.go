@@ -107,9 +107,9 @@ const arrivalTimeout = 45 * time.Second
 // since Twilio can ring 5 seconds longer and a late answer needs time to connect and speak.
 const transferRing = 30 * time.Second
 
-// maxUnreached is how many warm transfers a session may dial without reaching a person. Each one is
-// a paid call that rings for up to 30 seconds, and after three misses a fourth is unlikely to help.
-const maxUnreached = 3
+// maxUnfinished is how many warm transfers of a conversation may end with the agent still on the call. Each
+// one is a paid call that rings for up to 30 seconds, and after three a fourth is unlikely to help.
+const maxUnfinished = 3
 
 // arrivalPoll is how often the wait checks whether a new voice is on the call.
 const arrivalPoll = 250 * time.Millisecond
@@ -1208,7 +1208,7 @@ var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harne
 
 // errNobodyAnswered says that nobody picked up a warm transfer in time.
 var errNobodyAnswered = harness.Correctable(errors.New("nobody answered the transfer, so you are still on the call " +
-	"with the caller. You can try again if the caller wants you to"))
+	"with the caller"))
 
 // errTransferring refuses a transfer asked for while a warm one is not over.
 var errTransferring = harness.Correctable(errors.New("another transfer in this conversation is still in " +
@@ -1218,15 +1218,15 @@ var errTransferring = harness.Correctable(errors.New("another transfer in this c
 var errStillRinging = harness.Correctable(errors.New("the phone from the last transfer may still be ringing. " +
 	"Wait a minute before you start a new transfer"))
 
-// errCallerNotAsked refuses a warm transfer when the last one left the agent on the call and the caller has
-// not spoken since.
+// errCallerNotAsked refuses a warm transfer when the last one left the agent on the call and nobody has
+// spoken since.
 var errCallerNotAsked = harness.Correctable(errors.New("the last transfer did not finish, and the caller has not spoken " +
 	"since. Say what happened and ask what they want before you try again"))
 
-// errTooManyUnreached is the result of the last warm transfer that maxUnreached allows, if it
-// reaches nobody too, and refuses each one after it.
-var errTooManyUnreached = harness.Correctable(fmt.Errorf("%d transfers in this conversation did not reach a person, so you cannot "+
-	"start another one. Offer the caller something else", maxUnreached))
+// errTooManyUnfinished ends the result of the last warm transfer that maxUnfinished allows, and refuses each
+// one after it.
+var errTooManyUnfinished = harness.Correctable(fmt.Errorf("%d transfers in this conversation did not finish, so you cannot "+
+	"start another one. Offer the caller something else", maxUnfinished))
 
 // errIntroductionCut says that the person has joined, but the introduction did not play to its end.
 var errIntroductionCut = harness.Correctable(errors.New("the person you transferred the caller to is on the call, but your " +
@@ -1234,11 +1234,11 @@ var errIntroductionCut = harness.Correctable(errors.New("the person you transfer
 
 // errPersonLeft says that the person has joined, but left before the end of the introduction.
 var errPersonLeft = harness.Correctable(errors.New("the person you transferred the caller to joined and then left, so you are " +
-	"still on the call with the caller. You can try again if the caller wants you to"))
+	"still on the call with the caller"))
 
 // alwaysTold are the failures of a transfer that earn a reply in a follow-up turn too, where a
 // transfer normally earns none (followsTool). Without one the caller hears only silence.
-var alwaysTold = []error{errNobodyAnswered, errTransferring, errStillRinging, errCallerNotAsked, errTooManyUnreached, errIntroductionCut, errPersonLeft}
+var alwaysTold = []error{errNobodyAnswered, errTransferring, errStillRinging, errCallerNotAsked, errTooManyUnfinished, errIntroductionCut, errPersonLeft}
 
 // notOffered is the refusal of a call for a tool the model was not offered. It names only the
 // tool the model asked for, since a tool the session hides must not be described to it.
@@ -1502,7 +1502,7 @@ func (a *Agent) ToolDefinitions() []llm.Tool { return a.availableTools().Request
 // caller included, which is why the model is told to write it as though they were listening.
 // When nobody answers, the agent stays with the caller. The agent does not stop the summary when people
 // speak, and it leaves after the whole summary has played.
-func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, error) {
+func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, left bool, err error) {
 	var arguments transferArguments
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
 		return "", false, harness.Correctable(fmt.Errorf("agent: could not read the transfer arguments: %w", err))
@@ -1550,6 +1550,8 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			// The dialled phone may keep ringing, since some vendors cannot hang up and an interrupted
 			// dial returns no leg. Whoever answers must not be counted as the person of the next transfer.
 			a.transfers.interrupted(dialled.Add(arrivalTimeout))
+		} else if a.ctx.Err() == nil {
+			return "", false, a.keptByTransfer(ctx.Err())
 		}
 		return "", false, ctx.Err()
 	}
@@ -1565,10 +1567,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		if !arrived {
 			a.logger.Info("nobody answered the transfer in time, so the agent stays on the call", "to", arguments.To)
 			a.options.Telephony.StopRinging(ctx, leg)
-			if a.transfers.unanswered() {
-				return "", false, errTooManyUnreached
-			}
-			return "", false, errNobodyAnswered
+			return "", false, a.keptByTransfer(errNobodyAnswered)
 		}
 		a.mu.Lock()
 		if strings.TrimSpace(arguments.Summary) != "" {
@@ -1596,22 +1595,15 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 
-	left := false
 	joined := a.newcomers(known)
 	defer func() {
 		if !left {
-			joined = append(joined, a.newcomers(known)...)
-			callers := map[string]bool{}
 			a.mu.Lock()
-			defer a.mu.Unlock()
 			a.introduction = nil
-			for id := range known {
-				_, gone := a.departed[id]
-				callers[id] = !gone
-			}
+			a.mu.Unlock()
 			// A closed agent is not on the call, and the limits belong to the next agent then.
 			if a.ctx.Err() == nil {
-				a.transfers.awaitCaller(joined, callers)
+				err = a.keptByTransfer(err)
 			}
 		}
 	}()
@@ -1688,13 +1680,27 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	if !introduced || gone {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && !gone {
 			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
-			left = true
 			return "The caller has been transferred and you have left the call.", true, nil
 		}
 		return "", false, a.introductionCut(joined, known)
 	}
-	left = true
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
+}
+
+// keptByTransfer counts a warm transfer that ended with the agent still on the call. It returns err with what
+// the model may do next.
+func (a *Agent) keptByTransfer(err error) error {
+	if a.transfers.keptAgent() {
+		if !errors.Is(err, harness.ErrCorrectable) {
+			// The text below hides this failure from the model, and so from the log of the tool call too.
+			a.logger.Error("the last transfer that the limit allows failed", "error", err)
+		}
+		return fmt.Errorf("%w. %w", toolTold{err}, errTooManyUnfinished)
+	}
+	if errors.Is(err, errNobodyAnswered) || errors.Is(err, errPersonLeft) {
+		return fmt.Errorf("%w. You can try again if the caller wants you to", err)
+	}
+	return err
 }
 
 // speakSummary gives the voice the summary, and waits for the voice to take it until ctx ends. A voice

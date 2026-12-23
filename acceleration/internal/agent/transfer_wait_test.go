@@ -36,8 +36,10 @@ const (
 		"Wait a minute before you start a new transfer. Tell the caller, in your own words."
 	callerNotAsked = "That did not work: the last transfer did not finish, and the caller has not spoken since. " +
 		"Say what happened and ask what they want before you try again. Tell the caller, in your own words."
-	tooManyUnreached = "That did not work: 3 transfers in this conversation did not reach a person, so you cannot start another one. " +
+	noMoreTransfers = "3 transfers in this conversation did not finish, so you cannot start another one. " +
 		"Offer the caller something else. Tell the caller, in your own words."
+	tooManyUnfinished = "That did not work: " + noMoreTransfers
+	lastUnanswered    = "That did not work: nobody answered the transfer, so you are still on the call with the caller. " + noMoreTransfers
 
 	introductionCut = "That did not work: the person you transferred the caller to is on the call, " +
 		"but your introduction was interrupted. Tell the caller, in your own words."
@@ -436,7 +438,7 @@ func (s *AgentSuite) TestATransferPastTheLimitInAReplyToAToolIsToldToTheCaller()
 		s.Empty(s.asksAgain("call-3", warmTransfer))
 		s.nobodyAnswers()
 
-		s.Equal(tooManyUnreached, s.inAToolsReply(warmTransfer))
+		s.Equal(tooManyUnfinished, s.inAToolsReply(warmTransfer))
 	})
 }
 
@@ -550,8 +552,8 @@ func (s *AgentSuite) TestTheTransfersThatReachNobodyAreCountedAcrossDestinations
 				s.nobodyAnswers()
 
 				s.eventually(func() bool { return len(toolsRanIn(s.reported())) == 3 }, "the third transfer never gave up")
-				s.Equal([]string{nobodyAnswered, nobodyAnswered, tooManyUnreached}, resultsOf(s.reported()))
-				s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransferToBilling))
+				s.Equal([]string{nobodyAnswered, nobodyAnswered, lastUnanswered}, resultsOf(s.reported()))
+				s.Equal(tooManyUnfinished, s.asksAgain("call-4", warmTransferToBilling))
 
 				s.Equal([]string{salesNumber, billingNumber, salesNumber}, s.line.attempted())
 				s.Equal([]string{"leg-1", "leg-2", "leg-3"}, s.line.hungUp())
@@ -572,7 +574,7 @@ func (s *AgentSuite) TestAnInterruptedTransferCountsAsOneThatReachedNobody() {
 		s.agent.Interrupt()
 		time.Sleep(arrivalTimeout)
 
-		s.Equal(tooManyUnreached, s.asksAgain("call-4", warmTransfer))
+		s.Equal(tooManyUnfinished, s.asksAgain("call-4", warmTransfer))
 	})
 }
 
@@ -587,23 +589,6 @@ func (s *AgentSuite) TestATransferThatFailsToDialDoesNotCountTowardsTheLimit() {
 		s.line.fails(nil)
 
 		s.Empty(s.asksAgain("call-5", warmTransfer))
-	})
-}
-
-func (s *AgentSuite) TestASummaryTalkedOverDoesNotCountTowardsTheLimit() {
-	s.onFakeClock(func() {
-		s.ringsWarm(warmTransfer)
-		for i := range 3 {
-			s.edge.holdSpeech(true)
-			s.speak(stt.Participant{ID: fmt.Sprintf("human-%d", i)})
-			s.eventually(func() bool { return len(transferredIn(s.reported())) == i+1 }, "the human was never introduced")
-			s.agent.Interrupt()
-			s.edge.holdSpeech(false)
-			s.eventually(func() bool { return len(toolsRanIn(s.reported())) == i+1 }, "the summary was not dropped")
-			// The people on the call get a reply before the caller asks again.
-			time.Sleep(time.Second)
-			s.Empty(s.asksAgain(fmt.Sprintf("again-%d", i), warmTransfer))
-		}
 	})
 }
 
@@ -622,7 +607,7 @@ func (s *AgentSuite) TestANativeModelIsHeldToTheSameTransferLimits() {
 		}
 
 		_, answers, _ := model.told()
-		s.Equal([]string{nobodyAnswered, callerNotAsked, nobodyAnswered, tooManyUnreached, tooManyUnreached}, answers)
+		s.Equal([]string{nobodyAnswered, callerNotAsked, nobodyAnswered, lastUnanswered, tooManyUnfinished}, answers)
 		s.Len(s.line.attempted(), 3)
 		s.False(s.left(), "the agent left the caller alone")
 	})
@@ -680,7 +665,7 @@ func (s *AgentSuite) TestAWarmTransferInterruptedBeforeItsDialDialsNobody() {
 		interrupted, cancel := context.WithCancel(s.ctx)
 		cancel()
 
-		for range maxUnreached {
+		for range maxUnfinished {
 			_, left, err := s.agent.transfer(interrupted, llm.ToolCall{ID: "call-1", Name: "transfer", Arguments: warmTransfer})
 			s.ErrorIs(err, context.Canceled)
 			s.False(left)
