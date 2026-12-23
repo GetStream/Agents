@@ -280,11 +280,10 @@ func (s *AgentSuite) TestAnAgentThatClosesWhileAnUpdateIsWrittenAsksForNoOther()
 }
 
 func (s *AgentSuite) TestALineIsSaidWhenSomebodyWasHeardBeforeTheAgentStartedOnIt() {
-	s.logs = &logLines{}
-	s.join(true)
+	s.joinHeard()
 	s.model.composes = []string{"Anything else?"}
 	// Somebody is heard after checkIn is called, and before checkIn can read the agent's state.
-	s.logs.onceAfter("what the agent heard from a participant", func() {
+	s.logs.onceAfter(heardLine, func() {
 		s.agent.mu.Lock()
 		go func() {
 			time.Sleep(10 * time.Millisecond)
