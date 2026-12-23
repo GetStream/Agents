@@ -349,10 +349,19 @@ func (s *TTSRouterSuite) TestTextRefusedForMoneyDuringABargeInSaysItWasRefused()
 	}
 }
 
-// takingTTS calls taking from Synthesize, so a test can act before the voice has taken the text.
+// takingTTS calls taking from Synthesize, so a test can act before the voice has taken the text. It
+// calls cut from Interrupt, so a test can act before the voice has been cut off.
 type takingTTS struct {
 	*stubTTS
 	taking func(request tts.Request) error
+	cut    func()
+}
+
+func (t *takingTTS) Interrupt() error {
+	if t.cut != nil {
+		t.cut()
+	}
+	return t.stubTTS.Interrupt()
 }
 
 func (t *takingTTS) Synthesize(request tts.Request) error {

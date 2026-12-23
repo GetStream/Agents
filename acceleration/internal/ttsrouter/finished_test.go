@@ -20,7 +20,7 @@ func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
 
 	for i := range finishedKept + 10 {
 		id := fmt.Sprintf("u%d", i)
-		// Every other text is refused, so its utterance is never settled.
+		// The voice refuses every second text, so those utterances are never settled.
 		provider.refuse = nil
 		if i%2 == 1 {
 			provider.refuse = errors.New("refused")
@@ -32,7 +32,8 @@ func TestASessionRemembersOnlyItsLastSettledUtterances(t *testing.T) {
 
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	// A text of the oldest and of the newest utterance is refused only after each one settled.
+	// A late refusal must not change what the session keeps, so the oldest and the newest settled
+	// utterance each get one here.
 	session.forget("u0", new(pending))
 	session.forget(fmt.Sprintf("u%d", finishedKept+9), new(pending))
 	if len(session.finished) != finishedKept || len(session.voiced) != finishedKept || len(session.current) != finishedKept {

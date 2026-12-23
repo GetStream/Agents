@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -127,6 +128,8 @@ type vendorCall struct {
 	provider tts.TTS
 	conns    chan *websocket.Conn
 	conn     *websocket.Conn
+	// down makes the vendor refuse each new connection.
+	down atomic.Bool
 }
 
 func (s *TTSRouterSuite) call(vendor vendor) *vendorCall {
@@ -134,6 +137,10 @@ func (s *TTSRouterSuite) call(vendor vendor) *vendorCall {
 	over := make(chan struct{})
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if call.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -179,7 +186,7 @@ func (c *vendorCall) asked(id string) string {
 	return c.current[id].voiceID
 }
 
-// again is a frame about "u1" for the sentence that is said under that id now.
+// again returns frame with "u1" replaced by the id that the voice now has for "u1".
 func (c *vendorCall) again(frame string) string {
 	return strings.ReplaceAll(frame, `"u1"`, `"`+c.asked("u1")+`"`)
 }
