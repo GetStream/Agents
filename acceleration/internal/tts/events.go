@@ -1,10 +1,15 @@
 package tts
 
 import (
+	"errors"
+	"net"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 )
 
 // Event is emitted on the channel returned by TTS.Events.
@@ -62,6 +67,9 @@ type SynthesisComplete struct {
 	Model       string
 	// Characters is the text that was billed for, in Unicode code points.
 	Characters int64
+	// Uncounted is what to add to Characters to get the text the adapter took: a space it trimmed,
+	// less a text it counted and then failed to send.
+	Uncounted int64
 	// AudioDurationMs is how much speech came back.
 	AudioDurationMs float64
 	// TimeToFirstByteMs is how long the listener waited to hear anything, which is the
@@ -71,6 +79,9 @@ type SynthesisComplete struct {
 	SynthesisTimeMs float64
 	// Interrupted is true when barge-in cut the utterance short.
 	Interrupted bool
+	// Failure is the provider failure that ended the utterance, nil when none did. An utterance
+	// with a failure and no audio is not charged for.
+	Failure *Error
 }
 
 func (SynthesisComplete) isTTSEvent() {}
@@ -110,6 +121,15 @@ func (e Error) Error() string { return e.Err.Error() }
 func (e Error) Unwrap() error { return e.Err }
 
 func (Error) isTTSEvent() {}
+
+// ReadFailure is the failure of a connection whose read ended with err. It is nil when the provider
+// closed the connection cleanly, and when we closed it, since neither says that the provider failed.
+func ReadFailure(provider, model string, err error) *Error {
+	if errors.Is(err, net.ErrClosed) || websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+		return nil
+	}
+	return &Error{Provider: provider, Model: model, Err: providerfailure.Wrap(err), Context: "read", Fatal: true}
+}
 
 // Emitter fans provider events out to a single consumer channel. Providers hold one
 // rather than managing the channel and its close semantics themselves.

@@ -752,13 +752,16 @@ func (t *TTS) readLoop(conn *websocket.Conn) {
 			// A dropped socket will send no further audio, so wake Close if it is waiting
 			// for the tail to drain.
 			t.drainedOnce.Do(func() { close(t.drained) })
+			var failure *tts.Error
 			if !closed {
+				failure = tts.ReadFailure(ProviderName, t.options.Model, err)
 				t.handleReadError(err)
 			}
 			for _, item := range remaining {
 				if item.flushed && !item.utterance.waitAnnounced(t.done) {
 					continue
 				}
+				item.utterance.tracker.Fail(failure)
 				t.emitter.Send(item.utterance.tracker.Complete(ProviderName, t.options.Model, true))
 			}
 			return
@@ -827,18 +830,19 @@ func (t *TTS) handleAudio(raw []byte) {
 func (t *TTS) handleMessage(message serverMessage) {
 	switch message.Type {
 	case messageFinal:
-		t.complete(message)
+		t.complete(message, nil)
 	case messageError:
-		t.emitter.Send(tts.Error{
+		failure := &tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: message.ID,
 			Err:         providerfailure.Wrap(errors.New(message.Error)),
 			Context:     "server",
 			Fatal:       message.ID == "",
-		})
+		}
+		t.emitter.Send(*failure)
 		if message.ID != "" {
-			t.complete(serverMessage{ID: message.ID, Cancelled: true})
+			t.complete(serverMessage{ID: message.ID, Cancelled: true}, failure)
 		}
 	default:
 		t.logger.Debug("unhandled frame", "type", message.Type)
@@ -862,8 +866,9 @@ func (t *TTS) takeRemainingLocked() []remainingUtterance {
 	return remaining
 }
 
-// complete settles an utterance and signals Close once nothing is left in flight.
-func (t *TTS) complete(message serverMessage) {
+// complete settles an utterance and signals Close once nothing is left in flight. failure is the
+// error that ended it, nil when none did.
+func (t *TTS) complete(message serverMessage, failure *tts.Error) {
 	t.mu.Lock()
 	current := t.speaking[message.ID]
 	delete(t.speaking, message.ID)
@@ -878,6 +883,7 @@ func (t *TTS) complete(message serverMessage) {
 	t.mu.Unlock()
 
 	if current != nil && current.waitAnnounced(t.done) {
+		current.tracker.Fail(failure)
 		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, message.Cancelled))
 	}
 	if remaining == 0 && shutdown {

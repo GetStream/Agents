@@ -421,13 +421,7 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 			} else {
 				var failure error
 				if carry, failure = t.handleEvent(synthesis, event, carry); failure != nil {
-					t.emitter.Send(tts.Error{
-						Provider:    ProviderName,
-						Model:       t.options.Model,
-						SynthesisID: synthesis.ID,
-						Err:         failure,
-						Context:     "audio",
-					})
+					t.report(synthesis, failure, "audio")
 					return true
 				}
 			}
@@ -442,13 +436,7 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 			if errors.Is(err, context.Canceled) {
 				return true
 			}
-			t.emitter.Send(tts.Error{
-				Provider:    ProviderName,
-				Model:       t.options.Model,
-				SynthesisID: synthesis.ID,
-				Err:         providerfailure.Wrap(fmt.Errorf("gemini: %w", err)),
-				Context:     "audio",
-			})
+			t.report(synthesis, providerfailure.Wrap(fmt.Errorf("gemini: %w", err)), "audio")
 			return true
 		}
 	}
@@ -549,13 +537,20 @@ func (t *TTS) languageFor(request tts.Request) string {
 	return t.options.Language
 }
 
-func (t *TTS) fail(synthesis *tts.Synthesis, err error, context string) {
-	t.emitter.Send(tts.Error{
+// report sends the error that ended an utterance and keeps it for the completion that follows.
+func (t *TTS) report(synthesis *tts.Synthesis, err error, context string) {
+	failure := &tts.Error{
 		Provider:    ProviderName,
 		Model:       t.options.Model,
 		SynthesisID: synthesis.ID,
-		Err:         fmt.Errorf("gemini: %w", err),
+		Err:         err,
 		Context:     context,
-	})
+	}
+	synthesis.Fail(failure)
+	t.emitter.Send(*failure)
+}
+
+func (t *TTS) fail(synthesis *tts.Synthesis, err error, context string) {
+	t.report(synthesis, fmt.Errorf("gemini: %w", err), context)
 	t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
 }

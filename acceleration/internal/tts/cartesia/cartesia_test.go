@@ -1258,3 +1258,41 @@ func (s *CartesiaSuite) TestCloseAbortsInFlightStartDial() {
 		s.FailNow("Start did not abort when Close ran")
 	}
 }
+
+func (s *CartesiaSuite) TestACompletionSaysThatItCountedTextThatWasNotSent() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	s.Require().NoError(provider.Client().SetWriteDeadline(time.Now().Add(-time.Second)))
+	// The voice cannot replace the connection either.
+	s.Require().NoError(fake.server.Listener.Close())
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "byé"}))
+	s.Require().NoError(provider.Close())
+
+	for event := range provider.Events() {
+		if complete, over := event.(tts.SynthesisComplete); over {
+			s.EqualValues(8, complete.Characters)
+			s.EqualValues(-3, complete.Uncounted)
+			return
+		}
+	}
+	s.Fail("the utterance was never settled")
+}
+
+func (s *CartesiaSuite) TestAnErrorReadDuringABargeInIsNotTheFailureOfItsUtterance() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{})
+	defer provider.Close()
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	provider.mu.Lock()
+	provider.active["u1"].state = utteranceInterrupted
+	provider.markCancelledLocked("u1")
+	provider.mu.Unlock()
+
+	provider.handleMessage(serverMessage{Type: typeError, ContextID: "u1", Message: "context cancelled"})
+
+	events := s.collect(provider, func(event tts.Event) bool { _, over := event.(tts.SynthesisComplete); return over })
+	s.Nil(events[len(events)-1].(tts.SynthesisComplete).Failure)
+}

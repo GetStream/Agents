@@ -3673,7 +3673,8 @@ go run github.com/bufbuild/buf/cmd/buf@v1.73.0 generate
 - **One row per unit of work.** A completed turn for speech-to-text, a completed synthesis
   for text-to-speech, a completed completion for an LLM, one question asked for a search,
   alongside rows for sessions that
-  failed to start. Everything is keyed by `modality`, so the same provider can serve two of
+  failed to start. If a provider fails before any audio comes back, the synthesis is a failed row
+  that costs nothing. Everything is keyed by `modality`, so the same provider can serve two of
   them without its numbers mixing.
 - **Latency is the number the customer felt.** For speech-to-text that is the provider's
   decode time; for text-to-speech it is the wait for the first audio, since the rest

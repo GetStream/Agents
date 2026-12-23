@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -305,6 +306,9 @@ type socket struct {
 	once          sync.Once
 	connected     chan struct{}
 	connectedOnce sync.Once
+	// refusal is the error with which the server refused the key or said that it is out of quota,
+	// nil when it did neither. The session's mu guards it.
+	refusal *tts.Error
 }
 
 func (s *socket) markConnected() {
@@ -624,10 +628,15 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		if !opened {
 			text = strings.TrimPrefix(text, " ")
 		}
+		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
+		// It does not count as taken until it is sent, since a failed write can settle the utterance.
+		current.tracker.Uncount(-utf8.RuneCountInString(request.Text))
 		if err := t.writeMessage(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID}); err != nil {
 			writeErr = err
 			retErr = stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
+		} else {
+			current.tracker.Uncount(utf8.RuneCountInString(request.Text))
 		}
 	}
 
@@ -658,7 +667,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		current.announce()
 	}
 	if writeErr != nil {
-		t.connectionEnded(current.socket, writeErr)
+		t.connectionEnded(current.socket, writeErr, nil)
 	}
 	return retErr
 }
@@ -701,6 +710,7 @@ func (t *TTS) Interrupt() error {
 		t.mu.Lock()
 		if active, ok := t.active[current.tracker.ID]; ok && active.socket == current.socket {
 			delete(t.active, current.tracker.ID)
+			active.tracker.Fail(active.socket.refusal)
 			settled = append(settled, active)
 		}
 		t.mu.Unlock()
@@ -708,7 +718,7 @@ func (t *TTS) Interrupt() error {
 	t.requestMu.Unlock()
 
 	for _, failed := range endedSocks {
-		t.connectionEnded(failed.sock, failed.err)
+		t.connectionEnded(failed.sock, failed.err, nil)
 	}
 	for _, current := range settled {
 		current.waitAnnounced(t.sessionDone())
@@ -983,7 +993,7 @@ func (t *TTS) readLoop(sock *socket) {
 	for {
 		_, raw, err := sock.conn.ReadMessage()
 		if err != nil {
-			t.connectionEnded(sock, err)
+			t.connectionEnded(sock, err, tts.ReadFailure(ProviderName, t.options.Model, err))
 			return
 		}
 
@@ -991,6 +1001,11 @@ func (t *TTS) readLoop(sock *socket) {
 		if err := json.Unmarshal(raw, &message); err != nil {
 			t.logger.Debug("undecodable frame", "error", err)
 			continue
+		}
+		if message.Error == quotaExceeded || message.Error == invalidAPIKey {
+			t.mu.Lock()
+			sock.refusal = t.serverFailure(message)
+			t.mu.Unlock()
 		}
 		if message.Error == quotaExceeded {
 			t.keys.QuotaExceeded(t.call, sock.key)
@@ -1003,7 +1018,10 @@ func (t *TTS) readLoop(sock *socket) {
 	}
 }
 
-func (t *TTS) connectionEnded(sock *socket, err error) {
+// connectionEnded drops a connection that ended with err and settles what was being said on it.
+// failure is what the read loop knows the provider did wrong. It is nil after a failed write, which
+// does not say why the connection ended.
+func (t *TTS) connectionEnded(sock *socket, err error, failure *tts.Error) {
 	sock.once.Do(func() {
 		defer func() {
 			t.mu.Lock()
@@ -1020,11 +1038,16 @@ func (t *TTS) connectionEnded(sock *socket, err error) {
 			}
 		}
 		shutdown := t.state == connShutdown
+		if shutdown {
+			failure = nil
+		}
 		var outstanding []*utterance
 		for id, active := range t.active {
 			if active.socket == sock {
 				delete(t.active, id)
 				t.markTerminalLocked(id)
+				active.tracker.Fail(sock.refusal)
+				active.tracker.Fail(failure)
 				outstanding = append(outstanding, active)
 			}
 		}
@@ -1067,6 +1090,18 @@ func (t *TTS) handleReadError(err error) {
 	})
 }
 
+// serverFailure is the failure that an error frame reports.
+func (t *TTS) serverFailure(message serverMessage) *tts.Error {
+	return &tts.Error{
+		Provider:    ProviderName,
+		Model:       t.options.Model,
+		SynthesisID: message.ContextID,
+		Err:         providerfailure.Wrap(errors.New(failureOf(message))),
+		Context:     "server",
+		Fatal:       false,
+	}
+}
+
 func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 	t.mu.Lock()
 	currentSocket := t.conn == sock
@@ -1079,19 +1114,13 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		if message.ContextID != "" && t.isTerminal(message.ContextID) {
 			t.logger.Debug("ignoring server error for closed context",
 				"context_id", message.ContextID, "error", failure)
-			t.complete(sock, message.ContextID)
+			t.complete(sock, message.ContextID, nil)
 			return
 		}
-		t.emitter.Send(tts.Error{
-			Provider:    ProviderName,
-			Model:       t.options.Model,
-			SynthesisID: message.ContextID,
-			Err:         providerfailure.Wrap(errors.New(failure)),
-			Context:     "server",
-			Fatal:       false,
-		})
+		reported := t.serverFailure(message)
+		t.emitter.Send(*reported)
 		if message.ContextID != "" {
-			t.complete(sock, message.ContextID)
+			t.complete(sock, message.ContextID, reported)
 		}
 		return
 	}
@@ -1127,7 +1156,7 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 		}
 	}
 	if message.IsFinal {
-		t.complete(sock, message.ContextID)
+		t.complete(sock, message.ContextID, nil)
 	}
 }
 
@@ -1205,14 +1234,17 @@ func (t *TTS) handleAudio(sock *socket, message serverMessage) float64 {
 }
 
 // complete settles an utterance and emits its summary. It is a no-op for one that has
-// already been settled, so a late final frame after barge-in is harmless.
-func (t *TTS) complete(sock *socket, id string) {
+// already been settled, so a late final frame after barge-in is harmless. failure is the error
+// that ended it, nil when none did.
+func (t *TTS) complete(sock *socket, id string, failure *tts.Error) {
 	t.mu.Lock()
 	current, ok := t.active[id]
 	var interrupted bool
 	if ok && current.socket == sock {
 		delete(t.active, id)
 		interrupted = current.state == utteranceInterrupted
+		current.tracker.Fail(failure)
+		current.tracker.Fail(sock.refusal)
 	} else {
 		ok = false
 	}
@@ -1231,6 +1263,7 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Lock()
 	outstanding := make([]*utterance, 0, len(t.active))
 	for _, current := range t.active {
+		current.tracker.Fail(current.socket.refusal)
 		outstanding = append(outstanding, current)
 	}
 	clear(t.active)

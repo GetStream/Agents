@@ -76,6 +76,9 @@ type pending struct {
 	// characters is what was handed to the provider, which is what it is billed for, whatever
 	// the adapter counted.
 	characters int64
+	// texts are the texts of characters that were handed to the voice, in order. One that is still
+	// being reserved is not among them.
+	texts []*text
 	// reserved is the usage id its characters are held under, which its row is recorded under.
 	reserved uuid.UUID
 	// ended is set once no more text joins it, which is what the voice does with that text.
@@ -89,6 +92,22 @@ type pending struct {
 	// abandoned is set once it has the timing line of a sentence that ended with no
 	// completion, so it never has a second.
 	abandoned bool
+}
+
+// text is one text that was handed to the voice, and the sentence it counts for.
+type text struct {
+	characters int64
+	sentence   *pending
+}
+
+// split moves the texts from the i-th on to a new sentence.
+func (p *pending) split(i int) *pending {
+	next := &pending{reserved: uuid.Must(uuid.NewV7()), texts: p.texts[i:], ended: p.ended}
+	for _, moved := range next.texts {
+		moved.sentence = next
+		next.characters += moved.characters
+	}
+	return next
 }
 
 // utterance is what the session remembers about one synthesis until it completes.
@@ -191,12 +210,21 @@ func (s *Session) Synthesize(request tts.Request) error {
 		}
 	}
 	unpaid := err != nil
-	if err == nil {
-		s.mu.Lock()
-		if current.interrupted {
-			err = ErrInterrupted
-		}
-		s.mu.Unlock()
+	s.mu.Lock()
+	settled := !slices.Contains(s.sentences[request.ID], current)
+	if err == nil && current.interrupted {
+		err = ErrInterrupted
+	}
+	handed := &text{characters: characters, sentence: current}
+	if err == nil && characters > 0 {
+		current.texts = append(current.texts, handed)
+	}
+	s.mu.Unlock()
+	if err == nil && settled {
+		// Its sentence settled while this text was being reserved, so no row settles this hold.
+		// The voice speaks the text as a new sentence.
+		s.recorder.Release(reserved)
+		return s.Synthesize(request)
 	}
 	if err == nil {
 		err = s.provider.Synthesize(request)
@@ -204,6 +232,8 @@ func (s *Session) Synthesize(request tts.Request) error {
 	if err != nil {
 		// Refused or interrupted before send: what is held goes back to what was.
 		s.mu.Lock()
+		current, reserved = handed.sentence, handed.sentence.reserved
+		current.texts = slices.DeleteFunc(current.texts, func(sent *text) bool { return sent == handed })
 		current.characters -= characters
 		left := current.characters
 		// Its last text refused for money, what was sent of it is still to be spoken.
@@ -220,7 +250,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		case !speaking || left <= 0:
 			s.recorder.Release(reserved)
 		default:
-			_ = s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: left}, routing.ReserveTTL)
+			s.hold(request.ID, current)
 		}
 		if finish {
 			request.Text = ""
@@ -249,6 +279,21 @@ func (s *Session) reserve(reserved uuid.UUID, total, added int64) error {
 		}
 	}
 	return s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: total}, routing.ReserveTTL)
+}
+
+// hold reserves what a sentence costs, whatever the credit is, since the voice has its text. A
+// sentence that settled meanwhile has no row to come, so its hold is let go.
+func (s *Session) hold(id string, sentence *pending) {
+	s.mu.Lock()
+	characters := sentence.characters
+	s.mu.Unlock()
+	_ = s.recorder.Reserve(s.config, s.owner, sentence.reserved, pricing.Quantities{pricing.Characters: characters}, routing.ReserveTTL)
+	s.mu.Lock()
+	settled := !slices.Contains(s.sentences[id], sentence)
+	s.mu.Unlock()
+	if settled {
+		s.recorder.Release(sentence.reserved)
+	}
 }
 
 // forget takes a sentence that was never sent out of its id's. The caller holds mu.
@@ -399,7 +444,7 @@ func (s *Session) observe(event tts.Event) {
 	case tts.SynthesisComplete:
 		// One utterance is one unit of billable work, the way one turn is for
 		// speech-to-text. An interrupted one still produced audio and still cost money.
-		settled, repeated := s.settle(typed.SynthesisID)
+		settled, repeated := s.settle(typed.SynthesisID, typed.Characters+typed.Uncounted)
 		if repeated {
 			return
 		}
@@ -410,6 +455,14 @@ func (s *Session) observe(event tts.Event) {
 				s.warnMiscounted(typed.Characters, characters)
 			}
 		}
+		// The provider failed and nobody heard a word, so the row has nothing to charge for.
+		billed := characters
+		if failure := typed.Failure; failure != nil && typed.AudioDurationMs == 0 {
+			billed = 0
+			if settled.errorCode == "" {
+				settled.errorCode, settled.errorMessage = errorCode(*failure), errorMessage(*failure)
+			}
+		}
 		stat := routing.Stat{
 			Owner:       s.owner,
 			UsageID:     settled.reserved,
@@ -418,7 +471,7 @@ func (s *Session) observe(event tts.Event) {
 			Purpose:     "speech",
 			DurationMs:  float64(time.Since(settled.startedAt).Microseconds()) / 1000,
 			Usage: routing.Usage{
-				Characters: characters,
+				Characters: billed,
 				AudioMs:    int64(typed.AudioDurationMs),
 			},
 			// Time to first byte is what the listener actually waited for; the rest of
@@ -428,7 +481,10 @@ func (s *Session) observe(event tts.Event) {
 			ErrorCode: settled.errorCode,
 		}
 		s.recorder.Record(s.config, stat)
-		s.logTiming(stat, settled.errorMessage)
+		s.logTiming(stat, characters, settled.errorMessage)
+		if settled.next != nil {
+			s.hold(typed.SynthesisID, settled.next)
+		}
 
 	case tts.Error:
 		// A failure that names an utterance is settled by that utterance's completion, so
@@ -444,7 +500,7 @@ func (s *Session) observe(event tts.Event) {
 			ErrorCode: errorCode(typed),
 		}
 		s.recorder.Record(s.config, stat)
-		s.logTiming(stat, message)
+		s.logTiming(stat, 0, message)
 	}
 }
 
@@ -452,13 +508,14 @@ func (s *Session) observe(event tts.Event) {
 // or a failure of the session that no synthesis settles. A failover is a session of its own,
 // so each voice asked has its own line. A failure of the session has no synthesis, so no
 // operation and nothing timed: those fields are left out rather than logged as zero.
-func (s *Session) logTiming(stat routing.Stat, message string) {
+// characters is what was sent, since the row holds none when the synthesis is not charged for.
+func (s *Session) logTiming(stat routing.Stat, characters int64, message string) {
 	logged := routing.LoggedCall(s.owner.CallID, s.owner, s.config)
 	synthesis := stat.OperationID != ""
 	if synthesis {
 		logged = append(logged, "operation", stat.OperationID)
 	}
-	logged = append(logged, "characters", stat.Characters, "audio_ms", stat.AudioMs)
+	logged = append(logged, "characters", characters, "audio_ms", stat.AudioMs)
 	if synthesis {
 		logged = append(logged, "ttfb_ms", stat.LatencyMs, "duration_ms", stat.DurationMs)
 	}
@@ -575,13 +632,19 @@ type settled struct {
 	sent bool
 	// reserved is the usage id its characters were reserved under, nil when none were.
 	reserved uuid.UUID
+	// next is the sentence of the texts that the voice did not count for this one.
+	next *pending
 }
 
 // settle takes an utterance out of flight with its oldest sentence, so a late duplicate
 // completion cannot bill twice: one for an utterance already settled that has not started
 // again and has nothing sent under it since is reported repeated, and records nothing. An
 // utterance the session never saw start is stamped with now.
-func (s *Session) settle(synthesisID string) (settled, bool) {
+//
+// counted is how many characters the voice took for the utterance. A streaming voice can end it
+// while it is being sent more text, which it then says in a new utterance. So the texts after the
+// counted ones move to a sentence of their own.
+func (s *Session) settle(synthesisID string, counted int64) (settled, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -592,10 +655,21 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 	}
 	var characters int64
 	var reserved uuid.UUID
+	var next *pending
 	sent := len(queue) > 0
 	if sent {
-		characters, reserved = queue[0].characters, queue[0].reserved
-		if len(queue) == 1 {
+		oldest := queue[0]
+		reserved = oldest.reserved
+		for i, handed := range oldest.texts {
+			if i > 0 && s.provider.Streaming() && characters >= counted {
+				next = oldest.split(i)
+				break
+			}
+			characters += handed.characters
+		}
+		if next != nil {
+			queue[0] = next
+		} else if len(queue) == 1 {
 			delete(s.sentences, synthesisID)
 		} else {
 			s.sentences[synthesisID] = queue[1:]
@@ -610,7 +684,7 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 		}
 	}
 	if !ok {
-		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved}, false
+		return settled{utterance: utterance{startedAt: time.Now().UTC()}, characters: characters, sent: sent, reserved: reserved, next: next}, false
 	}
 	delete(s.inFlight, synthesisID)
 	return settled{
@@ -618,6 +692,7 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 		characters: characters,
 		sent:       sent,
 		reserved:   reserved,
+		next:       next,
 	}, false
 }
 

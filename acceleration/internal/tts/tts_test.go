@@ -2,9 +2,11 @@ package tts
 
 import (
 	"errors"
+	"net"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
@@ -137,4 +139,55 @@ func (s *TTSSuite) TestErrorUnwrapsToTheProviderFailure() {
 
 	s.ErrorIs(cause, errUnauthorized)
 	s.Equal("unauthorized", cause.Error())
+}
+
+func (s *TTSSuite) TestACompletionCarriesTheFailureThatEndedItsUtterance() {
+	synthesis := NewSynthesis("s1")
+	s.Nil(synthesis.Complete("cartesia", "sonic-3", true).Failure)
+
+	failure := &Error{Context: "read", Err: errUnauthorized}
+	synthesis.Fail(failure)
+
+	s.Same(failure, synthesis.Complete("cartesia", "sonic-3", true).Failure)
+}
+
+func (s *TTSSuite) TestTheFirstFailureOfAnUtteranceIsKept() {
+	synthesis := NewSynthesis("s1")
+	refused := &Error{Context: "server", Err: errUnauthorized}
+	synthesis.Fail(refused)
+
+	synthesis.Fail(&Error{Context: "read", Err: errUnauthorized})
+	synthesis.Fail(nil)
+
+	s.Same(refused, synthesis.Complete("cartesia", "sonic-3", true).Failure)
+}
+
+func (s *TTSSuite) TestACompletionSaysHowMuchTextItsCountLeavesOut() {
+	synthesis := NewSynthesis("s1")
+	synthesis.AddText("hello")
+	synthesis.Uncount(1)
+	synthesis.Uncount(-3)
+
+	complete := synthesis.Complete("cartesia", "sonic-3", true)
+
+	s.EqualValues(5, complete.Characters)
+	s.EqualValues(-2, complete.Uncounted)
+}
+
+func (s *TTSSuite) TestAConnectionWeClosedDidNotFail() {
+	s.Nil(ReadFailure("cartesia", "sonic-3", &net.OpError{Op: "read", Err: net.ErrClosed}))
+}
+
+func (s *TTSSuite) TestAConnectionClosedCleanlyDidNotFail() {
+	s.Nil(ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.CloseNormalClosure}))
+	s.Nil(ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.CloseGoingAway}))
+}
+
+func (s *TTSSuite) TestAConnectionClosedWithAnErrorFailedForGood() {
+	failure := ReadFailure("cartesia", "sonic-3", &websocket.CloseError{Code: websocket.ClosePolicyViolation})
+
+	s.Require().NotNil(failure)
+	s.Equal([]any{"cartesia", "sonic-3", "", "read", true},
+		[]any{failure.Provider, failure.Model, failure.SynthesisID, failure.Context, failure.Fatal})
+	s.ErrorContains(failure.Err, "close 1008")
 }
