@@ -21,9 +21,9 @@ import (
 )
 
 // ErrSpendCheckUnavailable is billable work refused because what this router holds could not
-// be shared with the other routers for Settings.FlushMaxLag (FundedFlushMaxLag for a funded
-// organization): admitting more would let an organization spend on every router at once unseen.
-// Work that costs nothing is still admitted.
+// be shared with the other routers for Settings.FlushMaxLag (FundedFlushMaxLag for an
+// organization with paid credit left): admitting more would let an organization spend on every
+// router at once unseen. Work that costs nothing is still admitted.
 var ErrSpendCheckUnavailable = errors.New("the router cannot check the spend now: try again later")
 
 // errUnshared is the refusal of billable work while holds go unshared.
@@ -77,7 +77,7 @@ var (
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
 		Name:      "holds_unflushed_oldest_seconds",
-		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work of unfunded organizations is refused",
+		Help:      "How long the oldest change to a hold has waited to be written to the shared Redis; past 10 s billable work of organizations without paid credit left is refused",
 	}, unflushedOldest)
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
@@ -136,8 +136,8 @@ func (m *money) touch(key string, id uuid.UUID, now time.Time) {
 }
 
 // unshared reports, under m.mu, whether a change to a hold has waited longer than FlushMaxLag
-// (FundedFlushMaxLag for a funded organization) to be shared, so billable work is refused until
-// a flush lands.
+// (FundedFlushMaxLag for an organization with paid credit left) to be shared, so billable work
+// is refused until a flush lands.
 func (m *money) unshared(now time.Time, funded bool) bool {
 	lag := m.settings.FlushMaxLag
 	if funded {
@@ -276,9 +276,9 @@ type flushing struct {
 // flushPass writes every hold changed since the last flush to the shared Redis, one script call
 // per key pipelined in one round trip, and every HoldRefresh reads the keys in use that had
 // nothing to write. Each call answers what the other routers hold under the key, which is what
-// admission counts as theirs from then on. A flush that fails keeps the holds to write again,
-// and admission goes on from memory until they have waited FlushMaxLag (FundedFlushMaxLag for a
-// funded organization).
+// admission counts as theirs from then on. A failed flush keeps the holds to write again.
+// Admission then goes on from memory until they have waited FlushMaxLag, or FundedFlushMaxLag
+// for an organization with paid credit left.
 func (m *money) flushPass(ctx context.Context) {
 	m.unfunded.sync(ctx)
 	now := time.Now()

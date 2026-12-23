@@ -25,9 +25,9 @@ import (
 )
 
 // sharing is how fast the reservation tests share holds: a flush every 10 ms and the other
-// routers' holds read every 50 ms. Billable work is refused once a hold waits a minute unshared
-// (5 minutes, the default, for a funded organization), so a flush a loaded machine holds up
-// refuses nothing; a test of that refusal sets its own lag.
+// routers' holds read every 50 ms. Billable work is refused only after a hold waits a minute
+// unshared (5 minutes for a funded organization), so a flush that a loaded machine holds up
+// refuses nothing. A test of that refusal sets its own lag.
 func sharing(redis rueidis.Client) func(*Settings) {
 	return func(settings *Settings) {
 		settings.Holds = redis
@@ -421,7 +421,7 @@ func (s *PolicySuite) TestRedisDownAdmitsAFundedOrganizationForFundedFlushMaxLag
 	stopped := time.Now()
 
 	s.Require().NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute))
-	time.Sleep(300 * time.Millisecond)
+	s.eventually(func() bool { return enforcer.money.unflushedFor(time.Now()) > 100*time.Millisecond }, time.Second, 5*time.Millisecond)
 	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), "admitted past FlushMaxLag")
 
 	var refused error
@@ -435,6 +435,46 @@ func (s *PolicySuite) TestRedisDownAdmitsAFundedOrganizationForFundedFlushMaxLag
 	proxy.down.Store(false)
 	s.eventually(func() bool { return enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute) == nil }, 5*time.Second, 5*time.Millisecond,
 		"admitted again once a flush lands")
+}
+
+func (s *PolicySuite) TestRedisDownRefusesAnOrganizationWithOnlyTrialCreditLeftAtFlushMaxLag() {
+	proxy, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 1_000_000)
+	s.usage().Trial(s.T(), s.org, 100_000_000)
+	s.usage().Spend(s.T(), s.org, 1_000_000)
+	enforcer := s.sharer(redis, func(settings *Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 100*time.Millisecond, time.Minute
+	})
+	s.read(enforcer.Enforcer, s.org)
+	proxy.stop()
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), "admitted from memory")
+	var refused error
+	s.eventually(func() bool {
+		refused = enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute)
+		return refused != nil
+	}, 3*time.Second, 5*time.Millisecond, "funded, but its paid credit is spent")
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
+}
+
+func (s *PolicySuite) TestRedisDownRefusesAnOrganizationNotReadYetAtFlushMaxLag() {
+	proxy, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	enforcer := s.billed(sharing(redis), func(settings *Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 100*time.Millisecond, time.Minute
+	})
+	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
+	enforcer.front.down.Store(true)
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	proxy.stop()
+
+	s.NoError(enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute), "admitted from memory")
+	var refused error
+	s.eventually(func() bool {
+		refused = enforcer.Reserve(s.owner(), newID(), 1_000, time.Minute)
+		return refused != nil
+	}, 3*time.Second, 5*time.Millisecond)
+	s.ErrorIs(refused, ErrSpendCheckUnavailable)
 }
 
 func (s *PolicySuite) TestWithoutRedisHoldsStayLocalAndNeverRefuse() {

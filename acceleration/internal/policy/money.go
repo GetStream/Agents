@@ -1103,8 +1103,9 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 	if !acct.read.IsZero() && acct.standing.Status == usage.AccountSuspended {
 		return ErrSuspended, nil, reasonSuspended, nil
 	}
-	// An organization with paid credit is trusted from memory for longer than a trial one.
-	if m.unshared(now, billing && acct.standing.Funded) {
+	// An organization with paid credit left waits longer before refusal than a trial one, since
+	// most overspend risk sits with trial credit. Trial credit counts as spent last.
+	if m.unshared(now, billing && acct.standing.BalanceMicros > acct.standing.TrialMicros) {
 		return nil, errUnshared, reasonUnshared, nil
 	}
 	if acct.read.IsZero() {

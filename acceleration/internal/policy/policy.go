@@ -106,8 +106,9 @@ type Settings struct {
 	// FlushMaxLag is how long a change to a hold may wait to be written to Holds before
 	// billable work is refused (ErrSpendCheckUnavailable); 10 s.
 	FlushMaxLag time.Duration
-	// FundedFlushMaxLag is FlushMaxLag for an organization with paid credit, which is admitted
-	// from memory for longer so a short Redis outage does not refuse paying work; 5 minutes.
+	// FundedFlushMaxLag is FlushMaxLag for an organization with paid credit left. It is longer
+	// so that a short Redis outage does not stop its work; 5 minutes, a typical Redis failover
+	// with room to spare.
 	FundedFlushMaxLag time.Duration
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.
