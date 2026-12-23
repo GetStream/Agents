@@ -14,10 +14,10 @@ const (
 	TypeDeliver tasks.TaskType = "chatbridge:deliver"
 
 	deliverTimeout = 5 * time.Minute
-	// Why: Chat stops retrying once it is answered ACCEPTED, and on a Deliver error it retries
-	// for 30 minutes, so an accepted event must outlast that: an outage of Meta or of the
-	// database inside Chat's window must not lose it. 12 retries at least 5 minutes apart wait
-	// 60 minutes or more, where 5 retries on asynq's default backoff gave up after 11 to 27.
+	// Why: Chat stops retrying once it is answered ACCEPTED, and on a Deliver error it retries for
+	// 30 minutes. An accepted event must outlast that, so an outage of Meta or of the database
+	// inside Chat's window must not lose it. 12 retries at least 5 minutes apart wait 60 minutes or
+	// more.
 	deliverRetries    = 12
 	deliverRetryDelay = 5 * time.Minute
 )

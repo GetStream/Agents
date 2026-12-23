@@ -135,14 +135,16 @@ func (r *ChatBridgeOutbox) Drain(ctx context.Context, channelID string, send fun
 	}
 }
 
-// prune deletes done events past chatBridgeOutboxKeep, at most once every
-// chatBridgeOutboxPrunedEvery.
+// prune deletes the events past chatBridgeOutboxKeep, at most once every
+// chatBridgeOutboxPrunedEvery: done ones by when they were done, and ones never done by when they
+// were received, so the staff text of an event no drain ever sent is not kept for good.
 func (r *ChatBridgeOutbox) prune(ctx context.Context) error {
 	now := time.Now().UTC()
 	if last := r.pruned.Load(); now.UnixNano()-last < int64(chatBridgeOutboxPrunedEvery) || !r.pruned.CompareAndSwap(last, now.UnixNano()) {
 		return nil
 	}
-	if _, err := r.store.deleteInBatches(ctx, r.store.global, "chat_bridge_outbox", "done_at < ?", now.Add(-chatBridgeOutboxKeep)); err != nil {
+	if _, err := r.store.deleteInBatches(ctx, r.store.global, "chat_bridge_outbox",
+		"done_at < ? OR (done_at IS NULL AND received_at < ?)", now.Add(-chatBridgeOutboxKeep), now.Add(-chatBridgeOutboxKeep)); err != nil {
 		return stack.Wrap(fmt.Errorf("store: prune chat bridge events: %w", err))
 	}
 	return nil

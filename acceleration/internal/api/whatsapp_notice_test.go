@@ -15,8 +15,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// The bridge writes a system message into a thread channel when the person stops or starts
-// being reachable on WhatsApp, once per change (CHA-7967).
+// The bridge writes a system message into a thread channel when the person stops or starts being
+// reachable on WhatsApp, once per change.
 
 const (
 	windowClosedNotice   = "WhatsApp 24-hour window closed. Messages won't be delivered until the customer writes again."

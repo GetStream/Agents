@@ -36,8 +36,9 @@ type StaffMessage struct {
 	CallbackData string
 	// StreamAppPK is the Stream app the thread channel is in, zero for the deployment's own.
 	StreamAppPK int64
-	// Send numbers a send of the same message again after Meta reported a temporary failure
-	// (Bridge.Resend), 0 for the first, so each send is claimed once on its own.
+	// Send is the number of this send of the message: 0 for the first, and one more for each send
+	// again after Meta reported a temporary failure (Bridge.Resend). Each send is claimed once on
+	// its own.
 	Send int
 }
 
@@ -100,8 +101,8 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 			WAMID: wamid, CustomerID: thread.CustomerID, StreamAppPK: message.StreamAppPK, ChatMessageID: message.ID,
 			PhoneNumberID: thread.ProviderUnitID, Recipient: to,
 		}
-		// The message is on WhatsApp and claimed, so it is not sent again for a map row that
-		// failed to write: only a quote, a reaction or a status of it goes unmatched.
+		// The message is already on WhatsApp and claimed, so a failed write of its map row does not
+		// send it again. Only a later quote, reaction or status of it finds no match.
 		if err := b.store.BridgeMessages.Insert(ctx, row); err != nil {
 			b.logger.Error("could not record the WhatsApp id of a staff message", "app_id", thread.CustomerID,
 				"channel", thread.ChannelID, "message", message.ID, "error", err)

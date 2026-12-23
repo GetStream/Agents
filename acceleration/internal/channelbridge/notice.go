@@ -20,10 +20,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
-// A notice is a system message the bridge writes into a thread channel when the external
-// thread stops or starts being reachable, so staff reading the channel know their messages are
-// not delivered (CHA-7967). Each state is one bit of store.ChannelThread.Notices, the state last
-// announced, so a change is announced once, not once per message.
+// A notice is a system message that the bridge writes into a thread channel when the external
+// thread stops or starts being reachable, so staff know their messages are not delivered. Each
+// state is one bit of store.ChannelThread.Notices, which holds the state last announced, so a
+// change is announced once and not once per message.
 type notice struct {
 	bit int16
 	// on and off name the announcement of the state starting and ending, for the message id
@@ -52,10 +52,10 @@ var (
 	}}
 )
 
-// noticeSource is what a notice carries under conversation.SourceField: it marks the message as
-// the router's, so the message hook never answers it and the conversation's history leaves it
-// out (conversation.SourceOf). A value of its own, not SourceAgent, so it is never read as
-// something the agent said.
+// noticeSource is the value a notice carries under conversation.SourceField. It marks the message
+// as the router's own, so the message hook never answers it and the conversation's history leaves
+// it out (conversation.SourceOf). It is not SourceAgent, so nobody reads a notice as something the
+// agent said.
 const noticeSource = "bridge_notice"
 
 // noticeAttempts bounds how often announce reads the thread again after another writer
@@ -77,13 +77,14 @@ var (
 	}, []string{"reason"})
 )
 
-// announce brings the announced state of n in a thread channel to on, writing one system
-// message into the channel when it changes. The message is written before the state is
-// recorded, under an id of the announcement's count and name, so a write whose answer was lost
-// is written once when tried again (alreadyWritten), and the state is recorded only on the
-// count it was read at (store.ChannelThreads.SetNotices): of two routers announcing the same
-// change, both write the same id and one records it; a different change is read again and
-// written under the next count.
+// announce moves the announced state of n in a thread channel to on, and writes one system message
+// into the channel when that changes it. The message is written before the state is recorded, under
+// an id made of the announcement's count and name, so a write whose answer was lost is written once
+// when tried again (alreadyWritten).
+//
+// The state is recorded only if the count is still the one that was read
+// (store.ChannelThreads.SetNotices). When two routers announce the same change, both write the same
+// id and one records it. A different change is read again and written under the next count.
 func (b *Bridge) announce(ctx context.Context, channelID string, n notice, on bool) error {
 	for range noticeAttempts {
 		thread, err := b.store.ChannelThreads.Get(ctx, channelID)
@@ -143,7 +144,7 @@ func (b *Bridge) post(ctx context.Context, thread store.ChannelThread, id, text 
 // window announced closed is announced open, and the window's end is scheduled from this
 // message. A failure costs the notice, not the message, so it is logged.
 func (b *Bridge) reopenWindow(ctx context.Context, thread store.ChannelThread, log *slog.Logger) {
-	if episodeSources[thread.ConnectorID].window == 0 {
+	if !b.chatBridge || episodeSources[thread.ConnectorID].window == 0 {
 		return
 	}
 	if thread.Notices&noticeWindow.bit != 0 {
@@ -174,12 +175,12 @@ func (b *Bridge) scheduleWindowClose(ctx context.Context, thread store.ChannelTh
 	return err
 }
 
-// CloseWindow announces a thread channel's reply window closed, when it is: the
-// channelbridge:window_close task, at the end scheduleWindowClose set. It checks the window again
-// at its end. A person who wrote since moved the end, so it is scheduled there; a message the
-// worker never writes, such as a voice note on a revision that reads none (markInbound), moves it
-// with no task of its own. A manifest with an after_window template sends that template past the
-// window instead (windowClosed), so nothing is announced.
+// CloseWindow announces that a thread channel's reply window closed, if it did. It runs as the
+// channelbridge:window_close task, at the end scheduleWindowClose set, and checks the window again
+// at that time. If the person wrote since, the end moved, so it schedules the new end. A message
+// the worker never writes, such as a voice note on a revision that reads none (markInbound), moves
+// the end without a task of its own. A manifest with an after_window template sends that template
+// past the window (windowClosed), so nothing is announced.
 func (b *Bridge) CloseWindow(ctx context.Context, channelID string) error {
 	thread, err := b.store.ChannelThreads.Get(ctx, channelID)
 	// Why: the thread was erased (the person's data deleted) after the timer was set; there is no
@@ -209,6 +210,9 @@ func (b *Bridge) CloseWindow(ctx context.Context, channelID string) error {
 // and SMS those are every line's threads with the person; a chat's key is the chat. A failure
 // costs the notice, not the keyword, so it is logged.
 func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread) {
+	if !b.chatBridge {
+		return
+	}
 	log := b.logger.With("connector", thread.ConnectorID, "app_id", thread.CustomerID, "channel", thread.ChannelID)
 	threads, err := b.store.ChannelThreads.ByThreadKey(ctx, thread.CustomerID, thread.ConnectorID, thread.ThreadKey)
 	if err != nil {
@@ -230,6 +234,9 @@ func (b *Bridge) announceOptOuts(ctx context.Context, thread store.ChannelThread
 // reply or a staff message) was refused for, opted out or window closed, when the thread
 // channel does not show it yet. A failure costs the notice, not the refusal, so it is logged.
 func (b *Bridge) announceRefusal(ctx context.Context, thread store.ChannelThread, err error) {
+	if !b.chatBridge {
+		return
+	}
 	n := noticeWindow
 	switch {
 	case errors.Is(err, ErrOptedOut):

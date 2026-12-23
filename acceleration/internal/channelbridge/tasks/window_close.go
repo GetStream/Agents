@@ -6,7 +6,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
-// TypeWindowClose is the stable wire name for the end of a thread's reply window (CHA-7967).
+// TypeWindowClose is the stable wire name for the end of a thread's reply window.
 const TypeWindowClose tasks.TaskType = "channelbridge:window_close"
 
 // WindowClose runs when a thread channel's reply window, such as WhatsApp's 24 hours, ends, so

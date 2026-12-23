@@ -4,6 +4,7 @@ package channelbridge
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	bridgetasks "github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
@@ -42,6 +43,34 @@ func (s *InboundSuite) TestAWrittenWhatsAppMessageSchedulesTheEndOfItsWindow() {
 	record, ran := runner.RunNext(s.ctx)
 	s.Require().True(ran)
 	s.Equal(fmt.Sprintf("channelbridge:window_close:%s:%d", thread.ChannelID, linked.LastInboundAt.Add(whatsAppWindow).Unix()), record.ID)
+}
+
+// Catches the paths staff need running on a deployment without ChatBridge (chat.bridge_addr): with
+// no staff in Chat to read them, no window timer is set, no notice is written and no WhatsApp
+// status is queued.
+func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQueuesNoStatus() {
+	thread := s.thread("whatsapp")
+	s.queue(thread, "m-1", "hello", nil)
+	runner := taskstest.New(s.T(), taskstest.Manual())
+	bridge, err := New(Options{
+		Store: s.store, Stream: s.stream, Transports: s.transports, Resolver: s.resolver, Tasks: tasks.NewManager(runner),
+		Logger: slog.New(slog.NewTextHandler(s.logs, nil)), InboundPoll: 10 * time.Millisecond,
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(bridge.Close)
+	bridge.Start(s.ctx, nil)
+	s.Require().Eventually(func() bool { return s.row(thread, "m-1").State == store.ChannelInboundDone }, 5*time.Second, 10*time.Millisecond)
+	linked, err := s.store.ChannelThreads.Get(s.ctx, thread.ChannelID)
+	s.Require().NoError(err)
+
+	bridge.announceRefusal(s.ctx, linked, ErrOutsideWindow)
+	bridge.announceOptOuts(s.ctx, linked)
+	statusErr := bridge.Statuses(s.ctx, linked.CustomerID,
+		[]byte(`{"entry":[{"changes":[{"value":{"statuses":[{"id":"wamid.1","status":"delivered","recipient_id":"1"}]}}]}]}`))
+
+	s.Require().NoError(statusErr)
+	s.Zero(runner.PendingCount(), "no window timer and no status task")
+	s.Empty(s.systemMessages(thread.ChannelID))
 }
 
 // A Slack message has no window, so nothing is scheduled.

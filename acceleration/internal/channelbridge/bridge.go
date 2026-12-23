@@ -252,8 +252,12 @@ type Options struct {
 	Unhandled publish.Enqueuer[eventforward.Event]
 	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
 	// Reply falls back to an untracked local goroutine (legacy tests).
-	Tasks  tasks.Manager
-	Logger *slog.Logger
+	Tasks tasks.Manager
+	// ChatBridge is set when the deployment serves ChatBridge (chat.bridge_addr). Only then are
+	// WhatsApp statuses read, notices written into thread channels for staff, and the bridge's
+	// rows pruned. Without it the bridge behaves as it did before ChatBridge.
+	ChatBridge bool
+	Logger     *slog.Logger
 }
 
 // defaultRetryBackoff is a choice, not a vendor's figure: three more sends within about 45 s,
@@ -278,6 +282,8 @@ type Bridge struct {
 	gate    *dlc.Gate
 	tasks   tasks.Manager
 	logger  *slog.Logger
+	// chatBridge is Options.ChatBridge.
+	chatBridge bool
 
 	// inboundRetries, inboundPoll and unanswered are the worker's (Options).
 	inboundRetries []time.Duration
@@ -363,6 +369,7 @@ func New(options Options) (*Bridge, error) {
 		retries:    retries,
 		gate:       options.Gate,
 		tasks:      options.Tasks,
+		chatBridge: options.ChatBridge,
 		logger:     logger,
 		held:       map[string]chan conversation.FinishedReply{},
 
@@ -673,11 +680,12 @@ func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply)
 	})
 }
 
-// outbound sends one message to a thread's external thread with send, which posts it through
-// out. It holds the message back from a person who opted out (refusesReply) and past the reply
-// window, claims it by its Stream Chat id, so a message handed over again is sent once, and
-// sends it again on a failure a later send can get past. A message not sent is unclaimed again;
-// one whose send failed otherwise keeps the claim, since the provider may have posted it.
+// outbound sends one message to a thread's external thread with send, which posts it through out.
+// It holds the message back when the person opted out (refusesReply) or the reply window is closed.
+// It claims the message by its Stream Chat id, so a message handed over again is sent once, and it
+// sends again after a failure that a later send can get past. A message that was not sent is
+// unclaimed again. A message whose send failed otherwise keeps the claim, since the provider may
+// have posted it.
 func (b *Bridge) outbound(parent context.Context, thread store.ChannelThread, messageID string, send func(context.Context, outlet) error) error {
 	ctx, cancel := context.WithTimeout(parent, sendTimeout)
 	defer cancel()

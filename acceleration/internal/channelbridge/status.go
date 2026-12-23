@@ -67,6 +67,11 @@ var statusesApplied = promauto.NewCounterVec(prometheus.CounterOpts{
 // once per wamid and status, so Meta sending a webhook again writes nothing twice. A router
 // built without the async runtime applies them on the request.
 func (b *Bridge) Statuses(ctx context.Context, customerID string, body []byte) error {
+	// Why: a status acts only on a staff message, which only ChatBridge sends. Without it every
+	// agent reply's statuses would queue tasks that find nothing.
+	if !b.chatBridge {
+		return nil
+	}
 	for _, status := range whatsAppStatuses(body) {
 		status.CustomerID = customerID
 		if status.Status == "sent" {
@@ -286,7 +291,9 @@ func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
 		return chatOutcome(stack.Wrap(err))
 	}
 	message := got.Data.Message
-	if message.ID == "" || message.DeletedAt != nil || message.Type == "deleted" {
+	// Chat bridges no shadowed, restricted or error message, so a resend skips one that became so.
+	if message.ID == "" || message.DeletedAt != nil || message.Type == "deleted" || message.Type == "error" ||
+		message.Shadowed || len(message.RestrictedVisibility) > 0 {
 		return nil
 	}
 	files := make([]string, 0, len(message.Attachments))

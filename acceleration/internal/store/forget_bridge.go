@@ -42,16 +42,17 @@ func addressForms(address string) []string {
 	return []string{address, "+" + digits, digits}
 }
 
-// userBridgeOf finds an app's end user's numbers and threads on db: the numbers linked to them
-// (user_phones) and the contact map rows of a number kind linked to them, and the threads whose
-// person is one of those numbers, or whose author writes as the user in the thread channel
-// (ChannelAuthorUserID): the user a bridged person is in Stream Chat. A matched thread's
-// person's numbers count as theirs too, so their deliveries go with it.
+// userBridgeOf finds the numbers and threads of an app's end user on db. The numbers are those
+// linked to the user (user_phones) and the contact map rows of a number kind linked to them. The
+// threads are those whose person is one of those numbers, or whose author writes as the user in the
+// thread channel (ChannelAuthorUserID), which is how a bridged person appears in Stream Chat. The
+// numbers of a matched thread's person count as the user's too, so their deliveries go with the
+// thread.
 //
-// streamApp, when set, keeps to one Stream app of the customer: a Chat user id is the app's,
-// so the same id in another app of the customer is another person. A row pinned to no app
-// (stream_app_pk NULL or 0, as a channel line writes its contact map rows) is every app's, so
-// it still counts. nil is every app, as `router usage forget-user` forgets.
+// streamApp, when set, keeps the search to one Stream app of the customer, since a Chat user id
+// belongs to one app and the same id in another app is another person. A row pinned to no app
+// (stream_app_pk NULL or 0, as a channel line writes its contact map rows) belongs to every app, so
+// it still counts. nil means every app, as `router usage forget-user` forgets.
 //
 // It runs before the forget unlinks the user's phones and contact map rows.
 func userBridgeOf(ctx context.Context, db bun.IDB, appID string, streamApp *int64, userID string) (userBridge, error) {
