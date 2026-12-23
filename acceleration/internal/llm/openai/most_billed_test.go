@@ -34,15 +34,25 @@ func (s *OpenAISuite) TestACappedResponseMayBillItsOwnCap() {
 	s.Equal(pricing.Quantities{pricing.OutputTokens: 1_000, pricing.CacheWriteInputTokens: 300}, s.mostBilled(params))
 }
 
-// A picture may cost the 36,000 tokens of the largest image OpenAI takes, and one at low detail the
-// 308 tokens of a 512 × 512 image.
-func (s *OpenAISuite) TestAPictureMayBillTheMostOpenAIBillsForOneImageAndALowDetailOneLess() {
+// The most-billed count puts every picture at 36,000 tokens, the cost of the largest image OpenAI takes.
+// This includes a picture sent at low detail, because OpenAI says low detail does not always cost less.
+func (s *OpenAISuite) TestEveryPictureCountsTheMostOpenAIBillsForOneImage() {
 	params := billedPrompt()
 	params.Input = append(params.Input, llmtest.Pictures())
 
-	s.Equal(pricing.Quantities{
-		pricing.OutputTokens: 128_000, pricing.CacheWriteInputTokens: 300 + 36_000 + 308 + 36_000,
-	}, s.mostBilled(params))
+	s.Equal(pricing.Quantities{pricing.OutputTokens: 128_000, pricing.CacheWriteInputTokens: 300 + 3*36_000}, s.mostBilled(params))
+}
+
+// A picture at detail auto or high counts the same 36,000 tokens as one at low detail or with no detail.
+func (s *OpenAISuite) TestAPictureAtAutoOrHighDetailCountsTheMostOpenAIBillsForOneImage() {
+	params := billedPrompt()
+	jpeg := []byte{0xff, 0xd8, 0xff}
+	params.Input = append(params.Input, llm.Message{Role: llm.User, Parts: []llm.ContentPart{
+		{Image: &llm.ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "auto"}},
+		{Image: &llm.ImagePart{MIME: "image/jpeg", Data: jpeg, Detail: "high"}},
+	}})
+
+	s.Equal(pricing.Quantities{pricing.OutputTokens: 128_000, pricing.CacheWriteInputTokens: 300 + 2*36_000}, s.mostBilled(params))
 }
 
 // A catalog model without its own cap falls back to the largest cap in the table. A new model

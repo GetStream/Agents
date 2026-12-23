@@ -320,16 +320,9 @@ func (l *LLM) Capabilities() llm.Capabilities { return l.capabilities }
 // gpt-6-astra and gpt-5.6: https://developers.openai.com/api/docs/guides/images-vision
 const maxImageTokens = 36_000
 
-// lowDetailImageTokens is a 512 × 512 image, the largest that low detail sends on those models:
-// 256 patches at 1.2 tokens, rounded up.
-const lowDetailImageTokens = 308
-
-func mostImageTokens(image llm.ImagePart) int64 {
-	if image.Detail == "low" {
-		return lowDetailImageTokens
-	}
-	return maxImageTokens
-}
+// mostImageTokens counts every image at that figure. OpenAI says low detail does not always use fewer
+// tokens than high, so no image counts for less.
+func mostImageTokens(llm.ImagePart) int64 { return maxImageTokens }
 
 // MostBilled is the most OpenAI may bill for one response to request. It assumes the whole output
 // cap is written and every prompt token is written to the cache, which costs more than a plain
