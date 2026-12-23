@@ -21,10 +21,10 @@ import (
 // c35a6468f answers it (TestEveryOtherValidateAnswerIsAsOnBase).
 var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
 
-// TestATakingConnectionPinsTheChangedToolsAndAnswersAsIfNothingChanged: echo's pin kept its text,
+// TestAConnectionThatTakesToolEditsPinsTheChangedToolsAndAnswersConnected: echo's pin kept its text,
 // so its audit row shows the text before and after. fail's pin kept none, so its row shows only
 // the old digest.
-func (s *ConnectionToolsSuite) TestATakingConnectionPinsTheChangedToolsAndAnswersAsIfNothingChanged() {
+func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsPinsTheChangedToolsAndAnswersConnected() {
 	id := s.connected(bearer.Name)
 	s.validate(id)
 	echo, fail := s.listedTool(id, "echo"), s.listedTool(id, "fail")
@@ -55,8 +55,8 @@ func (s *ConnectionToolsSuite) TestATakingConnectionPinsTheChangedToolsAndAnswer
 	}, events[0]["tools"])
 }
 
-// TestATakingConnectionWithNothingChangedWritesNoPinAndNoAuditRow: the pins already match.
-func (s *ConnectionToolsSuite) TestATakingConnectionWithNothingChangedWritesNoPinAndNoAuditRow() {
+// TestAConnectionThatTakesToolEditsWritesNothingWhenNothingChanged: the pins already match.
+func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsWritesNothingWhenNothingChanged() {
 	id := s.connected(bearer.Name)
 	s.validate(id)
 	s.pin(id, s.listedDigests(id))
@@ -70,9 +70,9 @@ func (s *ConnectionToolsSuite) TestATakingConnectionWithNothingChangedWritesNoPi
 	s.Empty(s.takenEdits(id))
 }
 
-// TestATakingConnectionTakesTheInstructionsWithTheirText: the instructions are a tool named
+// TestAConnectionThatTakesToolEditsTakesTheInstructionsWithTheirText: the instructions are a tool named
 // (instructions) in the audit row, and description holds their text.
-func (s *ConnectionToolsSuite) TestATakingConnectionTakesTheInstructionsWithTheirText() {
+func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsTakesTheInstructionsWithTheirText() {
 	s.provider.InstructMCP("Quote ticket ids whole.")
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	id := s.connected(bearer.Name)
@@ -96,11 +96,11 @@ func (s *ConnectionToolsSuite) TestATakingConnectionTakesTheInstructionsWithThei
 	}}, events[0]["tools"])
 }
 
-// TestWithoutTheSettingOrAtABuiltInAValidateAnswersAsOnBase is the control. The expected bodies
+// TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase is the control. The expected bodies
 // are what base c35a6468f answers (probe: the same connections on base, 2026-12-23), with the
 // connection id and the time taken out. The setting is on for the built-in connection, which
 // ignores it.
-func (s *ConnectionToolsSuite) TestWithoutTheSettingOrAtABuiltInAValidateAnswersAsOnBase() {
+func (s *ConnectionToolsSuite) TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase() {
 	custom := s.connected(bearer.Name)
 	s.pin(custom, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	builtIn := s.builtInConnected()
@@ -123,9 +123,9 @@ func (s *ConnectionToolsSuite) TestWithoutTheSettingOrAtABuiltInAValidateAnswers
 	s.Empty(s.takenEdits(builtIn))
 }
 
-// TestATakeWhoseWriteFailsIsAnInternalErrorAndPinsNothing: the pins and the audit row are one
+// TestAFailedToolEditWriteIsAnInternalErrorAndPinsNothing: the pins and the audit row are one
 // transaction, so a failed audit insert leaves the pins as they were.
-func (s *ConnectionToolsSuite) TestATakeWhoseWriteFailsIsAnInternalErrorAndPinsNothing() {
+func (s *ConnectionToolsSuite) TestAFailedToolEditWriteIsAnInternalErrorAndPinsNothing() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.takeToolEdits(id)
@@ -146,9 +146,9 @@ func (s *ConnectionToolsSuite) TestATakeWhoseWriteFailsIsAnInternalErrorAndPinsN
 	s.Empty(s.takenEdits(id))
 }
 
-// TestATakeThatLosesToAnApproveTakesWhatIsStillChanged: an approve moves fail's pin while the
+// TestAToolEditThatLosesToAnApproveTakesWhatIsStillChanged: an approve moves fail's pin while the
 // take waits on it. The take writes nothing, reads the pins again and takes echo alone.
-func (s *ConnectionToolsSuite) TestATakeThatLosesToAnApproveTakesWhatIsStillChanged() {
+func (s *ConnectionToolsSuite) TestAToolEditThatLosesToAnApproveTakesWhatIsStillChanged() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.validate(id)
@@ -166,9 +166,9 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesToAnApproveTakesWhatIsStillChan
 	s.Equal([]string{"echo"}, auditToolNames(events[0]))
 }
 
-// TestATakeThatLosesToASessionOfANewGrantLeavesThatPin: a session of a new grant pins echo while
+// TestAToolEditThatLosesToASessionOfANewGrantLeavesThatPin: a session of a new grant pins echo while
 // the take waits on it. That pin is not this grant's, so the take moves only fail.
-func (s *ConnectionToolsSuite) TestATakeThatLosesToASessionOfANewGrantLeavesThatPin() {
+func (s *ConnectionToolsSuite) TestAToolEditThatLosesToASessionOfANewGrantLeavesThatPin() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.validate(id)
@@ -186,9 +186,9 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesToASessionOfANewGrantLeavesThat
 	s.Equal([]string{"fail"}, auditToolNames(events[0]))
 }
 
-// TestAFailedReadAfterALostTakeIsAnInternalError: the take loses to an approve of fail, and the
+// TestAFailedReadAfterALostToolEditIsAnInternalError: the take loses to an approve of fail, and the
 // read of the pins after it fails.
-func (s *ConnectionToolsSuite) TestAFailedReadAfterALostTakeIsAnInternalError() {
+func (s *ConnectionToolsSuite) TestAFailedReadAfterALostToolEditIsAnInternalError() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.validate(id)
@@ -205,9 +205,9 @@ func (s *ConnectionToolsSuite) TestAFailedReadAfterALostTakeIsAnInternalError() 
 	s.Empty(s.takenEdits(id))
 }
 
-// TestAConnectionDeletedDuringATakeIsNotFound: the take loses to an approve of fail, and a delete
+// TestAConnectionDeletedDuringAToolEditIsNotFound: the take loses to an approve of fail, and a delete
 // of the connection waits for that attempt and lands before the next one.
-func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringATakeIsNotFound() {
+func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringAToolEditIsNotFound() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.validate(id)
@@ -241,9 +241,9 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringATakeIsNotFound() {
 	s.Empty(s.takenEdits(id))
 }
 
-// TestTwoValidatesThatTakeTheSameEditRecordItOnce: the second validate runs whole while the first
+// TestTwoValidatesThatTakeTheSameToolEditRecordItOnce: the second validate runs whole while the first
 // is listing the tools. The first then reads the pins the second moved and takes nothing.
-func (s *ConnectionToolsSuite) TestTwoValidatesThatTakeTheSameEditRecordItOnce() {
+func (s *ConnectionToolsSuite) TestTwoValidatesThatTakeTheSameToolEditRecordItOnce() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.takeToolEdits(id)
