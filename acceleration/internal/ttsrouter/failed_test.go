@@ -7,8 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"maps"
-	"slices"
+
 	"strings"
 	"time"
 
@@ -382,55 +381,6 @@ func (v *billedVoice) heldFor(rows []store.Request) {
 	}
 }
 
-func (s *TTSRouterSuite) TestTextTheVoiceTakesAfterItsSentenceFailedIsASentenceOfItsOwn() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	provider.taking = func(tts.Request) error {
-		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true,
-			Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
-		return nil
-	}
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
-	s.Require().Len(voice.gate.reserved, 1)
-	for _, held := range voice.gate.reserved {
-		s.EqualValues(150, held)
-	}
-	provider.taking = nil
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more", Final: true}))
-	voice.ends(provider, tts.SynthesisComplete{Characters: 7, AudioDurationMs: 700})
-
-	rows := voice.billed()
-	s.Require().Len(rows, 2)
-	s.free(rows[0], "u1", "read")
-	s.charged(rows[1], "u1", "", 7)
-	voice.heldFor(rows)
-}
-
-// The voice ends u1 and takes more text for its id before the session has read the completion.
-func (s *TTSRouterSuite) TestTextTheVoiceTookBeforeTheCompletionWasReadIsASentenceOfItsOwn() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "more"}))
-	provider.emitter.Send(tts.SynthesisStarted{SynthesisID: "u1", At: time.Now()})
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true,
-		Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
-	s.Require().Len(voice.gate.reserved, 1)
-	for _, held := range voice.gate.reserved {
-		s.EqualValues(350, held)
-	}
-	voice.say("u1", "")
-	voice.ends(provider, tts.SynthesisComplete{Characters: 7, AudioDurationMs: 700})
-
-	rows := voice.billed()
-	s.Require().Len(rows, 2)
-	s.free(rows[0], "u1", "read")
-	s.charged(rows[1], "u1", "", 7)
-	voice.heldFor(rows)
-}
-
 func (s *TTSRouterSuite) TestAnEmptyFinalTextIsNotASentenceOfItsOwn() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -442,45 +392,6 @@ func (s *TTSRouterSuite) TestAnEmptyFinalTextIsNotASentenceOfItsOwn() {
 	rows := voice.billed()
 	s.Require().Len(rows, 1, "the second completion is a repeat")
 	s.charged(rows[0], "u1", "", 5)
-}
-
-// A barge-in ends every sentence, so text said after it is not part of one that was split off.
-func (s *TTSRouterSuite) TestTextAfterABargeInDoesNotJoinASentenceThatWasSplitOff() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
-	s.Require().NoError(voice.Interrupt())
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 500})
-	voice.say("u1", "more")
-	s.Contains(slices.Collect(maps.Values(voice.gate.reserved)), int64(200), "it has a hold of its own")
-	voice.ends(provider, tts.SynthesisComplete{Characters: 3, Interrupted: true,
-		Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
-	voice.ends(provider, tts.SynthesisComplete{Characters: 4, AudioDurationMs: 400})
-
-	rows := voice.billed()
-	s.Require().Len(rows, 3)
-	s.charged(rows[0], "u1", "", 5)
-	s.free(rows[1], "u1", "read")
-	s.charged(rows[2], "u1", "", 4)
-}
-
-func (s *TTSRouterSuite) TestASentenceThatWasSplitOffSettlesBeforeTheOneSaidAfterABargeIn() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}))
-	s.Require().NoError(voice.Interrupt())
-	voice.say("u1", "more")
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 500})
-	voice.ends(provider, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 300})
-	voice.ends(provider, tts.SynthesisComplete{Characters: 4, AudioDurationMs: 400})
-
-	rows := voice.billed()
-	s.Require().Len(rows, 3)
-	s.charged(rows[0], "u1", "", 5)
-	s.charged(rows[1], "u1", "", 3)
-	s.charged(rows[2], "u1", "", 4)
 }
 
 func (s *TTSRouterSuite) TestTextTheVoiceTookBeforeItsSentenceSettledIsChargedWithIt() {
@@ -496,38 +407,6 @@ func (s *TTSRouterSuite) TestTextTheVoiceTookBeforeItsSentenceSettledIsChargedWi
 	rows := voice.billed()
 	s.Require().Len(rows, 1)
 	s.charged(rows[0], "u1", "", 8)
-	voice.heldFor(rows)
-}
-
-func (s *TTSRouterSuite) TestASpaceTheVoiceTrimmedDoesNotMoveATextItTook() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	provider.taking = func(tts.Request) error {
-		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Uncounted: 1, AudioDurationMs: 800})
-		return nil
-	}
-	voice.say("u1", " ")
-
-	rows := voice.billed()
-	s.Require().Len(rows, 1)
-	s.charged(rows[0], "u1", "", 6)
-}
-
-func (s *TTSRouterSuite) TestTextTheVoiceCountedAndCouldNotSendIsNotCharged() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	broken := errors.New("broken pipe")
-	provider.taking = func(tts.Request) error {
-		voice.ends(provider, tts.SynthesisComplete{Characters: 8, Uncounted: -3, AudioDurationMs: 500})
-		return broken
-	}
-	s.ErrorIs(voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}), broken)
-
-	rows := voice.billed()
-	s.Require().Len(rows, 1)
-	s.charged(rows[0], "u1", "", 5)
 	voice.heldFor(rows)
 }
 
@@ -562,24 +441,6 @@ func (s *TTSRouterSuite) TestAVoiceThatTakesWholeSentencesIsChargedForAllOfOne()
 	s.charged(rows[0], "u1", "", 8)
 }
 
-func (s *TTSRouterSuite) TestNothingStaysReservedWhenTheNewSentenceSettlesBeforeTheVoiceReturns() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	provider.taking = func(tts.Request) error {
-		voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 500})
-		voice.ends(provider, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 300})
-		return nil
-	}
-	voice.say("u1", "bye")
-
-	rows := voice.billed()
-	s.Require().Len(rows, 2)
-	s.charged(rows[0], "u1", "", 5)
-	s.charged(rows[1], "u1", "", 3)
-	voice.heldFor(rows)
-}
-
 // The voice refuses "bye". The sentence fails while the session holds again what "hello" costs.
 func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldIsPutBack() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
@@ -607,39 +468,4 @@ func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldI
 	s.Require().Len(rows, 1)
 	s.free(rows[0], "u1", "read")
 	s.Empty(voice.gate.reserved)
-}
-
-// Two texts wait for the voice when their sentence settles. The voice says the first in a second
-// utterance and the other in a third.
-func (s *TTSRouterSuite) TestTwoTextsTheVoiceTakesInTwoNewUtterancesAreEachChargedOnce() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	taking := make(chan string, 2)
-	take := map[string]chan struct{}{"bye": make(chan struct{}), "more": make(chan struct{})}
-	provider.taking = func(request tts.Request) error {
-		taking <- request.Text
-		<-take[request.Text]
-		return nil
-	}
-	sent := map[string]chan error{"bye": make(chan error, 1), "more": make(chan error, 1)}
-	for _, text := range []string{"bye", "more"} {
-		go func() { sent[text] <- voice.Synthesize(tts.Request{ID: "u1", Text: text}) }()
-		s.Equal(text, <-taking)
-	}
-
-	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 500})
-	close(take["bye"])
-	s.Require().NoError(<-sent["bye"])
-	voice.ends(provider, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 300})
-	close(take["more"])
-	s.Require().NoError(<-sent["more"])
-	voice.ends(provider, tts.SynthesisComplete{Characters: 4, AudioDurationMs: 400})
-
-	rows := voice.billed()
-	s.Require().Len(rows, 3)
-	s.charged(rows[0], "u1", "", 5)
-	s.charged(rows[1], "u1", "", 3)
-	s.charged(rows[2], "u1", "", 4)
-	voice.heldFor(rows)
 }

@@ -23,7 +23,6 @@ type Synthesis struct {
 	startedAt   time.Time
 	firstByteAt time.Time
 	characters  int64
-	uncounted   int64
 	audioMs     float64
 	chunks      int
 	failure     *Error
@@ -49,14 +48,6 @@ func (s *Synthesis) AddText(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.characters += int64(len([]rune(text)))
-}
-
-// Uncount adds characters that the adapter took and AddText did not count. It is negative for text
-// that AddText counted and the adapter has not sent, or could not send.
-func (s *Synthesis) Uncount(characters int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.uncounted += int64(characters)
 }
 
 // Chunk records a piece of audio and returns the event to emit for it.
@@ -101,7 +92,6 @@ func (s *Synthesis) Complete(provider, model string, interrupted bool) Synthesis
 		Provider:          provider,
 		Model:             model,
 		Characters:        s.characters,
-		Uncounted:         s.uncounted,
 		AudioDurationMs:   s.audioMs,
 		TimeToFirstByteMs: timeToFirstByte,
 		SynthesisTimeMs:   float64(time.Since(s.startedAt).Microseconds()) / 1000,

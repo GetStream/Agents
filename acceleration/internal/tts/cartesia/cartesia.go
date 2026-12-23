@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -748,7 +747,7 @@ func checkVoice(voice string) (string, error) {
 // sendFor writes a generation frame for current, redialing on a disconnected or broken
 // socket. When a redial succeeds, sibling utterances bound to the failed socket are returned
 // for the caller to settle after releasing writeMu and requestMu.
-func (t *TTS) sendFor(current *utterance, opened bool, message generation) (abandoned []*utterance, err error) {
+func (t *TTS) sendFor(current *utterance, opened bool, message any) ([]*utterance, error) {
 	payload, err := json.Marshal(message)
 	if err != nil {
 		return nil, stack.Wrap(err)
@@ -756,12 +755,6 @@ func (t *TTS) sendFor(current *utterance, opened bool, message generation) (aban
 
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
-	defer func() {
-		// Before the read loop can take writeMu and settle the utterance.
-		if err != nil {
-			current.tracker.Uncount(-utf8.RuneCountInString(message.Transcript))
-		}
-	}()
 
 	t.mu.Lock()
 	conn, state := t.conn, t.state
@@ -795,6 +788,7 @@ func (t *TTS) sendFor(current *utterance, opened bool, message generation) (aban
 	if err := t.dialLocked(t.ctx, connDisconnected); err != nil {
 		return nil, err
 	}
+	var abandoned []*utterance
 	if failedConn != nil {
 		abandoned = t.takeConn(failedConn, current)
 	}

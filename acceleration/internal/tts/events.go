@@ -67,9 +67,6 @@ type SynthesisComplete struct {
 	Model       string
 	// Characters is the text that was billed for, in Unicode code points.
 	Characters int64
-	// Uncounted is what to add to Characters to get the text the adapter took: a space it trimmed,
-	// less a text it counted and then failed to send.
-	Uncounted int64
 	// AudioDurationMs is how much speech came back.
 	AudioDurationMs float64
 	// TimeToFirstByteMs is how long the listener waited to hear anything, which is the

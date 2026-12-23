@@ -294,7 +294,6 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 			d.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
-		current.tracker.Uncount(len(request.Text) - len(text))
 		current.tracker.AddText(text)
 	}
 	if request.Final {
