@@ -709,16 +709,41 @@ func (s *OAuthClientsSuite) TestReadingARecordOfAConnectorTheAppNoLongerSeesStil
 	s.Equal(http.StatusOK, status)
 	s.Equal(app, stored.ProviderAppID)
 	s.Empty(stored.EventsURL)
+	s.Empty(s.logged.linesOfConnector(eventsURLUnreadLog, internaltest.ID), "an app that cannot see the connector is no failure")
 }
 
-// A failed read of the connector is a failure of the router, not a record without an events URL.
-func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadIsAFailure() {
-	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: "line-" + s.utils.uuid()})
+// A GET read no connector before events URLs, so one that cannot be read leaves the URL out and
+// the record is still answered. The router logs the failure once.
+func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadAnswersWithoutItsEventsURL() {
+	s.servePublicURL()
+	app := "line-" + s.utils.uuid()
+	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app})
 	s.failQueries(`FROM "connector_definitions"`)
 
-	status, body := s.serverClient.call(http.MethodGet, oauthClientPath("linq"), nil)
+	var stored StoredConnectorOAuthClient
+	status := s.serverClient.do(http.MethodGet, oauthClientPath("linq"), nil, &stored)
 
-	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Equal(http.StatusOK, status)
+	s.Equal(app, stored.ProviderAppID)
+	s.Empty(stored.EventsURL)
+	logged := s.logged.linesOfConnector(eventsURLUnreadLog, "linq")
+	s.Require().Len(logged, 1)
+	s.Contains(logged[0], "level=WARN")
+}
+
+// A record that names no provider app has no events URL, so reading it needs no connector.
+func (s *OAuthClientsSuite) TestReadingAClientWithoutAProviderAppNeedsNoConnectorRead() {
+	s.servePublicURL()
+	s.put("github", confidentialClient("secret-"+s.utils.uuid()))
+	s.failQueries(`FROM "connector_definitions"`)
+
+	var stored StoredConnectorOAuthClient
+	status := s.serverClient.do(http.MethodGet, oauthClientPath("github"), nil, &stored)
+
+	s.Equal(http.StatusOK, status)
+	s.Equal("github", stored.ConnectorID)
+	s.Empty(stored.EventsURL)
+	s.Empty(s.logged.linesOfConnector(eventsURLUnreadLog, "github"))
 }
 
 func (s *OAuthClientsSuite) TestAnAppNotMarkedInternalCannotSaveTheInternalConnectorsClient() {

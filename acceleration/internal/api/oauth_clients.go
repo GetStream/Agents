@@ -41,6 +41,7 @@ const (
 	unreadGrantLog            = "could not read whether a connection's grant is revoked"
 	oauthClientLockTimeoutLog = "could not lock the connector's OAuth client in time"
 	oauthClientListTimeoutLog = "could not list the connector's grants in time"
+	eventsURLUnreadLog        = "could not read the connector to give the events URL of its OAuth client"
 )
 
 // Both series start at 0 when the router starts, so a dashboard has a series to read before
@@ -347,17 +348,13 @@ func (s *Server) getConnectorOAuthClient(ctx context.Context, request *getOAuthC
 	if err != nil {
 		return nil, err
 	}
-	eventsURL, err := s.oauthClientEventsURL(ctx, record)
-	if err != nil {
-		return nil, err
-	}
 	return &getOAuthClientResponse{Body: StoredConnectorOAuthClient{
 		ConnectorID:      record.ConnectorID,
 		Registration:     ConnectorClientRegistrationMethod(record.Registration),
 		ClientID:         record.ClientID,
 		AuthMethod:       ConnectorOAuthClientAuthMethod(record.AuthMethod),
 		ProviderAppID:    record.ProviderAppID,
-		EventsURL:        eventsURL,
+		EventsURL:        s.oauthClientEventsURL(ctx, record),
 		HasClientSecret:  len(record.SecretSealed) > 0,
 		HasSigningSecret: len(record.SigningSecretSealed) > 0,
 		CreatedAt:        record.CreatedAt,
@@ -367,20 +364,23 @@ func (s *Server) getConnectorOAuthClient(ctx context.Context, request *getOAuthC
 
 // oauthClientEventsURL is the events URL of a stored record, read against the connector's
 // latest definition. A record without a provider app has none, so it costs no definition read.
-func (s *Server) oauthClientEventsURL(ctx context.Context, record store.ConnectorOAuthClient) (string, error) {
+// A GET read no definition before events URLs, so one that cannot be read leaves the URL out and
+// the record is still answered.
+func (s *Server) oauthClientEventsURL(ctx context.Context, record store.ConnectorOAuthClient) string {
 	if record.ProviderAppID == "" {
-		return "", nil
+		return ""
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, record.CustomerID, record.ConnectorID)
-	// An app that lost internal_connectors no longer sees an internal connector. Its record is still
-	// read, without an events URL.
+	// An app that lost internal_connectors can no longer see an internal connector. The router
+	// still reads the record of the app and returns it without an events URL.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return "", nil
+		return ""
 	}
 	if err != nil {
-		return "", err
+		s.logger.WarnContext(ctx, eventsURLUnreadLog, "connector", quote.Value(record.ConnectorID), "error", err)
+		return ""
 	}
-	return providerAppEventsURL(s.publicURL, definition.Manifest, record), nil
+	return providerAppEventsURL(s.publicURL, definition.Manifest, record)
 }
 
 // oauthClientLockWait bounds shared OAuth client lock waits, since deleteConnectorOAuthClient

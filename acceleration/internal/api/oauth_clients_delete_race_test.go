@@ -728,12 +728,7 @@ func (s *AuthorizationsSuite) TestReconnectRevokesPreviousGrantBeforeRestoringMC
 }
 
 func (s *AuthorizationsSuite) assertForcedDeleteWarnLine(message, connector string) {
-	var found []string
-	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, " connector="+connector+" ") {
-			found = append(found, line)
-		}
-	}
+	found := s.logged.linesOfConnector(message, connector)
 	s.Require().Len(found, 1)
 	s.Contains(found[0], "level=WARN")
 	s.Contains(found[0], "app_id="+s.customerID())
