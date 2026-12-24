@@ -64,6 +64,12 @@ var errClientIDRequired = APIError{Type: ErrorTypeInvalidRequest, Code: codeVali
 	Message: "validation failed: expected required property client_id to be present (body)"}.
 	WithExceptionFields(map[string]string{"client_id": "Enter a value."})
 
+// The operator provider app path answers with errProviderAppTaken (store.ErrProviderAppTaken)
+// when another customer's operator record names the same provider app. An operator record has no
+// events id, so only one customer can hold Stream's app. Customer and managed records get an
+// events id and never see it.
+var errProviderAppTaken = conflict("another app already uses this provider app")
+
 // ConnectorOAuthClient is the OAuth client an app registered with a provider itself, as the
 // router keeps it for one connector. Its secret is never shown.
 type ConnectorOAuthClient struct {

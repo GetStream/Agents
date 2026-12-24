@@ -225,7 +225,7 @@ func (s *Server) registerManageConnectorProviderApps(route *apirouting.Router) {
 		Description: "Records the app of this deployment for a built-in connector as the provider app of the customer. " +
 			"Then the events of the app go to this customer. " +
 			"If this deployment has no app for the connector, the response is a 400. " +
-			"A new record gets its own events URL. GET /v1/agents/connectors/{id}/oauth-client of the customer returns it as events_url. " +
+			"If another customer has a record of the app, the response is a 409. " +
 			"Only Stream staff can call it, with a management JWT that has the scope `manage`.",
 		Tags:     []string{staffTag},
 		Security: manageSecurity,
@@ -410,6 +410,8 @@ func (s *Server) deleteConnectorProviderApp(ctx context.Context, request *delete
 }
 
 // setOperatorProviderApp records this deployment's own app as one customer's provider app.
+// The record has no events id: Stream's app has one Request URL, so it delivers to one customer
+// and a second customer's record is a 409.
 func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorProviderAppRequest) (*providerAppResponse, error) {
 	if s.store == nil {
 		return nil, errNoConnectors
@@ -441,9 +443,6 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 		Registration:  core.ClientOperator,
 		ClientID:      app.ClientID,
 		ProviderAppID: app.AppID,
-		// The store saves this id only on a new record or when the app id changes, so a record set
-		// before keeps the URL that Stream's app already delivers to.
-		EventsID: rand.Text(),
 	}
 	if s.stream != nil {
 		if record.StreamAppPK, err = s.stream.Pin(ctx, request.AppID); err != nil {
@@ -764,6 +763,8 @@ func providerAppPutFailure(err error, unknown APIError) error {
 	// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
 	case errors.Is(err, store.ErrOAuthClientRegistration):
 		return conflict("the OAuth client of the connector has another registration: delete the OAuth client first")
+	case errors.Is(err, store.ErrProviderAppTaken):
+		return errProviderAppTaken
 	}
 	return err
 }

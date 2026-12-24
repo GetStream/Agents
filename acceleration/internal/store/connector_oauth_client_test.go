@@ -691,6 +691,59 @@ func (s *StoreSuite) TestAProviderAppIsFoundOnlyForTheCustomerWhoseAppItIs() {
 	s.ErrorIs(err, ErrNoConnectorOAuthClient, "an app id is the connector's")
 }
 
+func (s *StoreSuite) TestAProviderAppBelongsToOneCustomer() {
+	s.managedClient("acme-app", "acme_chat", "A012ABCD0A0")
+
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "globex-app", ConnectorID: "acme_chat", Registration: core.ClientManaged,
+		ClientID: "globex-client", ProviderAppID: "A012ABCD0A0",
+	})
+
+	s.ErrorIs(err, ErrProviderAppTaken)
+	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
+	s.Require().NoError(err)
+	s.Equal("acme-app", found.CustomerID)
+}
+
+// As TestTwoRegistrationsRacingForOneAppAndConnectorStoreOneRecord: a router and a pool per
+// customer, all naming one app at once, and the unique index lets one of them have it.
+func (s *StoreSuite) TestCustomersRacingForOneProviderAppStoreOneRecord() {
+	s.oauthConnector("acme_chat", everyPreregistration)
+	const customers = 8
+	routers := make([]*Store, customers)
+	for i := range routers {
+		routers[i] = s.router()
+	}
+
+	errs := make([]error, customers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, router := range routers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, errs[i] = router.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+				CustomerID: fmt.Sprintf("app-%d", i), ConnectorID: "acme_chat", Registration: core.ClientManaged,
+				ClientID: fmt.Sprintf("client-%d", i), ProviderAppID: "A012ABCD0A0",
+			})
+
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	won := 0
+	for _, err := range errs {
+		if err == nil {
+			won++
+			continue
+		}
+		s.True(errors.Is(err, ErrProviderAppTaken), "a losing customer is told the app is taken: %v", err)
+	}
+	s.Equal(1, won)
+}
+
 func (s *StoreSuite) TestOneProviderAppIdAtTwoConnectorsIsTwoApps() {
 	s.managedClient("acme-app", "acme_chat", "A012ABCD0A0")
 

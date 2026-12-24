@@ -7,64 +7,83 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// Stream staff set Stream's own Slack app as two customers' provider app. Each record gets its own
-// events URL, which the customer's GET returns, and an event sent to one URL reaches only that
-// customer. Defects caught: a record saved without an events id, which the second customer's PUT
-// would then collide with, and an event that reaches the other customer.
-func (s *OAuthClientEventsSuite) TestStreamsAppSetForTwoCustomersGivesEachItsOwnEventsURL() {
+// A record of Stream's app has no events id, since Stream's app has one Request URL and so can
+// deliver to one customer. Its URL ends with the app id, as before, and an event sent there
+// reaches that customer. Defect caught: an operator record that gets an events id, which moves
+// the URL Stream's app delivers to.
+func (s *OAuthClientEventsSuite) TestStreamsAppSetForACustomerIsServedOnTheProviderAppURL() {
 	s.servePublicURL()
 	stream := s.useOperatorApp()
-	staff := s.staffClient()
-	// The app SetupTest made already has a Slack app, so the test starts with apps that have none.
 	s.useApp(s.data.createApp())
-	s.Require().Equal(http.StatusCreated, staff.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
-	mine := s.storedOAuthClient("slack_bot")
-	mineEvents := s.eventsIDOf("slack_bot")
-	mineTarget := s.everyEvent("slack_bot")
-	s.useApp(s.data.createApp())
-	s.Require().Equal(http.StatusCreated, staff.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
-	theirs := s.storedOAuthClient("slack_bot")
-	theirsTarget := s.everyEvent("slack_bot")
-	body := s.slackReaction(stream.AppID)
-
-	status, _, _ := s.post(strings.TrimPrefix(mine.EventsURL, s.server.URL), s.signedWith(body, time.Now(), stream.SigningSecret))
-
-	s.Equal(http.StatusOK, status)
-	s.Equal(s.eventsURL("slack_bot", mineEvents), mine.EventsURL)
-	s.Equal(s.eventsURL("slack_bot", s.eventsIDOf("slack_bot")), theirs.EventsURL)
-	s.NotEqual(mine.EventsURL, theirs.EventsURL)
-	s.Equal(body, s.forwardedTo(mineTarget, 1)[0].body)
-	s.Never(func() bool { return len(theirsTarget.requests()) > 0 }, dropped, 20*time.Millisecond)
-	status, _, _ = s.post(eventsPath("slack_bot", stream.AppID), s.signedWith(s.slackReaction(stream.AppID), time.Now(), stream.SigningSecret))
-	s.Equal(http.StatusUnauthorized, status, "the URL that ends with Stream's app id serves neither record")
-}
-
-// A record of Stream's app saved before events ids keeps the URL that ends with the app id when
-// staff set it again, so the URL Stream's app already sends to keeps working. Defect caught: a
-// PUT that moves such a record to a new URL.
-func (s *OAuthClientEventsSuite) TestStreamsAppSetAgainForARecordSavedBeforeEventsIDsKeepsItsURL() {
-	s.servePublicURL()
-	stream := s.useOperatorApp()
-	staff := s.staffClient()
-	s.useApp(s.data.createApp())
-	s.Require().Equal(http.StatusCreated, staff.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
-	_, err := s.store.GlobalDB().ExecContext(context.Background(),
-		"UPDATE connector_oauth_clients SET events_id = NULL WHERE customer_id = ? AND connector_id = 'slack_bot'", s.customerID())
-	s.Require().NoError(err)
+	s.Require().Equal(http.StatusCreated, s.staffClient().do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
 	target := s.everyEvent("slack_bot")
 	body := s.slackReaction(stream.AppID)
 
-	s.Require().Equal(http.StatusOK, staff.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
+	status, _, _ := s.post(eventsPath("slack_bot", stream.AppID), s.signedWith(body, time.Now(), stream.SigningSecret))
 
 	record, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
 	s.Require().NoError(err)
 	s.Empty(record.EventsID)
 	s.Equal(s.eventsURL("slack_bot", stream.AppID), s.storedOAuthClient("slack_bot").EventsURL)
-	status, _, _ := s.post(eventsPath("slack_bot", stream.AppID), s.signedWith(body, time.Now(), stream.SigningSecret))
 	s.Equal(http.StatusOK, status)
 	s.Equal(body, s.forwardedTo(target, 1)[0].body)
+}
+
+// Setting Stream's app for a second customer is a 409, as before: Stream's app delivers to one
+// customer. Only staff can make the call. Defect caught: a second operator record saved, which
+// would hold Stream's app with no events reaching it.
+func (s *OAuthClientEventsSuite) TestStreamsAppSetForASecondCustomerIsRefused() {
+	s.servePublicURL()
+	stream := s.useOperatorApp()
+	staff := s.staffClient()
+	s.useApp(s.data.createApp())
+	first := s.customerID()
+	s.Require().Equal(http.StatusCreated, staff.do(http.MethodPut, operatorAppPath(first), nil, nil))
+	s.useApp(s.data.createApp())
+
+	status, failure := staff.failureDetail(http.MethodPut, operatorAppPath(s.customerID()), nil)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("another app already uses this provider app", failure.Message)
+	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+	holder, err := s.store.ConnectorOAuthClients.GetByProviderApp(context.Background(), "slack_bot", stream.AppID)
+	s.Require().NoError(err)
+	s.Equal(first, holder.CustomerID)
+}
+
+// A customer who names Stream's app id in their own record gets an events URL of their own, next to
+// the operator record on the URL that ends with the app id. Each event reaches only its own
+// customer. Defect caught: the customer's record colliding with the operator's, or served on its
+// URL.
+func (s *OAuthClientEventsSuite) TestACustomersRecordOfStreamsAppIDIsServedBesideTheOperatorRecord() {
+	s.servePublicURL()
+	stream := s.useOperatorApp()
+	s.useApp(s.data.createApp())
+	s.Require().Equal(http.StatusCreated, s.staffClient().do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil))
+	operatorTarget := s.everyEvent("slack_bot")
+	s.useApp(s.data.createApp())
+	own := s.secret()
+	var customer ConnectorOAuthClient
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("slack_bot"), slackApp(stream.AppID, own), &customer))
+	customerTarget := s.everyEvent("slack_bot")
+	operatorBody, customerBody := s.slackReaction(stream.AppID), s.slackReaction(stream.AppID)
+
+	operatorStatus, _, _ := s.post(eventsPath("slack_bot", stream.AppID), s.signedWith(operatorBody, time.Now(), stream.SigningSecret))
+	customerStatus, _, _ := s.post(strings.TrimPrefix(customer.EventsURL, s.server.URL), s.signedWith(customerBody, time.Now(), own))
+	crossed, _, _ := s.post(eventsPath("slack_bot", stream.AppID), s.signedWith(s.slackReaction(stream.AppID), time.Now(), own))
+
+	s.Equal(s.eventsURL("slack_bot", s.eventsIDOf("slack_bot")), customer.EventsURL)
+	s.Equal(http.StatusOK, operatorStatus)
+	s.Equal(http.StatusOK, customerStatus)
+	s.Equal(http.StatusUnauthorized, crossed, "the customer's secret does not open the operator record")
+	s.Equal(operatorBody, s.forwardedTo(operatorTarget, 1)[0].body)
+	s.Equal(customerBody, s.forwardedTo(customerTarget, 1)[0].body)
+	s.Never(func() bool { return len(operatorTarget.requests()) > 1 || len(customerTarget.requests()) > 1 }, dropped, 20*time.Millisecond)
 }
 
 // useOperatorApp gives the router Stream's own Slack app for slack_bot for one test, as the

@@ -1010,7 +1010,7 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 
 	s.Equal(ConnectorClientRegistrationMethod(core.ClientOperator), set.Registration)
 	s.Equal(s.environment["SLACK_BOT_MCP_APP_ID"], set.ProviderAppID)
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", s.eventsIDOf("slack_bot"))
+	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", set.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID)
 	s.Equal(s.environment["SLACK_BOT_MCP_SIGNING_SECRET"], signing)
@@ -1021,6 +1021,9 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 
 	consent := s.authorizeURL(s.connection())
 	s.Equal(s.environment["SLACK_BOT_MCP_CLIENT_ID"], consent.Query().Get("client_id"), "the app staff gave Stream's bot")
+
+	other := s.data.createApp()
+	s.Equal(http.StatusConflict, s.staff.do(http.MethodPut, operatorAppPath(other.app.ID), nil, nil), "one customer per app")
 }
 
 // A staff PUT for an internal connector on an app without internal_connectors answers 404, as for

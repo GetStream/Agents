@@ -24110,7 +24110,7 @@ paths:
       tags:
         - Staff
     put:
-      description: Records the app of this deployment for a built-in connector as the provider app of the customer. Then the events of the app go to this customer. If this deployment has no app for the connector, the response is a 400. A new record gets its own events URL. GET /v1/agents/connectors/{id}/oauth-client of the customer returns it as events_url. Only Stream staff can call it, with a management JWT that has the scope `manage`.
+      description: Records the app of this deployment for a built-in connector as the provider app of the customer. Then the events of the app go to this customer. If this deployment has no app for the connector, the response is a 400. If another customer has a record of the app, the response is a 409. Only Stream staff can call it, with a management JWT that has the scope `manage`.
       operationId: setOperatorProviderApp
       parameters:
         - description: The ID of the customer app that Stream's app serves.

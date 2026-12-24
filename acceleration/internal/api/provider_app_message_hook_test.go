@@ -113,7 +113,7 @@ func pointed(url string) getstream.EventHook {
 }
 
 // operatorApp makes Stream's own Slack app the test customer's provider app, and takes it
-// back when the test ends.
+// back when the test ends, since an app serves one customer.
 func (s *messageHookHarness) operatorApp() int {
 	status := s.staff.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil)
 	s.T().Cleanup(func() { s.staff.do(http.MethodDelete, operatorAppPath(s.customerID()), nil, nil) })
@@ -244,7 +244,7 @@ func (s *ProviderAppMessageHookSuite) TestACardWrittenAfterTheIdlePeriodLandsInT
 	}
 	s.Require().NoError(s.store.AgentConfigs.Insert(ctx, &config))
 
-	status, _ := s.slack.Deliver(s.eventsURL("slack_bot", s.eventsIDOf("slack_bot")),
+	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+s.environment["SLACK_BOT_MCP_APP_ID"],
 		s.environment["SLACK_BOT_MCP_SIGNING_SECRET"], s.slackMessage(workspace, "U0000ALICE", "Can you check the build?"), 0)
 	s.Require().Equal(http.StatusOK, status)
 	var episode string
@@ -295,7 +295,7 @@ func (s *ProviderAppMessageHookSuite) TestAThreadOfThePinnedAppIsAnsweredByTheSe
 	bot := s.connectedBot(workspace, token)
 	config := seedSlackAgentConfig(&s.RouterSuite, "slack_bot", bot.ConnectionID)
 	handOver := s.holdHandOffs()
-	status, _ := s.slack.Deliver(s.eventsURL("slack_bot", s.eventsIDOf("slack_bot")),
+	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+s.environment["SLACK_BOT_MCP_APP_ID"],
 		s.environment["SLACK_BOT_MCP_SIGNING_SECRET"], s.slackMessage(workspace, "U0000ALICE", "Can you check the build?"), 0)
 	s.Require().Equal(http.StatusOK, status)
 	var channel string
