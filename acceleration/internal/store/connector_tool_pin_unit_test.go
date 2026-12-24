@@ -81,6 +81,18 @@ func TestTakenToolsTakesAToolNamedTwiceOnce(t *testing.T) {
 	require.Equal(t, []string{"a", "a"}, names, "the caller's names stay as they are")
 }
 
+func TestTakenToolsTakesAToolNamedAgainLaterOnce(t *testing.T) {
+	specs := []core.ToolSpec{{Name: "a", SchemaDigest: "a2"}, {Name: "b", SchemaDigest: "b2"}, {Name: "c", SchemaDigest: "c2"}}
+	pins := map[string]ConnectorToolPin{"a": {SchemaDigest: "a1"}, "b": {SchemaDigest: "b1"}, "c": {SchemaDigest: "c1"}}
+	names := []string{"a", "b", "a", "c", "b"}
+
+	taken := TakenTools(names, specs, pins)
+
+	require.Equal(t, []ApprovedTool{{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1"},
+		{Name: "b", SchemaDigest: "b2", PreviousSchemaDigest: "b1"}, {Name: "c", SchemaDigest: "c2", PreviousSchemaDigest: "c1"}}, taken)
+	require.Equal(t, []string{"a", "b", "a", "c", "b"}, names, "the caller's names stay as they are")
+}
+
 func TestTakenToolsLeavesAToolThatIsNotListedOrNotPinned(t *testing.T) {
 	specs := []core.ToolSpec{{Name: "unpinned", SchemaDigest: "u1"}, {Name: "a", SchemaDigest: "a2"}}
 	pins := map[string]ConnectorToolPin{"gone": {SchemaDigest: "g1"}, "a": {SchemaDigest: "a1"}}
@@ -109,4 +121,9 @@ func TestAPinMoveWritesADefinitionAsBunWritesJSONB(t *testing.T) {
 
 		require.Equal(t, strings.TrimSuffix(strings.TrimPrefix(bun, "'"), "'"), jsonbText(raw), description)
 	}
+}
+
+func TestAPinMoveWritesALoneTrailingBackslashAsBunDoes(t *testing.T) {
+	require.Equal(t, strings.TrimSuffix(strings.TrimPrefix(string(pgdialect.New().AppendJSON(nil, []byte(`\`))), "'"), "'"),
+		jsonbText([]byte(`\`)))
 }

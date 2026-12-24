@@ -76,7 +76,12 @@ func TakenTools(names []string, specs []core.ToolSpec, pins map[string]Connector
 		listed[spec.Name] = spec
 	}
 	tools := make([]ApprovedTool, 0, len(names))
-	for _, name := range slices.Compact(slices.Clone(names)) {
+	done := make(map[string]bool, len(names))
+	for _, name := range names {
+		if done[name] {
+			continue
+		}
+		done[name] = true
 		spec, found := listed[name]
 		pin, pinned := pins[name]
 		if !found || !pinned || spec.SchemaDigest == pin.SchemaDigest {
