@@ -114,7 +114,7 @@ func TestTakenToolsKeepsTheDefinitionThePinKept(t *testing.T) {
 // that holds that text already keeps it as it is.
 func TestAPinMoveWritesADefinitionAsBunWritesJSONB(t *testing.T) {
 	for _, description := range []string{"Searches the docs.", "Searches\x00 the docs.", `Searches\u0000 the docs.`,
-		`C:\\docs`, "Quotes \"ids\" whole.", "Trailing \\", "Two\x00\x00 in a row.", "Tab\there.", `\\u0000 after a backslash`} {
+		`C:\\docs`, "Quotes \"ids\" whole.", "Trailing \\", "Two\x00\x00 in a row.", "Tab\there.", "Bell\x01 and\x1f unit.", `\\u0000 after a backslash`} {
 		raw, err := json.Marshal(PinnedDefinition{SchemaDigest: "d1", Description: description})
 		require.NoError(t, err)
 		bun := string(pgdialect.New().AppendJSON(nil, raw))
