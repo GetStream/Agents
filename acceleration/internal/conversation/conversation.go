@@ -551,9 +551,11 @@ const FailedTurnNotice = "Sorry, something went wrong and I could not answer. Pl
 // NoticeOwed reports whether a turn whose reply ended in state, on failure, owes its person
 // FailedTurnNotice: it failed, and not on a refusal that asking again does not get past. A turn
 // the prompt injection screen refused is refused again, and a refusal for money (policy.Code)
-// holds until the customer's account is settled.
+// holds until the customer's account is settled, unless it is only that the spend could not be
+// checked (policy.Transient, ErrSpendCheckUnavailable), which passes on its own.
 func NoticeOwed(state string, failure error) bool {
-	return state == "failed" && !errors.Is(failure, policy.ErrPromptInjection) && policy.Code(failure) == ""
+	return state == "failed" && !errors.Is(failure, policy.ErrPromptInjection) &&
+		(policy.Code(failure) == "" || policy.Transient(failure) || errors.Is(failure, policy.ErrSpendCheckUnavailable))
 }
 
 // OnFinishedReply has fn told of every reply that finished in a thread channel, after its

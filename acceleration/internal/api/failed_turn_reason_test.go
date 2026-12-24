@@ -132,11 +132,8 @@ func (s *FailedTurnReasonSuite) loggedWithTheProvidersError() {
 	s.Contains(runtime.Message, llm.FailureReasonText(llm.ReasonQuota))
 	s.Equal(llm.ReasonQuota, (*runtime.Details)["error_code"])
 	s.Contains((*runtime.Details)["error_message"], unfundedQuota)
-	request := s.loggedRow(session, "provider_request")
-	s.Contains((*request.Details)["error_message"], unfundedQuota)
-	for _, row := range []AgentLog{runtime, request} {
-		s.NotContains(fmt.Sprint(*row.Details), unfundedKey, "%s keeps the key the provider echoed", row.EventType)
-	}
+	s.NotContains(fmt.Sprint(*runtime.Details), unfundedKey, "the row keeps the key the provider echoed")
+	s.NotContains(runtime.Message, unfundedKey)
 }
 
 // loggedRow waits for the session's log row of kind, and returns it with its details.

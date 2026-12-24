@@ -27,12 +27,16 @@ const (
 
 // quotaMarkers are what providers say of an account out of quota or credit, lowercased: OpenAI's
 // code and words, Anthropic's credit and spend limit refusals and billing error type, and the
-// codes other OpenAI-compatible providers use.
+// codes other OpenAI-compatible providers use. A bare "quota exceeded" is not one: Gemini says it
+// of a per-minute limit too, which passes on its own.
 var quotaMarkers = []string{
-	"insufficient_quota", "exceeded your current quota", "quota_exceeded", "quota exceeded",
-	"credit balance is too low", "billing_error", "spend_limit", "insufficient_balance",
-	"insufficient balance", "out of credit",
+	"insufficient_quota", "exceeded your current quota", "credit balance is too low", "billing_error",
+	"spend_limit", "insufficient_balance", "insufficient balance", "out of credit",
 }
+
+// rateMarkers are what providers say of a rate limit, lowercased: OpenAI's and Anthropic's codes
+// and words, and Gemini's status for a limit it counts per minute or per day.
+var rateMarkers = []string{"rate_limit", "rate limit", "resource_exhausted"}
 
 // keyMarkers are what providers say of a key they do not take, lowercased.
 var keyMarkers = []string{"invalid_api_key", "incorrect api key", "authentication_error", "invalid x-api-key"}
@@ -50,7 +54,7 @@ func FailureReason(err error) string {
 		return ReasonQuota
 	case hasAny(said, keyMarkers) || hasStatus(said, http.StatusUnauthorized) || hasStatus(said, http.StatusForbidden):
 		return ReasonKeyRefused
-	case hasStatus(said, http.StatusTooManyRequests) || strings.Contains(said, "rate_limit") || strings.Contains(said, "rate limit"):
+	case hasStatus(said, http.StatusTooManyRequests) || hasAny(said, rateMarkers):
 		return ReasonRateLimited
 	case errors.Is(err, context.DeadlineExceeded) || hasStatus(said, http.StatusGatewayTimeout):
 		return ReasonTimeout

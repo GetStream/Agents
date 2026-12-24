@@ -65,6 +65,13 @@ func TestARateLimitIsARateLimit(t *testing.T) {
 	require.Equal(t, ReasonRateLimited, FailureReason(err))
 }
 
+// Gemini says "Quota exceeded" of a per-minute limit, which passes on its own.
+func TestAPerMinuteQuotaIsARateLimitNotAQuotaFailure(t *testing.T) {
+	err := &ProviderFailure{Err: errors.New(`gemini: http 429: {"error":{"code":429,"message":"Quota exceeded for quota metric 'Generate Content API requests per minute'","status":"RESOURCE_EXHAUSTED"}}`), Transient: true}
+
+	require.Equal(t, ReasonRateLimited, FailureReason(err))
+}
+
 func TestARefusedKeyIsAKeyFailure(t *testing.T) {
 	require.Equal(t, ReasonKeyRefused, FailureReason(openAIRefusal(t, http.StatusUnauthorized,
 		`{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}`)))

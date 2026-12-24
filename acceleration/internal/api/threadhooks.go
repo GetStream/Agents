@@ -18,7 +18,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -261,15 +260,16 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 		time.Sleep(threadTurnPoll)
 	}
 	if event.ChannelType == chatlog.ChannelType {
-		s.noticeFailedTurn(found, cid, followUpID)
+		s.noticeFailedTurn(found, followUpID)
 	}
 }
 
-// noticeFailedTurn sends the person in a thread channel's external thread, such as a Slack
-// thread, FailedTurnNotice when the turn answering their message failed (NoticeOwed): the
-// bridge sends only a reply that finished, so they would see nothing. It goes out as the failed
-// reply would have, under its message id, which the bridge claims once.
-func (s *Server) noticeFailedTurn(found *session.Session, cid, followUpID string) {
+// noticeFailedTurn has the bridge send the person in a thread channel's external thread, such as
+// a Slack thread, FailedTurnNotice when the turn answering their message failed (NoticeOwed):
+// the bridge sends only a reply that finished, so they would see nothing. It goes out as the
+// failed reply would have, under its message id, which the bridge claims once, and in the
+// background (channelbridge.Reply), so a slow provider does not hold the thread's turn.
+func (s *Server) noticeFailedTurn(found *session.Session, followUpID string) {
 	state, _, _ := found.FollowUpReply(followUpID)
 	if !conversation.NoticeOwed(state, found.FollowUpFailure(followUpID)) {
 		return
@@ -279,14 +279,7 @@ func (s *Server) noticeFailedTurn(found *session.Session, cid, followUpID string
 		return
 	}
 	notice.Text, notice.Files = conversation.FailedTurnNotice, nil
-	// A notice refused on purpose is no failure, as for any reply (channelbridge.Reply): the
-	// person opted out, the window is closed, or the thread is gone. The error is not logged: a
-	// provider's refusal of a send can quote the connection's credentials.
-	err := s.channelBridge.Send(notice)
-	if err != nil && !errors.Is(err, channelbridge.ErrOptedOut) && !errors.Is(err, channelbridge.ErrHeldBack) &&
-		!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) && !errors.Is(err, channelbridge.ErrOutsideWindow) {
-		s.logger.Warn("could not tell a thread that the turn answering it failed", "channel", cid, "session", found.ID())
-	}
+	s.channelBridge.Reply(notice)
 }
 
 // messagePhotos is what a message tells the model: text, which is what was written with it,

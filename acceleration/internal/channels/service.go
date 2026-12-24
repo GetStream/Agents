@@ -709,9 +709,10 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 	defer detach()
 
 	sending := make(chan struct{})
+	var sent bool
 	go func() {
 		defer close(sending)
-		s.send(ctx, created, answering(account.CustomerID, identity.UserID), line, provider, message, events)
+		sent = s.send(ctx, created, answering(account.CustomerID, identity.UserID), line, provider, message, events)
 	}()
 	// The provider's own message id is the command id, so the durable conversation refuses a
 	// repeat for the same reason the delivery table does.
@@ -719,8 +720,10 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 		logger.Error("the agent could not take a channel message", "session", created.ID(), "error", err)
 	}
 	<-sending
-	// A turn that failed sent nothing, so the person is told it did rather than left waiting.
-	if state, _, _ := created.FollowUpReply(message.ID); conversation.NoticeOwed(state, created.FollowUpFailure(message.ID)) {
+	// A turn that failed before it wrote anything back is told to the person, rather than left
+	// unanswered. One that wrote back part of its answer, such as its words before a tool ran,
+	// is not: the person has a reply.
+	if state, _, _ := created.FollowUpReply(message.ID); !sent && conversation.NoticeOwed(state, created.FollowUpFailure(message.ID)) {
 		s.noticeFailedTurn(ctx, line, provider, message, answering(account.CustomerID, identity.UserID))
 	}
 }
@@ -846,9 +849,10 @@ func (s *Service) identify(ctx context.Context, config store.AgentConfig, accoun
 }
 
 // send writes back what the agent says, as it says it, and returns once the turn has
-// settled: one message can earn several replies, and work it hands off produces files.
+// settled: one message can earn several replies, and work it hands off produces files. It
+// reports whether the provider took any of them.
 func (s *Service) send(ctx context.Context, created *session.Session, owner routing.Owner, line Account,
-	provider Provider, message Message, events <-chan session.Event) {
+	provider Provider, message Message, events <-chan session.Event) (sent bool) {
 	customerID := owner.CustomerID
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -881,6 +885,7 @@ func (s *Service) send(ctx context.Context, created *session.Session, owner rout
 		// Only a reply the provider took counts against the day: an outage uses none of it.
 		if s.say(ctx, line, provider, message, reply, owner) {
 			s.gate.Sent(ctx, customerID, string(line.Kind), message.From)
+			sent = true
 		}
 	}
 }
