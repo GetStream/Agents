@@ -55,7 +55,8 @@ var ErrOAuthClientRegistrationNotListed = errors.New("store: the connector's cli
 var ErrSigningSecretKept = errors.New("store: the put would erase the stored signing secret")
 
 // ErrProviderAppTaken says a put left a record without an events id while another customer's
-// record without one names the same provider app. A put that saves an events id never gets it.
+// record without one names the same provider app. A put that saves an events id never gets this
+// error.
 var ErrProviderAppTaken = errors.New("store: another customer's OAuth client is this provider app")
 
 // Get is the OAuth client one customer uses at one connector, registered in
@@ -149,18 +150,14 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 	return fn()
 }
 
-// Upsert stores the customer's client for the connector. A client of the same registration is
-// replaced in the same statement, so a rotated secret changes one row, and created is false.
-// A client of another registration is left alone and Upsert returns ErrOAuthClientRegistration.
-// A customer's put with no client id and no signing secret leaves a record that holds a signing
-// secret alone and returns ErrSigningSecretKept, decided in the same statement as the write.
-// A registration that the connector's latest manifest does not list gives
-// ErrOAuthClientRegistrationNotListed. A put that leaves the record without an events id gets
-// ErrProviderAppTaken when another customer's record without one names its provider app.
-// client.StreamAppPK is the pin of a new record, and on return it is the pin the record has.
-// client.EventsID is saved on a new record. A record that has none takes it only when the put
-// changes its provider app. A record that has one keeps it, unless the put clears its provider
-// app, which clears the events id too. On return client.EventsID is the id the record has.
+// Upsert stores the customer's client for the connector and returns whether it created the record.
+// It returns ErrOAuthClientRegistration when a client of another registration exists,
+// ErrSigningSecretKept when a put with no client id and no signing secret would erase a stored
+// signing secret, ErrOAuthClientRegistrationNotListed when the connector's latest manifest does not
+// list the registration, and ErrProviderAppTaken when the put leaves the record without an events
+// id and another customer's record without one names the same provider app. A new record takes its
+// pin from client.StreamAppPK. On return client.StreamAppPK and client.EventsID are the values the
+// record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
 	return r.upsertAt(ctx, client, time.Now().UTC().Truncate(time.Microsecond))
 }
@@ -226,8 +223,8 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 			Scan(ctx, &createdAt, &updatedAt, &pin, &eventsID, &inserted)
 		// The conflict's WHERE kept the row, so nothing was written or returned.
 		if errors.Is(err, sql.ErrNoRows) {
-			// The statement refused for one of two reasons. A record of the same registration means the
-			// signing secret guard did.
+			// The statement was refused for one of two reasons. If the record has the same registration,
+			// the signing secret guard refused it. Otherwise the registration differs.
 			var kept core.ClientRegistrationMethod
 			if err := tx.NewSelect().Model((*ConnectorOAuthClient)(nil)).Column("registration").
 				Where("customer_id = ?", client.CustomerID).Where("connector_id = ?", client.ConnectorID).
@@ -404,11 +401,11 @@ func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connecto
 	return deleted > 0, nil
 }
 
-// Validate refuses a client the table refuses: a secret and its key version that do not match,
-// or a signing secret without a provider app. It also checks what the migration leaves to the
-// store: a client has a client id or a provider app, the registration is a known one, a managed
-// client has a provider app, an events id has a provider app, and the provider app id and the
-// events id are each one path segment of an events URL.
+// Validate refuses a client the table refuses: a secret that does not match its key version, or a
+// signing secret without a provider app. It also checks what the migration leaves to the store: a
+// client has a client id or a provider app; the registration is a known one; a managed client has a
+// provider app; an events id has a provider app; the provider app id and the events id are each one
+// path segment of an events URL.
 func (c *ConnectorOAuthClient) Validate() error {
 	const providerAppIDField, eventsIDField = "provider_app_id", "events_id"
 	v := validate("connector oauth client").

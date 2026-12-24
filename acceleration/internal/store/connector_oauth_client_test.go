@@ -358,8 +358,8 @@ func (s *StoreSuite) TestAProviderAppPutWithNoClientAndNoSigningSecretKeepsTheSt
 	s.Require().NoError(err)
 	s.Equal([]byte("signing"), found.SigningSecretSealed)
 
-	// Another registration's record is still the registration refusal, and the guard is the
-	// customer's: the operator's record takes the same put.
+	// A record of another registration still gets the registration refusal. The signing secret guard
+	// applies to the customer's record only, so the operator's record takes the same put.
 	other := s.oauthClient("acme-app", "acme_other", func(c *ConnectorOAuthClient) { c.Registration = core.ClientOperator })
 	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
 		CustomerID: "acme-app", ConnectorID: "acme_other", Registration: core.ClientCustomer, ProviderAppID: "line-" + newID()})
@@ -367,7 +367,8 @@ func (s *StoreSuite) TestAProviderAppPutWithNoClientAndNoSigningSecretKeepsTheSt
 	s.NotErrorIs(err, ErrSigningSecretKept)
 	s.Equal(core.ClientOperator, other.Registration)
 
-	// The guard is the customer's: a provider app put of another registration replaces the secret.
+	// The guard applies to the customer's record only: a provider app put on a record of another
+	// registration replaces the secret.
 	for _, registration := range []core.ClientRegistrationMethod{core.ClientOperator, core.ClientManaged} {
 		connector := "acme_" + string(registration)
 		held := s.oauthClient("acme-app", connector, func(c *ConnectorOAuthClient) {
