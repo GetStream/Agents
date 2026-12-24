@@ -119,6 +119,8 @@ func TestRouteFilesWirePrefixesAndAuthFromDeps(t *testing.T) {
 			ReceiveConnectorEvent:      okHandler("connector-event"),
 			ReceiveProviderAppEvent:    okHandler("provider-event"),
 			AnswerProviderAppHandshake: okHandler("provider-handshake"),
+			ReceiveOAuthClientEvent:    okHandler("oauth-client-event"),
+			AnswerOAuthClientHandshake: okHandler("oauth-client-handshake"),
 			ReceiveConnectionEvent:     okHandler("mcp-event"),
 			ReceiveChannelMessage:      okHandler("channel"),
 		},
@@ -215,6 +217,23 @@ func TestRouteFilesWirePrefixesAndAuthFromDeps(t *testing.T) {
 		rec := httptest.NewRecorder()
 		srv.Handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
 		require.Equal(t, http.StatusOK, rec.Code, "%s %s", tc.method, tc.path)
+	}
+
+	// A provider sends no app credential. A record's own events URL and a provider app's URL
+	// reach their own handlers, also when the provider app id is the segment's text.
+	for _, tc := range []struct {
+		method, path, handler string
+	}{
+		{http.MethodPost, "/v1/connectors/events/slack_bot/A012ABCD0A0", "provider-event"},
+		{http.MethodGet, "/v1/connectors/events/slack_bot/A012ABCD0A0", "provider-handshake"},
+		{http.MethodPost, "/v1/connectors/events/slack_bot/oauth-client", "provider-event"},
+		{http.MethodPost, "/v1/connectors/events/slack_bot/oauth-client/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "oauth-client-event"},
+		{http.MethodGet, "/v1/connectors/events/whatsapp/oauth-client/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "oauth-client-handshake"},
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, "%s %s", tc.method, tc.path)
+		require.Equal(t, tc.handler, rec.Body.String(), "%s %s", tc.method, tc.path)
 	}
 }
 
