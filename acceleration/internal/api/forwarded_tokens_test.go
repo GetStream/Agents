@@ -405,3 +405,53 @@ func (s *ForwardedTokensSuite) TestAHookWithNoTokenIsNotLoggedAsARefusedToken() 
 
 	s.Empty(s.refusedTokenLines())
 }
+
+func (s *ForwardedTokensSuite) TestARefusedHookTokenLineNamesTheRequest() {
+	headers := s.bearer("p9", suiteProxySigningKey, s.hookClaims())
+	headers[RequestIDHeader] = "hook-request-7"
+
+	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
+
+	lines := s.refusedTokenLines()
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "request_id=hook-request-7")
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenWhoseAppIsNotANumberIsLogged() {
+	claims := s.hookClaims()
+	claims.AppID = "0" + s.customer
+
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(),
+		s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims))
+
+	s.Equal(http.StatusUnauthorized, status)
+	lines := s.refusedTokenLines()
+	if s.Len(lines, 1, "not logged once: %v", lines) {
+		s.Contains(lines[0], "kid="+suiteProxyKeyID+" ")
+	}
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenForAnotherAppThanThePathIsLogged() {
+	claims := s.hookClaims()
+	claims.AppID = strconv.FormatInt(s.app+1, 10)
+
+	status := s.sendHook(claims)
+
+	s.Equal(http.StatusUnauthorized, status)
+	lines := s.refusedTokenLines()
+	if s.Len(lines, 1, "not logged once: %v", lines) {
+		s.Contains(lines[0], "route=/v1/chat/hooks/stream/{app}")
+	}
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenForTheDeploymentsOwnAppIsNotLogged() {
+	claims := s.hookClaims()
+	claims.AppID = "1"
+	router := s.router(auth.Proxy)
+	headers := s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims)
+
+	s.send(router, http.MethodPost, chat.MessageHookPath, s.hook(), headers)
+	s.send(router, http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
+
+	s.Empty(s.refusedTokenLines())
+}
