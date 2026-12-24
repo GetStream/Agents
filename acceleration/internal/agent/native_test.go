@@ -2263,6 +2263,24 @@ func (s *AgentSuite) TestANativeFirstChunkCutBeforeAnEdgeWithMarksPlayedItLeaves
 	})
 }
 
+// A chunk whose publish to an edge with marks took a second, with no cut during it, is not
+// counted as heard from its queuing either: a cut right after the publish, before the track said
+// it took the chunk, keeps nothing.
+func (s *AgentSuite) TestANativeFirstChunkAnEdgeWithMarksTookLongToTakeIsNotCountedAsHeardFromItsQueuing() {
+	s.onFakeClock(func() {
+		edge := &cuttingMarkedEdge{unmarkedPlayout: &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}}
+		a := startNativeReply(s.T(), edge, shortReply)
+		defer a.Close()
+
+		edge.cutIn = func() { time.Sleep(time.Second) }
+		a.replyAudio(replySilence(2 * time.Second))
+		a.Interrupt()
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
+
+		s.Empty(a.History())
+	})
+}
+
 // The chunk waits half a second on its way to the gate and the caller cuts in during that
 // wait. The gate drops it, so none of it counts as heard, however long it waited.
 func (s *AgentSuite) TestANativeChunkTheGateDropsAfterACutDuringItsWaitIsNotCountedAsHeard() {

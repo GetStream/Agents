@@ -200,12 +200,36 @@ func (s *GatedEdgeSuite) TestACutDuringTheFirstChunkOnTheLoopbackKeepsWhatPlayed
 	})
 }
 
-// A cut after the first chunk's publish returned keeps nothing, as before: with no cut during the
-// publish, the agent counts the chunk as heard only from the return, which is the cut instant.
-func (s *GatedEdgeSuite) TestACutRightAfterALongFirstChunkIsPublishedKeepsNothing() {
+// The socket reports no marks, so its first chunk counts as heard from when it was queued, with
+// or without a cut during the publish: a cut right after a 10 s first chunk's publish returned
+// keeps the 9.6 s that played while the publish waited, which is 38 of 40 words.
+func (s *GatedEdgeSuite) TestACutRightAfterALongFirstChunkIsPublishedOnTheAudioSocketKeepsWhatPlayed() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge, setCutIn := newGatedSocket(t)
 		kept := cutDuringALongChunk(t, edge, setCutIn, 0, 0, -1)
-		require.Empty(t, kept)
+		require.Equal(t, strings.Join(fortyWords()[:38], " "), kept)
+	})
+}
+
+func (s *GatedEdgeSuite) TestACutRightAfterALongFirstChunkIsPublishedOnTheLoopbackKeepsWhatPlayed() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := &cuttingLoopback{Edge: loopback.New(loopback.Options{})}
+		kept := cutDuringALongChunk(t, edge, func(f func()) { edge.cutIn = f }, 0, 0, -1)
+		require.Equal(t, strings.Join(fortyWords()[:38], " "), kept)
+	})
+}
+
+// A first chunk no longer than what the socket holds ahead is taken at once, so the instant it was
+// queued is the instant its publish returned: a cut 200 ms into a 400 ms reply keeps half of it.
+func (s *GatedEdgeSuite) TestACutWhileAShortFirstChunkPlaysOnTheAudioSocketKeepsWhatPlayed() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge, _ := newGatedSocket(t)
+		a := agent.StartNativeReply(t, edge, strings.Join(fortyWords(), " "))
+		defer a.Close()
+		agent.PublishReplyAudio(a, shortFirstChunk)
+		time.Sleep(shortFirstChunk / 2)
+		a.Interrupt()
+		agent.SettleCutReply(a, float64(shortFirstChunk/time.Millisecond))
+		require.Equal(t, []llm.Message{{Role: llm.Assistant, Content: strings.Join(fortyWords()[:20], " ")}}, a.History())
 	})
 }

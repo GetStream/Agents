@@ -918,17 +918,14 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 		counted = max(0, min(counted, float64(cutAt.Sub(queued))/float64(time.Millisecond)))
 	}
 	first := took && (err == nil || !cut) && heard.sent(counted)
+	if first && !marks {
+		// An edge without marks cannot say when the track took the first chunk, so it counts as
+		// heard from when it was queued, and history keeps what played before a cut.
+		heard.FirstAudiblePulled(queued)
+	}
 	if cut {
-		if first && !marks {
-			// An edge without marks cannot say when the track took the first chunk, so it counts as
-			// heard from when it was queued, and history keeps what played before the cut.
-			heard.FirstAudiblePulled(queued)
-		}
 		a.dropSpeech()
 		return
-	}
-	if first && !marks {
-		heard.FirstAudiblePulled(time.Now())
 	}
 	a.spoke(queued, time.Now(), chunk.Audio)
 	// The wait ends when the participant can hear something, so this is timed after the
