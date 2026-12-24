@@ -86,6 +86,21 @@ func (s *PolicySuite) flushBoth(a, b *reading) {
 	b.money.flushPass(s.ctx)
 }
 
+// writePass sends a planned pass of the router's straight to the shared Redis, past its proxy, and
+// lands it as written.
+func (s *PolicySuite) writePass(r *reading, plans map[string]*keyPlan, taken map[uuid.UUID]flushing) {
+	execs := make([]rueidis.LuaExec, 0, len(plans))
+	answers := map[string]int64{}
+	for key, plan := range plans {
+		execs = append(execs, plan.exec(key, r.money.instance))
+		answers[key] = 0
+	}
+	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
+		s.Require().NoError(result.Error())
+	}
+	r.money.landFlush(plans, taken, answers, nil)
+}
+
 // userOwner is the suite's owner as one of the app's users, so its holds count under a user key too.
 func (s *PolicySuite) userOwner() routing.Owner {
 	owner := s.owner()
@@ -201,16 +216,7 @@ func (s *PolicySuite) TestAFlushTotalCoversACheckWhoseReplyLandsAfterIt() {
 
 	// The flush planned while the check runs reaches Redis first and stores a newer total.
 	plans, taken := a.money.planFlush(time.Now())
-	execs := make([]rueidis.LuaExec, 0, len(plans))
-	answers := map[string]int64{}
-	for key, plan := range plans {
-		execs = append(execs, plan.exec(key, a.money.instance))
-		answers[key] = 0
-	}
-	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
-		s.Require().NoError(result.Error())
-	}
-	a.money.landFlush(plans, taken, answers, nil)
+	s.writePass(a, plans, taken)
 	// The held reply lands later, so its hold field ends later than the hold.
 	time.Sleep(300 * time.Millisecond)
 	proxyA.Held.Store(false)
@@ -235,16 +241,7 @@ func (s *PolicySuite) TestALateCheckReplyNeverWritesOverANewerTotal() {
 
 	// The flush planned after the check reaches Redis first, past the proxy that holds the check.
 	plans, taken := a.money.planFlush(time.Now())
-	execs := make([]rueidis.LuaExec, 0, len(plans))
-	answers := map[string]int64{}
-	for key, plan := range plans {
-		execs = append(execs, plan.exec(key, a.money.instance))
-		answers[key] = 0
-	}
-	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
-		s.Require().NoError(result.Error())
-	}
-	a.money.landFlush(plans, taken, answers, nil)
+	s.writePass(a, plans, taken)
 	proxyA.Held.Store(false)
 	holds := a.money.settings.Holds
 	s.Require().NoError(holds.Do(s.ctx, holds.B().Ping().Build()).Error())
@@ -455,4 +452,19 @@ func (s *PolicySuite) TestAHoldPastTheLargestTotalIsWrittenAndKeepsOtherOrganiza
 	time.Sleep(lag + 100*time.Millisecond)
 	a.money.flushPass(s.ctx)
 	s.NoError(a.Reserve(other, newID(), 1_000, time.Minute), "past FlushMaxLag the router still admits the other organization")
+}
+
+func (s *PolicySuite) TestAPassPlannedBeforeACheckNeverReplacesTheChecksTotal() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 100_000, time.Minute))
+	plans, taken := a.money.planFlush(time.Now())
+	s.Require().Contains(plans, orgKey(s.org))
+
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 200_000, time.Minute))
+	total, _ := s.totalIn(s.org, a.Enforcer)
+	s.Require().Equal("300000", total)
+	s.writePass(a, plans, taken)
+
+	total, _ = s.totalIn(s.org, a.Enforcer)
+	s.Equal("300000", total, "the pass planned before the check carries an older version, so its total of 0.10 is ignored")
 }

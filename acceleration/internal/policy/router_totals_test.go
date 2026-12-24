@@ -445,3 +445,36 @@ func (s *RouterTotalsSuite) TestACheckSendsAtMostTheLargestTotalTheScriptTakes()
 	micros, _, _ := strings.Cut(c.total, ":")
 	s.Equal("999999999999999", micros, "the trial check's total is capped as a flush's is")
 }
+
+func (s *RouterTotalsSuite) TestAShareACheckExpiresAfterAPassWasPlannedStaysUnsentWhenThePassLands() {
+	e, acct := s.sharer()
+	m := &e.money
+	other := orgKey("org-2")
+	ended := time.Now().Add(-time.Millisecond)
+	m.mu.Lock()
+	m.version++
+	m.totals.keep(uuid.New(), map[string]share{other: {micros: 100, until: ended}}, m.version)
+	m.totals.keep(uuid.New(), map[string]share{other: {micros: 200, until: time.Now().Add(time.Hour)}}, m.version)
+	m.mu.Unlock()
+	// The pass is planned before the short share ends, so it carries both shares.
+	plans, taken := m.planFlush(ended.Add(-time.Minute))
+	s.Require().Contains(plans, other)
+	micros, _, _ := s.total(plans[other].total)
+	s.Require().EqualValues(300, micros)
+
+	id := uuid.Must(uuid.NewV7())
+	held := &hold{micros: 50, expires: time.Now().Add(time.Minute)}
+	m.mu.Lock()
+	acct.holds[id] = held
+	m.holdOf[id] = heldOrg
+	m.touch(heldOrg, id, time.Now())
+	m.startCheck(sharedCheck{key: heldOrg, id: id, held: held})
+	m.mu.Unlock()
+	answers := map[string]int64{}
+	for key := range plans {
+		answers[key] = 0
+	}
+	m.landFlush(plans, taken, answers, nil)
+
+	s.True(m.totals.unsent[other], "the check took the ended share out after the pass carried it, so the lower total still goes")
+}

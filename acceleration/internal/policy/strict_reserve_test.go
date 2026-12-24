@@ -487,18 +487,7 @@ func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 	time.Sleep(50 * time.Millisecond)
 	s.Empty(renewed, "the renewals wait for the pass")
 
-	execs := make([]rueidis.LuaExec, 0, len(plans))
-	for key, plan := range plans {
-		execs = append(execs, plan.exec(key, a.money.instance))
-	}
-	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
-		s.Require().NoError(result.Error())
-	}
-	answers := map[string]int64{}
-	for key := range plans {
-		answers[key] = 0
-	}
-	a.money.landFlush(plans, taken, answers, nil)
+	s.writePass(a, plans, taken)
 
 	for range leases {
 		s.NoError(<-renewed)
