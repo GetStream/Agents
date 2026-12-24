@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -207,37 +208,46 @@ func (s *OAuthClientsSuite) TestTwoAppsSaveTheSameProviderAppEachWithItsOwnEvent
 }
 
 // The answers of a put naming a provider app id that another app's record saved before events
-// ids holds are the answers for an id nobody uses.
+// ids holds are the answers for an id nobody uses, for each kind of connector that takes a
+// provider app id: slack_bot and linq (events from the app), telnyx (events, no client) and github
+// (a client, no events).
 func (s *OAuthClientsSuite) TestAProviderAppIDARecordSavedBeforeEventsIDsHoldsAnswersAsAnUnusedOne() {
 	s.servePublicURL()
 	held := s.slackAppID()
 	s.savedBeforeEventsIDs("slack_bot", "theirs", held, "their-signing")
 	heldLinq := "line-" + s.utils.uuid()
 	s.savedBeforeEventsIDs("linq", "", heldLinq, "whsec_theirs")
+	heldGithub := s.slackAppID()
+	s.savedBeforeEventsIDs("github", "their-client", heldGithub, "")
+	heldTelnyx := "line-" + s.utils.uuid()
+	s.savedBeforeEventsIDs("telnyx", "", heldTelnyx, "")
 	holder := s.customerID()
 
 	slackSteps := []ConnectorOAuthClientRequest{slackApp("", "s1"), slackApp("", ""), slackApp("", "s2")}
 	linqSteps := []ConnectorOAuthClientRequest{{}, {SigningSecret: "whsec_a"}, {}, {SigningSecret: "whsec_b"}}
+	githubSteps := []ConnectorOAuthClientRequest{confidentialClient("s1"), confidentialClient("s2")}
+	telnyxSteps := []ConnectorOAuthClientRequest{{}, {SigningSecret: "c2lnbmluZw=="}, {}}
+	linqID := func() string { return "line-" + s.utils.uuid() }
 	for _, scenario := range []struct {
 		name, connector string
 		setup           func()
 		steps           []ConnectorOAuthClientRequest
 		held            string
+		unused          func() string
 	}{
-		{"new slack record", "slack_bot", nil, slackSteps, held},
-		{"legacy client-only record", "slack_bot", func() { s.savedBeforeEventsIDs("slack_bot", "mine", "", "") }, slackSteps, held},
-		{"legacy record with another app", "slack_bot", func() { s.savedBeforeEventsIDs("slack_bot", "mine", s.slackAppID(), "mine-signing") }, slackSteps, held},
-		{"new linq record", "linq", nil, linqSteps, heldLinq},
-		{"legacy linq record with another id", "linq", func() { s.savedBeforeEventsIDs("linq", "", "line-"+s.utils.uuid(), "whsec_mine") }, linqSteps, heldLinq},
+		{"new slack record", "slack_bot", nil, slackSteps, held, s.slackAppID},
+		{"legacy client-only record", "slack_bot", func() { s.savedBeforeEventsIDs("slack_bot", "mine", "", "") }, slackSteps, held, s.slackAppID},
+		{"legacy record with another app", "slack_bot", func() { s.savedBeforeEventsIDs("slack_bot", "mine", s.slackAppID(), "mine-signing") }, slackSteps, held, s.slackAppID},
+		{"new linq record", "linq", nil, linqSteps, heldLinq, linqID},
+		{"legacy linq record with another id", "linq", func() { s.savedBeforeEventsIDs("linq", "", linqID(), "whsec_mine") }, linqSteps, heldLinq, linqID},
+		{"new github record", "github", nil, githubSteps, heldGithub, s.slackAppID},
+		{"legacy github client-only record", "github", func() { s.savedBeforeEventsIDs("github", "mine", "", "") }, githubSteps, heldGithub, s.slackAppID},
+		{"legacy github record with another app", "github", func() { s.savedBeforeEventsIDs("github", "mine", s.slackAppID(), "") }, githubSteps, heldGithub, s.slackAppID},
+		{"new telnyx record", "telnyx", nil, telnyxSteps, heldTelnyx, linqID},
+		{"legacy telnyx record with another id", "telnyx", func() { s.savedBeforeEventsIDs("telnyx", "", linqID(), "") }, telnyxSteps, heldTelnyx, linqID},
 	} {
 		used := s.answersOfPuts(scenario.connector, scenario.setup, scenario.steps, scenario.held)
-		var unused string
-		if scenario.connector == "linq" {
-			unused = "line-" + s.utils.uuid()
-		} else {
-			unused = s.slackAppID()
-		}
-		fresh := s.answersOfPuts(scenario.connector, scenario.setup, scenario.steps, unused)
+		fresh := s.answersOfPuts(scenario.connector, scenario.setup, scenario.steps, scenario.unused())
 		s.Equal(fresh, used, scenario.name)
 	}
 	// The holder still gets its own events on its legacy URL, with its own secret.
@@ -356,11 +366,11 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheSt
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: app})
 
-	noEvents := `the connector with ID "linq" gets no events without this field: send it`
+	kept := `the connector with ID "linq" has a signing secret that this put would erase: send signing_secret to replace it`
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "validation_failed", DocURL: "https://getstream.io/agents/docs/api/errors/#validation_failed",
-		Message:         "validation failed: " + noEvents + " (body.signing_secret)",
-		ExceptionFields: map[string]string{"signing_secret": noEvents},
+		Message:         "validation failed: " + kept + " (body.signing_secret)",
+		ExceptionFields: map[string]string{"signing_secret": kept},
 	}, failure)
 	after, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "linq")
 	s.Require().NoError(err)
@@ -368,6 +378,20 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheSt
 	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", s.eventsIDOf("linq"))
 	s.Require().NoError(err)
 	s.Equal(signing, secret)
+}
+
+// The refusal names the connector of the put, not a fixed one, and a connector without a client
+// is refused the same way.
+func (s *OAuthClientsSuite) TestAProviderAppPutThatWouldEraseTheSigningSecretNamesItsOwnConnector() {
+	app := "profile-" + s.utils.uuid()
+	s.put("telnyx", ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "c2lnbmluZw=="})
+
+	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("telnyx"),
+		ConnectorOAuthClientRequest{ProviderAppID: app})
+
+	kept := `the connector with ID "telnyx" has a signing secret that this put would erase: send signing_secret to replace it`
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"signing_secret": kept}, failure.ExceptionFields)
 }
 
 // A put of the provider app alone is refused by the write, and the read that tells why the write
@@ -799,7 +823,7 @@ func (s *OAuthClientsSuite) TestReadingARecordOfAConnectorTheAppNoLongerSeesStil
 }
 
 // A GET read no connector before events URLs, so one that cannot be read still answers the record.
-// Only a connector that gets events gives a record an events id, so the record keeps its events URL.
+// Every record with a provider app saved by this release has an events id, so the record keeps its events URL.
 // The router logs the failure once.
 func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadStillAnswersItsEventsURL() {
 	s.servePublicURL()
@@ -873,6 +897,48 @@ func (s *OAuthClientsSuite) TestReadingAClientWithoutAProviderAppNeedsNoConnecto
 	s.Equal("github", stored.ConnectorID)
 	s.Empty(stored.EventsURL)
 	s.Empty(s.eventsURLUnreadLines("github"))
+}
+
+// Every GET of a record with a provider app reads the connector again while the store is down, so the
+// line logs once a minute for each app, and another app's GET still logs its own.
+func (s *OAuthClientsSuite) TestTheLineOfAConnectorThatCannotBeReadIsLoggedOncePerApp() {
+	first, second := s.data.createApp(), s.data.createApp()
+	for _, app := range []testApp{first, second} {
+		s.useApp(app)
+		s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: "line-" + s.utils.uuid()})
+	}
+	s.failQueries(`FROM "connector_definitions"`)
+
+	for _, app := range []testApp{first, first, first, second, second} {
+		s.useApp(app)
+		s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath("linq"), nil, nil))
+	}
+
+	s.useApp(first)
+	s.Len(s.eventsURLUnreadLines("linq"), 1)
+	s.useApp(second)
+	s.Len(s.eventsURLUnreadLines("linq"), 1)
+}
+
+// A caller that hangs up while the connector is read is no failure of the router: nothing is logged,
+// and the minute of its line is not used up, so a GET that fails afterwards logs.
+func (s *OAuthClientsSuite) TestACallerThatHangsUpOnTheConnectorReadIsNotLogged() {
+	s.servePublicURL()
+	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: "line-" + s.utils.uuid()})
+	ctx, hangUp := context.WithCancel(s.T().Context())
+	s.hangUpOnQuery(`FROM "connector_definitions"`, hangUp)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, s.serverClient.requestURL("", oauthClientPath("linq")), nil)
+	request.Header = s.serverClient.header
+	answer := httptest.NewRecorder()
+
+	s.server.Config.Handler.ServeHTTP(answer, request)
+
+	s.Equal(http.StatusOK, answer.Code)
+	s.Empty(s.eventsURLUnreadLines("linq"))
+	s.failing.hangUp.Store(nil)
+	s.failQueries(`FROM "connector_definitions"`)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath("linq"), nil, nil))
+	s.Len(s.eventsURLUnreadLines("linq"), 1)
 }
 
 func (s *OAuthClientsSuite) TestAnAppNotMarkedInternalCannotSaveTheInternalConnectorsClient() {

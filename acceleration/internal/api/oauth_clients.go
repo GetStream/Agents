@@ -192,7 +192,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"A connection uses a new client_secret from its next token refresh. If you change client_id, the " +
 			"connections that the old client connected cannot refresh their tokens: connect them again. " +
 			"If the client.registration of the connector does not include customer, the response is a 400. " +
-			"With provider_app_id, the record is also your own provider app, and the response has its events_url. " +
+			"With provider_app_id, the record is also your own provider app. If the connector gets events from your own provider app, the response has its events_url. " +
 			"The router checks each event sent to events_url with signing_secret, and the event reaches only your app. " +
 			"For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret. " +
 			"If the record already has a signing secret, a put without client_id and signing_secret is a 400, so the put cannot erase the stored secret. " +
@@ -312,7 +312,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	// A put of the provider app alone would erase the stored signing secret, so the events of the app
 	// would answer 401.
 	if errors.Is(err, store.ErrSigningSecretKept) {
-		return nil, validationError(field.Errors{{Field: "body.signing_secret", Message: noEventsWithoutField(definition.ID)}})
+		return nil, validationError(field.Errors{{Field: "body.signing_secret", Message: signingSecretKeptMessage(definition.ID)}})
 	}
 	// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
 	if errors.Is(err, store.ErrOAuthClientRegistration) {
@@ -379,7 +379,10 @@ func (s *Server) oauthClientEventsURL(ctx context.Context, record store.Connecto
 		return ""
 	}
 	if err != nil {
-		s.logger.WarnContext(ctx, eventsURLUnreadLog, "connector", quote.Value(record.ConnectorID), "error", err)
+		// A caller that hung up is no failure of the router, and a store that is down fails every GET.
+		if ctx.Err() == nil && s.eventsURLLogs.Due(record.CustomerID, time.Minute) {
+			s.logger.WarnContext(ctx, eventsURLUnreadLog, "connector", quote.Value(record.ConnectorID), "error", err)
+		}
 		// Every record with a provider app saved by this release has an events id, so a record
 		// with one keeps its events URL.
 		return providerAppEventsURL(s.publicURL, record.EventsID != "", record)
@@ -608,6 +611,13 @@ func (s *Server) markConnectionsRevoked(ctx context.Context, connections []store
 // events need.
 func noEventsWithoutField(connectorID string) string {
 	return fmt.Sprintf("the connector with ID %q gets no events without this field: send it", quote.Value(connectorID))
+}
+
+// signingSecretKeptMessage is the refusal of a provider app put with no signing secret over a
+// record that holds one: nothing is written, and the secret is replaced only by sending a new one.
+func signingSecretKeptMessage(connectorID string) string {
+	return fmt.Sprintf("the connector with ID %q has a signing secret that this put would erase: send signing_secret to replace it",
+		quote.Value(connectorID))
 }
 
 // checkOAuthClient is why the connector cannot use the client sent, or nil. The method checked
