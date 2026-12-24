@@ -305,7 +305,7 @@ type Session struct {
 	Text               *bool                    `json:"text,omitempty" doc:"If true, the conversation is in text, with no call."`
 	Title              *string                  `json:"title,omitempty"`
 	Tts                *string                  `json:"tts,omitempty" doc:"The provider and model of the speech."`
-	UserId             string                   `json:"user_id" doc:"In the response to a get or a query, the ID of the user that owns the session. It is empty if no user owns the session. In other responses, the user ID that the agent used to join the call."`
+	UserId             string                   `json:"user_id" doc:"In the response to a get, a query or a resume, the ID of the user that owns the session. It is empty if no user owns the session. In other responses, the user ID that the agent used to join the call."`
 	Usage              *schema.CallUsage        `json:"usage,omitempty" doc:"The usage of all models of the conversation, for text and speech, after the conversation ends. Only a server-side caller gets it."`
 	Video              *schema.SessionVideo     `json:"video,omitempty"`
 	Voice              *string                  `json:"voice,omitempty" doc:"The voice ID of the provider. If the session set no voice, it is the default voice of the provider."`

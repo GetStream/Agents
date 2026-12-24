@@ -282,8 +282,14 @@ func (s *SessionOwnershipSuite) TestASessionCarriedOnOrForkedWritesAsTheConfigsU
 	s.Require().Equal(http.StatusOK, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", map[string]any{}, &resumed))
 
 	s.Equal(identity.AgentId, resumed.AgentId, "resumed")
-	for kind, carried := range map[string]Session{"resumed": resumed, "a live parent's fork": live, "a stored parent's fork": stored} {
+	// A resume answers as a read does, with the owner as its user, so who the agent writes as is
+	// read from the session that is held.
+	s.Equal(guest.userID, resumed.UserId, "resumed")
+	s.Equal(identity.UserId, s.joinedAs(resumed), "resumed")
+	for kind, carried := range map[string]Session{"a live parent's fork": live, "a stored parent's fork": stored} {
 		s.Equal(identity.UserId, carried.UserId, kind)
+	}
+	for kind, carried := range map[string]Session{"resumed": resumed, "a live parent's fork": live, "a stored parent's fork": stored} {
 		s.Equal(identity.UserName, s.agentNameOf(carried), kind)
 	}
 	for kind, forked := range map[string]Session{"a live parent's fork": live, "a stored parent's fork": stored} {
@@ -401,6 +407,13 @@ func (s *SessionOwnershipSuite) agentNameOf(opened Session) string {
 	held, ok := s.manager.Get(opened.Id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
 	s.Require().True(ok, "session %s is held here", opened.Id)
 	return held.Spec().UserName
+}
+
+// joinedAs is the user that the agent of a session held here joined as.
+func (s *SessionOwnershipSuite) joinedAs(opened Session) string {
+	held, ok := s.manager.Get(opened.Id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
+	s.Require().True(ok, "session %s is held here", opened.Id)
+	return held.Spec().UserID
 }
 
 // identifiedConfig is a config of the app's that names its agent, and the identity it names.
