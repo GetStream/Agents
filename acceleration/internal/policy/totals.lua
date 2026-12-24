@@ -7,10 +7,19 @@
 -- A version lower than the stored one changes nothing, since that write is a late reply and the
 -- stored total is newer. A total of 0 removes the field. It drops the expired fields of every
 -- router and keeps the hash until its last field expires.
+--
+-- It refuses a total before it reads or writes anything. The micros and the version have at most
+-- 15 digits, which a Lua number holds exactly, and are stored as sent, since Lua prints a longer
+-- number in exponent form that no later call can read. The ttl is at most a day, well above the
+-- longest a hold is shared (an hour at the default), so the expiry stays an exact integer.
+local maxTotalDigits, maxTotalTTL = 15, 86400000
 local function writeTotal(key, me, value, now)
-	local micros, ttl, version = string.match(value or '', '^(%d+):(%d+):(%d+)$')
-	assert(version, 'the total must be "<micros>:<ttl ms>:<version>"')
-	version = tonumber(version)
+	local micros, ttl, sent = string.match(value or '', '^(%d+):(%d+):(%d+)$')
+	assert(sent, 'the total must be "<micros>:<ttl ms>:<version>"')
+	assert(#micros <= maxTotalDigits, 'the total must have at most ' .. maxTotalDigits .. ' digits of micros')
+	assert(#sent <= maxTotalDigits, 'the total must have a version of at most ' .. maxTotalDigits .. ' digits')
+	assert(tonumber(ttl) >= 1 and tonumber(ttl) <= maxTotalTTL, 'the total must have a ttl of 1 to ' .. maxTotalTTL .. ' ms')
+	local version = tonumber(sent)
 	local all = redis.call('HGETALL', key)
 	local latest, write = 0, true
 	for i = 1, #all, 2 do
@@ -29,7 +38,7 @@ local function writeTotal(key, me, value, now)
 		redis.call('HDEL', key, me)
 	elseif write then
 		local expires = now + tonumber(ttl)
-		redis.call('HSET', key, me, micros .. ':' .. expires .. ':' .. version)
+		redis.call('HSET', key, me, micros .. ':' .. string.format('%d', expires) .. ':' .. sent)
 		latest = math.max(latest, expires)
 	end
 	if latest > 0 then
