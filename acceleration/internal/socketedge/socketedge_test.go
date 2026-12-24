@@ -835,3 +835,20 @@ func (s *SocketEdgeSuite) TestAChunkThatPassesTheGateGoesOutAsBefore() {
 		s.Equal(slices.Repeat([]int16{1000}, 480), audio.FromBytes(frame, 24_000, 1).Samples)
 	}
 }
+
+// A left socket answers ErrLeft before its gate, as before it had one.
+func (s *SocketEdgeSuite) TestALeftSocketAnswersErrLeftForAnAbandonedChunk() {
+	s.Require().NoError(s.edge.Leave())
+	var g gate
+	g.cut.Store(true)
+	s.ErrorIs(s.edge.PublishAudioGated(speech(20*time.Millisecond), nil, g.abandoned), ErrLeft)
+}
+
+// A socket not joined yet answers ErrNotJoined before its gate, as before it had one.
+func (s *SocketEdgeSuite) TestASocketNotJoinedAnswersErrNotJoinedForAnAbandonedChunk() {
+	edge, err := New(Options{SampleRate: 24_000, Send: func([]byte) error { return nil }})
+	s.Require().NoError(err)
+	var g gate
+	g.cut.Store(true)
+	s.ErrorIs(edge.PublishAudioGated(speech(20*time.Millisecond), nil, g.abandoned), ErrNotJoined)
+}
