@@ -415,6 +415,23 @@ func (s *TTSRouterSuite) TestATextOnItsWayToTheVoiceDuringABargeInIsChargedOnce(
 	s.Equal([]string{"u1 8", "u1 5"}, voice.charges())
 }
 
+// "hello" is still being reserved when the caller barges in, so the voice never gets it.
+func (s *TTSRouterSuite) TestAWholeSentenceReservedDuringABargeInIsNotSent() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.stalls()
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}) }()
+	s.arrives(voice.gate.in)
+	s.Require().NoError(voice.Interrupt())
+	close(voice.gate.release)
+
+	s.Require().ErrorIs(s.returned(sent), ErrInterrupted)
+	s.Empty(provider.said)
+	s.Empty(voice.charges())
+}
+
 func (s *TTSRouterSuite) TestABargeInEndsTheSentencesOfEveryID() {
 	provider := newStubTTS()
 	voice := s.billedVoice(provider)
