@@ -66,7 +66,7 @@ const BridgedField = "stream_agents_bridged"
 // SkipBridgeField is the custom field that Chat's bridge client reads. A message of a bridge
 // channel that has it set to true is not sent back to the Router as a staff message. The bridge
 // sets it on every message it writes, so a WhatsApp person's own message never comes back to them.
-const SkipBridgeField = "skip_bridge"
+const SkipBridgeField = conversation.SkipBridgeField
 
 // skipBridge is custom with SkipBridgeField set when thread's channel is a bridge channel.
 func skipBridge(thread store.ChannelThread, custom map[string]any) map[string]any {

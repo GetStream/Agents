@@ -688,6 +688,11 @@ const SourceField = "stream_agents_source"
 // clients and Stream Chat's delivery filter still read it.
 const LegacySourceField = "source"
 
+// SkipBridgeField is the custom field that Chat's bridge client reads: a message of a bridge
+// channel that has it set to true is not sent to the Router as a staff message. It is here, not
+// in channelbridge (which re-exports it), because channelbridge imports this package.
+const SkipBridgeField = "skip_bridge"
+
 // SetSource marks fields as written by the router, under both names.
 func SetSource(fields map[string]any, source any) {
 	fields[SourceField] = source
@@ -2990,7 +2995,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		// staff message, and the agent's reply already leaves through OnFinishedReply, so the person
 		// would get it twice.
 		if channelType == store.BridgeChannelType {
-			custom["skip_bridge"] = true
+			custom[SkipBridgeField] = true
 		}
 		var forceModeration *bool
 		// Assistant placeholders start empty in "thinking" state and are moderated only on the
