@@ -2190,24 +2190,23 @@ func (s *AgentSuite) TestANativeFirstChunkQueuedAfterTheRecordedCutInstantLeaves
 	})
 }
 
-// A cut during the publish of audio for a reply the agent has no record of leaves no history,
-// since there is no first chunk of a known reply to count.
-func (s *AgentSuite) TestANativeChunkOfAnUnknownReplyCutDuringItsPublishLeavesNoHistory() {
+// Audio for a reply the agent has no record of is dropped from the edge when the caller cuts in
+// during its publish, as any other cut chunk is.
+func (s *AgentSuite) TestANativeChunkOfAnUnknownReplyCutDuringItsPublishIsDropped() {
 	s.onFakeClock(func() {
 		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
-		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-		s.Require().NoError(err)
-		a.ctx, a.cancel = context.WithCancel(s.T().Context())
+		a := startNativeReply(s.T(), edge, shortReply)
 		defer a.Close()
 
+		unknown := "r2"
 		edge.cutIn = func() {
 			a.mu.Lock()
-			a.markAbandonedLocked("r1")
+			a.markAbandonedLocked(unknown)
 			a.mu.Unlock()
 		}
-		a.replyAudio(replySilence(2 * time.Second))
+		a.replyAudio(sts.AudioChunk{ResponseID: unknown, Audio: replySilence(2 * time.Second).Audio})
 
-		s.Empty(a.History())
+		s.Empty(edge.heard())
 	})
 }
 
