@@ -37,6 +37,8 @@ type ChildAgentsSuite struct {
 	gathering *gathering
 	// parked is where a parked child's request says it was cancelled.
 	parked chan struct{}
+	// parking is where a parked child says its request reached the model.
+	parking chan struct{}
 	// offeredMu guards offered, the tools each request of offering was offered, by name.
 	offeredMu sync.Mutex
 	offered   [][]string
@@ -53,7 +55,7 @@ func TestChildAgentsSuite(t *testing.T) {
 func (s *ChildAgentsSuite) SetupSuite() {
 	// One, so a parent that runs while its children run proves they take no slot of the app's.
 	s.runsPerApp = 1
-	s.parked = make(chan struct{}, 16)
+	s.parked, s.parking = make(chan struct{}, 16), make(chan struct{}, 16)
 	s.llmInstances = []routing.ProviderConfig{
 		{Provider: "fanning", Model: "fanning-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "gathered", Model: "gathered-model", Languages: []string{"la"}, Price: countedPrice},
@@ -76,7 +78,7 @@ func (s *ChildAgentsSuite) SetupSuite() {
 			return &gatheredLLM{gathering: s.gathering}, nil
 		})
 		registry.Register("parked", func(routing.Spec) (llmrouter.Provider, error) {
-			return &parkedLLM{cancelled: s.parked}, nil
+			return &parkedLLM{started: s.parking, cancelled: s.parked}, nil
 		})
 		// Loads the skill called policy, as checking does, and keeps the tools it was offered.
 		registry.Register("offering", func(routing.Spec) (llmrouter.Provider, error) {
@@ -170,6 +172,21 @@ func (s *ChildAgentsSuite) TestTheParentsDeadlineCutsItsChildrenShort() {
 			s.Fail("a child was still running after its parent's run ended")
 			return
 		}
+	}
+}
+
+func (s *ChildAgentsSuite) TestAStopOrACloseOfTheParentEndsItsChildren() {
+	parked := s.text("parked/parked-model")
+	parent := s.parentOf(map[string]string{"ask_a": parked, "ask_b": parked, "ask_c": parked}, nil)
+	for _, ends := range []string{"interrupt", "close"} {
+		opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &parent})
+		events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+		s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "review this"}))
+		s.eachChild(s.parking, "a child never reached its model")
+
+		s.Require().NoError(events.WriteJSON(map[string]any{"type": ends}))
+
+		s.eachChild(s.parked, "a child was still running after the parent's "+ends)
 	}
 }
 
@@ -479,6 +496,18 @@ func (s *ChildAgentsSuite) saveParent(status int, agents []ChildAgent) AgentConf
 	return created
 }
 
+// eachChild waits for every fanned child to say something on said. A session that closes first
+// gives its reply 5 seconds to finish (session.finishWithin).
+func (s *ChildAgentsSuite) eachChild(said <-chan struct{}, complaint string) {
+	for range fanned {
+		select {
+		case <-said:
+		case <-time.After(5*time.Second + settleFor):
+			s.FailNow(complaint)
+		}
+	}
+}
+
 func (s *ChildAgentsSuite) saveConfig(request map[string]any) (int, ErrorDetail) {
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/configs", request)
 	var answered ErrorResponse
@@ -569,13 +598,16 @@ func (g *gatheredLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	return answer.Create(ctx, params)
 }
 
-// parkedLLM never answers, and says so on cancelled once its request is given up.
+// parkedLLM never answers. It says on started that it was asked, and on cancelled that its
+// request was given up.
 type parkedLLM struct {
 	scriptedLLM
+	started   chan<- struct{}
 	cancelled chan<- struct{}
 }
 
 func (p *parkedLLM) Create(ctx context.Context, _ llm.ResponseParams) (*llm.Stream, error) {
+	p.started <- struct{}{}
 	<-ctx.Done()
 	p.cancelled <- struct{}{}
 	return nil, ctx.Err()
