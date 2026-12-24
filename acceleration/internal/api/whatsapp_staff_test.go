@@ -861,6 +861,53 @@ func (s *WhatsAppChannelSuite) TestAStatusOfAMessageSentBeforeItsChannelClosedIs
 	s.Zero(quoting(next))
 }
 
+// A delivered or read status of a message whose channel froze sets no read or delivered mark: not
+// in that channel, and not in the new channel the person's thread moved to. Catches a closed check
+// that covers failed statuses only.
+func (s *WhatsAppChannelSuite) TestAReadOrDeliveredStatusOfAMessageWhoseChannelClosedMarksNoChannel() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, thread.ChannelID, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "Hello again")))
+	next, err := s.store.ChannelThreads.Get(ctx, s.threadChannel(thread.ThreadKey))
+	s.Require().NoError(err)
+	s.Require().NotEqual(thread.ChannelID, next.ChannelID)
+	wamid := s.meta.sentID(2)
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "delivered", 0)))
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "read", 0)))
+
+	s.Empty(s.marks(thread))
+	s.Empty(s.marks(next))
+}
+
+// A row an older router wrote has no channel_id. When the channel of its thread froze, a failed
+// status of that row's message writes no notice. Catches a closed check that covers only rows
+// with a channel_id.
+func (s *WhatsAppChannelSuite) TestAFailedStatusOfARowWithoutAChannelInAClosedChannelWritesNoNotice() {
+	ctx := context.Background()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	wamid := s.meta.sentID(2)
+	_, err := s.store.GlobalDB().ExecContext(ctx, "UPDATE bridge_messages SET channel_id = NULL WHERE wamid = ?", wamid)
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, thread.ChannelID, store.ChannelFrozen, time.Now()))
+
+	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "failed", 131026)))
+
+	for _, notice := range s.notices(thread.ChannelID) {
+		s.NotEqual(id, notice["quoted_message_id"], "no notice quotes the message")
+	}
+	stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+	s.Require().NoError(err)
+	s.Equal("failed", stored.Status)
+}
+
 // A STOP after the person's channel closed is announced in their open channel alone: staff no
 // longer write in the closed one. Catches the notice written into every row of the key.
 func (s *WhatsAppChannelSuite) TestAnOptOutIsNotAnnouncedInAClosedChannel() {
