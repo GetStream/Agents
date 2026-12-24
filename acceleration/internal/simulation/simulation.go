@@ -471,18 +471,8 @@ func (r *Runner) play(
 	defer r.hang(over)
 
 	so, why, err := exchange(ctx, persona, over, turnsOf(simulation))
-	kase.Transcript = so
-	kase.Turns = so.turns()
-	kase.Ended = why
-	if err != nil {
-		// The conversation is still judged on what was said before it stopped. A run that
-		// ran out of turns is a failure with evidence, and only a run with no evidence at
-		// all is an error.
-		kase.Error, kase.ErrorCode = r.failed(kase, "finish the conversation", err)
-	}
-	if !judgeable(so) {
-		// A greeting alone is no evidence either: the agent was never asked anything.
-		kase.State = store.SimulationErrored
+	kase, judge := r.heard(kase, so, why, err)
+	if !judge {
 		return kase
 	}
 
@@ -669,9 +659,28 @@ type told struct{ reason, code string }
 
 func (t *told) Error() string { return t.reason }
 
-// judgeable is whether a conversation has anything to rule on, which takes the caller having
-// said something: without it the agent was never asked, and a ruling would fail the agent for
-// a silence that was the caller's.
+// heard records how a conversation went and says whether there is anything in it to judge.
+//
+// The conversation is still judged on what was said before it stopped. A run that ran out of
+// turns is a failure with evidence, and only a run with no evidence is an error. A greeting
+// alone is no evidence: it takes the caller having said something, because without it the
+// agent was never asked, and a ruling would fail the agent for a silence that was the
+// caller's.
+func (r *Runner) heard(kase store.SimulationCase, so said, why string, err error) (store.SimulationCase, bool) {
+	kase.Transcript = so
+	kase.Turns = so.turns()
+	kase.Ended = why
+	if err != nil {
+		kase.Error, kase.ErrorCode = r.failed(kase, "finish the conversation", err)
+	}
+	if !judgeable(so) {
+		kase.State = store.SimulationErrored
+		return kase, false
+	}
+	return kase, true
+}
+
+// judgeable is whether a conversation has anything to rule on: the caller said something.
 func judgeable(so said) bool {
 	return so.turns() > 0
 }

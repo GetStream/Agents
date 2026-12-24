@@ -267,6 +267,40 @@ func (s *SimulationSuite) TestACallerThatSaysItsOneLineAndIsDoneStillSaysIt() {
 	s.Len(s.script.requests(), 1, "the caller is not asked again after it said it was done")
 }
 
+// Defect: a conversation that held only the agent's greeting went to the judge, which failed
+// the agent although the caller had asked it nothing.
+func (s *SimulationSuite) TestASilentCallerLeavesTheCaseErroredAndUnjudged() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	for _, over := range []*scriptedTransport{{}, {greeting: "Northwind, how can I help?"}} {
+		s.script.caller = []string{`{"say": "", "done": true}`}
+		so, why, err := exchange(s.ctx, s.caller("Say hello."), over, 12)
+
+		kase, judge := runner.heard(store.SimulationCase{ID: "case-1"}, so, why, err)
+
+		s.False(judge, "greeting %q", over.greeting)
+		s.Equal(store.SimulationErrored, kase.State)
+		s.Equal(store.EndedFailed, kase.Ended)
+		s.Equal(0, kase.Turns)
+		s.Equal("the simulated caller sent no message, so the agent was not tested: give the caller something to say, or a role to play", kase.Error)
+		s.Equal(errcode.ModelFailed, kase.ErrorCode)
+		s.Nil(kase.Passed)
+	}
+}
+
+func (s *SimulationSuite) TestAConversationThatStoppedAfterTheCallerSpokeIsStillJudged() {
+	runner := &Runner{logger: slog.New(slog.DiscardHandler)}
+	s.script.caller = []string{`{"say": "Is anyone there?", "done": false}`}
+	over := &scriptedTransport{fail: errNoAnswer}
+	so, why, err := exchange(s.ctx, s.caller("say hello"), over, 12)
+
+	kase, judge := runner.heard(store.SimulationCase{ID: "case-1"}, so, why, err)
+
+	s.True(judge, "a caller that spoke and got no answer is evidence against the agent")
+	s.Equal(store.EndedFailed, kase.Ended)
+	s.Equal(1, kase.Turns)
+	s.Equal("the agent did not answer", kase.Error)
+}
+
 func (s *SimulationSuite) TestACallerThatIsDoneAfterItHasSpokenSaysNoFarewell() {
 	s.script.caller = []string{
 		`{"say": "One pizza please.", "done": false}`,
