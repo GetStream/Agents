@@ -145,8 +145,8 @@ func newGatedSocket(t *testing.T) (*cuttingSocket, func(func())) {
 
 // The track plays a chunk while its publish waits, but not before the cut: a cut 1 s into the
 // wait of a 9.6 s chunk, after a 3 s silence, keeps the 1.4 s of the 10 s that could have been
-// heard, which is 5 of 40 words. The publish returns about 8 s after the cut, so the agent has
-// to count up to the instant it recorded for the cut.
+// heard, which is 5 of 40 words. The loopback twin pins the recorded cut instant, since the
+// socket's DropSpeech wakes this publish at once.
 func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheAudioSocketKeepsOnlyWhatCouldHavePlayed() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge, setCutIn := newGatedSocket(t)
