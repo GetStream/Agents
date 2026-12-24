@@ -118,10 +118,14 @@ const reopenBefore = 2 * time.Minute
 // no retry_after_seconds. It doubles with each failure in a row.
 const renewBackoffFirst = 15 * time.Second
 
-// expiredDrainWait bounds how long a Final waits for a socket past its expires_at to finish
-// speaking what it was sent before then. The server takes no more text on it, and closes it
-// with 3008 once that is spoken.
-const expiredDrainWait = 10 * time.Second
+// defaultExpiryGrace is how long after expires_at the server may go on speaking what it was
+// sent before then, when Begin does not say: it closes with 3008 at most
+// limits.session_ttl_grace_sec later, which the live socket gave as 60 on 2026-12-24.
+const defaultExpiryGrace = 60 * time.Second
+
+// expiryGraceSlack is added to the grace before a socket past it is closed from this side,
+// so a 3008 sent right at its end still arrives first.
+const expiryGraceSlack = 2 * time.Second
 
 // cancelWait is how long a Cancel may go unanswered. The server answers each one with a
 // Cancelled frame, in the order they were sent, and until it does every frame is taken for
@@ -279,7 +283,8 @@ type sessionConfiguration struct {
 // sessionLimits is the part of Begin's limits this package reads. The docs show them under
 // configuration and also name a limits object of Begin, so both are read.
 type sessionLimits struct {
-	TextMaxBufferChars int `json:"text_max_buffer_chars"`
+	TextMaxBufferChars  int `json:"text_max_buffer_chars"`
+	SessionTTLGraceSecs int `json:"session_ttl_grace_sec"`
 }
 
 // utterance is one synthesis, from its first text to its FlushDone.
@@ -353,6 +358,8 @@ type connection struct {
 	// textLimit is the most text the server holds not yet synthesized, as Begin said it, or
 	// zero when Begin did not say.
 	textLimit int
+	// grace is how long after expiresAt the server may still speak what it was sent before.
+	grace time.Duration
 	// readDone closes when the reader of this socket has stopped.
 	readDone chan struct{}
 	// terminated closes when the server has answered Terminate.
@@ -905,9 +912,9 @@ func retryAfter(err error) time.Duration {
 
 // retireIfPastExpiry ends a socket past its expires_at, since the server drops in silence
 // whatever text it is sent after then. What it was sent before is still being spoken, so a
-// busy socket is first given expiredDrainWait to finish and close on its own. Its end is
-// routine either way: what it had not finished settles interrupted, and reopenIfExpired opens
-// the next session. The caller holds speakMu and not requestMu, so an Interrupt is not held
+// busy socket is first given until the grace Begin named runs out to finish and close on its
+// own. Its end is routine either way: what it had not finished settles interrupted, and
+// reopenIfExpired opens the next session. The caller holds speakMu and not requestMu, so an Interrupt is not held
 // up by the wait, and one that drops the utterance ends it.
 func (t *TTS) retireIfPastExpiry(current *utterance) {
 	t.mu.Lock()
@@ -918,7 +925,7 @@ func (t *TTS) retireIfPastExpiry(current *utterance) {
 		return
 	}
 	if busy {
-		timer := time.NewTimer(expiredDrainWait)
+		timer := time.NewTimer(time.Until(target.expiresAt.Add(target.grace + expiryGraceSlack)))
 		select {
 		case <-target.readDone:
 		case <-current.dropped:
@@ -1301,12 +1308,17 @@ func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (
 	if textLimit <= 0 {
 		textLimit = message.Limits.TextMaxBufferChars
 	}
+	grace := time.Duration(max(applied.Limits.SessionTTLGraceSecs, message.Limits.SessionTTLGraceSecs)) * time.Second
+	if grace <= 0 {
+		grace = defaultExpiryGrace
+	}
 	return &connection{
 		conn:       conn,
 		key:        key,
 		expiresAt:  expiresAt,
 		voice:      applied.VoiceID,
 		textLimit:  textLimit,
+		grace:      grace,
 		readDone:   make(chan struct{}),
 		terminated: make(chan struct{}),
 	}, nil

@@ -1168,3 +1168,24 @@ func (s *AssemblyAISocketSuite) TestCloseDuringAReopenSettlesAnAnnouncedUtteranc
 		s.FailNow("the Final never returned")
 	}
 }
+
+func (s *AssemblyAISocketSuite) TestTheGraceAfterExpiryIsTheOneBeginNames() {
+	fake := newFakeTTS(s)
+	var greetings atomic.Int32
+	fake.greeting = func() []byte {
+		if greetings.Add(1) == 1 {
+			return fmt.Appendf(nil, `{"type":"Begin","id":"session","expires_at":%d,"configuration":{`+
+				`"sample_rate":24000,"encoding":"pcm_s16le","voice_id":"aai-montgomery","model":%q,`+
+				`"unknown_params":[]},"limits":{"session_ttl_grace_sec":30}}`, time.Now().Add(time.Hour).Unix(), DefaultModel)
+		}
+		return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+	}
+	named, _ := s.started(fake, Options{})
+	unnamed, _ := s.started(fake, Options{})
+
+	for provider, grace := range map[*TTS]time.Duration{named: 30 * time.Second, unnamed: defaultExpiryGrace} {
+		provider.mu.Lock()
+		s.Equal(grace, provider.current.grace)
+		provider.mu.Unlock()
+	}
+}
