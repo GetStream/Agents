@@ -643,6 +643,10 @@ func (d *deliveries) Send(conversation.FinishedReply) error {
 	return errors.New("deliveries keeps no threads")
 }
 
+func (d *deliveries) Statuses(context.Context, string, []byte) error {
+	return nil
+}
+
 // of is the messages delivered for one provider unit.
 func (d *deliveries) of(unit string) []core.InboundMessage {
 	d.mu.Lock()

@@ -109,6 +109,10 @@ type Request struct {
 	Text                 string
 	SkipEnrich           bool
 	Set                  map[string]any
+	// Query and Body are what the request carried, for a write no other field reads, such as a
+	// mark read or delivered.
+	Query url.Values
+	Body  map[string]any
 }
 
 // Writes reports whether a request changes anything in Stream, rather than reading it: a
@@ -837,6 +841,7 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	asked.SkipEnrich, _ = body["skip_enrich_url"].(bool)
 	asked.Text = writtenText(body)
 	asked.Set, _ = body["set"].(map[string]any)
+	asked.Query, asked.Body = r.URL.Query(), body
 	parts := strings.Split(r.URL.Path, "/")
 	result := map[string]any{}
 	switch {
