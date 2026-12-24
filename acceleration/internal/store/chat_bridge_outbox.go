@@ -22,7 +22,7 @@ const chatBridgeOutboxKeep = chatBridgeDeliveryKeptFor
 // added and could not be removed) would otherwise stop its channel for good.
 const chatBridgeUnreadyFor = time.Minute
 
-// chatBridgeLease is how long a drain holds the event it sends (leased_until). Why: it is longer
+// chatBridgeLease is how long a drain holds the event it sends (lease_until). Why: it is longer
 // than a chatbridge:deliver task may run (5 minutes), so a live drain never loses it, and a router
 // that died in the middle of a send holds its channel back for no longer than this.
 const chatBridgeLease = 6 * time.Minute
@@ -63,7 +63,7 @@ type ChatBridgeEvent struct {
 	// taken as lost (not ready past chatBridgeUnreadyFor), so other tasks' drains do not use up
 	// its tries.
 	Attempts    int       `bun:"attempts,notnull"`
-	LeasedUntil time.Time `bun:"leased_until,nullzero"`
+	LeaseUntil time.Time `bun:"lease_until,nullzero"`
 	ReceivedAt  time.Time `bun:"received_at,nullzero,notnull,default:current_timestamp"`
 	DoneAt      time.Time `bun:"done_at,nullzero"`
 
@@ -116,7 +116,7 @@ func (r *ChatBridgeOutbox) Ready(ctx context.Context, event *ChatBridgeEvent) er
 // Drain hands the channel's events not done to send, one at a time, in the order Chat wrote
 // them, and marks each done once send returns nil. own is the key of the event whose task drains.
 //
-// Each event is leased (leased_until) in a short transaction that only takes the channel's
+// Each event is leased (lease_until) in a short transaction that only takes the channel's
 // advisory lock, checks no event of the channel is leased and leases the head. send runs with no
 // transaction and no connection held, so a drain never needs two connections at once.
 //
@@ -134,14 +134,14 @@ func (r *ChatBridgeOutbox) Drain(ctx context.Context, channelID, own string, sen
 			return again, err
 		}
 		if sendErr := send(ctx, *head); sendErr != nil {
-			_, err := r.store.global.NewUpdate().Model((*ChatBridgeEvent)(nil)).Set("leased_until = NULL").
-				Where("key = ? AND leased_until = ?", head.Key, head.LeasedUntil).Exec(context.WithoutCancel(ctx))
+			_, err := r.store.global.NewUpdate().Model((*ChatBridgeEvent)(nil)).Set("lease_until = NULL").
+				Where("key = ? AND lease_until = ?", head.Key, head.LeaseUntil).Exec(context.WithoutCancel(ctx))
 			return 0, errors.Join(sendErr, err)
 		}
 		// Why: a send that outlived its lease (a stalled router) may have had the event leased and
 		// sent by another drain since; only the lease's own drain ends it.
-		_, err = r.store.global.NewUpdate().Model((*ChatBridgeEvent)(nil)).Set("done_at = now(), request = NULL, leased_until = NULL").
-			Where("key = ? AND leased_until = ?", head.Key, head.LeasedUntil).Exec(context.WithoutCancel(ctx))
+		_, err = r.store.global.NewUpdate().Model((*ChatBridgeEvent)(nil)).Set("done_at = now(), request = NULL, lease_until = NULL").
+			Where("key = ? AND lease_until = ?", head.Key, head.LeaseUntil).Exec(context.WithoutCancel(ctx))
 		if err != nil {
 			return 0, stack.Wrap(fmt.Errorf("store: mark chat bridge event done: %w", err))
 		}
@@ -162,7 +162,7 @@ func (r *ChatBridgeOutbox) lease(ctx context.Context, channelID, own string) (*C
 			return err
 		}
 		var busy bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM chat_bridge_outbox WHERE channel_id = ? AND done_at IS NULL AND leased_until > now())",
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM chat_bridge_outbox WHERE channel_id = ? AND done_at IS NULL AND lease_until > now())",
 			channelID).Scan(&busy); err != nil {
 			return err
 		}
@@ -193,8 +193,8 @@ func (r *ChatBridgeOutbox) lease(ctx context.Context, channelID, own string) (*C
 		}
 		leased = true
 		return tx.NewUpdate().Model((*ChatBridgeEvent)(nil)).
-			Set("leased_until = now() + ?::interval", chatBridgeLease.String()).Set("attempts = attempts + ?", counted).
-			Where("key = ?", head.Key).Returning("attempts, leased_until").Scan(ctx, &head.Attempts, &head.LeasedUntil)
+			Set("lease_until = now() + ?::interval", chatBridgeLease.String()).Set("attempts = attempts + ?", counted).
+			Where("key = ?", head.Key).Returning("attempts, lease_until").Scan(ctx, &head.Attempts, &head.LeaseUntil)
 	})
 	if err != nil {
 		return nil, 0, stack.Wrap(fmt.Errorf("store: lease chat bridge event: %w", err))
