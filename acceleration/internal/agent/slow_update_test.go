@@ -177,7 +177,7 @@ func (s *AgentSuite) TestALineThatArrivesAfterItsRequestWasCancelledIsNotSaid() 
 	})
 }
 
-func (s *AgentSuite) TestAFinishThatRunsOutOfTimeCancelsTheUpdateAndTheCallerHearsTheNext() {
+func (s *AgentSuite) TestAFinishThatRunsOutOfTimeCancelsTheUpdateAndTheCallerStillHearsTwo() {
 	s.onFakeClock(func() {
 		s.waitsForTheParcel([]string{willLook}, time.Minute)
 		written := s.holdsLines()
@@ -188,8 +188,8 @@ func (s *AgentSuite) TestAFinishThatRunsOutOfTimeCancelsTheUpdateAndTheCallerHea
 		s.ErrorIs(s.agent.Finish(finishing), context.DeadlineExceeded)
 
 		close(written)
-		time.Sleep(6 * time.Second)
-		s.Equal([]string{willLook, "Looking further."}, s.heard())
+		time.Sleep(20 * time.Second)
+		s.Equal([]string{willLook, "Looking further.", "Nearly there."}, s.heard())
 	})
 }
 
