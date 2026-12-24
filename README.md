@@ -223,6 +223,39 @@ custom connector. See the [connectors docs](https://getstream.io/agents/docs/con
 * Commerce: Shopify, Instacart
 * Analytics: BigQuery, Metabase
 
+## Floor control
+
+On hosted Stream Agents, cascading voice agents (STT → LLM → TTS) use `stream/chorus-asr` by
+default — no setup needed. It listens to raw audio beside your STT, LLM, and TTS to wait
+through mid-sentence pauses and dictation, ignore backchannels and coughs (brief pause and
+resume), and stop or shorten replies on real barge-ins.
+
+```yaml
+# agent.yaml — optional: tune patience or opt out
+floor_control:
+  model: stream/chorus-asr
+  max_wait_ms: 1400   # p90 wait budget, not a fixed silence timer
+# floor_control: {model: flow-controller}
+```
+
+Top 3 on LiveKit's `eot-bench` English set (`general`, 400 turns; lower is better):
+
+| Model | Cut-offs @ 300 ms | Cut-offs @ 600 ms | Wait @ 5% cut-offs | Wait @ 10% cut-offs |
+| --- | ---: | ---: | ---: | ---: |
+| **Stream `chorus-asr` (`v62-final`)** | **7.66%** | **3.83%** | **452 ms** | 258 ms |
+| LiveKit Turn Detector `v1.1` | 7.8% | 4.1% | 462 ms | **250 ms** |
+| p99lab `turn-1` | 10.6% | 4.5% | 553 ms | 321 ms |
+
+*Note:* `chorus-asr` is scored once at 0.2 s on audio alone (`general` only, not v1.1's newer
+`short_turns`/`accented` sets); LiveKit `v1.1` and `p99lab turn-1` are from the published
+[`livekit/eot-bench` report](https://github.com/livekit/eot-bench/blob/main/output/livekit__eot-bench-data__validation__min_silence_100ms/en/comparison/report.md#general)
+(policy sweep, and `v1.1` also reads the agent's last message).
+
+Also on `v62-final`: **94.60%** accuracy on 23-language Smart Turn (31,527 clips) and **93.95%**
+barge-in recall / **3.32%** FPR on TurnBench (public Dev). See the
+[floor control guide](docs/floor-control.md) for `max_wait_ms` operating points, full results,
+caveats, and [34 call scenarios](performance_benchmark/scenarios/README.md).
+
 ## Benchmarks
 
 The open-source [agents-benchmark](https://github.com/GetStream/agents-benchmark) repo tracks voice
