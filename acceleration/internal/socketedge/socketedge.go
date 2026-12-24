@@ -152,8 +152,7 @@ func (e *Edge) Audio() <-chan agent.InboundAudio { return e.inbound }
 func (e *Edge) PublishAudio(pcm audio.PcmData) error { return e.PublishAudioGated(pcm, nil, nil) }
 
 // PublishAudioGated is PublishAudio that drops the chunk when abandoned reports true under the
-// queue lock, satisfying agent.GatedPlayout. The caller can cut in while a chunk is on its way
-// here, and the chunk must not be sent after the cut. The socket reports no marks.
+// queue lock, so a chunk on its way here when the caller cut in is never sent.
 func (e *Edge) PublishAudioGated(pcm audio.PcmData, _ agent.PlayoutMarks, abandoned func() bool) error {
 	samples := audio.Resample(pcm, e.rate, 1).Samples
 	ahead := e.rate * int(playoutAhead/time.Millisecond) / 1000
