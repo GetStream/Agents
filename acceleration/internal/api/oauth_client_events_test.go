@@ -172,6 +172,21 @@ func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsi
 	s.refusedAsUnsigned("slack_bot/" + record.EventsID)
 }
 
+// The event is signed with the record's own secret in the shape the URL's connector checks, so
+// only the record's connector decides the answer.
+func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedEvenWhenItsOwnSecretSignedTheEvent() {
+	secret := s.secret()
+	record := s.withEventsID("whatsapp", metaAppID(), secret)
+	target := s.everyEvent("slack_bot")
+
+	status, body, _ := s.post(providerAppEventsPath+"slack_bot/"+record.EventsID,
+		s.signedWith(s.slackReaction(record.ProviderAppID), time.Now(), secret))
+
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(unverifiedRefusal.body, withoutDuration([]byte(body)))
+	s.Never(func() bool { return len(target.requests()) > 0 }, dropped, 20*time.Millisecond)
+}
+
 func (s *OAuthClientEventsSuite) TestARecordWithoutASigningSecretIsRefusedAsUnsigned() {
 	record := &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
@@ -337,6 +352,12 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithA
 	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
 	s.notAnswered(s.handshake("whatsapp/"+record.ProviderAppID, record.ProviderAppID))
+}
+
+func (s *OAuthClientEventsSuite) TestAHandshakeOnAnEventsIDOfAnotherConnectorIsNotAnswered() {
+	record := s.withEventsID("slack_bot", slackAppID(), s.secret())
+
+	s.notAnswered(s.handshake("whatsapp/"+record.EventsID, record.ProviderAppID))
 }
 
 // methodNotAllowedBody is the body of the 405 that a GET to an events route answers when the
