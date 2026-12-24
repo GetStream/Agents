@@ -172,6 +172,35 @@ type ApprovedTool struct {
 	Taken    *PinnedDefinition `json:"taken,omitempty"`
 }
 
+// maxAuditedToolText is the most text, in bytes, that a tool_edit_taken audit row keeps of one
+// version of one tool: its description and the JSON of its input schema. The audit is never
+// pruned and a server chooses its tools' text, so an edit above the cap keeps its digests alone.
+// Real descriptions are a few hundred bytes.
+const maxAuditedToolText = 64 << 10
+
+// keepTextWithinTheAuditCap leaves the old and the new text out of tool when either version is
+// longer than maxAuditedToolText, since an old text with no new one shows nothing of the edit.
+func keepTextWithinTheAuditCap(tool *ApprovedTool) error {
+	for _, version := range []*PinnedDefinition{tool.Previous, tool.Taken} {
+		if version == nil {
+			continue
+		}
+		size := len(version.Description)
+		if version.InputSchema != nil {
+			schema, err := json.Marshal(version.InputSchema)
+			if err != nil {
+				return err
+			}
+			size += len(schema)
+		}
+		if size > maxAuditedToolText {
+			tool.Previous, tool.Taken = nil, nil
+			return nil
+		}
+	}
+	return nil
+}
+
 // reapprovePins writes every pin of a re-approval in one statement, in the order given, which
 // is the order its row locks are taken in. A tool with a previous digest is moved only from that
 // digest under this grant; one with none replaces only a pin of an earlier grant, as Pin does.
@@ -236,6 +265,9 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 		}
 		if action == AuditToolEditTaken {
 			ordered[i].Taken = &pinned
+			if err := keepTextWithinTheAuditCap(&ordered[i]); err != nil {
+				return stack.Wrap(err)
+			}
 		}
 		names[i], digests[i], previous[i], definitions[i] = tool.Name, tool.SchemaDigest, tool.PreviousSchemaDigest, string(definition)
 	}

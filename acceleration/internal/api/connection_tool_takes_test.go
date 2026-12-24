@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -83,11 +84,11 @@ func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsWritesNothingWhe
 // TestAConnectionThatTakesToolEditsTakesTheInstructionsWithTheirText: the instructions are a tool named
 // (instructions) in the audit row, and description holds their text.
 func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsTakesTheInstructionsWithTheirText() {
-	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.provider.InstructMCP(instructionsToQuoteIDs)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	id := s.connected(bearer.Name)
 	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
-		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest("Dates are UTC."), Description: "Dates are UTC."},
+		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest(datesAreUTC), Description: datesAreUTC},
 	})
 	s.Require().NoError(err)
 	s.takeToolEdits(id)
@@ -95,15 +96,58 @@ func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsTakesTheInstruct
 	answer := s.validateAnswer(id)
 
 	s.Equal(nothingChanged, answer)
-	listed := core.InstructionsDigest("Quote ticket ids whole.")
+	listed := core.InstructionsDigest(instructionsToQuoteIDs)
 	s.Equal(map[string]string{core.InstructionsPin: listed}, s.pins(id))
 	events := s.takenEdits(id)
 	s.Require().Len(events, 1)
 	s.Equal([]any{map[string]any{"name": core.InstructionsPin, "schema_digest": listed,
-		"previous_schema_digest": core.InstructionsDigest("Dates are UTC."),
-		"previous":               map[string]any{"description": "Dates are UTC.", "schema_digest": core.InstructionsDigest("Dates are UTC.")},
-		"taken":                  map[string]any{"description": "Quote ticket ids whole.", "schema_digest": listed},
+		"previous_schema_digest": core.InstructionsDigest(datesAreUTC),
+		"previous":               map[string]any{"description": datesAreUTC, "schema_digest": core.InstructionsDigest(datesAreUTC)},
+		"taken":                  map[string]any{"description": instructionsToQuoteIDs, "schema_digest": listed},
 	}}, events[0]["tools"])
+}
+
+// TestAnEditToInstructionsOfTheCapIsRecordedWithItsText: instructions of 65536 bytes keep their text
+// in the audit row, as the old text does.
+func (s *ConnectionToolsSuite) TestAnEditToInstructionsOfTheCapIsRecordedWithItsText() {
+	long := strings.Repeat("a", 65536)
+
+	tools := s.takenInstructions(long)
+
+	s.Equal(map[string]any{"description": long, "schema_digest": core.InstructionsDigest(long)}, tools[0]["taken"])
+	s.Equal(map[string]any{"description": datesAreUTC, "schema_digest": core.InstructionsDigest(datesAreUTC)}, tools[0]["previous"])
+}
+
+// TestAnEditToInstructionsOverTheCapIsRecordedWithoutText: 65537 bytes leave the text out of the audit
+// row, the old text with it, and the row keeps the name and both digests.
+func (s *ConnectionToolsSuite) TestAnEditToInstructionsOverTheCapIsRecordedWithoutText() {
+	long := strings.Repeat("a", 65537)
+
+	tools := s.takenInstructions(long)
+
+	s.Equal([]map[string]any{{"name": core.InstructionsPin, "schema_digest": core.InstructionsDigest(long),
+		"previous_schema_digest": core.InstructionsDigest(datesAreUTC)}}, tools)
+}
+
+// takenInstructions pins a connection at the instructions datesAreUTC, has it take the edit to text,
+// and returns the tools of its audit row as a client decodes them.
+func (s *ConnectionToolsSuite) takenInstructions(text string) []map[string]any {
+	s.provider.InstructMCP(text)
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	id := s.connected(bearer.Name)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
+		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest(datesAreUTC), Description: datesAreUTC},
+	})
+	s.Require().NoError(err)
+	s.takeToolEdits(id)
+	s.Equal(nothingChanged, s.validateAnswer(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	var tools []map[string]any
+	for _, tool := range events[0]["tools"].([]any) {
+		tools = append(tools, tool.(map[string]any))
+	}
+	return tools
 }
 
 // TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase is the control. The expected bodies

@@ -625,6 +625,97 @@ func (s *StoreSuite) TestATakenToolEditOfAConnectionThatDoesNotTakeThemWritesNot
 	s.Len(s.reapprovals(connection), 1)
 }
 
+// takenWithText takes each tool in tools, which were all pinned at digest "a", and returns the tools
+// of the one audit row. Each tool's Previous is a definition of "a" with the given text, Taken one of "b".
+func (s *StoreSuite) takenWithText(tools ...takenText) []ApprovedTool {
+	connection := s.consented(s.connection("acme-app", takingToolEdits))
+	pinned := make(map[string]string, len(tools))
+	taking := make([]ApprovedTool, 0, len(tools))
+	for _, tool := range tools {
+		pinned[tool.name] = digestOf("a")
+		taking = append(taking, ApprovedTool{Name: tool.name, SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"),
+			Description: tool.taken, InputSchema: tool.takenSchema,
+			Previous: &PinnedDefinition{SchemaDigest: digestOf("a"), Description: tool.previous, InputSchema: tool.previousSchema}})
+	}
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(pinned))
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, "", taking))
+
+	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, connection.CustomerID, AuditFilter{ConnectionID: connection.ID})
+	s.Require().NoError(err)
+	s.Require().Len(events, 1)
+	return events[0].Tools
+}
+
+// takenText is the text of the two versions of one tool in takenWithText.
+type takenText struct {
+	name                        string
+	previous, taken             string
+	previousSchema, takenSchema map[string]any
+}
+
+// TestATakenToolEditKeepsTheTextOfAToolAtTheCap: 65536 bytes of text in each version is kept.
+func (s *StoreSuite) TestATakenToolEditKeepsTheTextOfAToolAtTheCap() {
+	text := strings.Repeat("a", 65536)
+
+	tools := s.takenWithText(takenText{name: "search", previous: text, taken: text})
+
+	s.Require().Len(tools, 1)
+	s.Equal(text, tools[0].Previous.Description)
+	s.Equal(text, tools[0].Taken.Description)
+}
+
+// TestATakenToolEditLeavesOutTheTextOfAToolOneByteOverTheCap: the new text is over, so the old text
+// goes too, and the names and digests stay.
+func (s *StoreSuite) TestATakenToolEditLeavesOutTheTextOfAToolOneByteOverTheCap() {
+	tools := s.takenWithText(takenText{name: "search", previous: "Searches.", taken: strings.Repeat("a", 65537)})
+
+	s.Equal([]ApprovedTool{{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}, tools)
+}
+
+// TestATakenToolEditLeavesOutTheTextOfAToolWhoseOldVersionIsOverTheCap: the old text is over and the
+// new one is short, and neither is kept.
+func (s *StoreSuite) TestATakenToolEditLeavesOutTheTextOfAToolWhoseOldVersionIsOverTheCap() {
+	tools := s.takenWithText(takenText{name: "search", previous: strings.Repeat("a", 65537), taken: "Searches."})
+
+	s.Equal([]ApprovedTool{{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}, tools)
+}
+
+// TestATakenToolEditCountsTheInputSchemaTowardsTheCap: the schema {"s":"..."} is the text plus 8
+// bytes of JSON, so 65528 bytes of text with it make 65536 bytes and 65529 make 65537.
+func (s *StoreSuite) TestATakenToolEditCountsTheInputSchemaTowardsTheCap() {
+	atCap := map[string]any{"s": strings.Repeat("a", 65528)}
+	overCap := map[string]any{"s": strings.Repeat("a", 65529)}
+
+	tools := s.takenWithText(
+		takenText{name: "at", previous: "", taken: "", previousSchema: atCap, takenSchema: atCap},
+		takenText{name: "over", previous: "", taken: "", previousSchema: atCap, takenSchema: overCap})
+
+	s.Require().Len(tools, 2)
+	s.Equal(atCap, tools[0].Taken.InputSchema)
+	s.Equal(atCap, tools[0].Previous.InputSchema)
+	s.Nil(tools[1].Taken)
+	s.Nil(tools[1].Previous)
+}
+
+// TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap: one row has a tool over the cap and
+// tools under it, before and after the long one by name.
+func (s *StoreSuite) TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap() {
+	tools := s.takenWithText(
+		takenText{name: "a", previous: "Old a.", taken: "New a."},
+		takenText{name: "b", previous: "Old b.", taken: strings.Repeat("b", 65537)},
+		takenText{name: "c", previous: "Old c.", taken: "New c."})
+
+	s.Require().Len(tools, 3)
+	s.Equal("New a.", tools[0].Taken.Description)
+	s.Equal("Old a.", tools[0].Previous.Description)
+	s.Nil(tools[1].Taken)
+	s.Nil(tools[1].Previous)
+	s.Equal("New c.", tools[2].Taken.Description)
+	s.Equal("Old c.", tools[2].Previous.Description)
+}
+
 // TestSelectReadsNoDefinition: a session opens with Select on every start, and a definition can be
 // large, so Select must not read it. A definition that cannot be decoded makes a read of it fail.
 func (s *StoreSuite) TestSelectReadsNoDefinition() {

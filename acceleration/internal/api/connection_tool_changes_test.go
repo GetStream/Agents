@@ -22,6 +22,9 @@ const baseToolsDigest = "32500f3fae086f0dc7a845b2474495444f39ba84bb098425255d470
 // instructionsToQuoteIDs is what the fake server says in its instructions in these tests.
 const instructionsToQuoteIDs = "Quote ticket ids whole."
 
+// datesAreUTC is the instructions that a connection is pinned at in these tests, before the fake changes them.
+const datesAreUTC = "Dates are UTC."
+
 // The digests that echo and fail are pinned at in these tests.
 const (
 	pinnedEchoDigest = "pinned-echo"
@@ -103,14 +106,14 @@ func (s *ConnectionToolsSuite) TestAValidateShowsThePinnedAndTheListedInstructio
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	id := s.connected(bearer.Name)
 	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
-		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest("Dates are UTC."), Description: "Dates are UTC."},
+		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest(datesAreUTC), Description: datesAreUTC},
 	})
 	s.Require().NoError(err)
 
 	answer := s.validateAnswer(id)
 
 	s.Equal(map[string]any{
-		"pinned": map[string]any{"text": "Dates are UTC.", "digest": core.InstructionsDigest("Dates are UTC.")},
+		"pinned": map[string]any{"text": datesAreUTC, "digest": core.InstructionsDigest(datesAreUTC)},
 		"listed": map[string]any{"text": instructionsToQuoteIDs, "digest": core.InstructionsDigest(instructionsToQuoteIDs)}},
 		answer["instructions_change"])
 	s.NotContains(answer, "tool_changes")

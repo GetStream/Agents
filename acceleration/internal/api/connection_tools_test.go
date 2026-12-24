@@ -511,7 +511,7 @@ func (s *ConnectionToolsSuite) TestInstructionsPinnedAsTheServerSaysThemNowAreNo
 	s.pin(id, map[string]string{core.InstructionsPin: tools.Instructions.Digest})
 
 	s.Equal(validationConnected, string(s.validate(id).Status))
-	s.provider.InstructMCP("Dates are UTC.")
+	s.provider.InstructMCP(datesAreUTC)
 	changed := s.validate(id)
 	s.Equal(validationNeedsReapproval, string(changed.Status))
 	s.Equal([]string{core.InstructionsPin}, changed.ChangedTools)
