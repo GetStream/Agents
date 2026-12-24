@@ -365,7 +365,21 @@ func (s *StoreSuite) TestAProviderAppPutWithNoClientAndNoSigningSecretKeepsTheSt
 		CustomerID: "acme-app", ConnectorID: "acme_other", Registration: core.ClientCustomer, ProviderAppID: "line-" + newID()})
 	s.ErrorIs(err, ErrOAuthClientRegistration)
 	s.NotErrorIs(err, ErrSigningSecretKept)
-	_ = other
+	s.Equal(core.ClientOperator, other.Registration)
+
+	// The guard is the customer's: a provider app put of another registration replaces the secret.
+	for _, registration := range []core.ClientRegistrationMethod{core.ClientOperator, core.ClientManaged} {
+		connector := "acme_" + string(registration)
+		held := s.oauthClient("acme-app", connector, func(c *ConnectorOAuthClient) {
+			c.Registration = registration
+			c.ClientID, c.AuthMethod, c.SecretSealed, c.KEKVersion = "", "", nil, 0
+			c.ProviderAppID = "line-" + newID()
+			c.SigningSecretSealed, c.SigningKEKVersion = []byte("signing"), 1
+		})
+		_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{CustomerID: "acme-app", ConnectorID: connector,
+			Registration: registration, ProviderAppID: held.ProviderAppID})
+		s.NoError(err, registration)
+	}
 
 	withClient := alone()
 	withClient.ClientID = "the-apps-client"
