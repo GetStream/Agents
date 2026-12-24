@@ -1290,3 +1290,22 @@ func (s *CadenceSuite) TestHoldUpdatesFloorAfterTranscriberRenumbering() {
 	s.Equal(int64(1), ready.Utterance)
 	s.False(ready.Floor, "Hold must clear ready.Floor when an external transcriber replaced the utterance")
 }
+
+func TestWhatIsAnotherReadingOfTheSameWords(t *testing.T) {
+	for _, c := range []struct {
+		text, said string
+		again      bool
+	}{
+		{"I'm in a meeting", "I am in a meeting", true},
+		{"I am in a meeting", "I'm in a meeting", true},
+		{"No, I said no", "No", false},
+		{"I'm in a meeting call me later", "I am in a meeting", false},
+		{"Hello", "...", false},
+		{"いま会議中です", "今は会議中です", true},
+		{"いま会議中です。でも同僚が電話に出ます", "今は会議中です", false},
+	} {
+		if got := readAgain(c.text, c.said); got != c.again {
+			t.Errorf("readAgain(%q, %q) = %v, want %v", c.text, c.said, got, c.again)
+		}
+	}
+}

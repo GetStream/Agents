@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -138,6 +139,9 @@ type cadenceSpeaker struct {
 	committedUtterance  int64
 	committedAt         time.Time
 	committedGeneration int64
+	// setAside is the committedGeneration of words that Put let go of. The next words that the agent acts on have
+	// another one, so it then stops matching.
+	setAside int64
 	// repeats is what the words being gathered open with that the agent already acted on,
 	// when the transcriber restated it on the way to more.
 	repeats string
@@ -626,13 +630,18 @@ func (c *cadence) Unsettled() []candidate {
 }
 
 // Put returns the words that nobody has ruled on yet of everybody who is not in known, without waiting for them to
-// hold still.
+// hold still. Another reading of the last words of these people is then not new speech (restating).
 func (c *cadence) Put(known map[string]struct{}) []candidate {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var put []candidate
 	for id, current := range c.speakers {
-		if _, skip := known[id]; !skip && current.text != "" {
+		if _, skip := known[id]; skip {
+			continue
+		}
+		current.setAside = current.committedGeneration
+		if current.text != "" {
+			current.setAside = current.generation
 			put = append(put, c.putLocked(current))
 		}
 	}
@@ -821,6 +830,9 @@ func (c *cadence) restating(current *cadenceSpeaker, transcript stt.Transcript, 
 		if transcript.Utterance != current.committedUtterance {
 			return false
 		}
+		if current.setAside == current.committedGeneration {
+			return readAgain(text, current.committed)
+		}
 		if growsTranscript(current.committed, text) {
 			return false
 		}
@@ -856,6 +868,18 @@ func ownWords(text, carried string) string {
 	}
 	// As said, not as compared.
 	return strings.Join(strings.Fields(words(text))[len(before):], " ")
+}
+
+// readAgain reports whether text is another reading of the words in said, with nothing new after them. Another reading
+// can have more words ("I am" for "I'm"), but then it ends with the same word. Japanese has no spaces, so a sentence is
+// one word there, and only its length can show that it has more.
+func readAgain(text, said string) bool {
+	now, before := wordList(text), wordList(said)
+	if len(now) == 1 && len(before) == 1 {
+		return utf8.RuneCountInString(now[0]) <= utf8.RuneCountInString(before[0])
+	}
+	return !saysMore(text, said) ||
+		len(before) > 0 && !opensWith(text, said) && endsWith(text, before[len(before)-1])
 }
 
 // spokenTokens finds the words of a transcript as written, with their punctuation.

@@ -778,3 +778,117 @@ func (s *AgentSuite) TestACallerFirstHeardAfterTheDialCanRefuse() {
 		s.False(s.isOpen("call-9"), "a later yes to something else can run the tool")
 	})
 }
+
+// refuseInOneSentence has both people refuse the i-th transfer in their utterance 7, and the agent stay.
+func (s *AgentSuite) refuseInOneSentence(i int, refusal string) {
+	turnID := s.introducesTo(i)
+	s.refusesWhen(0, refusal)
+	s.speak(secondHuman)
+	time.Sleep(time.Second)
+	s.utters(personOfTransfer(i), 7, stt.ModeReplacement, refusal)
+	s.utters(secondHuman, 7, stt.ModeReplacement, refusal)
+	time.Sleep(500 * time.Millisecond)
+	s.silencesVoice(false)
+	s.finishesSaying(turnID)
+	time.Sleep(300 * time.Millisecond)
+}
+
+// sentAs is how a transcriber sends words after the agent has decided: as a text that is not final and holds still, as
+// one that the final follows, or as the final alone.
+var sentAs = [][]stt.Mode{{stt.ModeReplacement}, {stt.ModeReplacement, stt.ModeFinal}, {stt.ModeFinal}}
+
+func (s *AgentSuite) uttersIn(participant stt.Participant, utterance int64, modes []stt.Mode, text string) {
+	for _, mode := range modes {
+		s.utters(participant, utterance, mode, text)
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// The model asks for a transfer in every reply, so a second phone rings if the text counts as new speech.
+func (s *AgentSuite) TestAnotherReadingOfARefusalIsNotNewSpeech() {
+	for _, text := range []string{"I'm in a meeting", "I am in the meeting", inAMeeting, "I am in", "Yes I am in a meeting"} {
+		for _, modes := range sentAs {
+			for _, late := range []bool{false, true} {
+				s.Run(fmt.Sprint(text, modes, late), func() {
+					s.onFakeClock(func() {
+						s.keepsTransferring()
+						time.Sleep(3 * time.Second)
+						release := s.holdsRulings()
+						if !late {
+							release()
+						}
+						s.refuseInOneSentence(0, inAMeeting)
+						s.uttersIn(personOfTransfer(0), 7, modes, text)
+						s.uttersIn(secondHuman, 7, modes, text)
+						if late {
+							release()
+						}
+						time.Sleep(20 * time.Second)
+
+						s.Len(s.line.attempted(), 1, "a phone rang before anybody had spoken")
+						s.False(s.inHistory(text))
+						s.True(s.wasHeard(inAMeeting))
+					})
+				})
+			}
+		}
+	}
+}
+
+// The person goes on in the same sentence, whose start the transcriber corrects, or says the same words once more.
+func (s *AgentSuite) TestWhatAPersonAddsToARefusalIsAnswered() {
+	for _, row := range []struct {
+		refusal, adds string
+		utterance     int64
+	}{
+		{inAMeeting, "I'm in a meeting. But my colleague can take it", 7},
+		{"今は会議中です", "いま会議中です。でも同僚が電話に出ます", 7},
+		{inAMeeting, inAMeeting, 8},
+	} {
+		for _, modes := range sentAs {
+			for _, person := range []stt.Participant{personOfTransfer(0), secondHuman} {
+				s.Run(fmt.Sprint(row, modes, person.ID), func() {
+					s.onFakeClock(func() {
+						s.keepsTransferring()
+						time.Sleep(3 * time.Second)
+						s.refuseInOneSentence(0, row.refusal)
+
+						s.uttersIn(person, row.utterance, modes, row.adds)
+						time.Sleep(3 * time.Second)
+
+						s.True(s.wasHeard(row.adds), "the transcript lost what the person said")
+						s.True(s.inHistory(row.adds), "the model did not get the whole sentence")
+						s.Len(s.line.attempted(), 2, "somebody spoke, and no phone rang")
+					})
+				})
+			}
+		}
+	}
+}
+
+// A corrected text that is not final counts as new speech in every other case, as in a call without a transfer.
+func (s *AgentSuite) TestOnlyWordsSetAsideAfterARefusalMayBeReadAgain() {
+	s.onFakeClock(func() {
+		s.keepsTransferring()
+		time.Sleep(3 * time.Second)
+		s.utters(alice, 3, stt.ModeReplacement, "I want to pay")
+		time.Sleep(3 * time.Second)
+		s.refuseInOneSentence(0, inAMeeting)
+		s.utters(alice, 3, stt.ModeReplacement, "I'd like to pay")
+		time.Sleep(3 * time.Second)
+		s.True(s.inHistory("I'd like to pay"), "the words of the caller")
+
+		s.refuseInOneSentence(1, inAMeeting)
+		s.utters(personOfTransfer(0), 7, stt.ModeReplacement, "I'm in a meeting")
+		s.utters(personOfTransfer(1), 7, stt.ModeReplacement, "I'm in a meeting")
+		time.Sleep(3 * time.Second)
+		s.False(s.inHistory("I'm in a meeting"), "a refusal of either transfer")
+		s.Len(s.line.attempted(), 2)
+
+		s.utters(personOfTransfer(1), 8, stt.ModeReplacement, "what does she want")
+		time.Sleep(3 * time.Second)
+		s.utters(personOfTransfer(1), 8, stt.ModeReplacement, "what did she want")
+		time.Sleep(3 * time.Second)
+		s.True(s.inHistory("what did she want"), "words that the agent answered after the refusal")
+	})
+}
