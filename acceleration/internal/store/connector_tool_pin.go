@@ -325,7 +325,7 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 		_, err = tx.NewInsert().Model(&event).Exec(ctx)
 		return err
 	})
-	if errors.Is(err, ErrConnectorToolPinMoved) || errors.Is(err, ErrNoConnectorConnection) || errors.Is(err, ErrToolEditsNotTaken) {
+	if errors.Is(err, ErrConnectorToolPinMoved) || errors.Is(err, ErrNoConnectorConnection) {
 		return stack.Wrap(err)
 	}
 	if err != nil {
