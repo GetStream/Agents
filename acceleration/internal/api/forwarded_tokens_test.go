@@ -313,6 +313,13 @@ func (s *ForwardedTokensSuite) refusedTokenLines() []string {
 	return lines
 }
 
+// onlyRefusedTokenLine is the one line the router logged about a refused hook token.
+func (s *ForwardedTokensSuite) onlyRefusedTokenLine() string {
+	lines := s.refusedTokenLines()
+	s.Require().Len(lines, 1, "not logged once: %v", lines)
+	return lines[0]
+}
+
 func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedOnceAMinuteWithItsKeyId() {
 	router := s.router(auth.Proxy)
 
@@ -412,9 +419,7 @@ func (s *ForwardedTokensSuite) TestARefusedHookTokenLineNamesTheRequest() {
 
 	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
 
-	lines := s.refusedTokenLines()
-	s.Require().Len(lines, 1)
-	s.Contains(lines[0], "request_id=hook-request-7")
+	s.Contains(s.onlyRefusedTokenLine(), "request_id=hook-request-7")
 }
 
 func (s *ForwardedTokensSuite) TestAHookTokenWhoseAppIsNotANumberIsLogged() {
@@ -425,10 +430,7 @@ func (s *ForwardedTokensSuite) TestAHookTokenWhoseAppIsNotANumberIsLogged() {
 		s.bearer(suiteProxyKeyID, suiteProxySigningKey, claims))
 
 	s.Equal(http.StatusUnauthorized, status)
-	lines := s.refusedTokenLines()
-	if s.Len(lines, 1, "not logged once: %v", lines) {
-		s.Contains(lines[0], "kid="+suiteProxyKeyID+" ")
-	}
+	s.Contains(s.onlyRefusedTokenLine(), "kid="+suiteProxyKeyID+" ")
 }
 
 func (s *ForwardedTokensSuite) TestAHookTokenForAnotherAppThanThePathIsLogged() {
@@ -438,10 +440,7 @@ func (s *ForwardedTokensSuite) TestAHookTokenForAnotherAppThanThePathIsLogged() 
 	status := s.sendHook(claims)
 
 	s.Equal(http.StatusUnauthorized, status)
-	lines := s.refusedTokenLines()
-	if s.Len(lines, 1, "not logged once: %v", lines) {
-		s.Contains(lines[0], "route=/v1/chat/hooks/stream/{app}")
-	}
+	s.Contains(s.onlyRefusedTokenLine(), "route=/v1/chat/hooks/stream/{app}")
 }
 
 func (s *ForwardedTokensSuite) TestAHookTokenForTheDeploymentsOwnAppIsNotLogged() {
