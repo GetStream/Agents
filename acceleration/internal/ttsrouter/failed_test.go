@@ -376,8 +376,8 @@ func (v *billedVoice) ends(provider *takingTTS, complete tts.SynthesisComplete) 
 	v.heard()
 }
 
-// heldFor checks that nothing is held for text that has no row. The session lets go of the rest just after
-// its last event.
+// heldFor checks that no reservation is left for text that has no row. It waits, since the session releases
+// those reservations just after it sends its last event.
 func (v *billedVoice) heldFor(rows []store.Request) {
 	v.suite.Eventually(func() bool {
 		held := v.gate.held()
@@ -448,8 +448,8 @@ func (s *TTSRouterSuite) TestAVoiceThatTakesWholeSentencesIsChargedForAllOfOne()
 	s.charged(rows[0], "u1", "", 8)
 }
 
-// The voice refuses "bye". The sentence then fails while the session is reserving the cost of
-// "hello" again.
+// The voice refuses "bye". The sentence of "hello" then fails while the session is reserving its cost
+// again.
 func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldIsPutBack() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)

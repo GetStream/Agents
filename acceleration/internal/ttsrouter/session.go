@@ -388,7 +388,7 @@ func (s *Session) letUnpaidGo() {
 }
 
 // take removes the unpaid sentences of id and returns them with their total number of characters. The caller
-// holds mu. It releases their reservations after a row has charged for them.
+// must hold mu. The caller releases their reservations after a row has charged for them.
 func (s *Session) take(id string) ([]*pending, int64) {
 	var characters int64
 	sentences := s.unpaid[id]
@@ -781,7 +781,8 @@ type settled struct {
 	unpaid int64
 	// paid is the sentences of that text.
 	paid []*pending
-	// counted is set when an earlier row charged for all the text of this utterance.
+	// counted is set when this utterance has no text of its own: an earlier row charged for its text, or the
+	// text is unpaid.
 	counted bool
 	// sent is false for an utterance that never went through Synthesize here, whose
 	// characters only the adapter counted.
@@ -835,7 +836,8 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 	}
 	// The caller does not pay when the provider failed and nobody heard a word. The voice may still say the
 	// text later, so the session remembers it as unpaid. The text is charged now if the sound of its id may
-	// have been this text, if a streaming voice is still being given some of it, or if too much is unpaid.
+	// have been this text. It is also charged now if a streaming voice is still being given some of it, or if
+	// finishedKept sentences are already unpaid.
 	silent := typed.Failure != nil && typed.AudioDurationMs == 0
 	done.free = silent && !oldest.heard && (oldest.taking == 0 || !streaming) && s.owing < finishedKept
 	if typed.AudioDurationMs > 0 {
@@ -853,7 +855,7 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 	s.finished[id] = struct{}{}
 	s.finishedOrder = append(slices.DeleteFunc(s.finishedOrder, func(kept string) bool { return kept == id }), id)
 	if len(s.finishedOrder) > finishedKept {
-		// The id that just settled is kept, and so is an id that the voice is still speaking under, since late
+		// The id that just settled is kept. An id that the voice is still speaking under is also kept, since late
 		// text of it is still to come.
 		for i, old := range s.finishedOrder[:len(s.finishedOrder)-1] {
 			if s.inFlight[old] == nil {

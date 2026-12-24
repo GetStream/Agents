@@ -529,7 +529,7 @@ func (s *TTSRouterSuite) TestAWholeSentenceThatFailsUnderAUsedIDIsNotCharged() {
 	s.Equal([]string{"u1 5", "u1 0", "u1 0"}, voice.charges())
 }
 
-// Its request can fail before Synthesize returns.
+// The request of a whole sentence can fail before Synthesize returns.
 func (s *TTSRouterSuite) TestAWholeSentenceThatFailsAsItIsHandedOverIsNotCharged() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	provider.perSentence = true
@@ -582,7 +582,7 @@ func (s *TTSRouterSuite) TestATextThatS2ProSaysAfterAnotherErrorForItsIDIsCharge
 	s.hearsATextAfterAnotherError(s2proVendor)
 }
 
-// The failure is about "hello" only. The voice still says "bye", which was sent under the same new id.
+// The failure is about "hello" only. The voice still says "bye", which was also sent as "u1".
 func (s *TTSRouterSuite) hearsTheSecondTextAfterTheFirstIsRefused(vendor vendor) {
 	call := s.lateCall(vendor, new(lateVoice))
 	call.say("u1", "bye")
@@ -654,8 +654,8 @@ func (s *TTSRouterSuite) TestALateTextIsChargedWhenHeardWhileManyOtherIDsAreOpen
 	s.Equal([]string{"u1 0", "u1 12"}, voice.charges())
 }
 
-// replies sends "one", "three" and "seventh" as "u1", each after the voice ended the one before. The voice
-// ends a text that is in failed with no audio.
+// replies sends "one", "three" and "seventh" as "u1", each after the voice ended the one before. The
+// failed argument lists the texts that the voice fails with no audio.
 func (s *TTSRouterSuite) replies(failed ...string) []string {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -960,8 +960,8 @@ func (s *TTSRouterSuite) TestASentenceAfterOneWhoseEndTheVoiceRefusedIsChargedFo
 	s.Equal([]string{"u1 5", "u1 5"}, voice.charges())
 }
 
-// saysAnIDAgain: the caller uses the id of a reply that the voice said to its end. The voice may trim the
-// spaces of the reply, and its count is then lower than the session's.
+// saysAnIDAgain: the caller uses the id of a finished reply again. The voice may trim the spaces of the
+// finished reply, and its count for that reply is then lower than the session's.
 func (s *TTSRouterSuite) saysAnIDAgain(vendor vendor) {
 	call := s.call(vendor)
 	s.Require().NoError(call.Synthesize(tts.Request{ID: "u1", Text: "This"}))
@@ -1051,7 +1051,7 @@ func (s *TTSRouterSuite) TestATextThatElevenLabsDropsAfterOneItCouldNotSendIsCha
 	s.Equal([]string{"u1 8"}, call.charges())
 }
 
-// refusedAfterARefusedText: these voices do not open a lost connection again.
+// refusedAfterARefusedText runs on the voices that do not open a lost connection again.
 func (s *TTSRouterSuite) refusedAfterARefusedText(vendor vendor) {
 	call, err := s.textAfterARefusedOne(vendor)
 	s.Require().Error(err)
@@ -1116,8 +1116,8 @@ func (c *vendorCall) flushFails() (seen func()) {
 		}))
 		return full
 	}
-	// This fills the buffers, so the voice waits as it sends "bad". They count as full once the socket refuses
-	// bytes for half a second, since bytes can still move to the vendor's buffer after it first refuses some.
+	// This fills the buffers, so the voice waits as it sends "bad". The buffers are full once the socket refuses
+	// bytes for half a second. Right after a first refusal, bytes can still move to the vendor's buffer.
 	for refusals := 0; refusals < 10; time.Sleep(50 * time.Millisecond) {
 		if refusals++; !fills() {
 			refusals = 0
