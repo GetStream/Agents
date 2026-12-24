@@ -798,3 +798,20 @@ func (s *StoreSuite) TestATakenToolEditWithANulCharacterStoresWhatAFirstPinStore
 	s.Require().NoError(err)
 	s.Require().Len(events, 1, "the take recorded its audit row")
 }
+
+// TestAReapprovalOfAToolWithANulCharacterStoresWhatAFirstPinStores: an approve writes the same text
+// as a take, since both go through the same move.
+func (s *StoreSuite) TestAReapprovalOfAToolWithANulCharacterStoresWhatAFirstPinStores() {
+	connection := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(map[string]string{"search": digestOf("a")}))
+	s.Require().NoError(err)
+
+	err = s.store.ConnectorToolPins.Reapprove(s.ctx, connection, "request-1", []ApprovedTool{
+		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"), Description: "Searches\x00 the wiki."},
+	})
+
+	s.Require().NoError(err)
+	got, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+	s.Require().True(found)
+	s.Equal(`Searches\u0000 the wiki.`, got.Description)
+}
