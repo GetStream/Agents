@@ -4570,6 +4570,7 @@ func (a *Agent) finish(response llm.Response) {
 		PendingWork:        pendingWork,
 		TurnID:             response.ID,
 		Text:               said,
+		IncompleteReason:   response.IncompleteReason,
 		TimeToFirstTokenMs: response.TimeToFirstTokenMs,
 	})
 	a.mu.Lock()
