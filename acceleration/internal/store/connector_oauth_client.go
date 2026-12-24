@@ -50,6 +50,10 @@ var ErrOAuthClientRegistration = errors.New("store: the connector's OAuth client
 // record's registration in client.registration, so no consent would ever use it.
 var ErrOAuthClientRegistrationNotListed = errors.New("store: the connector's client.registration does not list this registration")
 
+// ErrSigningSecretKept says a customer's put with no client id and no signing secret would have
+// erased the signing secret the record holds. Nothing was written.
+var ErrSigningSecretKept = errors.New("store: the put would erase the stored signing secret")
+
 // ErrProviderAppTaken says a put left a record without an events id while another customer's
 // record without one names the same provider app. A put that saves an events id never gets it.
 var ErrProviderAppTaken = errors.New("store: another customer's OAuth client is this provider app")
@@ -148,6 +152,8 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 // Upsert stores the customer's client for the connector. A client of the same registration is
 // replaced in the same statement, so a rotated secret changes one row, and created is false.
 // A client of another registration is left alone and Upsert returns ErrOAuthClientRegistration.
+// A customer's put with no client id and no signing secret leaves a record that holds a signing
+// secret alone and returns ErrSigningSecretKept, decided in the same statement as the write.
 // A registration that the connector's latest manifest does not list gives
 // ErrOAuthClientRegistrationNotListed. A put that leaves the record without an events id gets
 // ErrProviderAppTaken when another customer's record without one names its provider app.
@@ -211,11 +217,23 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 			// during same-microsecond updates or backward clock skew.
 			Set("updated_at = GREATEST(EXCLUDED.updated_at, coc.updated_at + interval '1 microsecond')").
 			Where("coc.registration = EXCLUDED.registration").
+			// A provider app with no client and no signing secret may only replace a record that has no
+			// signing secret, so a put that left the secret out cannot erase it.
+			Where("NOT (EXCLUDED.registration = ? AND EXCLUDED.client_id = '' AND "+
+				"EXCLUDED.signing_secret_sealed = ''::bytea AND coc.signing_secret_sealed <> ''::bytea)", core.ClientCustomer).
 			// xmax is 0 only on an inserted row, so it separates insert from update even under clock skew.
 			Returning("coc.created_at, coc.updated_at, coc.stream_app_pk, coc.events_id, coc.xmax = 0").
 			Scan(ctx, &createdAt, &updatedAt, &pin, &eventsID, &inserted)
 		// The conflict's WHERE kept the row, so nothing was written or returned.
 		if errors.Is(err, sql.ErrNoRows) {
+			// The statement refused for one of two reasons. A record of the same registration means the
+			// signing secret guard did.
+			var kept core.ClientRegistrationMethod
+			if err := tx.NewSelect().Model((*ConnectorOAuthClient)(nil)).Column("registration").
+				Where("customer_id = ?", client.CustomerID).Where("connector_id = ?", client.ConnectorID).
+				Scan(ctx, &kept); err == nil && kept == client.Registration {
+				return fmt.Errorf("%w: %s", ErrSigningSecretKept, client.ConnectorID)
+			}
 			return fmt.Errorf("%w: %s", ErrOAuthClientRegistration, client.ConnectorID)
 		}
 		// ON CONFLICT arbitrates the primary key alone, so another customer's row with the app

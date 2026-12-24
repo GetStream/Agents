@@ -193,6 +193,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"With provider_app_id, the record is also your own provider app, and the response has its events_url. " +
 			"The router verifies the events at events_url with signing_secret, and only your app gets them. " +
 			"For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret. " +
+			"If the record already has a signing secret, such a put without signing_secret is a 400, so it cannot erase the secret. " +
 			"A client device cannot call it.",
 		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
@@ -304,6 +305,11 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	// Deleted since it was read above (store.ConnectorDefinitions.Delete), so answered as one never made.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil, apierr.ConnectorNotFound(quote.Value(request.ID))
+	}
+	// A provider app put with neither a client nor its signing secret would erase the stored
+	// secret, so the events of the app would answer 404 (KA-215).
+	if errors.Is(err, store.ErrSigningSecretKept) {
+		return nil, validationError(field.Errors{{Field: "body.signing_secret", Message: noEventsWithoutField(definition.ID)}})
 	}
 	// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
 	if errors.Is(err, store.ErrOAuthClientRegistration) {
@@ -594,6 +600,12 @@ func (s *Server) markConnectionsRevoked(ctx context.Context, connections []store
 	_ = group.Wait()
 }
 
+// noEventsWithoutField is the refusal of a provider app put that leaves out a field the app's
+// events need.
+func noEventsWithoutField(connectorID string) string {
+	return fmt.Sprintf("the connector with ID %q gets no events without this field: send it", quote.Value(connectorID))
+}
+
 // checkOAuthClient is why the connector cannot use the client sent, or nil. The method checked
 // is the one a consent would use: the client's, else the manifest's (preregisteredMethod in
 // oauth2code/client.go).
@@ -609,7 +621,7 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	if !slices.Contains(manifest.Schemes, oauth2code.Name) {
 		id := quote.Value(manifest.ID)
 		unused := fmt.Sprintf("the connector with ID %q takes no OAuth client: remove this field", id)
-		noEventsWithout := fmt.Sprintf("the connector with ID %q gets no events without this field: send it", id)
+		noEventsWithout := noEventsWithoutField(manifest.ID)
 		var errs field.Errors
 		for _, sentField := range []struct {
 			name    string

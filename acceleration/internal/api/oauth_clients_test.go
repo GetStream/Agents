@@ -6,11 +6,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -290,19 +292,102 @@ func (s *OAuthClientsSuite) TestAConnectorWithoutOAuth2CodeRefusesEachFieldOfACl
 	}
 }
 
-// A put replaces the record whole, so a provider app put again without its signing secret keeps
-// its events URL and takes no events until the secret is put again.
-func (s *OAuthClientsSuite) TestAProviderAppPutAgainWithoutItsSigningSecretRemovesIt() {
+// A put of the provider app alone over a record that holds its signing secret is refused, as
+// KA-215 made it: the secret would be erased and the events of the app would answer 404.
+func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheStoredOne() {
+	s.servePublicURL()
+	app, signing := "line-"+s.utils.uuid(), "whsec_"+s.utils.uuid()
+	var created, withSecret ConnectorOAuthClient
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app}, &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: signing}, &withSecret))
+	s.NotEmpty(created.EventsURL)
+	s.Equal(created.EventsURL, withSecret.EventsURL)
+	before, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "linq")
+	s.Require().NoError(err)
+
+	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app})
+
+	noEvents := `the connector with ID "linq" gets no events without this field: send it`
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "validation_failed", DocURL: "https://getstream.io/agents/docs/api/errors/#validation_failed",
+		Message:         "validation failed: " + noEvents + " (body.signing_secret)",
+		ExceptionFields: map[string]string{"signing_secret": noEvents},
+	}, failure)
+	after, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "linq")
+	s.Require().NoError(err)
+	s.Equal(before, after, "nothing is written")
+	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", s.eventsIDOf("linq"))
+	s.Require().NoError(err)
+	s.Equal(signing, secret)
+}
+
+// The refusal is for a record that holds a signing secret, so a record without one takes the put,
+// and the rotation of the secret with the secret sent is not refused.
+func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretIsTakenWhenNoneIsStored() {
 	app := "line-" + s.utils.uuid()
-	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "whsec_" + s.utils.uuid()})
+	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app})
 	events := s.eventsIDOf("linq")
 
-	status := s.serverClient.do(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app}, nil)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app}, nil))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "whsec_1"}, nil))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "whsec_2"}, nil))
 
-	s.Equal(http.StatusOK, status)
 	s.Equal(events, s.eventsIDOf("linq"))
-	_, _, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", events)
+	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", events)
+	s.Require().NoError(err)
+	s.Equal("whsec_2", secret)
+}
+
+// The refusal covers a put of the provider app alone only. A put that sends a client keeps the
+// behaviour it had: slack_bot takes the client and its app without the signing secret, and the
+// stored secret goes.
+func (s *OAuthClientsSuite) TestAClientPutWithoutTheSigningSecretStillReplacesIt() {
+	app := s.slackAppID()
+	s.put("slack_bot", slackApp(app, "old-signing"))
+	events := s.eventsIDOf("slack_bot")
+
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("slack_bot"), slackApp(app, ""), nil))
+
+	_, _, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", events)
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+}
+
+// A put with the signing secret and a put without race for a record that has none yet. Either
+// order leaves the secret, and the put without it answers 200 or 400, never 200 after the secret.
+func (s *OAuthClientsSuite) TestAProviderAppPutWithAndWithoutItsSigningSecretNeverEraseTheSecret() {
+	app := "line-" + s.utils.uuid()
+	for round := range 8 {
+		s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app})
+		signing := fmt.Sprintf("whsec_%d_%s", round, s.utils.uuid())
+		var withStatus, withoutStatus int
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			withStatus = s.serverClient.do(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: signing}, nil)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			withoutStatus = s.serverClient.do(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app}, nil)
+		}()
+		close(start)
+		wg.Wait()
+
+		s.Equal(http.StatusOK, withStatus)
+		s.Contains([]int{http.StatusOK, http.StatusBadRequest}, withoutStatus)
+		_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", s.eventsIDOf("linq"))
+		s.Require().NoError(err, "round %d", round)
+		s.Equal(signing, secret, "round %d: the put without it answered %d", round, withoutStatus)
+		s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, oauthClientPath("linq"), nil, nil))
+	}
 }
 
 // The events route finds the app by provider_app_id, so a put without it is refused too.

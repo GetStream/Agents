@@ -337,6 +337,47 @@ func (s *StoreSuite) TestUpsertRejectsProviderAppIDOverMaxLength() {
 	s.ErrorIs(err, ErrNoConnectorOAuthClient)
 }
 
+// The guard is in the statement of the write, so a put of the provider app alone leaves a stored
+// signing secret alone, and a put that sends the secret or a client replaces it.
+func (s *StoreSuite) TestAProviderAppPutWithNoClientAndNoSigningSecretKeepsTheStoredSecret() {
+	first := s.oauthClient("acme-app", "acme_line", func(c *ConnectorOAuthClient) {
+		c.ClientID, c.AuthMethod, c.SecretSealed, c.KEKVersion = "", "", nil, 0
+		c.ProviderAppID = "line-" + newID()
+		c.SigningSecretSealed, c.SigningKEKVersion = []byte("signing"), 1
+	})
+	alone := func() *ConnectorOAuthClient {
+		return &ConnectorOAuthClient{CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer,
+			ProviderAppID: first.ProviderAppID}
+	}
+
+	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, alone())
+
+	s.ErrorIs(err, ErrSigningSecretKept)
+	s.NotErrorIs(err, ErrOAuthClientRegistration)
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Equal([]byte("signing"), found.SigningSecretSealed)
+
+	// Another registration's record is still the registration refusal, and the guard is the
+	// customer's: the operator's record takes the same put.
+	other := s.oauthClient("acme-app", "acme_other", func(c *ConnectorOAuthClient) { c.Registration = core.ClientOperator })
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
+		CustomerID: "acme-app", ConnectorID: "acme_other", Registration: core.ClientCustomer, ProviderAppID: "line-" + newID()})
+	s.ErrorIs(err, ErrOAuthClientRegistration)
+	s.NotErrorIs(err, ErrSigningSecretKept)
+	_ = other
+
+	withClient := alone()
+	withClient.ClientID = "the-apps-client"
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, withClient)
+	s.Require().NoError(err)
+	found, err = s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Empty(found.SigningSecretSealed)
+	_, err = s.store.ConnectorOAuthClients.Upsert(s.ctx, alone())
+	s.Require().NoError(err, "a record without a signing secret takes the put")
+}
+
 func (s *StoreSuite) TestACustomerClientNeitherReplacesNorDeletesTheOperatorsOne() {
 	operator := s.oauthClient("acme-app", "slack", func(c *ConnectorOAuthClient) { c.Registration = core.ClientOperator })
 
