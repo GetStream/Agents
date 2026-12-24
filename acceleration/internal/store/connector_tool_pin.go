@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -146,8 +147,9 @@ func (r *ConnectorToolPins) Pin(ctx context.Context, connectionID string, connec
 	return r.store.ConnectorToolPins.Select(ctx, connectionID, connectedAt)
 }
 
-// ErrConnectorToolPinMoved says a re-approval found the connection's grant, or a tool's pin,
-// other than its caller read: another approve, a session's first pin or a consent came first.
+// ErrConnectorToolPinMoved says a pin move (a re-approval or a take) found the connection's
+// grant, or a tool's pin, other than its caller read: another approve, a session's first pin or a
+// consent came first.
 // Nothing was written; reading again and retrying is the remedy.
 var ErrConnectorToolPinMoved = errors.New("store: a connector tool pin moved")
 
@@ -155,9 +157,9 @@ var ErrConnectorToolPinMoved = errors.New("store: a connector tool pin moved")
 // the app turned it off after the caller read it. Nothing was written.
 var ErrToolEditsNotTaken = errors.New("store: the connection does not take tool edits")
 
-// ApprovedTool is one tool a re-approval pins at SchemaDigest, the digest the provider lists
-// now, for the connection's current grant, in place of PreviousSchemaDigest: the digest it
-// was pinned at for that grant, "" when it was not pinned for it.
+// ApprovedTool is one tool a pin move (a re-approval or a take) pins at SchemaDigest, the digest
+// the provider lists now, for the connection's current grant, in place of PreviousSchemaDigest:
+// the digest it was pinned at for that grant, "" when it was not pinned for it.
 type ApprovedTool struct {
 	Name                 string `json:"name"`
 	SchemaDigest         string `json:"schema_digest"`
@@ -187,11 +189,14 @@ func keepTextWithinTheAuditCap(tool *ApprovedTool) error {
 		}
 		size := len(version.Description)
 		if version.InputSchema != nil {
-			schema, err := json.Marshal(version.InputSchema)
-			if err != nil {
+			// The cap counts what the jsonb column stores, where < > & are one byte each.
+			var schema bytes.Buffer
+			encoder := json.NewEncoder(&schema)
+			encoder.SetEscapeHTML(false)
+			if err := encoder.Encode(version.InputSchema); err != nil {
 				return err
 			}
-			size += len(schema)
+			size += schema.Len() - 1 // Encode ends the JSON with a newline.
 		}
 		if size > maxAuditedToolText {
 			tool.Previous, tool.Taken = nil, nil

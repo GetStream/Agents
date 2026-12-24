@@ -711,6 +711,23 @@ func (s *StoreSuite) TestATakenToolEditCountsTheInputSchemaTowardsTheCap() {
 	s.Nil(tools[1].Previous)
 }
 
+// TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAsOneByteEach: <, > and & are one byte in
+// the stored JSON, so 65528 bytes of them in the schema keep their text and one byte more does not.
+func (s *StoreSuite) TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAsOneByteEach() {
+	atCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>"}
+	overCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>&"}
+
+	tools := s.takenWithText(
+		takenText{name: "at", previousSchema: atCap, takenSchema: atCap},
+		takenText{name: "over", previousSchema: atCap, takenSchema: overCap})
+
+	s.Require().Len(tools, 2)
+	s.Equal(atCap, tools[0].Taken.InputSchema)
+	s.Equal(atCap, tools[0].Previous.InputSchema)
+	s.Nil(tools[1].Taken)
+	s.Nil(tools[1].Previous)
+}
+
 // TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap: one row has a tool over the cap and
 // tools under it, before and after the long one by name.
 func (s *StoreSuite) TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap() {
