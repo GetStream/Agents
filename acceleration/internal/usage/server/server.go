@@ -57,18 +57,22 @@ type Options struct {
 	// ManageKey is what the management API takes in X-Manage-Key; empty turns it off.
 	ManageKey string
 	Logger    *slog.Logger
+	// CreditLogger gets one CreditLine at info for each credit entry written, and none for a
+	// write repeated under its idempotency key; nil logs none.
+	CreditLogger *slog.Logger
 	// Now is the clock answers are stamped with; nil is time.Now.
 	Now func() time.Time
 }
 
 // Server answers the usage service's API.
 type Server struct {
-	ledger    *ledger.Ledger
-	token     [sha256.Size]byte
-	manageKey [sha256.Size]byte
-	manageOn  bool
-	logger    *slog.Logger
-	now       func() time.Time
+	ledger       *ledger.Ledger
+	token        [sha256.Size]byte
+	manageKey    [sha256.Size]byte
+	manageOn     bool
+	logger       *slog.Logger
+	creditLogger *slog.Logger
+	now          func() time.Time
 }
 
 // New returns a server over options.Ledger.
@@ -82,13 +86,16 @@ func New(options Options) (*Server, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
+	if options.CreditLogger == nil {
+		options.CreditLogger = slog.New(slog.DiscardHandler)
+	}
 	if options.Now == nil {
 		options.Now = time.Now
 	}
 	return &Server{
 		ledger: options.Ledger, token: sha256.Sum256([]byte(options.IngestToken)),
 		manageKey: sha256.Sum256([]byte(options.ManageKey)), manageOn: options.ManageKey != "",
-		logger: options.Logger, now: options.Now,
+		logger: options.Logger, creditLogger: options.CreditLogger, now: options.Now,
 	}, nil
 }
 
