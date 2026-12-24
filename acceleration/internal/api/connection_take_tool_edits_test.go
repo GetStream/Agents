@@ -92,7 +92,7 @@ func (s *ConnectionToolsSuite) TestTakeToolEditsSetTwiceAnswersAsTheFirstTime() 
 
 // A user's connection is reached only by the backend acting for that user, as every other
 // connection operation does.
-func (s *ConnectionToolsSuite) TestAUsersConnectionTakesToolEditsOnlyFromTheBackendActingForTheUser() {
+func (s *ConnectionToolsSuite) TestAUsersConnectionSetsTakeToolEditsOnlyFromTheBackendActingForTheUser() {
 	owner, other := s.data.createUser(), s.data.createUser()
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(owner).do(http.MethodPost, "/v1/agents/connections",
@@ -155,7 +155,7 @@ func (s *ConnectionToolsSuite) TestTakeToolEditsMustBeInTheBody() {
 
 // End to end: with the setting turned on through the API a validate takes a changed tool, and
 // with it turned off again a validate pauses the next change, as on base.
-func (s *ConnectionToolsSuite) TestAValidateTakesEditsOnlyWhileTheAPIHasTheSettingOn() {
+func (s *ConnectionToolsSuite) TestAValidateTakesEditsOnlyWhileTheAPIHasTakeToolEditsOn() {
 	id := s.connected(bearer.Name)
 	s.validate(id)
 	echo := s.listedTool(id, "echo")
@@ -180,7 +180,7 @@ func (s *ConnectionToolsSuite) TestAValidateTakesEditsOnlyWhileTheAPIHasTheSetti
 
 // A delete that lands after the connection was read and before the setting is written is a 404, as
 // a connection deleted before the request is.
-func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringTheSetIsNotFound() {
+func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringASetOfTakeToolEditsIsNotFound() {
 	id := s.connection(bearer.Name)
 	hook := &beforeQuery{}
 	hook.step.Store(&queryStep{marker: "updated_at = CASE WHEN cc.take_tool_edits", run: func() {
