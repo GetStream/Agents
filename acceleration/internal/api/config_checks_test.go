@@ -23,11 +23,14 @@ func (s *ConfigChecksSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-const endCallRefusal = `tools[0].tools has the tool "end_call", which is the name of a built-in tool of the router ` +
-	`that ends the call: the built-in tool takes every call by that name, so give the tool another name`
+const endCallRefusal = `tools[0].tools has "end_call", the name of the router's built-in tool that ends the call: ` +
+	`in most sessions the built-in tool takes the calls by that name, so a function of yours by it does not run. ` +
+	`To fix it, give your function another name, or set loading or output_retention on the group to configure the built-in tool`
 
-const endCallWarning = `tools[0].tools has the tool "end_call", which is the name of a built-in tool of the router ` +
-	`that ends the call: the agent never runs your tool by that name, so rename it in agent.yaml`
+const endCallWarning = `tools[0].tools has "end_call", the name of the router's built-in tool that ends the call: ` +
+	`in most sessions the built-in tool takes the calls by that name, so a function of yours by it does not run. ` +
+	`To fix it, give your function another name in agent.yaml, or set loading or output_retention on the group to ` +
+	`configure the built-in tool`
 
 // pageTools is a group of functions a page runs, named names.
 func pageTools(names ...string) []any {
@@ -53,7 +56,7 @@ func (s *ConfigChecksSuite) TestACreateWithAToolNamedAsABuiltInToolIsRefused() {
 		map[string]any{"name": "assistant", "tools": pageTools("transfer")})
 
 	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, `the tool "transfer", which is the name of a built-in tool of the router that transfers the call to a person`)
+	s.Contains(message, `tools[0].tools has "transfer", the name of the router's built-in tool that transfers the call to a person`)
 }
 
 func (s *ConfigChecksSuite) TestAnUpdateThatAddsAToolNamedAsABuiltInToolIsRefused() {
@@ -74,6 +77,52 @@ func (s *ConfigChecksSuite) TestAPatchThatAddsAToolNamedAsABuiltInToolIsRefused(
 
 	s.Equal(http.StatusBadRequest, status, message)
 	s.Contains(message, endCallRefusal)
+}
+
+// A group that lists a built-in tool and sets how it is offered or kept configures the built-in
+// tool, in a config that defines none of its functions.
+func (s *ConfigChecksSuite) TestAGroupThatConfiguresABuiltInToolIsStored() {
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "assistant", "hash": "v1", "mode": "text", "tools": []any{
+			map[string]any{"name": "knowledge", "tools": []any{"lookup"}, "output_retention": "1h"},
+			map[string]any{"name": "web", "tools": []any{"search"}, "loading": "deferred"},
+		},
+	}, &result))
+	s.Empty(result.Warnings)
+}
+
+// In a config that defines its functions, a built-in tool the config lists without defining
+// is the built-in one, configured by its group.
+func (s *ConfigChecksSuite) TestAnUndefinedBuiltInToolInAConfigWithDefinitionsIsStored() {
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "assistant", "hash": "v1", "mode": "text", "tools": []any{map[string]any{
+			"name": "page", "tools": []any{"get_ticket", "lookup"},
+			"definitions": []any{map[string]any{"name": "get_ticket", "description": "Reads a ticket."}},
+		}},
+	}, &result))
+	s.Empty(result.Warnings)
+}
+
+func (s *ConfigChecksSuite) TestADefinitionNamedAsABuiltInToolIsRefused() {
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "assistant", "hash": "v1", "mode": "text", "tools": []any{map[string]any{
+			"name": "page", "loading": "full", "tools": []any{"get_ticket", "end_call"},
+			"definitions": []any{
+				map[string]any{"name": "get_ticket", "description": "Reads a ticket."},
+				map[string]any{"name": "end_call", "description": "Closes the page."},
+			},
+		}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, detail.Code)
+	s.Equal(`tools[0].definitions[1] defines "end_call", the name of the router's built-in tool that ends the call: `+
+		`in most sessions the built-in tool takes the calls by that name, so a function of yours by it does not run. `+
+		`To fix it, give your function another name, or remove its definition to have the group configure the built-in tool`,
+		detail.Message)
+	s.Equal(map[string]string{"tools.0.definitions.1.name": "is the name of a built-in tool"}, detail.ExceptionFields)
 }
 
 // A config stored with the name before the rule is still saved, so an unrelated change is not
@@ -100,8 +149,8 @@ func (s *ConfigChecksSuite) TestAPatchOfAnotherFieldKeepsAStoredToolNamedAsABuil
 		map[string]any{"instructions": "Be brief."}, nil))
 }
 
-// The caller's own load_skill and scheduling tools win over the router's, so their names stay
-// free.
+// A caller's load_skill wins over the router's, and get_video_frames is the caller's own tool,
+// so their names stay free.
 func (s *ConfigChecksSuite) TestAToolTheCallerMayNameIsStored() {
 	var result SyncAgentResult
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
@@ -110,7 +159,7 @@ func (s *ConfigChecksSuite) TestAToolTheCallerMayNameIsStored() {
 }
 
 const routerConfigRefusal = `llm names the router config "support_llm", which an agent cannot use: a session of the agent ` +
-	`routes llm by a shortcut or a provider/model and does not read router configs. Set a shortcut or a provider/model`
+	`routes each of its models by a shortcut or a provider/model and does not read router configs. Set a shortcut or a provider/model`
 
 func (s *ConfigChecksSuite) TestASyncWhoseLlmNamesARouterConfigIsRefused() {
 	s.routerConfig("support_llm")
@@ -155,7 +204,51 @@ func (s *ConfigChecksSuite) TestAPatchWhoseLlmNamesARouterConfigIsRefused() {
 	s.Contains(message, routerConfigRefusal)
 }
 
-// A name the router routes is not a router config's, whatever the app named one.
+func (s *ConfigChecksSuite) TestAnUpdateWhoseLlmNamesARouterConfigIsRefused() {
+	s.routerConfig("support_llm")
+	id := s.createdWithTools(nil)
+
+	status, message := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+id,
+		map[string]any{"name": "assistant", "mode": "text", "llm": "support_llm"})
+
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Contains(message, routerConfigRefusal)
+}
+
+func (s *ConfigChecksSuite) TestASyncWhoseSttNamesARouterConfigIsRefused() {
+	s.routerConfig("support_voice")
+
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "assistant", "hash": "v1", "sts": "", "stt": "support_voice"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, detail.Code)
+	s.Equal(map[string]string{"stt": "names a router config, which an agent cannot use"}, detail.ExceptionFields)
+}
+
+// A sync does not send llm_fallbacks, so a create stands in for every other write.
+func (s *ConfigChecksSuite) TestACreateWhoseFallbackNamesARouterConfigIsRefused() {
+	s.routerConfig("support_llm")
+
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "assistant", "mode": "text", "llm_fallbacks": []any{"stub/stub-model", "support_llm"}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, detail.Code)
+	s.Equal(map[string]string{"llm_fallbacks.1": "names a router config, which an agent cannot use"}, detail.ExceptionFields)
+}
+
+// none turns the subagent and the search tool off, whatever the app named a router config.
+func (s *ConfigChecksSuite) TestNoneIsNotARouterConfigForTheSubagentOrTheSearch() {
+	s.routerConfig("none")
+
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "assistant", "hash": "v1", "subagent": "none", "search": "none"}, &result))
+	s.Empty(result.Warnings)
+}
+
+// A provider/model the router routes is stored without a router config lookup or a warning.
 func (s *ConfigChecksSuite) TestALlmTheRouterRoutesIsStored() {
 	var result SyncAgentResult
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
@@ -176,8 +269,14 @@ func (s *ConfigChecksSuite) TestASyncOfAnotherFieldKeepsAStoredLlmNamingARouterC
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "assistant", "hash": "v2", "instructions": "Be brief."}, &result))
 	s.Contains(result.Warnings, `llm names the router config "support_llm", which an agent cannot use: a session of the agent `+
-		`routes llm by a shortcut or a provider/model and does not read router configs, so its sessions cannot route it. `+
+		`routes each of its models by a shortcut or a provider/model and does not read router configs, so its sessions cannot route it. `+
 		`Set a shortcut or a provider/model in agent.yaml`)
+
+	var again SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "assistant", "hash": "v2", "instructions": "Be brief."}, &again))
+	s.True(again.Unchanged)
+	s.Equal(result.Warnings, again.Warnings)
 }
 
 const durationWarning = "limits.max_duration_seconds is 0, so a voice call of this agent has no time limit: while " +
@@ -205,6 +304,14 @@ func (s *ConfigChecksSuite) TestADurationLimitOfZeroNamesTheIdleTimeoutItKeeps()
 	s.Contains(result.Warnings, "limits.max_duration_seconds is 0, so a voice call of this agent has no time limit: while "+
 		"someone keeps talking, the call runs and is billed until it is hung up, and only max_idle_timeout_seconds "+
 		"(300 seconds) ends a quiet one. Remove it for the default of 1800 seconds, or set the longest call you accept")
+}
+
+// A text agent has no voice calls to limit.
+func (s *ConfigChecksSuite) TestATextAgentWithADurationLimitOfZeroIsNotWarnedAbout() {
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "assistant", "hash": "v1", "mode": "text", "limits": map[string]any{"max_duration_seconds": 0}}, &result))
+	s.Empty(result.Warnings)
 }
 
 func (s *ConfigChecksSuite) TestASyncWithADurationLimitIsNotWarnedAbout() {

@@ -10,60 +10,100 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// builtInToolRefusal refuses a tool in a tool group that has the name of one of the router's
-// built-in tools: the built-in tool takes every call by that name, so the SDK's function never
-// runs (agent.BuiltInTool). A name that a group of prior already held is let through, so a
-// config stored before the check can still be changed in other ways; a sync warns about it
+// shadowedBuiltIn is a tool group entry that declares a function of the caller's own under
+// the name of one of the router's built-in tools (agent.BuiltInTool), with where it is.
+type shadowedBuiltIn struct {
+	name, does string
+	// field is where the problem is as a message names it, path as exception_fields does.
+	field, path string
+	// defined is whether the config defines the function, rather than only listing its name.
+	defined bool
+}
+
+// shadowedBuiltIns are the entries of groups that declare a function of the caller's own by the
+// name of a built-in tool. A group entry that names a built-in tool is how a config sets the
+// loading and the output_retention of that built-in tool (the session's toolLoading), so
+// only an entry that also says it is a function of the caller's own is one:
+//   - when the config defines any of its functions, an entry the config defines;
+//   - when it defines none, and the functions come from the SDK at run time, an entry of a
+//     group that sets neither loading nor output_retention, so configures nothing.
+func shadowedBuiltIns(groups []store.ToolGroup) []shadowedBuiltIn {
+	defines := slices.ContainsFunc(groups, func(group store.ToolGroup) bool { return len(group.Definitions) > 0 })
+	var shadowed []shadowedBuiltIn
+	for i, group := range groups {
+		if defines {
+			for k, definition := range group.Definitions {
+				name := strings.TrimSpace(definition.Name)
+				if does, builtIn := agent.BuiltInTool(name); builtIn {
+					shadowed = append(shadowed, shadowedBuiltIn{name: name, does: does, defined: true,
+						field: fmt.Sprintf("tools[%d].definitions[%d]", i, k), path: fmt.Sprintf("tools.%d.definitions.%d.name", i, k)})
+				}
+			}
+			continue
+		}
+		if group.Loading != "" || group.OutputRetention != "" {
+			continue
+		}
+		for j, tool := range group.Tools {
+			name := strings.TrimSpace(tool)
+			if does, builtIn := agent.BuiltInTool(name); builtIn {
+				shadowed = append(shadowed, shadowedBuiltIn{name: name, does: does,
+					field: fmt.Sprintf("tools[%d].tools", i), path: fmt.Sprintf("tools.%d.tools.%d", i, j)})
+			}
+		}
+	}
+	return shadowed
+}
+
+// problem is what is wrong with the entry, and how to fix it in where.
+func (s shadowedBuiltIn) problem(where string) string {
+	declared, fix := "has", "give your function another name"+where+", or set loading or output_retention on the group to configure the built-in tool"
+	if s.defined {
+		declared, fix = "defines", "give your function another name"+where+", or remove its definition to have the group configure the built-in tool"
+	}
+	return fmt.Sprintf("%s %s %q, the name of the router's built-in tool that %s: in most sessions the built-in tool "+
+		"takes the calls by that name, so a function of yours by it does not run. To fix it, %s", s.field, declared, s.name, s.does, fix)
+}
+
+// builtInToolRefusal refuses a function of the caller's own named as one of the router's
+// built-in tools (shadowedBuiltIns). One that prior already declared is let through, so a config
+// stored before the check can still be changed in other ways; a sync warns about it
 // (builtInToolWarnings).
 func builtInToolRefusal(groups, prior []store.ToolGroup) (APIError, bool) {
 	held := map[string]bool{}
-	for _, group := range prior {
-		for _, tool := range group.Tools {
-			held[strings.TrimSpace(tool)] = true
-		}
+	for _, was := range shadowedBuiltIns(prior) {
+		held[was.name] = true
 	}
-	for i, group := range groups {
-		for j, tool := range group.Tools {
-			name := strings.TrimSpace(tool)
-			does, builtIn := agent.BuiltInTool(name)
-			if !builtIn || held[name] {
-				continue
-			}
-			return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-				Message: fmt.Sprintf("tools[%d].tools has the tool %q, which is the name of a built-in tool of the router "+
-					"that %s: the built-in tool takes every call by that name, so give the tool another name", i, name, does)}.
-				WithExceptionFields(map[string]string{
-					fmt.Sprintf("tools.%d.tools.%d", i, j): "is the name of a built-in tool",
-				}), true
+	for _, shadowed := range shadowedBuiltIns(groups) {
+		if held[shadowed.name] {
+			continue
 		}
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: shadowed.problem("")}.
+			WithExceptionFields(map[string]string{shadowed.path: "is the name of a built-in tool"}), true
 	}
 	return APIError{}, false
 }
 
-// builtInToolWarnings name each tool in a tool group that has the name of a built-in tool, for
-// a sync to say about one that builtInToolRefusal let through.
+// builtInToolWarnings name each function of the caller's own named as a built-in tool, for a
+// sync to say about one that builtInToolRefusal let through.
 func builtInToolWarnings(groups []store.ToolGroup) []string {
 	var warnings []string
-	for i, group := range groups {
-		for _, tool := range group.Tools {
-			name := strings.TrimSpace(tool)
-			if does, builtIn := agent.BuiltInTool(name); builtIn {
-				warnings = append(warnings, fmt.Sprintf("tools[%d].tools has the tool %q, which is the name of a built-in "+
-					"tool of the router that %s: the agent never runs your tool by that name, so rename it in agent.yaml",
-					i, name, does))
-			}
-		}
+	for _, shadowed := range shadowedBuiltIns(groups) {
+		warnings = append(warnings, shadowed.problem(" in agent.yaml"))
 	}
 	return warnings
 }
 
 // durationWarnings says what a max_duration_seconds of 0 lets a voice call do. A limits block
-// that leaves it out keeps the default, so only an explicit 0 is warned about.
-func durationWarnings(limits store.AgentLimits) []string {
-	if limits.MaxDurationSeconds == nil || *limits.MaxDurationSeconds != 0 {
+// that leaves it out keeps the default, so only an explicit 0 is warned about, and a text agent,
+// which has no voice calls, is not.
+func durationWarnings(config store.AgentConfig) []string {
+	limits := config.Limits
+	if config.Mode == store.AgentModeText || limits.MaxDurationSeconds == nil || *limits.MaxDurationSeconds != 0 {
 		return nil
 	}
 	return []string{fmt.Sprintf("limits.max_duration_seconds is 0, so a voice call of this agent has no time limit: "+
@@ -80,6 +120,9 @@ type modelTarget struct {
 	modality    routing.Modality
 	target      string
 	stored      bool
+	// sentinel is a value the field takes to turn the model off (none, for subagent and
+	// search), which names no router config whatever the app named one.
+	sentinel bool
 }
 
 // modelTargets are the routing targets of config, each marked stored when prior named it in
@@ -89,13 +132,17 @@ func modelTargets(config, prior store.AgentConfig) []modelTarget {
 		target = strings.TrimSpace(target)
 		return modelTarget{field: field, path: field, modality: modality, target: target, stored: target == strings.TrimSpace(was)}
 	}
+	off := func(target modelTarget, none string) modelTarget {
+		target.sentinel = target.target == none
+		return target
+	}
 	named := []modelTarget{
 		one("llm", routing.LLM, config.Models.LLM, prior.Models.LLM),
-		one("subagent", routing.LLM, config.Models.Subagent, prior.Models.Subagent),
+		off(one("subagent", routing.LLM, config.Models.Subagent, prior.Models.Subagent), session.NoSubagent),
 		one("stt", routing.STT, config.Models.STT, prior.Models.STT),
 		one("tts", routing.TTS, config.Models.TTS, prior.Models.TTS),
 		one("sts", routing.STS, config.Models.STS, prior.Models.STS),
-		one("search", routing.Search, config.Models.Search, prior.Models.Search),
+		off(one("search", routing.Search, config.Models.Search, prior.Models.Search), session.NoSearch),
 		one("image", routing.Image, config.Models.Image, prior.Models.Image),
 	}
 	for i, fallback := range config.Models.LLMFallbacks {
@@ -116,7 +163,7 @@ func modelTargets(config, prior store.AgentConfig) []modelTarget {
 func (s *Server) routerConfigTargets(ctx context.Context, customerID string, config, prior store.AgentConfig) (APIError, bool, []string, error) {
 	var warnings []string
 	for _, named := range modelTargets(config, prior) {
-		if named.target == "" {
+		if named.target == "" || named.sentinel {
 			continue
 		}
 		if _, own := routing.CustomName(named.target); own {
@@ -133,7 +180,7 @@ func (s *Server) routerConfigTargets(ctx context.Context, customerID string, con
 			continue
 		}
 		problem := fmt.Sprintf("%s names the router config %q, which an agent cannot use: a session of the agent "+
-			"routes %s by a shortcut or a provider/model and does not read router configs", named.field, quote.Value(named.target), named.field)
+			"routes each of its models by a shortcut or a provider/model and does not read router configs", named.field, quote.Value(named.target))
 		if !named.stored {
 			return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
 				Message: problem + ". Set a shortcut or a provider/model"}.

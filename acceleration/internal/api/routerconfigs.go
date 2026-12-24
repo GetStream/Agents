@@ -429,15 +429,31 @@ func (s *Server) routerOptions(ctx context.Context, customerID, configID string)
 }
 
 // findRouterConfig is the customer's router config with the ID idOrName, or else with that
-// name, and store.ErrNoRouterConfig when it holds neither. A failed read is returned as it is,
-// never taken for a missing config.
+// name, and store.ErrNoRouterConfig when it holds neither.
 func (s *Server) findRouterConfig(ctx context.Context, customerID, idOrName string) (store.RouterConfig, error) {
-	if config, err := s.store.RouterConfigs.Get(ctx, customerID, idOrName); err == nil {
+	return routerConfigByIDOrName(
+		func() (store.RouterConfig, error) { return s.store.RouterConfigs.Get(ctx, customerID, idOrName) },
+		func() (store.RouterConfig, error) { return s.store.RouterConfigs.GetByName(ctx, customerID, idOrName) },
+	)
+}
+
+// routerConfigByIDOrName is what byID finds, or else what byName finds. A read by ID that
+// failed is not taken for a miss: the name is still asked, since a caller usually names its
+// config and a read by name is cached, and if the name finds nothing either the failed read
+// is the answer rather than store.ErrNoRouterConfig.
+func routerConfigByIDOrName(byID, byName func() (store.RouterConfig, error)) (store.RouterConfig, error) {
+	config, err := byID()
+	if err == nil {
 		return config, nil
-	} else if !errors.Is(err, store.ErrNoRouterConfig) {
-		return store.RouterConfig{}, err
 	}
-	return s.store.RouterConfigs.GetByName(ctx, customerID, idOrName)
+	named, nameErr := byName()
+	switch {
+	case nameErr == nil:
+		return named, nil
+	case errors.Is(err, store.ErrNoRouterConfig):
+		return store.RouterConfig{}, nameErr
+	}
+	return store.RouterConfig{}, err
 }
 
 // tagsSent are the labels a request is billed with, which are the caller's own and
