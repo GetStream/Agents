@@ -221,18 +221,69 @@ func (s *SimulationSuite) TestAConversationThatFailedPartWayThroughKeepsWhatWasS
 	s.Equal("Hello?", so[2].Text)
 }
 
-func (s *SimulationSuite) TestACallerWithNothingLeftToSayHasFinishedRatherThanFailed() {
+// Defect: a caller that sent nothing ended the conversation as complete, and the judge then
+// failed the agent for a reply nobody had asked it for.
+func (s *SimulationSuite) TestACallerThatSaysNothingAtAllIsTheCallersFailureNotTheAgents() {
 	s.script.caller = []string{`{"say": "   ", "done": false}`}
+	over := &scriptedTransport{}
 
-	so, why, err := exchange(s.ctx, s.caller("ask nothing"), &scriptedTransport{}, 12)
+	so, why, err := exchange(s.ctx, s.caller("ask nothing"), over, 12)
+
+	s.Require().ErrorIs(err, errCallerSilent)
+	s.Equal(store.EndedFailed, why)
+	s.Empty(so)
+	s.Empty(over.said())
+	s.False(judgeable(so), "a conversation where the caller said nothing is not judged")
+}
+
+func (s *SimulationSuite) TestACallerThatOnlyHearsTheGreetingHasNotTestedTheAgent() {
+	s.script.caller = []string{`{"say": "", "done": true}`}
+	over := &scriptedTransport{greeting: "Northwind, how can I help?"}
+
+	so, why, err := exchange(s.ctx, s.caller("ask nothing"), over, 12)
+
+	s.Require().ErrorIs(err, errCallerSilent)
+	s.Equal(store.EndedFailed, why)
+	s.Require().Len(so, 1, "the greeting is kept")
+	s.Equal(0, so.turns())
+	s.False(judgeable(so), "the greeting alone is no evidence about what the agent was asked")
+}
+
+// Defect: a caller with one thing to say said it and set done in the same turn, and the line
+// was dropped, so the agent was never asked anything.
+func (s *SimulationSuite) TestACallerThatSaysItsOneLineAndIsDoneStillSaysIt() {
+	s.script.caller = []string{`{"say": "Hello.", "done": true}`}
+	over := &scriptedTransport{replies: []string{"Hello, how can I help?"}}
+
+	so, why, err := exchange(s.ctx, s.caller("Say hello."), over, 12)
 
 	s.Require().NoError(err)
 	s.Equal(store.EndedComplete, why)
-	s.Empty(so)
+	s.Equal([]string{"Hello."}, over.said())
+	s.Require().Len(so, 2)
+	s.Equal(1, so.turns())
+	s.Equal("Hello, how can I help?", so[1].Text)
+	s.True(judgeable(so))
+	s.Len(s.script.requests(), 1, "the caller is not asked again after it said it was done")
+}
+
+func (s *SimulationSuite) TestACallerThatIsDoneAfterItHasSpokenSaysNoFarewell() {
+	s.script.caller = []string{
+		`{"say": "One pizza please.", "done": false}`,
+		`{"say": "Thanks, bye.", "done": true}`,
+	}
+	over := &scriptedTransport{replies: []string{"One pizza."}}
+
+	so, why, err := exchange(s.ctx, s.caller("order a pizza"), over, 12)
+
+	s.Require().NoError(err)
+	s.Equal(store.EndedComplete, why)
+	s.Equal([]string{"One pizza please."}, over.said())
+	s.Equal(1, so.turns())
 }
 
 func (s *SimulationSuite) TestTheCallerIsNeverToldItIsTalkingToAnAgent() {
-	s.script.caller = []string{`{"say": "", "done": true}`}
+	s.script.caller = []string{`{"say": "One pizza please.", "done": true}`}
 
 	_, _, err := exchange(s.ctx, s.caller("order a pizza"), &scriptedTransport{}, 12)
 	s.Require().NoError(err)

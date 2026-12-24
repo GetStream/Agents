@@ -479,10 +479,11 @@ func (r *Runner) play(
 		// ran out of turns is a failure with evidence, and only a run with no evidence at
 		// all is an error.
 		kase.Error, kase.ErrorCode = r.failed(kase, "finish the conversation", err)
-		if len(so) == 0 {
-			kase.State = store.SimulationErrored
-			return kase
-		}
+	}
+	if !judgeable(so) {
+		// A greeting alone is no evidence either: the agent was never asked anything.
+		kase.State = store.SimulationErrored
+		return kase
 	}
 
 	ruled, err := rule(ctx, r.llm, llmrouter.Request{
@@ -667,6 +668,21 @@ func (r *Runner) unjudged(kase store.SimulationCase, err error) store.Simulation
 type told struct{ reason, code string }
 
 func (t *told) Error() string { return t.reason }
+
+// judgeable is whether a conversation has anything to rule on, which takes the caller having
+// said something: without it the agent was never asked, and a ruling would fail the agent for
+// a silence that was the caller's.
+func judgeable(so said) bool {
+	return so.turns() > 0
+}
+
+// errCallerSilent is the simulated caller ending the conversation before it said anything.
+// It is the caller's failure, not the agent's: a scenario that gives the caller nothing to
+// say, or one the caller model will not act out, leaves it with nothing to ask.
+var errCallerSilent = &told{
+	reason: "the simulated caller sent no message, so the agent was not tested: give the caller something to say, or a role to play",
+	code:   errcode.ModelFailed,
+}
 
 // errNoAnswer is an agent that said nothing in time. What its turn failed with, if anything,
 // is wrapped after it for the log.
