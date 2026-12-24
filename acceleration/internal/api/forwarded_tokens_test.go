@@ -330,6 +330,17 @@ func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedOnceAMinuteWithItsKe
 	}
 }
 
+func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedWithItsKeyIdTrimmed() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		s.bearer(" p9 ", suiteProxySigningKey, s.hookClaims()))
+	s.Require().Equal(http.StatusUnauthorized, status)
+
+	lines := s.refusedTokenLines()
+	if s.Len(lines, 1, "not logged once: %v", lines) {
+		s.Contains(lines[0], "kid=p9 ")
+	}
+}
+
 func (s *ForwardedTokensSuite) TestEachRouteLogsItsRefusedHookTokenOnceAMinute() {
 	router := s.router(auth.Proxy)
 	headers := s.bearer("p9", suiteProxySigningKey, s.hookClaims())
