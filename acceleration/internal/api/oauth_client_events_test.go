@@ -342,6 +342,16 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnAMalformedEventsIDIsLookedUpOnl
 	s.notAnswered(s.handshake("whatsapp/"+strings.ToLower(rand.Text()), "1234"))
 }
 
+// A failed read is not a missing record, so the handshake is a failure the provider tries again.
+func (s *OAuthClientEventsSuite) TestAHandshakeWhoseRecordCannotBeReadIsAFailure() {
+	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
+	s.failQueries(byEventsID)
+
+	status, _ := s.handshake(eventsRouteOf(record), record.ProviderAppID)
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
 func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithAnEventsIDIsNotAnswered() {
 	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
