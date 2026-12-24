@@ -150,6 +150,7 @@ func (s *ConnectorProviderAppsSuite) TestAProviderAppRecordThatCannotBeSavedAnsw
 	all := s.slack.SlackApps()
 	s.Require().Len(all, before+1)
 	s.True(all[before].Deleted, "the app Slack made is deleted")
+	s.Zero(all[before].Updates, "the app never had a request URL that no record serves")
 }
 
 // The control for the staff PUT: the same store failure is a 500, not a 404.
@@ -324,16 +325,19 @@ func (s *ConnectorProviderAppsSuite) TestConnectingSlackCreatesOneAppNamedForThe
 	s.Equal(name, manifest.DisplayInformation.Name)
 	s.True(manifest.Settings.TokenRotationEnabled)
 	s.Equal([]string{providerAppPublicURL + ConnectorCallbackPath}, manifest.OAuthConfig.RedirectURLs)
-	s.Require().NotNil(manifest.Settings.EventSubscriptions, "the events URL is set once the app id is known")
-	s.Equal(providerAppPublicURL+providerAppEventsPath+"slack_bot/"+app.AppID, manifest.Settings.EventSubscriptions.RequestURL)
+	s.Require().NotNil(manifest.Settings.EventSubscriptions, "the events URL is set once the record is saved")
+	events := s.eventsIDOf("slack_bot")
+	s.Equal(providerAppPublicURL+eventsPath("slack_bot", events), manifest.Settings.EventSubscriptions.RequestURL)
 	s.Equal([]string{"message.channels", "message.im", "tokens_revoked"}, manifest.Settings.EventSubscriptions.BotEvents,
 		"slack_bot.yaml's channel.subscriptions")
 	s.Equal(1, app.Updates, "created without the URL, then updated with it")
 
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app.AppID)
+	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", events)
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID, "the app's events reach this customer")
 	s.Equal(app.SigningSecret, signing)
+	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app.AppID)
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient, "the URL that ends with the app id serves no new record")
 	client, found, err := s.lookup(core.ClientManaged)
 	s.Require().NoError(err)
 	s.True(found)
@@ -353,6 +357,66 @@ func (s *ConnectorProviderAppsSuite) TestASecondPutReturnsTheSameAppAndCreatesNo
 	app := s.slackApp(created.ProviderAppID)
 	s.Equal(2, app.Updates, "the manifest is applied again")
 	s.Contains(string(app.Manifest), "Acme renamed")
+}
+
+// A record saved before events ids has no events id. A PUT that updates its app keeps the
+// request URL that ends with the app id, so the events Slack already sends still arrive.
+// Defect caught: the update giving the app a URL that no record serves.
+func (s *ConnectorProviderAppsSuite) TestAnUpdateOfAnAppSavedBeforeEventsIDsKeepsTheRequestURLThatEndsWithItsID() {
+	created := s.create("Acme")
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_oauth_clients SET events_id = NULL WHERE customer_id = ? AND connector_id = 'slack_bot'", s.customerID())
+	s.Require().NoError(err)
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, nil))
+
+	app := s.slackApp(created.ProviderAppID)
+	s.Equal(2, app.Updates)
+	var manifest slackapps.Manifest
+	s.Require().NoError(json.Unmarshal(app.Manifest, &manifest))
+	s.Equal(providerAppPublicURL+eventsPath("slack_bot", app.AppID), manifest.Settings.EventSubscriptions.RequestURL)
+	record, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	s.Require().NoError(err)
+	s.Empty(record.EventsID, "the update moves the record to no other URL")
+	challenge := "challenge-" + s.utils.uuid()
+	status, answer := s.slack.Deliver(s.eventsURL("slack_bot", app.AppID), app.SigningSecret,
+		[]byte(`{"type":"url_verification","challenge":"`+challenge+`"}`), 0)
+	s.Equal(http.StatusOK, status, answer)
+	s.Equal(challenge, answer)
+}
+
+// Slack creates the app with no request URL, and the router sets it only after the record is
+// saved. When that update fails, the app points nowhere, and the next PUT points it at the URL
+// of the record already saved. Defect caught: a URL set before the record exists, or a second
+// events id made by the retry.
+func (s *ConnectorProviderAppsSuite) TestAFailedRequestURLUpdateLeavesTheAppWithoutOneUntilTheNextPut() {
+	before := len(s.slack.SlackApps())
+	failing := true
+	s.onSlackRoundTrip(func(base http.RoundTripper, r *http.Request) (*http.Response, error) {
+		if failing && strings.HasSuffix(r.URL.Path, "apps.manifest.update") {
+			return slackInternalErrorResponse(r), nil
+		}
+		return base.RoundTrip(r)
+	})
+
+	status, failure := s.serverClient.failure(http.MethodPut, providerAppPath("slack_bot"), s.withToken("Acme"))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal(`Slack refused the call apps.manifest.update with the error "internal_error"`, failure)
+	all := s.slack.SlackApps()
+	s.Require().Len(all, before+1)
+	s.False(all[before].Deleted, "the recorded app stays")
+	s.Zero(all[before].Updates, "the app has no request URL")
+	events := s.eventsIDOf("slack_bot")
+
+	failing = false
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"}, nil))
+
+	app := s.slackApp(all[before].AppID)
+	var manifest slackapps.Manifest
+	s.Require().NoError(json.Unmarshal(app.Manifest, &manifest))
+	s.Equal(providerAppPublicURL+eventsPath("slack_bot", events), manifest.Settings.EventSubscriptions.RequestURL)
+	s.Equal(events, s.eventsIDOf("slack_bot"), "the retry keeps the events id")
 }
 
 func (s *ConnectorProviderAppsSuite) TestTwoFirstPutsAtOnceCreateOneApp() {
@@ -932,7 +996,7 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 
 	s.Equal(ConnectorClientRegistrationMethod(core.ClientOperator), set.Registration)
 	s.Equal(s.environment["SLACK_BOT_MCP_APP_ID"], set.ProviderAppID)
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", set.ProviderAppID)
+	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", s.eventsIDOf("slack_bot"))
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID)
 	s.Equal(s.environment["SLACK_BOT_MCP_SIGNING_SECRET"], signing)
@@ -943,9 +1007,6 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 
 	consent := s.authorizeURL(s.connection())
 	s.Equal(s.environment["SLACK_BOT_MCP_CLIENT_ID"], consent.Query().Get("client_id"), "the app staff gave Stream's bot")
-
-	other := s.data.createApp()
-	s.Equal(http.StatusConflict, s.staff.do(http.MethodPut, operatorAppPath(other.app.ID), nil, nil), "one customer per app")
 }
 
 // A staff PUT for an internal connector on an app without internal_connectors answers 404, as for

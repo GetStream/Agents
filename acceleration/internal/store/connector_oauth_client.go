@@ -54,11 +54,6 @@ var ErrOAuthClientRegistrationNotListed = errors.New("store: the connector's cli
 // erased the signing secret the record holds. Nothing was written.
 var ErrSigningSecretKept = errors.New("store: the put would erase the stored signing secret")
 
-// ErrProviderAppTaken says a put left a record without an events id while another customer's
-// record without one names the same provider app. A put that saves an events id never gets this
-// error.
-var ErrProviderAppTaken = errors.New("store: another customer's OAuth client is this provider app")
-
 // Get is the OAuth client one customer uses at one connector, registered in
 // advance, and the provider app it belongs to. Its secrets are sealed by the caller before they
 // reach the store.
@@ -153,11 +148,9 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 // Upsert stores the customer's client for the connector and returns whether it created the record.
 // It returns ErrOAuthClientRegistration when a client of another registration exists,
 // ErrSigningSecretKept when a put with no client id and no signing secret would erase a stored
-// signing secret, ErrOAuthClientRegistrationNotListed when the connector's latest manifest does not
-// list the registration, and ErrProviderAppTaken when the put leaves the record without an events
-// id and another customer's record without one names the same provider app. A new record takes its
-// pin from client.StreamAppPK. On return client.StreamAppPK and client.EventsID are the values the
-// record has.
+// signing secret, and ErrOAuthClientRegistrationNotListed when the connector's latest manifest does
+// not list the registration. A new record takes its pin from client.StreamAppPK. On return
+// client.StreamAppPK and client.EventsID are the values the record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
 	return r.upsertAt(ctx, client, time.Now().UTC().Truncate(time.Microsecond))
 }
@@ -235,11 +228,6 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 				return fmt.Errorf("%w: %s", ErrSigningSecretKept, client.ConnectorID)
 			}
 			return fmt.Errorf("%w: %s", ErrOAuthClientRegistration, client.ConnectorID)
-		}
-		// ON CONFLICT arbitrates the primary key alone, so another customer's row with the app
-		// fails the unique index.
-		if constraint(err) == "connector_oauth_clients_provider_app" {
-			return fmt.Errorf("%w: %s %s", ErrProviderAppTaken, client.ConnectorID, client.ProviderAppID)
 		}
 		if err != nil {
 			return fmt.Errorf("store: put connector oauth client: %w", err)

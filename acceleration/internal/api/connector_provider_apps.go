@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,7 +186,7 @@ func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
 		Summary:     "Create or update a provider app",
 		Description: "Creates your Slack app for the connector, or updates the manifest of the app if it exists. " +
 			"The app gets the scopes and the events of the connector, the name, and the callback URL of this deployment. " +
-			"For a connector with a channel, the app also gets the events URL of this deployment. " +
+			"For a connector with a channel, the app also gets its own events URL as its Request URL. " +
 			"Each later consent of a connection to the connector uses the OAuth client of the app. " +
 			"You must set config_refresh_token in the first request, and in the first request after a delete. " +
 			"If the connector cannot use an app that the router creates, the response is a 400. " +
@@ -224,7 +225,7 @@ func (s *Server) registerManageConnectorProviderApps(route *apirouting.Router) {
 		Description: "Records the app of this deployment for a built-in connector as the provider app of the customer. " +
 			"Then the events of the app go to this customer. " +
 			"If this deployment has no app for the connector, the response is a 400. " +
-			"If another customer has a record of the app, the response is a 409. " +
+			"A new record gets its own events URL. GET /v1/agents/connectors/{id}/oauth-client of the customer returns it as events_url. " +
 			"Only Stream staff can call it, with a management JWT that has the scope `manage`.",
 		Tags:     []string{staffTag},
 		Security: manageSecurity,
@@ -258,8 +259,10 @@ func (s *Server) registerManageConnectorProviderApps(route *apirouting.Router) {
 //	  one kept, rotated when it expires within the margin
 //	  a managed record   -> apps.manifest.update            200
 //	  none -> apps.manifest.create, no request URL
-//	       -> record: client, sealed secrets, app id, pin
-//	       -> apps.manifest.update with the request URL     201
+//	       -> record: client, sealed secrets, app id, pin,
+//	          events id
+//	       -> apps.manifest.update with the record's
+//	          events URL as the request URL                 201
 func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerAppRequest) (*providerAppResponse, error) {
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
@@ -308,7 +311,7 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 			return conflict(fmt.Sprintf("the OAuth client of the connector with ID %q has the registration %q: delete the OAuth client first",
 				quote.Value(manifest.ID), existing.Registration))
 		case err == nil:
-			if err := s.applyProviderAppManifest(ctx, manifest, template, token, existing.ProviderAppID); err != nil {
+			if err := s.applyProviderAppManifest(ctx, manifest, template, token, existing); err != nil {
 				return err
 			}
 			answer = &providerAppResponse{Status: http.StatusOK, Body: toProviderApp(existing)}
@@ -337,7 +340,9 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 			return s.deleteOrphan(ctx, token, created.AppID,
 				providerAppPutFailure(err, apierr.ConnectorNotFound(quote.Value(manifest.ID))))
 		}
-		if err := s.applyProviderAppManifest(ctx, manifest, template, token, created.AppID); err != nil {
+		// The app has no request URL until this call succeeds, so a failure here leaves no app
+		// pointing at a URL no record serves. The next PUT finds the record and sets the URL.
+		if err := s.applyProviderAppManifest(ctx, manifest, template, token, *record); err != nil {
 			return err
 		}
 		answer = &providerAppResponse{Status: http.StatusCreated, Body: toProviderApp(*record)}
@@ -436,6 +441,9 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 		Registration:  core.ClientOperator,
 		ClientID:      app.ClientID,
 		ProviderAppID: app.AppID,
+		// The store keeps the events id a record already has, so a record set before keeps the URL
+		// that Stream's app delivers to.
+		EventsID: rand.Text(),
 	}
 	if s.stream != nil {
 		if record.StreamAppPK, err = s.stream.Pin(ctx, request.AppID); err != nil {
@@ -517,6 +525,7 @@ func (s *Server) managedRecord(ctx context.Context, customerID, connectorID stri
 		Registration:  core.ClientManaged,
 		ClientID:      created.ClientID,
 		ProviderAppID: created.AppID,
+		EventsID:      rand.Text(),
 		StreamAppPK:   pin,
 	}
 	return record, s.sealProviderApp(ctx, record, created.ClientSecret, created.SigningSecret)
@@ -537,15 +546,15 @@ func (s *Server) sealProviderApp(ctx context.Context, record *store.ConnectorOAu
 	return err
 }
 
-// applyProviderAppManifest sets the app's manifest with its events URL, which names the app
-// id apps.manifest.create returned: the connector's own scopes and events at its latest
-// revision, and the template's name and ranges.
-func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Manifest, template slackapps.Template, token, appID string) error {
-	// The route receiveProviderAppEvent serves, POST providerAppEventsPath{connector_id}/{provider_app_id}.
-	// A connector without a channel reads no events, so its app gets no request URL.
-	if manifest.Channel != nil {
-		template.RequestURL = providerAppEventsURLPrefix(s.publicURL, manifest.ID) + appID
-	}
+// applyProviderAppManifest sets the manifest of the record's app with the record's events URL:
+// the connector's own scopes and events at its latest revision, and the template's name and
+// ranges.
+func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Manifest, template slackapps.Template, token string,
+	record store.ConnectorOAuthClient) error {
+	// A connector without a channel reads no events, so its app gets no request URL. A record saved
+	// before events ids keeps the URL that ends with its app id.
+	template.RequestURL = providerAppEventsURL(s.publicURL, manifest.ReadsProviderAppEvents(), record)
+	appID := record.ProviderAppID
 	applied, err := slackapps.ManifestFor(manifest, template)
 	if err != nil {
 		return providerAppManifestFailure(err)
@@ -755,8 +764,6 @@ func providerAppPutFailure(err error, unknown APIError) error {
 	// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
 	case errors.Is(err, store.ErrOAuthClientRegistration):
 		return conflict("the OAuth client of the connector has another registration: delete the OAuth client first")
-	case errors.Is(err, store.ErrProviderAppTaken):
-		return errProviderAppTaken
 	}
 	return err
 }

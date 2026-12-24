@@ -64,11 +64,6 @@ var errClientIDRequired = APIError{Type: ErrorTypeInvalidRequest, Code: codeVali
 	Message: "validation failed: expected required property client_id to be present (body)"}.
 	WithExceptionFields(map[string]string{"client_id": "Enter a value."})
 
-// The managed and operator provider app paths answer with errProviderAppTaken
-// (store.ErrProviderAppTaken) when another customer's record has no events id and names the same
-// provider app.
-var errProviderAppTaken = conflict("another app already uses this provider app")
-
 // ConnectorOAuthClient is the OAuth client an app registered with a provider itself, as the
 // router keeps it for one connector. Its secret is never shown.
 type ConnectorOAuthClient struct {
