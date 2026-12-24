@@ -313,7 +313,8 @@ func (s *AgentSuite) TestWhatAToolSaysDoesNotWaitForASlowUpdate() {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
 				start := s.waitsForASlowUpdate(time.Minute, 4*time.Second)
-				// The model writes this for the status. The words of the tool are the same.
+				// depot is the line the model writes for the status and also the words the tool sends verbatim,
+				// so both cases expect the caller to hear the same line.
 				const depot = "Looking further."
 
 				s.agent.ToolUpdate("call-1", depot, verbatim, nil)

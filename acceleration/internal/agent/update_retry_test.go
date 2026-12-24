@@ -51,12 +51,14 @@ func (s *AgentSuite) askedAfter(start time.Time) []int {
 	return seconds
 }
 
-// askedAbout checks when the model was asked for each line, in seconds after start. The end of a request that took
-// updateTimeout can fall on the same instant as the agent's tick, so each request can put off the later ones by a tick.
+// askedAbout checks when the model was asked for each line, in seconds after start, with one tick of drift allowed per
+// line. A request that ran for updateTimeout can end on the agent's tick, and then later requests are a tick late.
 func (s *AgentSuite) askedAbout(start time.Time, want ...int) {
 	asked := s.askedAfter(start)
 	s.Require().Len(asked, len(want), "%v", asked)
-	s.InDeltaSlice(want, asked, float64(len(want))*presenceTick.Seconds())
+	for i := range want {
+		s.InDelta(want[i], asked[i], float64(i+1)*presenceTick.Seconds(), "%v", asked)
+	}
 }
 
 func (s *AgentSuite) TestACallerHearsAnUpdateOnceTheModelStopsBeingTooSlow() {

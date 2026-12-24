@@ -65,8 +65,8 @@ var updateGaps = []time.Duration{10 * time.Second, 15 * time.Second}
 const updateRetryGap = 5 * time.Second
 
 // maxUnwrittenUpdates is how many updates may go unwritten in one wait before the agent stops asking. It is the
-// number of tries that fit in a transfer's ring (arrivalTimeout, 45 s) when each one fails at once and the next
-// follows after updateRetryGap.
+// number of requests that fit in a transfer's ring (arrivalTimeout, 45 s) when each one fails at once. The agent then
+// sends one every updateRetryGap.
 const maxUnwrittenUpdates = 9
 
 // uncertainNote is what the model is told about a turn the transcriber was doubtful
@@ -231,7 +231,8 @@ func (d *duplex) Update(work string, lastSpokeAt time.Time) bool {
 		d.updating = work
 		d.updates = 0
 	}
-	// New work does not wait for a slow line about the work before it.
+	// The agent does not ask for an update while the model is writing one. For new work it waits only until
+	// that request is updateRetryGap old, since the line being written is about the older work.
 	beingWritten := !d.writing.IsZero() && (work == d.writingFor || time.Since(d.writing) < updateRetryGap)
 	gaps := d.options.updateGaps
 	if beingWritten || work == "" || lastSpokeAt.IsZero() || d.updates >= len(gaps) || d.unwritten >= maxUnwrittenUpdates ||
@@ -276,7 +277,7 @@ func (d *duplex) UpdateUnwritten(asked time.Time) {
 	defer d.mu.Unlock()
 
 	// The caller spoke, or the work ended, while the line was written. The line was for an earlier wait, so it
-	// changes nothing in this one. A line that another update replaced was counted then.
+	// changes nothing in this one. UpdateAsked already counted a line that a newer request replaced.
 	if asked.Before(d.waitSince) || asked.Before(d.writing) {
 		return
 	}

@@ -611,8 +611,8 @@ type Agent struct {
 	// composing is true from asking for a line the agent chose to say (compose) until it
 	// is said or dropped.
 	composing bool
-	// update is the update line the model is still writing, nil when there is none. composing is false meanwhile,
-	// and true from the moment the line is written until it is said or dropped.
+	// update is the request for an update line that the model has not answered yet, or nil. composing stays false until
+	// the model answers, so composingLocked decides how long this request holds up other lines.
 	update *updateRequest
 	// toolReply is set when a tool returned and the caller has not been told yet. A
 	// second tool in the same turn must not start a competing generate: it would steal
@@ -1733,8 +1733,8 @@ func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 		}
 		busy := a.Busy() || a.reportingReply()
 		if !busy {
-			// A late update must not be said after Finish returns. Busy is checked again, since the line can arrive
-			// just before the drop.
+			// Finish cancels the update the model is still writing, so the line is not said after Finish returns.
+			// The line can arrive just before the cancel, so Finish checks Busy again.
 			a.mu.Lock()
 			a.dropUpdateLocked()
 			a.mu.Unlock()
@@ -3522,8 +3522,8 @@ func (a *Agent) composed() {
 	a.mu.Unlock()
 }
 
-// writeUpdate has the model write an update line, and says it unless the request was dropped meanwhile. Only a line
-// that the caller did not get is asked for again.
+// writeUpdate has the model write an update line, and says it unless the request was dropped meanwhile. If the caller
+// got the line, the agent does not ask for it again.
 func (a *Agent) writeUpdate(ctx context.Context, participant stt.Participant, update *updateRequest) {
 	defer update.cancel()
 	line, err := a.compose(ctx, updatePurpose, a.converse.peekAside(participant.ID))
@@ -4942,12 +4942,12 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 
 		case harness.Settled:
 			a.mu.Lock()
+			a.hurryUpdateLocked()
 			a.contextVersion++
 			a.mu.Unlock()
 			a.dropPrefetches()
 			a.converse.Delegated(typed.Result)
 			if typed.State == harness.Cancelled {
-			a.hurryUpdateLocked()
 				a.emitter.Send(TaskCancelled{
 					TaskID: typed.TaskID,
 					Skill:  typed.Skill,

@@ -19,8 +19,8 @@ const composePrefix = "compose-"
 // by then the moment it was written for has usually passed.
 const composeTimeout = 3 * time.Second
 
-// updateTimeout is how long an update line may take. It is longer than composeTimeout, since the caller still
-// waits for the same work when a slow model has written the line.
+// updateTimeout is how long the model may take to write an update line. It is longer than composeTimeout, since a late
+// line is still useful while the caller waits for the same work.
 const updateTimeout = 10 * time.Second
 
 // composeNote asks for the line and nothing else. It ends the conversation for that one
@@ -108,8 +108,8 @@ type updateRequest struct {
 	cancel context.CancelFunc
 }
 
-// composingLocked reports whether a line the agent chose to say holds up other lines and whoever waits for a quiet
-// agent. An update holds them up for composeTimeout only, although the model may take updateTimeout to write it.
+// composingLocked reports whether a line the agent chose to say is pending, so other lines and Busy must wait for it.
+// They wait for an update for composeTimeout only, although the model may take updateTimeout to write it.
 // Agent.mu must be held.
 func (a *Agent) composingLocked() bool {
 	return a.composing || a.update != nil && time.Since(a.update.asked) < composeTimeout
