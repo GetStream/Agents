@@ -71,6 +71,14 @@ func orgKey(organization string) string {
 	return HoldKey(usage.SubjectRef{OrganizationID: organization, Subject: usage.SubjectOrganization})
 }
 
+func appKey(organization, app string) string {
+	return HoldKey(usage.SubjectRef{OrganizationID: organization, Subject: usage.SubjectApp, AppID: app})
+}
+
+func userKey(organization, app, user string) string {
+	return HoldKey(usage.SubjectRef{OrganizationID: organization, Subject: usage.SubjectUser, AppID: app, UserID: user})
+}
+
 func (s *RouterTotalsSuite) TestAFlushSendsTheSumOfTheHoldsUnderEachKey() {
 	e, _ := s.sharer()
 	spend(e, 300)
@@ -160,9 +168,7 @@ func (s *RouterTotalsSuite) TestARefreshSendsTheTotalOnEveryKeyItReads() {
 
 	sent := s.flush(e)
 
-	app := HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectApp, AppID: "app-1"})
-	user := HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectUser, AppID: "app-1", UserID: "user-1"})
-	s.Equal(map[string]int64{orgKey(heldOrg): 400, app: 400, user: 400, grantKey(heldOrg, 42): 400}, sent,
+	s.Equal(map[string]int64{orgKey(heldOrg): 400, appKey(heldOrg, "app-1"): 400, userKey(heldOrg, "app-1", "user-1"): 400, grantKey(heldOrg, 42): 400}, sent,
 		"the organization, each limited subject and the grant, each with the hold")
 }
 
@@ -512,8 +518,8 @@ func (s *RouterTotalsSuite) TestAHoldThatMovesLeavesEveryKeyOfItsOldAccount() {
 	id, until := uuid.New(), s.now.Add(time.Minute)
 	old := []string{
 		orgKey(heldOrg),
-		HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectApp, AppID: "app-1"}),
-		HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectUser, AppID: "app-1", UserID: "user-1"}),
+		appKey(heldOrg, "app-1"),
+		userKey(heldOrg, "app-1", "user-1"),
 	}
 	t.keep(id, map[string]share{old[0]: {100, until}, old[1]: {100, until}, old[2]: {100, until}}, 1)
 
@@ -533,7 +539,7 @@ func (s *RouterTotalsSuite) TestEveryKeyWhoseShareStoppedGetsACall() {
 
 	plans, _ := e.money.planFlush(s.now.Add(2 * e.money.settings.PendingTTL))
 
-	app := HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectApp, AppID: "app-1"})
+	app := appKey(heldOrg, "app-1")
 	s.Require().Contains(plans, orgKey(heldOrg))
 	s.Require().Contains(plans, app)
 	micros, _, _ := s.total(plans[orgKey(heldOrg)].total)

@@ -100,8 +100,7 @@ func (s *PolicySuite) sharedField(enforcer *Enforcer, id uuid.UUID) string {
 // router's hold of id: its micros, or "" when it holds nothing.
 func (s *PolicySuite) heldIn(organization string, enforcer *Enforcer, id uuid.UUID) string {
 	client := s.direct()
-	hash := HoldKey(usage.SubjectRef{OrganizationID: organization, Subject: usage.SubjectOrganization})
-	value, err := client.Do(s.ctx, client.B().Hget().Key(hash).Field(id.String()+":"+enforcer.money.instance).Build()).ToString()
+	value, err := client.Do(s.ctx, client.B().Hget().Key(orgKey(organization)).Field(id.String()+":"+enforcer.money.instance).Build()).ToString()
 	if rueidis.IsRedisNil(err) {
 		return ""
 	}
@@ -938,11 +937,8 @@ func (s *PolicySuite) TestTheReserveScriptNeverLowersThisRoutersFieldForTheId() 
 	s.Require().NoError(err)
 	micros, expires, _ := strings.Cut(value, ":")
 	s.Equal("7000", micros, "the field keeps the larger amount")
-	at, err := client.Do(s.ctx, client.B().Time().Build()).AsStrSlice()
-	s.Require().NoError(err)
-	now, _ := strconv.ParseInt(at[0], 10, 64)
 	until, _ := strconv.ParseInt(expires, 10, 64)
-	s.Greater(until, now*1000+30_000, "and the later expiry, as the first was to live a minute")
+	s.Greater(until, s.redisMillis(client)+30_000, "and the later expiry, as the first was to live a minute")
 }
 
 // countedPair is unfundedPair with router a's round trips to Redis counted, once a has read

@@ -533,20 +533,12 @@ func (s *PolicySuite) TestTheScriptExpiresHoldsByRedisClock() {
 		return values
 	}
 
-	// redisNow is Redis's clock, in milliseconds.
-	redisNow := func() int64 {
-		clock, err := client.Do(s.ctx, client.B().Time().Build()).AsStrSlice()
-		s.Require().NoError(err)
-		seconds, _ := strconv.ParseInt(clock[0], 10, 64)
-		micros, _ := strconv.ParseInt(clock[1], 10, 64)
-		return seconds*1000 + micros/1000
-	}
 	// A second, so the other router's count lands before the expiry however slow the machine.
 	const ttl = 1000
 
-	before := redisNow()
+	before := s.redisMillis(client)
 	exec("a", "u1", "5:"+strconv.Itoa(ttl))
-	after := redisNow()
+	after := s.redisMillis(client)
 	stored, err := client.Do(s.ctx, client.B().Hget().Key(key).Field("u1:a").Build()).ToString()
 	s.Require().NoError(err)
 	expires, _ := strconv.ParseInt(strings.SplitN(stored, ":", 2)[1], 10, 64)
@@ -554,7 +546,7 @@ func (s *PolicySuite) TestTheScriptExpiresHoldsByRedisClock() {
 	s.LessOrEqual(expires, after+ttl)
 
 	s.Equal([]int64{5, 1}, exec("b"), "another router counts it")
-	for redisNow() <= expires {
+	for s.redisMillis(client) <= expires {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s.Equal([]int64{0, 0}, exec("b"), "gone at its expiry, by Redis's clock")
@@ -606,9 +598,7 @@ func (s *PolicySuite) TestAFlushOfOneChunkIsOneRoundTrip() {
 	})
 	reserve := func(users int) {
 		for range users {
-			owner := s.owner()
-			owner.UserID = "user-" + uuid.NewString()
-			s.Require().NoError(enforcer.Reserve(owner, newID(), 1_000, time.Minute))
+			s.Require().NoError(enforcer.Reserve(s.userOwner(), newID(), 1_000, time.Minute))
 		}
 	}
 	// Loads the script, which Redis may not have yet.

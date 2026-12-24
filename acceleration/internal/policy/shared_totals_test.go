@@ -11,7 +11,6 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // dropTotals deletes every hash of the routers' totals of the organization, as Redis losing its
@@ -284,8 +283,8 @@ func (s *PolicySuite) limitedSharer() *reading {
 
 // userKeys are the keys of the user's shared holds and of the routers' totals beside them.
 func (s *PolicySuite) userKeys(owner routing.Owner) (holds, totals string) {
-	user := usage.SubjectRef{OrganizationID: s.org, Subject: usage.SubjectUser, AppID: s.app, UserID: owner.UserID}
-	return HoldKey(user), HoldTotalsKey(user)
+	holds = userKey(s.org, s.app, owner.UserID)
+	return holds, totalsKey(holds)
 }
 
 func (s *PolicySuite) TestARefreshBringsBackTheOrganizationsTotalRedisLost() {
