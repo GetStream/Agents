@@ -5,6 +5,9 @@
 -- KEYS[1] is the hash. ARGV[1] is the calling router's id, ARGV[2] the usage id, ARGV[3] the
 -- hold as "<micros>:<ttl ms>", and ARGV[4] the room: the balance less this router's other holds.
 -- Another router's field with the same usage id does not count, since it is the same work.
+-- KEYS[2], when given, is the hash of the routers' totals (totals.lua, which runs before this
+-- file), and ARGV[5] is this router's total including the hold. The total is written only when
+-- the hold is.
 --
 -- It skips the expired fields, which the flush (holds.lua) drops. It writes this router's field
 -- only when the room less what the other routers hold covers the hold. It returns 1 when it wrote
@@ -35,6 +38,9 @@ for i = 1, #all, 2 do
 end
 local written = 0
 if room - others >= tonumber(micros) then
+	if KEYS[2] then
+		writeTotal(KEYS[2], me, ARGV[5], now)
+	end
 	local expires = math.max(now + tonumber(ttl), mineExpires)
 	if mine and tonumber(mine) > tonumber(micros) then
 		micros = mine
