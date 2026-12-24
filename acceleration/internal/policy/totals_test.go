@@ -236,6 +236,43 @@ func (s *HoldTotalsSuite) TestAnAdmittedReservationWritesTheTotalWithTheHold() {
 	s.Contains(s.hash(holds), "u2:a")
 }
 
+// renewal seeds router a's hold for u1, which is larger and lives longer than the one the call asks
+// for, then renews it with a smaller hold and a total smaller than the hold it keeps. It returns the
+// field the hold keeps and the totals hash.
+func (s *HoldTotalsSuite) renewal() (kept string, totals string) {
+	holds, totals := s.keys()
+	s.seed(holds, "u1:a", "700:"+strconv.FormatInt(s.now()+600_000, 10))
+
+	answer, _ := s.run(reserveLua, []string{holds, totals}, "a", "u1", liveHold, "10000", "500:60000:1")
+
+	s.Equal([]int64{1, 0}, answer)
+	kept = s.hash(holds)["u1:a"]
+	s.Regexp(`^700:\d+$`, kept, "the hold keeps its larger micros")
+	return kept, totals
+}
+
+func (s *HoldTotalsSuite) TestARenewalForLessWritesTheMicrosOfTheHoldItKeeps() {
+	_, totals := s.renewal()
+
+	s.Regexp(`^700:\d+:1$`, s.hash(totals)["a"])
+}
+
+func (s *HoldTotalsSuite) TestARenewalForLessWritesATotalThatLivesAsLongAsTheHoldItKeeps() {
+	kept, totals := s.renewal()
+	expires := kept[len("700:"):]
+
+	s.Equal("700:"+expires+":1", s.hash(totals)["a"])
+	s.Equal(expires, strconv.FormatInt(s.expiresAt(totals), 10))
+}
+
+func (s *HoldTotalsSuite) TestAReservationWithATotalSmallerThanItsHoldWritesTheHoldAsTheTotal() {
+	holds, totals := s.keys()
+
+	_, now := s.run(reserveLua, []string{holds, totals}, "a", "u2", liveHold, "10000", "100:1000:1")
+
+	s.Equal("300:"+strconv.FormatInt(now+60_000, 10)+":1", s.hash(totals)["a"])
+}
+
 // storedTotals writes router b's total at version 1 and router a's at version 5 by flushes, and
 // returns what the totals hash holds then.
 func (s *HoldTotalsSuite) storedTotals() (holds, totals string, stored map[string]string) {
@@ -249,7 +286,7 @@ func (s *HoldTotalsSuite) TestAnOlderFlushLeavesTheStoredTotal() {
 	holds, totals, stored := s.storedTotals()
 	expires := s.expiresAt(totals)
 
-	s.run(holdsLua, []string{holds, totals}, "a", "100:60000:4")
+	s.run(holdsLua, []string{holds, totals}, "a", "100:86400000:4")
 
 	s.Equal(stored, s.hash(totals))
 	s.Equal(expires, s.expiresAt(totals), "the hash keeps the expiry of the stored total")
@@ -340,26 +377,60 @@ func (s *HoldTotalsSuite) refusedBeforeAnyWrite(total, message string) {
 }
 
 func (s *HoldTotalsSuite) refusedArgs(holdsArgs, reserveArgs []string, message string) {
+	s.refusedCall("holds.lua", func(holds, totals string) script {
+		return script{holdsLua, []string{holds, totals}, holdsArgs}
+	}, message)
+	s.refusedCall("reserve.lua", func(holds, totals string) script {
+		return script{reserveLua, []string{holds, totals}, reserveArgs}
+	}, message)
+}
+
+// refusedCall runs the call against a hold and a total of router b, each beside an expired field,
+// and checks that it fails with message and changes neither hash nor either expiry.
+func (s *HoldTotalsSuite) refusedCall(name string, call func(holds, totals string) script, message string) {
 	holds, totals := s.keys()
 	far := strconv.FormatInt(s.now()+600_000, 10)
 	s.seed(holds, "u0:b", "100:"+far, "gone:b", expiredHold)
 	s.seed(totals, "b", "900:"+far+":1", "gone", expiredTotal)
 	heldBefore, totalsBefore := s.hash(holds), s.hash(totals)
-	for name, call := range map[string]script{
-		"holds.lua":   {holdsLua, []string{holds, totals}, holdsArgs},
-		"reserve.lua": {reserveLua, []string{holds, totals}, reserveArgs},
-	} {
-		replies, _ := s.atOnce(call)
-		s.ErrorContains(replies[0].Error(), message, name)
-		s.Equal(heldBefore, s.hash(holds), "the holds after %s", name)
-		s.Equal(totalsBefore, s.hash(totals), "the totals after %s", name)
-		s.Equal(int64(-1), s.expiresAt(holds), "the expiry of the holds after %s", name)
-		s.Equal(int64(-1), s.expiresAt(totals), "the expiry of the totals after %s", name)
-	}
+
+	replies, _ := s.atOnce(call(holds, totals))
+
+	s.ErrorContains(replies[0].Error(), message, name)
+	s.Equal(heldBefore, s.hash(holds), "the holds after %s", name)
+	s.Equal(totalsBefore, s.hash(totals), "the totals after %s", name)
+	s.Equal(int64(-1), s.expiresAt(holds), "the expiry of the holds after %s", name)
+	s.Equal(int64(-1), s.expiresAt(totals), "the expiry of the totals after %s", name)
 }
 
 func (s *HoldTotalsSuite) TestNoTotalIsRefused() {
-	s.refusedArgs([]string{"a"}, []string{"a", "u1", liveHold, "10000"}, totalFormat)
+	s.refusedCall("holds.lua", func(holds, totals string) script {
+		return script{holdsLua, []string{holds, totals}, []string{"a"}}
+	}, totalFormat)
+}
+
+// The reservation's own refusals of a total given without its key, and the key without a total,
+// run with room for the hold and without it: a refusal that waited for the room check would let
+// the second pass.
+const (
+	unpaired = "the totals key and the total must be given together"
+	noRoom   = "50"
+)
+
+func (s *HoldTotalsSuite) TestATotalWithoutTheTotalsKeyIsRefused() {
+	for _, room := range []string{"10000", noRoom} {
+		s.refusedCall("reserve.lua with room "+room, func(holds, _ string) script {
+			return script{reserveLua, []string{holds}, []string{"a", "u1", liveHold, room, firstTotal}}
+		}, unpaired)
+	}
+}
+
+func (s *HoldTotalsSuite) TestTheTotalsKeyWithoutATotalIsRefused() {
+	for _, room := range []string{"10000", noRoom} {
+		s.refusedCall("reserve.lua with room "+room, func(holds, totals string) script {
+			return script{reserveLua, []string{holds, totals}, []string{"a", "u1", liveHold, room}}
+		}, unpaired)
+	}
 }
 
 func (s *HoldTotalsSuite) TestAnEmptyTotalIsRefused() {

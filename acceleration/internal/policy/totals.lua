@@ -11,15 +11,22 @@
 -- It refuses a total before it reads or writes anything. The micros and the version have at most
 -- 15 digits, which a Lua number holds exactly, and are stored as sent, since Lua prints a longer
 -- number in exponent form that no later call can read. The ttl is at most a day, well above the
--- longest a hold is shared (an hour at the default), so the expiry stays an exact integer.
+-- longest a hold is shared (80 minutes at the defaults, for a granted hold), so the expiry stays
+-- an exact integer.
+--
+-- A caller that writes a hold in the same call passes its micros and expiry as holdMicros and
+-- holdExpires. The total is then at least that hold: it is never smaller, and never ends sooner.
 local maxTotalDigits, maxTotalTTL = 15, 86400000
-local function writeTotal(key, me, value, now)
+local function writeTotal(key, me, value, now, holdMicros, holdExpires)
 	local micros, ttl, sent = string.match(value or '', '^(%d+):(%d+):(%d+)$')
 	assert(sent, 'the total must be "<micros>:<ttl ms>:<version>"')
 	assert(#micros <= maxTotalDigits, 'the total must have at most ' .. maxTotalDigits .. ' digits of micros')
 	assert(#sent <= maxTotalDigits, 'the total must have a version of at most ' .. maxTotalDigits .. ' digits')
 	assert(tonumber(ttl) >= 1 and tonumber(ttl) <= maxTotalTTL, 'the total must have a ttl of 1 to ' .. maxTotalTTL .. ' ms')
 	local version = tonumber(sent)
+	if holdMicros and tonumber(holdMicros) > tonumber(micros) then
+		micros = holdMicros
+	end
 	local all = redis.call('HGETALL', key)
 	local latest, write = 0, true
 	for i = 1, #all, 2 do
@@ -37,7 +44,7 @@ local function writeTotal(key, me, value, now)
 	if write and tonumber(micros) == 0 then
 		redis.call('HDEL', key, me)
 	elseif write then
-		local expires = now + tonumber(ttl)
+		local expires = math.max(now + tonumber(ttl), holdExpires or 0)
 		redis.call('HSET', key, me, micros .. ':' .. string.format('%d', expires) .. ':' .. sent)
 		latest = math.max(latest, expires)
 	end
