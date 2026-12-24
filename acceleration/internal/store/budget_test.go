@@ -76,10 +76,10 @@ type queryCount struct{ sent atomic.Int64 }
 func (*queryCount) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
 func (q *queryCount) AfterQuery(context.Context, *bun.QueryEvent)                      { q.sent.Add(1) }
 
-// testQueries counts the queries sent on the context of the test that runs now. The store sends
-// some queries on a context of its own, such as its wait on a commit whose answer was lost, and a
-// goroutine an earlier test left running sends on that test's context. Neither is the call a budget
-// measures, so neither is counted.
+// testQueries counts only the queries sent on the context of the test that runs now. The store
+// sends some queries on its own context, such as its checks on a commit whose answer was lost. A
+// goroutine that an earlier test left running sends on that test's context. A budget measures one
+// call, so it counts neither.
 type testQueries struct {
 	test atomic.Pointer[testRun]
 	sent atomic.Int64
@@ -110,8 +110,8 @@ func (s *StoreSuite) countQueries(run func()) int {
 	return int(s.queries.sent.Load() - before)
 }
 
-// The store's wait on a commit whose answer was lost asks Postgres on the store's own context. It
-// once landed in the InsertMany budget of TestCampaignContactQueryBudgets as an 8th query.
+// The store checks a commit whose answer was lost on its own context, so a budget open at the same
+// time does not count those checks.
 func (s *StoreSuite) TestABudgetLeavesOutTheQueriesTheStoreSendsOnItsOwn() {
 	if s.store.cache == nil {
 		s.T().Skipf("%s not set", redisAddressVar)
@@ -126,7 +126,8 @@ func (s *StoreSuite) TestABudgetLeavesOutTheQueriesTheStoreSendsOnItsOwn() {
 	xid := s.runningTransaction()
 	s.Equal(1, s.countQueries(func() {
 		s.store.forgetLater([]string{cacheKey("probe", newID())}, errors.New("no answer"), xid)
-		// The second question begins after the first has passed every hook, so the first was seen.
+		// The store starts its second check only after the first has passed every query hook, so
+		// after two checks the counter has seen at least one.
 		for range 2 {
 			select {
 			case <-polls:
@@ -139,8 +140,8 @@ func (s *StoreSuite) TestABudgetLeavesOutTheQueriesTheStoreSendsOnItsOwn() {
 	}), "only the query the call sent")
 }
 
-// A goroutine that an earlier run left behind sends on that run's context, even when the run was of
-// the same test, as go test -count repeats it.
+// A goroutine that an earlier run left running sends on that run's context. This holds for an
+// earlier run of the same test too, which go test -count makes.
 func (s *StoreSuite) TestABudgetLeavesOutTheQueriesOfAnEarlierRun() {
 	earlier := context.WithValue(context.Background(), testRunKey{}, &testRun{name: runOf(s.ctx).name})
 	send := func() {
@@ -164,7 +165,7 @@ func (s *StoreSuite) countEveryQuery() {
 	}
 }
 
-// statementsOf counts the statements starting with prefix that test sends while it is active.
+// statementsOf counts the statements starting with prefix that the test sends while it is active.
 type statementsOf struct {
 	prefix string
 	test   *testRun
