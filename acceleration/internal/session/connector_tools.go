@@ -946,7 +946,7 @@ func (m *Manager) takeToolEdits(ctx context.Context, alias string, connection st
 	}
 	edited := func(name, pin string) bool {
 		_, found := listed[name]
-		return found && pin != "" && !lists.Lists(name, pin)
+		return found && !lists.Lists(name, pin)
 	}
 	if !slices.ContainsFunc(names, func(name string) bool { return edited(name, pins[name]) }) {
 		return pins
