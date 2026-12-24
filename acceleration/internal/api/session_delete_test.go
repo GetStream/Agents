@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -161,6 +162,20 @@ func (s *SessionDeleteSuite) TestAChannelAChannelLineCarriesOnIsKept() {
 	s.True(kept, "the conversation the next SMS opens was deleted")
 }
 
+func (s *SessionDeleteSuite) TestASessionNamedAfterAnAgentKeepsThatAgentsCallChannel() {
+	// Every call of the agent writes its transcript into agent:<agent id>, and a backend may open
+	// a session given the agent's id as its own on that channel.
+	agent := s.utils.uuid()
+	s.chat.PutChannel(agent, map[string]any{conversation.CustomerField: s.customerID()})
+	opened := s.serverClient.createSession(CreateSessionRequest{Id: &agent, LegacyConversationId: pointerTo("agent:" + agent)})
+	s.Require().Equal("agent:"+agent, value(opened.ConversationId))
+
+	s.serverClient.deleteSession(opened.Id)
+
+	_, kept := s.chat.Channel(agent)
+	s.True(kept, "the agent's call transcripts were deleted")
+}
+
 func (s *SessionDeleteSuite) TestAChatFailureKeepsTheSessionToDeleteAgain() {
 	opened := s.conversationOf(s.client, textSession(nil))
 	s.chat.Fail(http.MethodDelete, "/channels/agent/"+opened.Id)
@@ -182,6 +197,17 @@ func (s *SessionDeleteSuite) TestAChatFailureKeepsTheSessionToDeleteAgain() {
 
 	_, kept = s.chat.Channel(opened.Id)
 	s.False(kept, "the transcript outlived its session")
+	s.assertDoesNotReach(s.client, opened.Id)
+}
+
+func (s *SessionDeleteSuite) TestAChannelChatRefusesTheRouterToDeleteDoesNotKeepTheSession() {
+	// A credential Chat refuses the delete is refused it every time, so the session could never
+	// be deleted.
+	opened := s.conversationOf(s.client, textSession(nil))
+	s.chat.FailWith(http.MethodDelete, "/channels/agent/"+opened.Id, http.StatusForbidden)
+
+	s.client.deleteSession(opened.Id)
+
 	s.assertDoesNotReach(s.client, opened.Id)
 }
 

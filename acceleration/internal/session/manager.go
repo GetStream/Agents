@@ -2718,13 +2718,49 @@ func (m *Manager) deleteTranscript(ctx context.Context, row store.AgentSession, 
 	}
 	chatCtx, cancel := context.WithDeadline(ctx, within)
 	defer cancel()
+	made, err := madeForSession(chatCtx, bound.Client, row.CustomerID, cid)
+	if err != nil || !made {
+		return transcriptFailed(ctx, err)
+	}
 	hard := true
 	channelType, channel, _ := strings.Cut(cid, ":")
 	_, err = bound.Client.Chat().DeleteChannel(chatCtx, channelType, channel, &getstream.DeleteChannelRequest{HardDelete: &hard})
-	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && (refused.Code == chatDoesNotExist || refused.StatusCode == http.StatusNotFound) {
+	refused, ok := errors.AsType[*getstream.StreamError](err)
+	switch {
+	case ok && (refused.Code == chatDoesNotExist || refused.StatusCode == http.StatusNotFound):
+		return nil
+	case ok && (refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden):
+		// Why: Chat refuses this credential the delete for good, so asking again later would
+		// refuse the delete of the session for good too.
+		m.logger.WarnContext(ctx, "could not delete the transcript of a deleted session, since Stream Chat refused the credential",
+			"app_id", row.CustomerID, "session", row.ID, "error", err)
 		return nil
 	}
 	return transcriptFailed(ctx, err)
+}
+
+// madeForSession reports whether the channel cid is one the router made as a session's
+// conversation for the customer: only a new conversation's channel carries the session command
+// trigger (conversation.Service.CreateInApp). A call transcript's channel carries none, so a
+// session whose id is an agent's, opened on that agent's channel, is not given it. A channel Chat
+// no longer has is false.
+func madeForSession(ctx context.Context, client *getstream.Stream, customerID, cid string) (bool, error) {
+	one, none := 1, 0
+	found, err := client.Chat().QueryChannels(ctx, &getstream.QueryChannelsRequest{
+		FilterConditions: map[string]any{"cid": cid},
+		Limit:            &one,
+		MessageLimit:     &none,
+	})
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	for _, existing := range found.Data.Channels {
+		if existing.Channel != nil && existing.Channel.Custom[persistent.CustomerField] == customerID &&
+			existing.Channel.Custom[persistent.TriggerField] == persistent.SessionCommandTrigger {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // TruncateMemories deletes everything remembered about one of the customer's users, from

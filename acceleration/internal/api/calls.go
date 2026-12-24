@@ -648,6 +648,11 @@ func (s *Server) transcriptReads(ctx context.Context, customerID string, call st
 		window.To = call.EndedAt.Add(transcriptSlack)
 	}
 	channels := []string{conversationChannel(call.ConversationID), call.SessionID, call.ID, call.AgentID}
+	// A call bound to a conversation wrote into it and never into its agent's channel, where the
+	// agent's other calls write, so a conversation its deleted session took with it reads nothing.
+	if conversationChannel(call.ConversationID) != "" {
+		channels = channels[:3]
+	}
 	if call.SessionID != "" {
 		if stored, err := s.storedSession(ctx, customerID, call.SessionID); err == nil {
 			channels = []string{transcriptChannel(stored)}

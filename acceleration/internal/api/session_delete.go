@@ -26,7 +26,7 @@ func (s *Server) registerSessionDelete(route *apirouting.Router) {
 			"for this session and no other session or channel line uses the conversation. " +
 			"The router keeps all other channels, for example the channel of a conversation that another session started " +
 			"and the channel of a call transcript. The router also keeps the channel if the router can no longer " +
-			"act in the Stream app of the conversation. If the memory " +
+			"act in the Stream app of the conversation, or if Stream Chat refuses the router permission to delete it. If the memory " +
 			"store fails, the request fails with a 503 memory_unavailable, and the session stays stopped. " +
 			"If Stream Chat fails, the request fails with a 503 unavailable, and the session stays stopped. " +
 			"Send the delete request again. A client device can call it.",

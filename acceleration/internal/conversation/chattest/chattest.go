@@ -196,6 +196,16 @@ func (s *Server) Channel(id string) (map[string]any, bool) {
 	return data, ok
 }
 
+// PutChannel makes a channel with custom as its custom data, as one the router did not make as a
+// conversation, such as a call transcript's.
+func (s *Server) PutChannel(id string, custom map[string]any) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	cid := cidOf(id)
+	channelType, channelID, _ := strings.Cut(cid, ":")
+	s.db.channels[cid] = map[string]any{"cid": cid, "type": channelType, "id": channelID, "custom": custom}
+}
+
 // ForgetCustom drops fields from a channel's custom data, as a channel made before they were
 // written has none of them.
 func (s *Server) ForgetCustom(id string, fields ...string) {

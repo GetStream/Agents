@@ -659,6 +659,19 @@ func (s *CallsSuite) TestADeletedSessionsConversationHoldingNothingReadsTheCalls
 	s.Equal("said under the call's id", read[0].Text)
 }
 
+func (s *CallsSuite) TestADeletedSessionsConversationThatIsGoneReadsNoOtherCallOfTheAgent() {
+	// Deleting a session takes the conversation the router made for it, and its agent's channel
+	// holds what the agent's other calls said in the same window.
+	call := s.started(store.Call{ConversationID: "agent:" + s.utils.uuid()})
+	s.inChannel(call.AgentID, s.customerID(), call.StartedAt.Add(time.Minute), "said on another call of the agent")
+
+	var read []TranscriptMessage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
+		"/v1/agents/calls/"+call.ID+"/transcript", nil, &read))
+
+	s.Empty(read)
+}
+
 func (s *CallsSuite) TestACallBoundToItsOwnChannelReadsEachChannelOnce() {
 	// The call row names agent:<call id>, which is the channel the call is named after:
 	// listing it twice would put the same question to Stream twice.
@@ -671,7 +684,7 @@ func (s *CallsSuite) TestACallBoundToItsOwnChannelReadsEachChannelOnce() {
 		channels = append(channels, read.Channel)
 	}
 
-	s.Equal([]string{call.ID, call.AgentID}, channels)
+	s.Equal([]string{call.ID}, channels)
 }
 
 func (s *CallsSuite) TestADeletedSessionsConversationOfAnotherCustomerIsNotRead() {
