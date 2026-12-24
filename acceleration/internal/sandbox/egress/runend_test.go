@@ -569,8 +569,8 @@ func (s *ProxySuite) TestASQLRequestWhoseRunEndsWhileItsTokenIsResolvedSendsNoDr
 }
 
 // TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt: a record rewritten under the same credential while the token
-// is resolved, whose grant has another placeholder, no longer places the grant the token was resolved for, so the
-// request reaches no host.
+// is resolved, whose grant is another one (placeholder, connection, binding or scheme), no longer places the grant the
+// token was resolved for, so the request reaches no host.
 func (s *ProxySuite) TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt() {
 	for name, change := range rewrites() {
 		s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")}})
@@ -592,7 +592,9 @@ func (s *ProxySuite) TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt() {
 	}
 }
 
-// rewrites are the changes to a grant that make it another grant than the one a token was resolved for.
+// rewrites are the changes to a grant that make it another grant than the one a token was resolved for. With another
+// placeholder, placed finds no grant and returns the zero Grant, whose empty connection differs too: the row holds
+// whichever of the two clauses refuses it.
 func rewrites() map[string]func(*egress.Grant) {
 	return map[string]func(*egress.Grant){
 		"another placeholder": func(g *egress.Grant) { g.Placeholder = "va_ph_another" },
