@@ -133,6 +133,11 @@ func collect(err error, found *[]string) {
 // answered with. Quota and key reasons are the customer's only (FailureReason).
 func reasonOf(status int, code string, transient bool, err error, customer bool) string {
 	code = strings.ToLower(code)
+	// Only an error status says why: a 200 is the stream an error event arrived on, and a
+	// vendor's own numeric error code (openaicompat) need not be an HTTP status at all.
+	if status < http.StatusBadRequest || status > 599 {
+		status = 0
+	}
 	reason := ""
 	switch {
 	case status == http.StatusPaymentRequired || slices.Contains(quotaCodes, code):

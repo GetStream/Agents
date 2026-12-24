@@ -631,6 +631,7 @@ func TestAFailedTurnStoresTheCodeOfItsErrorFrame(t *testing.T) {
 		"prompt injection":         {injection, errcode.PromptInjection},
 		"screen images":            {fmt.Errorf("%w: %w", policy.ErrPromptInjection, policy.ErrScreenImages), errcode.PromptInjection},
 		"model":                    {&llm.ProviderFailure{Err: errors.New("gemini: http 503"), Transient: true}, errcode.ModelFailed},
+		"model refused a request":  {&llm.CallFailure{Err: errors.New("POST: 429"), Status: 429, Code: "insufficient_quota"}, errcode.ModelFailed},
 		"speech provider":          {providerfailure.Wrap(errors.New("deepgram: NET-0001")), errcode.ModelFailed},
 		"vendors":                  {routing.ErrVendorsFailed, errcode.ModelFailed},
 		"deadline":                 {context.DeadlineExceeded, errcode.ModelFailed},

@@ -116,13 +116,11 @@ func DependencyFailed(err error) bool {
 // VendorFailed reports whether err is a failure of a model or speech vendor, or a deadline that
 // passed while the router waited for one.
 func VendorFailed(err error) bool {
-	_, vendor := errors.AsType[*llm.ProviderFailure](err)
-	_, speech := errors.AsType[*providerfailure.Error](err)
-	return vendor || speech || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed)
+	return ProviderFailed(err) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// ProviderFailed reports whether err is what a model or speech provider answered, as
-// VendorFailed does without a deadline alone: one that passed while the router waited for
+// ProviderFailed reports whether err is what a model or speech provider answered: VendorFailed
+// without a deadline alone: one that passed while the router waited for
 // something else, such as Stream Chat, says nothing about a provider. A model request the
 // provider refused with an HTTP status before its stream began (llm.CallFailure) is one too.
 func ProviderFailed(err error) bool {

@@ -61,6 +61,18 @@ func TestARateLimitIsARateLimitOnAnyKey(t *testing.T) {
 	require.Equal(t, ReasonRateLimited, FailureReason(&ProviderFailure{Err: errors.New("openai: rate_limit_exceeded"), Code: "rate_limit_exceeded", Transient: true}))
 }
 
+// Anthropic sends an error event on a stream that opened with a 200, and its client names the
+// error with that status: the error's type says why.
+func TestAFailureOnAStreamThatOpenedIsNamedByItsCode(t *testing.T) {
+	require.Equal(t, ReasonRateLimited, FailureReason(&ProviderFailure{Err: errors.New("busy"), Status: http.StatusOK, Code: "rate_limit_error", Transient: true}))
+	require.Equal(t, ReasonUnavailable, FailureReason(&ProviderFailure{Err: errors.New("busy"), Status: http.StatusOK, Code: "overloaded_error", Transient: true}))
+}
+
+// A vendor's own numeric error code in a stream is not an HTTP status.
+func TestAVendorsNumericCodeIsNoServerError(t *testing.T) {
+	require.Empty(t, FailureReason(&ProviderFailure{Err: errors.New("code 5001: bad tool"), Status: 5001}))
+}
+
 func TestAnOverloadedProviderIsUnavailable(t *testing.T) {
 	require.Equal(t, ReasonUnavailable, FailureReason(onDeployment(529, "overloaded_error", "Overloaded")))
 	require.Equal(t, ReasonUnavailable, FailureReason(onDeployment(http.StatusServiceUnavailable, "", "busy")))
