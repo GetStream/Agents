@@ -358,8 +358,7 @@ func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevokedAsTheClientTheExc
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 	s.failQueries("attempt_data_key_version = ")
 	act := func() {
-		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
-			ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}, nil))
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil))
 	}
 	s.afterClientRead.Store(&act)
 

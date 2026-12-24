@@ -20,6 +20,12 @@ import (
 // replacementClientID is the client_id of a client a test's PUT stores in place of the one its grants were issued to.
 const replacementClientID = "replacement-client-id"
 
+// unknownClientSecret is a client secret the fake provider does not know, so it refuses a request sent with it.
+const unknownClientSecret = "a-secret-the-provider-does-not-know"
+
+// replacementClient is the client a test's PUT stores in place of the one its grants were issued to.
+var replacementClient = ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}
+
 // TestRemovingTheAppsClientDeletesTheClientAfterCallerCancelsMidRevoke verifies that a caller
 // disconnect after revocation starts does not leave the OAuth client row behind.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientDeletesTheClientAfterCallerCancelsMidRevoke() {
@@ -71,7 +77,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 		once.Do(func() {
 			cancel()
 			putStatus.Store(int32(s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/oauth-client",
-				ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}, nil)))
+				replacementClient, nil)))
 		})
 	})
 	defer s.provider.BeforeRevoke(nil)
@@ -95,8 +101,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadW
 	ids := s.connectedAppConnections(connector, 2)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	answer := s.deleteWhilePutting(connector, ids[1],
-		ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"})
+	answer := s.deleteWhilePutting(connector, ids[1], replacementClient)
 
 	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
@@ -118,7 +123,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSaved
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	answer := s.deleteWhilePutting(connector, ids[1],
-		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: "a-secret-the-provider-does-not-know"})
+		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: unknownClientSecret})
 
 	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
@@ -160,8 +165,7 @@ func (s *AuthorizationsSuite) finishWhile(b *browser, callback *url.URL, act fun
 
 // putReplacementClient stores the client replacementClientID for connector, as an app's PUT does.
 func (s *AuthorizationsSuite) putReplacementClient(connector string) {
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
-		ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}, nil))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil))
 }
 
 // A consent whose connection a delete removed during the token exchange revokes the tokens it got. A PUT that stores
@@ -220,7 +224,7 @@ func (s *AuthorizationsSuite) TestARefusedConsentsRevokeUsesTheSecretSavedLastWh
 
 	landed := s.finishWhile(b, callback, func() {
 		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
-			ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: "a-secret-the-provider-does-not-know"}, nil))
+			ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: unknownClientSecret}, nil))
 	})
 
 	s.Equal(s.landing(id, consentAccountMismatch), landed)
