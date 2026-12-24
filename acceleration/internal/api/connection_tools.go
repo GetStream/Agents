@@ -144,7 +144,7 @@ type ConnectionValidation struct {
 	Status             ConnectionValidationStatus    `json:"status"`
 	Code               string                        `json:"code,omitempty" doc:"The code for a status other than connected. With needs_scopes, the code is connector_scope_required. With needs_reapproval, the code is connector_tool_schema_changed. With needs_reauthorization, the code is connector_credential_rejected for a bearer, api_key or none connection: save the credentials again with PUT .../credentials."`
 	MissingScopes      []string                      `json:"missing_scopes,omitempty" doc:"The scopes that the checked tools need and that the grant does not have, sorted. Only with needs_scopes."`
-	ChangedTools       []string                      `json:"changed_tools,omitempty" doc:"The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions."`
+	ChangedTools       []string                      `json:"changed_tools,omitempty" doc:"The names of the pinned tools whose schema at the provider changed, sorted. A tool of a built-in connector that Stream approved at its new schema is not in the list. A tool that the validate pinned because take_tool_edits is true is not in the list either. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom connector changed its instructions."`
 	ToolChanges        []ConnectionToolChange        `json:"tool_changes,omitempty" doc:"The pinned version and the listed version of each tool in changed_tools, sorted by name. The server instructions are not in this list: they are in instructions_change. This field is present only with needs_reapproval. It is not in last_validation. The digest of a tool of an HTTP source also covers its method, path, read_only, accepted and flags, which this answer does not show. If the two versions show the same description and input schema but different digests, the change is in one of those."`
 	InstructionsChange *ConnectionInstructionsChange `json:"instructions_change,omitempty" doc:"The pinned version and the listed version of the server instructions. This field is present only if changed_tools has the name (instructions). It is not in last_validation."`
 	Error              string                        `json:"error,omitempty" doc:"The reason for a status other than connected, for a person to read."`
@@ -213,7 +213,7 @@ type ConnectionTool struct {
 	Name         string         `json:"name" doc:"The name of the tool at the provider. An agent config grants the tool by this name."`
 	Description  string         `json:"description"`
 	InputSchema  map[string]any `json:"input_schema" doc:"The JSON Schema of the arguments."`
-	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again. For a tool of a built-in connector, Stream may have approved the new definition already. Then sessions keep using the tool and you do not approve it. If the description holds a value of the connection, such as the id of the signed-in user, Stream approves the digest with that value replaced, so the approved digest is not this one: a session that leaves the tool out logs it as masked_digests. A digest that an agent config sets is not covered by Stream's approval: save the config again with the new digest."`
+	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition. If an agent config grants the tool without a schema_digest, a session pins the tool at this digest. If the digest changes, sessions do not use the tool until you approve it again. For a custom connector, a connection with take_tool_edits set to true uses the new definition with no approval. For a tool of a built-in connector, Stream may have approved the new definition already. Then sessions keep using the tool and you do not approve it. If the description holds a value of the connection, such as the id of the signed-in user, Stream approves the digest with that value replaced, so the approved digest is not this one: a session that leaves the tool out logs it as masked_digests. A digest that an agent config sets is not covered by Stream's approval: save the config again with the new digest."`
 	NeedsScopes  []string       `json:"needs_scopes,omitempty" doc:"The scopes that the connector declares for a call of the tool."`
 	ReadOnly     bool           `json:"read_only" doc:"If true, the tool only reads data on the latest revision of the connector. For an HTTP tool, it also only reads on the connection's revision at this digest. For an MCP tool, it also only reads on the connection's revision if a later revision changes fields that the connection uses. Beside a sensitive connector, an agent config accepts such a tool without require_approval by name for MCP, or at the latest revision's schema_digest for HTTP."`
 }
@@ -231,7 +231,7 @@ type ConnectionTools struct {
 // the connection was last validated.
 type ConnectionInstructions struct {
 	Text   string `json:"text" doc:"The instructions from the server, without leading or trailing white space. It is empty if the server sent no instructions."`
-	Digest string `json:"digest" doc:"The digest of the instructions. If the server changes its instructions, a validate gives needs_reapproval with (instructions) in changed_tools. To approve the new text, set the name (instructions) and this digest in POST .../tools/approve."`
+	Digest string `json:"digest" doc:"The digest of the instructions. If the server changes its instructions, a validate gives needs_reapproval with (instructions) in changed_tools, unless take_tool_edits of the connection is true. To approve the new text, set the name (instructions) and this digest in POST .../tools/approve."`
 }
 
 func (*ConnectionTools) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -285,7 +285,10 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"with that value replaced, so GET .../tools can show another digest than the one Stream approved. " +
 			"A pinned tool that the provider does not list now is not in changed_tools. " +
 			"If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. " +
-			"A validate does not pin tools again: use POST .../tools/approve. " +
+			"If take_tool_edits of the connection is true, the validate pins the changed tools and instructions of a " +
+			"custom connector at the version listed now. They are not in changed_tools, and the connector audit " +
+			"records them as tool_edit_taken. " +
+			"Otherwise, a validate does not pin tools again: use POST .../tools/approve. " +
 			"After the approval, or after an OAuth connection connects again, sessions use the changed tools and instructions. " +
 			"If the caller cannot read the connection, the response is a 404. " +
 			ownerNoLongerTakenDoc +

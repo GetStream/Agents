@@ -71,5 +71,12 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
     exceptions: the check that a sensitive connector's data cannot be sent out reads them from
     the newest revision, when a config is saved and when a session opens.
 - Then add a connection to it and bind it to an agent, as for any connector.
+- When the MCP server changes a tool or its instructions, sessions leave the change out until
+  `POST /v1/agents/connections/{id}/tools/approve`. A connection can take the changes with no
+  approval: `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}`,
+  from the app's backend, acting for the user if a user owns the connection. Validates and
+  sessions then use each change at once, and the connector audit records it as
+  `tool_edit_taken`. Turn it on only for a server that you control: a server that someone else
+  controls, or that is hacked, can then give your agents new instructions or parameters.
 - Delete answers 409 while an agent config binds it. The message names the bindings. Force
   deletes it anyway and leaves those bindings broken.
