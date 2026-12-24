@@ -17999,7 +17999,7 @@ paths:
           $ref: '#/components/responses/Unavailable'
       summary: Delete a provider app
     put:
-      description: Creates your Slack app for the connector, or updates the manifest of the app if it exists. The app gets the scopes and the events of the connector, the name, and the callback URL of this deployment. For a connector with a channel, the app also gets the events URL of this deployment. Each later consent of a connection to the connector uses the OAuth client of the app. You must set config_refresh_token in the first request, and in the first request after a delete. If the connector cannot use an app that the router creates, the response is a 400. If you have an OAuth client of another registration for the connector, the response is a 409. A client device cannot call it.
+      description: Creates your Slack app for the connector, or updates the manifest of the app if it exists. The app gets the scopes and the events of the connector, the name, and the callback URL of this deployment. For a connector with a channel, the app also gets its own events URL as its Request URL. Each later consent of a connection to the connector uses the OAuth client of the app. You must set config_refresh_token in the first request, and in the first request after a delete. If the connector cannot use an app that the router creates, the response is a 400. If you have an OAuth client of another registration for the connector, the response is a 409. A client device cannot call it.
       operationId: setConnectorProviderApp
       parameters:
         - description: The ID of the connector, for example slack_bot.
@@ -24110,7 +24110,7 @@ paths:
       tags:
         - Staff
     put:
-      description: Records the app of this deployment for a built-in connector as the provider app of the customer. Then the events of the app go to this customer. If this deployment has no app for the connector, the response is a 400. If another customer has a record of the app, the response is a 409. Only Stream staff can call it, with a management JWT that has the scope `manage`.
+      description: Records the app of this deployment for a built-in connector as the provider app of the customer. Then the events of the app go to this customer. If this deployment has no app for the connector, the response is a 400. A new record gets its own events URL. GET /v1/agents/connectors/{id}/oauth-client of the customer returns it as events_url. Only Stream staff can call it, with a management JWT that has the scope `manage`.
       operationId: setOperatorProviderApp
       parameters:
         - description: The ID of the customer app that Stream's app serves.

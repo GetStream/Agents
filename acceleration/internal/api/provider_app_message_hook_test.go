@@ -113,7 +113,7 @@ func pointed(url string) getstream.EventHook {
 }
 
 // operatorApp makes Stream's own Slack app the test customer's provider app, and takes it
-// back when the test ends, since an app serves one customer.
+// back when the test ends.
 func (s *messageHookHarness) operatorApp() int {
 	status := s.staff.do(http.MethodPut, operatorAppPath(s.customerID()), nil, nil)
 	s.T().Cleanup(func() { s.staff.do(http.MethodDelete, operatorAppPath(s.customerID()), nil, nil) })
