@@ -39,6 +39,18 @@ func (s *WhatsAppChannelSuite) TestTheEndOfTheWindowIsAnnouncedOnce() {
 	s.Len(s.meta.sent(), sent, "a notice never reaches WhatsApp")
 }
 
+// A window that ends after Chat froze the channel is not announced there: staff no longer write
+// in it. Catches the window notice written without the closed check the other notices have.
+func (s *WhatsAppChannelSuite) TestTheEndOfTheWindowIsNotAnnouncedInAClosedChannel() {
+	_, channel := s.wroteADayAgo(s.unit)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "UPDATE channel_threads SET closed_at = now() WHERE channel_id = ?", channel)
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.closeWindow(channel))
+
+	s.Empty(s.notices(channel))
+}
+
 // A person who wrote within the window is still reachable when a timer runs: nothing is
 // announced. Defect caught: «window closed» posted while replies still go out.
 func (s *WhatsAppChannelSuite) TestATimerWithinTheWindowAnnouncesNothing() {

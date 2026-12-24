@@ -193,7 +193,8 @@ func (b *Bridge) CloseWindow(ctx context.Context, channelID string) error {
 	if errors.Is(err, store.ErrNoChannelThread) {
 		return nil
 	}
-	if err != nil {
+	// A thread channel Chat froze or deleted is one staff no longer write in.
+	if err != nil || !thread.ClosedAt.IsZero() {
 		return err
 	}
 	if thread.LastInboundAt.Add(episodeSources[thread.ConnectorID].window).After(time.Now()) {
