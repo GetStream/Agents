@@ -2145,18 +2145,45 @@ func (s *AgentSuite) TestANativeChunkQueuedAfterACutIsDroppedBeforeItIsHeard() {
 	})
 }
 
+// The cut instant the agent recorded is before this chunk was queued, so none of the chunk could
+// have played before it. What was heard of the first second is still kept: two words of twelve.
+func (s *AgentSuite) TestANativeChunkQueuedAfterTheRecordedCutInstantAddsNothingToWhatWasHeard() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a, _ := startLateNativeReply(s.T(), edge)
+		defer a.Close()
+
+		firstPlayed := time.Now().Add(-3 * time.Second)
+		edge.cutIn = func() {
+			a.mu.Lock()
+			a.heard["r1"].cutAt = firstPlayed.Add(500 * time.Millisecond)
+			a.mu.Unlock()
+			a.Interrupt()
+		}
+		publishTheLateChunkAndCut(a)
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: "One two"}}, a.History())
+	})
+}
+
 // startLateNativeReply starts a reply of twelve words on edge, whose first second of audio the
 // track plays in full. The model's next audio is three seconds late, so the track runs dry.
 func startLateNativeReply(t *testing.T, edge Edge) (*Agent, string) {
-	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
-	require.NoError(t, err)
-	a.ctx, a.cancel = context.WithCancel(t.Context())
 	said := "One two three four five six seven eight nine ten eleven twelve"
-	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
-	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: said})
+	a := startNativeReply(t, edge, said)
 	a.replyAudio(replySilence(time.Second))
 	time.Sleep(3 * time.Second)
 	return a, said
+}
+
+// startNativeReply starts a native reply of said on edge, with no audio yet.
+func startNativeReply(t *testing.T, edge Edge, said string) *Agent {
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	require.NoError(t, err)
+	a.ctx, a.cancel = context.WithCancel(t.Context())
+	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: said})
+	return a
 }
 
 // publishTheLateChunkAndCut publishes the late two seconds of startLateNativeReply's reply, then

@@ -1,6 +1,8 @@
 package agent_test
 
 import (
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -90,5 +92,86 @@ func (s *GatedEdgeSuite) TestALateChunkTheLoopbackGetsAfterACutIsNotCountedAsHea
 
 		require.Equal(t, []llm.Message{{Role: llm.Assistant, Content: agent.ThirdOfTheLateReply}}, a.History())
 		require.InDelta(t, 1000, overheard, 0.5, "the other end heard the late chunk after the cut")
+	})
+}
+
+// fortyWords is forty three-letter words, so each is a fortieth of the reply's audio.
+func fortyWords() []string {
+	words := make([]string, 40)
+	for i := range words {
+		words[i] = fmt.Sprintf("w%02d", i+1)
+	}
+	return words
+}
+
+// cutDuringALongChunk plays a forty-word reply of 10 s whose first 0.4 s goes out, then waits
+// gap, then publishes 9.6 s whose publish waits for the track. The caller cuts in cutAfter into
+// that wait (a negative cutAfter: right after the publish returned), and the reply is settled as cut. It returns what history keeps.
+func cutDuringALongChunk(t *testing.T, edge agent.Edge, setCutIn func(func()), gap, cutAfter time.Duration) string {
+	words := fortyWords()
+	a := agent.StartNativeReply(t, edge, strings.Join(words, " "))
+	defer a.Close()
+	agent.PublishReplyAudio(a, 400*time.Millisecond)
+	time.Sleep(gap)
+	if cutAfter >= 0 {
+		setCutIn(func() { go func() { time.Sleep(cutAfter); a.Interrupt() }() })
+	}
+	agent.PublishReplyAudio(a, 9600*time.Millisecond)
+	if cutAfter < 0 {
+		a.Interrupt()
+	}
+	agent.SettleCutReply(a, 10_000)
+	history := a.History()
+	if len(history) == 0 {
+		return ""
+	}
+	return history[0].Content
+}
+
+func newGatedSocket(t *testing.T) (*cuttingSocket, func(func())) {
+	socket, err := socketedge.New(socketedge.Options{SampleRate: 16_000, Send: func([]byte) error { return nil }})
+	require.NoError(t, err)
+	require.NoError(t, socket.Join(t.Context()))
+	t.Cleanup(func() { _ = socket.Leave() })
+	edge := &cuttingSocket{Edge: socket}
+	return edge, func(f func()) { edge.cutIn = f }
+}
+
+// The track plays a chunk while its publish waits, but not before the cut: a cut 1 s into the
+// wait of a 9.6 s chunk, after a 3 s silence, keeps the 1.4 s of the 10 s that could have been
+// heard, which is 5 of 40 words. The publish returns about 8 s after the cut, so the agent has
+// to count up to the instant it recorded for the cut.
+func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheAudioSocketKeepsOnlyWhatCouldHavePlayed() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge, setCutIn := newGatedSocket(t)
+		kept := cutDuringALongChunk(t, edge, setCutIn, 3*time.Second, time.Second)
+		require.Equal(t, strings.Join(fortyWords()[:5], " "), kept)
+	})
+}
+
+func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheLoopbackKeepsOnlyWhatCouldHavePlayed() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := &cuttingLoopback{Edge: loopback.New(loopback.Options{})}
+		kept := cutDuringALongChunk(t, edge, func(f func()) { edge.cutIn = f }, 3*time.Second, time.Second)
+		require.Equal(t, strings.Join(fortyWords()[:5], " "), kept)
+	})
+}
+
+// With no silence before the long chunk, the first 1.4 s of the 10 s played: 4 of 40 words.
+func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkWithNoSilenceBeforeItKeepsWhatPlayed() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge, setCutIn := newGatedSocket(t)
+		kept := cutDuringALongChunk(t, edge, setCutIn, 0, time.Second)
+		require.Equal(t, strings.Join(fortyWords()[:4], " "), kept)
+	})
+}
+
+// A cut after the publish returned leaves the chunk counted in full, as before: the track had
+// taken all but the last 0.4 s of it.
+func (s *GatedEdgeSuite) TestACutAfterALongChunkIsPublishedKeepsTheWholeReply() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge, setCutIn := newGatedSocket(t)
+		kept := cutDuringALongChunk(t, edge, setCutIn, 3*time.Second, -1)
+		require.Equal(t, strings.Join(fortyWords(), " "), kept)
 	})
 }
