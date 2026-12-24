@@ -530,6 +530,15 @@ func (c *closingTTS) Close() error {
 	return c.takingTTS.Close()
 }
 
+// releasedOnce checks that no reservation was released twice.
+func (v *billedVoice) releasedOnce() {
+	released := map[uuid.UUID]bool{}
+	for _, usageID := range v.gate.released {
+		v.suite.False(released[usageID], "released twice")
+		released[usageID] = true
+	}
+}
+
 // closing starts to close the session of a voice whose Close waits. The caller must be on the fake clock.
 func (v *billedVoice) closing() {
 	go func() { _ = v.Close() }()
@@ -554,11 +563,7 @@ func (s *TTSRouterSuite) TestUnpaidTextsAreNotReservedWhileTheVoiceCloses() {
 		s.drain(voice.Session)
 
 		s.Equal([]string{"u1 0", "u1 0", "u2 0", "u1 8"}, voice.charges())
-		released := map[uuid.UUID]bool{}
-		for _, usageID := range voice.gate.released {
-			s.False(released[usageID], "released twice")
-			released[usageID] = true
-		}
+		voice.releasedOnce()
 	})
 }
 
@@ -636,6 +641,18 @@ func (s *TTSRouterSuite) TestATextPutBackAsTheSessionClosesIsNotLeftReserved() {
 	s.Require().Error(s.returned(sent))
 
 	s.Empty(voice.amounts())
+}
+
+func (s *TTSRouterSuite) TestABargeInAfterTheSessionClosedReleasesNothingAgain() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	s.settled(voice.Session)
+	voice.reserves()
+	s.Require().NoError(voice.Interrupt())
+
+	s.Len(voice.gate.released, 1)
 }
 
 // putBackAsItCloses: the voice refuses "bye". While the session reserves the cost of "hello" again, "hello" fails
