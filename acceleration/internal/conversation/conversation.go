@@ -2668,6 +2668,12 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		}
 		fitUI(custom)
 		channelType, id := channelOf(c.data.CID)
+		// Why: Chat sends every message of a bridge channel without skip_bridge to the Router as a
+		// staff message, and the agent's reply already leaves through OnFinishedReply, so the person
+		// would get it twice.
+		if channelType == store.BridgeChannelType {
+			custom["skip_bridge"] = true
+		}
 		_, err := client.Chat().SendMessage(ctx, channelType, id, &getstream.SendMessageRequest{Message: getstream.MessageRequest{
 			ID: &m.ID, UserID: &user, Text: &text, Custom: custom, Attachments: chatFileAttachments(m.Files, m.Role == "user"),
 		}, SkipEnrichUrl: skipEnrich})

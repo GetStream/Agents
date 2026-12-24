@@ -35,6 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -328,6 +329,32 @@ func (s *WhatsAppChannelSuite) TestAHandshakeWhereNoneIsDeclaredAnswersAsOnBase(
 		s.Equal("application/json", response.Header.Get("Content-Type"), route)
 		s.Empty(response.Header.Get("Allow"), route)
 		s.Equal(methodNotAllowedBody, withoutDuration([]byte(body)), route)
+	}
+}
+
+// Chat sends a bridge channel's messages to the Router as staff messages unless they carry
+// skip_bridge. The agent's reply in a bridge channel carries it, so it reaches the person once.
+func (s *WhatsAppChannelSuite) TestAnAgentReplyInABridgeChannelCarriesSkipBridge() {
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Does it come in another color?")))
+	channel := s.threadChannel(person)
+	thread, err := s.store.ChannelThreads.Get(context.Background(), channel)
+	s.Require().NoError(err)
+	s.Require().Equal(store.BridgeChannelType, thread.ChannelType())
+	s.took(1)
+
+	var replies []map[string]any
+	s.Require().Eventually(func() bool {
+		replies = nil
+		for _, message := range s.chat.Stored(channel) {
+			if custom, _ := message["custom"].(map[string]any); custom[conversation.SourceField] == conversation.SourceAgent {
+				replies = append(replies, custom)
+			}
+		}
+		return len(replies) > 0
+	}, settleFor, 10*time.Millisecond)
+	for _, custom := range replies {
+		s.Equal(true, custom[channelbridge.SkipBridgeField])
 	}
 }
 
