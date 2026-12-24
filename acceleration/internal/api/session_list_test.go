@@ -220,6 +220,34 @@ func (s *SessionListSuite) TestAStoppedSessionIsListedWithWhenItEnded() {
 	}, 5*time.Second, 20*time.Millisecond, "the closed session was never listed as closed")
 }
 
+// A session a backend opened for a user is listed and read as that user's, never as the user the
+// agent joined as, whether the process that answers still holds it or not.
+func (s *SessionListSuite) TestASessionIsListedAndReadAsItsOwnersWhileLiveAndAfterItEnds() {
+	owner := s.data.createUser()
+	backend := s.serverClient.actingFor(owner)
+	opened := backend.createSession(textSession(nil))
+
+	s.assertOwnedBy(owner, opened.Id, backend, owner)
+	backend.stopSession(opened.Id)
+	s.Require().Eventually(func() bool {
+		return slices.Equal([]string{opened.Id}, s.listed(map[string]any{"state": "ended"}))
+	}, settleFor, 20*time.Millisecond, "the stopped session was never listed as ended")
+	s.assertOwnedBy(owner, opened.Id, backend, owner, s.serverClient)
+}
+
+// assertOwnedBy checks, more than once, that each reader lists and reads session id as the
+// owner's.
+func (s *SessionListSuite) assertOwnedBy(owner *testClient, id string, readers ...*testClient) {
+	for range 3 {
+		for _, reader := range readers {
+			listed := reader.querySessions(SessionQuery{}).Items
+			s.Require().Equal([]string{id}, ids(listed))
+			s.Equal(owner.userID, listed[0].UserId, "listed")
+			s.Equal(owner.userID, reader.getSession(id).UserId, "read")
+		}
+	}
+}
+
 func (s *SessionListSuite) TestTheDocumentedQueriesAnswer() {
 	support, sales := s.data.createAgentConfig(), s.data.createAgentConfig()
 	opened := func(config AgentConfig, project, title string) Session {

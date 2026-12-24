@@ -242,7 +242,7 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 
 	var rendered Session
 	if found.Live != nil {
-		rendered = renderSession(ctx, found.Live)
+		rendered = renderOwnedSession(ctx, found.Live)
 		rendered.PinnedAt = s.livePinnedAt(ctx, found.Live)
 	} else {
 		call, err := s.latestCall(ctx, *found.Stored)
@@ -1099,7 +1099,7 @@ func renderSessions(ctx context.Context, found []session.Found, calls map[string
 	for _, one := range found {
 		switch {
 		case one.Live != nil:
-			rendered := renderSession(ctx, one.Live)
+			rendered := renderOwnedSession(ctx, one.Live)
 			// A live session that also has a row takes the row's afterthoughts: a title
 			// somebody set from another tab is on the row and not on the running spec.
 			if one.Stored != nil {
@@ -1128,6 +1128,16 @@ func declaredTools(tools []SessionTool) []harness.Tool {
 // renderSession renders a session for whoever makes the request: its instructions go only to a backend.
 func renderSession(ctx context.Context, found *session.Session) Session {
 	return controller.RenderSession(ServerSideFrom(ctx), found)
+}
+
+// renderOwnedSession renders a session that is read back, as a get or a list does, with its owner as
+// its user. The live spec's UserID is who the agent joined as, and the row of the same session
+// names its owner, so a session read from the process that holds it must name the owner too or
+// the same session reads as a different user's depending on which process answers.
+func renderOwnedSession(ctx context.Context, found *session.Session) Session {
+	rendered := renderSession(ctx, found)
+	rendered.UserId = found.Spec().Caller.UserID
+	return rendered
 }
 
 // renderStoredSession renders a session that ended, from the row that outlived it and its latest
