@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1435,6 +1437,15 @@ type blockingReserver struct {
 	expires  map[uuid.UUID]time.Time
 	released []uuid.UUID
 	refuse   error
+	// beside is, for each row with a cost, what was reserved apart from the row's own reservation.
+	beside [][]int64
+}
+
+func (r *blockingReserver) Settle(_ routing.Owner, usageID uuid.UUID, _ int64) []int64 {
+	held := r.held()
+	delete(held, usageID)
+	r.beside = append(r.beside, slices.Sorted(maps.Values(held)))
+	return nil
 }
 
 func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admission, error) {
