@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing/fstest"
 	"time"
 
@@ -357,14 +358,17 @@ func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevokedAsTheClientTheExc
 	callback := s.consent(authorize)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 	s.failQueries("attempt_data_key_version = ")
+	var putStatus atomic.Int32
 	act := func() {
-		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil))
+		putStatus.Store(int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil)))
 	}
 	s.afterClientRead.Store(&act)
+	s.T().Cleanup(func() { s.afterClientRead.Store(nil) })
 
 	back, err := url.Parse(b.finish(callback).Header.Get("Location"))
 
 	s.Require().NoError(err)
+	s.Equal(int32(http.StatusOK), putStatus.Load(), "the PUT ran after the exchange read its client")
 	s.Equal(consentFailed, back.Query().Get("status"))
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke), "the tokens nothing stored are revoked")
 	s.Equal(heldGrantRevoked, s.provider.Revoked()[revoked:])
