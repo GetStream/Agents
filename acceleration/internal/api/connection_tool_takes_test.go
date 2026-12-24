@@ -383,7 +383,10 @@ func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceWithOtherTextIsTake
 
 	s.Equal(validationConnected, second["status"])
 	s.Equal(pinnedAt, s.pinnedAt(id))
-	s.Len(s.takenEdits(id), 1)
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	taken := events[0]["tools"].([]any)[0].(map[string]any)["taken"].(map[string]any)
+	s.Equal(editedCopy, taken["description"])
 }
 
 // TestAToolListedTwiceWithOtherTextDoesNotHideAnotherTakenEdit: a name that is pinned already is
