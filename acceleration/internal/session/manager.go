@@ -2742,8 +2742,9 @@ func (m *Manager) Shutdown() error {
 	m.mu.Lock()
 	m.closed = true
 	running := make([]*Session, 0, len(m.sessions))
-	for _, found := range m.sessions {
+	for key, found := range m.sessions {
 		running = append(running, found)
+		m.closingKeys[key]++
 	}
 	m.sessions = map[Key]*Session{}
 	m.mu.Unlock()
@@ -2767,6 +2768,7 @@ func (m *Manager) Shutdown() error {
 		}(i, found)
 	}
 	halting.Wait()
+	m.doneClosing(running)
 	m.ended.Wait()
 
 	// The recorders go last so the endings those closes queued are written rather than

@@ -469,7 +469,6 @@ TABLE session_heartbeats
     held_at timestamp with time zone NOT NULL
     session_id text NOT NULL
     CONSTRAINT session_heartbeats_pkey PRIMARY KEY (customer_id, session_id)
-    CREATE INDEX session_heartbeats_held_at ON public.session_heartbeats USING btree (held_at)
 
 TABLE stats_daily
     audio_ms_total bigint NOT NULL

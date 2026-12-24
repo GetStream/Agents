@@ -1,10 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -35,8 +38,14 @@ func (r *SessionHeartbeats) Beat(ctx context.Context, sessions []SessionKey, at 
 	if len(sessions) == 0 {
 		return nil
 	}
-	customers, ids := make([]string, len(sessions)), make([]string, len(sessions))
-	for i, session := range sessions {
+	// Why: two routers can hold the same sessions for a moment (a session handed over), and two
+	// upserts locking the same rows in different orders deadlock; in one order they queue.
+	sorted := slices.Clone(sessions)
+	slices.SortFunc(sorted, func(a, b SessionKey) int {
+		return cmp.Or(strings.Compare(a.CustomerID, b.CustomerID), strings.Compare(a.ID, b.ID))
+	})
+	customers, ids := make([]string, len(sorted)), make([]string, len(sorted))
+	for i, session := range sorted {
 		customers[i], ids[i] = session.CustomerID, session.ID
 	}
 	_, err := r.store.shard.NewRaw(`INSERT INTO session_heartbeats (customer_id, session_id, held_at)
