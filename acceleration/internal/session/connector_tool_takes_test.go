@@ -126,8 +126,8 @@ func (s *AttachConnectorsSuite) TestASessionThatTakesToolEditsTellsTheAgentTheSe
 		events[0].Tools)
 }
 
-// TestADigestTheAgentConfigWroteWinsOverTakingToolEdits: the config grants whoami at the digest it
-// had before the change, so its admin saves the config again, as without the setting.
+// TestADigestTheAgentConfigWroteWinsOverTakingToolEdits: the config grants whoami at the digest it had
+// before the change, so whoami stays left out until its admin saves the config again, as without the setting.
 func (s *AttachConnectorsSuite) TestADigestTheAgentConfigWroteWinsOverTakingToolEdits() {
 	alice := s.connection("alice", "primary")
 	s.provider.redescribe("primary", changedWhoami)
@@ -142,10 +142,9 @@ func (s *AttachConnectorsSuite) TestADigestTheAgentConfigWroteWinsOverTakingTool
 	s.NotContains(s.pinsOf(alice), "whoami")
 }
 
-// TestTakingToolEditsListsTheToolsOnceMoreForAToolGrantedByName: with every tool pinned, a session
-// lists the tools for the take, and Open lists them again. Without the setting, Open alone lists them
-// (TestWithoutTheSettingASessionLeavesAChangedToolOutAsOnBase). With nothing changed, it reads no
-// pin definitions either, so a failing read of them logs nothing.
+// TestTakingToolEditsListsTheToolsOnceMoreForAToolGrantedByName: with every tool pinned, a session lists the
+// tools for the take, and Open lists them a second time. Without the setting, Open lists them once.
+// If no tool changed, the session reads no pin definitions, so a failing read of them logs nothing.
 func (s *AttachConnectorsSuite) TestTakingToolEditsListsTheToolsOnceMoreForAToolGrantedByName() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -234,8 +233,8 @@ func (s *AttachConnectorsSuite) TestABuiltInConnectionLeavesAChangedToolOutEvenW
 	s.Empty(s.takenEdits(alice))
 }
 
-// TestASessionWhoseListForTheTakeFailsLeavesTheChangedToolOut: the provider fails the list that
-// the take reads and answers the ones after it. The session opens with the tools it can use.
+// TestASessionWhoseListForTheTakeFailsLeavesTheChangedToolOut: the provider fails the list for the take and
+// answers the lists after it. The session opens with the tools it can use.
 func (s *AttachConnectorsSuite) TestASessionWhoseListForTheTakeFailsLeavesTheChangedToolOut() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -317,15 +316,15 @@ func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadForTheTakeLeave
 	s.Equal(1, strings.Count(logged.String(), takeFailed))
 }
 
-// TestASessionWhosePinsCannotBeReadAfterTwoLostTakesLeavesTheChangedToolOut: the read after the second
-// lost take fails, so the session uses the pins it read before that take.
+// TestASessionWhosePinsCannotBeReadAfterTwoLostTakesLeavesTheChangedToolOut: both takes lose, and the read of
+// the pins after the second one fails. The session uses the pins it read before that take.
 func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadAfterTwoLostTakesLeavesTheChangedToolOut() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
 	s.attachOK(spec)
 	s.provider.redescribe("primary", changedWhoami)
 	s.takeToolEdits(alice)
-	// The first read of the digests is pinGrants', and the second one comes after the second lost take.
+	// pinGrants makes the first read of the digests. The read after the second lost take is the second one.
 	manager, logged := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) { s.movePin(alice, "whoami", digestOf(n)) }},
 		&onQuery{marker: `SELECT "ctp"."tool_name", "ctp"."schema_digest" FROM`, fail: func(n int) bool { return n == 2 }})
 
@@ -339,8 +338,8 @@ func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadAfterTwoLostTak
 	s.Equal(1, strings.Count(logged.String(), takeFailed))
 }
 
-// TestASessionThatLosesToAValidatesTakeUsesThePinItMoved: a validate takes whoami's edit after the
-// session read the pins and before its take writes. The session writes nothing and offers whoami.
+// TestASessionThatLosesToAValidatesTakeUsesThePinItMoved: a validate takes whoami's edit after the session read
+// the pins and before its take writes. The session writes nothing and offers whoami at the pin the validate set.
 func (s *AttachConnectorsSuite) TestASessionThatLosesToAValidatesTakeUsesThePinItMoved() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -367,9 +366,9 @@ func (s *AttachConnectorsSuite) TestASessionThatLosesToAValidatesTakeUsesThePinI
 	s.Empty(logged.String())
 }
 
-// TestASessionThatLosesToAnApproveTakesWhatIsStillChanged: an approve of whoami lands between the
-// session's read and its take of whoami and echo. The take writes nothing, reads the pins again and
-// takes echo alone.
+// TestASessionThatLosesToAnApproveTakesWhatIsStillChanged: an approve of whoami lands after the session read
+// the pins and before its take of whoami and echo. That take writes nothing, so the session reads the pins
+// again and takes echo alone.
 func (s *AttachConnectorsSuite) TestASessionThatLosesToAnApproveTakesWhatIsStillChanged() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "echo"))), "alice", map[string]string{"crm": alice})
@@ -397,8 +396,8 @@ func (s *AttachConnectorsSuite) TestASessionThatLosesToAnApproveTakesWhatIsStill
 	s.Equal(spec.ID, events[0].SessionID)
 }
 
-// TestTwoSessionsThatTakeTheSameToolEditRecordItOnce: the second session opens whole after the first
-// read the pins and before its take writes.
+// TestTwoSessionsThatTakeTheSameToolEditRecordItOnce: the second session opens completely, and takes the edit,
+// after the first session read the pins and before its own take writes.
 func (s *AttachConnectorsSuite) TestTwoSessionsThatTakeTheSameToolEditRecordItOnce() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -451,8 +450,8 @@ func (s *AttachConnectorsSuite) TestASessionWhoseSettingIsTurnedOffDuringTheTake
 	s.NotContains(logged.String(), "could not take the tool edits")
 }
 
-// TestASessionWhoseTakeLosesTwiceUsesThePinAsItIsNow: another writer moves whoami's pin before each of
-// the two takes, so the session takes nothing and leaves whoami out against the pin as it is now.
+// TestASessionWhoseTakeLosesTwiceUsesThePinAsItIsNow: another writer moves whoami's pin before each of the two
+// takes, so both write nothing. The session leaves whoami out, since the pin is not the version listed now.
 func (s *AttachConnectorsSuite) TestASessionWhoseTakeLosesTwiceUsesThePinAsItIsNow() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -470,8 +469,8 @@ func (s *AttachConnectorsSuite) TestASessionWhoseTakeLosesTwiceUsesThePinAsItIsN
 	s.Empty(s.takenEdits(alice))
 }
 
-// TestASessionWhoseSecondTakeLosesToTheNewVersionOffersIt: the second move puts whoami's pin at the
-// version listed now, so the session reads the pins once more and offers whoami.
+// TestASessionWhoseSecondTakeLosesToTheNewVersionOffersIt: the second move sets whoami's pin to the version the
+// provider lists now. The session reads the pins again and offers whoami, and records no take.
 func (s *AttachConnectorsSuite) TestASessionWhoseSecondTakeLosesToTheNewVersionOffersIt() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -730,8 +729,8 @@ func (s *AttachConnectorsSuite) managerOn(hooks ...*onQuery) (*Manager, *bytes.B
 	return manager, logged
 }
 
-// onQuery calls run before each query that contains marker, with how many there were so far, and
-// fails it when fail says so, as a query that the database did not answer in time fails.
+// onQuery runs run before each query that contains marker, and passes it how many such queries there were so far.
+// It fails the query when fail returns true, as a query fails that the database did not answer in time.
 type onQuery struct {
 	marker string
 	run    func(n int)
@@ -753,7 +752,7 @@ func (h *onQuery) BeforeQuery(ctx context.Context, event *bun.QueryEvent) contex
 	if h.fail == nil || !h.fail(n) {
 		return ctx
 	}
-	// The driver treats an expired context deadline as an expired socket deadline, so the statement does not run.
+	// A deadline in the past makes the driver fail the statement before it runs, as when the database does not answer in time.
 	failed, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	cancel()
 	return failed

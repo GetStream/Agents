@@ -272,10 +272,9 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 	return r.move(ctx, connection, core.Correlation{RequestID: requestID}, AuditToolReapproved, tools)
 }
 
-// TakeToolEdits pins each of tools at its SchemaDigest with the same compare-and-set as Reapprove.
-// Its audit row is tool_edit_taken: each tool's Previous, and the definition pinned now as Taken.
-// The audit row keeps the request and the session of correlation. A connection with take_tool_edits
-// off gets ErrToolEditsNotTaken, and nothing is written.
+// TakeToolEdits pins each of tools at its SchemaDigest, with the same compare-and-set as Reapprove.
+// It records one tool_edit_taken audit row with each tool's previous and new definition, and the
+// request id and session id. It returns ErrToolEditsNotTaken and writes nothing when take_tool_edits is off.
 func (r *ConnectorToolPins) TakeToolEdits(ctx context.Context, connection ConnectorConnection, correlation core.Correlation, tools []ApprovedTool) error {
 	return r.move(ctx, connection, correlation, AuditToolEditTaken, tools)
 }

@@ -908,8 +908,8 @@ func (m *Manager) pinGrants(ctx context.Context, alias string, connection store.
 			return "", err
 		}
 	case connection.TakesToolEdits():
-		// Every tool is pinned, so only a take needs the list. A list that fails takes nothing, and a
-		// changed tool stays left out, as it is without the setting.
+		// Every tool is pinned, so the list is only for a take. If the list fails, nothing is taken
+		// and a changed tool stays left out, as without the setting.
 		sources = m.listAgain(ctx, alias, resolved)
 	}
 	names := make([]string, 0, len(named))
