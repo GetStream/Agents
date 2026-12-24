@@ -428,6 +428,12 @@ func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
 }
 
+// putClientID is the client_id that a PUT stores in a test, and earlierClientID the one a grant was issued to before.
+const (
+	putClientID     = "replacement-client"
+	earlierClientID = "earlier-client"
+)
+
 // deleteRead returns the context a client delete gives its revokes, the client that delete read, and a copy of that
 // client for a test to change into what a PUT stored.
 func deleteRead() (ctx context.Context, read, stored store.ConnectorOAuthClient) {
@@ -438,14 +444,14 @@ func deleteRead() (ctx context.Context, read, stored store.ConnectorOAuthClient)
 
 func TestALookupOutsideAClientDeleteOpensTheStoredClient(t *testing.T) {
 	_, _, stored := deleteRead()
-	stored.ClientID = "replacement-client"
+	stored.ClientID = putClientID
 
 	require.Equal(t, stored, clientToRevokeWith(context.Background(), stored))
 }
 
 func TestARevokeOfAClientDeleteUsesTheClientItReadWhenAPutStoredAnotherClientID(t *testing.T) {
 	ctx, read, stored := deleteRead()
-	stored.ClientID, stored.SecretSealed = "replacement-client", []byte("replacement-secret")
+	stored.ClientID, stored.SecretSealed = putClientID, []byte("replacement-secret")
 	stored.AuthMethod, stored.KEKVersion = core.AuthClientSecretPost, 2
 	dataKeyVersion := 3
 	stored.SecretDataKeyVersion = &dataKeyVersion
@@ -499,14 +505,14 @@ func TestALookupWithNoPlaceToLeaveAClientLeavesNone(t *testing.T) {
 
 func TestARevokeUnderAConsentsClientOpensTheClientTheExchangeUsed(t *testing.T) {
 	_, read, stored := deleteRead()
-	stored.ClientID = "replacement-client"
+	stored.ClientID = putClientID
 
 	require.Equal(t, read, clientToRevokeWith(withRevokingClient(context.Background(), read), stored))
 }
 
 func TestARevokeAfterAnExchangeOpensTheClientTheExchangeUsed(t *testing.T) {
 	_, read, stored := deleteRead()
-	stored.ClientID = "replacement-client"
+	stored.ClientID = putClientID
 	exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
 	exchanged.Store(&read)
 
@@ -515,7 +521,7 @@ func TestARevokeAfterAnExchangeOpensTheClientTheExchangeUsed(t *testing.T) {
 
 func TestARevokeAfterAnExchangeThatOpenedNoClientOpensTheStoredClient(t *testing.T) {
 	_, _, stored := deleteRead()
-	stored.ClientID = "replacement-client"
+	stored.ClientID = putClientID
 
 	require.Equal(t, stored, clientToRevokeWith(withExchangedClient(context.Background(), &atomic.Pointer[store.ConnectorOAuthClient]{}), stored))
 }
@@ -538,7 +544,7 @@ func grantIssuedTo(id string) (*Server, core.StoredCredentials) {
 
 func TestAGrantIssuedToTheClientAReadOpensItWhenAPutStoredAnotherClientID(t *testing.T) {
 	ctx, read, stored := deleteRead()
-	stored.ClientID = "replacement-client"
+	stored.ClientID = putClientID
 	s, grant := grantIssuedTo(read.ClientID)
 
 	require.Equal(t, read, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
@@ -546,23 +552,23 @@ func TestAGrantIssuedToTheClientAReadOpensItWhenAPutStoredAnotherClientID(t *tes
 
 func TestAGrantIssuedToAnotherClientOpensTheStoredClientWhenAPutStoredYetAnother(t *testing.T) {
 	ctx, _, stored := deleteRead()
-	stored.ClientID = "replacement-client"
-	s, grant := grantIssuedTo("earlier-client")
+	stored.ClientID = putClientID
+	s, grant := grantIssuedTo(earlierClientID)
 
 	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
 }
 
 func TestAGrantIssuedToAnotherClientOpensTheStoredClientWhenAPutStoredThatClientBack(t *testing.T) {
 	ctx, _, stored := deleteRead()
-	stored.ClientID = "earlier-client"
-	s, grant := grantIssuedTo("earlier-client")
+	stored.ClientID = earlierClientID
+	s, grant := grantIssuedTo(earlierClientID)
 
 	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
 }
 
 func TestAGrantOfASchemeThatNamesNoClientOpensTheStoredClient(t *testing.T) {
 	ctx, _, stored := deleteRead()
-	stored.ClientID = "replacement-client"
+	stored.ClientID = putClientID
 	s := &Server{connectors: core.Registry{Schemes: map[string]core.Scheme{}}}
 
 	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, core.StoredCredentials{Scheme: oauth2code.Name}), stored))
