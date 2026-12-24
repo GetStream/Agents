@@ -594,6 +594,34 @@ func (s *OAuthClientsSuite) TestAnAppMarkedInternalSavesTheInternalConnectorsCli
 	s.Equal("the-apps-client", created.ClientID)
 }
 
+// The record of an internal connector stays readable after the app loses internal_connectors, as
+// it was before events URLs.
+func (s *OAuthClientsSuite) TestReadingARecordOfAConnectorTheAppNoLongerSeesStillAnswers() {
+	s.servePublicURL()
+	app := s.slackAppID()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), `INSERT INTO connector_oauth_clients
+    (customer_id, connector_id, registration, client_id, provider_app_id) VALUES (?, ?, 'customer', 'the-apps-client', ?)`,
+		s.customerID(), internaltest.ID, app)
+	s.Require().NoError(err)
+
+	var stored StoredConnectorOAuthClient
+	status := s.serverClient.do(http.MethodGet, oauthClientPath(internaltest.ID), nil, &stored)
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(app, stored.ProviderAppID)
+	s.Empty(stored.EventsURL)
+}
+
+// A failed read of the connector is a failure of the router, not a record without an events URL.
+func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadIsAFailure() {
+	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: "line-" + s.utils.uuid()})
+	s.failQueries(`FROM "connector_definitions"`)
+
+	status, body := s.serverClient.call(http.MethodGet, oauthClientPath("linq"), nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+}
+
 func (s *OAuthClientsSuite) TestAnAppNotMarkedInternalCannotSaveTheInternalConnectorsClient() {
 	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
 		s.useApp(s.data.createAppAdmitting(settings))
