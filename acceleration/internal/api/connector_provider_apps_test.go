@@ -204,13 +204,14 @@ func (s *ConnectorProviderAppsSuite) TestMalformedAppIDOnUpdateDoesNotLeakDeploy
 	s.create("Acme")
 	badAppID := "A%zz-" + rand.Text()[:6]
 	_, err := s.store.GlobalDB().ExecContext(s.T().Context(),
-		"UPDATE connector_oauth_clients SET provider_app_id = ? WHERE customer_id = ? AND connector_id = 'slack_bot'",
+		"UPDATE connector_oauth_clients SET provider_app_id = ?, events_id = NULL WHERE customer_id = ? AND connector_id = 'slack_bot'",
 		badAppID, s.customerID())
 	s.Require().NoError(err)
 
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
 	// We use a valid public HTTPS URL so badAppID reaches applyProviderAppManifest and parseBaseURL rejects "%".
+	// The record has no events id, so its URL ends with badAppID.
 	s.router.publicURL = "https://internal.corp:8443/prefix"
 
 	status, body := s.serverClient.call(http.MethodPut, providerAppPath("slack_bot"), ConnectorProviderAppRequest{Name: "Acme"})
@@ -223,7 +224,7 @@ func (s *ConnectorProviderAppsSuite) TestQueryAppIDOnUpdateDoesNotLeakDeployment
 	s.create("Acme")
 	badAppID := "A123-" + rand.Text()[:6] + "?secret=1"
 	_, err := s.store.GlobalDB().ExecContext(s.T().Context(),
-		"UPDATE connector_oauth_clients SET provider_app_id = ? WHERE customer_id = ? AND connector_id = 'slack_bot'",
+		"UPDATE connector_oauth_clients SET provider_app_id = ?, events_id = NULL WHERE customer_id = ? AND connector_id = 'slack_bot'",
 		badAppID, s.customerID())
 	s.Require().NoError(err)
 
