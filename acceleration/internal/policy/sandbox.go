@@ -57,9 +57,13 @@ type SandboxAsk struct {
 
 // SandboxNetwork is how far code in the sandbox asked for may reach: usage.NetworkNone,
 // usage.NetworkAllowList for domains, ranges or connectors' hosts alone, or usage.NetworkAny.
+// An allow list that reaches about as much as the whole network (sandbox.Config.ReachesTheWholeNetwork)
+// is usage.NetworkAny.
 func SandboxNetwork(ask SandboxAsk) string {
 	c := ask.Config
 	switch {
+	case c.ReachesTheWholeNetwork():
+		return usage.NetworkAny
 	case len(c.AllowedDomains) > 0 || len(c.NetworkAllowList) > 0:
 		return usage.NetworkAllowList
 	case c.Network:

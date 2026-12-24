@@ -1095,7 +1095,7 @@ func (s *ConfigsSuite) TestDomainsAndCIDRRangesTogetherAreRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "researcher", "sandbox": "daytona", "sandbox_options": map[string]any{
 			"allowed_domains":    []string{"api.example.com"},
-			"network_allow_list": []string{"10.0.0.0/8"},
+			"network_allow_list": []string{"203.0.113.0/24"},
 		}})
 
 	s.Equal(http.StatusBadRequest, status)
@@ -3813,7 +3813,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideASandboxIsRefusedOnlyWhenItR
 	for name, options := range map[string]map[string]any{
 		"network": {"network": true},
 		"domains": {"allowed_domains": []string{"example.com"}},
-		"cidrs":   {"network_allow_list": []string{"10.0.0.0/8"}},
+		"cidrs":   {"network_allow_list": []string{"203.0.113.0/24"}},
 	} {
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 			"name": name, "sandbox": "daytona", "sandbox_options": options,

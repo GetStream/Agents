@@ -1750,6 +1750,10 @@ deadline, so a skill that renders for minutes says so in its own.
 Code in the sandbox reaches nothing outside it by default. `network: true` opens the
 internet, and `allowed_domains` or `network_allow_list` (CIDR ranges), one or the other,
 names the only places it may go, with or without `network`. These need no image of their own.
+A domain is a host name, or `*.` and a domain; an IP address, a public suffix such as `com` or
+`*.co.uk`, and a scheme, a port or a path are refused. A range is public and /8 or narrower for
+IPv4, /16 or narrower for IPv6; private, loopback, link-local, shared (CGNAT), multicast and
+unspecified ranges are refused. An entry a config already stores is kept, and a sync warns about it.
 Daytona organizations on tiers 1 and 2 cannot set either list per sandbox and refuse to create
 one that does; blocking everything, the default, works on every tier.
 

@@ -10,6 +10,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -217,4 +218,67 @@ func (s *Server) namesRouterConfig(ctx context.Context, customerID, target strin
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// sandboxEntry is an entry of a config's allowed_domains or network_allow_list that cannot work
+// or that names a private range (sandbox.DomainProblem, sandbox.RangeProblem).
+type sandboxEntry struct {
+	// field is the entry as a message names it (sandbox_options.allowed_domains[0]), and path
+	// as exception_fields does (sandbox_options.allowed_domains.0).
+	field, path, value, problem string
+	stored                      bool
+}
+
+// sandboxEntries are the entries of options that cannot work or that name a private range, each
+// marked stored when prior holds the same entry in the same list, so a reordered list is not new.
+func sandboxEntries(options, prior sandbox.Config) []sandboxEntry {
+	var entries []sandboxEntry
+	for _, list := range []struct {
+		name          string
+		values, prior []string
+		problem       func(string) string
+	}{
+		{"allowed_domains", options.AllowedDomains, prior.AllowedDomains, sandbox.DomainProblem},
+		{"network_allow_list", options.NetworkAllowList, prior.NetworkAllowList, sandbox.RangeProblem},
+	} {
+		for i, value := range list.values {
+			if problem := list.problem(value); problem != "" {
+				entries = append(entries, sandboxEntry{field: fmt.Sprintf("sandbox_options.%s[%d]", list.name, i),
+					path: fmt.Sprintf("sandbox_options.%s.%d", list.name, i), value: value, problem: problem,
+					stored: slices.Contains(list.prior, value)})
+			}
+		}
+	}
+	return entries
+}
+
+// message says what is wrong with the entry, and where it is set.
+func (e sandboxEntry) message(where string) string {
+	return fmt.Sprintf("%s %q%s %s", e.field, quote.Value(e.value), where, e.problem)
+}
+
+// sandboxEntryRefusal refuses an allowed_domains or network_allow_list entry that cannot work
+// or that names a private range. One that prior already held is let through, so a config stored
+// before the check can still be changed in other ways; a sync warns about it
+// (sandboxEntryWarnings).
+func sandboxEntryRefusal(options, prior sandbox.Config) (APIError, bool) {
+	for _, entry := range sandboxEntries(options, prior) {
+		if entry.stored {
+			continue
+		}
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: entry.message("")}.
+			WithExceptionFields(map[string]string{entry.path: entry.problem}), true
+	}
+	return APIError{}, false
+}
+
+// sandboxEntryWarnings name each allowed_domains or network_allow_list entry that cannot work
+// or that names a private range, for a sync to say about one that sandboxEntryRefusal let
+// through.
+func sandboxEntryWarnings(options sandbox.Config) []string {
+	var warnings []string
+	for _, entry := range sandboxEntries(options, sandbox.Config{}) {
+		warnings = append(warnings, entry.message(" in agent.yaml"))
+	}
+	return warnings
 }

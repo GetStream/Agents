@@ -389,6 +389,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			unchanged.Warnings = append(unchanged.Warnings, tagsWarning(existing.Tags)...)
 			unchanged.Warnings = append(unchanged.Warnings, builtInToolWarnings(existing.ToolGroups)...)
 			unchanged.Warnings = append(unchanged.Warnings, durationWarnings(existing)...)
+			unchanged.Warnings = append(unchanged.Warnings, sandboxEntryWarnings(existing.Sandbox.Options)...)
 			// Against itself, so every target it names counts as stored and only warns.
 			_, _, stale, err := s.routerConfigTargets(ctx, customerID, existing, existing)
 			if err != nil {
@@ -484,6 +485,10 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	warnings = append(warnings, builtInToolWarnings(config.ToolGroups)...)
 	warnings = append(warnings, durationWarnings(config)...)
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
+		return nil, failure
+	}
+	warnings = append(warnings, sandboxEntryWarnings(config.Sandbox.Options)...)
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}

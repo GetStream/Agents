@@ -211,6 +211,9 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := builtInToolRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, testCopy.Sandbox.Options); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -418,6 +421,9 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 		return nil, failure
 	}
 	if failure, refused := builtInToolRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
 		return nil, failure
 	}
 	if message, ok := toolsComplaint(config); !ok {
