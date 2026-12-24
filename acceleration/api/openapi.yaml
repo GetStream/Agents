@@ -10170,7 +10170,7 @@ components:
           $ref: '#/components/schemas/CallUsage'
           description: The usage of all models of the conversation, for text and speech, after the conversation ends. Only a server-side caller gets it.
         user_id:
-          description: In the response to a get, a query or a resume, the ID of the user that owns the session. It is empty if no user owns the session. In other responses, the user ID that the agent used to join the call.
+          description: In the response to a get, a query or a resume, the ID of the user that owns the session. It is empty if no user owns the session. In the response to a create or a fork, the user ID that the agent used to join the call.
           type: string
         video:
           $ref: '#/components/schemas/SessionVideo'
