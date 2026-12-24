@@ -39,6 +39,10 @@ func TestConnectorOAuthClientValidate(t *testing.T) {
 		{"provider_app_id", func(c *ConnectorOAuthClient) { c.ProviderAppID = "" }},
 		{"signing_kek_version", func(c *ConnectorOAuthClient) { c.SigningKEKVersion = 0 }},
 		{"provider_app_id", func(c *ConnectorOAuthClient) { c.Registration, c.ProviderAppID = core.ClientCustomer, "" }},
+		{"events_id", func(c *ConnectorOAuthClient) {
+			c.Registration, c.ProviderAppID, c.SigningSecretSealed, c.SigningKEKVersion = core.ClientCustomer, "", nil, 0
+			c.EventsID = rand.Text()
+		}},
 	}
 	// RFC 3986: each is more than one path segment, escaped, or a dot segment.
 	for _, id := range []string{"A0/../B0", "A0 B0", "A0%2FB0", ".", "..", "A0?x=1"} {

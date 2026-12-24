@@ -406,6 +406,8 @@ func (c *ConnectorOAuthClient) Validate() error {
 	return v.
 		check(c.EventsID == "" || eventsIDPattern.MatchString(c.EventsID), "events_id",
 			"is not 26 characters of A-Z and 2-7").
+		check(c.EventsID == "" || c.ProviderAppID != "", "events_id",
+			"is only for a record with a provider app, whose events URL it is in").
 		check((len(c.SigningSecretSealed) == 0) == (c.SigningKEKVersion == 0) && c.SigningKEKVersion >= 0, "signing_kek_version",
 			"is 1 or more for a sealed signing secret and 0 without one").
 		check(len(c.SigningSecretSealed) == 0 || c.ProviderAppID != "", providerAppIDField,
