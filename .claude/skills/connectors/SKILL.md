@@ -80,10 +80,8 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 | Take a custom connector's tool edits with no approval | `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}` (see below) |
 
 A connection of a custom connector can take tool edits with no approval: a tool or the instructions
-that the MCP server changed. The setting does nothing for an `http` connector: its connection gets a
-new revision's tools only at its next consent or credentials write, which pins every tool again. Then the next
-validate or session uses a changed tool or changed instructions, unless an agent config sets the
-tool's `schema_digest`. The connector audit
+that the MCP server changed. The next validate or session then uses a changed tool or changed
+instructions, unless an agent config sets the tool's `schema_digest`. The connector audit
 (`GET /v1/agents/connector-audit`) records each change as `tool_edit_taken`, with the text before
 and after. A version longer than 64 KiB is kept in part: its first 32 KiB, a marker of the bytes
 left out, and its last 32 KiB. The app's backend sets it. For a user's connection, the backend must act for that
