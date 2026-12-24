@@ -1123,7 +1123,8 @@ func (s *Service) Describe(ctx context.Context, customer, cid, title, descriptio
 	// A thread channel is named too: Describe is told only the channel of a conversation a
 	// session holds (internal/session), which OpenInApp already let through. A channel of another
 	// type is the customer's own, and keeps its name: the session renaming it holds no word for it.
-	if !Openable(ctx, cid) {
+	// A WhatsApp thread channel (bridge type) is the Router's own, so its session names it too.
+	if !Openable(ctx, cid) && (channelType != store.BridgeChannelType || !validID(id)) {
 		return stack.Wrap(invalid(errors.New(`the conversation channel must have the type "agent" and a session ID as its ID`)))
 	}
 	set := map[string]any{}
