@@ -612,9 +612,9 @@ func (s *OAuthClientsSuite) TestARecordOfAConnectorThatGetsNoEventsHasNoEventsUR
 	s.Empty(stored.EventsURL)
 }
 
-// github gets no events from the app's own provider app, so the router gives its record no events
-// id.
-func (s *OAuthClientsSuite) TestARecordOfAConnectorThatGetsNoEventsHasNoEventsID() {
+// github gets no events from the app's own provider app, but its record still gets an events id,
+// so no record of any connector is held by the app that named its provider app first.
+func (s *OAuthClientsSuite) TestARecordOfAConnectorThatGetsNoEventsGetsAnEventsID() {
 	sent := confidentialClient("secret")
 	sent.ProviderAppID = s.slackAppID()
 
@@ -623,23 +623,27 @@ func (s *OAuthClientsSuite) TestARecordOfAConnectorThatGetsNoEventsHasNoEventsID
 	record, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
 	s.Require().NoError(err)
 	s.Equal(sent.ProviderAppID, record.ProviderAppID)
-	s.Empty(record.EventsID)
+	s.Len(record.EventsID, 26)
 }
 
-// A record of a connector that gets no events has no events id, so a second app that names the same
-// provider app gets the 409 it got before events ids.
-func (s *OAuthClientsSuite) TestASecondAppCannotSaveTheProviderAppOfAConnectorThatGetsNoEvents() {
+// Two apps may save the same provider app id of a connector that gets no events too: both answer
+// 201, without an events URL, and each record holds its own events id.
+func (s *OAuthClientsSuite) TestTwoAppsSaveTheSameProviderAppOfAConnectorThatGetsNoEvents() {
+	s.servePublicURL()
 	sent := confidentialClient("secret")
 	sent.ProviderAppID = s.slackAppID()
-	s.put("github", sent)
+	var first, second ConnectorOAuthClient
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("github"), sent, &first))
+	firstID := s.eventsIDOf("github")
 	s.useApp(s.data.createApp())
 
-	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("github"), sent)
+	status := s.serverClient.do(http.MethodPut, oauthClientPath("github"), sent, &second)
 
-	s.Equal(http.StatusConflict, status)
-	s.Equal("another app already uses this provider app", failure)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
-	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+	s.Equal(http.StatusCreated, status)
+	s.Equal(sent.ProviderAppID, second.ProviderAppID)
+	s.Empty(first.EventsURL)
+	s.Empty(second.EventsURL)
+	s.NotEqual(firstID, s.eventsIDOf("github"))
 }
 
 func (s *OAuthClientsSuite) TestAProviderAppAloneIsRefusedForAConnectorThatGetsNoEvents() {
@@ -836,13 +840,15 @@ func (s *OAuthClientsSuite) TestReadingARecordSavedBeforeEventsIDsWhenTheConnect
 	s.Contains(logged[0], "level=WARN")
 }
 
-// A record of a connector that gets no events has no events URL, also when the connector cannot be
-// read.
-func (s *OAuthClientsSuite) TestReadingAClientOfAConnectorThatGetsNoEventsWhenTheConnectorCannotBeReadHasNoEventsURL() {
+// A record of a connector that gets no events has an events id like every record saved by this
+// release, so when the connector cannot be read its GET answers the events URL of that id. The
+// router logs the failure once.
+func (s *OAuthClientsSuite) TestReadingAClientOfAConnectorThatGetsNoEventsWhenTheConnectorCannotBeReadAnswersItsEventsURL() {
 	s.servePublicURL()
 	sent := confidentialClient("secret")
 	sent.ProviderAppID = s.slackAppID()
 	s.put("github", sent)
+	eventsURL := s.eventsURL("github", s.eventsIDOf("github"))
 	s.failQueries(`FROM "connector_definitions"`)
 
 	var stored StoredConnectorOAuthClient
@@ -850,7 +856,7 @@ func (s *OAuthClientsSuite) TestReadingAClientOfAConnectorThatGetsNoEventsWhenTh
 
 	s.Equal(http.StatusOK, status)
 	s.Equal(sent.ProviderAppID, stored.ProviderAppID)
-	s.Empty(stored.EventsURL)
+	s.Equal(eventsURL, stored.EventsURL)
 	s.Len(s.eventsURLUnreadLines("github"), 1)
 }
 

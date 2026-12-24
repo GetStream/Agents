@@ -229,9 +229,7 @@ func (s *OAuthClientEventsSuite) TestARecordWithoutASigningSecretIsRefusedAsUnsi
 
 // github has no channel, so it reads no provider app's events.
 func (s *OAuthClientEventsSuite) TestARecordOfAConnectorThatReadsNoProviderAppEventsIsRefusedAsUnsigned() {
-	// The store gives no events id to a record of a connector that reads no provider app events, so
-	// the row is written as one saved while an earlier definition read them.
-	record := s.written("github", "synthetic-github-"+s.utils.uuid(), rand.Text(), s.secret())
+	record := s.withEventsID("github", "synthetic-github-"+s.utils.uuid(), s.secret())
 
 	s.refusedAsUnsigned(eventsRouteOf(record))
 	s.Contains(s.logged.String(), "the connector reads no provider app's events\" connector=github provider_app="+record.ProviderAppID+" app_id="+s.customerID())
@@ -241,9 +239,14 @@ func (s *OAuthClientEventsSuite) TestARecordOfAConnectorThatReadsNoProviderAppEv
 func (s *OAuthClientEventsSuite) TestARecordWhoseCustomerHasNoDefinitionIsRefusedAsUnsigned() {
 	connector := "no_such_definition_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	app, eventsID := "synthetic-gone-"+s.utils.uuid(), rand.Text()
+	sealed, err := s.sealer.SealWithAAD("synthetic-signing", providerAppAAD(s.customerID(), connector, app))
+	s.Require().NoError(err)
 	// Put refuses a client whose connector has no definition, so the row is written as it was
 	// before the definition went.
-	s.written(connector, app, eventsID, "synthetic-signing")
+	_, err = s.store.GlobalDB().NewRaw(`INSERT INTO connector_oauth_clients (customer_id, connector_id, registration, client_id,
+provider_app_id, events_id, signing_secret_sealed, signing_kek_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.customerID(), connector, core.ClientCustomer, "synthetic-client", app, eventsID, sealed, s.sealer.CurrentVersion()).Exec(context.Background())
+	s.Require().NoError(err)
 
 	s.refusedAsUnsigned(connector + "/" + eventsID)
 	s.Contains(s.logged.String(), "the customer has no definition of the connector\" connector="+connector+" provider_app="+app+" app_id="+s.customerID())
@@ -424,23 +427,6 @@ func (s *OAuthClientEventsSuite) saved(connector, providerAppID, eventsID, signi
 	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
 	return *record
-}
-
-// written is saved for a row the store would not write now: the row is inserted as it is.
-func (s *OAuthClientEventsSuite) written(connector, providerAppID, eventsID, signingSecret string) store.ConnectorOAuthClient {
-	record := store.ConnectorOAuthClient{
-		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer, ClientID: "synthetic-client",
-		ProviderAppID: providerAppID, EventsID: eventsID, SigningKEKVersion: s.sealer.CurrentVersion(),
-	}
-	var err error
-	record.SigningSecretSealed, err = s.sealer.SealWithAAD(signingSecret, providerAppAAD(record.CustomerID, connector, providerAppID))
-	s.Require().NoError(err)
-	_, err = s.store.GlobalDB().NewRaw(`INSERT INTO connector_oauth_clients (customer_id, connector_id, registration, client_id,
-provider_app_id, events_id, signing_secret_sealed, signing_kek_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		record.CustomerID, connector, record.Registration, record.ClientID, providerAppID, eventsID, record.SigningSecretSealed,
-		record.SigningKEKVersion).Exec(context.Background())
-	s.Require().NoError(err)
-	return record
 }
 
 // everyEvent is a destination of the test's app for connector that takes every event.

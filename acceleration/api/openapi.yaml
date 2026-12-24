@@ -4228,7 +4228,7 @@ components:
           type: string
           writeOnly: true
         provider_app_id:
-          description: The ID of the app at the provider, for example a Slack app ID (A012ABCD0A0). The router accepts the events of this app at events_url. It must not be "." or "..". If the connector gets no events from your own provider app and another app uses the same provider app, the response is a 409.
+          description: The ID of the app at the provider, for example a Slack app ID (A012ABCD0A0). The router accepts the events of this app at events_url. It must not be "." or "..".
           maxLength: 2048
           pattern: ^[A-Za-z0-9._~-]+$
           patternDescription: RFC 3986 section 2.3 unreserved characters, except the values . and ..

@@ -18,35 +18,9 @@ import (
 // everyPreregistration is a client.registration listing every registration a record can have.
 const everyPreregistration = "customer, managed, operator"
 
-// providerAppChannel is a channel block that reads the events of a customer's own provider app.
-const providerAppChannel = `channel:
-  verifier:
-    kind: secret_header
-    secret: provider_app
-    header: X-Secret
-  format: json
-  messages:
-    thread_key:
-      - name: chat
-        path: $.chat
-    author_id: $.from
-    provider_message_id: $.id
-    text: $.text
-  reply:
-    url: https://api.example.com/chats/{thread.chat}/messages
-    body:
-      text: "{text}"
-`
-
-// oauthConnector seeds a built-in connector id whose client.registration is registrations and
-// that gets events from a provider app, as a router start with that file would. Seeding it again
-// with the same list changes nothing.
+// oauthConnector seeds a built-in connector id whose client.registration is registrations,
+// as a router start with that file would. Seeding it again with the same list changes nothing.
 func (s *StoreSuite) oauthConnector(id, registrations string) {
-	s.seedConnector(id, registrations, providerAppChannel)
-}
-
-// seedConnector is oauthConnector with channel as the connector's channel block, which may be empty.
-func (s *StoreSuite) seedConnector(id, registrations, channel string) {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{id + ".yaml": {Data: []byte(fmt.Sprintf(`
 id: %s
 revision: 1
@@ -60,7 +34,7 @@ client:
 tool_sources:
   - kind: mcp
     endpoint: mcp
-%s`, id, registrations, channel))}}))
+`, id, registrations))}}))
 }
 
 // oauthClient puts a customer client for the connector, with a sealed secret unless change
@@ -594,28 +568,6 @@ func (s *StoreSuite) customerClient(connectorID, providerAppID, eventsID string)
 	return s.oauthClient("acme-app", connectorID, func(c *ConnectorOAuthClient) {
 		c.ProviderAppID, c.EventsID = providerAppID, eventsID
 	})
-}
-
-// A connector that gets no events from a provider app has no events URL, so its record keeps no
-// events id even when the put brings one.
-func (s *StoreSuite) TestARecordOfAConnectorThatGetsNoEventsTakesNoEventsID() {
-	s.seedConnector("acme_tools", everyPreregistration, "")
-	eventsID := rand.Text()
-	put := &ConnectorOAuthClient{
-		CustomerID: "acme-app", ConnectorID: "acme_tools", Registration: core.ClientCustomer, ClientID: "acme-client",
-		ProviderAppID: "A012ABCD0A0", EventsID: eventsID,
-	}
-
-	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, put)
-
-	s.Require().NoError(err)
-	s.Empty(put.EventsID, "the put hands back the id the record has")
-	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_tools")
-	s.Require().NoError(err)
-	s.Empty(found.EventsID)
-	s.Equal("A012ABCD0A0", found.ProviderAppID)
-	_, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_tools", eventsID)
-	s.ErrorIs(err, ErrNoConnectorOAuthClient)
 }
 
 func (s *StoreSuite) TestAPutOfAnotherProviderAppWithoutAnEventsIDLeavesARecordWithoutOne() {
