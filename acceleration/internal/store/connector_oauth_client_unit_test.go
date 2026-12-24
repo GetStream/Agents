@@ -130,15 +130,16 @@ func TestConnectorOAuthClientValidateRejectsMultibyteProviderAppIDWithinRuneLimi
 
 func TestIsEventsIDTakesOnlyTheEventsAlphabet(t *testing.T) {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-	for c := 0x21; c < 0x7f; c++ {
-		char := string(rune(c))
-		want := strings.Contains(alphabet, char)
+	for c := 0x00; c <= 0xff; c++ {
+		want := c < 0x80 && strings.Contains(alphabet, string(rune(c)))
 		for _, at := range []int{0, 13, 25} {
 			id := []byte(strings.Repeat("A", 26))
 			id[at] = byte(c)
-			require.Equal(t, want, IsEventsID(string(id)), "%q at %d", char, at)
+			require.Equal(t, want, IsEventsID(string(id)), "byte %#x at %d", c, at)
 		}
 	}
+	require.False(t, IsEventsID(strings.Repeat("A", 25)+"é"))
+	require.False(t, IsEventsID(strings.Repeat("A", 25)+"\n"))
 	require.True(t, IsEventsID(alphabet[:26]))
 	require.True(t, IsEventsID(alphabet[6:]))
 	require.False(t, IsEventsID(strings.Repeat("A", 25)))

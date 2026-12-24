@@ -23469,7 +23469,7 @@ paths:
           required: true
           schema:
             type: string
-        - description: The ID that ends the events URL of the provider app. It is the events ID of the app, or the ID of the app at the provider, for example a Meta app ID.
+        - description: The ID at the end of the events URL. It is the record's events ID. For a record that has no events ID, it is the ID of the app at the provider, for example a Meta app ID.
           in: path
           name: provider_app_id
           required: true
@@ -23513,7 +23513,7 @@ paths:
           required: true
           schema:
             type: string
-        - description: The ID that ends the events URL of the provider app. It is the events ID of the app, or the ID of the app at the provider, for example a Slack app ID.
+        - description: The ID at the end of the events URL. It is the record's events ID. For a record that has no events ID, it is the ID of the app at the provider, for example a Slack app ID.
           in: path
           name: provider_app_id
           required: true

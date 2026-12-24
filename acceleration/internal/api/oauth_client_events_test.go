@@ -200,12 +200,6 @@ func (s *OAuthClientEventsSuite) TestAnEventsIDNoRecordHasIsRefusedAsUnsigned() 
 	s.refusedAsUnsigned("slack_bot/" + rand.Text())
 }
 
-func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsigned() {
-	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
-
-	s.refusedAsUnsigned("slack_bot/" + record.EventsID)
-}
-
 // The event is signed with the record's own secret in the shape the URL's connector checks, so
 // only the record's connector decides the answer.
 func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedEvenWhenItsOwnSecretSignedTheEvent() {
@@ -380,6 +374,16 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnAMalformedEventsIDIsLookedUpOnl
 	s.failQueries(byEventsID)
 
 	s.notAnswered(s.handshake("whatsapp/"+strings.ToLower(rand.Text()), "1234"))
+}
+
+// A failed read is not a missing record, so the handshake is a failure the provider tries again.
+func (s *OAuthClientEventsSuite) TestAHandshakeWhoseRecordCannotBeReadIsAFailure() {
+	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
+	s.failQueries(byEventsID)
+
+	status, _ := s.handshake(eventsRouteOf(record), record.ProviderAppID)
+
+	s.Equal(http.StatusInternalServerError, status)
 }
 
 func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithAnEventsIDIsNotAnswered() {
