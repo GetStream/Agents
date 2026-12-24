@@ -3459,3 +3459,13 @@ func (s *RouterSuite) boundRevoke(wait time.Duration) {
 	s.router.revokeTimeout = wait
 	s.T().Cleanup(func() { s.router.revokeTimeout = revokeTimeout })
 }
+
+// awaitLockWait waits until a statement whose text contains query waits on a lock.
+func (s *RouterSuite) awaitLockWait(query string) {
+	s.Require().Eventually(func() bool {
+		var waiting int
+		_ = s.store.GlobalDB().QueryRowContext(context.Background(), "SELECT count(*) FROM pg_stat_activity "+
+			"WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ?", "%"+query+"%").Scan(&waiting)
+		return waiting > 0
+	}, 10*time.Second, 10*time.Millisecond)
+}

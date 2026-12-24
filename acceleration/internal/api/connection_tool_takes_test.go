@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -27,6 +28,9 @@ import (
 
 // nothingChanged is the validate answer of a connection whose pins match the tools that the fake lists.
 var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
+
+// editedCopy is the description of the second copy of a tool that a server lists twice with other text.
+const editedCopy = "another description"
 
 // approveFail moves fail's pin to the digest given first, as an approve of fail does.
 const approveFail = "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'"
@@ -203,7 +207,7 @@ func (s *ConnectionToolsSuite) TestAFailedToolEditWriteIsAnInternalErrorAndPinsN
 	s.takeToolEdits(id)
 	s.failQueries(`INSERT INTO "connector_audit"`)
 
-	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 
 	s.Equal(http.StatusInternalServerError, status, string(body))
 	var failure struct {
@@ -331,7 +335,7 @@ func (s *ConnectionToolsSuite) TestTwoValidatesThatTakeTheSameToolEditRecordItOn
 	var secondBody []byte
 	s.afterList = func() {
 		if started.CompareAndSwap(false, true) {
-			secondStatus, secondBody = s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+			secondStatus, secondBody = s.serverClient.call(http.MethodPost, validatePath(id), nil)
 		}
 	}
 	defer func() { s.afterList = nil }()
@@ -351,12 +355,12 @@ func (s *ConnectionToolsSuite) TestTwoValidatesThatTakeTheSameToolEditRecordItOn
 // TestAServerThatListsAToolTwiceHasItTakenOnce: the pin move writes one pin for a name, so a name
 // the server lists twice is taken once, and the validate answers connected.
 func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceHasItTakenOnce() {
-	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice()))
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice("")))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.takeToolEdits(id)
 
-	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 
 	s.Require().Equal(http.StatusOK, status, string(body))
 	s.Equal(validationConnected, s.answerOf(id, body)["status"])
@@ -365,14 +369,53 @@ func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceHasItTakenOnce() {
 	s.Equal([]string{"echo"}, auditToolNames(events[0]))
 }
 
+// TestAServerThatListsAToolTwiceWithOtherTextIsTakenOnce: the copy listed last is taken, and the
+// next validate finds it pinned already, so it writes no pin and no audit row.
+func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceWithOtherTextIsTakenOnce() {
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice(editedCopy)))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(id)
+	s.Equal(validationConnected, s.validateAnswer(id)["status"])
+	pinnedAt := s.pinnedAt(id)
+
+	second := s.validateAnswer(id)
+
+	s.Equal(validationConnected, second["status"])
+	s.Equal(pinnedAt, s.pinnedAt(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	taken := events[0]["tools"].([]any)[0].(map[string]any)["taken"].(map[string]any)
+	s.Equal(editedCopy, taken["description"])
+}
+
+// TestAToolListedTwiceWithOtherTextDoesNotHideAnotherTakenEdit: a name that is pinned already is
+// left out of the take, and the other changed tool is still taken, at its own audit row.
+func (s *ConnectionToolsSuite) TestAToolListedTwiceWithOtherTextDoesNotHideAnotherTakenEdit() {
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice(editedCopy)))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
+	s.takeToolEdits(id)
+	s.Equal(validationConnected, s.validateAnswer(id)["status"])
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), approveFail, pinnedBefore, id)
+	s.Require().NoError(err)
+
+	s.Equal(validationConnected, s.validateAnswer(id)["status"])
+
+	events := s.takenEdits(id)
+	s.Require().Len(events, 2)
+	names := [][]string{auditToolNames(events[0]), auditToolNames(events[1])}
+	s.ElementsMatch([][]string{{"echo", "fail"}, {"fail"}}, names)
+}
+
 // TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting is the control: with the setting
 // off, a validate lists the name twice in changed_tools and pins nothing, as it did before.
 func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting() {
-	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice()))
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice("")))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.pin(id, map[string]string{"echo": pinnedBefore})
 
-	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 
 	s.Require().Equal(http.StatusOK, status, string(body))
 	answer := s.answerOf(id, body)
@@ -383,8 +426,9 @@ func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseW
 }
 
 // mcpListingFirstToolTwice is an MCP endpoint in front of the fake's that lists the first tool
-// of tools/list twice, as a custom server can.
-func (s *ConnectionToolsSuite) mcpListingFirstToolTwice() string {
+// of tools/list twice, as a custom server can. The second copy has the description given in
+// copyDescription, or the first copy's when that is "".
+func (s *ConnectionToolsSuite) mcpListingFirstToolTwice(copyDescription string) string {
 	target, err := url.Parse(s.provider.URL)
 	s.Require().NoError(err)
 	proxy := httputil.NewSingleHostReverseProxy(target)
@@ -401,8 +445,12 @@ func (s *ConnectionToolsSuite) mcpListingFirstToolTwice() string {
 		}
 		var raw map[string]any
 		if json.Unmarshal(body, &message) == nil && len(message.Result.Tools) > 0 && json.Unmarshal(body, &raw) == nil {
-			raw["result"].(map[string]any)["tools"] = append(raw["result"].(map[string]any)["tools"].([]any),
-				raw["result"].(map[string]any)["tools"].([]any)[0])
+			listed := raw["result"].(map[string]any)["tools"].([]any)
+			copied := maps.Clone(listed[0].(map[string]any))
+			if copyDescription != "" {
+				copied["description"] = copyDescription
+			}
+			raw["result"].(map[string]any)["tools"] = append(listed, copied)
 			body, err = json.Marshal(raw)
 			if err != nil {
 				return err
@@ -466,7 +514,7 @@ func (s *ConnectionToolsSuite) TestATakenToolEditKeepsTheRequestIDOfItsValidate(
 	s.takeToolEdits(id)
 	request := s.utils.uuid()
 
-	status, body := s.serverClient.withRequestID(request).call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	status, body := s.serverClient.withRequestID(request).call(http.MethodPost, validatePath(id), nil)
 
 	s.Require().Equal(http.StatusOK, status, string(body))
 	events := s.takenEdits(id)
@@ -564,11 +612,16 @@ type validated struct {
 	body   []byte
 }
 
+// validatePath is the path of a validate of connection id.
+func validatePath(id string) string {
+	return "/v1/agents/connections/" + id + "/validate"
+}
+
 // startValidate validates the connection in the background.
 func (s *ConnectionToolsSuite) startValidate(id string) <-chan validated {
 	done := make(chan validated, 1)
 	go func() {
-		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+		status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 		done <- validated{status, body}
 	}()
 	return done
@@ -588,16 +641,6 @@ func (s *ConnectionToolsSuite) holdPin(id, tool string) func(change string, args
 		s.Require().NoError(err)
 		s.Require().NoError(tx.Commit())
 	}
-}
-
-// awaitLockWait waits until a statement whose text contains query waits on a lock.
-func (s *ConnectionToolsSuite) awaitLockWait(query string) {
-	s.Require().Eventually(func() bool {
-		var waiting int
-		_ = s.store.GlobalDB().QueryRowContext(context.Background(), "SELECT count(*) FROM pg_stat_activity "+
-			"WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE ?", "%"+query+"%").Scan(&waiting)
-		return waiting > 0
-	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // answerOf is a validate's body, decoded as a client reads it, with the connection id, the time

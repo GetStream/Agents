@@ -773,8 +773,13 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// An approve or another validate can move a pin between the read and the write. The take
 	// then writes nothing, so the pins are read again and what is still changed is taken once more.
 	for attempt := 0; takes && attempt < 2 && len(changed) > 0; attempt++ {
-		err := s.store.ConnectorToolPins.TakeToolEdits(ctx, resolved, core.Correlation{RequestID: core.CorrelationOf(ctx).RequestID},
-			takenTools(changed, specs, pins))
+		taking := takenTools(changed, specs, pins)
+		if len(taking) == 0 {
+			// Every changed name is a tool the server lists twice, and the copy listed last is pinned already.
+			changed = nil
+			break
+		}
+		err := s.store.ConnectorToolPins.TakeToolEdits(ctx, resolved, core.Correlation{RequestID: core.CorrelationOf(ctx).RequestID}, taking)
 		switch {
 		case err == nil:
 			changed = nil
@@ -904,12 +909,16 @@ func specsByName(specs []core.ToolSpec) map[string]core.ToolSpec {
 
 // takenTools is each changed tool at the version listed now, with the definition its pin kept.
 // A server can list one name twice, and the pin move writes one pin for a name, so each name is
-// taken once.
+// taken once, at the copy listed last. A name whose last copy is pinned already is not taken.
 func takenTools(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) []store.ApprovedTool {
 	listed := specsByName(specs)
 	tools := make([]store.ApprovedTool, 0, len(changed))
 	for _, name := range slices.Compact(changed) {
-		tools = append(tools, pins[name].EditTo(listed[name]))
+		spec, pin := listed[name], pins[name]
+		if spec.SchemaDigest == pin.SchemaDigest {
+			continue
+		}
+		tools = append(tools, pin.EditTo(spec))
 	}
 	return tools
 }
