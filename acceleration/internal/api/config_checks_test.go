@@ -260,6 +260,15 @@ func (s *ConfigChecksSuite) TestALlmNamingAVendorAndARouterConfigIsRefused() {
 	s.Equal(map[string]string{"llm": "names a router config, which an agent cannot use"}, detail.ExceptionFields)
 }
 
+// As the head of a priority list, or an entry of it, a bare vendor is routed, so it is not the
+// router config of that name.
+func (s *ConfigChecksSuite) TestAVendorInAPriorityListIsStored() {
+	s.routerConfig("stub")
+
+	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "assistant", "mode": "text", "llm": "stub", "llm_fallbacks": []any{"stub/stub-model", "stub"}}, nil))
+}
+
 // A provider/model the router routes is stored without a router config lookup or a warning.
 func (s *ConfigChecksSuite) TestALlmTheRouterRoutesIsStored() {
 	var result SyncAgentResult
