@@ -30,8 +30,9 @@
 // routine, and its example handler treats the second as nothing wrong, so neither is
 // reported as a failure: what was in flight ends interrupted and the next utterance opens a
 // new session. A new session the server then refuses is a failure. Text sent after
-// expires_at is dropped in silence, so a socket past it takes nothing more: the next
-// utterance waits for it to finish what it was sent, then opens a new session.
+// expires_at is dropped in silence, so a socket is retired retireBefore ahead of it: the next
+// utterance closes it, what it was still saying ends interrupted, and a new session opens at
+// once. An idle session is renewed well before then, so one busy at its retirement is rare.
 package assemblyai
 
 import (
@@ -44,6 +45,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,25 +109,21 @@ const defaultTextBuffer = 8_000
 const keepAliveEvery = 45 * time.Second
 
 // reopenBefore is how long before Begin's expires_at an idle session is replaced. The server
-// ends every session an hour after it opened: it stops taking input, speaks what it was
-// already sent, then closes with 3008. Their error-handling page says to open a replacement
-// socket a little before expires_at so the next request has somewhere to go, and to
-// reconnect on 3008. It is longer than two keepalive ticks, so a call that stays quiet
-// through the whole window is still renewed.
-const reopenBefore = 2 * time.Minute
+// ends every session an hour after it opened, and their error-handling page says to open a
+// replacement a little before expires_at so the next request has somewhere to go. A session
+// is replaced only while nothing is being said on it, so the window is wide: one busy at
+// every sentence boundary and keepalive tick for ten minutes is rare.
+const reopenBefore = 10 * time.Minute
 
-// renewBackoffFirst is how long a failed renewal holds off the next one when the refusal named
-// no retry_after_seconds. It doubles with each failure in a row.
+// retireBefore is how long before Begin's expires_at a socket takes no more text. expires_at
+// is named to the second, and by a clock that is not this one, so a socket is not trusted up
+// to it. A Final that finds the socket past this point closes it and opens a new one rather
+// than wait for what it was still saying.
+const retireBefore = 10 * time.Second
+
+// renewBackoffFirst is how long a failed renewal holds off the next one. It doubles with each
+// failure in a row, and a refusal that asks for a longer wait gets it.
 const renewBackoffFirst = 15 * time.Second
-
-// defaultExpiryGrace is how long after expires_at the server may go on speaking what it was
-// sent before then, when Begin does not say: it closes with 3008 at most
-// limits.session_ttl_grace_sec later, which the live socket gave as 60 on 2026-12-24.
-const defaultExpiryGrace = 60 * time.Second
-
-// expiryGraceSlack is added to the grace before a socket past it is closed from this side,
-// so a 3008 sent right at its end still arrives first.
-const expiryGraceSlack = 2 * time.Second
 
 // cancelWait is how long a Cancel may go unanswered. The server answers each one with a
 // Cancelled frame, in the order they were sent, and until it does every frame is taken for
@@ -146,12 +144,11 @@ const (
 
 // Server frame types.
 const (
-	eventBegin       = "Begin"
-	eventAudio       = "Audio"
-	eventFlushDone   = "FlushDone"
-	eventCancelled   = "Cancelled"
-	eventTermination = "Termination"
-	eventError       = "Error"
+	eventBegin     = "Begin"
+	eventAudio     = "Audio"
+	eventFlushDone = "FlushDone"
+	eventCancelled = "Cancelled"
+	eventError     = "Error"
 )
 
 // The error_type values an Error frame says something about the key with. The text of
@@ -186,8 +183,8 @@ var errReopen = errors.New("assemblyai: could not reopen the session")
 // ErrNothingToSay refuses an utterance whose text is empty or only spaces.
 var ErrNothingToSay = errors.New("assemblyai: nothing to say")
 
-// ErrInterrupted answers an utterance a barge-in dropped while it waited for a socket to
-// open, before any of it was sent.
+// ErrInterrupted answers a Final a barge-in dropped before any of it was sent, while it waited
+// for a socket to open or for the Final before it.
 var ErrInterrupted = errors.New("assemblyai: interrupted before it was sent")
 
 // languages maps the ISO codes the router speaks to the names the socket takes. A name it
@@ -283,8 +280,7 @@ type sessionConfiguration struct {
 // sessionLimits is the part of Begin's limits this package reads. The docs show them under
 // configuration and also name a limits object of Begin, so both are read.
 type sessionLimits struct {
-	TextMaxBufferChars  int `json:"text_max_buffer_chars"`
-	SessionTTLGraceSecs int `json:"session_ttl_grace_sec"`
+	TextMaxBufferChars int `json:"text_max_buffer_chars"`
 }
 
 // utterance is one synthesis, from its first text to its FlushDone.
@@ -295,53 +291,23 @@ type utterance struct {
 	// announced closes once SynthesisStarted has been emitted, so neither its audio nor its
 	// completion can overtake it.
 	announced chan struct{}
-	once      sync.Once
-	// dropped closes when an Interrupt takes the utterance in transit, so it is never sent.
-	// Closed under TTS.mu, by the Interrupt that clears TTS.transit.
-	dropped chan struct{}
-	// closedOut says Close took the utterance in transit and settled it, so its Synthesize
-	// does not. Guarded by TTS.mu.
-	closedOut bool
 }
 
 func newUtterance(id string) *utterance {
-	return &utterance{tracker: tts.NewSynthesis(id), announced: make(chan struct{}), dropped: make(chan struct{})}
+	return &utterance{tracker: tts.NewSynthesis(id), announced: make(chan struct{})}
 }
 
-// isDropped reports whether an Interrupt took the utterance before it was sent.
-func (u *utterance) isDropped() bool {
-	select {
-	case <-u.dropped:
-		return true
-	default:
-		return false
-	}
-}
-
-func (u *utterance) announce() { u.once.Do(func() { close(u.announced) }) }
-
-func (u *utterance) waitAnnounced(done <-chan struct{}) {
-	select {
-	case <-u.announced:
-	case <-done:
-	}
-}
-
-func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
+// waitAnnounced waits until SynthesisStarted has gone out or stop closes, and reports which.
+func (u *utterance) waitAnnounced(stop <-chan struct{}) bool {
 	select {
 	case <-u.announced:
 		return true
 	default:
 	}
-	if wait <= 0 {
-		return false
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	select {
 	case <-u.announced:
 		return true
-	case <-timer.C:
+	case <-stop:
 		return false
 	}
 }
@@ -358,18 +324,12 @@ type connection struct {
 	// textLimit is the most text the server holds not yet synthesized, as Begin said it, or
 	// zero when Begin did not say.
 	textLimit int
-	// grace is how long after expiresAt the server may still speak what it was sent before.
-	grace time.Duration
 	// readDone closes when the reader of this socket has stopped.
 	readDone chan struct{}
-	// terminated closes when the server has answered Terminate.
-	terminated chan struct{}
-	endOnce    sync.Once
-	// cancelling counts Cancel frames the server has not answered yet, cancels those sent and
-	// answered those answered. Guarded by TTS.mu.
-	cancelling int
-	cancels    int
-	answered   int
+	// cancels counts the Cancel frames sent and answered those the server has answered. Until
+	// they match, every frame belongs to a cancelled request. Guarded by TTS.mu.
+	cancels  int
+	answered int
 	// failed says the server sent an Error frame, so the close after it is not reported
 	// again. Guarded by TTS.mu.
 	failed bool
@@ -378,7 +338,8 @@ type connection struct {
 	routine bool
 }
 
-func (c *connection) ended() { c.endOnce.Do(func() { close(c.terminated) }) }
+// cancelling reports whether a Cancel is still unanswered. The caller holds TTS.mu.
+func (c *connection) cancelling() bool { return c.answered < c.cancels }
 
 // TTS is one AssemblyAI streaming session.
 type TTS struct {
@@ -403,18 +364,16 @@ type TTS struct {
 	done     chan struct{}
 	doneOnce sync.Once
 
-	// speakMu serialises Start, the Finals and every dial, so utterances are sent in the order
-	// they were finished, also while one waits for a socket, and one socket is opened at a
-	// time. Interrupt and Close never take it, so neither waits on a dial. Always acquired
-	// before requestMu.
-	speakMu sync.Mutex
-	// requestMu serialises the frames of an utterance, the publishing of a socket, Interrupt
-	// and Close, so a Cancel cannot land between the frames of an utterance and the queue
-	// always matches what was flushed. It is never held across a dial. Always acquired before
-	// writeMu and mu.
-	requestMu sync.Mutex
-	// writeMu serialises writes: a websocket connection allows only one writer.
-	writeMu sync.Mutex
+	// turn is held by Start, by each Final and by each renewal, so utterances are sent in the
+	// order they were finished, also while one waits for a socket, and one socket is opened at
+	// a time. It is a one-slot channel rather than a mutex so a Final waiting for it gives up
+	// when a barge-in drops it. Interrupt and Close never take it, so neither waits on a dial.
+	turn chan struct{}
+	// sendMu serialises writes, since a websocket connection allows one writer, together with
+	// what each write goes with: an utterance is queued and its frames written, or a Cancel
+	// counted and written, with nothing in between, so the queue always matches what the
+	// server was sent. It is never held across a dial. Always acquired before mu.
+	sendMu sync.Mutex
 
 	mu      sync.Mutex
 	current *connection
@@ -423,9 +382,13 @@ type TTS struct {
 	// queue holds the flushed utterances in the order they were flushed. The head owns
 	// every Audio frame until its FlushDone.
 	queue []*utterance
-	// transit is the Final being sent: out of gathering and not yet in the queue, as while a
-	// socket is opened for it. An Interrupt drops it, and it is then never sent.
-	transit  *utterance
+	// unsettled holds the utterances that emitted SynthesisStarted, or are committed to, and
+	// have not been settled, in the order they started. Whoever takes one out settles it, so
+	// each is settled once, and one that never started is owed nothing.
+	unsettled []*utterance
+	// epoch closes when Interrupt runs, and a new one takes its place. A Final that finds the
+	// epoch it came in under closed was dropped by a barge-in.
+	epoch    chan struct{}
 	started  bool
 	shutdown bool
 	// expired says the last socket ended routinely, so the next utterance opens a new one.
@@ -434,7 +397,7 @@ type TTS struct {
 	voice string
 
 	// renewNotBefore is when the next renewal may be tried after one failed, and renewBackoff
-	// how long the last failure held it off. Guarded by speakMu.
+	// how long the last failure held it off. Guarded by the turn.
 	renewNotBefore time.Time
 	renewBackoff   time.Duration
 }
@@ -489,6 +452,8 @@ func New(options Options) (*TTS, error) {
 		keepAliveEvery: keepAliveEvery,
 		cancelWait:     cancelWait,
 		done:           make(chan struct{}),
+		turn:           make(chan struct{}, 1),
+		epoch:          make(chan struct{}),
 		gathering:      map[string]*utterance{},
 	}, nil
 }
@@ -515,19 +480,19 @@ func languageName(code string) (string, bool) {
 
 // Start dials the socket and waits for the server to open the session.
 func (t *TTS) Start(ctx context.Context) error {
-	// Held across the dial, so a Final waits for the session to open rather than finding it
-	// unopened. requestMu is not, so an Interrupt or a Close does not wait on the handshake.
-	t.speakMu.Lock()
+	// The turn is held across the dial, so a Final waits for the session to open rather than
+	// finding it unopened. sendMu is not, so an Interrupt or a Close does not wait on it.
+	t.turn <- struct{}{}
 
 	t.mu.Lock()
 	if t.shutdown {
 		t.mu.Unlock()
-		t.speakMu.Unlock()
+		<-t.turn
 		return stack.Wrap(errors.New("assemblyai: session closed"))
 	}
 	if t.started {
 		t.mu.Unlock()
-		t.speakMu.Unlock()
+		<-t.turn
 		return stack.Wrap(errors.New("assemblyai: already started"))
 	}
 	t.started = true
@@ -550,16 +515,14 @@ func (t *TTS) Start(ctx context.Context) error {
 		}
 		t.mu.Unlock()
 		cancel()
-		t.speakMu.Unlock()
+		<-t.turn
 		return err
 	}
 
-	t.requestMu.Lock()
 	published := t.publish(opened, nil)
-	t.requestMu.Unlock()
-	// Released before the event goes out, so a Final does not wait behind a consumer that
+	// Given back before the event goes out, so a Final does not wait behind a consumer that
 	// stopped draining.
-	t.speakMu.Unlock()
+	<-t.turn
 	if !published {
 		return stack.Wrap(errors.New("assemblyai: session closed"))
 	}
@@ -569,7 +532,7 @@ func (t *TTS) Start(ctx context.Context) error {
 }
 
 // publish makes a socket the session's own and starts reading it, unless Close ran first or
-// needed, checked under mu, says it is no longer wanted. The caller holds requestMu.
+// needed, checked under mu, says it is no longer wanted. The caller holds the turn.
 func (t *TTS) publish(opened *connection, needed func() bool) bool {
 	t.mu.Lock()
 	if t.shutdown || (needed != nil && !needed()) {
@@ -581,7 +544,7 @@ func (t *TTS) publish(opened *connection, needed func() bool) bool {
 	previous := t.current
 	t.current = opened
 	t.expired = false
-	// Every caller holds speakMu, which guards the backoff: a new socket starts afresh.
+	// A new socket starts its renewals afresh.
 	t.renewNotBefore, t.renewBackoff = time.Time{}, 0
 	if opened.voice != "" {
 		t.voice = opened.voice
@@ -607,72 +570,94 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			"assemblyai: the connection is bound to voice %q, open a new session for %q",
 			t.options.VoiceID, request.Voice))
 	}
-
-	if request.Final {
-		// Held to the end, so utterances are sent in the order they were finished.
-		t.speakMu.Lock()
-		defer t.speakMu.Unlock()
-	}
-
-	current, opened, err := t.gather(request)
-	if err != nil {
-		return err
-	}
 	if !request.Final {
-		if opened {
+		current, opened, err := t.gather(request)
+		if err == nil && opened {
 			t.announce(current)
 		}
-		return nil
+		return err
 	}
 
+	// The epoch is taken before the turn, so a barge-in while this Final waits for the one
+	// before it drops this one too.
+	t.mu.Lock()
+	epoch := t.epoch
+	t.mu.Unlock()
+	if err := t.takeTurn(epoch); err != nil {
+		return err
+	}
+	current, opened, err := t.gather(request)
+	if err != nil {
+		<-t.turn
+		return err
+	}
 	// The text goes out as the caller gave it, the spaces around it included, so what is
 	// counted is what the caller was billed for and what the server was sent.
 	text := current.text.String()
-	if strings.TrimSpace(text) == "" {
-		t.untransit(current)
-		if opened {
-			return stack.Wrap(ErrNothingToSay)
-		}
-		// The deltas before announced the utterance, so it is owed its completion.
-		current.waitAnnounced(t.done)
-		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, false))
-		return nil
+	blank := strings.TrimSpace(text) == ""
+	var abandoned []*utterance
+	switch {
+	case !blank:
+		abandoned, err = t.speak(epoch, current, text, opened)
+	case opened:
+		err = stack.Wrap(ErrNothingToSay)
 	}
+	// Every event goes out after the turn is given back, so a consumer that stopped draining
+	// holds up no other Final.
+	<-t.turn
 
-	err = t.speak(current, text)
-	closedOut := t.untransit(current)
-	if errors.Is(err, errReopen) {
-		t.emitter.Send(tts.Error{
-			Provider:    ProviderName,
-			Model:       t.options.Model,
-			SynthesisID: current.tracker.ID,
-			Err:         providerfailure.Wrap(err),
-			Context:     "reconnect",
-			Fatal:       true,
-		})
+	for _, left := range abandoned {
+		t.settle(left, true)
 	}
 	if err != nil {
-		if opened {
-			// Nothing was announced and nothing is owed, but a reader that took the
-			// utterance must not wait for an announcement that never comes.
-			current.announce()
-			return err
+		if errors.Is(err, errReopen) {
+			t.emitter.Send(tts.Error{
+				Provider:    ProviderName,
+				Model:       t.options.Model,
+				SynthesisID: current.tracker.ID,
+				Err:         providerfailure.Wrap(err),
+				Context:     "reconnect",
+				Fatal:       true,
+			})
 		}
-		if closedOut {
-			return err
-		}
-		// The deltas before announced the utterance, so it is owed its completion.
-		current.waitAnnounced(t.done)
-		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+		// Owed a completion only if its deltas announced it.
+		t.settle(current, true)
 		return err
 	}
-	if opened {
+	if blank {
+		// The deltas before announced the utterance, so it is owed its completion.
+		t.settle(current, false)
+	} else if opened {
 		t.announce(current)
 	}
 	return nil
 }
 
-// gather finds or opens the utterance a request belongs to and adds its text.
+// takeTurn waits for the turn, unless the epoch closes or the session ends first. A nil epoch
+// is never interrupted.
+func (t *TTS) takeTurn(epoch <-chan struct{}) error {
+	select {
+	case t.turn <- struct{}{}:
+		return nil
+	case <-epoch:
+		return stack.Wrap(ErrInterrupted)
+	case <-t.done:
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+}
+
+// interrupted reports whether a barge-in ended the epoch.
+func interrupted(epoch <-chan struct{}) bool {
+	select {
+	case <-epoch:
+		return true
+	default:
+		return false
+	}
+}
+
+// gather finds or opens the utterance a request belongs to and adds its text. One opened by a
+// delta is announced on its way out, so it is owed a completion from here on.
 func (t *TTS) gather(request tts.Request) (*utterance, bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -696,52 +681,51 @@ func (t *TTS) gather(request tts.Request) (*utterance, bool, error) {
 	opened := !ok || request.ID == ""
 	if opened {
 		current = newUtterance(request.ID)
+		if !request.Final {
+			t.unsettled = append(t.unsettled, current)
+		}
 	}
 	current.text.WriteString(request.Text)
 	if request.Final {
-		// Out of gathering and into transit in one step, so an Interrupt always finds it.
 		delete(t.gathering, request.ID)
-		t.transit = current
 	} else {
 		t.gathering[current.tracker.ID] = current
 	}
 	return current, opened, nil
 }
 
-// speak queues an utterance and sends its text and the Flush that has it spoken. The caller
-// holds speakMu, and the utterance is in transit until it is queued.
-func (t *TTS) speak(current *utterance, text string) error {
+// speak sends an utterance's text and the Flush that has it spoken, on a new socket when the
+// last one ended or is due to. The caller holds the turn. What a retired socket was still
+// saying is returned, for the caller to settle once it has given the turn back.
+func (t *TTS) speak(epoch <-chan struct{}, current *utterance, text string, opened bool) ([]*utterance, error) {
 	if err := t.admit(text); err != nil {
-		return err
+		return nil, err
 	}
-	t.retireIfPastExpiry(current)
-	if current.isDropped() {
-		return stack.Wrap(ErrInterrupted)
-	}
-	if err := t.reopenIfExpired(); err != nil {
-		return err
-	}
-	if err := t.renewIfExpiring(); err != nil {
-		return err
+	abandoned := t.retireIfDue()
+	if err := t.replace(epoch, true); err != nil {
+		return abandoned, err
 	}
 
-	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
+	t.sendMu.Lock()
+	defer t.sendMu.Unlock()
 	t.mu.Lock()
-	// An Interrupt that ran while the socket was being opened took it.
-	if current.isDropped() {
+	// Checked under the lock Interrupt bumps the epoch under, with sendMu held as Interrupt
+	// holds it, so a barge-in lands either before this check or after the Flush.
+	if interrupted(epoch) {
 		t.mu.Unlock()
-		return stack.Wrap(ErrInterrupted)
+		return abandoned, stack.Wrap(ErrInterrupted)
 	}
 	target := t.current
 	if target == nil {
 		t.mu.Unlock()
-		return stack.Wrap(errors.New("assemblyai: not connected"))
+		return abandoned, stack.Wrap(errors.New("assemblyai: not connected"))
 	}
-	t.transit = nil
 	// Queued before the frames go, since its first audio can come back before the write
-	// returns.
+	// returns, and committed to start, since whoever settles it from here waits for that.
 	t.queue = append(t.queue, current)
+	if opened {
+		t.unsettled = append(t.unsettled, current)
+	}
 	t.mu.Unlock()
 	current.tracker.AddText(text)
 
@@ -750,15 +734,30 @@ func (t *TTS) speak(current *utterance, text string) error {
 		frames = append(frames, clientMessage{Type: clientGenerate, Text: piece})
 	}
 	frames = append(frames, clientMessage{Type: clientFlush})
-	if err := t.sendOn(target, frames...); err != nil {
-		// A reader that saw the socket die has settled the utterance already; otherwise it
-		// is taken back here, since the server will never speak it.
-		if t.unqueue(current) {
-			return stack.Wrap(fmt.Errorf("assemblyai: send text: %w", err))
+	if err := t.write(target, frames...); err != nil {
+		// A reader that saw the socket die has settled the utterance already, and it is then
+		// announced as sent. Otherwise it is taken back, since the server will never speak it.
+		t.mu.Lock()
+		queued := remove(&t.queue, current)
+		if queued && opened {
+			remove(&t.unsettled, current)
 		}
-		return nil
+		t.mu.Unlock()
+		if queued {
+			return abandoned, stack.Wrap(fmt.Errorf("assemblyai: send text: %w", err))
+		}
 	}
-	return nil
+	return abandoned, nil
+}
+
+// remove takes an utterance out of a list, reporting whether it was there.
+func remove(list *[]*utterance, target *utterance) bool {
+	i := slices.Index(*list, target)
+	if i < 0 {
+		return false
+	}
+	*list = slices.Delete(*list, i, i+1)
+	return true
 }
 
 // admit refuses a text longer than the server holds not yet synthesized, which would close
@@ -777,17 +776,6 @@ func (t *TTS) admit(text string) error {
 	return nil
 }
 
-// untransit takes an utterance out of transit when it leaves without being queued, and
-// reports whether Close took and settled it first.
-func (t *TTS) untransit(current *utterance) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.transit == current {
-		t.transit = nil
-	}
-	return current.closedOut
-}
-
 // closed reports whether Close has run.
 func (t *TTS) closed() bool {
 	t.mu.Lock()
@@ -797,25 +785,57 @@ func (t *TTS) closed() bool {
 
 // idleLocked reports whether nothing is being said on a socket. The caller holds mu.
 func (t *TTS) idleLocked(target *connection) bool {
-	return len(t.queue) == 0 && target.cancelling == 0
+	return len(t.queue) == 0 && !target.cancelling()
 }
 
-// reopenIfExpired opens a new session when the last one ended routinely. The caller holds
-// speakMu, and takes requestMu only to publish the socket once it is open.
-func (t *TTS) reopenIfExpired() error {
+// retireIfDue closes a socket past its retirement, since the server drops in silence whatever
+// text it is sent after expires_at. The end is routine: what the socket was still saying is
+// returned, to be settled as interrupted, and replace opens the next session at once. The
+// caller holds the turn.
+func (t *TTS) retireIfDue() []*utterance {
 	t.mu.Lock()
-	reopen := t.current == nil && t.expired && !t.shutdown
+	target := t.current
+	if target == nil || !due(target, retireBefore) {
+		t.mu.Unlock()
+		return nil
+	}
+	// Detached before the close, so its reader leaves the session alone.
+	t.current = nil
+	t.expired = true
+	abandoned := t.queue
+	t.queue = nil
+	t.mu.Unlock()
+	// Best effort: the server is about to take nothing more on it.
+	_ = target.conn.Close()
+	t.logger.Info("retired the voice's session before it expired")
+	return abandoned
+}
+
+// replace opens a new session when the last one ended routinely and mayReopen, or when the
+// socket is idle and due a renewal. A renewal that fails keeps the socket, which takes text
+// until its retirement, and is not tried again until its backoff runs out. A reopen that fails
+// is reported once, as fatal. A dial a barge-in made moot is abandoned and answers
+// ErrInterrupted. The caller holds the turn.
+func (t *TTS) replace(epoch <-chan struct{}, mayReopen bool) error {
+	t.mu.Lock()
+	current := t.current
+	reopen := mayReopen && current == nil && t.expired && !t.shutdown
+	renew := current != nil && t.idleLocked(current) && due(current, reopenBefore) &&
+		!time.Now().Before(t.renewNotBefore)
 	session := t.ctx
 	t.mu.Unlock()
-	if !reopen {
+	if !reopen && !renew {
 		return nil
 	}
 
-	opened, err := t.dial(session)
-	if err != nil {
-		if session.Err() != nil {
-			return stack.Wrap(errors.New("assemblyai: session closed"))
-		}
+	opened, err := t.dialUnless(session, epoch)
+	switch {
+	case err == nil:
+	case interrupted(epoch):
+		return stack.Wrap(ErrInterrupted)
+	case session.Err() != nil:
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	case reopen:
 		// Reported once, as fatal: the session is no longer one to reopen, so a later
 		// utterance is refused as not connected rather than dialed and reported again.
 		t.mu.Lock()
@@ -824,81 +844,50 @@ func (t *TTS) reopenIfExpired() error {
 		}
 		t.mu.Unlock()
 		return stack.Wrap(fmt.Errorf("%w: %w", errReopen, err))
-	}
-	t.requestMu.Lock()
-	published := t.publish(opened, func() bool { return t.current == nil && t.expired })
-	t.requestMu.Unlock()
-	if !published {
-		if t.closed() {
-			return stack.Wrap(errors.New("assemblyai: session closed"))
-		}
-		return nil
-	}
-	t.logger.Info("reopened the voice after the session ended")
-	return nil
-}
-
-// renewIfExpiring replaces the socket before the server ends it, but only while nothing is
-// being said on it, since a session cannot be handed what another one was asked. A socket
-// that cannot be replaced is kept: the server takes input on it until expires_at. Only a
-// session closed meanwhile is an error. The caller holds speakMu. requestMu is taken only
-// to publish the new socket, once it is still wanted: the utterance being sent waits in
-// transit meanwhile, where an Interrupt finds it.
-func (t *TTS) renewIfExpiring() error {
-	t.mu.Lock()
-	current := t.current
-	idle := current != nil && t.idleLocked(current)
-	session := t.ctx
-	t.mu.Unlock()
-	if !idle || !expiring(current) {
-		return nil
-	}
-	// A renewal that failed is not tried again on every sentence: each try costs the
-	// sentence a handshake, and a refusal asked for a wait.
-	if time.Now().Before(t.renewNotBefore) {
-		return nil
-	}
-
-	opened, err := t.dial(session)
-	if err != nil {
-		if session.Err() != nil {
-			return stack.Wrap(errors.New("assemblyai: session closed"))
-		}
-		wait, backoff := renewalWait(t.renewBackoff, retryAfter(err), time.Until(current.expiresAt))
+	default:
+		wait, backoff := renewalWait(t.renewBackoff, retryAfter(err))
 		t.renewNotBefore, t.renewBackoff = time.Now().Add(wait), backoff
-		t.logger.Warn("could not reopen the expiring voice, speaking on the current session",
+		t.logger.Warn("could not renew the expiring voice, speaking on the current session",
 			"error", err, "retry_in", wait)
 		return nil
 	}
-	t.requestMu.Lock()
 	published := t.publish(opened, func() bool {
-		return (t.current == current && t.idleLocked(current)) || (t.current == nil && t.expired)
+		return (t.current == nil && t.expired) || (renew && t.current == current && t.idleLocked(current))
 	})
-	t.requestMu.Unlock()
 	if !published {
 		if t.closed() {
 			return stack.Wrap(errors.New("assemblyai: session closed"))
 		}
 		return nil
 	}
-	t.logger.Info("reopened the voice before the session expired")
+	t.logger.Info("opened a new session for the voice", "renewal", renew)
 	return nil
 }
 
-// renewalWait is how long a failed renewal holds off the next one: what the refusal asked
-// for, else a backoff that starts at renewBackoffFirst and doubles from previous, and never
-// more than half the time left before expires_at, so a retry still lands while the session
-// takes input. It also returns the backoff the next failure doubles.
-func renewalWait(previous, retryAfter, remaining time.Duration) (wait, backoff time.Duration) {
+// dialUnless dials under the session, and gives up when the epoch closes.
+func (t *TTS) dialUnless(session context.Context, epoch <-chan struct{}) (*connection, error) {
+	ctx, cancel := context.WithCancel(session)
+	defer cancel()
+	goroutine.Go(ctx, func() {
+		select {
+		case <-epoch:
+			cancel()
+		case <-ctx.Done():
+		}
+	})
+	return t.dial(ctx)
+}
+
+// renewalWait is how long a failed renewal holds off the next one: a backoff that starts at
+// renewBackoffFirst and doubles from previous, or what the refusal asked for when that is
+// longer, since their docs say to wait at least retry_after_seconds. It also returns the
+// backoff the next failure doubles.
+func renewalWait(previous, retryAfter time.Duration) (wait, backoff time.Duration) {
 	backoff = renewBackoffFirst
 	if previous > 0 {
 		backoff = previous * 2
 	}
-	wait = backoff
-	if retryAfter > 0 {
-		wait = retryAfter
-	}
-	return min(wait, max(remaining/2, 0)), backoff
+	return max(backoff, retryAfter), backoff
 }
 
 // retryAfter is the wait a refusal asked for, or zero.
@@ -910,70 +899,14 @@ func retryAfter(err error) time.Duration {
 	return 0
 }
 
-// retireIfPastExpiry ends a socket past its expires_at, since the server drops in silence
-// whatever text it is sent after then. What it was sent before is still being spoken, so a
-// busy socket is first given until the grace Begin named runs out to finish and close on its
-// own. Its end is routine either way: what it had not finished settles interrupted, and
-// reopenIfExpired opens the next session. The caller holds speakMu and not requestMu, so an Interrupt is not held
-// up by the wait, and one that drops the utterance ends it.
-func (t *TTS) retireIfPastExpiry(current *utterance) {
-	t.mu.Lock()
-	target := t.current
-	busy := target != nil && !t.idleLocked(target)
-	t.mu.Unlock()
-	if target == nil || !pastExpiry(target) {
-		return
-	}
-	if busy {
-		timer := time.NewTimer(time.Until(target.expiresAt.Add(target.grace + expiryGraceSlack)))
-		select {
-		case <-target.readDone:
-		case <-current.dropped:
-		case <-t.done:
-		case <-timer.C:
-		}
-		timer.Stop()
-	}
-	t.mu.Lock()
-	if t.current == target {
-		// Set before the close, so the reader that sees it ends the session as routine.
-		target.routine = true
-	}
-	t.mu.Unlock()
-	// Best effort: the server takes nothing more on it.
-	_ = target.conn.Close()
-	select {
-	case <-target.readDone:
-	case <-t.done:
-	}
-}
-
-// pastExpiry reports whether the server has stopped taking text on a socket.
-func pastExpiry(target *connection) bool {
-	return !target.expiresAt.IsZero() && !time.Now().Before(target.expiresAt)
-}
-
-// expiring reports whether a socket is due to be replaced. One whose Begin named no
+// due reports whether a socket is within before of its expires_at. One whose Begin named no
 // expires_at is never due.
-func expiring(target *connection) bool {
-	return !target.expiresAt.IsZero() && time.Until(target.expiresAt) <= reopenBefore
+func due(target *connection, before time.Duration) bool {
+	return !target.expiresAt.IsZero() && time.Until(target.expiresAt) <= before
 }
 
-// unqueue takes an utterance back out of the queue, reporting whether it was still there.
-func (t *TTS) unqueue(target *utterance) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for i, queued := range t.queue {
-		if queued == target {
-			t.queue = append(t.queue[:i], t.queue[i+1:]...)
-			return true
-		}
-	}
-	return false
-}
-
-// announce emits SynthesisStarted once, outside every lock, so Close cannot deadlock on a
-// consumer that stopped draining.
+// announce emits SynthesisStarted, outside every lock, so Close cannot deadlock on a consumer
+// that stopped draining.
 func (t *TTS) announce(current *utterance) {
 	t.emitter.Send(tts.SynthesisStarted{
 		SynthesisID: current.tracker.ID,
@@ -982,49 +915,68 @@ func (t *TTS) announce(current *utterance) {
 		Voice:       t.Voice(),
 		At:          time.Now(),
 	})
-	current.announce()
+	close(current.announced)
 }
 
-// Interrupt drops what is being said. The server is asked to Cancel only when it was given
-// something to say, since every Cancel is answered and the answer is waited for.
+// settle emits an utterance's SynthesisComplete, after its SynthesisStarted, if it started
+// and nobody has settled it yet.
+func (t *TTS) settle(current *utterance, interrupted bool) {
+	t.mu.Lock()
+	owed := remove(&t.unsettled, current)
+	t.mu.Unlock()
+	if owed {
+		current.waitAnnounced(t.done)
+		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, interrupted))
+	}
+}
+
+// Interrupt drops what is being said, and every Final not yet sent. The server is asked to
+// Cancel only when it was given something to say, since every Cancel is answered and the
+// answer is waited for.
 func (t *TTS) Interrupt() error {
-	t.requestMu.Lock()
+	t.sendMu.Lock()
 
 	t.mu.Lock()
 	if t.shutdown || !t.started {
 		t.mu.Unlock()
-		t.requestMu.Unlock()
+		t.sendMu.Unlock()
 		return nil
 	}
+	close(t.epoch)
+	t.epoch = make(chan struct{})
 	target := t.current
 	cancel := target != nil && len(t.queue) > 0
 	sent := 0
 	if cancel {
-		target.cancelling++
 		target.cancels++
 		sent = target.cancels
 	}
-	abandoned := t.takeRemaining()
-	// The Final waiting for a socket is never sent, and its Synthesize settles it.
-	if t.transit != nil {
-		close(t.transit.dropped)
-		t.transit = nil
-	}
+	t.queue = nil
+	clear(t.gathering)
+	abandoned := t.unsettled
+	t.unsettled = nil
 	t.mu.Unlock()
 
 	var err error
 	if cancel {
-		err = t.sendOn(target, clientMessage{Type: clientCancel})
+		err = t.write(target, clientMessage{Type: clientCancel})
 		if err == nil {
 			time.AfterFunc(t.cancelWait, func() { t.cancelUnanswered(target, sent) })
 		} else {
+			// A socket the server is ending, or that was retired, has nothing left to cancel.
+			t.mu.Lock()
+			ending := target.routine || t.current != target
+			t.mu.Unlock()
 			// Why: the server never heard the Cancel, so it goes on speaking what was
 			// cancelled and every frame is dropped waiting for a Cancelled that never comes.
-			// Closed, the reader ends the session and reports it.
+			// Closed, the reader ends the session and reports it unless it was ending anyway.
 			_ = target.conn.Close()
+			if ending {
+				err = nil
+			}
 		}
 	}
-	t.requestMu.Unlock()
+	t.sendMu.Unlock()
 
 	for _, current := range abandoned {
 		current.waitAnnounced(t.done)
@@ -1080,15 +1032,16 @@ func (t *TTS) Close() error {
 		cancel()
 	}
 	t.doneOnce.Do(func() { close(t.done) })
-	// A write stuck under requestMu is unblocked before requestMu is waited for.
+	// A write stuck under sendMu is unblocked before sendMu is waited for. Only the raw
+	// connection's deadline reaches a write already in progress.
 	if active != nil {
 		if raw := active.conn.UnderlyingConn(); raw != nil {
 			_ = raw.SetWriteDeadline(time.Now())
 		}
 	}
 
-	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
+	t.sendMu.Lock()
+	defer t.sendMu.Unlock()
 
 	t.mu.Lock()
 	target := t.current
@@ -1097,15 +1050,15 @@ func (t *TTS) Close() error {
 
 	sendWait := min(t.options.CloseTimeout, closeSendWait)
 	if target != nil {
-		if raw := target.conn.UnderlyingConn(); raw != nil {
-			_ = raw.SetWriteDeadline(time.Now().Add(sendWait))
-		}
+		// The websocket sets the raw deadline from its own on every write, so its own is the
+		// one that bounds the Terminate. Set under sendMu, as every write is made.
+		_ = target.conn.SetWriteDeadline(time.Now().Add(sendWait))
 		// A dead connection must not stop teardown, so this is best effort.
-		if err := t.sendOn(target, clientMessage{Type: clientTerminate}); err != nil {
+		if err := t.write(target, clientMessage{Type: clientTerminate}); err != nil {
 			t.logger.Debug("terminate frame not delivered", "error", err)
 		} else if pending > 0 {
+			// The server speaks what it was given, answers with Termination, then closes.
 			select {
-			case <-target.terminated:
 			case <-target.readDone:
 			case <-time.After(t.options.CloseTimeout):
 				t.logger.Debug("timed out waiting for audio in flight")
@@ -1126,24 +1079,23 @@ func (t *TTS) Close() error {
 		}
 	}
 
-	// Whatever the server never finished is still work the caller asked for, so it is
-	// settled as interrupted rather than left unaccounted for.
-	deadline := time.Now().Add(sendWait)
+	// Whatever started and was never finished is still work the caller asked for, so it is
+	// settled as interrupted rather than left unaccounted for. One still waiting for a socket
+	// is settled here too: its Synthesize returns only once the dial Close aborted gives up,
+	// and the events end before then.
+	ctx, stop := context.WithTimeout(context.Background(), sendWait)
+	defer stop()
 	t.mu.Lock()
-	unsettled := t.takeRemaining()
-	// A Final still waiting for a socket is settled here too: its Synthesize returns only
-	// once the dial Close aborted gives up, and the events end before then.
-	if t.transit != nil {
-		t.transit.closedOut = true
-		unsettled = append(unsettled, t.transit)
-		t.transit = nil
-	}
+	unsettled := t.unsettled
+	t.unsettled, t.queue = nil, nil
+	clear(t.gathering)
 	t.mu.Unlock()
 	for _, current := range unsettled {
-		if !current.waitAnnouncedWithin(time.Until(deadline)) {
+		if !current.waitAnnounced(ctx.Done()) {
 			t.logger.Debug("skipped unannounced utterance on close", "synthesis_id", current.tracker.ID)
 			continue
 		}
+		deadline, _ := ctx.Deadline()
 		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), time.Until(deadline))
 	}
 
@@ -1308,19 +1260,13 @@ func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (
 	if textLimit <= 0 {
 		textLimit = message.Limits.TextMaxBufferChars
 	}
-	grace := time.Duration(max(applied.Limits.SessionTTLGraceSecs, message.Limits.SessionTTLGraceSecs)) * time.Second
-	if grace <= 0 {
-		grace = defaultExpiryGrace
-	}
 	return &connection{
-		conn:       conn,
-		key:        key,
-		expiresAt:  expiresAt,
-		voice:      applied.VoiceID,
-		textLimit:  textLimit,
-		grace:      grace,
-		readDone:   make(chan struct{}),
-		terminated: make(chan struct{}),
+		conn:      conn,
+		key:       key,
+		expiresAt: expiresAt,
+		voice:     applied.VoiceID,
+		textLimit: textLimit,
+		readDone:  make(chan struct{}),
 	}, nil
 }
 
@@ -1345,7 +1291,7 @@ func (t *TTS) judgeKey(ctx context.Context, key string, message serverMessage) {
 
 // keepAlive stops the server hanging up on a caller who has not been spoken to for a while,
 // and replaces a session about to expire while nobody is speaking on it, since a call can
-// stay quiet past the hour and the server would then end it as a failure.
+// stay quiet past the hour.
 func (t *TTS) keepAlive() {
 	ticker := time.NewTicker(t.keepAliveEvery)
 	defer ticker.Stop()
@@ -1361,12 +1307,14 @@ func (t *TTS) keepAlive() {
 			if target == nil {
 				continue
 			}
-			if expiring(target) {
-				t.speakMu.Lock()
-				err := t.renewIfExpiring()
-				t.speakMu.Unlock()
+			if due(target, reopenBefore) {
+				if t.takeTurn(nil) != nil {
+					return
+				}
+				err := t.replace(nil, false)
+				<-t.turn
 				if err != nil {
-					t.logger.Debug("could not reopen the expiring voice", "error", err)
+					t.logger.Debug("could not renew the expiring voice", "error", err)
 					continue
 				}
 				t.mu.Lock()
@@ -1385,53 +1333,34 @@ func (t *TTS) keepAlive() {
 
 // keepIdleAlive sends a KeepAlive on a socket nothing is being said on. Their limits page
 // says not to send one while the session is busy, and the frames of a request in flight keep
-// it from idling out anyway. The check and the send are under requestMu, as an utterance's
+// it from idling out anyway. The check and the send are under sendMu, as an utterance's
 // queueing and frames are, so a request cannot start between them.
 func (t *TTS) keepIdleAlive(target *connection) {
-	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
+	t.sendMu.Lock()
+	defer t.sendMu.Unlock()
 	t.mu.Lock()
 	busy := t.current != target || !t.idleLocked(target)
 	t.mu.Unlock()
 	if busy {
 		return
 	}
-	if err := t.sendOn(target, clientMessage{Type: clientKeepAlive}); err != nil {
+	if err := t.write(target, clientMessage{Type: clientKeepAlive}); err != nil {
 		t.logger.Debug("keepalive not delivered", "error", err)
 	}
 }
 
-// sendOn writes frames to one socket, back to back.
-func (t *TTS) sendOn(target *connection, messages ...clientMessage) error {
-	payloads := make([][]byte, 0, len(messages))
+// write sends frames to one socket, back to back. The caller holds sendMu.
+func (t *TTS) write(target *connection, messages ...clientMessage) error {
 	for _, message := range messages {
 		payload, err := json.Marshal(message)
 		if err != nil {
 			return stack.Wrap(err)
 		}
-		payloads = append(payloads, payload)
-	}
-
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
-	for _, payload := range payloads {
 		if err := target.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 			return stack.Wrap(err)
 		}
 	}
 	return nil
-}
-
-// takeRemaining takes every utterance queued or gathering. The caller holds mu.
-func (t *TTS) takeRemaining() []*utterance {
-	abandoned := make([]*utterance, 0, len(t.queue)+len(t.gathering))
-	abandoned = append(abandoned, t.queue...)
-	for _, current := range t.gathering {
-		abandoned = append(abandoned, current)
-	}
-	t.queue = nil
-	clear(t.gathering)
-	return abandoned
 }
 
 // readLoop turns server frames into events until this socket ends. It takes the socket
@@ -1456,8 +1385,6 @@ func (t *TTS) readLoop(source *connection) {
 
 // lost settles everything in flight on a socket that ended.
 func (t *TTS) lost(source *connection, err error) {
-	source.ended()
-
 	t.mu.Lock()
 	if t.current != source {
 		t.mu.Unlock()
@@ -1470,8 +1397,7 @@ func (t *TTS) lost(source *connection, err error) {
 	if routine && !shutdown {
 		t.expired = true
 	}
-	abandoned := make([]*utterance, len(t.queue))
-	copy(abandoned, t.queue)
+	abandoned := t.queue
 	t.queue = nil
 	t.mu.Unlock()
 
@@ -1484,8 +1410,7 @@ func (t *TTS) lost(source *connection, err error) {
 	}
 	// The socket is gone, so nothing it was asked to say will finish on its own.
 	for _, current := range abandoned {
-		current.waitAnnounced(t.done)
-		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
+		t.settle(current, true)
 	}
 }
 
@@ -1516,13 +1441,10 @@ func (t *TTS) handleMessage(source *connection, message serverMessage) {
 		t.completeOldest(source)
 	case eventCancelled:
 		t.mu.Lock()
-		if source.cancelling > 0 {
-			source.cancelling--
+		if source.cancelling() {
 			source.answered++
 		}
 		t.mu.Unlock()
-	case eventTermination:
-		source.ended()
 	case eventError:
 		if message.ErrorType == errorSessionExpired || message.ErrorType == errorInactivity {
 			t.mu.Lock()
@@ -1570,7 +1492,7 @@ func (t *TTS) handleMessage(source *connection, message serverMessage) {
 func (t *TTS) handleAudio(source *connection, encoded string) {
 	t.mu.Lock()
 	var current *utterance
-	if t.current == source && source.cancelling == 0 && len(t.queue) > 0 {
+	if t.current == source && !source.cancelling() && len(t.queue) > 0 {
 		current = t.queue[0]
 	}
 	t.mu.Unlock()
@@ -1596,16 +1518,14 @@ func (t *TTS) handleAudio(source *connection, encoded string) {
 // completeOldest settles the utterance the server has finished.
 func (t *TTS) completeOldest(source *connection) {
 	t.mu.Lock()
-	if t.current != source || source.cancelling > 0 || len(t.queue) == 0 {
+	if t.current != source || source.cancelling() || len(t.queue) == 0 {
 		t.mu.Unlock()
 		return
 	}
 	current := t.queue[0]
 	t.queue = t.queue[1:]
 	t.mu.Unlock()
-
-	current.waitAnnounced(t.done)
-	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, false))
+	t.settle(current, false)
 }
 
 // failure is what the server said went wrong, with the code it closes the socket with.

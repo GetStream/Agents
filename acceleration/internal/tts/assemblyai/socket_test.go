@@ -471,7 +471,8 @@ func (s *AssemblyAISocketSuite) TestAnIdleSessionAboutToExpireIsReplacedBeforeTh
 	var greetings atomic.Int32
 	fake.greeting = func() []byte {
 		if greetings.Add(1) == 1 {
-			return beginFrame(DefaultModel, time.Now().Add(time.Minute))
+			// Well inside the renewal window, so a session busy at expiry is rare.
+			return beginFrame(DefaultModel, time.Now().Add(5*time.Minute))
 		}
 		return beginFrame(DefaultModel, time.Now().Add(time.Hour))
 	}
@@ -849,21 +850,21 @@ func (s *AssemblyAISocketSuite) endRoutinely(provider *TTS, conn *peer) {
 	}, 2*time.Second, 5*time.Millisecond, "the reader has seen the session end")
 }
 
-// stallingAfterFirst is a greeting that opens the first session and says nothing on the
-// next ones, so their handshake waits until the test speaks for the server.
-func stallingAfterFirst() func() []byte {
+// stallingTheSecond is a greeting that opens every session but the second, on which it says
+// nothing, so that handshake waits until the test speaks for the server.
+func stallingTheSecond() func() []byte {
 	var greetings atomic.Int32
 	return func() []byte {
-		if greetings.Add(1) == 1 {
-			return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+		if greetings.Add(1) == 2 {
+			return nil
 		}
-		return nil
+		return beginFrame(DefaultModel, time.Now().Add(time.Hour))
 	}
 }
 
 func (s *AssemblyAISocketSuite) TestAnInterruptDoesNotWaitOnASocketBeingOpened() {
 	fake := newFakeTTS(s)
-	fake.greeting = stallingAfterFirst()
+	fake.greeting = stallingTheSecond()
 	provider, first := s.started(fake, Options{HandshakeTimeout: 2 * time.Second})
 	s.endRoutinely(provider, first)
 
@@ -885,26 +886,31 @@ func (s *AssemblyAISocketSuite) TestAnInterruptDoesNotWaitOnASocketBeingOpened()
 	s.Equal("u1", complete.SynthesisID, "the utterance still gathering is settled at once")
 	s.True(complete.Interrupted)
 
-	s.say(second, string(beginFrame(DefaultModel, time.Now().Add(time.Hour))))
+	// The server never opens the session, and the caller is not kept waiting for it.
 	select {
 	case err := <-spoken:
 		s.ErrorIs(err, ErrInterrupted, "the Final waiting for the socket is dropped, not spoken after the barge-in")
-	case <-time.After(2 * time.Second):
-		s.FailNow("the Final never returned")
+	case <-time.After(500 * time.Millisecond):
+		s.FailNow("the Final waited on the handshake after the barge-in")
 	}
 	s.silent(second)
 
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u3", Text: "After.", Final: true}))
-	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, s.read(second), "the socket opened meanwhile is the session's")
+	third := s.accepted(fake)
+	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, s.read(third))
 }
 
-// pastExpiry moves the open session's expires_at into the past, which Begin can only name to
-// the second.
-func (s *AssemblyAISocketSuite) pastExpiry(provider *TTS) {
+// expireAt moves the open session's expires_at, which Begin can only name to the second.
+func (s *AssemblyAISocketSuite) expireAt(provider *TTS, at time.Time) {
 	provider.mu.Lock()
 	defer provider.mu.Unlock()
 	s.Require().NotNil(provider.current)
-	provider.current.expiresAt = time.Now().Add(-time.Second)
+	provider.current.expiresAt = at
+}
+
+// pastExpiry moves the open session's expires_at into the past.
+func (s *AssemblyAISocketSuite) pastExpiry(provider *TTS) {
+	s.expireAt(provider, time.Now().Add(-time.Second))
 }
 
 // refusingAfterFirst is a greeting that opens the first session and refuses every later one.
@@ -930,40 +936,6 @@ func (s *AssemblyAISocketSuite) TestTextIsNotSentOnASocketPastItsExpiryAndARefus
 	s.True(failure.Fatal)
 	s.Equal("reconnect", failure.Context)
 	s.silent(first)
-}
-
-func (s *AssemblyAISocketSuite) TestAFinalAfterExpiryWaitsForTheTailThenOpensANewSession() {
-	fake := newFakeTTS(s)
-	provider, first := s.started(fake, Options{})
-
-	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
-	s.read(first)
-	s.read(first)
-	s.IsType(tts.SynthesisStarted{}, s.next(provider))
-	s.pastExpiry(provider)
-
-	spoken := make(chan error, 1)
-	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u2", Text: "Right after.", Final: true}) }()
-	s.silent(first)
-
-	// The server speaks what it was sent before expires_at, then ends the session.
-	s.audio(first)
-	s.say(first, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
-	s.routineEnd(first, 3008, "session_expired")
-	events := s.until(provider, completed)
-	s.Equal("u1", events[len(events)-1].(tts.SynthesisComplete).SynthesisID)
-	s.False(events[len(events)-1].(tts.SynthesisComplete).Interrupted, "the tail sent before expires_at was spoken")
-
-	second := s.accepted(fake)
-	s.Equal(clientMessage{Type: clientGenerate, Text: "Right after."}, s.read(second))
-	s.Equal(clientMessage{Type: clientFlush}, s.read(second))
-	select {
-	case err := <-spoken:
-		s.Require().NoError(err)
-	case <-time.After(2 * time.Second):
-		s.FailNow("the Final never returned")
-	}
-	s.Equal("u2", s.next(provider).(tts.SynthesisStarted).SynthesisID)
 }
 
 func (s *AssemblyAISocketSuite) TestAFailedRenewalIsNotRetriedOnEverySentence() {
@@ -1102,7 +1074,7 @@ func (s *AssemblyAISocketSuite) TestASessionClosedWith3008AndNoErrorFrameIsARout
 
 func (s *AssemblyAISocketSuite) TestCloseDuringAReopenEndsTheDialAndTheFinal() {
 	fake := newFakeTTS(s)
-	fake.greeting = stallingAfterFirst()
+	fake.greeting = stallingTheSecond()
 	provider, first := s.started(fake, Options{HandshakeTimeout: 5 * time.Second})
 	s.endRoutinely(provider, first)
 
@@ -1141,7 +1113,7 @@ func (s *AssemblyAISocketSuite) TestCloseDuringAReopenEndsTheDialAndTheFinal() {
 
 func (s *AssemblyAISocketSuite) TestCloseDuringAReopenSettlesAnAnnouncedUtteranceBeforeItDisconnects() {
 	fake := newFakeTTS(s)
-	fake.greeting = stallingAfterFirst()
+	fake.greeting = stallingTheSecond()
 	provider, first := s.started(fake, Options{HandshakeTimeout: 5 * time.Second})
 	s.endRoutinely(provider, first)
 
@@ -1169,23 +1141,128 @@ func (s *AssemblyAISocketSuite) TestCloseDuringAReopenSettlesAnAnnouncedUtteranc
 	}
 }
 
-func (s *AssemblyAISocketSuite) TestTheGraceAfterExpiryIsTheOneBeginNames() {
-	fake := newFakeTTS(s)
-	var greetings atomic.Int32
-	fake.greeting = func() []byte {
-		if greetings.Add(1) == 1 {
-			return fmt.Appendf(nil, `{"type":"Begin","id":"session","expires_at":%d,"configuration":{`+
-				`"sample_rate":24000,"encoding":"pcm_s16le","voice_id":"aai-montgomery","model":%q,`+
-				`"unknown_params":[]},"limits":{"session_ttl_grace_sec":30}}`, time.Now().Add(time.Hour).Unix(), DefaultModel)
-		}
-		return beginFrame(DefaultModel, time.Now().Add(time.Hour))
-	}
-	named, _ := s.started(fake, Options{})
-	unnamed, _ := s.started(fake, Options{})
+func (s *AssemblyAISocketSuite) TestAFinalAtTheEndOfASessionGoesOutOnANewSocketAtOnce() {
+	for name, at := range map[string]time.Duration{"past expires_at": -time.Second, "a moment before it": 2 * time.Second} {
+		s.Run(name, func() {
+			fake := newFakeTTS(s)
+			provider, first := s.started(fake, Options{})
+			s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+			s.read(first)
+			s.read(first)
+			s.IsType(tts.SynthesisStarted{}, s.next(provider))
+			s.expireAt(provider, time.Now().Add(at))
 
-	for provider, grace := range map[*TTS]time.Duration{named: 30 * time.Second, unnamed: defaultExpiryGrace} {
+			spoken := make(chan error, 1)
+			go func() { spoken <- provider.Synthesize(tts.Request{ID: "u2", Text: "Right after.", Final: true}) }()
+			select {
+			case err := <-spoken:
+				s.Require().NoError(err)
+			case <-time.After(time.Second):
+				s.FailNow("the Final waited on the expiring socket")
+			}
+			second := s.accepted(fake)
+			s.Equal(clientMessage{Type: clientGenerate, Text: "Right after."}, s.read(second))
+			s.Equal(clientMessage{Type: clientFlush}, s.read(second))
+
+			complete := s.next(provider).(tts.SynthesisComplete)
+			s.Equal("u1", complete.SynthesisID)
+			s.True(complete.Interrupted, "what the retired socket was still saying ends interrupted")
+			s.Equal("u2", s.next(provider).(tts.SynthesisStarted).SynthesisID, "and nothing is reported as a failure")
+			select {
+			case <-first.ended:
+			case <-time.After(2 * time.Second):
+				s.Fail("the retired socket was left open")
+			}
+		})
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestAnInterruptDropsAFinalWaitingBehindOneBeingOpened() {
+	fake := newFakeTTS(s)
+	fake.greeting = stallingTheSecond()
+	provider, first := s.started(fake, Options{HandshakeTimeout: 2 * time.Second})
+	s.endRoutinely(provider, first)
+
+	spoken := make(chan error, 2)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u1", Text: "First.", Final: true}) }()
+	second := s.accepted(fake)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u2", Text: "Second.", Final: true}) }()
+	// Long enough for u2 to be waiting behind u1, which waits for the session to open.
+	time.Sleep(50 * time.Millisecond)
+
+	s.Require().NoError(provider.Interrupt())
+	// Whatever the server opens after the barge-in, neither Final is spoken on it. The socket
+	// may already be closed, so the write is best effort.
+	_ = second.conn.WriteMessage(websocket.TextMessage, beginFrame(DefaultModel, time.Now().Add(time.Hour)))
+	for range 2 {
+		select {
+		case err := <-spoken:
+			s.ErrorIs(err, ErrInterrupted)
+		case <-time.After(time.Second):
+			s.FailNow("a Final was not dropped by the barge-in")
+		}
+	}
+	s.silent(second)
+	select {
+	case event := <-provider.Events():
+		s.Failf("a dropped Final that never started emitted an event", "%#v", event)
+	default:
+	}
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u3", Text: "After.", Final: true}))
+	third := s.accepted(fake)
+	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, s.read(third))
+}
+
+func (s *AssemblyAISocketSuite) TestCloseDuringAReopenEmitsNothingForAnUtteranceThatNeverStarted() {
+	fake := newFakeTTS(s)
+	fake.greeting = stallingTheSecond()
+	provider, first := s.started(fake, Options{HandshakeTimeout: 5 * time.Second})
+	s.endRoutinely(provider, first)
+
+	spoken := make(chan error, 1)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}) }()
+	s.accepted(fake)
+
+	s.Require().NoError(provider.Close())
+	var events []tts.Event
+	for event := range provider.Events() {
+		events = append(events, event)
+	}
+	s.Require().Len(events, 1, "%#v", events)
+	s.IsType(tts.Disconnected{}, events[0])
+	select {
+	case err := <-spoken:
+		s.Error(err)
+	case <-time.After(time.Second):
+		s.FailNow("the Final never returned")
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestABargeInOnASessionTheServerIsEndingIsNotAnError() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "A long sentence.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.say(conn, `{"type":"Error","error_code":3008,"error":"Session expired","error_type":"session_expired","retryable":true}`)
+	s.Require().Eventually(func() bool {
 		provider.mu.Lock()
-		s.Equal(grace, provider.current.grace)
-		provider.mu.Unlock()
+		defer provider.mu.Unlock()
+		return provider.current != nil && provider.current.routine
+	}, 2*time.Second, 5*time.Millisecond, "the reader has seen the session is ending")
+	// The Cancel cannot be written.
+	provider.mu.Lock()
+	s.Require().NoError(provider.current.conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+	provider.mu.Unlock()
+
+	s.Require().NoError(provider.Interrupt(), "a session ending routinely has nothing left to cancel")
+	s.True(s.next(provider).(tts.SynthesisComplete).Interrupted)
+	select {
+	case event := <-provider.Events():
+		s.Failf("a routine end was reported", "%#v", event)
+	case <-time.After(200 * time.Millisecond):
 	}
 }

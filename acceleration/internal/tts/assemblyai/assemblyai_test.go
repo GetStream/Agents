@@ -29,7 +29,7 @@ func TestAssemblyAISuite(t *testing.T) {
 func (s *AssemblyAISuite) opened() (*TTS, *connection) {
 	provider, err := New(Options{APIKey: "key"})
 	s.Require().NoError(err)
-	source := &connection{readDone: make(chan struct{}), terminated: make(chan struct{})}
+	source := &connection{readDone: make(chan struct{})}
 	provider.started = true
 	provider.current = source
 	s.T().Cleanup(provider.emitter.Close)
@@ -39,8 +39,9 @@ func (s *AssemblyAISuite) opened() (*TTS, *connection) {
 // flushed puts an utterance on the queue as if its text and Flush had gone out.
 func (s *AssemblyAISuite) flushed(provider *TTS, id string) *utterance {
 	current := newUtterance(id)
-	current.announce()
+	close(current.announced)
 	provider.queue = append(provider.queue, current)
+	provider.unsettled = append(provider.unsettled, current)
 	return current
 }
 
@@ -157,9 +158,7 @@ func (s *AssemblyAISuite) TestAudioBelongsToTheOldestUtteranceUntilItsFlushDone(
 
 func (s *AssemblyAISuite) TestFramesBetweenACancelAndItsAnswerBelongToNobody() {
 	provider, source := s.opened()
-	s.flushed(provider, "cancelled")
-	provider.queue = nil
-	source.cancelling = 1
+	source.cancels = 1
 	next := s.flushed(provider, "next")
 
 	// What the server still sent for the cancelled request, before it said Cancelled.
@@ -184,7 +183,7 @@ func (s *AssemblyAISuite) TestAudioWithNothingInFlightIsDropped() {
 func (s *AssemblyAISuite) TestFramesFromAReplacedSocketAreIgnored() {
 	provider, _ := s.opened()
 	s.flushed(provider, "u1")
-	stale := &connection{readDone: make(chan struct{}), terminated: make(chan struct{})}
+	stale := &connection{readDone: make(chan struct{})}
 
 	provider.handleMessage(stale, audioFrame())
 	provider.handleMessage(stale, serverMessage{Type: eventFlushDone})
@@ -213,21 +212,20 @@ func (s *AssemblyAISuite) TestAFailureWithoutTextNamesItsType() {
 	s.Equal("rate_limited (code 3009)", message.failure())
 }
 
-func (s *AssemblyAISuite) TestARenewalBacksOffAsTheRefusalAsksAndStillLandsBeforeTheExpiry() {
+func (s *AssemblyAISuite) TestARenewalBacksOffAndWaitsAtLeastAsLongAsTheRefusalAsks() {
 	cases := []struct {
-		name                          string
-		previous, retryAfter, remains time.Duration
-		wait, backoff                 time.Duration
+		name                 string
+		previous, retryAfter time.Duration
+		wait, backoff        time.Duration
 	}{
-		{"first failure", 0, 0, 2 * time.Minute, 15 * time.Second, 15 * time.Second},
-		{"doubled", 15 * time.Second, 0, 2 * time.Minute, 30 * time.Second, 30 * time.Second},
-		{"retry_after_seconds", 15 * time.Second, 40 * time.Second, 2 * time.Minute, 40 * time.Second, 30 * time.Second},
-		{"under the time left", 0, 0, 10 * time.Second, 5 * time.Second, 15 * time.Second},
-		{"retry_after under the time left", 0, 90 * time.Second, 2 * time.Minute, time.Minute, 15 * time.Second},
-		{"past the expiry", 0, 0, -time.Second, 0, 15 * time.Second},
+		{"first failure", 0, 0, 15 * time.Second, 15 * time.Second},
+		{"doubled", 15 * time.Second, 0, 30 * time.Second, 30 * time.Second},
+		{"retry_after_seconds longer than the backoff", 15 * time.Second, 40 * time.Second, 40 * time.Second, 30 * time.Second},
+		{"retry_after_seconds shorter than the backoff", 15 * time.Second, 5 * time.Second, 30 * time.Second, 30 * time.Second},
+		{"retry_after_seconds past the expiry is not cut short", 0, 10 * time.Minute, 10 * time.Minute, 15 * time.Second},
 	}
 	for _, c := range cases {
-		wait, backoff := renewalWait(c.previous, c.retryAfter, c.remains)
+		wait, backoff := renewalWait(c.previous, c.retryAfter)
 		s.Equal(c.wait, wait, c.name)
 		s.Equal(c.backoff, backoff, c.name)
 	}
