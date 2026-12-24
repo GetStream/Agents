@@ -441,8 +441,8 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 		Registration:  core.ClientOperator,
 		ClientID:      app.ClientID,
 		ProviderAppID: app.AppID,
-		// The store keeps the events id a record already has, so a record set before keeps the URL
-		// that Stream's app delivers to.
+		// The store saves this id only on a new record or when the app id changes, so a record set
+		// before keeps the URL that Stream's app already delivers to.
 		EventsID: rand.Text(),
 	}
 	if s.stream != nil {

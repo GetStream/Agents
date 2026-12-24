@@ -423,13 +423,7 @@ func (s *ConnectorProviderAppsSuite) TestAFailedRequestURLUpdateLeavesTheAppWith
 // A connector without a channel reads no events, so the app the router creates for it gets no
 // request URL. Defect caught: a request URL set for a connector whose events no route reads.
 func (s *ConnectorProviderAppsSuite) TestAnAppForAConnectorWithoutAChannelGetsNoRequestURL() {
-	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	file := strings.Replace(withoutOwners(s.T(), s.slackBotYAML()), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
-	manifest, err := core.ParseManifest([]byte(file))
-	s.Require().NoError(err)
-	manifest.Channel = nil
-	_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
-	s.Require().NoError(err)
+	id := s.customSlackConnector(func(manifest *core.Manifest) { manifest.Channel = nil })
 
 	var created ConnectorProviderApp
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, providerAppPath(id), s.withToken("Acme"), &created))
@@ -2097,14 +2091,22 @@ func (s *ConnectorProviderAppsSuite) assertInvalidManifestURLResponse(rawBody []
 
 func (s *ConnectorProviderAppsSuite) slackConnectorWithSubscriptions(count int) string {
 	s.T().Helper()
+	return s.customSlackConnector(func(manifest *core.Manifest) {
+		manifest.Channel.Subscriptions = make([]string, count)
+		for i := range count {
+			manifest.Channel.Subscriptions[i] = fmt.Sprintf("event_%d", i)
+		}
+	})
+}
+
+// customSlackConnector is a custom copy of slack_bot.yaml for the test's app, changed by edit.
+func (s *ConnectorProviderAppsSuite) customSlackConnector(edit func(*core.Manifest)) string {
+	s.T().Helper()
 	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	file := strings.Replace(withoutOwners(s.T(), s.slackBotYAML()), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
 	manifest, err := core.ParseManifest([]byte(file))
 	s.Require().NoError(err)
-	manifest.Channel.Subscriptions = make([]string, count)
-	for i := range count {
-		manifest.Channel.Subscriptions[i] = fmt.Sprintf("event_%d", i)
-	}
+	edit(&manifest)
 	_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	return id
