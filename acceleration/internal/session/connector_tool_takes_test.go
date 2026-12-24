@@ -248,7 +248,7 @@ func (s *AttachConnectorsSuite) TestASessionWhoseTakeCannotBeWrittenLeavesTheCha
 	pinned := s.pinOf(alice, "whoami").SchemaDigest
 	s.provider.redescribe("primary", changedWhoami)
 	s.takeToolEdits(alice)
-	manager, logged := s.managerOnQuery(`INSERT INTO "connector_audit"`, func(int) {}, true)
+	manager, logged := s.managerOn(&onQuery{marker: `INSERT INTO "connector_audit"`, fail: always})
 
 	d, tools, unavailable, err := manager.attachConnectors(s.ctx, &spec)
 
@@ -257,6 +257,69 @@ func (s *AttachConnectorsSuite) TestASessionWhoseTakeCannotBeWrittenLeavesTheCha
 	s.Equal([]string{"crm__secret"}, names(tools))
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
 	s.Equal(pinned, s.pinOf(alice, "whoami").SchemaDigest)
+	s.Empty(s.takenEdits(alice))
+	s.Equal(1, strings.Count(logged.String(), "could not take the tool edits of a connector server"))
+}
+
+// TestATakeLeavesOutAGrantedToolTheProviderNoLongerLists: gone is granted by name and pinned, and the
+// provider does not list it. The take moves whoami alone, and gone stays left out, as without the setting.
+func (s *AttachConnectorsSuite) TestATakeLeavesOutAGrantedToolTheProviderNoLongerLists() {
+	alice := s.connection("alice", "primary")
+	binding := byName(s.chosen("crm", "whoami", "secret"))
+	binding.Tools = append(binding.Tools, store.ToolGrant{Name: "gone"})
+	spec := s.spec(s.config(binding), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, alice, s.connectionRow(alice).ConnectedAt,
+		map[string]store.PinnedDefinition{"gone": {SchemaDigest: digestOf(1), Description: "A tool the provider dropped."}})
+	s.Require().NoError(err)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
+	s.Equal(digestOf(1), s.pinOf(alice, "gone").SchemaDigest)
+	s.Equal([][]string{{"whoami"}}, takenNames(s.takenEdits(alice)))
+}
+
+// TestASessionWhosePinsCannotBeReadForTheTakeLeavesTheChangedToolOut: the read of the pins with
+// their definitions fails, so the session takes nothing, logs it once and opens with the rest.
+func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadForTheTakeLeavesTheChangedToolOut() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	manager, logged := s.managerOn(&onQuery{marker: `"ctp"."definition"`, fail: always})
+
+	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(d.Close)
+	s.Equal([]string{"crm__secret"}, names(tools))
+	s.Empty(s.takenEdits(alice))
+	s.Equal(1, strings.Count(logged.String(), "could not take the tool edits of a connector server"))
+}
+
+// TestASessionWhosePinsCannotBeReadAfterTwoLostTakesLeavesTheChangedToolOut: the read after the second
+// lost take fails, so the session uses the pins it read before that take.
+func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadAfterTwoLostTakesLeavesTheChangedToolOut() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	// The first read of the digests is pinGrants', and the second one comes after the second lost take.
+	manager, logged := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) { s.movePin(alice, "whoami", digestOf(n)) }},
+		&onQuery{marker: `SELECT "ctp"."tool_name", "ctp"."schema_digest" FROM`, fail: func(n int) bool { return n == 2 }})
+
+	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(d.Close)
+	s.Equal([]string{"crm__secret"}, names(tools))
+	s.Equal(digestOf(2), s.pinOf(alice, "whoami").SchemaDigest)
 	s.Empty(s.takenEdits(alice))
 	s.Equal(1, strings.Count(logged.String(), "could not take the tool edits of a connector server"))
 }
@@ -271,12 +334,12 @@ func (s *AttachConnectorsSuite) TestASessionThatLosesToAValidatesTakeUsesThePinI
 	s.provider.redescribe("primary", changedWhoami)
 	s.takeToolEdits(alice)
 	connection := s.connectionRow(alice)
-	manager, _ := s.managerOnQuery(takeStatement, func(n int) {
+	manager, logged := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) {
 		if n == 1 {
 			s.Require().NoError(s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, core.Correlation{RequestID: "validate"},
 				[]store.ApprovedTool{pin.EditTo(whoamiDescribed(changedWhoami))}))
 		}
-	}, false)
+	}})
 
 	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
 
@@ -286,6 +349,7 @@ func (s *AttachConnectorsSuite) TestASessionThatLosesToAValidatesTakeUsesThePinI
 	events := s.takenEdits(alice)
 	s.Require().Len(events, 1)
 	s.Equal("validate", events[0].RequestID)
+	s.Empty(logged.String())
 }
 
 // TestASessionThatLosesToAnApproveTakesWhatIsStillChanged: an approve of whoami lands between the
@@ -300,12 +364,12 @@ func (s *AttachConnectorsSuite) TestASessionThatLosesToAnApproveTakesWhatIsStill
 	s.provider.addTool("primary", "echo", "Answers with a note of its own.")
 	s.takeToolEdits(alice)
 	connection := s.connectionRow(alice)
-	manager, _ := s.managerOnQuery(takeStatement, func(n int) {
+	manager, _ := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) {
 		if n == 1 {
 			s.Require().NoError(s.store.ConnectorToolPins.Reapprove(s.ctx, connection, "approve",
 				[]store.ApprovedTool{pin.EditTo(whoamiDescribed(changedWhoami))}))
 		}
-	}, false)
+	}})
 	spec.ID = uuid.NewString()
 
 	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
@@ -328,11 +392,11 @@ func (s *AttachConnectorsSuite) TestTwoSessionsThatTakeTheSameToolEditRecordItOn
 	s.takeToolEdits(alice)
 	second := spec
 	second.ID = uuid.NewString()
-	manager, _ := s.managerOnQuery(takeStatement, func(n int) {
+	manager, _ := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) {
 		if n == 1 {
 			s.attachOK(second)
 		}
-	}, false)
+	}})
 	first := spec
 	first.ID = uuid.NewString()
 
@@ -355,11 +419,11 @@ func (s *AttachConnectorsSuite) TestASessionWhoseSettingIsTurnedOffDuringTheTake
 	pinned := s.pinOf(alice, "whoami").SchemaDigest
 	s.provider.redescribe("primary", changedWhoami)
 	s.takeToolEdits(alice)
-	manager, logged := s.managerOnQuery("FOR SHARE", func(int) {
+	manager, logged := s.managerOn(&onQuery{marker: "FOR SHARE", run: func(int) {
 		_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("take_tool_edits = false").
 			Where("id = ?", alice).Exec(s.ctx)
 		s.Require().NoError(err)
-	}, false)
+	}})
 
 	d, tools, unavailable, err := manager.attachConnectors(s.ctx, &spec)
 
@@ -380,7 +444,7 @@ func (s *AttachConnectorsSuite) TestASessionWhoseTakeLosesTwiceUsesThePinAsItIsN
 	s.attachOK(spec)
 	s.provider.redescribe("primary", changedWhoami)
 	s.takeToolEdits(alice)
-	manager, _ := s.managerOnQuery(takeStatement, func(n int) { s.movePin(alice, "whoami", digestOf(n)) }, false)
+	manager, _ := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) { s.movePin(alice, "whoami", digestOf(n)) }})
 
 	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
 
@@ -399,10 +463,10 @@ func (s *AttachConnectorsSuite) TestASessionWhoseSecondTakeLosesToTheNewVersionO
 	s.attachOK(spec)
 	s.provider.redescribe("primary", changedWhoami)
 	s.takeToolEdits(alice)
-	manager, _ := s.managerOnQuery(takeStatement, func(n int) {
+	manager, _ := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) {
 		moved := map[int]string{1: digestOf(1), 2: whoamiDescribed(changedWhoami).SchemaDigest}
 		s.movePin(alice, "whoami", moved[n])
-	}, false)
+	}})
 
 	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
 
@@ -510,33 +574,40 @@ func (s *AttachConnectorsSuite) loggingManager() (*Manager, *bytes.Buffer) {
 	return manager, &logged
 }
 
-// managerOnQuery is a logging manager on a store of its own, which calls run before each of its
-// queries that contains marker, with how many there were so far. With fail, such a query fails as
-// one that the database did not answer in time does.
-func (s *AttachConnectorsSuite) managerOnQuery(marker string, run func(n int), fail bool) (*Manager, *bytes.Buffer) {
+// managerOn is a logging manager on a store of its own, whose queries run through hooks.
+func (s *AttachConnectorsSuite) managerOn(hooks ...*onQuery) (*Manager, *bytes.Buffer) {
 	db, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(db.Close()) })
-	db.GlobalDB().AddQueryHook(&onQuery{marker: marker, run: run, fail: fail})
+	for _, hook := range hooks {
+		db.GlobalDB().AddQueryHook(hook)
+	}
 	manager, logged := s.loggingManager()
 	manager.options.Store = db
 	return manager, logged
 }
 
-// onQuery is managerOnQuery's hook.
+// onQuery calls run before each query that contains marker, with how many there were so far, and
+// fails it when fail says so, as a query that the database did not answer in time fails.
 type onQuery struct {
 	marker string
 	run    func(n int)
-	fail   bool
+	fail   func(n int) bool
 	seen   atomic.Int64
 }
+
+// always fails every query.
+func always(int) bool { return true }
 
 func (h *onQuery) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	if !strings.Contains(event.Query, h.marker) {
 		return ctx
 	}
-	h.run(int(h.seen.Add(1)))
-	if !h.fail {
+	n := int(h.seen.Add(1))
+	if h.run != nil {
+		h.run(n)
+	}
+	if h.fail == nil || !h.fail(n) {
 		return ctx
 	}
 	// The driver treats an expired context deadline as an expired socket deadline, so the statement does not run.
