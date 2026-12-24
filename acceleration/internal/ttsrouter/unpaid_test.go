@@ -725,8 +725,8 @@ func (s *TTSRouterSuite) TestAnUnpaidTextReservedAgainAsItIsChargedStaysReserved
 }
 
 // whileReserved: one goroutine sends "hello" as "u1". The meanwhile argument runs while the session reserves
-// the money for it. The voice says "hello" last.
-func (s *TTSRouterSuite) whileReserved(perSentence bool, meanwhile func(voice *billedVoice, provider *takingTTS)) []string {
+// the money for it. The error is what the voice answers to "hello".
+func (s *TTSRouterSuite) whileReserved(perSentence bool, meanwhile func(voice *billedVoice, provider *takingTTS)) (*billedVoice, *takingTTS, error) {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	provider.perSentence = perSentence
 	voice := s.billedVoice(provider)
@@ -736,20 +736,26 @@ func (s *TTSRouterSuite) whileReserved(perSentence bool, meanwhile func(voice *b
 	s.arrives(voice.gate.in)
 	meanwhile(voice, provider)
 	close(voice.gate.release)
-	s.Require().NoError(s.returned(sent))
+	return voice, provider, s.returned(sent)
+}
+
+// heardAfter is whileReserved, and then the voice says "hello".
+func (s *TTSRouterSuite) heardAfter(perSentence bool, meanwhile func(voice *billedVoice, provider *takingTTS)) []string {
+	voice, provider, err := s.whileReserved(perSentence, meanwhile)
+	s.Require().NoError(err)
 	voice.hears(provider, 5)
 	return voice.charges()
 }
 
 func (s *TTSRouterSuite) TestAWholeSentenceHeardWhileAnotherOfItsIDIsReservedIsCharged() {
-	s.Equal([]string{"u1 3", "u1 5"}, s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+	s.Equal([]string{"u1 3", "u1 5"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		voice.say("u1", "bye")
 		voice.hears(provider, 3)
 	}))
 }
 
 func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnotherOfItsIDFailedWhileItWasReserved() {
-	s.Equal([]string{"u1 0", "u1 8"}, s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+	s.Equal([]string{"u1 0", "u1 8"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		voice.say("u1", "bye")
 		voice.ends(provider, tts.SynthesisComplete{Characters: 3, Failure: broken()})
 	}))
@@ -757,7 +763,7 @@ func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnotherOfItsIDFailedWhi
 
 // A voice that takes whole sentences refuses one with no text.
 func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnEmptyOneIsRefusedWhileItIsReserved() {
-	s.Equal([]string{"u1 5"}, s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+	s.Equal([]string{"u1 5"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		provider.taking = func(tts.Request) error { return errors.New("nothing to say") }
 		s.Require().Error(voice.Synthesize(tts.Request{ID: "u1", Final: true}))
 		provider.taking = nil
@@ -765,7 +771,7 @@ func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnEmptyOneIsRefusedWhil
 }
 
 func (s *TTSRouterSuite) TestAnUtteranceIsChargedAfterAnEmptyTextEndedWhileItWasReserved() {
-	s.Equal([]string{"u1 0", "u1 5"}, s.whileReserved(false, func(voice *billedVoice, provider *takingTTS) {
+	s.Equal([]string{"u1 0", "u1 5"}, s.heardAfter(false, func(voice *billedVoice, provider *takingTTS) {
 		voice.say("u1", "")
 		voice.ends(provider, tts.SynthesisComplete{})
 	}))
@@ -773,30 +779,24 @@ func (s *TTSRouterSuite) TestAnUtteranceIsChargedAfterAnEmptyTextEndedWhileItWas
 
 // The voice has neither sentence yet when it reports an end for their id.
 func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnEndThatCameWhileItWasReserved() {
-	s.Equal([]string{"u1 0", "u1 5"}, s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+	s.Equal([]string{"u1 0", "u1 5"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		voice.ends(provider, tts.SynthesisComplete{})
 	}))
 }
 
 func (s *TTSRouterSuite) TestAWholeSentenceIsChargedWhenTheVoiceRefusesAnotherOneThatWasReserved() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	provider.perSentence = true
-	voice := s.billedVoice(provider)
-	voice.stalls()
-	sent := make(chan error, 1)
-	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}) }()
-	s.arrives(voice.gate.in)
-	voice.say("u1", "bye")
-	voice.hears(provider, 3)
-	provider.refuse = errors.New("refused")
-	close(voice.gate.release)
-	s.Require().Error(s.returned(sent))
+	voice, _, err := s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+		voice.say("u1", "bye")
+		voice.hears(provider, 3)
+		provider.refuse = errors.New("refused")
+	})
+	s.Require().Error(err)
 
 	s.Equal([]string{"u1 3"}, voice.charges())
 }
 
 func (s *TTSRouterSuite) TestAWholeSentenceHeardAsItIsHandedOverWhileAnotherIsReservedIsCharged() {
-	s.Equal([]string{"u1 3", "u1 5"}, s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+	s.Equal([]string{"u1 3", "u1 5"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		provider.taking = func(tts.Request) error {
 			provider.taking = nil
 			voice.hears(provider, 3)
