@@ -67,3 +67,27 @@ func TestChatBridgeStopsTryingTheBindWhenTheRouterShutsDown(t *testing.T) {
 		t.Fatal("serveChatBridge kept trying after the router shut down")
 	}
 }
+
+// Catches a router whose startup bind succeeded never serving ChatBridge: the listener bound at
+// startup is the one served, not bound again.
+func TestChatBridgeServesTheListenerBoundAtStartup(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := listener.Addr().String()
+	server := chatbridge.New(chatbridge.Options{Callers: []string{"spiffe://chat/c1"},
+		Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(func() { server.Stop(context.WithoutCancel(t.Context())) })
+	go func() {
+		_ = serveChatBridge(t.Context(), server, addr, listener, time.Hour, slog.New(slog.DiscardHandler))
+	}()
+
+	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	require.Eventually(t, func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		answer, err := healthv1.NewHealthClient(conn).Check(ctx, &healthv1.HealthCheckRequest{})
+		return err == nil && answer.GetStatus() == healthv1.HealthCheckResponse_SERVING
+	}, 5*time.Second, 50*time.Millisecond, "the startup listener was not served")
+}

@@ -171,6 +171,17 @@ func (s *ServerSuite) TestACallFromTheLoadBalancerWithAListedIDNamesItsApp() {
 	s.Equal(int32(1), apps.asked.Load())
 }
 
+// Catches the peer check moved above the health exemption: the load balancer's health checkers
+// may come from other ranges than its proxies.
+func (s *ServerSuite) TestTheHealthCheckIsServedFromOutsideThePeers() {
+	_, conn := served(s.T(), chatbridge.Options{Peers: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
+
+	answer, err := healthv1.NewHealthClient(conn).Check(s.T().Context(), &healthv1.HealthCheckRequest{})
+
+	s.Require().NoError(err)
+	s.Equal(healthv1.HealthCheckResponse_SERVING, answer.GetStatus())
+}
+
 // Catches a server that serves with no peers configured: it must refuse every call.
 func (s *ServerSuite) TestAServerWithNoPeersRefusesEveryCall() {
 	apps := &askedApps{}
