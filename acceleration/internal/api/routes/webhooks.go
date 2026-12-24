@@ -27,8 +27,6 @@ type WebhookHandlers struct {
 	ReceiveConnectorEvent      http.HandlerFunc
 	ReceiveProviderAppEvent    http.HandlerFunc
 	AnswerProviderAppHandshake http.HandlerFunc
-	ReceiveOAuthClientEvent    http.HandlerFunc
-	AnswerOAuthClientHandshake http.HandlerFunc
 	ReceiveConnectionEvent     http.HandlerFunc
 	ReceiveChannelMessage      http.HandlerFunc
 }
@@ -61,8 +59,6 @@ func Webhooks(route *routing.Router, d *Deps) {
 
 		route.Post(ProviderAppEventsPath+"{connector_id}/{provider_app_id}", routing.HTTP(h.ReceiveProviderAppEvent)).Name("ReceiveProviderAppEvent")
 		route.Get(ProviderAppEventsPath+"{connector_id}/{provider_app_id}", routing.HTTP(h.AnswerProviderAppHandshake)).Name("AnswerProviderAppHandshake")
-		route.Post(ProviderAppEventsPath+"{connector_id}"+OAuthClientEventsSegment+"{events_id}", routing.HTTP(h.ReceiveOAuthClientEvent)).Name("ReceiveOAuthClientEvent")
-		route.Get(ProviderAppEventsPath+"{connector_id}"+OAuthClientEventsSegment+"{events_id}", routing.HTTP(h.AnswerOAuthClientHandshake)).Name("AnswerOAuthClientHandshake")
 		route.Post(Unversioned(mcpevents.Path)+"{token}", routing.HTTP(h.ReceiveConnectionEvent)).Name("ReceiveConnectionEvent")
 	})
 }

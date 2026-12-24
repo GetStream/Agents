@@ -431,8 +431,6 @@ func (s *Server) RouteDeps() *routes.Deps {
 			ReceiveConnectorEvent:      s.receiveConnectorEvent,
 			ReceiveProviderAppEvent:    s.receiveProviderAppEvent,
 			AnswerProviderAppHandshake: s.answerProviderAppHandshake,
-			ReceiveOAuthClientEvent:    s.receiveOAuthClientEvent,
-			AnswerOAuthClientHandshake: s.answerOAuthClientHandshake,
 			ReceiveConnectionEvent:     s.receiveConnectionEvent,
 			ReceiveChannelMessage:      s.receiveChannelMessage,
 		},

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -1189,7 +1188,7 @@ func (s *OAuthClientsOffSuite) TestARecordsOwnEventsURLAnswersAsTheProviderAppUR
 	}
 	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
-	route := s.server.URL + providerAppEventsPath + "whatsapp" + routes.OAuthClientEventsSegment + record.EventsID
+	route := s.server.URL + providerAppEventsPath + "whatsapp/" + record.EventsID
 	answer := func(method, target string) (int, string) {
 		request, err := http.NewRequest(method, target, strings.NewReader(`{"object":"whatsapp_business_account","entry":[]}`))
 		s.Require().NoError(err)

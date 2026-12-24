@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/ed25519header"
@@ -26,9 +25,10 @@ import (
 )
 
 // OAuthClientEventsSuite is the events URL of a record that has an events id:
-// POST and GET /v1/connectors/events/{connector_id}/oauth-client/{events_id}. Nothing mints an
-// events id yet, so each record is written through the store with one. What reaches a customer
-// is read at the customer's event destinations, which take every event.
+// POST and GET /v1/connectors/events/{connector_id}/{events_id}, the route a record without one
+// is served on by its provider app id. Nothing mints an events id yet, so each record is written
+// through the store with one. What reaches a customer is read at the customer's event
+// destinations, which take every event.
 type OAuthClientEventsSuite struct {
 	RouterSuite
 
@@ -148,25 +148,25 @@ func (s *OAuthClientEventsSuite) TestAStaleSignatureOnARecordsOwnURLIsRefused() 
 	s.Never(func() bool { return len(target.requests()) > 0 }, dropped, 20*time.Millisecond)
 }
 
-// Each shape is one an events id never has, so no query may run for it: a read of the table
-// would fail and answer 500.
-func (s *OAuthClientEventsSuite) TestAMalformedEventsIDIsRefusedAsUnsignedWithoutAQuery() {
+// Each shape is one an events id never has, so only the lookup by provider app id runs for it,
+// as on the base: a lookup by events id would fail and answer 500.
+func (s *OAuthClientEventsSuite) TestAMalformedEventsIDIsLookedUpOnlyAsAProviderAppID() {
 	unsigned := s.unsignedAnswer()
-	s.failQueries("events_id")
+	s.failQueries(byEventsID)
 	id := rand.Text()
 	for _, malformed := range []string{strings.ToLower(id), id[:25], id + "A", "1" + id[1:], "8" + id[1:]} {
-		s.Equal(unsigned, s.unverified("slack_bot"+routes.OAuthClientEventsSegment+malformed), malformed)
+		s.Equal(unsigned, s.unverified("slack_bot/"+malformed), malformed)
 	}
 }
 
 func (s *OAuthClientEventsSuite) TestAnEventsIDNoRecordHasIsRefusedAsUnsigned() {
-	s.refusedAsUnsigned("slack_bot" + routes.OAuthClientEventsSegment + rand.Text())
+	s.refusedAsUnsigned("slack_bot/" + rand.Text())
 }
 
 func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsigned() {
 	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
-	s.refusedAsUnsigned("slack_bot" + routes.OAuthClientEventsSegment + record.EventsID)
+	s.refusedAsUnsigned("slack_bot/" + record.EventsID)
 }
 
 func (s *OAuthClientEventsSuite) TestARecordWithoutASigningSecretIsRefusedAsUnsigned() {
@@ -199,13 +199,14 @@ provider_app_id, events_id, signing_secret_sealed, signing_kek_version) VALUES (
 		s.customerID(), connector, core.ClientCustomer, "synthetic-client", app, eventsID, sealed, s.sealer.CurrentVersion()).Exec(context.Background())
 	s.Require().NoError(err)
 
-	s.refusedAsUnsigned(connector + routes.OAuthClientEventsSegment + eventsID)
+	s.refusedAsUnsigned(connector + "/" + eventsID)
 }
 
+// A failed read is not a missing record, so the route does not go on to the provider app ids.
 func (s *OAuthClientEventsSuite) TestARecordThatCannotBeReadIsAFailure() {
-	s.failQueries("events_id")
+	s.failQueries(byEventsID)
 
-	status, _, _ := s.post(providerAppEventsPath+"slack_bot"+routes.OAuthClientEventsSegment+rand.Text(),
+	status, _, _ := s.post(providerAppEventsPath+"slack_bot/"+rand.Text(),
 		s.signedWith([]byte(`{"type":"event_callback"}`), time.Now(), "synthetic-signing"))
 
 	s.Equal(http.StatusInternalServerError, status)
@@ -252,6 +253,40 @@ func (s *OAuthClientEventsSuite) TestARecordWithAnEventsIDIsNotServedOnTheProvid
 	s.Never(func() bool { return len(target.requests()) > 0 }, dropped, 20*time.Millisecond)
 }
 
+// A record saved before events ids may have a provider app id in the shape of an events id. No
+// record has that events id, so the URL still names the old record.
+func (s *OAuthClientEventsSuite) TestARecordWithoutAnEventsIDIsServedWhenItsProviderAppIDHasTheShapeOfOne() {
+	secret := s.secret()
+	legacy := s.saved("slack_bot", rand.Text(), "", secret)
+	target := s.everyEvent("slack_bot")
+	body := s.slackReaction(legacy.ProviderAppID)
+
+	status, _, _ := s.post(providerAppEventsPath+"slack_bot/"+legacy.ProviderAppID, s.signedWith(body, time.Now(), secret))
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(body, s.forwardedTo(target, 1)[0].body)
+}
+
+// When a new record's events id is an old record's provider app id, the URL names the new record.
+// The old record's secret is refused there.
+func (s *OAuthClientEventsSuite) TestAnEventsIDWinsOverTheSameProviderAppIDOfAnOlderRecord() {
+	id, oldSecret, newSecret := rand.Text(), s.secret(), s.secret()
+	s.saved("slack_bot", id, "", oldSecret)
+	oldTarget := s.everyEvent("slack_bot")
+	s.useApp(s.data.createApp())
+	s.saved("slack_bot", slackAppID(), id, newSecret)
+	newTarget := s.everyEvent("slack_bot")
+	body := s.slackReaction(id)
+
+	refused, _, _ := s.post(providerAppEventsPath+"slack_bot/"+id, s.signedWith(s.slackReaction(id), time.Now(), oldSecret))
+	accepted, _, _ := s.post(providerAppEventsPath+"slack_bot/"+id, s.signedWith(body, time.Now(), newSecret))
+
+	s.Equal(http.StatusUnauthorized, refused)
+	s.Equal(http.StatusOK, accepted)
+	s.Equal(body, s.forwardedTo(newTarget, 1)[0].body)
+	s.Never(func() bool { return len(oldTarget.requests()) > 0 || len(newTarget.requests()) > 1 }, dropped, 20*time.Millisecond)
+}
+
 func (s *OAuthClientEventsSuite) TestARecordWithoutAnEventsIDIsStillServedOnTheProviderAppURL() {
 	secret := s.secret()
 	legacy := seedSlackProviderApp(&s.RouterSuite, "slack_bot", secret)
@@ -281,13 +316,13 @@ func (s *OAuthClientEventsSuite) TestAHandshakeWithAnotherVerifyTokenIsNotAnswer
 }
 
 func (s *OAuthClientEventsSuite) TestAHandshakeOnAnEventsIDNoRecordHasIsNotAnswered() {
-	s.notAnswered(s.handshake("whatsapp"+routes.OAuthClientEventsSegment+rand.Text(), "1234"))
+	s.notAnswered(s.handshake("whatsapp/"+rand.Text(), "1234"))
 }
 
-func (s *OAuthClientEventsSuite) TestAHandshakeOnAMalformedEventsIDIsNotAnsweredWithoutAQuery() {
-	s.failQueries("events_id")
+func (s *OAuthClientEventsSuite) TestAHandshakeOnAMalformedEventsIDIsLookedUpOnlyAsAProviderAppID() {
+	s.failQueries(byEventsID)
 
-	s.notAnswered(s.handshake("whatsapp"+routes.OAuthClientEventsSegment+strings.ToLower(rand.Text()), "1234"))
+	s.notAnswered(s.handshake("whatsapp/"+strings.ToLower(rand.Text()), "1234"))
 }
 
 func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithAnEventsIDIsNotAnswered() {
@@ -296,12 +331,22 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithA
 	s.notAnswered(s.handshake("whatsapp/"+record.ProviderAppID, record.ProviderAppID))
 }
 
+// byEventsID is in the query of a lookup by events id alone. The lookup by provider app id has
+// "events_id IS NULL" instead.
+const byEventsID = "events_id = '"
+
 // withEventsID writes a record of the test's app for connector with its own events id, as a
 // create will once the router mints one, with signingSecret sealed for it.
 func (s *OAuthClientEventsSuite) withEventsID(connector, providerAppID, signingSecret string) store.ConnectorOAuthClient {
+	return s.saved(connector, providerAppID, rand.Text(), signingSecret)
+}
+
+// saved writes a record of the test's app for connector with signingSecret sealed for it. An
+// empty eventsID is a record saved before events ids.
+func (s *OAuthClientEventsSuite) saved(connector, providerAppID, eventsID, signingSecret string) store.ConnectorOAuthClient {
 	record := &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
-		ProviderAppID: providerAppID, EventsID: rand.Text(),
+		ProviderAppID: providerAppID, EventsID: eventsID,
 	}
 	var err error
 	record.SigningSecretSealed, err = s.sealer.SealWithAAD(signingSecret, providerAppAAD(record.CustomerID, connector, providerAppID))
@@ -388,7 +433,7 @@ func metaAppID() string {
 
 // eventsRouteOf is the record's own events URL under the provider app path.
 func eventsRouteOf(record store.ConnectorOAuthClient) string {
-	return record.ConnectorID + routes.OAuthClientEventsSegment + record.EventsID
+	return record.ConnectorID + "/" + record.EventsID
 }
 
 // eventsPathOf is the path of the record's own events URL.
