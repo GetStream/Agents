@@ -100,6 +100,7 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 	// own, so a retry sends only the parts not sent yet. The first part carries the quote, and it
 	// is the one stored for the message in store.BridgeMessages.
 	var err error
+	sentPart := false
 	for i, part := range splitText(withFiles(whatsAppFormat(message.Text), files), whatsAppTextLimit) {
 		sent := maps.Clone(body)
 		sent["text"] = map[string]any{"body": part}
@@ -141,6 +142,23 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		if err != nil {
 			break
 		}
+		sentPart = true
+	}
+	// A message the customer got part of is not marked undelivered: a later part refused, or a
+	// retry refused before its claim (outbound) after an earlier attempt sent the first part.
+	// shortcut: staff are not told a later part is missing; tell them if long messages fail so.
+	if err != nil && !sentPart {
+		var lookup error
+		if sentPart, lookup = b.sentBefore(ctx, thread, message.ID); lookup != nil {
+			return lookup
+		}
+	}
+	if sentPart {
+		if err != nil {
+			b.logger.Warn("a later part of a staff message was not sent", "app_id", thread.CustomerID,
+				"channel", thread.ChannelID, "message", message.ID, "error", err)
+		}
+		return taskOutcome(err)
 	}
 	var refused metaRefused
 	switch {
@@ -157,6 +175,20 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		b.markUndelivered(ctx, thread, message.ID, strconv.Itoa(refused.code))
 	}
 	return taskOutcome(err)
+}
+
+// sentBefore says whether a send of a staff message reached WhatsApp and did not fail: its stored
+// row (BridgeMessages.WAMID prefers one not failed).
+func (b *Bridge) sentBefore(ctx context.Context, thread store.ChannelThread, messageID string) (bool, error) {
+	wamid, err := b.store.BridgeMessages.WAMID(ctx, thread.CustomerID, messageID)
+	if err != nil || wamid == "" {
+		return false, err
+	}
+	sent, err := b.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+	if err != nil {
+		return false, err
+	}
+	return sent.Status != "failed", nil
 }
 
 // DeliveryField is the custom field of a staff message the bridge did not deliver: {"status":

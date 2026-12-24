@@ -1850,6 +1850,8 @@ type fakeMeta struct {
 	// taken. textRefusal is the same for a text message. readRefusal, when set, is how it answers
 	// a read of the templates.
 	refusal, textRefusal, readRefusal *metaRefusal
+	// textRefusalOf, when set, limits textRefusal to a text whose body contains it.
+	textRefusalOf string
 	// holdReads, when set, keeps each read of the templates waiting until it is closed or the
 	// reader gives up, as a Graph that does not answer.
 	holdReads chan struct{}
@@ -2051,6 +2053,9 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 	refusal := f.refusal
 	if sent.Type != "template" {
 		refusal = f.textRefusal
+		if f.textRefusalOf != "" && !strings.Contains(sent.Text.Body, f.textRefusalOf) {
+			refusal = nil
+		}
 	} else if f.refuseOnce != nil {
 		refusal, f.refuseOnce = f.refuseOnce, nil
 	}

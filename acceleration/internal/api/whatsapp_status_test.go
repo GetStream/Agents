@@ -343,6 +343,8 @@ func (s *WhatsAppChannelSuite) TestAResendWhoseSendsKeepFailingIsNoticed() {
 	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
 }
 
+const editNoticeText = "This edit was not delivered to WhatsApp. The customer still sees the original message."
+
 // Catches a resend of a long staff message sending its later parts twice: only the first part's
 // status is known, so only the first part goes out again.
 func (s *WhatsAppChannelSuite) TestAResendOfALongMessageSendsOnlyItsFirstPartAgain() {
@@ -364,6 +366,44 @@ func (s *WhatsAppChannelSuite) TestAResendOfALongMessageSendsOnlyItsFirstPartAga
 	s.Require().NoError(runner.Drain(context.Background()))
 
 	s.Len(s.meta.sent(), 4, "the person's answer, both parts, and the first part again")
+}
+
+// A long staff message whose second part Meta refuses reached the customer in part: it is not
+// marked not delivered and gets no failure notice. Catches the whole message marked undelivered
+// when a later part fails.
+func (s *WhatsAppChannelSuite) TestALongMessageWhoseLaterPartIsRefusedIsNotMarkedUndelivered() {
+	thread, _ := s.staffThread()
+	text := strings.Repeat("a", 4096) + " and the rest"
+	id := s.staffWritten(thread, text)
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusBadRequest, body: `{"error": {"message": "synthetic refusal", "code": 131030}}`}
+	s.meta.textRefusalOf = "and the rest"
+	s.meta.mu.Unlock()
+
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text}))
+
+	s.Len(s.meta.sent(), 2, "the person's answer and the first part")
+	s.Nil(s.bridgeDelivery(thread, id))
+	s.Empty(s.notices(thread.ChannelID))
+}
+
+// A staff message whose first send failed and whose resend went out is on WhatsApp, so its edit
+// is noticed. Catches the change notice looking at the failed first send alone.
+func (s *WhatsAppChannelSuite) TestAnEditOfAResentMessageIsNoticed() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.staffWritten(thread, "We ship it in blue.")
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	s.Require().NoError(runner.Drain(context.Background()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+	s.took(3)
+
+	s.Require().NoError(s.handled(thread, changed(id, false)))
+
+	s.Equal([]string{editNoticeText}, s.noticeTexts(thread.ChannelID))
 }
 
 // Control for the rows below: an ordinary staff message whose send failed is sent again.
