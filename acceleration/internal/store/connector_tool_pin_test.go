@@ -731,6 +731,27 @@ func (s *StoreSuite) TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAs
 	s.Nil(tools[1].Previous)
 }
 
+// TestATakenToolEditCountsANulCharacterAsTheSixBytesTheRowStores: a NUL is stored as the text \u0000,
+// so 10922 of them and 4 bytes make 65536 stored bytes, kept, and 5 bytes make 65537, left out.
+func (s *StoreSuite) TestATakenToolEditCountsANulCharacterAsTheSixBytesTheRowStores() {
+	nuls := strings.Repeat("\x00", 10922)
+	atCap, overCap := nuls+"aaaa", nuls+"aaaaa"
+
+	tools := s.takenWithText(
+		takenText{name: "at", previous: "Searches.", taken: atCap},
+		takenText{name: "over", previous: "Searches.", taken: overCap},
+		takenText{name: "previous", previous: overCap, taken: "Searches."})
+
+	s.Require().Len(tools, 3)
+	s.Require().NotNil(tools[0].Taken)
+	s.Equal(strings.Repeat(`\u0000`, 10922)+"aaaa", tools[0].Taken.Description)
+	s.Equal("Searches.", tools[0].Previous.Description)
+	s.Nil(tools[1].Taken)
+	s.Nil(tools[1].Previous)
+	s.Nil(tools[2].Taken)
+	s.Nil(tools[2].Previous)
+}
+
 // TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap: one row has a tool over the cap and
 // tools under it, before and after the long one by name.
 func (s *StoreSuite) TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap() {

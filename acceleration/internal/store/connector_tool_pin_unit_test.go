@@ -127,3 +127,27 @@ func TestAPinMoveWritesALoneTrailingBackslashAsBunDoes(t *testing.T) {
 	require.Equal(t, strings.TrimSuffix(strings.TrimPrefix(string(pgdialect.New().AppendJSON(nil, []byte(`\`))), "'"), "'"),
 		jsonbText([]byte(`\`)))
 }
+
+// TestTheAuditCapCountsANulCharacterAsTheSixBytesTheRowStores: a NUL is stored as the text \u0000,
+// so 10922 of them and 4 bytes are 65536 stored bytes and keep their text, and 5 bytes lose it.
+func TestTheAuditCapCountsANulCharacterAsTheSixBytesTheRowStores(t *testing.T) {
+	nuls := strings.Repeat("\x00", 10922)
+	for _, test := range []struct {
+		name, text string
+		kept       bool
+	}{
+		{"plain text at the cap", strings.Repeat("a", 65536), true},
+		{"plain text one byte over", strings.Repeat("a", 65537), false},
+		{"nul text at the cap", nuls + "aaaa", true},
+		{"nul text one byte over", nuls + "aaaaa", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tool := ApprovedTool{Previous: &PinnedDefinition{Description: "Searches."}, Taken: &PinnedDefinition{Description: test.text}}
+
+			require.NoError(t, keepTextWithinTheAuditCap(&tool))
+
+			require.Equal(t, test.kept, tool.Taken != nil)
+			require.Equal(t, test.kept, tool.Previous != nil)
+		})
+	}
+}

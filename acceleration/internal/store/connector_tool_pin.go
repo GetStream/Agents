@@ -224,7 +224,8 @@ func keepTextWithinTheAuditCap(tool *ApprovedTool) error {
 		if version == nil {
 			continue
 		}
-		size := len(version.Description)
+		// The cap counts what the row stores, where each NUL is the 6 bytes of \u0000 (see jsonbText).
+		size := len(version.Description) + 5*strings.Count(version.Description, "\x00")
 		if version.InputSchema != nil {
 			// The cap counts what the jsonb column stores, where < > & are one byte each.
 			var schema bytes.Buffer
