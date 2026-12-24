@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"sync"
 	"testing"
@@ -120,4 +121,49 @@ func TestChatBridgeServesTheListenerBoundAtStartup(t *testing.T) {
 		answer, err := healthv1.NewHealthClient(conn).Check(ctx, &healthv1.HealthCheckRequest{})
 		return err == nil && answer.GetStatus() == healthv1.HealthCheckResponse_SERVING
 	}, 5*time.Second, 50*time.Millisecond, "the startup listener was not served")
+}
+
+// Catches ChatBridge stopped before public HTTP on one grace: an open ChatBridge call (a health
+// watch) held the whole grace while the public listener still took requests, which the expired
+// deadline then cut off. Public HTTP stops taking requests at once.
+func TestAnOpenChatBridgeCallDoesNotHoldThePublicListenerOpen(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := chatbridge.New(chatbridge.Options{Callers: []string{"spiffe://chat/c1"},
+		Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, Logger: slog.New(slog.DiscardHandler)})
+	go func() {
+		_ = serveChatBridge(t.Context(), server, listener.Addr().String(), listener, time.Second, slog.New(slog.DiscardHandler))
+	}()
+	conn, err := grpc.NewClient("passthrough:///"+listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	watch, err := healthv1.NewHealthClient(conn).Watch(t.Context(), &healthv1.HealthCheckRequest{})
+	require.NoError(t, err)
+	_, err = watch.Recv()
+	require.NoError(t, err, "the watch is open")
+	public := &http.Server{
+		Handler:           http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+		ReadHeaderTimeout: time.Second,
+	}
+	httpListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = public.Serve(httpListener) }()
+	require.True(t, answers(httpListener.Addr().String()))
+
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- stopServing(stopping{
+			public:     public,
+			chatBridge: server,
+			drainWork:  func() {},
+			held:       func() int { return 0 },
+			telephony:  idlePhone(t),
+			grace:      3 * time.Second,
+			logger:     slog.New(slog.DiscardHandler),
+		})
+	}()
+
+	require.Eventually(t, func() bool { return !answers(httpListener.Addr().String()) }, time.Second, 10*time.Millisecond,
+		"the public listener kept taking requests while ChatBridge stopped")
+	require.NoError(t, <-stopped)
 }
