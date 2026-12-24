@@ -52,7 +52,7 @@ func TestTakenToolsTakesEachChangedToolAtTheVersionListedNow(t *testing.T) {
 		{Name: "c", SchemaDigest: "c1"}}
 	pins := map[string]ConnectorToolPin{"a": {SchemaDigest: "a1"}, "b": {SchemaDigest: "b1"}, "c": {SchemaDigest: "c1"}}
 
-	taken := TakenTools([]string{"a", "b", "c"}, specs, pins)
+	taken := TakenTools([]string{"c", "a", "b"}, specs, pins)
 
 	require.Equal(t, []ApprovedTool{
 		{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1", Description: "A, edited."},
@@ -79,10 +79,11 @@ func TestTakenToolsTakesAToolNamedTwiceOnce(t *testing.T) {
 }
 
 func TestTakenToolsLeavesAToolThatIsNotListedOrNotPinned(t *testing.T) {
-	specs := []core.ToolSpec{{Name: "unpinned", SchemaDigest: "u1"}}
-	pins := map[string]ConnectorToolPin{"gone": {SchemaDigest: "g1"}}
+	specs := []core.ToolSpec{{Name: "unpinned", SchemaDigest: "u1"}, {Name: "a", SchemaDigest: "a2"}}
+	pins := map[string]ConnectorToolPin{"gone": {SchemaDigest: "g1"}, "a": {SchemaDigest: "a1"}}
 
-	require.Empty(t, TakenTools([]string{"gone", "unpinned"}, specs, pins))
+	require.Equal(t, []ApprovedTool{{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1"}},
+		TakenTools([]string{"gone", "unpinned", "a"}, specs, pins))
 }
 
 func TestTakenToolsKeepsTheDefinitionThePinKept(t *testing.T) {
