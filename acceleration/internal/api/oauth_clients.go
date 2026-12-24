@@ -544,8 +544,8 @@ func recordOpenedClient(ctx context.Context, opened store.ConnectorOAuthClient) 
 }
 
 // clientToRevokeWith returns the client that a lookup opens. A PUT can store another client_id while a client delete
-// revokes, or after a consent's exchange. The grants belong to the client the caller read, so its revokes keep using
-// that client.
+// revokes, or after a consent's exchange. The grants issued to the client the caller read belong to it, so their
+// revokes keep using that client (revokingClientFor).
 func clientToRevokeWith(ctx context.Context, stored store.ConnectorOAuthClient) store.ConnectorOAuthClient {
 	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
 	// The delete and the consent both revoke under this key, and a lookup for another customer, connector or
