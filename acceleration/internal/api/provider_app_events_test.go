@@ -148,8 +148,8 @@ func (s *SlackChannelSuite) TestAMessageIsWrittenIntoANewThreadChannelAsThePerso
 }
 
 // AI-906: the app's backend puts its own Slack app through the oauth-client PUT, and Slack's
-// events for that app, signed with the secret put, reach the bridge. The app the put replaced
-// takes none.
+// events for that app, signed with the secret put, reach the bridge at the record's new events
+// URL. The app the put replaced takes none.
 func (s *SlackChannelSuite) TestAnAppPutThroughTheAPIHasItsSignedEventsWrittenIntoAThreadChannel() {
 	replaced, replacedSecret := s.app.ProviderAppID, s.secret
 	s.app.ProviderAppID = "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
@@ -159,7 +159,8 @@ func (s *SlackChannelSuite) TestAnAppPutThroughTheAPIHasItsSignedEventsWrittenIn
 		ProviderAppID: s.app.ProviderAppID, SigningSecret: s.secret,
 	}, nil))
 
-	status, _ := s.deliver(s.message("U0000ALICE", "Can you check the build?", "1759740000.000100", ""), 0)
+	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack_bot/"+s.eventsIDOf("slack_bot"), s.secret,
+		s.message("U0000ALICE", "Can you check the build?", "1759740000.000100", ""), 0)
 
 	s.Equal(http.StatusOK, status)
 	stored := s.written(s.threadChannel("C0000CHAN:1759740000.000100"), 1)

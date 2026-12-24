@@ -56,10 +56,11 @@ type linqLine struct {
 	images *httptest.Server
 	// logged is what the router logs, for the tests about what a refused keyword answer logs.
 	logged *lockedLog
-	// app is the Linq account's provider app id, secret its whsec_ signing secret, apiKey the
-	// line's bearer token, line its number, and connection and config the connection and the
-	// agent that answers on it.
+	// app is the Linq account's provider app id, events the last segment of its events URL, secret
+	// its whsec_ signing secret, apiKey the line's bearer token, line its number, and connection and
+	// config the connection and the agent that answers on it.
 	app        string
+	events     string
 	secret     string
 	apiKey     string
 	line       string
@@ -107,6 +108,7 @@ func (s *linqLine) SetupTest() {
 	s.linq.authorization = "Bearer " + s.apiKey
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.app, SigningSecret: s.secret}, nil))
+	s.events = s.eventsIDOf("linq")
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("linq", "phone_number", s.line), &s.connection))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
@@ -513,7 +515,7 @@ func (s *linqLine) deliver(body []byte, at time.Time) int {
 
 // deliverSigned posts body to the app's events URL as Linq does, signed at at with secret.
 func (s *linqLine) deliverSigned(body []byte, at time.Time, secret string) int {
-	status, _, _ := s.post(providerAppEventsPath+"linq/"+s.app, s.linqSigned(body, at, secret))
+	status, _, _ := s.post(providerAppEventsPath+"linq/"+s.events, s.linqSigned(body, at, secret))
 	return status
 }
 

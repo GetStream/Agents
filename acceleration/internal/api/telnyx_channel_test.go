@@ -51,10 +51,11 @@ type telnyxLine struct {
 	// late send from an earlier test and the condition goroutine a Never or Eventually leaves
 	// behind read it while the next SetupTest replaces it.
 	fake atomic.Pointer[fakeTelnyx]
-	// app is the Telnyx account's provider app id, private the key the test signs events
-	// with, apiKey the number's bearer key, line the number, and connection and config the
-	// connection and the agent that answers on it.
+	// app is the Telnyx account's provider app id, events the last segment of its events URL,
+	// private the key the test signs events with, apiKey the number's bearer key, line the number,
+	// and connection and config the connection and the agent that answers on it.
 	app        string
+	events     string
 	private    ed25519.PrivateKey
 	apiKey     string
 	line       string
@@ -110,6 +111,7 @@ func (s *telnyxLine) SetupTest() {
 	s.fake.Store(newFakeTelnyx(s.T(), "Bearer "+s.apiKey))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("telnyx"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.app, SigningSecret: base64.StdEncoding.EncodeToString(public)}, nil))
+	s.events = s.eventsIDOf("telnyx")
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("telnyx", "phone_number", s.line), &s.connection))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
@@ -591,7 +593,7 @@ func (s *telnyxLine) deliver(body []byte, at time.Time) int {
 
 // deliverSigned posts body to the app's events URL as Telnyx does, signed at at with key.
 func (s *telnyxLine) deliverSigned(body []byte, at time.Time, key ed25519.PrivateKey) int {
-	status, _, _ := s.post(providerAppEventsPath+"telnyx/"+s.app, s.telnyxSigned(body, at, key))
+	status, _, _ := s.post(providerAppEventsPath+"telnyx/"+s.events, s.telnyxSigned(body, at, key))
 	return status
 }
 

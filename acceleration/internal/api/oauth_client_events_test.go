@@ -26,8 +26,8 @@ import (
 
 // OAuthClientEventsSuite is the events URL of a record that has an events id:
 // POST and GET /v1/connectors/events/{connector_id}/{events_id}, the route a record without one
-// is served on by its provider app id. Nothing mints an events id yet, so each record is written
-// through the store with one. What reaches a customer is read at the customer's event
+// is served on by its provider app id. Most records are written through the store, so a test
+// picks their events ids. What reaches a customer is read at the customer's event
 // destinations, which take every event.
 type OAuthClientEventsSuite struct {
 	RouterSuite
@@ -79,6 +79,40 @@ func (s *OAuthClientEventsSuite) TestTwoRecordsThatShareAProviderAppIDEachTakeOn
 	s.Equal(mineBody, s.forwardedTo(mineTarget, 1)[0].body)
 	s.Equal(theirsBody, s.forwardedTo(theirsTarget, 1)[0].body)
 	s.Never(func() bool { return len(mineTarget.requests()) > 1 || len(theirsTarget.requests()) > 1 }, dropped, 20*time.Millisecond)
+}
+
+// Two apps put the same Slack app id through the API. An event signed with one app's secret and
+// posted to the events_url that app was answered reaches only that app.
+func (s *OAuthClientEventsSuite) TestAnEventToTheEventsURLAPutAnsweredReachesOnlyThatApp() {
+	s.servePublicURL()
+	// The app SetupTest made already has a Slack app, so the test starts with apps that have none.
+	s.useApp(s.data.createApp())
+	app, mineSecret := slackAppID(), s.secret()
+	var mine, theirs ConnectorOAuthClient
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("slack_bot"), slackApp(app, mineSecret), &mine))
+	mineTarget := s.everyEvent("slack_bot")
+	s.useApp(s.data.createApp())
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("slack_bot"), slackApp(app, s.secret()), &theirs))
+	theirsTarget := s.everyEvent("slack_bot")
+	body := s.slackReaction(app)
+
+	status, _, _ := s.post(strings.TrimPrefix(mine.EventsURL, s.server.URL), s.signedWith(body, time.Now(), mineSecret))
+
+	s.Equal(http.StatusOK, status)
+	s.NotEqual(mine.EventsURL, theirs.EventsURL)
+	s.Equal(body, s.forwardedTo(mineTarget, 1)[0].body)
+	s.Never(func() bool { return len(theirsTarget.requests()) > 0 }, dropped, 20*time.Millisecond)
+}
+
+// A record put with only its provider app has an events URL, which takes no event until the
+// signing secret is put.
+func (s *OAuthClientEventsSuite) TestTheEventsURLOfARecordPutWithoutASigningSecretIsRefusedAsUnsigned() {
+	s.servePublicURL()
+	var saved ConnectorOAuthClient
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: "line-" + s.utils.uuid()}, &saved))
+
+	s.refusedAsUnsigned(strings.TrimPrefix(saved.EventsURL, s.server.URL+providerAppEventsPath))
 }
 
 func (s *OAuthClientEventsSuite) TestAnEventSignedWithAnotherRecordsSecretIsRefusedOnThisRecordsURL() {
