@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -203,6 +204,51 @@ func (s *OAuthClientsSuite) TestTwoAppsSaveTheSameProviderAppEachWithItsOwnEvent
 		s.Equal(saved.customer, record.CustomerID)
 		s.Equal(saved.signing, secret)
 	}
+}
+
+// The answers of a put naming a provider app id that another app's record saved before events
+// ids holds are the answers for an id nobody uses.
+func (s *OAuthClientsSuite) TestAProviderAppIDARecordSavedBeforeEventsIDsHoldsAnswersAsAnUnusedOne() {
+	s.servePublicURL()
+	held := s.slackAppID()
+	s.savedBeforeEventsIDs("slack_bot", "theirs", held, "their-signing")
+	heldLinq := "line-" + s.utils.uuid()
+	s.savedBeforeEventsIDs("linq", "", heldLinq, "whsec_theirs")
+	holder := s.customerID()
+
+	slackSteps := []ConnectorOAuthClientRequest{slackApp("", "s1"), slackApp("", ""), slackApp("", "s2")}
+	linqSteps := []ConnectorOAuthClientRequest{{}, {SigningSecret: "whsec_a"}, {}, {SigningSecret: "whsec_b"}}
+	for _, scenario := range []struct {
+		name, connector string
+		setup           func()
+		steps           []ConnectorOAuthClientRequest
+		held            string
+	}{
+		{"new slack record", "slack_bot", nil, slackSteps, held},
+		{"legacy client-only record", "slack_bot", func() { s.savedBeforeEventsIDs("slack_bot", "mine", "", "") }, slackSteps, held},
+		{"legacy record with another app", "slack_bot", func() { s.savedBeforeEventsIDs("slack_bot", "mine", s.slackAppID(), "mine-signing") }, slackSteps, held},
+		{"new linq record", "linq", nil, linqSteps, heldLinq},
+		{"legacy linq record with another id", "linq", func() { s.savedBeforeEventsIDs("linq", "", "line-"+s.utils.uuid(), "whsec_mine") }, linqSteps, heldLinq},
+	} {
+		used := s.answersOfPuts(scenario.connector, scenario.setup, scenario.steps, scenario.held)
+		var unused string
+		if scenario.connector == "linq" {
+			unused = "line-" + s.utils.uuid()
+		} else {
+			unused = s.slackAppID()
+		}
+		fresh := s.answersOfPuts(scenario.connector, scenario.setup, scenario.steps, unused)
+		s.Equal(fresh, used, scenario.name)
+	}
+	// The holder still gets its own events on its legacy URL, with its own secret.
+	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", held)
+	s.Require().NoError(err)
+	s.Equal(holder, record.CustomerID)
+	s.Equal("their-signing", secret)
+	record, secret, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", heldLinq)
+	s.Require().NoError(err)
+	s.Equal(holder, record.CustomerID)
+	s.Equal("whsec_theirs", secret)
 }
 
 // A put replaces the record whole: put again without the signing secret, the app takes no
@@ -1219,6 +1265,46 @@ func (s *OAuthClientsSuite) providerApp(connector string, registration core.Clie
 	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
 	return *record
+}
+
+// savedBeforeEventsIDs writes a record of the current app as it was saved before events ids: with
+// no events id, as the store takes a put that names none.
+func (s *OAuthClientsSuite) savedBeforeEventsIDs(connector, clientID, providerApp, signing string) {
+	record := &store.ConnectorOAuthClient{CustomerID: s.customerID(), ConnectorID: connector,
+		Registration: core.ClientCustomer, ClientID: clientID, ProviderAppID: providerApp}
+	if signing != "" {
+		var err error
+		record.SigningSecretSealed, err = s.sealer.SealWithAAD(signing, providerAppAAD(record.CustomerID, connector, providerApp))
+		s.Require().NoError(err)
+		record.SigningKEKVersion = s.sealer.CurrentVersion()
+	}
+	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
+	s.Require().NoError(err)
+}
+
+var maskedAnswerParts = regexp.MustCompile(`"(created_at|updated_at|duration)":"[^"]*"|/[A-Z2-7]{26}"|"provider_app_id":"[^"]*"|"connector_id":"[^"]*"|app_[0-9a-f-]+|line-[0-9a-f-]+|A[0-9A-F]{32}`)
+
+// answersOfPuts runs the steps as a new app, after a setup of that app's own record, each with the
+// provider app id id. It returns the answer to each step and to the GET after it, with the ids masked.
+func (s *OAuthClientsSuite) answersOfPuts(connector string, setup func(), steps []ConnectorOAuthClientRequest, id string) []string {
+	s.useApp(s.data.createApp())
+	if setup != nil {
+		setup()
+	}
+	var answers []string
+	for _, step := range steps {
+		step.ProviderAppID = id
+		status, body := s.serverClient.call(http.MethodPut, oauthClientPath(connector), step)
+		var got ConnectorOAuthClient
+		_ = json.Unmarshal(body, &got)
+		if got.EventsURL != "" {
+			s.False(strings.HasSuffix(got.EventsURL, "/"+id), "events_url ends in the provider app id: %s", got.EventsURL)
+		}
+		answers = append(answers, http.StatusText(status)+" "+maskedAnswerParts.ReplaceAllString(string(body), "X"))
+		status, body = s.serverClient.call(http.MethodGet, oauthClientPath(connector), nil)
+		answers = append(answers, "GET "+http.StatusText(status)+" "+maskedAnswerParts.ReplaceAllString(string(body), "X"))
+	}
+	return answers
 }
 
 // put is the app's backend putting its own client for connector.
