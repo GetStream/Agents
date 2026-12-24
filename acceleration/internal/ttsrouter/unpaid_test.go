@@ -510,6 +510,23 @@ func (s *TTSRouterSuite) TestAnEmptyWholeSentenceOfAChargedIDIsReportedAsMissing
 	s.EqualValues(1, voice.missingUsage()-before)
 }
 
+// The barge-in ends the empty utterance, so "bye" is a sentence of its own that waits behind it.
+func (s *TTSRouterSuite) TestAnEmptyUtteranceOfAChargedIDIsReportedAsMissingUsageWhileAnotherTextWaits() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.say("u1", "")
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "bye")
+	voice.ends(provider, tts.SynthesisComplete{Interrupted: true})
+	voice.hears(provider, 3)
+
+	s.Equal([]string{"u1 5", "u1 0", "u1 3"}, voice.charges())
+	s.EqualValues(1, voice.missingUsage()-before)
+}
+
 func (s *TTSRouterSuite) TestASentenceWithTextUnderAChargedIDIsNotMarkedAsMeasuredByTheRouter() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
