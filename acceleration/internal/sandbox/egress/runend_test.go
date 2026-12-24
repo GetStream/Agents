@@ -511,3 +511,18 @@ func (s *ProxySuite) TestAStreamedBodyWhoseGrantsCannotBeReadAtItsEndIsNotSentWh
 	s.Contains(s.logs.String(), logGrantsUnread)
 	s.Equal(tokens+1, s.requestCount("github.test", http.MethodPost, "token", "5xx"))
 }
+
+// TestASQLRequestWhoseRunEndsWhileItsTokenIsResolvedSendsNoDryRun: the read after the token comes before the dry run,
+// which carries the token too, so BigQuery gets nothing.
+func (s *ProxySuite) TestASQLRequestWhoseRunEndsWhileItsTokenIsResolvedSendsNoDryRun() {
+	fake, _, requests := s.readsWithABody()
+	s.mu.Lock()
+	s.resolving = func() { s.NoError(s.store.Delete(s.ctx, s.credential)) }
+	s.mu.Unlock()
+
+	response, answer := s.sendWithAGap(requests[1], func() {})
+
+	s.Equal(http.StatusForbidden, response.StatusCode)
+	s.Equal(grantEnded+"\n", answer)
+	s.Empty(fake.requests())
+}

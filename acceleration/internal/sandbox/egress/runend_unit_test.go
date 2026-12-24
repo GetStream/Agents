@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -104,4 +105,20 @@ func (s *EndGateSuite) TestAFailedGateKeepsFailing() {
 
 	s.ErrorAs(err, &storeError{})
 	s.Equal(1, checks)
+}
+
+// TestALastReadThatBringsEOFIsHeldBack: a reader can return a body's last bytes together with EOF (net/http's body of a
+// declared length does). The gate fails that read, with or without a declared length, so none of its bytes go on.
+func (s *EndGateSuite) TestALastReadThatBringsEOFIsHeldBack() {
+	for _, length := range []int64{10, -1} {
+		checks := 0
+		body := &endGate{ReadCloser: io.NopCloser(iotest.DataErrReader(strings.NewReader("0123456789"))), left: length,
+			check: func() error { checks++; return errEndedFirst }}
+
+		got, err := io.ReadAll(io.LimitReader(body, 10))
+
+		s.ErrorIs(err, errEndedFirst, length)
+		s.Empty(got, length)
+		s.Equal(1, checks, length)
+	}
 }

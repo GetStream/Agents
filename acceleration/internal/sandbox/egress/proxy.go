@@ -596,9 +596,9 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			return
 		}
 		// The connection can take a while to give the token, such as when it refreshes it, so the grants are read again
-		// once it has. A SQL request reads them again after its dry run, which comes later still. A cancelled request
-		// skips the read, as after the body.
-		if query == nil && r.Context().Err() == nil {
+		// once it has, before a SQL request's dry run carries it too. A cancelled request skips the read, as after the
+		// body.
+		if r.Context().Err() == nil {
 			if _, ok := p.stillGranted(w, r, t, host); !ok {
 				return
 			}
