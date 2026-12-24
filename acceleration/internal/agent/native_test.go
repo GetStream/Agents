@@ -2243,6 +2243,33 @@ func (s *AgentSuite) TestANativeChunkOfATurnAbandonedWithNoRecordedCutCountsUpTo
 	})
 }
 
+// Audio for a reply the agent has no record of (no replyStarted) still reaches the edge, and it
+// adds nothing to history. The publish runs on its own goroutine so that a panic in it ends the
+// test at its deadline instead of hanging on the lock the panic leaves held.
+func (s *AgentSuite) TestANativeChunkOfAReplyTheAgentHasNoRecordOfIsPublishedAndLeavesNoHistory() {
+	edge := newLoopbackEdge()
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	a.ctx, a.cancel = context.WithCancel(s.ctx)
+
+	published := make(chan any, 1)
+	go func() {
+		defer func() { published <- recover() }()
+		a.replyAudio(replySilence(20 * time.Millisecond))
+	}()
+	select {
+	case panicked := <-published:
+		s.Require().Nil(panicked, "audio for an unknown reply must not panic")
+	case <-time.After(5 * time.Second):
+		s.Require().Fail("the chunk was not published within the deadline")
+	}
+	defer a.Close()
+
+	s.Require().Len(edge.heard(), 1)
+	s.InDelta(20, edge.heard()[0].DurationMs(), 0.5)
+	s.Empty(a.History())
+}
+
 // startLateNativeReply starts a reply of twelve words on edge, whose first second of audio the
 // track plays in full. The model's next audio is three seconds late, so the track runs dry.
 func startLateNativeReply(t *testing.T, edge Edge) (*Agent, string) {
