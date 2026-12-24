@@ -613,6 +613,7 @@ func (s *TTSRouterSuite) TestUnpaidTextsAreNotReservedWhileTheVoiceCloses() {
 		voice.say("u2", "more")
 		provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u2", Characters: 4, Failure: broken()})
 		voice.heard()
+		synctest.Wait()
 		voice.closing()
 		s.Empty(voice.amounts())
 		time.Sleep(30 * time.Minute)
