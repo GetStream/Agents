@@ -208,6 +208,9 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -224,6 +227,11 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if message, ok, err := s.sensitiveBindingsComplaint(ctx, customerID, config); err != nil {
 		return nil, err
 	} else if !ok {
+		return nil, invalidRequest(message)
+	}
+	if message, refused, _, err := s.routerConfigTargets(ctx, customerID, config, testCopy); err != nil {
+		return nil, err
+	} else if refused {
 		return nil, invalidRequest(message)
 	}
 	if failure := s.voiceModelComplaint(config, store.AgentConfig{}); failure != nil {
@@ -409,6 +417,9 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
 		return nil, failure
 	}
+	if failure, refused := builtInToolRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -430,6 +441,11 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if message, ok, err := s.sensitiveBindingsComplaint(ctx, customerID, config); err != nil {
 		return nil, err
 	} else if !ok {
+		return nil, invalidRequest(message)
+	}
+	if message, refused, _, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+		return nil, err
+	} else if refused {
 		return nil, invalidRequest(message)
 	}
 	if failure := s.voiceModelComplaint(config, existing); failure != nil {

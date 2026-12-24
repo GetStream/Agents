@@ -387,6 +387,8 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			}
 			unchanged.Warnings = append(unchanged.Warnings, bindings...)
 			unchanged.Warnings = append(unchanged.Warnings, tagsWarning(existing.Tags)...)
+			unchanged.Warnings = append(unchanged.Warnings, builtInToolWarnings(existing.ToolGroups)...)
+			unchanged.Warnings = append(unchanged.Warnings, durationWarnings(existing.Limits)...)
 			return &syncAgentResponse{Body: unchanged}, nil
 		}
 	}
@@ -471,6 +473,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, failure
 	}
 	warnings = append(warnings, approvalTitleWarnings(config.ToolGroups)...)
+	if failure, refused := builtInToolRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
+	warnings = append(warnings, builtInToolWarnings(config.ToolGroups)...)
+	warnings = append(warnings, durationWarnings(config.Limits)...)
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -483,6 +490,13 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
+	}
+	if message, refused, stale, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, invalidRequest(message)
+	} else {
+		warnings = append(warnings, stale...)
 	}
 	if failure := s.voiceModelComplaint(config, existing); failure != nil {
 		return nil, failure
