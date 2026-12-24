@@ -420,6 +420,25 @@ func (s *ConnectorProviderAppsSuite) TestAFailedRequestURLUpdateLeavesTheAppWith
 	s.Equal(events, s.eventsIDOf("slack_bot"), "the retry keeps the events id")
 }
 
+// A connector without a channel reads no events, so the app the router creates for it gets no
+// request URL. Defect caught: a request URL set for a connector whose events no route reads.
+func (s *ConnectorProviderAppsSuite) TestAnAppForAConnectorWithoutAChannelGetsNoRequestURL() {
+	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	file := strings.Replace(withoutOwners(s.T(), s.slackBotYAML()), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
+	manifest, err := core.ParseManifest([]byte(file))
+	s.Require().NoError(err)
+	manifest.Channel = nil
+	_, err = s.store.ConnectorDefinitions.Revise(s.T().Context(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	var created ConnectorProviderApp
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, providerAppPath(id), s.withToken("Acme"), &created))
+
+	var applied slackapps.Manifest
+	s.Require().NoError(json.Unmarshal(s.slackApp(created.ProviderAppID).Manifest, &applied))
+	s.Nil(applied.Settings.EventSubscriptions)
+}
+
 func (s *ConnectorProviderAppsSuite) TestTwoFirstPutsAtOnceCreateOneApp() {
 	// Each PUT rotates the token it sent first, slowly, so without the lock both would find
 	// no app and create one.
