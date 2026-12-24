@@ -73,6 +73,19 @@ func TestAGeminiAccountOutOfCreditIsAQuotaFailureNotARateLimit(t *testing.T) {
 	require.Equal(t, ReasonQuota, FailureReason(err))
 }
 
+// The Gemini speech adapters end a refused dial with its status in brackets.
+func TestAGeminiDialRefusedForCreditIsAQuotaFailure(t *testing.T) {
+	err := &ProviderFailure{Err: errors.New("gemini: dial: websocket: bad handshake (http 402)")}
+
+	require.Equal(t, ReasonQuota, FailureReason(err))
+}
+
+// A provider's own code that begins with a status's digits is no status.
+func TestALongerCodeInABodyIsNoStatus(t *testing.T) {
+	require.Empty(t, FailureReason(errors.New(`provider: {"error":{"code":5001,"message":"unknown model"}}`)))
+	require.Equal(t, ReasonUnavailable, FailureReason(errors.New(`provider: {"error":{"code":500,"message":"internal"}}`)))
+}
+
 // Gemini says "Quota exceeded" of a per-minute limit, which passes on its own.
 func TestAPerMinuteQuotaIsARateLimitNotAQuotaFailure(t *testing.T) {
 	err := &ProviderFailure{Err: errors.New(`gemini: http 429: {"error":{"code":429,"message":"Quota exceeded for quota metric 'Generate Content API requests per minute'","status":"RESOURCE_EXHAUSTED"}}`), Transient: true}

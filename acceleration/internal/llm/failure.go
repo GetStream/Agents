@@ -92,9 +92,23 @@ func hasAny(said string, markers []string) bool {
 }
 
 // hasStatus reports whether said holds an HTTP status as the providers write it: the number and
-// its text as the SDKs do ("429 too many requests"), "http 429:" as the Gemini adapters do, or a
-// JSON body's "code":429. A bare number in a message is not taken for one.
+// its text as the SDKs do ("429 too many requests"), "http 429:" or "(http 429)" as the Gemini
+// adapters do, or a JSON body's "code":429 with no digit after it. A bare number in a message is
+// not taken for one.
 func hasStatus(said string, status int) bool {
-	return strings.Contains(said, strings.ToLower(fmt.Sprintf("%d %s", status, http.StatusText(status)))) ||
-		strings.Contains(said, fmt.Sprintf("http %d:", status)) || strings.Contains(said, fmt.Sprintf(`"code":%d`, status))
+	if strings.Contains(said, strings.ToLower(fmt.Sprintf("%d %s", status, http.StatusText(status)))) ||
+		strings.Contains(said, fmt.Sprintf("http %d:", status)) || strings.Contains(said, fmt.Sprintf("(http %d)", status)) {
+		return true
+	}
+	code := fmt.Sprintf(`"code":%d`, status)
+	for rest := said; ; {
+		at := strings.Index(rest, code)
+		if at < 0 {
+			return false
+		}
+		rest = rest[at+len(code):]
+		if rest == "" || rest[0] < '0' || rest[0] > '9' {
+			return true
+		}
+	}
 }
