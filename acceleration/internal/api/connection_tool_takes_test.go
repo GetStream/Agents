@@ -143,15 +143,17 @@ func (s *ConnectionToolsSuite) TestAnEditToInstructionsOfTheCapIsRecordedWithIts
 	s.Equal(map[string]any{"description": datesAreUTC, "schema_digest": core.InstructionsDigest(datesAreUTC)}, tools[0]["previous"])
 }
 
-// TestAnEditToInstructionsOverTheCapIsRecordedWithoutText: 65537 bytes leave the text out of the audit
-// row, the old text with it, and the row keeps the name and both digests.
-func (s *ConnectionToolsSuite) TestAnEditToInstructionsOverTheCapIsRecordedWithoutText() {
-	long := strings.Repeat("a", 65537)
+// TestAnEditToInstructionsOverTheCapIsRecordedInPart: 65537 bytes keep their first and last 32 KiB
+// in the audit row with a marker of the one byte left out, and the old text stays whole.
+func (s *ConnectionToolsSuite) TestAnEditToInstructionsOverTheCapIsRecordedInPart() {
+	long := strings.Repeat("a", 32768) + "b" + strings.Repeat("c", 32768)
 
 	tools := s.takenInstructions(long)
 
-	s.Equal([]map[string]any{{"name": core.InstructionsPin, "schema_digest": core.InstructionsDigest(long),
-		"previous_schema_digest": core.InstructionsDigest(datesAreUTC)}}, tools)
+	s.Equal(map[string]any{"description": strings.Repeat("a", 32768) + "\n[1 bytes left out]\n" + strings.Repeat("c", 32768),
+		"schema_digest": core.InstructionsDigest(long)}, tools[0]["taken"])
+	s.Equal(map[string]any{"description": datesAreUTC, "schema_digest": core.InstructionsDigest(datesAreUTC)}, tools[0]["previous"])
+	s.Equal(core.InstructionsDigest(datesAreUTC), tools[0]["previous_schema_digest"])
 }
 
 // takenInstructions pins a connection at the instructions datesAreUTC, has it take the edit to text,

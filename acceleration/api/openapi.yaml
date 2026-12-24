@@ -1559,7 +1559,7 @@ components:
           type: string
         previous:
           $ref: '#/components/schemas/ConnectionToolVersion'
-          description: 'For tool_edit_taken, the tool as it was pinned before the edit. It is absent if the router did not keep the old text of the tool. It is also absent if the description and the input schema of the old or the new version together are longer than 64 KiB: then the record keeps the digests and no text. For (instructions), description is the text of the instructions.'
+          description: 'For tool_edit_taken, the tool as it was pinned before the edit. It is absent if the router did not keep the old text of the tool. A long version is kept in part: if its description and input schema together are longer than 64 KiB, description has the first 32 KiB and the last 32 KiB of that text with a marker of the bytes left out between them, and input_schema is absent. For (instructions), description is the text of the instructions.'
         previous_schema_digest:
           description: The digest at which the tool was pinned before. It is absent if the tool had no pin for the current grant of the connection.
           type: string
@@ -1568,7 +1568,7 @@ components:
           type: string
         taken:
           $ref: '#/components/schemas/ConnectionToolVersion'
-          description: 'For tool_edit_taken, the tool as the provider listed it. The router pinned this version. It is absent if the description and the input schema of the old or the new version together are longer than 64 KiB: then the record keeps the digests and no text. For (instructions), description is the text of the instructions.'
+          description: 'For tool_edit_taken, the tool as the provider listed it. The router pinned this version. A long version is kept in part: if its description and input schema together are longer than 64 KiB, description has the first 32 KiB and the last 32 KiB of that text with a marker of the bytes left out between them, and input_schema is absent. For (instructions), description is the text of the instructions.'
       required:
         - name
         - schema_digest
@@ -3847,7 +3847,7 @@ components:
         - created_at
       type: object
     ConnectorAuditAction:
-      description: 'The action of a connector audit event. With grant_created, a consent or a save of credentials gave the connection a grant. With grant_refreshed, the router renewed the credential. With grant_revoked, the grant ended: the provider refused or revoked it, or the connection was deleted. With token_export, your backend exported the access credential. With proxy_call, a direct call went to the provider through the connection. With tool_reapproved, your backend approved tools with their current schemas (approveConnectionTools). The tools field has these tools. With tool_edit_taken, a validate or a session pinned the changed tools of a custom connector at their new schema without an approval. The tools field has these tools, with their text before and after the edit. A tool whose text is longer than 64 KiB has its digests only.'
+      description: 'The action of a connector audit event. With grant_created, a consent or a save of credentials gave the connection a grant. With grant_refreshed, the router renewed the credential. With grant_revoked, the grant ended: the provider refused or revoked it, or the connection was deleted. With token_export, your backend exported the access credential. With proxy_call, a direct call went to the provider through the connection. With tool_reapproved, your backend approved tools with their current schemas (approveConnectionTools). The tools field has these tools. With tool_edit_taken, a validate or a session pinned the changed tools of a custom connector at their new schema without an approval. The tools field has these tools, with their text before and after the edit. A long version of a tool is kept in part.'
       enum:
         - grant_created
         - grant_refreshed

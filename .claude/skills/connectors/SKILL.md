@@ -84,7 +84,8 @@ that the MCP server changed, or a tool that a new revision of your `http` connec
 validate or session uses a changed tool or changed instructions, unless an agent config sets the
 tool's `schema_digest`. The connector audit
 (`GET /v1/agents/connector-audit`) records each change as `tool_edit_taken`, with the text before
-and after. The app's backend sets it. For a user's connection, the backend must act for that
+and after. A version longer than 64 KiB is kept in part: its first 32 KiB, a marker of the bytes
+left out, and its last 32 KiB. The app's backend sets it. For a user's connection, the backend must act for that
 user. A connection of a built-in connector gets a 400. Turn it on only for a server that you
 control: a server that someone else controls, or that is hacked, can then give your agents new
 instructions or parameters, and nobody checks them first. A tool marked `read_only` or in
