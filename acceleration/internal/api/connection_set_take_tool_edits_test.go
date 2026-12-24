@@ -16,10 +16,15 @@ func takeToolEditsPath(id string) string {
 	return "/v1/agents/connections/" + id + "/take-tool-edits"
 }
 
+// takeToolEditsBody is the request body that sets the setting to take.
+func takeToolEditsBody(take bool) map[string]any {
+	return map[string]any{"take_tool_edits": take}
+}
+
 // setTakeToolEdits turns the setting of id on or off as the app's backend, and returns the answer.
 func (s *ConnectionToolsSuite) setTakeToolEdits(as *testClient, id string, take bool) Connection {
 	var answer Connection
-	s.Require().Equal(http.StatusOK, as.do(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": take}, &answer))
+	s.Require().Equal(http.StatusOK, as.do(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(take), &answer))
 	return answer
 }
 
@@ -34,7 +39,7 @@ func (s *ConnectionToolsSuite) TestOnlyTheAppsBackendMaySetTakeToolEdits() {
 	id := s.connection(bearer.Name)
 
 	s.assertPosture(serverOnly, func(as *testClient) int {
-		return as.do(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true}, nil)
+		return as.do(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true), nil)
 	})
 }
 
@@ -42,7 +47,7 @@ func (s *ConnectionToolsSuite) TestAnotherAppIsToldTheConnectionDoesNotExistWhen
 	id := s.connection(bearer.Name)
 
 	s.assertHiddenFromOtherApps(func(as *testClient) int {
-		return as.do(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true}, nil)
+		return as.do(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true), nil)
 	})
 	s.False(s.storedTakeToolEdits(id))
 }
@@ -99,7 +104,7 @@ func (s *ConnectionToolsSuite) TestAUsersConnectionSetsTakeToolEditsOnlyFromTheB
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(owner).do(http.MethodPost, "/v1/agents/connections",
 		userOwned(s.connector(bearer.Name, ""), owner), &created))
-	sent := map[string]any{"take_tool_edits": true}
+	sent := takeToolEditsBody(true)
 
 	s.Equal(http.StatusNotFound, s.serverClient.actingFor(other).do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
@@ -120,7 +125,7 @@ func (s *ConnectionToolsSuite) TestABuiltInConnectionRefusesTakeToolEdits() {
 	id := s.connectionTo(connector)
 
 	for _, take := range []bool{true, false} {
-		status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": take})
+		status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(take))
 
 		s.Equal(http.StatusBadRequest, status, string(body))
 		var answered ErrorResponse
@@ -137,7 +142,7 @@ func (s *ConnectionToolsSuite) TestABuiltInConnectionRefusesTakeToolEdits() {
 func (s *ConnectionToolsSuite) TestTakeToolEditsOfAnUnknownConnectionIsNotFound() {
 	id := s.utils.uuid()
 
-	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
 
 	s.Equal(http.StatusNotFound, status, string(body))
 	var answered ErrorResponse
@@ -195,7 +200,7 @@ func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringASetOfTakeToolEditsIs
 	s.store.GlobalDB().AddQueryHook(hook)
 	s.T().Cleanup(func() { hook.step.Store(nil) })
 
-	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
 
 	s.Equal(http.StatusNotFound, status, string(body))
 	var answered ErrorResponse
@@ -212,7 +217,7 @@ func (s *ConnectionToolsSuite) TestAStoreFailureOnASetOfTakeToolEditsIsAServerEr
 	id := s.connection(bearer.Name)
 	s.failQueries("updated_at = CASE WHEN cc.take_tool_edits")
 
-	response := s.serverClient.raw(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	response := s.serverClient.raw(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
 	body, err := io.ReadAll(response.Body)
 	s.Require().NoError(err)
 
@@ -231,7 +236,7 @@ func (s *ConnectionToolsSuite) TestTheAccessLineOfASetOfTakeToolEditsNamesTheCon
 	connector := s.connector(bearer.Name, "")
 	id := s.connectionTo(connector)
 
-	response := s.serverClient.raw(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	response := s.serverClient.raw(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
 
 	s.Require().Equal(http.StatusOK, response.StatusCode)
 	requestID := response.Header.Get(RequestIDHeader)
@@ -246,7 +251,7 @@ func (s *ConnectionToolsSuite) TestAStoreFailureOnTheReadOfASetOfTakeToolEditsIs
 	id := s.connection(bearer.Name)
 	s.failQueries(`"connector_connections" AS "cc" WHERE (customer_id =`)
 
-	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
 
 	s.Equal(http.StatusInternalServerError, status, string(body))
 	s.Contains(string(body), `"code":"internal_error"`)
