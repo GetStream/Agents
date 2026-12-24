@@ -292,8 +292,8 @@ func (s *OAuthClientsSuite) TestAConnectorWithoutOAuth2CodeRefusesEachFieldOfACl
 	}
 }
 
-// A put of the provider app alone over a record that holds its signing secret is refused, as
-// KA-215 made it: the secret would be erased and the events of the app would answer 404.
+// A put of the provider app alone over a record that holds its signing secret is refused, since it
+// would erase the secret and the events of the app would answer 401.
 func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheStoredOne() {
 	s.servePublicURL()
 	app, signing := "line-"+s.utils.uuid(), "whsec_"+s.utils.uuid()
@@ -338,8 +338,8 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWhoseRefusalCannotBeReadIsAFailur
 	s.Equal("internal_error", failure.Code)
 }
 
-// The refusal is for a record that holds a signing secret, so a record without one takes the put,
-// and the rotation of the secret with the secret sent is not refused.
+// Only a record that holds a signing secret refuses the put. A record without one takes it, and a
+// put that sends the new secret rotates it.
 func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretIsTakenWhenNoneIsStored() {
 	app := "line-" + s.utils.uuid()
 	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app})
@@ -357,9 +357,9 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretIsTakenWhe
 	s.Equal("whsec_2", secret)
 }
 
-// The refusal covers a put of the provider app alone only. A put that sends a client keeps the
-// behaviour it had: slack_bot takes the client and its app without the signing secret, and the
-// stored secret goes.
+// Only a put of the provider app alone is refused. A put that sends a client behaves as before:
+// slack_bot takes the client and its app without the signing secret, and the stored secret is
+// erased.
 func (s *OAuthClientsSuite) TestAClientPutWithoutTheSigningSecretStillReplacesIt() {
 	app := s.slackAppID()
 	s.put("slack_bot", slackApp(app, "old-signing"))
@@ -371,8 +371,9 @@ func (s *OAuthClientsSuite) TestAClientPutWithoutTheSigningSecretStillReplacesIt
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
-// A put with the signing secret and a put without race for a record that has none yet. Either
-// order leaves the secret, and the put without it answers 200 or 400, never 200 after the secret.
+// A put with the signing secret and a put without it run at the same time on a record that has no
+// secret. Either order leaves the secret stored. The put without it answers 200 if it ran first and
+// 400 if the secret was already saved.
 func (s *OAuthClientsSuite) TestAProviderAppPutWithAndWithoutItsSigningSecretNeverEraseTheSecret() {
 	app := "line-" + s.utils.uuid()
 	for round := range 8 {
@@ -1313,10 +1314,21 @@ func (s *RouterSuite) servePublicURL() {
 	s.router.publicURL = s.server.URL
 }
 
-// eventsURL is the events URL the test's router answers for a record of connector whose URL
-// ends in last.
+// eventsRoute is the part of an events URL after the provider app path, for a record of connector
+// whose URL ends in last. Every events URL and path the tests use is built from it.
+func eventsRoute(connector, last string) string {
+	return connector + "/" + last
+}
+
+// eventsPath is the path of the events URL of a record of connector whose URL ends in last.
+func eventsPath(connector, last string) string {
+	return providerAppEventsPath + eventsRoute(connector, last)
+}
+
+// eventsURL is the events URL the test's router answers for a record of connector. The URL ends in
+// last.
 func (s *RouterSuite) eventsURL(connector, last string) string {
-	return s.server.URL + providerAppEventsPath + connector + "/" + last
+	return s.server.URL + eventsPath(connector, last)
 }
 
 // eventsIDOf is the events id the test's app's record for the connector holds, the last segment
@@ -1412,7 +1424,7 @@ func (s *OAuthClientsOffSuite) TestATelnyxAccountAndItsEventsAnswerAsOnBase() {
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "telnyx")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"telnyx/"+app,
+	request, err := http.NewRequest(http.MethodPost, s.eventsURL("telnyx", app),
 		strings.NewReader(`{"data":{"event_type":"message.received"}}`))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
@@ -1443,7 +1455,7 @@ func (s *OAuthClientsOffSuite) TestAWhatsAppAppItsEventsAndItsHandshakeAnswerAsO
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "whatsapp")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 
-	route := s.server.URL + providerAppEventsPath + "whatsapp/" + app
+	route := s.eventsURL("whatsapp", app)
 	answer := func(method, target string, payload io.Reader) (*http.Response, string) {
 		request, err := http.NewRequest(method, target, payload)
 		s.Require().NoError(err)
@@ -1483,7 +1495,7 @@ func (s *OAuthClientsOffSuite) TestAStoredWhatsAppAppIsStillAnsweredAsOnBaseByTh
 
 	s.Require().NoError(err)
 
-	response, err := http.Get(s.server.URL + providerAppEventsPath + "whatsapp/" + app + "?hub.mode=subscribe&hub.verify_token=" + app + "&hub.challenge=987")
+	response, err := http.Get(s.eventsURL("whatsapp", app) + "?hub.mode=subscribe&hub.verify_token=" + app + "&hub.challenge=987")
 	s.Require().NoError(err)
 	defer response.Body.Close()
 	read, err := io.ReadAll(response.Body)
@@ -1502,7 +1514,7 @@ func (s *OAuthClientsOffSuite) TestARecordsOwnEventsURLAnswersAsTheProviderAppUR
 	}
 	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
-	route := s.server.URL + providerAppEventsPath + "whatsapp/" + record.EventsID
+	route := s.eventsURL("whatsapp", record.EventsID)
 	answer := func(method, target string) (int, string) {
 		request, err := http.NewRequest(method, target, strings.NewReader(`{"object":"whatsapp_business_account","entry":[]}`))
 		s.Require().NoError(err)

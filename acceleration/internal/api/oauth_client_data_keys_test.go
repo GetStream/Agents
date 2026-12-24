@@ -123,7 +123,7 @@ func (s *OAuthClientDataKeysSuite) TestTheEventsRoutesOpenASigningSecretUnderThe
 
 	whatsappRecord, err := s.db.ConnectorOAuthClients.Get(s.T().Context(), s.app, "whatsapp")
 	s.Require().NoError(err)
-	handshake := httptest.NewRequest(http.MethodGet, providerAppEventsPath+"whatsapp/"+whatsappRecord.EventsID+
+	handshake := httptest.NewRequest(http.MethodGet, eventsPath("whatsapp", whatsappRecord.EventsID)+
 		"?hub.mode=subscribe&hub.verify_token="+whatsappApp+"&hub.challenge=1158201444", nil)
 	answer = httptest.NewRecorder()
 	server.Handler().ServeHTTP(answer, handshake)
@@ -174,7 +174,7 @@ func (s *OAuthClientDataKeysSuite) TestAnUnsignedEventMovesNothingAndAVerifiedOn
 	wraps := s.kms.Wraps()
 
 	s.Equal(http.StatusUnauthorized, s.postEvent(server, events, []byte("not-the-secret")).Code)
-	handshake := httptest.NewRequest(http.MethodGet, providerAppEventsPath+"slack_bot/"+events, nil)
+	handshake := httptest.NewRequest(http.MethodGet, eventsPath("slack_bot", events), nil)
 	server.Handler().ServeHTTP(httptest.NewRecorder(), handshake)
 
 	s.Equal(before, s.row())
@@ -538,7 +538,7 @@ func (s *OAuthClientDataKeysSuite) postEvent(server *Server, events string, key 
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("v0:" + timestamp + ":" + body))
-	event := httptest.NewRequest(http.MethodPost, providerAppEventsPath+"slack_bot/"+events, strings.NewReader(body))
+	event := httptest.NewRequest(http.MethodPost, eventsPath("slack_bot", events), strings.NewReader(body))
 	event.Header.Set("Content-Type", "application/json")
 	event.Header.Set("X-Slack-Request-Timestamp", timestamp)
 	event.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))

@@ -55,15 +55,17 @@ type WhatsAppChannelSuite struct {
 	RouterSuite
 
 	meta *fakeMeta
-	// app is the Meta app's id, which is also its Verify Token; events the last segment of the
-	// app's events URL; secret its App Secret; token the business number's access token; unit the
-	// number's phone_number_id; and connection and config the connection and the agent that
-	// answers on it.
-	app        string
-	events     string
-	secret     string
-	token      string
-	unit       string
+	// app: the Meta app's id, which is also its Verify Token.
+	app string
+	// events: the last segment of the app's events URL.
+	events string
+	// secret: its App Secret.
+	secret string
+	// token: the business number's access token.
+	token string
+	// unit: the number's phone_number_id.
+	unit string
+	// connection, config: the connection and the agent that answers on it.
 	connection Connection
 	config     store.AgentConfig
 	// logged is what the router logged, at debug and up.
@@ -217,9 +219,9 @@ func (s *WhatsAppChannelSuite) TestMetasHandshakeIsAnsweredWithItsChallenge() {
 	s.Equal("nosniff", response.Header.Get("X-Content-Type-Options"))
 }
 
-// What a dashboard shows a person to paste at Meta, the events_url of the app's OAuth client as
-// the Callback URL and the app id as the Verify token, is answered with the challenge, on a router
-// whose ROUTER_PUBLIC_URL is the test's server.
+// This checks what a dashboard shows a person to paste at Meta: the events_url of the app's OAuth
+// client as the Callback URL, and the app id as the Verify token. The router answers with the
+// challenge. ROUTER_PUBLIC_URL is the test's server.
 func (s *WhatsAppChannelSuite) TestTheEventsURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn() {
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
@@ -1676,7 +1678,7 @@ func (s *WhatsAppChannelSuite) deliver(body []byte) int {
 func (s *WhatsAppChannelSuite) deliverSigned(body []byte, secret string) int {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"whatsapp/"+s.events, bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, s.eventsURL("whatsapp", s.events), bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
@@ -1692,7 +1694,7 @@ func (s *WhatsAppChannelSuite) deliverSigned(body []byte, secret string) int {
 func (s *WhatsAppChannelSuite) hangUp(body []byte, wait time.Duration) {
 	mac := hmac.New(sha256.New, []byte(s.secret))
 	mac.Write(body)
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"whatsapp/"+s.events, bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, s.eventsURL("whatsapp", s.events), bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
