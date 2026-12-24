@@ -235,9 +235,9 @@ func (r *ConnectorToolPins) Reapprove(ctx context.Context, connection ConnectorC
 	return r.move(ctx, connection, requestID, AuditToolReapproved, tools)
 }
 
-// TakeToolEdits pins each of tools at its SchemaDigest by the same compare-and-set as Reapprove,
-// for a validate that takes a custom connector's tool edits without an approval. Its audit row is
-// a tool_edit_taken row, which keeps each tool's Previous and the definition pinned now as Taken.
+// TakeToolEdits pins each of tools at its SchemaDigest with the same compare-and-set as Reapprove.
+// Its audit row is tool_edit_taken: each tool's Previous, and the definition pinned now as Taken.
+// A connection with take_tool_edits off gets ErrToolEditsNotTaken, and nothing is written.
 func (r *ConnectorToolPins) TakeToolEdits(ctx context.Context, connection ConnectorConnection, requestID string, tools []ApprovedTool) error {
 	return r.move(ctx, connection, requestID, AuditToolEditTaken, tools)
 }

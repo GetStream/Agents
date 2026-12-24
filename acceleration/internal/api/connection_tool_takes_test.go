@@ -25,8 +25,7 @@ import (
 // A custom connection that takes its server's tool edits runs on ConnectionToolsSuite: the fake
 // lists echo and fail, and a test turns the setting on in the row, since no operation sets it yet.
 
-// nothingChanged is the validate answer of a connection whose pins match the fake's tools, as base
-// c35a6468f answers it (TestEveryOtherValidateAnswerIsAsOnBase).
+// nothingChanged is the validate answer of a connection whose pins match the tools that the fake lists.
 var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
 
 // approveFail moves fail's pin to the digest given first, as an approve of fail does.
@@ -171,10 +170,8 @@ func (s *ConnectionToolsSuite) takenInstructions(text string) []map[string]any {
 	return tools
 }
 
-// TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase is the control. The expected bodies
-// are what base c35a6468f answers (probe: the same connections on base, 2026-12-23), with the
-// connection id and the time taken out. The built-in connection has the setting on, and a
-// built-in connection ignores it.
+// TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase is the control: with the setting
+// off, or on a built-in connection that ignores it, a validate gives the answer it gave before.
 func (s *ConnectionToolsSuite) TestWithoutTakingToolEditsOrAtABuiltInAValidateAnswersAsOnBase() {
 	custom := s.connected(bearer.Name)
 	s.pin(custom, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
@@ -368,9 +365,8 @@ func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceHasItTakenOnce() {
 	s.Equal([]string{"echo"}, auditToolNames(events[0]))
 }
 
-// TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting is the control. The expected
-// answer is what base answers for the same server (probe on base, 2026-12-23): both entries are
-// changed, and nothing is pinned.
+// TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting is the control: with the setting
+// off, a validate lists the name twice in changed_tools and pins nothing, as it did before.
 func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting() {
 	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice()))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
@@ -546,9 +542,8 @@ func (s *ConnectionToolsSuite) pinnedAt(id string) map[string]time.Time {
 	return written
 }
 
-// racedTake runs a validate while the test holds the pin row of tool. The take waits on that row
-// after it read the pins. The test then makes the change and commits it, so the change lands
-// between the take's read and its write. It returns the status and the body of the validate.
+// racedTake validates while the test holds tool's pin row, then commits the change, so it lands
+// between the take's read and its write. It returns the status and body of the validate.
 func (s *ConnectionToolsSuite) racedTake(id, tool, change string, args ...any) (int, []byte) {
 	commit := s.holdPin(id, tool)
 	done := s.startValidate(id)

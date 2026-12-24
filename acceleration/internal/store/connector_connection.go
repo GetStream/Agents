@@ -601,10 +601,8 @@ func (r *ConnectorConnections) DeleteUser(ctx context.Context, customerID, userI
 			Where("cc.id IN (?)", bun.In(ids)).Exec(ctx); err != nil {
 			return fmt.Errorf("store: delete a user's connector connections: %w", err)
 		}
-		// The audit keeps the connections' rows, which name no user, but its correlation ids
-		// lead back to one: a session id joins agent_sessions.user_id, and a request id and an
-		// attempt id are found in the access log beside the user's requests. A taken tool edit
-		// loses its text too, since a server can write the user's data into a tool description.
+		// The audit rows name no user, but their session, request and attempt ids lead back to one.
+		// A taken tool edit loses its text too, since a server can put the user's data in a tool description.
 		if _, err := tx.NewUpdate().Model((*ConnectorAuditEvent)(nil)).
 			Set("session_id = ''").
 			Set("request_id = ''").

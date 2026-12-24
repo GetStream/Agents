@@ -163,7 +163,7 @@ func approvedTools(tools []store.ApprovedTool) []ApprovedConnectionTool {
 	return shown
 }
 
-// toolVersion is definition as the API shows it, nil for nil.
+// toolVersion returns definition as the API shows it, or nil when there is none.
 func toolVersion(definition *store.PinnedDefinition) *ConnectionToolVersion {
 	if definition == nil {
 		return nil

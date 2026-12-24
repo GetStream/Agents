@@ -82,8 +82,8 @@ type ConnectorAuditEvent struct {
 	Credential *ConnectorAuditCredential `bun:"credential,type:jsonb"`
 }
 
-// Validate refuses a row the table refuses (connector_audit_action_check), one no list could tie
-// to its connection, and a row that moved pins without the tools it moved, or tools on any other.
+// Validate refuses a row that connector_audit_action_check refuses or that no list could tie to its connection.
+// It also refuses a row that has tools and is not a tool_reapproved or tool_edit_taken row, and the reverse.
 func (e *ConnectorAuditEvent) Validate() error {
 	movedPins := e.Action == AuditToolReapproved || e.Action == AuditToolEditTaken
 	return validate("connector audit event").
