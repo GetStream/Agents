@@ -1721,7 +1721,7 @@ func (a *Agent) Finish(ctx context.Context) error {
 func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	// No update is said after Finish returns, also when it returns before the agent is quiet.
+	// An update that is not said yet is cancelled whenever Finish returns, also when the agent is not quiet yet.
 	defer a.dropUpdate()
 
 	counter, counted := a.options.Edge.(PlayoutCounter)
