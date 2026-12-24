@@ -50,8 +50,8 @@ var ErrOAuthClientRegistration = errors.New("store: the connector's OAuth client
 // record's registration in client.registration, so no consent would ever use it.
 var ErrOAuthClientRegistrationNotListed = errors.New("store: the connector's client.registration does not list this registration")
 
-// ErrProviderAppTaken says another customer's record for the connector already names the
-// provider app: an app belongs to one customer, and its events URL names one tenant.
+// ErrProviderAppTaken says a put left a record without an events id while another customer's
+// record without one names the same provider app. A put that saves an events id never gets it.
 var ErrProviderAppTaken = errors.New("store: another customer's OAuth client is this provider app")
 
 // Get is the OAuth client one customer uses at one connector, registered in
@@ -153,8 +153,8 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 // ErrProviderAppTaken when another customer's record without one names its provider app.
 // client.StreamAppPK is the pin of a new record, and on return it is the pin the record has.
 // client.EventsID is saved on a new record. A record that has none takes it only when the put
-// changes its provider app. A record that has one keeps it. On return client.EventsID is the
-// id the record has.
+// changes its provider app. A record that has one keeps it, unless the put clears its provider
+// app, which clears the events id too. On return client.EventsID is the id the record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
 	return r.upsertAt(ctx, client, time.Now().UTC().Truncate(time.Microsecond))
 }
@@ -200,8 +200,10 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 			Set("secret_data_key_version = EXCLUDED.secret_data_key_version").
 			Set("provider_app_id = EXCLUDED.provider_app_id").
 			// A record without an events id takes one only when its provider app changes. Taking one
-			// at any other put would move the record off the URL set up at the provider.
-			Set("events_id = COALESCE(coc.events_id, CASE WHEN coc.provider_app_id <> EXCLUDED.provider_app_id THEN EXCLUDED.events_id END)").
+			// at any other put would move the record off the URL set up at the provider. A record with
+			// no provider app has no events URL, so it keeps no events id.
+			Set("events_id = CASE WHEN EXCLUDED.provider_app_id = '' THEN NULL "+
+				"ELSE COALESCE(coc.events_id, CASE WHEN coc.provider_app_id <> EXCLUDED.provider_app_id THEN EXCLUDED.events_id END) END").
 			Set("signing_secret_sealed = EXCLUDED.signing_secret_sealed").
 			Set("signing_kek_version = EXCLUDED.signing_kek_version").
 			Set("signing_secret_data_key_version = EXCLUDED.signing_secret_data_key_version").
@@ -383,10 +385,9 @@ func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connecto
 
 // Validate refuses a client the table refuses: a secret and its key version that do not match,
 // or a signing secret without a provider app. It also checks what the migration leaves to the
-// store: a client has a client id or a signing secret (the table also takes a row with only a
-// provider app), the registration is a known one, a managed client has a provider app, an events
-// id has a provider app, and the provider app id and the events id are each one path segment of
-// an events URL.
+// store: a client has a client id or a provider app, the registration is a known one, a managed
+// client has a provider app, an events id has a provider app, and the provider app id and the
+// events id are each one path segment of an events URL.
 func (c *ConnectorOAuthClient) Validate() error {
 	const providerAppIDField, eventsIDField = "provider_app_id", "events_id"
 	v := validate("connector oauth client").
@@ -394,8 +395,8 @@ func (c *ConnectorOAuthClient) Validate() error {
 		required("connector_id", c.ConnectorID).
 		check(slices.Contains(oauthClientRegistrations, c.Registration), "registration",
 			fmt.Sprintf("is not one of %v", oauthClientRegistrations)).
-		check(c.ClientID != "" || len(c.SigningSecretSealed) > 0, "client_id",
-			"is required unless the record is a provider app with a signing secret").
+		check(c.ClientID != "" || c.ProviderAppID != "", "client_id",
+			"is required unless the record is a provider app").
 		check((len(c.SecretSealed) == 0) == (c.KEKVersion == 0) && c.KEKVersion >= 0, "kek_version",
 			"is 1 or more for a sealed secret and 0 without one").
 		// The router created a managed app, so it has the id the provider gave it.

@@ -44,6 +44,19 @@ func providerAppEventsURLPrefix(publicURL, connectorID string) string {
 	return base + providerAppEventsPath + connectorID + "/"
 }
 
+// providerAppEventsURL is the URL a record's provider app delivers to, or empty when the record
+// has none. A record saved before events ids is still served on its provider app id.
+func providerAppEventsURL(publicURL string, manifest core.Manifest, record store.ConnectorOAuthClient) string {
+	prefix := providerAppEventsURLPrefix(publicURL, record.ConnectorID)
+	if prefix == "" || record.ProviderAppID == "" || !manifest.ReadsProviderAppEvents() {
+		return ""
+	}
+	if record.EventsID != "" {
+		return prefix + record.EventsID
+	}
+	return prefix + record.ProviderAppID
+}
+
 // maxConnectorEventBytes caps the body read before it is verified. Slack's pages name no
 // largest event (the Events API and request verification pages, opened October 6, 2026), so
 // this is the cap the router's other provider webhooks already use, channels.MaxDeliveryBytes

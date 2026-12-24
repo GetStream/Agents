@@ -488,6 +488,32 @@ func (s *StoreSuite) TestAPutOfAnotherProviderAppWithAnEventsIDMovesARecordWitho
 	s.ErrorIs(err, ErrNoConnectorOAuthClient)
 }
 
+// No record holds an events id without a provider app, so a later put of a provider app takes a
+// new one.
+func (s *StoreSuite) TestAPutThatClearsTheProviderAppClearsTheEventsID() {
+	first := rand.Text()
+	s.Require().Equal(first, s.customerClient("acme_chat", "A0FIRST", first).EventsID)
+
+	cleared := s.customerClient("acme_chat", "", "")
+
+	s.Empty(cleared.EventsID, "the put hands back the id the record has")
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
+	s.Require().NoError(err)
+	s.Empty(found.EventsID)
+	_, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", first)
+	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+	second := rand.Text()
+	s.Equal(second, s.customerClient("acme_chat", "A0FIRST", second).EventsID)
+}
+
+// customerClient puts acme-app's own client for the connector with providerAppID and eventsID,
+// either of which may be empty.
+func (s *StoreSuite) customerClient(connectorID, providerAppID, eventsID string) ConnectorOAuthClient {
+	return s.oauthClient("acme-app", connectorID, func(c *ConnectorOAuthClient) {
+		c.ProviderAppID, c.EventsID = providerAppID, eventsID
+	})
+}
+
 func (s *StoreSuite) TestAPutOfAnotherProviderAppWithoutAnEventsIDLeavesARecordWithoutOne() {
 	s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", "")
 
@@ -743,18 +769,22 @@ func (s *StoreSuite) TestAProviderAppWithASigningSecretAndNoClientIDIsStored() {
 	s.Equal([]byte("sealed signing secret"), found.SigningSecretSealed)
 }
 
-func (s *StoreSuite) TestARecordWithNeitherAClientIDNorASigningSecretIsRefused() {
+// Some providers give the signing secret only after the events URL is set at them, so a record
+// may name only its provider app until then.
+func (s *StoreSuite) TestARecordWithOnlyAProviderAppIsStored() {
 	s.oauthConnector("acme_line", everyPreregistration)
+	app := "line-" + newID()
 
 	_, err := s.store.ConnectorOAuthClients.Upsert(s.ctx, &ConnectorOAuthClient{
-		CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer, ProviderAppID: "line-" + newID(),
+		CustomerID: "acme-app", ConnectorID: "acme_line", Registration: core.ClientCustomer, ProviderAppID: app,
 	})
 
-	var invalid *ValidationError
-	s.Require().ErrorAs(err, &invalid)
-	s.Equal("client_id", invalid.Field)
-	_, err = s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
-	s.ErrorIs(err, ErrNoConnectorOAuthClient, "nothing was stored")
+	s.Require().NoError(err)
+	stored, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_line")
+	s.Require().NoError(err)
+	s.Equal(app, stored.ProviderAppID)
+	s.Empty(stored.ClientID)
+	s.Empty(stored.SigningSecretSealed)
 }
 
 // The CHECK refuses a row that has nothing to find or sign it by, for a writer that skips the
