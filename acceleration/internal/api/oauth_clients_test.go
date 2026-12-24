@@ -194,7 +194,7 @@ func (s *OAuthClientsSuite) TestTwoAppsSaveTheSameProviderAppEachWithItsOwnEvent
 	for _, saved := range []struct {
 		eventsURL, customer, signing string
 	}{{first.EventsURL, firstCustomer, "first-signing"}, {second.EventsURL, s.customerID(), "second-signing"}} {
-		eventsID, found := strings.CutPrefix(saved.eventsURL, s.server.URL+providerAppEventsPath+"slack_bot/")
+		eventsID, found := strings.CutPrefix(saved.eventsURL, s.eventsURL("slack_bot", ""))
 		s.Require().True(found, saved.eventsURL)
 		record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", eventsID)
 		s.Require().NoError(err)
@@ -361,7 +361,7 @@ func (s *OAuthClientsSuite) TestAProviderAppPutAloneAnswersWithItsOwnEventsURL()
 	var stored StoredConnectorOAuthClient
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath("linq"), nil, &stored))
 
-	s.Equal(s.server.URL+providerAppEventsPath+"linq/"+s.eventsIDOf("linq"), answered.EventsURL)
+	s.Equal(s.eventsURL("linq", s.eventsIDOf("linq")), answered.EventsURL)
 	s.Equal(answered.EventsURL, stored.EventsURL)
 	s.False(stored.HasSigningSecret)
 }
@@ -376,7 +376,7 @@ func (s *OAuthClientsSuite) TestPuttingTheSigningSecretLaterKeepsTheEventsURL() 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: signing}, &second))
 
-	s.Equal(s.server.URL+providerAppEventsPath+"linq/"+s.eventsIDOf("linq"), first.EventsURL)
+	s.Equal(s.eventsURL("linq", s.eventsIDOf("linq")), first.EventsURL)
 	s.Equal(first.EventsURL, second.EventsURL)
 	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", s.eventsIDOf("linq"))
 	s.Require().NoError(err)
@@ -388,7 +388,7 @@ func (s *OAuthClientsSuite) TestPuttingTheSigningSecretLaterKeepsTheEventsURL() 
 func (s *OAuthClientsSuite) TestARecordSavedBeforeEventsIDsKeepsItsProviderAppURL() {
 	s.servePublicURL()
 	legacy := s.providerApp("slack_bot", core.ClientCustomer, "client-secret", "old-signing")
-	legacyURL := s.server.URL + providerAppEventsPath + "slack_bot/" + legacy.ProviderAppID
+	legacyURL := s.eventsURL("slack_bot", legacy.ProviderAppID)
 	var before StoredConnectorOAuthClient
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath("slack_bot"), nil, &before))
 
@@ -415,7 +415,7 @@ func (s *OAuthClientsSuite) TestAPutOfAnotherProviderAppMovesARecordSavedBeforeE
 		slackApp(moved, "new-signing"), &answered))
 
 	events := s.eventsIDOf("slack_bot")
-	s.Equal(s.server.URL+providerAppEventsPath+"slack_bot/"+events, answered.EventsURL)
+	s.Equal(s.eventsURL("slack_bot", events), answered.EventsURL)
 	for _, old := range []string{legacy.ProviderAppID, moved} {
 		_, _, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", old)
 		s.ErrorIs(err, store.ErrNoConnectorOAuthClient, old)
@@ -1187,6 +1187,12 @@ func (s *RouterSuite) servePublicURL() {
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
 	s.router.publicURL = s.server.URL
+}
+
+// eventsURL is the events URL the test's router answers for a record of connector whose URL
+// ends in last.
+func (s *RouterSuite) eventsURL(connector, last string) string {
+	return s.server.URL + providerAppEventsPath + connector + "/" + last
 }
 
 // eventsIDOf is the events id the test's app's record for the connector holds, the last segment

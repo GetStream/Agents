@@ -366,8 +366,8 @@ func (s *Server) oauthClientEventsURL(ctx context.Context, record store.Connecto
 		return "", nil
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, record.CustomerID, record.ConnectorID)
-	// An app that lost internal_connectors no longer sees an internal connector, and its record is
-	// still read, without an events URL.
+	// An app that lost internal_connectors no longer sees an internal connector. Its record is still
+	// read, without an events URL.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return "", nil
 	}
