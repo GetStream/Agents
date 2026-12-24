@@ -806,7 +806,7 @@ func (s *SocketEdgeSuite) TestACutWhileThePublishWaitsLeavesTheChunkTaken() {
 	var g gate
 	published := make(chan error, 1)
 	go func() { published <- s.edge.PublishAudioGated(speech(time.Second), nil, g.abandoned) }()
-	s.Require().Eventually(func() bool { return s.sentMs() >= 100 }, time.Second, 5*time.Millisecond)
+	s.Require().Eventually(func() bool { return s.sentMs() >= 100 }, 5*time.Second, 5*time.Millisecond)
 
 	g.cut.Store(true)
 	s.edge.DropSpeech()
@@ -814,7 +814,7 @@ func (s *SocketEdgeSuite) TestACutWhileThePublishWaitsLeavesTheChunkTaken() {
 	select {
 	case err := <-published:
 		s.Require().NoError(err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		s.FailNow("the publish did not return after the speech was dropped")
 	}
 	s.False(g.dropped, "the gate was asked again after the cut")

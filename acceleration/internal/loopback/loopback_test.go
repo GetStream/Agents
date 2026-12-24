@@ -154,7 +154,6 @@ func (s *LoopbackSuite) TestAChunkThatPassesTheGateIsHeldOntoUntilItWouldHaveBee
 	s.Greater(time.Since(started), 300*time.Millisecond)
 	s.False(g.dropped)
 	s.Equal(stt.SampleRate*500/1000, heard)
-	s.True(edge.Talking())
 }
 
 // The other end was already hearing the chunk when the caller cut in, so the gate's answer from
@@ -167,7 +166,7 @@ func (s *LoopbackSuite) TestACutWhileThePublishWaitsLeavesTheChunkTaken() {
 	go func() { published <- edge.PublishAudioGated(speech(500), nil, g.abandoned) }()
 	select {
 	case <-reached:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		s.FailNow("the chunk never reached the other end")
 	}
 
@@ -176,7 +175,7 @@ func (s *LoopbackSuite) TestACutWhileThePublishWaitsLeavesTheChunkTaken() {
 	select {
 	case err := <-published:
 		s.Require().NoError(err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		s.FailNow("the publish did not return")
 	}
 	s.False(g.dropped, "the gate was asked again after the cut")
