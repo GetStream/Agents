@@ -2166,6 +2166,83 @@ func (s *AgentSuite) TestANativeChunkQueuedAfterTheRecordedCutInstantAddsNothing
 	})
 }
 
+// The chunk waits half a second on its way to the gate and the caller cuts in during that
+// wait. The gate drops it, so none of it counts as heard, however long it waited.
+func (s *AgentSuite) TestANativeChunkTheGateDropsAfterACutDuringItsWaitIsNotCountedAsHeard() {
+	s.onFakeClock(func() {
+		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
+		a, _ := startLateNativeReply(s.T(), edge)
+		defer a.Close()
+
+		edge.cutIn = func() {
+			time.Sleep(500 * time.Millisecond)
+			a.Interrupt()
+		}
+		publishTheLateChunkAndCut(a)
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
+	})
+}
+
+// The edge fails the chunk after the caller cut in during its wait, so none of it counts.
+func (s *AgentSuite) TestANativeChunkTheEdgeRefusesAfterACutDuringItsWaitIsNotCountedAsHeard() {
+	s.onFakeClock(func() {
+		edge := &skippingPlayout{loopbackEdge: newLoopbackEdge()}
+		a, _ := startLateNativeReply(s.T(), edge)
+		defer a.Close()
+
+		edge.refuse = errEncoderRefused
+		edge.cutIn = func() {
+			time.Sleep(500 * time.Millisecond)
+			a.Interrupt()
+		}
+		publishTheLateChunkAndCut(a)
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: thirdOfTheLateReply}}, a.History())
+	})
+}
+
+// A publish that takes four seconds for a two-second chunk, cut at the four-second mark, counts
+// the two seconds of the chunk and no more. Of six seconds, three were published, so half the
+// words are kept.
+func (s *AgentSuite) TestANativeChunkCutAfterItsOwnLengthCountsNoMoreThanItsLength() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a, said := startLateNativeReply(s.T(), edge)
+		defer a.Close()
+
+		edge.cutIn = func() {
+			time.Sleep(4 * time.Second)
+			a.Interrupt()
+		}
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 6000})
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: strings.Join(strings.Fields(said)[:6], " ")}}, a.History())
+	})
+}
+
+// A turn abandoned with no cut instant recorded for it counts the chunk up to the moment the
+// publish returned.
+func (s *AgentSuite) TestANativeChunkOfATurnAbandonedWithNoRecordedCutCountsUpToTheReturn() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a, said := startLateNativeReply(s.T(), edge)
+		defer a.Close()
+
+		edge.cutIn = func() {
+			time.Sleep(time.Second)
+			a.mu.Lock()
+			a.markAbandonedLocked("r1")
+			a.mu.Unlock()
+		}
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000})
+
+		s.Equal([]llm.Message{{Role: llm.Assistant, Content: strings.Join(strings.Fields(said)[:6], " ")}}, a.History())
+	})
+}
+
 // startLateNativeReply starts a reply of twelve words on edge, whose first second of audio the
 // track plays in full. The model's next audio is three seconds late, so the track runs dry.
 func startLateNativeReply(t *testing.T, edge Edge) (*Agent, string) {
