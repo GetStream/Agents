@@ -312,10 +312,21 @@ func (b *Bridge) Resend(ctx context.Context, resend bridgetasks.Resend) error {
 			files = append(files, url)
 		}
 	}
-	return b.SendStaffMessage(ctx, thread, StaffMessage{
+	err = b.SendStaffMessage(ctx, thread, StaffMessage{
 		ID: message.ID, Text: message.Text, Files: files, ReplyTo: firstOf(message.QuotedMessageID),
 		StreamAppPK: thread.StreamAppPK, Send: resend.Send,
 	})
+	// As for the first send (chatbridge.Worker): staff are told when the last attempt fails. A
+	// failure for good is not: SendStaffMessage tells staff of a send Meta refuses.
+	if err != nil && !tasks.IsSkipRetry(err) {
+		retried, _ := tasks.RetryCount(ctx)
+		if limit, _ := tasks.MaxRetry(ctx); retried >= limit {
+			if err := b.NoticeNotSent(ctx, thread, message.ID); err != nil {
+				b.logger.Error("could not tell staff a resent staff message was not sent", "channel", thread.ChannelID, "error", err)
+			}
+		}
+	}
+	return err
 }
 
 // firstOf is the first value set of a few optional strings, or "".

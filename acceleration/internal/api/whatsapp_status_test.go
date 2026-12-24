@@ -316,6 +316,33 @@ func (s *WhatsAppChannelSuite) resendOf(request getstream.MessageRequest) {
 	s.Require().NoError(runner.Drain(context.Background()))
 }
 
+// A resend whose own sends keep failing tells staff once its last attempt fails, as the first
+// send does. Catches a resend that gives up with no notice.
+func (s *WhatsAppChannelSuite) TestAResendWhoseSendsKeepFailingIsNoticed() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	bound, err := s.stream.ForApp(context.Background(), thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	_, err = bound.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, Text: getstream.PtrTo("We ship it in blue."), UserID: getstream.PtrTo("staff")},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+	s.meta.mu.Unlock()
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+
+	for range 10 {
+		_ = runner.Drain(context.Background()) // each failed attempt answers its error
+		runner.Advance(time.Hour)
+	}
+
+	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
+}
+
 // Control for the rows below: an ordinary staff message whose send failed is sent again.
 func (s *WhatsAppChannelSuite) TestAResendOfAnOrdinaryMessageSendsItAgain() {
 	s.resendOf(getstream.MessageRequest{})
