@@ -2893,7 +2893,8 @@ tts:
 
     # AssemblyAI's EU host (eu-north-1, Stockholm) serves the same model on the same socket
     # and key, verified live on 2026-12-24. The text and the audio are processed in the EU;
-    # account and usage data stay in the United States
+    # account and usage data stay in the United States, and staff outside the EU, or a US
+    # subprocessor, may access text or audio to debug a support request
     # (assemblyai.com/docs/tts/endpoints-and-data-zones, read 2026-12-24). The pricing page
     # says EU processing costs the same as US.
     - provider: assemblyai
