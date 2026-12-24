@@ -79,7 +79,8 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 | A tool the provider changed | The validate answers `needs_reapproval`. `tool_changes` has the pinned and the listed version of each tool, and `instructions_change` the server instructions. Approve them with `POST /v1/agents/connections/{id}/tools/approve` |
 | Take a custom connector's tool edits with no approval | `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}` (see below) |
 
-A connection of a custom connector can take the server's tool edits with no approval. Then the next
+A connection of a custom connector can take tool edits with no approval: a tool or the instructions
+that the MCP server changed, or a tool that a new revision of your `http` connector changed. Then the next
 validate or session uses a changed tool or changed instructions, unless an agent config sets the
 tool's `schema_digest`. The connector audit
 (`GET /v1/agents/connector-audit`) records each change as `tool_edit_taken`, with the text before
