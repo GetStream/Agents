@@ -482,6 +482,8 @@ func (s *ConnectionToolsSuite) TestAToolEditIsNotTakenWhenTheSettingIsTurnedOffA
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.takeToolEdits(id)
 	turnedOff := make(chan error, 1)
+	// A second attempt at the take would fail on its read of the row, and the validate with it.
+	s.failQueriesAfter("FOR SHARE", 1, 1)
 	s.hangUpAfterQuery(`FROM "connector_tool_pins" AS "ctp"`, func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(),
 			"UPDATE connector_connections SET take_tool_edits = false WHERE id = ?", id)

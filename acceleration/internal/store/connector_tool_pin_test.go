@@ -636,6 +636,9 @@ func (s *StoreSuite) takenWithText(tools ...takenText) []ApprovedTool {
 		taking = append(taking, ApprovedTool{Name: tool.name, SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"),
 			Description: tool.taken, InputSchema: tool.takenSchema,
 			Previous: &PinnedDefinition{SchemaDigest: digestOf("a"), Description: tool.previous, InputSchema: tool.previousSchema}})
+		if tool.noPrevious {
+			taking[len(taking)-1].Previous = nil
+		}
 	}
 	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt, atDigests(pinned))
 	s.Require().NoError(err)
@@ -653,6 +656,7 @@ type takenText struct {
 	name                        string
 	previous, taken             string
 	previousSchema, takenSchema map[string]any
+	noPrevious                  bool
 }
 
 // TestATakenToolEditKeepsTheTextOfAToolAtTheCap: 65536 bytes of text in each version is kept.
@@ -670,6 +674,14 @@ func (s *StoreSuite) TestATakenToolEditKeepsTheTextOfAToolAtTheCap() {
 // goes too, and the names and digests stay.
 func (s *StoreSuite) TestATakenToolEditLeavesOutTheTextOfAToolOneByteOverTheCap() {
 	tools := s.takenWithText(takenText{name: "search", previous: "Searches.", taken: strings.Repeat("a", 65537)})
+
+	s.Equal([]ApprovedTool{{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}, tools)
+}
+
+// TestATakenToolEditLeavesOutTheTextOfAToolWithNoOldTextOneByteOverTheCap: the pin kept no text, and
+// the new text is over the cap, so it is left out too.
+func (s *StoreSuite) TestATakenToolEditLeavesOutTheTextOfAToolWithNoOldTextOneByteOverTheCap() {
+	tools := s.takenWithText(takenText{name: "search", taken: strings.Repeat("a", 65537), noPrevious: true})
 
 	s.Equal([]ApprovedTool{{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a")}}, tools)
 }
