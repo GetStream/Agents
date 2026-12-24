@@ -165,9 +165,9 @@ type Options struct {
 	// VisibleTools are the agent config's visible_tools. A shown tool's stored artifacts
 	// get a card of their own; empty shows search and web_search.
 	VisibleTools []string
-	// CustomerID is stamped on a channel this log creates, so reading it back can tell
-	// whose it is. A bound conversation's channel already carries the stamp. Start refuses
-	// a channel stamped for another customer.
+	// CustomerID is saved on a channel this log creates. A bound conversation's channel
+	// already has it. Start returns an error for a channel saved for a different customer,
+	// unless Opened says the caller has read the channel already.
 	CustomerID string
 	// Team is the Chat team a channel this log creates is in, none for "". A bound
 	// conversation's channel was made in its team already.
@@ -333,8 +333,8 @@ func (l *Log) Start(ctx context.Context) error {
 		if err != nil {
 			return stack.Wrap(err)
 		}
-		// The data of a request for a channel that already exists is ignored, so a channel
-		// made for another customer comes back with its own stamp.
+		// Stream ignores the data in a request for an existing channel, so the answer shows the
+		// customer saved when the channel was created.
 		if got.Data.Channel != nil && conversation.StampedForAnother(got.Data.Channel.Custom, l.customer) {
 			return stack.Wrap(fmt.Errorf("chatlog: start %s:%s: %w", l.channelType, l.channel, conversation.ErrChannelOfAnother))
 		}
