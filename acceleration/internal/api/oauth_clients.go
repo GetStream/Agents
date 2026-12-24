@@ -194,7 +194,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"A connection uses a new client_secret from its next token refresh. If you change client_id, the " +
 			"connections that the old client connected cannot refresh their tokens: connect them again. " +
 			"If the client.registration of the connector does not include customer, the response is a 400. " +
-			"With provider_app_id, the record is also your own provider app. If the connector gets events from your own provider app, the response has its events_url. " +
+			"With provider_app_id, the record is also your own provider app. If the connector gets events from your own provider app and ROUTER_PUBLIC_URL is set, the response has its events_url. " +
 			"The router checks each event sent to events_url with signing_secret, and the event reaches only your app. " +
 			"For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret. " +
 			"If the record already has a signing secret, a put without client_id and signing_secret is a 400, so the put cannot erase the stored secret. " +
@@ -385,8 +385,9 @@ func (s *Server) oauthClientEventsURL(ctx context.Context, record store.Connecto
 		if ctx.Err() == nil && s.eventsURLLogs.Due(record.CustomerID, time.Minute) {
 			s.logger.WarnContext(ctx, eventsURLUnreadLog, "connector", quote.Value(record.ConnectorID), "error", err)
 		}
-		// Every record with a provider app saved by this release has an events id, so a record
-		// with one keeps its events URL.
+		// A record that a customer or the router saved with a provider app has an events id, so it
+		// keeps its events URL. A staff record of Stream's app and a record saved before events ids
+		// have none, and answer without one.
 		return providerAppEventsURL(s.publicURL, record.EventsID != "", record)
 	}
 	return providerAppEventsURL(s.publicURL, definition.Manifest.ReadsProviderAppEvents(), record)

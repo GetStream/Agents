@@ -225,7 +225,7 @@ func (s *Server) registerManageConnectorProviderApps(route *apirouting.Router) {
 		Description: "Records the app of this deployment for a built-in connector as the provider app of the customer. " +
 			"Then the events of the app go to this customer. " +
 			"If this deployment has no app for the connector, the response is a 400. " +
-			"If another customer has a record of the app, the response is a 409. " +
+			"If another customer has an operator record of the app, or a record of it saved before events URLs, the response is a 409. " +
 			"Only Stream staff can call it, with a management JWT that has the scope `manage`.",
 		Tags:     []string{staffTag},
 		Security: manageSecurity,
@@ -410,8 +410,8 @@ func (s *Server) deleteConnectorProviderApp(ctx context.Context, request *delete
 }
 
 // setOperatorProviderApp records this deployment's own app as one customer's provider app.
-// The record has no events id: Stream's app has one Request URL, so it delivers to one customer
-// and a second customer's record is a 409.
+// The record has no events id: Stream's app has one Request URL, so it delivers to one customer.
+// A second operator record of the app, or a record of it saved before events URLs, is a 409.
 func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorProviderAppRequest) (*providerAppResponse, error) {
 	if s.store == nil {
 		return nil, errNoConnectors
