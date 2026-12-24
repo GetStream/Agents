@@ -80,7 +80,7 @@ func (s *ConnectorInstructionsSuite) TestTheFirstSessionPinsTheInstructionsItRea
 	s.provider.instruct("primary", quoteIDs)
 
 	s.Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
-	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest(quoteIDs)}, s.pins(crm))
+	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest(quoteIDs)}, s.pinsOf(crm))
 }
 
 func (s *ConnectorInstructionsSuite) TestUnchangedInstructionsReachEverySession() {
@@ -102,7 +102,7 @@ func (s *ConnectorInstructionsSuite) TestASessionBindingByNamePinsItsToolAndTheI
 	s.Require().NoError(err)
 	s.Len(tools, 1)
 	s.Equal(crmSaid, (&Spec{Origin: OriginBackend, Instructions: "Be brief.", ServerInstructions: serverInstructions(d.said())}).prompt())
-	s.ElementsMatch([]string{"whoami", core.InstructionsPin}, slices.Collect(maps.Keys(s.pins(mine))))
+	s.ElementsMatch([]string{"whoami", core.InstructionsPin}, slices.Collect(maps.Keys(s.pinsOf(mine))))
 }
 
 // TestASessionPinsTheDefinitionOfEachToolAndTheInstructionsItReads: a validate shows what a pin
@@ -114,8 +114,8 @@ func (s *ConnectorInstructionsSuite) TestASessionPinsTheDefinitionOfEachToolAndT
 	_, _, _, err := s.attach(s.spec(s.config(byName(s.chosen("crm", "whoami"))), "alice", map[string]string{"crm": mine}))
 
 	s.Require().NoError(err)
-	whoami, instructions := s.kept(mine, "whoami"), s.kept(mine, core.InstructionsPin)
-	s.Equal(store.PinnedDefinition{SchemaDigest: s.pins(mine)["whoami"], Description: toolWhoami.Description,
+	whoami, instructions := s.keptOf(mine, "whoami"), s.keptOf(mine, core.InstructionsPin)
+	s.Equal(store.PinnedDefinition{SchemaDigest: s.pinsOf(mine)["whoami"], Description: toolWhoami.Description,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}, whoami)
 	s.Equal(store.PinnedDefinition{SchemaDigest: core.InstructionsDigest(quoteIDs),
 		Description: quoteIDs}, instructions)
@@ -130,11 +130,11 @@ func (s *ConnectorInstructionsSuite) TestAPatternBindingPinsTheDefinitionOfEachT
 
 	s.Require().NoError(err)
 	s.Len(tools, 2)
-	s.Equal(store.PinnedDefinition{SchemaDigest: s.pins(crm)["whoami"], Description: toolWhoami.Description,
-		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}, s.kept(crm, "whoami"))
-	s.Equal(store.PinnedDefinition{SchemaDigest: s.pins(crm)["echo"], Description: toolEcho.Description,
+	s.Equal(store.PinnedDefinition{SchemaDigest: s.pinsOf(crm)["whoami"], Description: toolWhoami.Description,
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}, s.keptOf(crm, "whoami"))
+	s.Equal(store.PinnedDefinition{SchemaDigest: s.pinsOf(crm)["echo"], Description: toolEcho.Description,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"note": map[string]any{"type": "string"}}}},
-		s.kept(crm, "echo"))
+		s.keptOf(crm, "echo"))
 }
 
 // TestInstructionsChangedAfterTheGrantAreLeftOut: the tools are still offered, since their
@@ -150,8 +150,8 @@ func (s *ConnectorInstructionsSuite) TestInstructionsChangedAfterTheGrantAreLeft
 	s.Require().NoError(err)
 	s.Len(tools, 1)
 	s.Empty(serverInstructions(d.said()))
-	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest(quoteIDs)}, s.pins(crm),
-		"a session never moves a pin")
+	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest(quoteIDs)}, s.pinsOf(crm),
+		"a session with the setting off never moves a pin")
 }
 
 func (s *ConnectorInstructionsSuite) TestInstructionsAServerStartsSendingAfterTheGrantAreLeftOut() {
@@ -240,26 +240,6 @@ func (s *ConnectorInstructionsSuite) refusePinWrites(connectionID string) {
 		_, err := s.store.GlobalDB().ExecContext(ctx, "DROP TRIGGER refuse_instructions_pin ON connector_tool_pins")
 		s.Require().NoError(err)
 	})
-}
-
-// pins are the connection's pins for its current grant.
-func (s *ConnectorInstructionsSuite) pins(id string) map[string]string {
-	connection, err := s.store.ConnectorConnections.Get(s.ctx, s.customerID, id)
-	s.Require().NoError(err)
-	pins, err := s.store.ConnectorToolPins.Select(s.ctx, id, connection.ConnectedAt)
-	s.Require().NoError(err)
-	return pins
-}
-
-// kept returns the definition that the pin of tool kept for the current grant of connection id.
-func (s *ConnectorInstructionsSuite) kept(id, tool string) store.PinnedDefinition {
-	connection, err := s.store.ConnectorConnections.Get(s.ctx, s.customerID, id)
-	s.Require().NoError(err)
-	pins, err := s.store.ConnectorToolPins.SelectPins(s.ctx, id, connection.ConnectedAt)
-	s.Require().NoError(err)
-	definition, found := pins[tool].KeptDefinition()
-	s.Require().True(found, tool)
-	return definition
 }
 
 // told is what the agent of a session of a config with bindings, told "Be brief.", is told.

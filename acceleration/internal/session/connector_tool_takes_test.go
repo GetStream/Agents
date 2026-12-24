@@ -490,6 +490,68 @@ func (s *AttachConnectorsSuite) TestASessionWhoseSecondTakeLosesToTheNewVersionO
 	s.Empty(s.takenEdits(alice))
 }
 
+// TestASessionTakesAToolEditOnAConnectionConnectedByAConsent: the connection has a grant time, so its pins
+// are read for that grant and not for a connection without one.
+func (s *AttachConnectorsSuite) TestASessionTakesAToolEditOnAConnectionConnectedByAConsent() {
+	alice := s.connection("alice", "primary")
+	s.setState(alice, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC().Add(-time.Hour) })
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	spec.ID = uuid.NewString()
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
+	s.Equal(whoamiDescribed(changedWhoami).SchemaDigest, s.pinsOf(alice)["whoami"])
+	s.Equal([][]string{{"whoami"}}, takenNames(s.takenEdits(alice)))
+}
+
+// TestASessionWhoseSecondTakeLosesOnAConnectionConnectedByAConsentOffersTheNewVersion: the pins read after
+// the second lost take are those of the connection's grant.
+func (s *AttachConnectorsSuite) TestASessionWhoseSecondTakeLosesOnAConnectionConnectedByAConsentOffersTheNewVersion() {
+	alice := s.connection("alice", "primary")
+	s.setState(alice, func(state *core.CredentialState) { state.ConnectedAt = time.Now().UTC().Add(-time.Hour) })
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	manager, _ := s.managerOn(&onQuery{marker: takeStatement, run: func(n int) {
+		moved := map[int]string{1: digestOf(1), 2: whoamiDescribed(changedWhoami).SchemaDigest}
+		s.movePin(alice, "whoami", moved[n])
+	}})
+
+	d, tools, _, err := manager.attachConnectors(s.ctx, &spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(d.Close)
+	s.Equal([]string{"crm__secret", "crm__whoami"}, names(tools))
+	s.Empty(s.takenEdits(alice))
+}
+
+// TestASessionsTakeNamesTheRequestThatOpenedIt: the audit row of the take carries the request id of the
+// context the session opened with, next to the session id.
+func (s *AttachConnectorsSuite) TestASessionsTakeNamesTheRequestThatOpenedIt() {
+	alice := s.connection("alice", "primary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
+	s.attachOK(spec)
+	s.provider.redescribe("primary", changedWhoami)
+	s.takeToolEdits(alice)
+	spec.ID = uuid.NewString()
+	opened := core.WithCorrelation(s.ctx, core.Correlation{RequestID: "open-request"})
+
+	d, _, _, err := s.manager.attachConnectors(opened, &spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(d.Close)
+	events := s.takenEdits(alice)
+	s.Require().Len(events, 1)
+	s.Equal("open-request", events[0].RequestID)
+	s.Equal(spec.ID, events[0].SessionID)
+}
+
 // TestASessionOffersEveryToolItTookInOneTake: whoami and echo both changed, and the session takes both.
 func (s *AttachConnectorsSuite) TestASessionOffersEveryToolItTookInOneTake() {
 	alice := s.connection("alice", "primary")
@@ -658,34 +720,6 @@ func takenNames(events []store.ConnectorAuditEvent) [][]string {
 		named = append(named, tools)
 	}
 	return named
-}
-
-// connectionRow is the stored connection.
-func (s *AttachConnectorsSuite) connectionRow(id string) store.ConnectorConnection {
-	connection, err := s.store.ConnectorConnections.Get(s.ctx, s.customerID, id)
-	s.Require().NoError(err)
-	return connection
-}
-
-// pinFor is the pin of tool for the connection's current grant, with what it kept.
-func (s *AttachConnectorsSuite) pinFor(id, tool string) store.ConnectorToolPin {
-	pins, err := s.store.ConnectorToolPins.SelectPins(s.ctx, id, s.connectionRow(id).ConnectedAt)
-	s.Require().NoError(err)
-	return pins[tool]
-}
-
-// keptOf is the definition that the pin of tool kept for the connection's current grant.
-func (s *AttachConnectorsSuite) keptOf(id, tool string) store.PinnedDefinition {
-	kept, found := s.pinFor(id, tool).KeptDefinition()
-	s.Require().True(found, tool)
-	return kept
-}
-
-// pinsOf are the digests of the connection's pins for its current grant.
-func (s *AttachConnectorsSuite) pinsOf(id string) map[string]string {
-	pins, err := s.store.ConnectorToolPins.Select(s.ctx, id, s.connectionRow(id).ConnectedAt)
-	s.Require().NoError(err)
-	return pins
 }
 
 // movePin moves the connection's pin of tool to digest, as another writer does.

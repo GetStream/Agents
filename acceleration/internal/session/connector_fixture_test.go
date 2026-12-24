@@ -196,6 +196,34 @@ func (s *connectorFixture) setState(id string, change func(state *core.Credentia
 		}))
 }
 
+// connectionRow is the stored connection.
+func (s *connectorFixture) connectionRow(id string) store.ConnectorConnection {
+	connection, err := s.store.ConnectorConnections.Get(s.ctx, s.customerID, id)
+	s.Require().NoError(err)
+	return connection
+}
+
+// pinFor is the pin of tool for the connection's current grant, with what it kept.
+func (s *connectorFixture) pinFor(id, tool string) store.ConnectorToolPin {
+	pins, err := s.store.ConnectorToolPins.SelectPins(s.ctx, id, s.connectionRow(id).ConnectedAt)
+	s.Require().NoError(err)
+	return pins[tool]
+}
+
+// keptOf is the definition that the pin of tool kept for the connection's current grant.
+func (s *connectorFixture) keptOf(id, tool string) store.PinnedDefinition {
+	kept, found := s.pinFor(id, tool).KeptDefinition()
+	s.Require().True(found, tool)
+	return kept
+}
+
+// pinsOf are the digests of the connection's pins for its current grant.
+func (s *connectorFixture) pinsOf(id string) map[string]string {
+	pins, err := s.store.ConnectorToolPins.Select(s.ctx, id, s.connectionRow(id).ConnectedAt)
+	s.Require().NoError(err)
+	return pins
+}
+
 // config stores an agent config of the test's tenant with bindings.
 func (s *connectorFixture) config(bindings ...store.ConnectorBinding) store.AgentConfig {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "agent-" + uuid.NewString(), Connectors: bindings}
