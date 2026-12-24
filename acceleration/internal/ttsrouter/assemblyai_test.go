@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/assemblyai"
 )
@@ -109,4 +110,13 @@ func (s *TTSRouterSuite) TestAnAssemblyAITextOverWhatTheServerHoldsIsTheCallersM
 	err = session.Synthesize(tts.Request{ID: "u1", Text: strings.Repeat("a", 11), Final: true})
 	s.Require().ErrorIs(err, assemblyai.ErrRefused)
 	s.ErrorIs(err, routing.ErrRequest)
+}
+
+// A Final AssemblyAI dropped for a barge-in while its socket was opening is an interruption,
+// which callers of the session already tell apart from a failure.
+func (s *TTSRouterSuite) TestAnAssemblyAITextDroppedByABargeInIsAnInterruption() {
+	err := synthesisError(stack.Wrap(assemblyai.ErrInterrupted))
+	s.ErrorIs(err, ErrInterrupted)
+	s.ErrorIs(err, assemblyai.ErrInterrupted)
+	s.NotErrorIs(err, routing.ErrRequest)
 }
