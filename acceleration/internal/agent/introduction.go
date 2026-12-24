@@ -67,20 +67,23 @@ func (i *introduction) lastOf(participantID string) int {
 	return -1
 }
 
-// news reports whether the words can change the answer: a person who joined said them, they are more than a murmur,
-// and the model was not asked about them yet.
+// news reports whether the words can change the answer. Words of somebody in known and words already asked about
+// cannot. A murmur can only take back a refusal, so it counts after one, and while an answer is on its way.
 func (i *introduction) news(ready candidate) bool {
 	if _, known := i.known[ready.Participant.ID]; known {
 		return false
 	}
+	if onlyMurmurs(ready.Said()) && !i.refused && i.weighing == nil {
+		return false
+	}
 	last := i.lastOf(ready.Participant.ID)
-	return !onlyMurmurs(ready.Said()) && (last < 0 || !sameWords(i.said[last].text, ready.Said()))
+	return last < 0 || !sameWords(i.said[last].text, ready.Said())
 }
 
 // adds keeps the words, and returns all that the people who joined have said.
 func (i *introduction) adds(ready candidate) string {
 	line := personSaid{participantID: ready.Participant.ID, text: ready.Said()}
-	// The cadence puts a sentence again when it has grown, so the longer one replaces it.
+	// The cadence sends a sentence again when it grows, so the longer text replaces the shorter one.
 	if last := i.lastOf(line.participantID); last >= 0 && opensWith(line.text, i.said[last].text) {
 		i.said[last] = line
 	} else {
@@ -101,8 +104,8 @@ func onlyMurmurs(text string) bool {
 	})
 }
 
-// weigh asks the model whether the person who joined refuses to take the caller, each time that person has said
-// something new during an introduction. A request about fewer words is cancelled, so at most one is running.
+// weigh asks the model about a refusal each time a person who joined says something new. It cancels the older
+// request, so the answer to that one does not count.
 func (a *Agent) weigh(ready candidate) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -172,7 +175,7 @@ func (a *Agent) refused() bool {
 }
 
 // callerLeftLocked reports whether everybody heard before the dial has left, so nobody is there to stay with. The
-// caller holds the lock.
+// function that calls it holds a.mu.
 func (a *Agent) callerLeftLocked() bool {
 	for id := range a.introduction.known {
 		if _, left := a.departed[id]; !left {

@@ -197,9 +197,12 @@ func (s *AgentSuite) TestTheLastClearAnswerCounts() {
 		takes   time.Duration
 		stays   bool
 	}{
-		"greets, then refuses":           {[2]string{"Hello?", "Ich habe keine Zeit"}, [2]string{leaveAnswer, stayAnswer}, 0, true},
-		"refuses, then agrees":           {[2]string{"No.", "Oh, Anna? Put her through"}, [2]string{stayAnswer, leaveAnswer}, 0, false},
-		"refuses, then nothing is clear": {[2]string{"No.", "I mean it"}, [2]string{stayAnswer, `{"decision":"maybe"}`}, 0, true},
+		"greets, then refuses":             {[2]string{"Hello?", "Ich habe keine Zeit"}, [2]string{leaveAnswer, stayAnswer}, 0, true},
+		"refuses, then agrees":             {[2]string{"No.", "Oh, Anna? Put her through"}, [2]string{stayAnswer, leaveAnswer}, 0, false},
+		"refuses, then nothing is clear":   {[2]string{"No.", "I mean it"}, [2]string{stayAnswer, `{"decision":"maybe"}`}, 0, true},
+		"refuses, then agrees in a murmur": {[2]string{"No.", "Okay, sure."}, [2]string{stayAnswer, leaveAnswer}, 0, false},
+		"refuses, then murmurs":            {[2]string{"No.", "mm-hmm"}, [2]string{stayAnswer, stayAnswer}, 0, true},
+		"murmurs before the first answer":  {[2]string{"No.", "Okay, sure."}, [2]string{stayAnswer, leaveAnswer}, 3 * time.Second, false},
 	} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
