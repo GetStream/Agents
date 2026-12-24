@@ -55,13 +55,16 @@ func TestChildAgentsSuite(t *testing.T) {
 func (s *ChildAgentsSuite) SetupSuite() {
 	// One, so a parent that runs while its children run proves they take no slot of the app's.
 	s.runsPerApp = 1
+	s.sessionSearch = true
 	s.parked, s.parking = make(chan struct{}, 16), make(chan struct{}, 16)
 	s.llmInstances = []routing.ProviderConfig{
 		{Provider: "fanning", Model: "fanning-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "gathered", Model: "gathered-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "parked", Model: "parked-model", Languages: []string{"la"}},
 		{Provider: "offering", Model: "offering-model", Languages: []string{"la"}},
-		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}, Price: countedPrice},
+		{Provider: "chaining-orders", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "calling", Model: "calling-model", Languages: []string{"la"}, Price: countedPrice},
 		{Provider: "retiring", Model: "retiring-model", Languages: []string{"la"}, Region: pricing.RegionEU},
 		{Provider: "answering", Model: "answering-model", Languages: []string{"la"}, Region: pricing.RegionEU},
 	}
@@ -98,11 +101,23 @@ func (s *ChildAgentsSuite) SetupSuite() {
 		registry.Register("chaining", func(routing.Spec) (llmrouter.Provider, error) {
 			return &chainingLLM{}, nil
 		})
+		registry.Register("chaining-orders", func(routing.Spec) (llmrouter.Provider, error) {
+			return &chainingLLM{ordering: true}, nil
+		})
+		// Reaches for the parent's lookup_order in its first reply, under an id every session of it
+		// uses, then recites what came back.
+		registry.Register("calling", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{recites: true, usage: spent, calls: []llm.ToolCall{{
+				ID: "call-0", Name: lookupOrder, Arguments: `{"order":"12"}`,
+			}}}, nil
+		})
 	}
 	s.logged = &lockedLog{}
 	s.logs = s.logged
 	s.daytona = daytonatest.Start(s.T())
 	s.RouterSuite.SetupSuite()
+	// Sessions offer what the app's workers host, as cmd/router has them.
+	s.manager.HostTools(s.dispatch)
 	// The catalog, for the children that bind its connectors (child_agents_sensitive_test.go).
 	s.seedConnectors()
 }
@@ -157,7 +172,8 @@ func (s *ChildAgentsSuite) TestAChildThatFailsOrRunsOutOfTimeIsAFailedToolCallAn
 
 func (s *ChildAgentsSuite) TestTheParentsDeadlineCutsItsChildrenShort() {
 	parked := s.text("parked/parked-model")
-	parent := s.parentOf(map[string]string{"ask_a": parked, "ask_b": parked, "ask_c": parked}, nil)
+	parent := s.parentWith([]ChildAgent{{Config: parked, Tool: "ask_a"},
+		inline("ask_b", "parked/parked-model"), inline("ask_c", "parked/parked-model")})
 
 	started := time.Now()
 	status, failure := s.runFails(CreateRunRequest{ConfigId: parent, Input: "review this", TimeoutMs: pointerTo(4000)})
@@ -176,8 +192,10 @@ func (s *ChildAgentsSuite) TestTheParentsDeadlineCutsItsChildrenShort() {
 }
 
 func (s *ChildAgentsSuite) TestAStopOrACloseOfTheParentEndsItsChildren() {
-	parked := s.text("parked/parked-model")
-	parent := s.parentOf(map[string]string{"ask_a": parked, "ask_b": parked, "ask_c": parked}, nil)
+	parent := s.parentWith([]ChildAgent{
+		{Config: s.textNamed("parked/parked-model"), Tool: "ask_a"},
+		inline("ask_b", "parked/parked-model"), inline("ask_c", "parked/parked-model"),
+	})
 	for _, ends := range []string{"interrupt", "close"} {
 		opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &parent})
 		events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
@@ -642,7 +660,11 @@ const chainedRounds = 12
 
 // chainingLLM loads the policy skill again for as long as it is offered tools, up to
 // chainedRounds tool results, and then says how many it read and whether tools were offered.
-type chainingLLM struct{ scriptedLLM }
+type chainingLLM struct {
+	scriptedLLM
+	// ordering calls the parent's lookup_order in place of loading the skill.
+	ordering bool
+}
 
 func (c *chainingLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	results := 0
@@ -654,9 +676,11 @@ func (c *chainingLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	// The agent withdraws tools by tool choice, keeping them in the prompt for the cache.
 	offeredTools := len(params.Tools) > 0 && params.ToolChoice != "none"
 	if offeredTools && results < chainedRounds {
-		next := &scriptedLLM{calls: []llm.ToolCall{{
-			ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`,
-		}}}
+		call := llm.ToolCall{ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`}
+		if c.ordering {
+			call.Name, call.Arguments = lookupOrder, `{"order":"12"}`
+		}
+		next := &scriptedLLM{usage: spent, takes: 20 * time.Millisecond, calls: []llm.ToolCall{call}}
 		return next.Create(ctx, params)
 	}
 	offered := "offered no tools"

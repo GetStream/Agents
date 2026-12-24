@@ -361,6 +361,36 @@ func (a *Agent) toolRoundsSpentLocked() bool {
 	return limit > 0 && a.toolRounds >= limit
 }
 
+// SubagentRounds is the most tool rounds one subagent of the agent may have, when it asks for
+// own of them as Options.MaxToolRounds does. A limit the agent was given bounds its subagents.
+func (a *Agent) SubagentRounds(own int) int {
+	limit := a.options.MaxToolRounds
+	if limit <= 0 {
+		return own
+	}
+	if own = cmp.Or(own, maxToolRounds); own < 0 || own > limit {
+		return limit
+	}
+	return own
+}
+
+// SpendSubagentRound counts a subagent's tool round on the turn as one of the agent's own, and
+// reports whether there was one to spend. An agent that was given no limit keeps its default
+// for itself, and its subagents spend none of it.
+func (a *Agent) SpendSubagentRound() bool {
+	if a.options.MaxToolRounds <= 0 {
+		return true
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// The round the subagent was called in is not counted until it is answered.
+	if a.toolRounds+1 >= a.options.MaxToolRounds {
+		return false
+	}
+	a.toolRounds++
+	return true
+}
+
 // nativeToolRoundLocked counts a tool round when the model gets the result of a call of the
 // batch round. All the calls of one batch are one round, and a call with no round is a round
 // of its own. It returns true when the model's reply to this result must answer without
