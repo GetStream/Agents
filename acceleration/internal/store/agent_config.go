@@ -280,7 +280,8 @@ func (v *validation) sandboxOptions(options sandbox.Config) *validation {
 		maxLength("sandbox_options.image", options.Image, 256).
 		check(len(options.Setup) <= 32, "sandbox_options.setup", "is more than 32 commands").
 		check(len(options.AllowedDomains) <= 64, "sandbox_options.allowed_domains", "is more than 64 domains").
-		check(len(options.NetworkAllowList) <= 64, "sandbox_options.network_allow_list", "is more than 64 CIDR ranges").
+		check(len(options.NetworkAllowList) <= sandbox.MaxNetworkAllowList, "sandbox_options.network_allow_list",
+			fmt.Sprintf("is more than %d CIDR ranges", sandbox.MaxNetworkAllowList)).
 		check(len(options.AllowedDomains) == 0 || len(options.NetworkAllowList) == 0, "sandbox_options",
 			"must not have both allowed_domains and network_allow_list")
 	for _, command := range options.Setup {

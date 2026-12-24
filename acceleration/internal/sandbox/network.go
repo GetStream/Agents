@@ -8,13 +8,14 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-// The widest ranges a network allow list may name. A wider range is a share of all public
-// addresses rather than the addresses of the hosts that the code uses, so it is taken as the
-// whole network.
-const (
-	MinIPv4PrefixBits = 8
-	MinIPv6PrefixBits = 16
-)
+// MinIPv4PrefixBits is the widest range a network allow list may name. A wider range is a
+// share of all public addresses rather than the addresses of the hosts that the code uses, so
+// it is taken as the whole network.
+const MinIPv4PrefixBits = 8
+
+// MaxNetworkAllowList is the most ranges a network allow list may have, as many as the sandbox
+// provider takes.
+const MaxNetworkAllowList = 10
 
 // specialRange is an address range that is not on the public internet.
 type specialRange struct {
@@ -22,10 +23,9 @@ type specialRange struct {
 	kind   string
 }
 
-// specialRanges are the ranges an allow list must not include: the private, loopback,
-// link-local, shared (CGNAT), unspecified and multicast ranges of IPv4 and IPv6, and the
-// reserved IPv4 ranges. An allow list entry that includes one would reach the provider's own
-// network or the sandbox host rather than a public host.
+// specialRanges are the private, loopback, link-local, shared (CGNAT), unspecified, multicast
+// and reserved IPv4 ranges. These are not addresses of public hosts, so an entry that includes
+// one does not name a host that the code uses.
 var specialRanges = []specialRange{
 	{netip.MustParsePrefix("0.0.0.0/8"), "unspecified"},
 	{netip.MustParsePrefix("10.0.0.0/8"), "private"},
@@ -36,31 +36,24 @@ var specialRanges = []specialRange{
 	{netip.MustParsePrefix("192.168.0.0/16"), "private"},
 	{netip.MustParsePrefix("224.0.0.0/4"), "multicast"},
 	{netip.MustParsePrefix("240.0.0.0/4"), "reserved"},
-	{netip.MustParsePrefix("::/128"), "unspecified"},
-	{netip.MustParsePrefix("::1/128"), "loopback"},
-	{netip.MustParsePrefix("fc00::/7"), "private"},
-	{netip.MustParsePrefix("fe80::/10"), "link-local"},
-	{netip.MustParsePrefix("ff00::/8"), "multicast"},
 }
 
 // RangeProblem says what is wrong with an entry of a network allow list, or "" when it is a
-// public CIDR range. The text completes a sentence that names the entry.
+// public IPv4 CIDR range. The sandbox provider takes IPv4 ranges only. The text completes a
+// sentence that names the entry.
 func RangeProblem(entry string) string {
 	prefix, err := netip.ParsePrefix(entry)
 	if err != nil {
 		return "is not a CIDR range"
 	}
-	if prefix.Addr().Is4() && prefix.Bits() < MinIPv4PrefixBits || prefix.Addr().Is6() && prefix.Bits() < MinIPv6PrefixBits {
-		least := MinIPv4PrefixBits
-		if prefix.Addr().Is6() {
-			least = MinIPv6PrefixBits
-		}
-		return fmt.Sprintf("is wider than /%d: set the ranges of the hosts that the code uses", least)
+	if prefix.Addr().Is4In6() {
+		return "is an IPv4-mapped IPv6 range: write it as an IPv4 range"
 	}
-	// The mapped range is tested on the prefix as parsed and by overlap, since masking a
-	// prefix shorter than /96 clears the ffff that marks an address as mapped.
-	if prefix.Addr().Is4In6() || prefix.Masked().Overlaps(mappedRange) {
-		return fmt.Sprintf("includes IPv4-mapped addresses (%s): write the range as an IPv4 range", mappedRange)
+	if prefix.Addr().Is6() {
+		return "is an IPv6 range: the sandbox takes IPv4 ranges only"
+	}
+	if prefix.Bits() < MinIPv4PrefixBits {
+		return fmt.Sprintf("is wider than /%d: set the ranges of the hosts that the code uses", MinIPv4PrefixBits)
 	}
 	prefix = prefix.Masked()
 	for _, special := range specialRanges {
@@ -69,25 +62,6 @@ func RangeProblem(entry string) string {
 		}
 	}
 	return ""
-}
-
-// mappedRange holds the IPv4-mapped IPv6 addresses, each of which reaches an IPv4 address.
-var mappedRange = netip.MustParsePrefix("::ffff:0:0/96")
-
-// wideRange reports whether a masked prefix is wider than an allow list may name. An
-// IPv4-mapped IPv6 range is measured as the IPv4 range it maps, and a range that holds every
-// mapped address holds every IPv4 address.
-func wideRange(prefix netip.Prefix) bool {
-	if prefix.Bits() <= mappedRange.Bits() && prefix.Overlaps(mappedRange) {
-		return true
-	}
-	if prefix.Addr().Is4In6() {
-		return prefix.Bits()-96 < MinIPv4PrefixBits
-	}
-	if prefix.Addr().Is4() {
-		return prefix.Bits() < MinIPv4PrefixBits
-	}
-	return prefix.Bits() < MinIPv6PrefixBits
 }
 
 // DomainProblem says what is wrong with an entry of allowed_domains, or "" when it is a host
@@ -106,6 +80,9 @@ func DomainProblem(entry string) string {
 	}
 	if !hostName(name) {
 		return "is not a domain: set only the host name, with no scheme, port or path"
+	}
+	if !publicName(name) {
+		return "is not a public domain: set a domain that the code reaches on the internet"
 	}
 	if publicSuffix(name) {
 		if wildcard {
@@ -137,13 +114,20 @@ func hostName(name string) bool {
 
 // publicSuffix reports whether name is a top-level domain or another public suffix under which
 // anyone can register a domain, such as com or co.uk. Only the suffixes of the ICANN section
-// of the list count, so a provider's suffix such as github.io can still be allowed. A name of
-// one label also counts, since the list's default rule makes every unlisted top-level domain a
-// public suffix.
+// of the list count, so a provider's suffix such as github.io can still be allowed.
 func publicSuffix(name string) bool {
 	name = strings.ToLower(name)
 	suffix, icann := publicsuffix.PublicSuffix(name)
-	return suffix == name && (icann || !strings.Contains(name, "."))
+	return suffix == name && icann
+}
+
+// publicName reports whether name is under a suffix of the public suffix list. The list's
+// default rule makes the last label of any other name its suffix, so a name under a top-level
+// domain that does not exist on the internet (internal, local, localhost, a number) has a suffix
+// of one label outside the ICANN section.
+func publicName(name string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(strings.ToLower(name))
+	return icann || strings.Contains(suffix, ".")
 }
 
 // isAddress reports whether name is an IP address, with or without brackets.
@@ -153,21 +137,18 @@ func isAddress(name string) bool {
 }
 
 // ReachesTheWholeNetwork reports whether an allow list of c reaches about as much as Network
-// alone: a range wider than MinIPv4PrefixBits or MinIPv6PrefixBits, a domain of *, or *. and a
-// top-level domain.
+// alone: a range wider than MinIPv4PrefixBits, or a domain that names every domain or a whole
+// top-level domain. A domain is read as the egress proxy reads it, with every leading * and .
+// taken as *., so .com and *.*.com are *.com, and * is no name at all.
 func (c Config) ReachesTheWholeNetwork() bool {
 	for _, entry := range c.NetworkAllowList {
-		if prefix, err := netip.ParsePrefix(entry); err == nil && wideRange(prefix.Masked()) {
+		if prefix, err := netip.ParsePrefix(entry); err == nil && prefix.Addr().Is4() && prefix.Bits() < MinIPv4PrefixBits {
 			return true
 		}
 	}
 	for _, entry := range c.AllowedDomains {
-		if entry == "*" {
-			return true
-		}
-		name, wildcard := strings.CutPrefix(entry, "*.")
-		name = strings.TrimSuffix(name, ".")
-		if wildcard && hostName(name) && publicSuffix(name) {
+		name := strings.TrimLeft(strings.TrimSuffix(strings.ToLower(entry), "."), "*.")
+		if name == "" || publicSuffix(name) {
 			return true
 		}
 	}

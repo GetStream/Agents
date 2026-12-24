@@ -205,6 +205,11 @@ func (f sandboxFound) beyond(ask SandboxAsk) error {
 	l := *f.limits
 	if l.Network != nil {
 		asked := SandboxNetwork(ask)
+		if networkRank(asked) > networkRank(*l.Network) && ask.Config.ReachesTheWholeNetwork() {
+			return refusedOver("sandbox_network", "an allow list entry in sandbox_options covers the whole network, which counts as "+
+				"full network access, and %s allow %s: set narrower entries in sandbox_options",
+				f.whose(f.overridden(func(l usage.SandboxLimits) bool { return l.Network != nil })), networkWords(*l.Network))
+		}
 		if networkRank(asked) > networkRank(*l.Network) {
 			return refusedOver("sandbox_network", "the sandbox has %s, and %s allow %s: reduce the network access in "+
 				"sandbox_options and in the connector bindings with sandbox set", networkWords(asked),

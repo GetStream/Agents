@@ -3,8 +3,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // SandboxEntriesSuite checks the entries of sandbox_options.allowed_domains and
@@ -65,12 +68,32 @@ func (s *SandboxEntriesSuite) TestACreateWithARangeOfEveryAddressIsRefused() {
 		detail.ExceptionFields)
 }
 
-func (s *SandboxEntriesSuite) TestACreateWithEveryIPv6AddressIsRefused() {
+func (s *SandboxEntriesSuite) TestACreateWithAnIPv6RangeIsRefused() {
 	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "researcher", "sandbox": "daytona", "sandbox_options": ranges("::/0")})
+		map[string]any{"name": "researcher", "sandbox": "daytona", "sandbox_options": ranges("2001:db8::/32")})
 
 	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal(`sandbox_options.network_allow_list[0] "::/0" is wider than /16: set the ranges of the hosts that the code uses`, message)
+	s.Equal(`sandbox_options.network_allow_list[0] "2001:db8::/32" is an IPv6 range: the sandbox takes IPv4 ranges only`, message)
+}
+
+func (s *SandboxEntriesSuite) TestASyncWithANameThatIsNotOnTheInternetIsRefused() {
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "researcher", "hash": "v1", "sandbox": "daytona", "sandbox_options": domains("metadata.google.internal")})
+
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Equal(`sandbox_options.allowed_domains[0] "metadata.google.internal" is not a public domain: set a domain that the code reaches on the internet`, message)
+}
+
+func (s *SandboxEntriesSuite) TestMoreThanTenRangesAreRefused() {
+	entries := make([]string, 11)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("203.0.%d.0/24", i)
+	}
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "researcher", "hash": "v1", "sandbox": "daytona", "sandbox_options": ranges(entries...)})
+
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Contains(message, "network_allow_list")
 }
 
 func (s *SandboxEntriesSuite) TestAnUpdateWithALinkLocalAddressIsRefused() {
@@ -121,11 +144,11 @@ func (s *SandboxEntriesSuite) TestACreateWithADomainAndAPortIsRefused() {
 }
 
 func (s *SandboxEntriesSuite) TestAPublicRangeAndAWildcardDomainAreStored() {
-	id := s.created(ranges("203.0.113.0/24", "2001:db8::/32"))
+	id := s.created(ranges("203.0.113.0/24", "198.51.100.0/24"))
 
 	var read AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+id, nil, &read))
-	s.Equal([]string{"203.0.113.0/24", "2001:db8::/32"}, value(value(read.SandboxOptions).NetworkAllowList))
+	s.Equal([]string{"203.0.113.0/24", "198.51.100.0/24"}, value(value(read.SandboxOptions).NetworkAllowList))
 
 	var result SyncAgentResult
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
@@ -137,7 +160,9 @@ func (s *SandboxEntriesSuite) TestAPublicRangeAndAWildcardDomainAreStored() {
 // refused for it, and each sync says what is wrong.
 func (s *SandboxEntriesSuite) TestASyncOfAnotherFieldKeepsAStoredEntryAndWarnsAboutIt() {
 	s.stored([]string{"0.0.0.0/0"}, nil)
-	warning := `sandbox_options.network_allow_list[0] "0.0.0.0/0" in agent.yaml is wider than /8: set the ranges of the hosts that the code uses`
+	warning := `sandbox_options.network_allow_list[0] "0.0.0.0/0" in agent.yaml is wider than /8: set the ranges of the hosts that the code uses. ` +
+		`The entry covers the whole network, which counts as full network access: where the sandbox limits allow only allow lists, ` +
+		`sessions of the agent run without the sandbox until you change it`
 
 	var result SyncAgentResult
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
@@ -171,4 +196,26 @@ func (s *SandboxEntriesSuite) TestAPatchOrAnUpdateOfAnotherFieldKeepsAStoredEntr
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+id,
 		map[string]any{"name": "researcher", "instructions": "Be brief.", "sandbox": "daytona",
 			"sandbox_options": domains("api.example.com:8443")}, nil))
+}
+
+// The dashboard tests unsaved changes on a test copy that has the stored values of the agent.
+func (s *SandboxEntriesSuite) TestATestCopyKeepsAStoredEntryAndRefusesANewOne() {
+	id := s.stored([]string{"0.0.0.0/0"}, nil)
+
+	copied := map[string]any{"name": "researcher-test", "sandbox": "daytona", "sandbox_options": ranges("0.0.0.0/0"),
+		"tags": map[string]any{store.DraftOfTag: id}}
+	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", copied, nil))
+
+	widened := map[string]any{"name": "researcher-test-2", "sandbox": "daytona", "sandbox_options": ranges("0.0.0.0/0", "10.0.0.0/8"),
+		"tags": map[string]any{store.DraftOfTag: id}}
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", widened)
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Contains(message, `sandbox_options.network_allow_list[1] "10.0.0.0/8"`)
+}
+
+func (s *SandboxEntriesSuite) TestAReorderedStoredListIsNotNew() {
+	id := s.stored(nil, []string{"api.example.org", "*.com", "*.net"})
+
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"sandbox_options": domains("*.net", "api.example.org", "*.com")}, nil))
 }

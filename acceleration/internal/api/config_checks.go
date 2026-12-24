@@ -227,6 +227,9 @@ type sandboxEntry struct {
 	// as exception_fields does (sandbox_options.allowed_domains.0).
 	field, path, value, problem string
 	stored                      bool
+	// whole is whether the entry covers the whole network (sandbox.Config.ReachesTheWholeNetwork),
+	// which the sandbox limits count as full network access.
+	whole bool
 }
 
 // sandboxEntries are the entries of options that cannot work or that name a private range, each
@@ -237,15 +240,18 @@ func sandboxEntries(options, prior sandbox.Config) []sandboxEntry {
 		name          string
 		values, prior []string
 		problem       func(string) string
+		alone         func(string) sandbox.Config
 	}{
-		{"allowed_domains", options.AllowedDomains, prior.AllowedDomains, sandbox.DomainProblem},
-		{"network_allow_list", options.NetworkAllowList, prior.NetworkAllowList, sandbox.RangeProblem},
+		{"allowed_domains", options.AllowedDomains, prior.AllowedDomains, sandbox.DomainProblem,
+			func(value string) sandbox.Config { return sandbox.Config{AllowedDomains: []string{value}} }},
+		{"network_allow_list", options.NetworkAllowList, prior.NetworkAllowList, sandbox.RangeProblem,
+			func(value string) sandbox.Config { return sandbox.Config{NetworkAllowList: []string{value}} }},
 	} {
 		for i, value := range list.values {
 			if problem := list.problem(value); problem != "" {
 				entries = append(entries, sandboxEntry{field: fmt.Sprintf("sandbox_options.%s[%d]", list.name, i),
 					path: fmt.Sprintf("sandbox_options.%s.%d", list.name, i), value: value, problem: problem,
-					stored: slices.Contains(list.prior, value)})
+					stored: slices.Contains(list.prior, value), whole: list.alone(value).ReachesTheWholeNetwork()})
 			}
 		}
 	}
@@ -278,7 +284,12 @@ func sandboxEntryRefusal(options, prior sandbox.Config) (APIError, bool) {
 func sandboxEntryWarnings(options sandbox.Config) []string {
 	var warnings []string
 	for _, entry := range sandboxEntries(options, sandbox.Config{}) {
-		warnings = append(warnings, entry.message(" in agent.yaml"))
+		warning := entry.message(" in agent.yaml")
+		if entry.whole {
+			warning += ". The entry covers the whole network, which counts as full network access: where the sandbox " +
+				"limits allow only allow lists, sessions of the agent run without the sandbox until you change it"
+		}
+		warnings = append(warnings, warning)
 	}
 	return warnings
 }
