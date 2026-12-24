@@ -316,15 +316,15 @@ func (s *Session) reserve(reserved uuid.UUID, total, added int64) error {
 // hold reserves the money for the text that a sentence of id has now. It keeps a reservation only for a
 // sentence that has text and is open or unpaid. No row would settle any other reservation.
 func (s *Session) hold(id string, sentence *pending) {
-	kept, asked := true, int64(-1)
+	kept, asked := false, int64(-1)
 	s.mu.Lock()
 	// The text can change, the sentence can settle and the session can close during the call. So check again after it.
-	for kept && asked != sentence.asked {
+	for asked != sentence.asked {
 		asked = sentence.asked
 		s.mu.Unlock()
 		_ = s.recorder.Reserve(s.config, s.owner, sentence.reserved, pricing.Quantities{pricing.Characters: asked}, s.reserveFor)
 		s.mu.Lock()
-		kept = sentence.asked > 0 && !sentence.letGo && (slices.Contains(s.sentences[id], sentence) || slices.Contains(s.unpaid[id], sentence))
+		kept = asked > 0 && !sentence.letGo && (slices.Contains(s.sentences[id], sentence) || slices.Contains(s.unpaid[id], sentence))
 	}
 	s.mu.Unlock()
 	if !kept {

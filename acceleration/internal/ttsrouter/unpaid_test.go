@@ -261,7 +261,7 @@ func (s *TTSRouterSuite) TestUnpaidTextsAreNoLongerReservedAfterTheSessionCloses
 }
 
 // refusesAsItIsReservedAgain: the request of text fails. The voice refuses the text while the session reserves
-// the money for it again.
+// the money for it again. The caller must be on the fake clock.
 func (s *TTSRouterSuite) refusesAsItIsReservedAgain(voice *billedVoice, provider *takingTTS, text string) {
 	provider.taking = func(tts.Request) error {
 		voice.stalls()
@@ -272,27 +272,33 @@ func (s *TTSRouterSuite) refusesAsItIsReservedAgain(voice *billedVoice, provider
 	s.Require().Error(voice.Synthesize(tts.Request{ID: "u1", Text: text, Final: true}))
 	close(voice.gate.release)
 	provider.taking = nil
+	synctest.Wait()
 }
 
 func (s *TTSRouterSuite) TestOnlyTheTextThatAWholeSentenceStillHasIsReserved() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	provider.perSentence = true
-	voice := s.billedVoice(provider)
-	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
-	s.refusesAsItIsReservedAgain(voice, provider, "bye")
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		provider.perSentence = true
+		voice := s.billedVoice(provider)
+		s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		s.refusesAsItIsReservedAgain(voice, provider, "bye")
 
-	voice.reserves(250)
+		s.Equal([]int64{250}, voice.amounts())
+	})
 }
 
 func (s *TTSRouterSuite) TestAWholeSentenceThatFailsAndIsThenRefusedIsNotReserved() {
-	provider := &takingTTS{stubTTS: newStubTTS()}
-	provider.perSentence = true
-	voice := s.billedVoice(provider)
-	s.refusesAsItIsReservedAgain(voice, provider, "hello")
-	voice.reserves()
-	voice.say("u1", "bye")
-	voice.hears(provider, 3)
-	s.Equal([]string{"u1 0", "u1 3"}, voice.charges())
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		provider.perSentence = true
+		voice := s.billedVoice(provider)
+		s.refusesAsItIsReservedAgain(voice, provider, "hello")
+
+		s.Empty(voice.amounts())
+		voice.say("u1", "bye")
+		voice.hears(provider, 3)
+		s.Equal([]string{"u1 0", "u1 3"}, voice.charges())
+	})
 }
 
 func (s *TTSRouterSuite) TestUnpaidTextsStayReservedInALongSession() {
@@ -536,6 +542,9 @@ func (s *TTSRouterSuite) TestUnpaidTextsAreNotReservedWhileTheVoiceCloses() {
 		voice := s.billedVoice(provider)
 		voice.fails(provider.takingTTS, "hello")
 		voice.fails(provider.takingTTS, "bye")
+		voice.say("u2", "more")
+		provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u2", Characters: 4, Failure: broken()})
+		voice.heard()
 		voice.closing()
 		s.Empty(voice.amounts())
 		time.Sleep(30 * time.Minute)
@@ -544,7 +553,7 @@ func (s *TTSRouterSuite) TestUnpaidTextsAreNotReservedWhileTheVoiceCloses() {
 		close(provider.release)
 		s.drain(voice.Session)
 
-		s.Equal([]string{"u1 0", "u1 0", "u1 8"}, voice.charges())
+		s.Equal([]string{"u1 0", "u1 0", "u2 0", "u1 8"}, voice.charges())
 		released := map[uuid.UUID]bool{}
 		for _, usageID := range voice.gate.released {
 			s.False(released[usageID], "released twice")
@@ -627,6 +636,53 @@ func (s *TTSRouterSuite) TestATextPutBackAsTheSessionClosesIsNotLeftReserved() {
 	s.Require().Error(s.returned(sent))
 
 	s.Empty(voice.amounts())
+}
+
+// putBackAsItCloses: the voice refuses "bye". While the session reserves the cost of "hello" again, "hello" fails
+// and the session starts to close. The caller must be on the fake clock.
+func (s *TTSRouterSuite) putBackAsItCloses(closeFirst bool) (voice *billedVoice, provider *closingTTS) {
+	provider = &closingTTS{takingTTS: &takingTTS{stubTTS: newStubTTS()}, release: make(chan struct{})}
+	voice = s.billedVoice(provider)
+	s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+	provider.taking = func(tts.Request) error {
+		voice.stalls()
+		return errors.New("refused")
+	}
+	go func() { _ = voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}) }()
+	s.arrives(voice.gate.in)
+	if closeFirst {
+		voice.closing()
+	}
+	voice.ends(provider.takingTTS, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+	if !closeFirst {
+		voice.closing()
+	}
+	return voice, provider
+}
+
+func (s *TTSRouterSuite) TestAnUnpaidTextPutBackAfterCloseStartsIsNotLeftReserved() {
+	s.onFakeClock(func() {
+		voice, provider := s.putBackAsItCloses(false)
+		close(voice.gate.release)
+		synctest.Wait()
+
+		s.Empty(voice.amounts(), "the voice is still closing")
+		close(provider.release)
+		s.drain(voice.Session)
+	})
+}
+
+func (s *TTSRouterSuite) TestATextThatFailsAfterCloseStartsAndIsPutBackLaterIsNotLeftReserved() {
+	s.onFakeClock(func() {
+		voice, provider := s.putBackAsItCloses(true)
+		close(provider.release)
+		s.drain(voice.Session)
+		synctest.Wait()
+		close(voice.gate.release)
+		synctest.Wait()
+
+		s.Empty(voice.amounts())
+	})
 }
 
 // reservedAtTheRow: "hello" is unpaid, and the voice then says it. The sound argument is how that sound ends.
@@ -717,4 +773,45 @@ func (s *TTSRouterSuite) TestAWholeSentenceIsChargedWhenTheVoiceRefusesAnotherOn
 	s.Require().Error(s.returned(sent))
 
 	s.Equal([]string{"u1 3"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestAWholeSentenceHeardAsItIsHandedOverWhileAnotherIsReservedIsCharged() {
+	s.Equal([]string{"u1 3", "u1 5"}, s.whileReserved(true, func(voice *billedVoice, provider *takingTTS) {
+		provider.taking = func(tts.Request) error {
+			provider.taking = nil
+			voice.hears(provider, 3)
+			return nil
+		}
+		voice.say("u1", "bye")
+	}))
+}
+
+// The voice refuses the text with no characters only after "hello" was sent and heard.
+func (s *TTSRouterSuite) TestAWholeSentenceHeardBeforeAnEmptyOneIsRefusedIsCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	provider.taking = func(tts.Request) error {
+		provider.taking = nil
+		s.Require().NoError(voice.Interrupt())
+		voice.say("u1", "hello")
+		voice.hears(provider, 5)
+		return errors.New("nothing to say")
+	}
+	s.Require().Error(voice.Synthesize(tts.Request{ID: "u1", Final: true}))
+
+	s.Equal([]string{"u1 5"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestTheOldestWholeSentenceOfAnIDIsSettledFirst() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "x")
+	voice.hears(provider, 5)
+	voice.hears(provider, 1)
+
+	s.Equal([]string{"u1 5", "u1 1"}, voice.charges())
 }
