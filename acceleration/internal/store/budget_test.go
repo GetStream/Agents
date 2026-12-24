@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -75,11 +76,81 @@ type queryCount struct{ sent atomic.Int64 }
 func (*queryCount) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
 func (q *queryCount) AfterQuery(context.Context, *bun.QueryEvent)                      { q.sent.Add(1) }
 
+// testQueries counts the queries sent on the context of the test that runs now. The store sends
+// some queries on a context of its own, such as its wait on a commit whose answer was lost, and a
+// goroutine an earlier test left running sends on that test's context. Neither is the call a budget
+// measures, so neither is counted.
+type testQueries struct {
+	test atomic.Pointer[testRun]
+	sent atomic.Int64
+}
+
+// testRun marks the context of one run of one test.
+type testRun struct{ name string }
+
+type testRunKey struct{}
+
+// runOf is the test run whose context ctx comes from, or nil.
+func runOf(ctx context.Context) *testRun {
+	run, _ := ctx.Value(testRunKey{}).(*testRun)
+	return run
+}
+
+func (*testQueries) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
+func (q *testQueries) AfterQuery(ctx context.Context, _ *bun.QueryEvent) {
+	if runOf(ctx) == q.test.Load() {
+		q.sent.Add(1)
+	}
+}
+
 // countQueries is how many statements run sent to Postgres, on every database the store holds.
 func (s *StoreSuite) countQueries(run func()) int {
 	before := s.queries.sent.Load()
 	run()
 	return int(s.queries.sent.Load() - before)
+}
+
+// The store's wait on a commit whose answer was lost asks Postgres on the store's own context. It
+// once landed in the InsertMany budget of TestCampaignContactQueryBudgets as an 8th query.
+func (s *StoreSuite) TestABudgetLeavesOutTheQueriesTheStoreSendsOnItsOwn() {
+	if s.store.cache == nil {
+		s.T().Skipf("%s not set", redisAddressVar)
+	}
+	polls := make(chan struct{}, 2)
+	s.afterEach("pg_xact_status", func(string) {
+		select {
+		case polls <- struct{}{}:
+		default:
+		}
+	})
+	xid := s.runningTransaction()
+	s.Equal(1, s.countQueries(func() {
+		s.store.forgetLater([]string{cacheKey("probe", newID())}, errors.New("no answer"), xid)
+		// The second question begins after the first has passed every hook, so the first was seen.
+		for range 2 {
+			select {
+			case <-polls:
+			case <-time.After(5 * time.Second):
+				s.FailNow("the store never asked Postgres whether the commit had ended")
+			}
+		}
+		_, err := s.store.global.ExecContext(s.ctx, "SELECT 1")
+		s.Require().NoError(err)
+	}), "only the query the call sent")
+}
+
+// A goroutine that an earlier run left behind sends on that run's context, even when the run was of
+// the same test, as go test -count repeats it.
+func (s *StoreSuite) TestABudgetLeavesOutTheQueriesOfAnEarlierRun() {
+	earlier := context.WithValue(context.Background(), testRunKey{}, &testRun{name: runOf(s.ctx).name})
+	send := func() {
+		for _, ctx := range []context.Context{earlier, s.ctx} {
+			_, err := s.store.global.ExecContext(ctx, "SELECT 1")
+			s.Require().NoError(err)
+		}
+	}
+	s.Equal(1, s.countQueries(send), "only the query this run sent")
+	s.Equal(1, s.statementsLike("SELECT 1", send), "only the statement this run sent")
 }
 
 // countEveryQuery hooks the suite's counter into every database the store holds.
@@ -93,9 +164,10 @@ func (s *StoreSuite) countEveryQuery() {
 	}
 }
 
-// statementsOf counts the statements starting with prefix sent while it is active.
+// statementsOf counts the statements starting with prefix that test sends while it is active.
 type statementsOf struct {
 	prefix string
+	test   *testRun
 	active atomic.Bool
 	sent   atomic.Int64
 }
@@ -104,8 +176,8 @@ func (c *statementsOf) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) conte
 	return ctx
 }
 
-func (c *statementsOf) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if c.active.Load() && strings.HasPrefix(event.Query, c.prefix) {
+func (c *statementsOf) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
+	if c.active.Load() && runOf(ctx) == c.test && strings.HasPrefix(event.Query, c.prefix) {
 		c.sent.Add(1)
 	}
 }
@@ -113,7 +185,7 @@ func (c *statementsOf) AfterQuery(_ context.Context, event *bun.QueryEvent) {
 // statementsLike is how many statements starting with prefix run sends, on every database the
 // store holds: how many batches a batched write took.
 func (s *StoreSuite) statementsLike(prefix string, run func()) int {
-	counter := &statementsOf{prefix: prefix}
+	counter := &statementsOf{prefix: prefix, test: runOf(s.ctx)}
 	databases := []*bun.DB{s.store.global}
 	if s.store.Sharded() {
 		databases = append(databases, s.store.shard)
