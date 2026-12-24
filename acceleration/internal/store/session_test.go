@@ -1965,29 +1965,36 @@ func (s *ShardedStoreSuite) TestAUserIdHeldASessionAsAGuestOnAnotherShardToo() {
 }
 
 // A beat is written for every session named in one statement, renewed by the next, and pruned once
-// nobody renews it.
+// nobody renews it. Another customer's session of the same id is a beat of its own.
 func (s *StoreSuite) TestASessionsBeatIsRenewedAndPrunedOnceStale() {
 	beats := s.store.SessionHeartbeats
-	s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "app", ID: "one"}, {CustomerID: "app", ID: "two"}}))
-	first, beaten, err := beats.HeldAt(s.ctx, "app", "one")
+	now := time.Now().Truncate(time.Microsecond)
+	s.Equal(1, s.countQueries(func() {
+		s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "app", ID: "one"}, {CustomerID: "app", ID: "two"}}, now.Add(-2*time.Hour)))
+	}))
+	s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "other", ID: "one"}}, now.Add(-2*time.Hour)))
+
+	s.Equal(1, s.countQueries(func() {
+		s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "app", ID: "one"}}, now))
+	}))
+	at, beaten, err := beats.HeldAt(s.ctx, "app", "one")
 	s.Require().NoError(err)
 	s.Require().True(beaten)
-	_, err = s.store.shard.ExecContext(s.ctx, "UPDATE session_heartbeats SET held_at = held_at - interval '2 hours' WHERE session_id = 'two'")
+	s.WithinDuration(now, at, time.Millisecond, "the second beat renews the first")
+	at, _, err = beats.HeldAt(s.ctx, "other", "one")
 	s.Require().NoError(err)
+	s.WithinDuration(now.Add(-2*time.Hour), at, time.Millisecond, "another customer's session of the same id keeps its own")
 
-	s.Require().NoError(beats.Beat(s.ctx, []SessionKey{{CustomerID: "app", ID: "one"}}))
-	again, _, err := beats.HeldAt(s.ctx, "app", "one")
+	pruned, err := beats.Prune(s.ctx, now.Add(-time.Hour))
 	s.Require().NoError(err)
-	s.False(again.Before(first), "the second beat renews the first")
-
-	pruned, err := beats.Prune(s.ctx, time.Now().Add(-time.Hour))
-	s.Require().NoError(err)
-	s.Equal(int64(1), pruned)
-	_, beaten, err = beats.HeldAt(s.ctx, "app", "two")
-	s.Require().NoError(err)
-	s.False(beaten, "a beat nobody renewed is pruned")
+	s.Equal(int64(2), pruned)
+	for _, gone := range []SessionKey{{CustomerID: "app", ID: "two"}, {CustomerID: "other", ID: "one"}} {
+		_, beaten, err = beats.HeldAt(s.ctx, gone.CustomerID, gone.ID)
+		s.Require().NoError(err)
+		s.False(beaten, "a beat nobody renewed is pruned: %v", gone)
+	}
 	_, beaten, err = beats.HeldAt(s.ctx, "app", "one")
 	s.Require().NoError(err)
 	s.True(beaten)
-	s.NoError(beats.Beat(s.ctx, nil), "no session is no write")
+	s.Zero(s.countQueries(func() { s.NoError(beats.Beat(s.ctx, nil, now)) }), "no session is no write")
 }

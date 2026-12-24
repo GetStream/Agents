@@ -29,8 +29,9 @@ type SessionHeartbeats struct {
 	store *Store
 }
 
-// Beat says the sessions named still run, as of the database's clock, in one statement.
-func (r *SessionHeartbeats) Beat(ctx context.Context, sessions []SessionKey) error {
+// Beat says the sessions named still run as of at, in one statement. at is the router's clock,
+// the one a session's row is written with and its age is read on.
+func (r *SessionHeartbeats) Beat(ctx context.Context, sessions []SessionKey, at time.Time) error {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -39,9 +40,9 @@ func (r *SessionHeartbeats) Beat(ctx context.Context, sessions []SessionKey) err
 		customers[i], ids[i] = session.CustomerID, session.ID
 	}
 	_, err := r.store.shard.NewRaw(`INSERT INTO session_heartbeats (customer_id, session_id, held_at)
-		SELECT customer_id, session_id, now() FROM unnest(?::text[], ?::text[]) AS beat(customer_id, session_id)
+		SELECT customer_id, session_id, ? FROM unnest(?::text[], ?::text[]) AS beat(customer_id, session_id)
 		ON CONFLICT (customer_id, session_id) DO UPDATE SET held_at = EXCLUDED.held_at`,
-		pgdialect.Array(customers), pgdialect.Array(ids)).Exec(ctx)
+		at.UTC(), pgdialect.Array(customers), pgdialect.Array(ids)).Exec(ctx)
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: beat sessions: %w", err))
 	}

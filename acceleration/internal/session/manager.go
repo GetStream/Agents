@@ -1535,9 +1535,11 @@ func (m *Manager) supersede(spec Spec) {
 		if sameSeat(found.Spec(), spec) {
 			left = append(left, found)
 			delete(m.sessions, key)
+			m.closingKeys[key]++
 		}
 	}
 	m.mu.Unlock()
+	defer m.doneClosing(left)
 
 	for _, found := range left {
 		m.release(found)
@@ -1649,9 +1651,11 @@ func (m *Manager) takeOver(ctx context.Context, service *persistent.Service, own
 		if m.sessions[found.Key()] == found && found.unwatchedFor(cid) {
 			left = append(left, found)
 			delete(m.sessions, found.Key())
+			m.closingKeys[found.Key()]++
 		}
 		m.mu.Unlock()
 	}
+	defer m.doneClosing(left)
 
 	for _, found := range left {
 		m.release(found)
@@ -2165,6 +2169,22 @@ func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, e
 	return true, nil
 }
 
+// doneClosing says the sessions taken off the map, each counted in closingKeys, have closed.
+func (m *Manager) doneClosing(sessions []*Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, found := range sessions {
+		m.unmarkClosing(found.Key())
+	}
+}
+
+// unmarkClosing counts one session under key as closed. m.mu is held.
+func (m *Manager) unmarkClosing(key Key) {
+	if m.closingKeys[key]--; m.closingKeys[key] <= 0 {
+		delete(m.closingKeys, key)
+	}
+}
+
 // HeartbeatEvery is how often a router says again that it runs each of its sessions (Beat).
 const HeartbeatEvery = 5 * time.Minute
 
@@ -2191,7 +2211,7 @@ func (m *Manager) Beat(ctx context.Context) error {
 		}
 	}
 	m.mu.Unlock()
-	if err := m.options.Store.SessionHeartbeats.Beat(ctx, held); err != nil {
+	if err := m.options.Store.SessionHeartbeats.Beat(ctx, held, time.Now()); err != nil {
 		return err
 	}
 	_, err := m.options.Store.SessionHeartbeats.Prune(ctx, time.Now().Add(-heartbeatsKept))
@@ -2335,9 +2355,7 @@ func (m *Manager) take(found *Session) (done func(), held bool) {
 	return func() {
 		m.mu.Lock()
 		m.closing--
-		if m.closingKeys[found.Key()]--; m.closingKeys[found.Key()] <= 0 {
-			delete(m.closingKeys, found.Key())
-		}
+		m.unmarkClosing(found.Key())
 		m.mu.Unlock()
 		m.ended.Done()
 	}, true

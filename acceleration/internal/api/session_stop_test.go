@@ -145,10 +145,7 @@ func (s *SessionStopSuite) TestARowWrittenAMomentAgoIsNotTakenForOneNobodyHolds(
 // beaten says a router ran the session id at at, as its heartbeat does.
 func (s *SessionStopSuite) beaten(id string, at time.Time) {
 	s.Require().NoError(s.store.SessionHeartbeats.Beat(context.Background(),
-		[]store.SessionKey{{CustomerID: s.customerID(), ID: id}}))
-	_, err := s.store.GlobalDB().ExecContext(context.Background(),
-		"UPDATE session_heartbeats SET held_at = ? WHERE customer_id = ? AND session_id = ?", at.UTC(), s.customerID(), id)
-	s.Require().NoError(err)
+		[]store.SessionKey{{CustomerID: s.customerID(), ID: id}}, at))
 }
 
 func (s *SessionStopSuite) TestARowARouterBeatLatelyIsNotTakenForOneNobodyHolds() {
