@@ -779,6 +779,24 @@ func (s *TTSRouterSuite) TestAFailureOfAWholeSentenceIsChargedWhenTooManyAreUnpa
 	s.Equal(append(slices.Repeat([]string{"u1 0"}, 256), "u1 5"), voice.charges())
 }
 
+// Each connection is lost, so each failure also says that its sentence was cut off.
+func (s *TTSRouterSuite) TestSoundTakesAnUnpaidWholeSentenceOffTheLimit() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	fails := func() {
+		voice.say("u1", "hello")
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true, Failure: broken()})
+	}
+	fails()
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
+	for range 257 {
+		fails()
+	}
+
+	s.Equal(append(append([]string{"u1 0", "u1 5"}, slices.Repeat([]string{"u1 0"}, 256)...), "u1 5"), voice.charges())
+}
+
 func (s *TTSRouterSuite) TestEmptyUtterancesThatFailAreNotCountedAsUnpaidTexts() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -1285,6 +1303,15 @@ func (s *TTSRouterSuite) TestAnUtteranceIsNotForgottenWhileTheVoiceIsSayingIt() 
 	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
 
 	s.Equal([]string{"u1 5", "u1 0"}, voice.charges())
+}
+
+func (s *TTSRouterSuite) TestASessionOfWholeSentencesRemembersOnlyItsLastSettledUtterances() {
+	provider := newStubTTS()
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.settlesOthers(finishedKept + 10)
+
+	s.Len(voice.finished, finishedKept)
 }
 
 func (s *TTSRouterSuite) TestUtterancesThatWereKeptWhileTheVoiceSaidThemAreForgottenOnceTheyComplete() {

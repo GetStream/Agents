@@ -73,6 +73,16 @@ func (s *TTSRouterSuite) TestAnUnpaidTextIsChargedWhenTheCallerBargesInAfterSome
 	s.EqualValues(8, s.synthesisLines(&voice.logs)[1]["characters"])
 }
 
+// The session never saw this utterance start, and its connection is lost after some of its sound.
+func (s *TTSRouterSuite) TestAnUnpaidTextIsChargedWhenSoundWithNoStartIsCutOff() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.fails(provider, "hello")
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100, Interrupted: true, Failure: broken()})
+
+	s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
+}
+
 func (s *TTSRouterSuite) TestSoundWithNoUtterancePaysOnlyForItsOwnID() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
@@ -85,6 +95,25 @@ func (s *TTSRouterSuite) TestSoundWithNoUtterancePaysOnlyForItsOwnID() {
 	voice.reserves(250)
 
 	s.ElementsMatch([]string{"u1 0", "u2 0", "u2 3"}, voice.charges())
+}
+
+// The caller barges in on "hello" and sends "bye". The end of "hello" is read after the start of "bye", so no
+// utterance is open when the sound of "bye" comes.
+func (s *TTSRouterSuite) TestAnUnpaidWholeSentenceIsChargedForSoundWithNoOpenUtterance() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	voice.starts(provider)
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "bye")
+	voice.starts(provider)
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+	voice.sends(provider, tts.AudioChunk{SynthesisID: "u1"})
+	voice.reserves(150)
+	voice.ends(provider, tts.SynthesisComplete{Characters: 3, AudioDurationMs: 100})
+
+	s.Equal([]string{"u1 0", "u1 5", "u1 3"}, voice.charges())
 }
 
 // The barge-in ended the sentence of "hello". "bye" is a sentence of its own, and it is on its way to the
@@ -115,6 +144,22 @@ func (s *TTSRouterSuite) TestAnUtteranceOfChargedTextThatFailsWithNoAudioHasAFai
 	rows := voice.billed()
 	s.Require().Len(rows, 2)
 	s.free(rows[1], "u1", "read")
+}
+
+// The voice says "hello" again in two more utterances. The connection is lost after some sound of the first one,
+// and the voice counted no characters for the second one.
+func (s *TTSRouterSuite) TestAnUtteranceOfChargedTextThatIsCutOffIsNotChargedAgain() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.starts(provider)
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100, Interrupted: true, Failure: broken()})
+	voice.hears(provider, 0)
+
+	s.Equal([]string{"u1 5", "u1 0", "u1 0"}, voice.charges())
+	s.Zero(voice.missingUsage() - before)
 }
 
 // The voice says "bye" in a second utterance, and the session reads the failure of the first one only after
@@ -200,6 +245,36 @@ func (s *TTSRouterSuite) TestEverySentenceThatWaitedWhileItsIDWasHeardIsCharged(
 	voice.ends(provider, tts.SynthesisComplete{Characters: 4, Failure: broken()})
 
 	s.Equal([]string{"u1 1", "u1 5", "u1 4"}, voice.charges())
+}
+
+// "more" waits while two other texts of its id are heard.
+func (s *TTSRouterSuite) TestATextThatWaitedWhileTwoOthersWereHeardIsCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	for _, text := range []string{"x", "hello", "more"} {
+		voice.say("u1", text)
+		s.Require().NoError(voice.Interrupt())
+	}
+	voice.ends(provider, tts.SynthesisComplete{Characters: 1, AudioDurationMs: 100})
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, AudioDurationMs: 100})
+	voice.ends(provider, tts.SynthesisComplete{Characters: 4, Failure: broken()})
+
+	s.Equal([]string{"u1 1", "u1 5", "u1 4"}, voice.charges())
+}
+
+// "x" is unpaid. The connection of "hello" is lost in the middle of its sound, and the session reads the
+// failure of "bye" after that. The voice counted no characters.
+func (s *TTSRouterSuite) TestATextThatWaitedWhileItsIDWasHeardAndThenLostIsCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.fails(provider, "x")
+	voice.say("u1", "hello")
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "bye")
+	voice.ends(provider, tts.SynthesisComplete{AudioDurationMs: 100, Failure: broken()})
+	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+
+	s.Equal([]string{"u1 0", "u1 6", "u1 3"}, voice.charges())
 }
 
 func (s *TTSRouterSuite) TestAWholeSentenceThatWaitedWhileItsIDWasHeardIsCharged() {
@@ -332,6 +407,32 @@ func (s *TTSRouterSuite) TestUnpaidTextsStayReservedInALongSession() {
 
 		s.Empty(voice.amounts())
 	})
+}
+
+func (s *TTSRouterSuite) TestAnUnpaidWholeSentenceStaysReservedInALongSession() {
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		provider.perSentence = true
+		voice := s.billedVoice(provider)
+		voice.fails(provider, "hello")
+		time.Sleep(5 * time.Minute)
+
+		s.Equal([]int64{250}, voice.amounts())
+	})
+}
+
+func (s *TTSRouterSuite) TestTheFreeRowOfAWholeSentenceLeavesItsTextReserved() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	held := voice.gate.held()
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+
+	s.Len(held, 1)
+	for usageID := range held {
+		s.NotContains(voice.gate.released, usageID)
+	}
 }
 
 // "hello" was reserved 100 seconds before it failed, and a reservation lasts 2 minutes.
@@ -538,6 +639,46 @@ func (s *TTSRouterSuite) TestAnEmptyUtteranceOfAChargedIDIsReportedAsMissingUsag
 
 	s.Equal([]string{"u1 5", "u1 0", "u1 3"}, voice.charges())
 	s.EqualValues(1, voice.missingUsage()-before)
+}
+
+// The voice says "hello" again in the utterance of the empty text, and the connection is lost after some sound.
+func (s *TTSRouterSuite) TestAnEmptyUtteranceOfAChargedIDThatIsCutOffIsNotReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.say("u1", "")
+	voice.ends(provider, tts.SynthesisComplete{AudioDurationMs: 100, Failure: broken()})
+
+	s.Equal([]string{"u1 5", "u1 0"}, voice.charges())
+	s.Zero(voice.missingUsage() - before)
+}
+
+// "hello" is unpaid. The next utterance of its id has no text, and nobody hears it.
+func (s *TTSRouterSuite) TestAnEmptyUtteranceOfAnUnpaidIDIsNotReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.fails(provider, "hello")
+	voice.say("u1", "")
+	voice.ends(provider, tts.SynthesisComplete{Interrupted: true})
+
+	s.Equal([]string{"u1 0", "u1 0"}, voice.charges())
+	s.Zero(voice.missingUsage() - before)
+}
+
+// The voice starts "hello" again after its failure, and the caller barges in before any sound.
+func (s *TTSRouterSuite) TestAnUnpaidTextCutOffBeforeItsSoundIsNotReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.fails(provider, "hello")
+	voice.starts(provider)
+	voice.ends(provider, tts.SynthesisComplete{Characters: 5, Interrupted: true})
+
+	s.Equal([]string{"u1 0", "u1 0"}, voice.charges())
+	s.Zero(voice.missingUsage() - before)
 }
 
 func (s *TTSRouterSuite) TestASentenceWithTextUnderAChargedIDIsNotMarkedAsMeasuredByTheRouter() {
@@ -862,6 +1003,29 @@ func (s *TTSRouterSuite) TestAWholeSentenceHeardWhileAnotherOfItsIDIsReservedIsC
 	}))
 }
 
+// "x" is unpaid, and the voice counts no characters for "bye".
+func (s *TTSRouterSuite) TestAWholeSentenceOfAnUnpaidIDHeardWhileAnotherIsReservedIsCharged() {
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		provider.perSentence = true
+		voice := s.billedVoice(provider)
+		voice.fails(provider, "x")
+		// The session has now reserved "x" again, so the gate stalls for "hello".
+		synctest.Wait()
+		voice.stalls()
+		sent := make(chan error, 1)
+		go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}) }()
+		s.arrives(voice.gate.in)
+		voice.say("u1", "bye")
+		voice.hears(provider, 0)
+		close(voice.gate.release)
+		s.Require().NoError(s.returned(sent))
+		voice.hears(provider, 5)
+
+		s.Equal([]string{"u1 0", "u1 4", "u1 5"}, voice.charges())
+	})
+}
+
 func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnotherOfItsIDFailedWhileItWasReserved() {
 	s.Equal([]string{"u1 0", "u1 8"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		voice.say("u1", "bye")
@@ -942,4 +1106,34 @@ func (s *TTSRouterSuite) TestTheOldestWholeSentenceOfAnIDIsSettledFirst() {
 	voice.hears(provider, 1)
 
 	s.Equal([]string{"u1 5", "u1 1"}, voice.charges())
+}
+
+// "hello" fails while the session reserves the money for "bye", so "bye" is a new sentence.
+func (s *TTSRouterSuite) failsWhileMoreIsReserved(perSentence, final bool) {
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		provider.perSentence = perSentence
+		voice := s.billedVoice(provider)
+		s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		voice.stalls()
+		sent := make(chan error, 1)
+		go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: final}) }()
+		s.arrives(voice.gate.in)
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+		synctest.Wait()
+		close(voice.gate.release)
+		s.Require().NoError(s.returned(sent))
+
+		s.Equal([]int64{150, 250}, voice.amounts())
+		voice.hears(provider, 3)
+		s.Equal([]string{"u1 0", "u1 8"}, voice.charges())
+	})
+}
+
+func (s *TTSRouterSuite) TestATextThatIsNotFinalIsSentAgainWhenItsSentenceFailedWhileItWasReserved() {
+	s.failsWhileMoreIsReserved(false, false)
+}
+
+func (s *TTSRouterSuite) TestAWholeSentenceThatFailedWhileMoreTextWasReservedKeepsOnlyItsOwnMoney() {
+	s.failsWhileMoreIsReserved(true, true)
 }
