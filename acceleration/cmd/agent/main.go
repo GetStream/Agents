@@ -197,6 +197,9 @@ func newLogger(w io.Writer, level slog.Level) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: store.RedactLogAttr}))
 }
 
+// noTranscript is the warning the agent logs when it runs without a transcript.
+const noTranscript = "not storing the transcript"
+
 // openTranscript opens the agent's transcript and returns it with the function that closes it.
 // Without one, the publisher is nil and closing does nothing. That is so when the transcript
 // cannot be built, and when the agent channel is saved for a customer, which is not the
@@ -205,14 +208,14 @@ func newLogger(w io.Writer, level slog.Level) *slog.Logger {
 func openTranscript(ctx context.Context, options chatlog.Options, logger *slog.Logger) (publish.Publisher[agent.Event], func(), error) {
 	transcript, err := chatlog.New(options)
 	if err != nil {
-		logger.Warn("not storing the transcript", "error", err)
+		logger.Warn(noTranscript, "error", err)
 		return nil, func() {}, nil
 	}
 	if err := transcript.Start(ctx); err != nil {
 		if !errors.Is(err, conversation.ErrChannelOfAnother) {
 			return nil, nil, err
 		}
-		logger.Warn("not storing the transcript", "error", err)
+		logger.Warn(noTranscript, "error", err)
 		transcript.Close()
 		return nil, func() {}, nil
 	}
