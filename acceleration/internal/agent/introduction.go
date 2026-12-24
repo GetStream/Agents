@@ -15,8 +15,8 @@ import (
 // greet when they pick up, and the transcriber needs a moment to write the greeting down.
 const greetingDue = time.Second
 
-// greetingLimit is the longest an introduction waits for people to stop talking. A greeting takes two
-// or three seconds, and a recording or a loud room may never be quiet.
+// greetingLimit is the longest an introduction waits for people to stop talking before it begins, and for a
+// decision after it ends. A greeting takes two or three seconds, and a recording or a loud room may never be quiet.
 const greetingLimit = 5 * time.Second
 
 // introduction tracks the progress of a warm transfer's introduction from when the person joins. Agent.mu
@@ -40,6 +40,8 @@ type introduction struct {
 	weighing *weighing
 	// refused is the last clear answer: whether the person refuses to take the caller.
 	refused bool
+	// warned is set once the log says that a request got no clear answer.
+	warned bool
 }
 
 // personSaid is one line of a person who joined.
@@ -133,8 +135,10 @@ func (a *Agent) weigh(ready candidate) {
 		i.weighing = nil
 		if err == nil {
 			i.refused = refuses
-		} else if i.ctx.Err() == nil {
-			a.logger.Warn("could not tell whether the person accepts the transfer", "error", err)
+		} else if i.ctx.Err() == nil && !i.warned {
+			i.warned = true
+			// The router logs the error of each failed model call.
+			a.logger.Warn("could not tell whether the person accepts the transfer")
 		}
 	})
 }

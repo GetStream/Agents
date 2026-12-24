@@ -18,6 +18,8 @@ const (
 		"transfer, so you are still on the call with the caller. "
 	inAMeeting = "I am in a meeting"
 
+	undecidedWarning = "could not tell whether the person accepts the transfer"
+
 	stayAnswer  = `{"decision":"stay"}`
 	leaveAnswer = `{"decision":"leave"}`
 
@@ -402,6 +404,46 @@ func (s *AgentSuite) TestAModelThatDidNotAnswerInFiveSecondsCostsNoWaitLater() {
 	})
 }
 
+func (s *AgentSuite) TestARefusalCountsWhenTheNextWordsGetNoAnswer() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		s.weighs(func(ctx context.Context, said string) (string, error) {
+			if said == inAMeeting {
+				return stayAnswer, nil
+			}
+			return hangs(ctx, said)
+		})
+		s.says(human, inAMeeting)
+		time.Sleep(time.Second)
+		s.says(human, "Who is calling?")
+		time.Sleep(100 * time.Millisecond)
+
+		s.silencesVoice(false)
+		s.finishesSaying(turnID)
+		time.Sleep(4 * time.Second)
+		s.Empty(resultsOf(s.reported()), "the agent did not wait for the answer")
+		time.Sleep(time.Second)
+
+		s.toldOfTheRefusal()
+		s.Len(s.weighedWords(), 2)
+	})
+}
+
+func (s *AgentSuite) TestAModelThatNeverAnswersClearlyIsLoggedOnceInATransfer() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		s.introduces()
+		s.weighs(func(context.Context, string) (string, error) { return "", nil })
+		s.says(human, inAMeeting)
+		time.Sleep(time.Second)
+		s.says(human, "Lo siento, ahora no")
+		time.Sleep(time.Second)
+
+		s.Len(s.weighedWords(), 2)
+		s.Len(s.logs.records(undecidedWarning), 1)
+	})
+}
+
 func (s *AgentSuite) TestTheAgentLeavesWithoutAClearAnswer() {
 	const failure = "failure"
 	for name, answer := range map[string]string{
@@ -550,7 +592,7 @@ func (s *AgentSuite) TestNoQuestionIsLeftWhenTheTransferIsOver() {
 
 		s.Less((<-ended).Sub(cut), 100*time.Millisecond)
 		time.Sleep(time.Second)
-		s.Empty(s.logs.records("could not tell whether the person accepts the transfer"))
+		s.Empty(s.logs.records(undecidedWarning))
 	})
 }
 
