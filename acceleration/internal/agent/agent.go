@@ -3543,10 +3543,10 @@ func (a *Agent) writeUpdate(ctx context.Context, participant stt.Participant, up
 		a.logUnwritten(kindUpdate, err)
 	}
 	counts := errors.Is(err, policy.ErrPromptInjection)
-	if line != "" && !dropped {
-		// A line that came within composeTimeout counts even if it was not said. A later one that was not said is
-		// asked for again, since the caller still needs an update.
-		counts = a.sayComposed(ctx, participant, line, updatePurpose, update.asked) || !late
+	if line != "" {
+		// A line that came within composeTimeout counts even if it was not said, unless it was dropped. A later one
+		// that was not said is asked for again, since the caller still needs an update.
+		counts = a.sayComposed(ctx, participant, line, updatePurpose, update.asked) || !late && ctx.Err() == nil
 	}
 	a.duplex.UpdateEnded(update.asked)
 	if !counts {

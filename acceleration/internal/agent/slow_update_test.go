@@ -150,13 +150,19 @@ func (s *AgentSuite) TestALeavingAgentCancelsAnOlderUpdateAndLogsNoFailure() {
 	})
 }
 
+// holdsLines has the model finish no line, not even when its request is cancelled, until the returned channel is closed.
+func (s *AgentSuite) holdsLines() chan struct{} {
+	written := make(chan struct{})
+	s.model.mu.Lock()
+	defer s.model.mu.Unlock()
+	s.model.holdCompose, s.model.composeTakes = written, nil
+	return written
+}
+
 func (s *AgentSuite) TestALineThatArrivesAfterItsRequestWasCancelledIsNotSaid() {
 	s.onFakeClock(func() {
 		s.ringsForASlowModel()
-		written := make(chan struct{})
-		s.model.mu.Lock()
-		s.model.holdCompose, s.model.composeTakes = written, nil
-		s.model.mu.Unlock()
+		written := s.holdsLines()
 		s.waitsForAnUpdateRequest()
 		time.Sleep(4 * time.Second)
 
@@ -173,12 +179,15 @@ func (s *AgentSuite) TestALineThatArrivesAfterItsRequestWasCancelledIsNotSaid() 
 
 func (s *AgentSuite) TestAFinishThatRunsOutOfTimeCancelsTheUpdateAndTheCallerHearsTheNext() {
 	s.onFakeClock(func() {
-		s.waitsForASlowUpdate(time.Minute, 4*time.Second)
+		s.waitsForTheParcel([]string{willLook}, time.Minute)
+		written := s.holdsLines()
+		s.waitsForAnUpdateRequest()
 		finishing, cancel := context.WithTimeout(s.ctx, time.Second)
 		defer cancel()
 
 		s.ErrorIs(s.agent.Finish(finishing), context.DeadlineExceeded)
 
+		close(written)
 		time.Sleep(6 * time.Second)
 		s.Equal([]string{willLook, "Looking further."}, s.heard())
 	})
@@ -254,10 +263,7 @@ func (s *AgentSuite) TestAnUpdateWrittenBeforeOneOfTwoToolsEndedIsNotSaidAfterIt
 func (s *AgentSuite) TestAnUpdateThatIsAlreadyWrittenWhenAToolEndsIsNotSaidAfterIt() {
 	s.onFakeClock(func() {
 		s.waitsForTheParcel([]string{willLook}, time.Minute)
-		written := make(chan struct{})
-		s.model.mu.Lock()
-		s.model.holdCompose = written
-		s.model.mu.Unlock()
+		written := s.holdsLines()
 		s.waitsForAnUpdateRequest()
 		time.Sleep(4 * time.Second)
 
