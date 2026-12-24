@@ -125,7 +125,7 @@ type TTS struct {
 	// pending holds utterances still being assembled from deltas.
 	pending map[string]*pending
 	// inFlight cancels syntheses that are being generated, which is how barge-in works.
-	inFlight map[string]context.CancelFunc
+	inFlight map[string]*flight
 	ctx      context.Context
 	cancel   context.CancelFunc
 	// running counts syntheses in flight so Close can wait for them.
@@ -169,7 +169,7 @@ func New(options Options) (*TTS, error) {
 		client:   client,
 		emitter:  tts.NewEmitter(64),
 		pending:  map[string]*pending{},
-		inFlight: map[string]context.CancelFunc{},
+		inFlight: map[string]*flight{},
 	}, nil
 }
 
@@ -189,14 +189,21 @@ func (t *TTS) Start(ctx context.Context) error {
 	return nil
 }
 
+// flight is one synthesis being generated. It is a pointer of its own so that a cancelled
+// synthesis that finishes after a new one reused its id removes only itself.
+type flight struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 // Synthesize buffers text and, once the utterance is final, sends it to Mistral. Audio is
 // emitted as the response arrives.
 func (t *TTS) Synthesize(request tts.Request) error {
-	synthesis, text, ready, err := t.accumulate(request)
+	synthesis, text, current, err := t.accumulate(request)
 	if err != nil {
 		return err
 	}
-	if !ready {
+	if current == nil {
 		return nil
 	}
 
@@ -208,25 +215,10 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		At:          time.Now(),
 	})
 
-	ctx, cancel := context.WithTimeout(t.ctx, t.options.Timeout)
-	t.mu.Lock()
-	// Close may have run since accumulate, and a WaitGroup must not be added to while Close
-	// waits on it. Registering under the lock Close sets shutdown under means either Close
-	// waits for this synthesis or it settles here.
-	if t.shutdown {
-		t.mu.Unlock()
-		cancel()
-		t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
-		return nil
-	}
-	t.inFlight[synthesis.ID] = cancel
-	t.running.Add(1)
-	t.mu.Unlock()
-
-	goroutine.Go(ctx, func() {
+	goroutine.Go(current.ctx, func() {
 		defer t.running.Done()
-		defer cancel()
-		t.synthesize(ctx, synthesis, text, request)
+		defer current.cancel()
+		t.synthesize(current, synthesis, text, request)
 	})
 	return nil
 }
@@ -236,8 +228,8 @@ func (t *TTS) Synthesize(request tts.Request) error {
 func (t *TTS) Interrupt() error {
 	t.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(t.inFlight))
-	for _, cancel := range t.inFlight {
-		cancels = append(cancels, cancel)
+	for _, current := range t.inFlight {
+		cancels = append(cancels, current.cancel)
 	}
 	// Text buffered for utterances that were never finished is no longer wanted.
 	clear(t.pending)
@@ -306,20 +298,24 @@ func (t *TTS) Client() *http.Client { return t.client }
 
 // accumulate adds a delta to its utterance and reports whether the utterance is ready to
 // be synthesised.
-func (t *TTS) accumulate(request tts.Request) (*tts.Synthesis, string, bool, error) {
+//
+// A final utterance is registered in flight under the same lock Close sets shutdown and
+// Interrupt cancels under, before anything is emitted for it: a barge-in or a Close that
+// races this call either sees it and cancels it, or happens first and refuses it.
+func (t *TTS) accumulate(request tts.Request) (*tts.Synthesis, string, *flight, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	if t.shutdown {
-		return nil, "", false, stack.Wrap(errors.New("mistral: session closed"))
+		return nil, "", nil, stack.Wrap(errors.New("mistral: session closed"))
 	}
 	if !t.started {
-		return nil, "", false, stack.Wrap(errors.New("mistral: not started"))
+		return nil, "", nil, stack.Wrap(errors.New("mistral: not started"))
 	}
 	// A partial with no id could not be matched to its continuation, so it is a caller
 	// error rather than something to silently drop.
 	if !request.Final && request.ID == "" {
-		return nil, "", false, stack.Wrap(errors.New("mistral: a partial request needs an id"))
+		return nil, "", nil, stack.Wrap(errors.New("mistral: a partial request needs an id"))
 	}
 
 	current := t.pending[request.ID]
@@ -330,29 +326,36 @@ func (t *TTS) accumulate(request tts.Request) (*tts.Synthesis, string, bool, err
 	current.text.WriteString(request.Text)
 
 	if !request.Final {
-		return current.tracker, "", false, nil
+		return current.tracker, "", nil, nil
 	}
 
 	text := strings.TrimSpace(current.text.String())
 	delete(t.pending, request.ID)
 	if text == "" {
-		return nil, "", false, stack.Wrap(errors.New("mistral: nothing to say"))
+		return nil, "", nil, stack.Wrap(errors.New("mistral: nothing to say"))
 	}
 
 	current.tracker.AddText(text)
-	return current.tracker, text, true, nil
+	ctx, cancel := context.WithTimeout(t.ctx, t.options.Timeout)
+	registered := &flight{ctx: ctx, cancel: cancel}
+	t.inFlight[current.tracker.ID] = registered
+	t.running.Add(1)
+	return current.tracker, text, registered, nil
 }
 
 // synthesize performs one request and streams its audio out.
 func (t *TTS) synthesize(
-	ctx context.Context,
+	current *flight,
 	synthesis *tts.Synthesis,
 	text string,
 	request tts.Request,
 ) {
+	ctx := current.ctx
 	defer func() {
 		t.mu.Lock()
-		delete(t.inFlight, synthesis.ID)
+		if t.inFlight[synthesis.ID] == current {
+			delete(t.inFlight, synthesis.ID)
+		}
 		t.mu.Unlock()
 	}()
 
