@@ -801,3 +801,30 @@ func (s *AssemblyAISocketSuite) TestTheCharactersCountedAreTheOnesSent() {
 	// others, so the count is of the text as given.
 	s.EqualValues(len([]rune("  Héllo, wörld.  ")), events[len(events)-1].(tts.SynthesisComplete).Characters)
 }
+
+func (s *AssemblyAISocketSuite) TestASessionRefusedAfterARoutineEndIsAProviderFailure() {
+	fake := newFakeTTS(s)
+	var greetings atomic.Int32
+	fake.greeting = func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+		}
+		return []byte(`{"type":"Error","error_code":3005,"error":"At capacity","error_type":"at_capacity","retryable":true}`)
+	}
+	provider, first := s.started(fake, Options{})
+	s.routineEnd(first, 3008, "session_expired")
+	s.Require().Eventually(func() bool {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return provider.expired
+	}, 2*time.Second, 5*time.Millisecond, "the reader has seen the session end")
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello "}))
+	started := s.next(provider).(tts.SynthesisStarted)
+	s.Equal("aai-montgomery", started.Voice, "the voice of the session that ended")
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "again.", Final: true}))
+	failure := s.next(provider).(tts.Error)
+	s.True(failure.Fatal)
+	s.Equal("reconnect", failure.Context)
+	s.True(s.next(provider).(tts.SynthesisComplete).Interrupted)
+}

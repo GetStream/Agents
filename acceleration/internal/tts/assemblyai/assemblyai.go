@@ -26,9 +26,10 @@
 // as a provider failure.
 //
 // The server ends every session at Begin's expires_at with 3008, and closes one that heard
-// nothing for a while with inactivity_timeout. Their error-handling page calls both routine,
-// so neither is reported as a failure: what was in flight ends interrupted and the next
-// utterance opens a new session.
+// nothing for a while with inactivity_timeout. Their error-handling page calls the first
+// routine, and its example handler treats the second as nothing wrong, so neither is
+// reported as a failure: what was in flight ends interrupted and the next utterance opens a
+// new session. A new session the server then refuses is a failure.
 package assemblyai
 
 import (
@@ -163,6 +164,10 @@ const closeSessionExpired = 3008
 // not offer, or a text longer than the server holds. It is the caller's to change and says
 // nothing about the model's health.
 var ErrRefused = errors.New("assemblyai: refused")
+
+// errReopen marks a new session the server would not open after the last one ended
+// routinely, which Synthesize reports as a provider failure once requestMu is released.
+var errReopen = errors.New("assemblyai: could not reopen the session")
 
 // ErrNothingToSay refuses an utterance whose text is empty or only spaces.
 var ErrNothingToSay = errors.New("assemblyai: nothing to say")
@@ -379,6 +384,8 @@ type TTS struct {
 	shutdown bool
 	// expired says the last socket ended routinely, so the next utterance opens a new one.
 	expired bool
+	// voice is the voice the last socket spoke in, kept while no socket is open.
+	voice string
 }
 
 // New validates the options and returns an unstarted provider.
@@ -518,6 +525,9 @@ func (t *TTS) publish(opened *connection) bool {
 	previous := t.current
 	t.current = opened
 	t.expired = false
+	if opened.voice != "" {
+		t.voice = opened.voice
+	}
 	t.mu.Unlock()
 
 	if previous != nil {
@@ -571,6 +581,16 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 	err = t.speak(current, text)
 	t.requestMu.Unlock()
+	if errors.Is(err, errReopen) {
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: current.tracker.ID,
+			Err:         providerfailure.Wrap(err),
+			Context:     "reconnect",
+			Fatal:       true,
+		})
+	}
 	if err != nil {
 		if opened {
 			// Nothing was announced and nothing is owed, but a reader that took the
@@ -693,7 +713,10 @@ func (t *TTS) reopenIfExpired() error {
 
 	opened, err := t.dial(session)
 	if err != nil {
-		return err
+		if session.Err() != nil {
+			return stack.Wrap(errors.New("assemblyai: session closed"))
+		}
+		return stack.Wrap(fmt.Errorf("%w: %w", errReopen, err))
 	}
 	if !t.publish(opened) {
 		return stack.Wrap(errors.New("assemblyai: session closed"))
@@ -928,6 +951,9 @@ func (t *TTS) Voice() string {
 	defer t.mu.Unlock()
 	if t.current != nil && t.current.voice != "" {
 		return t.current.voice
+	}
+	if t.voice != "" {
+		return t.voice
 	}
 	return t.options.VoiceID
 }
