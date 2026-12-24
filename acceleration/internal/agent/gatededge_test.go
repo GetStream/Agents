@@ -163,7 +163,7 @@ func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheLoopbackKeepsOnly
 	})
 }
 
-// With no silence before the long chunk, the first 1.4 s of the 10 s played: 4 of 40 words.
+// With no silence before the long chunk, the first 1.0 s of the 10 s played: 4 of 40 words.
 func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkWithNoSilenceBeforeItKeepsWhatPlayed() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge, setCutIn := newGatedSocket(t)
