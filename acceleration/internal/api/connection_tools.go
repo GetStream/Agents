@@ -880,10 +880,12 @@ func specsByName(specs []core.ToolSpec) map[string]core.ToolSpec {
 }
 
 // takenTools is each changed tool at the version listed now, with the definition its pin kept.
+// A server can list one name twice, and the pin move writes one pin for a name, so each name is
+// taken once.
 func takenTools(changed []string, specs []core.ToolSpec, pins map[string]store.ConnectorToolPin) []store.ApprovedTool {
 	listed := specsByName(specs)
 	tools := make([]store.ApprovedTool, 0, len(changed))
-	for _, name := range changed {
+	for _, name := range slices.Compact(changed) {
 		spec, pin := listed[name], pins[name]
 		tool := store.ApprovedTool{Name: name, SchemaDigest: spec.SchemaDigest, PreviousSchemaDigest: pin.SchemaDigest,
 			Description: spec.Description, InputSchema: spec.InputSchema}

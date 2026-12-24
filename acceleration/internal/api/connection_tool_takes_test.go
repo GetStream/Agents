@@ -3,13 +3,20 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -262,6 +269,77 @@ func (s *ConnectionToolsSuite) TestTwoValidatesThatTakeTheSameToolEditRecordItOn
 	events := s.takenEdits(id)
 	s.Require().Len(events, 1)
 	s.Equal([]string{"echo"}, auditToolNames(events[0]))
+}
+
+// TestAServerThatListsAToolTwiceHasItTakenOnce: the pin move writes one pin for a name, so a name
+// the server lists twice is taken once, and the validate answers connected.
+func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceHasItTakenOnce() {
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice()))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(id)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.Equal(validationConnected, s.answerOf(id, body)["status"])
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]string{"echo"}, auditToolNames(events[0]))
+}
+
+// TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting is the control. The expected
+// answer is what base answers for the same server (probe on base, 2026-12-23): both entries are
+// changed, and nothing is pinned.
+func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceIsAnsweredAsOnBaseWithoutTheSetting() {
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice()))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	answer := s.answerOf(id, body)
+	s.Equal("needs_reapproval", answer["status"])
+	s.Equal([]any{"echo", "echo"}, answer["changed_tools"])
+	s.Equal(map[string]string{"echo": pinnedBefore}, s.pins(id))
+	s.Empty(s.takenEdits(id))
+}
+
+// mcpListingFirstToolTwice is an MCP endpoint in front of the fake's that lists the first tool
+// of tools/list twice, as a custom server can.
+func (s *ConnectionToolsSuite) mcpListingFirstToolTwice() string {
+	target, err := url.Parse(s.provider.URL)
+	s.Require().NoError(err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = s.provider.Client().Transport
+	proxy.ModifyResponse = func(response *http.Response) error {
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			return err
+		}
+		var message struct {
+			Result struct {
+				Tools []json.RawMessage `json:"tools"`
+			} `json:"result"`
+		}
+		var raw map[string]any
+		if json.Unmarshal(body, &message) == nil && len(message.Result.Tools) > 0 && json.Unmarshal(body, &raw) == nil {
+			raw["result"].(map[string]any)["tools"] = append(raw["result"].(map[string]any)["tools"].([]any),
+				raw["result"].(map[string]any)["tools"].([]any)[0])
+			body, err = json.Marshal(raw)
+			if err != nil {
+				return err
+			}
+		}
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		response.ContentLength = int64(len(body))
+		response.Header.Set("Content-Length", strconv.Itoa(len(body)))
+		return nil
+	}
+	server := httptest.NewTLSServer(proxy)
+	s.T().Cleanup(server.Close)
+	return server.URL + fakeprovider.PathMCP
 }
 
 // takeToolEdits turns the setting on in the connection's row.
