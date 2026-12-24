@@ -522,15 +522,13 @@ func (s *Session) Close() error {
 		goroutine.Go(s.call, func() {
 			<-s.forwarded
 			s.mu.Lock()
-			sentences, unpaid := s.sentences, s.unpaid
-			s.sentences, s.unpaid = map[string][]*pending{}, map[string][]*pending{}
+			sentences := s.sentences
+			s.sentences = map[string][]*pending{}
 			s.mu.Unlock()
 			for _, queue := range sentences {
 				s.release(queue)
 			}
-			for _, queue := range unpaid {
-				s.release(queue)
-			}
+			s.letUnpaidGo()
 		})
 	})
 	return err
