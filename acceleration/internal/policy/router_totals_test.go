@@ -2,6 +2,7 @@ package policy
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -504,4 +505,58 @@ func (s *RouterTotalsSuite) TestAShareEndingWithinAMillisecondIsSentWithATTLOfOn
 	t.keep(uuid.New(), map[string]share{key: {micros: 100, until: s.now.Add(500 * time.Microsecond)}}, 1)
 
 	s.Equal("100:1:2", t.value(key, s.now, 2), "totals.lua refuses a ttl of 0, and the whole call with it")
+}
+
+func (s *RouterTotalsSuite) TestAHoldThatMovesLeavesEveryKeyOfItsOldAccount() {
+	var t totals
+	id, until := uuid.New(), s.now.Add(time.Minute)
+	old := []string{
+		orgKey(heldOrg),
+		HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectApp, AppID: "app-1"}),
+		HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectUser, AppID: "app-1", UserID: "user-1"}),
+	}
+	t.keep(id, map[string]share{old[0]: {100, until}, old[1]: {100, until}, old[2]: {100, until}}, 1)
+
+	t.keep(id, map[string]share{orgKey("org-2"): {100, until}}, 2)
+
+	s.Equal("0:1:3", t.value(old[0], s.now, 3))
+	s.Equal("0:1:3", t.value(old[1], s.now, 3))
+	s.Equal("0:1:3", t.value(old[2], s.now, 3))
+	s.Equal("100:60000:3", t.value(orgKey("org-2"), s.now, 3))
+}
+
+func (s *RouterTotalsSuite) TestEveryKeyWhoseShareStoppedGetsACall() {
+	e, _ := s.sharer()
+	e.money.settings.HoldRefresh = 100 * time.Hour
+	spend(e, 300)
+	s.flush(e)
+
+	plans, _ := e.money.planFlush(s.now.Add(2 * e.money.settings.PendingTTL))
+
+	app := HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectApp, AppID: "app-1"})
+	s.Require().Contains(plans, orgKey(heldOrg))
+	s.Require().Contains(plans, app)
+	micros, _, _ := s.total(plans[orgKey(heldOrg)].total)
+	s.Zero(micros, "the organization's total drops")
+	micros, _, _ = s.total(plans[app].total)
+	s.Zero(micros, "and the app's")
+}
+
+func (s *RouterTotalsSuite) TestACompactedHeapKeepsTheEndOfEveryShare() {
+	var t totals
+	key, lease := orgKey(heldOrg), uuid.New()
+	t.keep(uuid.New(), map[string]share{key: {micros: 10, until: s.now.Add(time.Hour)}}, 1)
+	t.keep(uuid.New(), map[string]share{key: {micros: 20, until: s.now.Add(2 * time.Hour)}}, 1)
+	for i := range 5_000 {
+		t.keep(lease, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute + time.Duration(i)*time.Millisecond)}}, uint64(i+2))
+	}
+
+	k := t.keys[key]
+	s.Require().Len(k.shares, 3)
+	for id := range k.shares {
+		s.True(slices.ContainsFunc(t.ends.items, func(e expiry) bool { return e.id == id && k.live(e) }), "an end for every share")
+		s.True(slices.ContainsFunc(k.latest.items, func(e expiry) bool { return e.id == id && k.live(e) }), "a latest end for every share")
+	}
+	t.expire(s.now.Add(90*time.Minute), 6_000)
+	s.Equal("20:1800000:6000", t.value(key, s.now.Add(90*time.Minute), 6_000), "the lease and the first share have ended")
 }
