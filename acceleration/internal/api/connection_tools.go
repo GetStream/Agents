@@ -186,11 +186,21 @@ type ConnectionToolChange struct {
 	Listed ConnectionToolVersion `json:"listed" doc:"The tool as the provider lists it now. POST .../tools/approve pins this version."`
 }
 
+func (*ConnectionToolChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "A tool that the provider changed: the version that is pinned and the version that the provider lists now."
+	return schema
+}
+
 // ConnectionToolVersion is one version of a tool.
 type ConnectionToolVersion struct {
 	Description  *string        `json:"description,omitempty" doc:"The description of the tool. It is absent in pinned if the router did not keep the old text of the tool."`
 	InputSchema  map[string]any `json:"input_schema,omitempty" doc:"The JSON Schema of the arguments. It is absent if the tool has no input schema, and in pinned if the router did not keep the old text of the tool."`
 	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition."`
+}
+
+func (*ConnectionToolVersion) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "One version of a tool: its description, its input schema and the digest of its definition."
+	return schema
 }
 
 // ConnectionInstructionsChange is the server instructions that sessions leave out of the prompt
@@ -200,10 +210,20 @@ type ConnectionInstructionsChange struct {
 	Listed ConnectionInstructionsVersion `json:"listed" doc:"The instructions that the server sends now. POST .../tools/approve pins this version."`
 }
 
+func (*ConnectionInstructionsChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "The instructions of an MCP server after the server changed them: the version that is pinned and the version that the server sends now."
+	return schema
+}
+
 // ConnectionInstructionsVersion is one version of a server's instructions.
 type ConnectionInstructionsVersion struct {
 	Text   *string `json:"text,omitempty" doc:"The text of the instructions. It is absent in pinned if the router did not keep the old text."`
 	Digest string  `json:"digest" doc:"The digest of the instructions."`
+}
+
+func (*ConnectionInstructionsVersion) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "One version of the instructions of an MCP server: its text and its digest."
+	return schema
 }
 
 // ConnectionTool is one tool a connection offered when it was last validated.
