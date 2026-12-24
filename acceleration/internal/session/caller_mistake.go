@@ -120,3 +120,12 @@ func VendorFailed(err error) bool {
 	_, speech := errors.AsType[*providerfailure.Error](err)
 	return vendor || speech || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, routing.ErrVendorsFailed)
 }
+
+// ProviderFailed reports whether err is what a model or speech provider answered, as
+// VendorFailed does without a deadline alone: one that passed while the router waited for
+// something else, such as Stream Chat, says nothing about a provider.
+func ProviderFailed(err error) bool {
+	_, vendor := errors.AsType[*llm.ProviderFailure](err)
+	_, speech := errors.AsType[*providerfailure.Error](err)
+	return vendor || speech || errors.Is(err, routing.ErrVendorsFailed)
+}

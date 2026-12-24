@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1349,7 +1350,8 @@ func errorText(err error) string {
 // failure is errRequestIDTaken, as on HTTP. A refusal that the caller can correct
 // (refusedRequest, or a non-internal APIError in err) has its own code. A
 // turn that the prompt injection screen refused gets the fixed words of the screen, without the
-// harms that it found, as the turn stores them. A failed model or vendor is model_failed. A
+// harms that it found, as the turn stores them. A failed model or vendor is model_failed, with
+// the kind of failure in fixed words when the provider named one (llm.FailureReason). A
 // failed database or network is unavailable. Any other failure is only that something went
 // wrong. session.FailureCode gives the same code for a stored failure. The redactor of the
 // requests table redacts the message at its whole length, because a refusal can contain a credential that the
@@ -1376,7 +1378,12 @@ func socketFailure(err error) APIError {
 	case errors.Is(err, policy.ErrPromptInjection):
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrPromptInjection.Error()}
 	case session.VendorFailed(err):
+		// The kind of failure in fixed words (llm.FailureReasonText), such as an account out of
+		// quota, so the caller can tell it from a fault of its own; never the provider's words.
 		failure = APIError{Type: ErrorTypeUnavailable, Code: codeModelFailed, Message: somethingWentWrong}
+		if session.ProviderFailed(err) {
+			failure.Message = cmp.Or(llm.FailureReasonText(llm.FailureReason(err)), somethingWentWrong)
+		}
 	case session.DependencyFailed(err):
 		failure = unavailable(somethingWentWrong)
 	}

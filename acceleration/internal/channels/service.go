@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -718,6 +719,22 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 		logger.Error("the agent could not take a channel message", "session", created.ID(), "error", err)
 	}
 	<-sending
+	// A turn that failed sent nothing, so the person is told it did rather than left waiting.
+	if state, _, _ := created.FollowUpReply(message.ID); conversation.NoticeOwed(state, created.FollowUpFailure(message.ID)) {
+		s.noticeFailedTurn(ctx, line, provider, message, answering(account.CustomerID, identity.UserID))
+	}
+}
+
+// noticeFailedTurn sends the person conversation.FailedTurnNotice through the gate, as a
+// reply goes (send).
+func (s *Service) noticeFailedTurn(ctx context.Context, line Account, provider Provider, message Message, owner routing.Owner) {
+	if err := s.gate.Allow(ctx, owner.CustomerID, string(line.Kind), message.From); err != nil {
+		s.logGateRefusal("not telling a channel that its turn failed", owner.CustomerID, string(line.Kind), err)
+		return
+	}
+	if s.say(ctx, line, provider, message, Reply{Text: conversation.FailedTurnNotice}, owner) {
+		s.gate.Sent(ctx, owner.CustomerID, string(line.Kind), message.From)
+	}
 }
 
 // recordConversation records the conversation a person's first message opened, and returns

@@ -94,7 +94,10 @@ func documentHandWritten(api huma.API) {
 			"The router also stores them: for a call that ended, get them from `/v1/agents/calls/{id}/events`.\n" +
 			"Each `error` frame has the fields `error` (the message), `code`, `error_type` and `doc_url`. Each field " +
 			"has the value of the matching field in the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool` or " +
-			"`command`. A failed model has the code `model_failed`. A failed database or network has the code " +
+			"`command`. A failed model has the code `model_failed`. If the model provider said why, the message " +
+			"says what kind of failure it was, for example that the account of the provider is out of quota or " +
+			"credit, that the provider refused the API key, or that the provider rate limits the requests. " +
+			"A failed database or network has the code " +
 			"`unavailable`. Any other failure of the router has the code `internal_error`. If the prompt injection " +
 			"screen refuses a turn, the `error` frame has the code `prompt_injection`, and the `responded` of the " +
 			"turn has empty text: the text that the router streamed before the decision is not the answer.\n" +
