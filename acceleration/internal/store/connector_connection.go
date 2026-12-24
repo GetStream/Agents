@@ -101,7 +101,7 @@ type ConnectorConnection struct {
 	// ConnectedAt is when a consent last stored credentials (core.CredentialState.ConnectedAt).
 	// Nil until one did, and for a connection connected before the column existed.
 	ConnectedAt *time.Time `bun:"connected_at"`
-	// TakeToolEdits lets a validate pin the changed tools of a custom connector at their new
+	// TakeToolEdits lets a validate or a session pin the changed tools of a custom connector at their new
 	// version, so they are not paused until an approval. A built-in connector's connection ignores it.
 	TakeToolEdits bool `bun:"take_tool_edits,notnull"`
 	// Client is the OAuth client the connection's grant was issued to, zero when none is

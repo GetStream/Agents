@@ -752,9 +752,9 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			return nil, err
 		}
 	}
-	// A session pins a tool (session.pinGrants). A validate pins a changed tool only for a custom
-	// connection that takes its server's tool edits. Any other changed tool stays left out until it
-	// is approved again.
+	// A session pins a tool when it first sees it (session.pinGrants). A changed tool is pinned
+	// again, by a validate or a session, only for a custom connection that takes its server's tool
+	// edits. Any other changed tool stays left out until it is approved again.
 	pins, err := s.store.ConnectorToolPins.SelectPins(ctx, connection.ID, resolved.ConnectedAt)
 	if err != nil {
 		return nil, err

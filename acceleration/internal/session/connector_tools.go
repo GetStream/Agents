@@ -591,7 +591,8 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 
 // instructionsPinned reports whether text is what the connection's current grant pinned as its
 // server's instructions, so a server cannot change what the agent is told after a person granted
-// the connection. A grant with no such pin yet is pinned at text.
+// the connection, unless the connection takes its server's tool edits. A grant with no such pin
+// yet is pinned at text.
 func (m *Manager) instructionsPinned(ctx context.Context, alias string, connection store.ConnectorConnection, text string) (bool, error) {
 	digest := core.InstructionsDigest(text)
 	pins, err := m.options.Store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
@@ -686,7 +687,7 @@ const patternToolCap = 128
 // patternGrants lists the connection's tools, keeps those binding.ToolPatterns names
 // (core.Offered), and pins each unpinned match at the
 // digest listed now. A match already pinned at another digest is left out: the schema moved,
-// and a reconnect pins again. When latest, the connector's latest manifest, approves the digest
+// and a reconnect pins again, unless the connection takes its server's tool edits. When latest, the connector's latest manifest, approves the digest
 // listed now, the match is granted at that digest instead. More than patternToolCap matches
 // keeps the first that many by name and warns once. It says why the binding cannot be used
 // when the provider cannot list its tools; an error is the store failing.
@@ -856,10 +857,10 @@ func (m *Manager) approveNamed(ctx context.Context, binding store.ConnectorBindi
 // pinGrants gives each of a session binding's grants that names its tool alone the digest the
 // connection's tool is pinned at for its current grant (store.ConnectorToolPin). A tool with no
 // pin yet is pinned first, at the digest the provider lists for it now: trust on first use, so
-// a tool whose schema changes after is not offered until the connection is connected again. A
-// tool the provider does not list is left with no digest, which Open does not offer. It says
-// why the binding cannot be used when the provider cannot list its tools; an error is the store
-// failing.
+// a tool whose schema changes after is not offered until the connection is connected again, unless
+// the connection takes its server's tool edits. A tool the provider does not list is left with no
+// digest, which Open does not offer. It says why the binding cannot be used when the provider
+// cannot list its tools; an error is the store failing.
 //
 // Example: Slack names the signed-in user in slack_send_message's description, so Alice's and
 // Bob's digests differ and no one digest in the config fits both. A grant of the name alone
