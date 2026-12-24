@@ -431,6 +431,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		config.Guardrail = value(body.Guardrail)
 		s.defaultVoiceSTS(ctx, &config, body.Sts != nil)
 	}
+	// Before the store's own checks, so a sync refuses an entry with the message that a create,
+	// an update and a patch give.
+	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
+		return nil, failure
+	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
 	if err := config.Validate(); err != nil {
 		return nil, err
@@ -485,9 +490,6 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	warnings = append(warnings, builtInToolWarnings(config.ToolGroups)...)
 	warnings = append(warnings, durationWarnings(config)...)
-	if failure, refused := sandboxEntryRefusal(config.Sandbox.Options, existing.Sandbox.Options); refused {
-		return nil, failure
-	}
 	warnings = append(warnings, sandboxEntryWarnings(config.Sandbox.Options)...)
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
