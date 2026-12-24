@@ -555,8 +555,10 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		return nil
 	}
 
-	text := strings.TrimSpace(current.text.String())
-	if text == "" {
+	// The text goes out as the caller gave it, the spaces around it included, so what is
+	// counted is what the caller was billed for and what the server was sent.
+	text := current.text.String()
+	if strings.TrimSpace(text) == "" {
 		t.requestMu.Unlock()
 		if opened {
 			return stack.Wrap(ErrNothingToSay)

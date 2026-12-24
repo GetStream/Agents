@@ -783,3 +783,21 @@ func (s *AssemblyAISocketSuite) TestARefusedTextAfterPartialsSettlesTheUtterance
 	s.Zero(complete.Characters, "nothing was sent")
 	s.silent(conn)
 }
+
+func (s *AssemblyAISocketSuite) TestTheCharactersCountedAreTheOnesSent() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "  Héllo, "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "wörld.  ", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "  Héllo, wörld.  "}, s.read(conn))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	events := s.until(provider, completed)
+	// The router bills the characters it handed the voice and warns when the voice counted
+	// others, so the count is of the text as given.
+	s.EqualValues(len([]rune("  Héllo, wörld.  ")), events[len(events)-1].(tts.SynthesisComplete).Characters)
+}
