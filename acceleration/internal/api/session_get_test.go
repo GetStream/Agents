@@ -75,11 +75,14 @@ func (s *SessionGetSuite) TestAClaimedGuestsHeldSessionIsReadAndResumedAsTheAcco
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/guests/claim",
 		ClaimGuestRequest{GuestId: guestID, UserId: account.userID}, nil))
 
-	s.Equal(account.userID, s.serverClient.getSession(opened.Id).UserId, "read")
+	read := s.serverClient.getSession(opened.Id)
+	s.Equal(account.userID, value(read.OwnerUserId), "read")
+	s.Equal(opened.UserId, read.UserId, "read")
 	var resumed Session
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", map[string]any{}, &resumed))
-	s.Equal(account.userID, resumed.UserId, "resumed")
+	s.Equal(account.userID, value(resumed.OwnerUserId), "resumed")
+	s.Equal(opened.UserId, resumed.UserId, "resumed")
 }
 
 // endedUnwatched is a text conversation of caller's that was watched, let go and ended by its

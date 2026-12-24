@@ -607,7 +607,8 @@ func (s *GuestsSuite) TestAClaimedGuestsHeldSessionIsListedAsTheAccounts() {
 	listed := s.serverClient.querySessions(SessionQuery{}).Items
 	at := slices.IndexFunc(listed, func(one Session) bool { return one.Id == held.Id })
 	s.Require().NotEqual(-1, at, "the session is listed")
-	s.Equal(account.userID, listed[at].UserId)
+	s.Equal(account.userID, value(listed[at].OwnerUserId))
+	s.Equal(held.UserId, listed[at].UserId, "the agent's user does not move")
 }
 
 func (s *GuestsSuite) TestTheGuestNoLongerOwnsWhatTheyTalkedAbout() {

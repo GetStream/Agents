@@ -242,7 +242,7 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 
 	var rendered Session
 	if found.Live != nil {
-		rendered = renderOwnedSession(ctx, found.Live, nil)
+		rendered = renderSession(ctx, found.Live)
 		rendered.PinnedAt = s.livePinnedAt(ctx, found.Live)
 	} else {
 		call, err := s.latestCall(ctx, *found.Stored)
@@ -264,9 +264,9 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 		}
 		row = &written
 	}
-	// The row's owner wins over the held spec's, as renderOwnedSession says, and a backend has
-	// read the row by now. A device reaches a held session only as the spec's owner.
-	rendered.UserId = row.UserID
+	// The row's owner wins over the held spec's, as mergeStored says, and a backend has read the
+	// row by now. A device reaches a held session only as the spec's owner.
+	rendered.OwnerUserId = optional(row.UserID)
 	call, err := s.latestCall(ctx, *row)
 	if err != nil {
 		s.logger.Warn("could not read a session's latest call", "session", request.Id, "error", err)
@@ -1102,7 +1102,7 @@ func renderSessions(ctx context.Context, found []session.Found, calls map[string
 	for _, one := range found {
 		switch {
 		case one.Live != nil:
-			rendered := renderOwnedSession(ctx, one.Live, one.Stored)
+			rendered := renderSession(ctx, one.Live)
 			// A live session that also has a row takes the row's afterthoughts: a title
 			// somebody set from another tab is on the row and not on the running spec.
 			if one.Stored != nil {
@@ -1133,21 +1133,6 @@ func renderSession(ctx context.Context, found *session.Session) Session {
 	return controller.RenderSession(ServerSideFrom(ctx), found)
 }
 
-// renderOwnedSession renders a session that is read back, as a get or a list does, with its owner as
-// its user. The live spec's UserID is who the agent joined as, and the row of the same session
-// names its owner, so a session read from the process that holds it must name the owner too or
-// the same session reads as a different user's depending on which process answers. The row's
-// owner wins over the spec's when there is a row, since claiming a guest moves the row and not
-// the session held here.
-func renderOwnedSession(ctx context.Context, found *session.Session, row *store.AgentSession) Session {
-	rendered := renderSession(ctx, found)
-	rendered.UserId = found.Spec().Caller.UserID
-	if row != nil {
-		rendered.UserId = row.UserID
-	}
-	return rendered
-}
-
 // renderStoredSession renders a session that ended, from the row that outlived it and its latest
 // call.
 //
@@ -1159,7 +1144,7 @@ func renderStoredSession(row store.AgentSession, call store.Call) Session {
 		Id:        row.ID,
 		CallId:    call.CallID,
 		CallType:  call.CallType,
-		UserId:    row.UserID,
+		UserId:    call.AgentUserID,
 		AgentId:   row.AgentID,
 		State:     Live,
 		CreatedAt: row.CreatedAt,
@@ -1187,6 +1172,9 @@ func mergeStored(rendered *Session, row *store.AgentSession) {
 	if rendered.Modality == "" {
 		rendered.Modality = SessionModality(row.Modality)
 	}
+	// The row's owner wins over the held spec's, since claiming a guest moves the row and not the
+	// session a process holds.
+	rendered.OwnerUserId = optional(row.UserID)
 	if row.AgentName != "" {
 		rendered.Agent = &row.AgentName
 	}
