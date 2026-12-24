@@ -339,6 +339,10 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithA
 	s.notAnswered(s.handshake("whatsapp/"+record.ProviderAppID, record.ProviderAppID))
 }
 
+// methodNotAllowedBody is the body of the 405 that a GET to an events route answers when the
+// route does not serve it: with connectors off, or a record that cannot answer a handshake.
+const methodNotAllowedBody = `{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`
+
 // byEventsID is in the query of a lookup by events id alone. The lookup by provider app id has
 // "events_id IS NULL" instead.
 const byEventsID = "events_id = '"
@@ -408,8 +412,7 @@ func (s *OAuthClientEventsSuite) handshake(route, token string) (int, string) {
 func (s *OAuthClientEventsSuite) notAnswered(status int, body string) {
 	s.T().Helper()
 	s.Equal(http.StatusMethodNotAllowed, status)
-	s.Equal(`{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`,
-		withoutDuration([]byte(body)))
+	s.Equal(methodNotAllowedBody, withoutDuration([]byte(body)))
 }
 
 // slackReaction is a reaction_added event of app (https://docs.slack.dev/reference/events/reaction_added),

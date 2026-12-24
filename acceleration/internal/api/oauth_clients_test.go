@@ -1148,7 +1148,7 @@ func (s *OAuthClientsOffSuite) TestAWhatsAppAppItsEventsAndItsHandshakeAnswerAsO
 	s.Equal(http.StatusMethodNotAllowed, response.StatusCode)
 	s.Equal("application/json", response.Header.Get("Content-Type"))
 	s.Empty(response.Header.Get("Allow"))
-	s.Contains(read, `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`)
+	s.Equal(methodNotAllowedBody, withoutDuration([]byte(read)))
 	s.NotContains(read, "987")
 
 	response, read = answer(http.MethodHead, route, nil)
@@ -1175,7 +1175,7 @@ func (s *OAuthClientsOffSuite) TestAStoredWhatsAppAppIsStillAnsweredAsOnBaseByTh
 	s.Require().NoError(err)
 
 	s.Equal(http.StatusMethodNotAllowed, response.StatusCode)
-	s.Contains(string(read), `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`)
+	s.Equal(methodNotAllowedBody, withoutDuration(read))
 }
 
 // With connectors off, a record's own events URL answers as the provider app URL does: a 404
@@ -1206,7 +1206,7 @@ func (s *OAuthClientsOffSuite) TestARecordsOwnEventsURLAnswersAsTheProviderAppUR
 
 	status, body = answer(http.MethodGet, route+"?hub.mode=subscribe&hub.verify_token="+record.ProviderAppID+"&hub.challenge=987")
 	s.Equal(http.StatusMethodNotAllowed, status)
-	s.Equal(`{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`, body)
+	s.Equal(methodNotAllowedBody, body)
 }
 
 // AI-863: Linq's account put alone answers as any put does with connectors off, and its
