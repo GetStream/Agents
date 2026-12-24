@@ -29,7 +29,9 @@
 // nothing for a while with inactivity_timeout. Their error-handling page calls the first
 // routine, and its example handler treats the second as nothing wrong, so neither is
 // reported as a failure: what was in flight ends interrupted and the next utterance opens a
-// new session. A new session the server then refuses is a failure.
+// new session. A new session the server then refuses is a failure. Text sent after
+// expires_at is dropped in silence, so a socket past it takes nothing more: the next
+// utterance waits for it to finish what it was sent, then opens a new session.
 package assemblyai
 
 import (
@@ -112,6 +114,11 @@ const keepAliveEvery = 45 * time.Second
 // reconnect on 3008. It is longer than two keepalive ticks, so a call that stays quiet
 // through the whole window is still renewed.
 const reopenBefore = 2 * time.Minute
+
+// expiredDrainWait bounds how long a Final waits for a socket past its expires_at to finish
+// speaking what it was sent before then. The server takes no more text on it, and closes it
+// with 3008 once that is spoken.
+const expiredDrainWait = 10 * time.Second
 
 // cancelWait is how long a Cancel may go unanswered. The server answers each one with a
 // Cancelled frame, in the order they were sent, and until it does every frame is taken for
@@ -684,6 +691,7 @@ func (t *TTS) speak(current *utterance, text string) error {
 	if err := t.admit(text); err != nil {
 		return err
 	}
+	t.retireIfPastExpiry(current)
 	if current.isDropped() {
 		return stack.Wrap(ErrInterrupted)
 	}
@@ -835,6 +843,49 @@ func (t *TTS) renewIfExpiring() error {
 	}
 	t.logger.Info("reopened the voice before the session expired")
 	return nil
+}
+
+// retireIfPastExpiry ends a socket past its expires_at, since the server drops in silence
+// whatever text it is sent after then. What it was sent before is still being spoken, so a
+// busy socket is first given expiredDrainWait to finish and close on its own. Its end is
+// routine either way: what it had not finished settles interrupted, and reopenIfExpired opens
+// the next session. The caller holds speakMu and not requestMu, so an Interrupt is not held
+// up by the wait, and one that drops the utterance ends it.
+func (t *TTS) retireIfPastExpiry(current *utterance) {
+	t.mu.Lock()
+	target := t.current
+	busy := target != nil && !t.idleLocked(target)
+	t.mu.Unlock()
+	if target == nil || !pastExpiry(target) {
+		return
+	}
+	if busy {
+		timer := time.NewTimer(expiredDrainWait)
+		select {
+		case <-target.readDone:
+		case <-current.dropped:
+		case <-t.done:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	t.mu.Lock()
+	if t.current == target {
+		// Set before the close, so the reader that sees it ends the session as routine.
+		target.routine = true
+	}
+	t.mu.Unlock()
+	// Best effort: the server takes nothing more on it.
+	_ = target.conn.Close()
+	select {
+	case <-target.readDone:
+	case <-t.done:
+	}
+}
+
+// pastExpiry reports whether the server has stopped taking text on a socket.
+func pastExpiry(target *connection) bool {
+	return !target.expiresAt.IsZero() && !time.Now().Before(target.expiresAt)
 }
 
 // expiring reports whether a socket is due to be replaced. One whose Begin named no

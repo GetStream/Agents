@@ -888,3 +888,71 @@ func (s *AssemblyAISocketSuite) TestAnInterruptDoesNotWaitOnASocketBeingOpened()
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u3", Text: "After.", Final: true}))
 	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, s.read(second), "the socket opened meanwhile is the session's")
 }
+
+// pastExpiry moves the open session's expires_at into the past, which Begin can only name to
+// the second.
+func (s *AssemblyAISocketSuite) pastExpiry(provider *TTS) {
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	s.Require().NotNil(provider.current)
+	provider.current.expiresAt = time.Now().Add(-time.Second)
+}
+
+// refusingAfterFirst is a greeting that opens the first session and refuses every later one.
+func refusingAfterFirst() func() []byte {
+	var greetings atomic.Int32
+	return func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+		}
+		return []byte(`{"type":"Error","error_code":3005,"error":"At capacity","error_type":"at_capacity","retryable":true}`)
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestTextIsNotSentOnASocketPastItsExpiryAndARefusedReopenIsAFailure() {
+	fake := newFakeTTS(s)
+	fake.greeting = refusingAfterFirst()
+	provider, first := s.started(fake, Options{})
+	s.pastExpiry(provider)
+
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.accepted(fake)
+	failure := s.next(provider).(tts.Error)
+	s.True(failure.Fatal)
+	s.Equal("reconnect", failure.Context)
+	s.silent(first)
+}
+
+func (s *AssemblyAISocketSuite) TestAFinalAfterExpiryWaitsForTheTailThenOpensANewSession() {
+	fake := newFakeTTS(s)
+	provider, first := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(first)
+	s.read(first)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.pastExpiry(provider)
+
+	spoken := make(chan error, 1)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u2", Text: "Right after.", Final: true}) }()
+	s.silent(first)
+
+	// The server speaks what it was sent before expires_at, then ends the session.
+	s.audio(first)
+	s.say(first, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	s.routineEnd(first, 3008, "session_expired")
+	events := s.until(provider, completed)
+	s.Equal("u1", events[len(events)-1].(tts.SynthesisComplete).SynthesisID)
+	s.False(events[len(events)-1].(tts.SynthesisComplete).Interrupted, "the tail sent before expires_at was spoken")
+
+	second := s.accepted(fake)
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Right after."}, s.read(second))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(second))
+	select {
+	case err := <-spoken:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("the Final never returned")
+	}
+	s.Equal("u2", s.next(provider).(tts.SynthesisStarted).SynthesisID)
+}
