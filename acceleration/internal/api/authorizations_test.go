@@ -78,6 +78,8 @@ type AuthorizationsSuite struct {
 	clientKeys atomic.Pointer[appkeys.Keys]
 	// definitionReads counts the reads of one connector's definitions.
 	definitionReads *definitionReads
+	// afterClientRead is run once, by the next lookup of a connector's client, after it read the client.
+	afterClientRead atomic.Pointer[func()]
 }
 
 func TestAuthorizationsSuite(t *testing.T) {
@@ -103,7 +105,11 @@ func (s *AuthorizationsSuite) SetupSuite() {
 		// Built at each call, since the store and the sealer exist only once the router suite
 		// has started.
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, s.clientKeys.Load(), func(name string) string { return environment[name] })(ctx, ref, m, registration)
+			client, ok, err := ConnectorClients(s.store, s.sealer, s.clientKeys.Load(), func(name string) string { return environment[name] })(ctx, ref, m, registration)
+			if act := s.afterClientRead.Swap(nil); act != nil {
+				(*act)()
+			}
+			return client, ok, err
 		},
 		PublicEndpoint: func(ctx context.Context, raw string) error {
 			if refused := s.endpointRefused.Load(); refused != nil {

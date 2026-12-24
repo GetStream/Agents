@@ -183,7 +183,7 @@ func (s *AuthorizationsSuite) TestADeletedConnectionsTokensAreRevokedAsTheClient
 
 	s.Equal(s.landing(id, consentFailed), landed)
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[revoked:])
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
@@ -197,7 +197,7 @@ func (s *AuthorizationsSuite) TestARefusedConsentsTokensAreRevokedAsTheClientThe
 
 	s.Equal(s.landing(id, consentAccountMismatch), landed)
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[revoked:])
 	s.Empty(s.logged.lines(revokeFailed, id))
 	s.assertNothingStored(id)
 }
@@ -231,6 +231,97 @@ func (s *AuthorizationsSuite) TestARefusedConsentsRevokeUsesTheSecretSavedLastWh
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.assertRevokeHTTPStatus(s.logged.line(s.T(), revokeFailed, id), http.StatusUnauthorized)
 	s.assertNothingStored(id)
+}
+
+// A reconnect whose exchange used the app's client revokes the grant it replaces as that client. A PUT that stores
+// another client_id after the exchange read its client does not stop that revoke.
+func (s *AuthorizationsSuite) TestAReconnectRevokesTheReplacedGrantAsTheClientTheExchangeUsedWhenAPutReplacesIt() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	b, callback := s.startedCallback(id)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	landed := s.finishWhile(b, callback, func() { s.putReplacementClient(connector) })
+
+	s.Equal(s.landing(id, consentConnected), landed)
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[revoked:])
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// A reconnect revokes a replaced grant that was issued to another client than the one its exchange used as the stored
+// client, as it does when no PUT runs: the exchange's client is for grants issued to it only.
+func (s *AuthorizationsSuite) TestAReconnectRevokesAReplacedGrantOfAnotherClientAsTheStoredClient() {
+	connector, id := s.connectionGrantedToTheReplacementClient()
+	b, callback := s.startedCallback(id)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	landed := s.finishWhile(b, callback, func() { s.putReplacementClient(connector) })
+
+	s.Equal(s.landing(id, consentConnected), landed)
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRevokeHTTPStatus(s.logged.line(s.T(), revokeFailed, id), http.StatusUnauthorized)
+}
+
+// Saving credentials that replace a grant revokes that grant as the client the import used. A PUT that stores another
+// client_id after the import read its client does not stop that revoke.
+func (s *AuthorizationsSuite) TestImportingCredentialsRevokesTheReplacedGrantAsTheClientTheImportUsedWhenAPutReplacesIt() {
+	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	connector := s.get(id).ConnectorID
+	s.connect(id)
+	access, refresh := s.issueOAuthPair()
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	put := s.putReplacementClientAfterTheNextClientRead(connector)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, access, refresh)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.Equal(int32(http.StatusOK), put.Load(), "the PUT of the client ran after the import read it")
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[revoked:])
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// Saving credentials revokes a replaced grant that was issued to another client than the one the import used as the
+// stored client, as it does when no PUT runs: the import's client is for grants issued to it only.
+func (s *AuthorizationsSuite) TestImportingCredentialsRevokesAReplacedGrantOfAnotherClientAsTheStoredClient() {
+	connector, id := s.connectionGrantedToTheReplacementClient()
+	access, refresh := s.issueOAuthPair()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	put := s.putReplacementClientAfterTheNextClientRead(connector)
+
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, access, refresh)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.Equal(int32(http.StatusOK), put.Load(), "the PUT of the client ran after the import read it")
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRevokeHTTPStatus(s.logged.line(s.T(), revokeFailed, id), http.StatusUnauthorized)
+}
+
+// connectionGrantedToTheReplacementClient is a connector that revokes on delete and a connection holding a grant that
+// was issued to replacementClient, and the provider's own client stored for the connector again.
+func (s *AuthorizationsSuite) connectionGrantedToTheReplacementClient() (connector, id string) {
+	id = s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	connector = s.get(id).ConnectorID
+	s.putReplacementClient(connector)
+	access, refresh := s.issueOAuthPair()
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, access, refresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.withFakeClient(connector)
+	return connector, id
+}
+
+// putReplacementClientAfterTheNextClientRead makes the next lookup of a client store replacementClient for connector
+// once it has read the client. The status of that PUT is in the result.
+func (s *AuthorizationsSuite) putReplacementClientAfterTheNextClientRead(connector string) *atomic.Int32 {
+	var status atomic.Int32
+	act := func() {
+		status.Store(int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil)))
+	}
+	s.afterClientRead.Store(&act)
+	s.T().Cleanup(func() { s.afterClientRead.Store(nil) })
+	return &status
 }
 
 // refusedConsentStarted is a connector that revokes on delete and checks the owner's email, a user-owned connection to

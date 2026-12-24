@@ -485,7 +485,7 @@ func TestAConsentsExchangeLeavesTheClientItOpened(t *testing.T) {
 	_, read, _ := deleteRead()
 	into := &atomic.Pointer[store.ConnectorOAuthClient]{}
 
-	recordOpenedClient(context.WithValue(context.Background(), openedClientKey{}, into), read)
+	recordOpenedClient(withExchangeClient(context.Background(), into), read)
 
 	require.NotNil(t, into.Load())
 	require.Equal(t, read, *into.Load())
@@ -502,4 +502,75 @@ func TestARevokeUnderAConsentsClientOpensTheClientTheExchangeUsed(t *testing.T) 
 	stored.ClientID = "replacement-client"
 
 	require.Equal(t, read, clientToRevokeWith(withRevokingClient(context.Background(), read), stored))
+}
+
+func TestARevokeAfterAnExchangeOpensTheClientTheExchangeUsed(t *testing.T) {
+	_, read, stored := deleteRead()
+	stored.ClientID = "replacement-client"
+	exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
+	exchanged.Store(&read)
+
+	require.Equal(t, read, clientToRevokeWith(withExchangedClient(context.Background(), exchanged), stored))
+}
+
+func TestARevokeAfterAnExchangeThatOpenedNoClientOpensTheStoredClient(t *testing.T) {
+	_, _, stored := deleteRead()
+	stored.ClientID = "replacement-client"
+
+	require.Equal(t, stored, clientToRevokeWith(withExchangedClient(context.Background(), &atomic.Pointer[store.ConnectorOAuthClient]{}), stored))
+}
+
+// issuedTo is a scheme whose grants are all issued to the client with id.
+type issuedTo struct {
+	core.Scheme
+	id string
+}
+
+func (i issuedTo) Client(core.StoredCredentials) (core.OAuthClient, error) {
+	return core.OAuthClient{Registration: core.ClientCustomer, ID: i.id}, nil
+}
+
+// grantIssuedTo is a server and the credentials of a grant that its scheme says were issued to the client with id.
+func grantIssuedTo(id string) (*Server, core.StoredCredentials) {
+	return &Server{connectors: core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: issuedTo{id: id}}}},
+		core.StoredCredentials{Scheme: oauth2code.Name}
+}
+
+func TestAGrantIssuedToTheClientAReadOpensItWhenAPutStoredAnotherClientID(t *testing.T) {
+	ctx, read, stored := deleteRead()
+	stored.ClientID = "replacement-client"
+	s, grant := grantIssuedTo(read.ClientID)
+
+	require.Equal(t, read, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
+}
+
+func TestAGrantIssuedToAnotherClientOpensTheStoredClientWhenAPutStoredYetAnother(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ClientID = "replacement-client"
+	s, grant := grantIssuedTo("earlier-client")
+
+	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
+}
+
+func TestAGrantIssuedToAnotherClientOpensTheStoredClientWhenAPutStoredThatClientBack(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ClientID = "earlier-client"
+	s, grant := grantIssuedTo("earlier-client")
+
+	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, grant), stored))
+}
+
+func TestAGrantOfASchemeThatNamesNoClientOpensTheStoredClient(t *testing.T) {
+	ctx, _, stored := deleteRead()
+	stored.ClientID = "replacement-client"
+	s := &Server{connectors: core.Registry{Schemes: map[string]core.Scheme{}}}
+
+	require.Equal(t, stored, clientToRevokeWith(s.revokingClientFor(ctx, core.StoredCredentials{Scheme: oauth2code.Name}), stored))
+}
+
+func TestARevokeOutsideADeleteOrAnExchangeKeepsItsContext(t *testing.T) {
+	s, grant := grantIssuedTo("any-client")
+	ctx := context.WithValue(context.Background(), revokingClientKey{}, "not a client")
+
+	require.Equal(t, ctx, s.revokingClientFor(ctx, grant))
 }

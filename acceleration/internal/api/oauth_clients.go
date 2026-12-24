@@ -507,8 +507,34 @@ func withRevokingClient(ctx context.Context, read store.ConnectorOAuthClient) co
 	return context.WithValue(ctx, revokingClientKey{}, read)
 }
 
-// openedClientKey is the context key for where a lookup leaves the client it opened, for a consent's exchange.
+// revokingClientFor returns ctx for revoking grant. The client a caller read is for a grant issued to it only: a grant
+// issued to another client opens the stored one, as a revoke outside a delete or an exchange does.
+func (s *Server) revokingClientFor(ctx context.Context, grant core.StoredCredentials) context.Context {
+	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
+	if !ok {
+		return ctx
+	}
+	if issued, _ := core.ClientOf(s.connectors.Schemes, grant); issued.ID == read.ClientID {
+		return ctx
+	}
+	return context.WithValue(ctx, revokingClientKey{}, nil)
+}
+
+// openedClientKey is the context key for where a lookup leaves the client it opened, for an exchange.
 type openedClientKey struct{}
+
+// withExchangeClient returns ctx for an exchange, so the lookup under it leaves the client it opened in opened.
+func withExchangeClient(ctx context.Context, opened *atomic.Pointer[store.ConnectorOAuthClient]) context.Context {
+	return context.WithValue(ctx, openedClientKey{}, opened)
+}
+
+// withExchangedClient returns ctx for the revokes after an exchange, which open the client the exchange used.
+func withExchangedClient(ctx context.Context, opened *atomic.Pointer[store.ConnectorOAuthClient]) context.Context {
+	if client := opened.Load(); client != nil {
+		return withRevokingClient(ctx, *client)
+	}
+	return ctx
+}
 
 // recordOpenedClient leaves the client a lookup opened where ctx asks for it, if it does.
 func recordOpenedClient(ctx context.Context, opened store.ConnectorOAuthClient) {

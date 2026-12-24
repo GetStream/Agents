@@ -1273,15 +1273,16 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	}
 	var previous core.CredentialState
 	var credentials core.StoredCredentials
+	exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
 	finish := func() {
 		ran = true
-		outcome, previous, credentials = s.completeConsentLocked(ctx, row, sealed, query, connection, manifest, scheme, ref)
+		outcome, previous, credentials = s.completeConsentLocked(ctx, exchanged, row, sealed, query, connection, manifest, scheme, ref)
 		if outcome == consentConnected && previous.Credentials.Scheme != "" &&
 			(previous.DefinitionRevision != latest.Revision || latest.Manifest.RevokeOnDelete) &&
 			!core.CredentialsShareToken(s.connectors.Schemes, previous.Credentials, credentials) {
 			// We revoke the replaced grant before releasing OAuth client lock 846 because a forced
 			// connector delete can drop that grant's definition revision first.
-			s.revokeAtProvider(ctx, connection, previous, "reconnect")
+			s.revokeAtProvider(withExchangedClient(ctx, exchanged), connection, previous, "reconnect")
 		}
 	}
 	if needsClientLock {
@@ -1324,7 +1325,8 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	return consentConnected
 }
 
-func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorAuthorizationAttempt, sealed attempt,
+func (s *Server) completeConsentLocked(ctx context.Context, exchanged *atomic.Pointer[store.ConnectorOAuthClient],
+	row store.ConnectorAuthorizationAttempt, sealed attempt,
 	query url.Values, connection store.ConnectorConnection,
 	manifest core.ResolvedManifest, scheme core.Scheme, ref core.ConnectionRef) (string, core.CredentialState, core.StoredCredentials) {
 	var credentials core.StoredCredentials
@@ -1333,14 +1335,11 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	if sealed.Held != nil {
 		credentials, account = sealed.Held.Credentials, sealed.Held.Account
 	} else {
-		exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
-		credentials, account, err = scheme.Complete(context.WithValue(ctx, openedClientKey{}, exchanged),
+		credentials, account, err = scheme.Complete(withExchangeClient(ctx, exchanged),
 			core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
-		if opened := exchanged.Load(); opened != nil {
-			// A PUT holds no lock 846, so it can store another client after the exchange. The revokes below, of tokens
-			// this exchange got, then open the client it used.
-			ctx = withRevokingClient(ctx, *opened)
-		}
+		// A PUT holds no lock 846, so it can store another client after the exchange. The revokes below, of tokens
+		// this exchange got, then open the client it used.
+		ctx = withExchangedClient(ctx, exchanged)
 	}
 	var refused *oauth2code.AuthorizationError
 	if errors.As(err, &refused) && refused.Code == "access_denied" {
