@@ -763,7 +763,7 @@ func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer
 		record.SigningKEKVersion, record.SigningSecretDataKeyVersion, aad)
 	if err != nil {
 		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("api: the signing secret of provider app %s of %s does not open: %w",
-			providerAppID, connectorID, err))
+			record.ProviderAppID, connectorID, err))
 	}
 	return record, secret, nil
 }

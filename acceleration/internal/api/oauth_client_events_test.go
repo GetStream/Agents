@@ -34,6 +34,7 @@ type OAuthClientEventsSuite struct {
 
 	// legacy is a Slack app of the test's app without an events id, on the provider app URL.
 	legacy store.ConnectorOAuthClient
+	logged *lockedLog
 }
 
 func TestOAuthClientEventsSuite(t *testing.T) {
@@ -49,6 +50,8 @@ func (s *OAuthClientEventsSuite) SetupSuite() {
 		hmac.Name(): hmac, webhooks.Name(): webhooks, signature.Name(): signature,
 	}}
 	s.forwardHTTP = destinationClient()
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
@@ -226,6 +229,7 @@ func (s *OAuthClientEventsSuite) TestARecordWhoseSigningSecretDoesNotOpenIsAFail
 	status, _, _ := s.post(eventsPathOf(*record), s.signedWith(s.slackReaction(record.ProviderAppID), time.Now(), ""))
 
 	s.Equal(http.StatusInternalServerError, status)
+	s.Contains(s.logged.String(), "the signing secret of provider app "+record.ProviderAppID+" of slack_bot does not open")
 }
 
 func (s *OAuthClientEventsSuite) TestABodyOverTheCapIsRefusedOnARecordsOwnURL() {
