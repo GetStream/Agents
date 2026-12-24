@@ -69,8 +69,8 @@ func (s *ToolChangeSchemasSuite) TestTheValidateSaysWhichEditsItTakes() {
 
 	s.Contains(description, "If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed "+
 		"tools and instructions at the version listed now.")
-	s.Contains(description, "With take_tool_edits on, the validate takes each changed tool it can. "+
-		"It answers needs_reapproval for each tool that still differs from the listed version.")
+	s.Contains(description, "With take_tool_edits on, the validate takes each changed tool it can.")
+	s.NotContains(description, "It answers needs_reapproval for each tool that still differs from the listed version.")
 	s.Contains(description, "A validate takes a changed tool that the connection pinned even when an agent config sets its schema_digest. "+
 		"A session does not use a tool whose schema_digest an agent config sets until the config is saved with the new digest.")
 }
@@ -139,7 +139,7 @@ func (s *ToolChangeSchemasSuite) TestTheValidationStatusSaysATakeThatLosesTwiceN
 	}
 	s.Require().NoError(yaml.Unmarshal(rendered, &spec))
 
-	s.Contains(spec.Components.Schemas["ConnectionValidationStatus"].Description,
-		"With take_tool_edits on, the validate takes each changed tool it can. "+
-			"It answers needs_reapproval for each tool that still differs from the listed version.")
+	status := spec.Components.Schemas["ConnectionValidationStatus"].Description
+	s.Contains(status, "With take_tool_edits on, the validate takes each changed tool it can.")
+	s.NotContains(status, "It answers needs_reapproval for each tool that still differs from the listed version.")
 }

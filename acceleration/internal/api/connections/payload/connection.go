@@ -162,7 +162,6 @@ func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
 			"until you approve it again: changed_tools has the tools. "+
 			"A tool of a built-in connector that Stream approved at its new schema is not one of them. "+
 			"With take_tool_edits on, the validate takes each changed tool it can. "+
-			"It answers needs_reapproval for each tool that still differs from the listed version. "+
 			"With failed, the router could not list the tools, or the provider refused a consent "+
 			"(code connector_consent_refused): error has the reason.",
 		ValidationConnected, ValidationPending, ValidationNeedsReauthorization, ValidationNeedsScopes,

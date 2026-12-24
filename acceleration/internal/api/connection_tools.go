@@ -288,7 +288,6 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed " +
 			"tools and instructions at the version listed now. They are not in changed_tools, and the connector audit " +
 			"records them as tool_edit_taken. With take_tool_edits on, the validate takes each changed tool it can. " +
-			"It answers needs_reapproval for each tool that still differs from the listed version. " +
 			"A validate takes a changed tool that the connection pinned " +
 			"even when an agent config sets its schema_digest. A session does not use a tool whose schema_digest " +
 			"an agent config sets until the config is saved with the new digest. " +
