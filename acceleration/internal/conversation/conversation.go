@@ -1711,13 +1711,13 @@ func entryOf(p Page, m Message) entry {
 	return entry{message: message, turn: turn}
 }
 
-// photosOn counts the photos on m. A voice note sent with it is not one: its text already
-// holds what was said. A thread channel's photos are read without a type, so a file is a
-// photo unless it is audio.
+// photosOn counts the photos on m. A voice note or a document sent with it is not one: what
+// they say reaches the model as text. A thread channel's photos are read without a type, so a
+// file with none is a photo.
 func photosOn(m Message) int {
 	var photos int
 	for _, file := range m.Files {
-		if !strings.HasPrefix(file.MIME, "audio/") {
+		if file.MIME == "" || strings.HasPrefix(file.MIME, "image/") {
 			photos++
 		}
 	}
