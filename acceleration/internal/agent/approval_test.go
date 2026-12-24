@@ -1480,3 +1480,20 @@ func (s *AgentSuite) TestALoadedDeferredToolThatAsksIsAnsweredWithConfirmToolCal
 		s.Empty(s.runner.asked())
 	})
 }
+
+// A speech-to-speech model is offered its deferred tools whole when it opens, so one that asks
+// has confirm_tool_call offered with it, though it was never loaded.
+func (s *AgentSuite) TestANativeSessionWithADeferredToolThatAsksIsOfferedConfirmToolCall() {
+	s.ownsTools("order 12 booked")
+	s.approves()
+	s.tools.Deferred, s.tools.Tools = s.tools.Tools, nil
+	peer := s.joinNativeWith(func(options *Options) {
+		options.Tools = s.tools
+		options.ToolRunner = s.runner
+		options.Skills = harness.Skills{}
+	})
+
+	setup := s.nativeFrame(peer, "session.update")
+	s.Contains(string(setup["session"]), "lookup_order")
+	s.Contains(string(setup["session"]), confirmTool)
+}
