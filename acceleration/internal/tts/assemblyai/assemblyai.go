@@ -21,7 +21,9 @@
 //
 // Barge-in is a Cancel frame. Audio and a FlushDone for what was cancelled can still arrive
 // after it, up to the Cancelled frame that answers it, so everything between the two is
-// dropped.
+// dropped. The number on the frames cannot tell the two apart, so a Cancel left unanswered
+// would drop everything after it too: one not answered within cancelWait ends the session
+// as a provider failure.
 //
 // The server ends every session at Begin's expires_at with 3008, and closes one that heard
 // nothing for a while with inactivity_timeout. Their error-handling page calls both routine,
@@ -100,6 +102,11 @@ const keepAliveEvery = 45 * time.Second
 // reconnect on 3008. It is longer than two keepalive ticks, so a call that stays quiet
 // through the whole window is still renewed.
 const reopenBefore = 2 * time.Minute
+
+// cancelWait is how long a Cancel may go unanswered. The server answers each one with a
+// Cancelled frame, in the order they were sent, and until it does every frame is taken for
+// the cancelled request's and dropped.
+const cancelWait = 5 * time.Second
 
 // closeSendWait bounds the write of the Terminate frame when Close runs.
 const closeSendWait = 2 * time.Second
@@ -296,8 +303,11 @@ type connection struct {
 	// terminated closes when the server has answered Terminate.
 	terminated chan struct{}
 	endOnce    sync.Once
-	// cancelling counts Cancel frames the server has not answered yet. Guarded by TTS.mu.
+	// cancelling counts Cancel frames the server has not answered yet, cancels those sent and
+	// answered those answered. Guarded by TTS.mu.
 	cancelling int
+	cancels    int
+	answered   int
 	// failed says the server sent an Error frame, so the close after it is not reported
 	// again. Guarded by TTS.mu.
 	failed bool
@@ -316,6 +326,8 @@ type TTS struct {
 	emitter *tts.Emitter
 	// keepAliveEvery is how often the keepalive runs, keepAliveEvery unless a test shortens it.
 	keepAliveEvery time.Duration
+	// cancelWait is how long a Cancel may go unanswered, cancelWait unless a test shortens it.
+	cancelWait time.Duration
 
 	// call is the context Start got: the goroutines of the session run under it, also
 	// after the session is replaced.
@@ -397,6 +409,7 @@ func New(options Options) (*TTS, error) {
 		logger:         logger.With("provider", ProviderName, "model", options.Model),
 		emitter:        tts.NewEmitter(64),
 		keepAliveEvery: keepAliveEvery,
+		cancelWait:     cancelWait,
 		done:           make(chan struct{}),
 		gathering:      map[string]*utterance{},
 	}, nil
@@ -724,8 +737,11 @@ func (t *TTS) Interrupt() error {
 	}
 	target := t.current
 	cancel := target != nil && len(t.queue) > 0
+	sent := 0
 	if cancel {
 		target.cancelling++
+		target.cancels++
+		sent = target.cancels
 	}
 	abandoned := t.takeRemaining()
 	t.mu.Unlock()
@@ -733,6 +749,9 @@ func (t *TTS) Interrupt() error {
 	var err error
 	if cancel {
 		err = t.sendOn(target, clientMessage{Type: clientCancel})
+		if err == nil {
+			time.AfterFunc(t.cancelWait, func() { t.cancelUnanswered(target, sent) })
+		}
 	}
 	t.requestMu.Unlock()
 
@@ -744,6 +763,29 @@ func (t *TTS) Interrupt() error {
 		return stack.Wrap(fmt.Errorf("assemblyai: cancel: %w", err))
 	}
 	return nil
+}
+
+// cancelUnanswered ends a session whose server has not answered the sent-th Cancel, since
+// until it does every frame is dropped and the voice would be mute for the rest of the call.
+func (t *TTS) cancelUnanswered(source *connection, sent int) {
+	t.mu.Lock()
+	if t.shutdown || t.current != source || source.failed || source.routine || source.answered >= sent {
+		t.mu.Unlock()
+		return
+	}
+	// Set before the close, so the reader that sees it does not report it again.
+	source.failed = true
+	t.mu.Unlock()
+
+	t.emitter.Send(tts.Error{
+		Provider: ProviderName,
+		Model:    t.options.Model,
+		Err:      providerfailure.Wrap(fmt.Errorf("assemblyai: a Cancel went unanswered for %s", t.cancelWait)),
+		Context:  "cancel",
+		Fatal:    true,
+	})
+	// Best effort: the reader settles what was in flight when it sees the socket close.
+	_ = source.conn.Close()
 }
 
 // Events returns audio and synthesis boundaries.
@@ -1166,6 +1208,7 @@ func (t *TTS) handleMessage(source *connection, message serverMessage) {
 		t.mu.Lock()
 		if source.cancelling > 0 {
 			source.cancelling--
+			source.answered++
 		}
 		t.mu.Unlock()
 	case eventTermination:

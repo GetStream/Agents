@@ -648,3 +648,93 @@ func (s *AssemblyAISocketSuite) TestARefusedParameterOnTheSameCodeAsInactivityIs
 	s.True(failure.Fatal)
 	s.Contains(failure.Err.Error(), "3006")
 }
+
+func (s *AssemblyAISocketSuite) TestTwoSentencesInFlightEachGetTheirOwnAudio() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "First sentence.", Final: true}))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Second one.", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "First sentence."}, s.read(conn))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Second one."}, s.read(conn))
+	s.Equal(clientMessage{Type: clientFlush}, s.read(conn))
+	s.Equal("u1", s.next(provider).(tts.SynthesisStarted).SynthesisID)
+	s.Equal("u2", s.next(provider).(tts.SynthesisStarted).SynthesisID)
+
+	s.say(conn, `{"type":"Audio","audio":"`+pcmBase64(1_920)+`","flush_id":0}`)
+	s.say(conn, `{"type":"Audio","audio":"`+pcmBase64(1_920)+`","flush_id":0}`)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":160}`)
+	s.say(conn, `{"type":"Audio","audio":"`+pcmBase64(1_920)+`","flush_id":1}`)
+	s.say(conn, `{"type":"FlushDone","flush_id":1,"audio_duration_ms":80}`)
+
+	first := s.until(provider, completed)
+	s.Require().Len(first, 3)
+	s.Equal("u1", first[0].(tts.AudioChunk).SynthesisID)
+	s.Equal("u1", first[1].(tts.AudioChunk).SynthesisID)
+	s.Equal("u1", first[2].(tts.SynthesisComplete).SynthesisID)
+	s.InDelta(160.0, first[2].(tts.SynthesisComplete).AudioDurationMs, 0.01)
+
+	second := s.until(provider, completed)
+	s.Require().Len(second, 2)
+	s.Equal("u2", second[0].(tts.AudioChunk).SynthesisID)
+	complete := second[1].(tts.SynthesisComplete)
+	s.Equal("u2", complete.SynthesisID)
+	s.False(complete.Interrupted)
+	s.EqualValues(len("Second one."), complete.Characters)
+}
+
+func (s *AssemblyAISocketSuite) TestACancelLeftUnansweredEndsTheSessionInsteadOfMutingIt() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+	provider.cancelWait = 100 * time.Millisecond
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "A long sentence.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(provider.Interrupt())
+	s.Equal(clientMessage{Type: clientCancel}, s.read(conn))
+	s.True(s.next(provider).(tts.SynthesisComplete).Interrupted)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Right after.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+
+	// The Cancelled frame never comes.
+	failure := s.next(provider).(tts.Error)
+	s.True(failure.Fatal)
+	s.Equal("cancel", failure.Context)
+	complete := s.next(provider).(tts.SynthesisComplete)
+	s.Equal("u2", complete.SynthesisID)
+	s.True(complete.Interrupted)
+	select {
+	case event := <-provider.Events():
+		s.Failf("the failure was reported twice", "%#v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestAnAnsweredCancelLeavesTheSessionOpen() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+	provider.cancelWait = 100 * time.Millisecond
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "A long sentence.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(provider.Interrupt())
+	s.Equal(clientMessage{Type: clientCancel}, s.read(conn))
+	s.True(s.next(provider).(tts.SynthesisComplete).Interrupted)
+	s.say(conn, `{"type":"Cancelled","audio_duration_seconds":0.0,"total_input_char_length":16}`)
+
+	select {
+	case event := <-provider.Events():
+		s.Failf("unexpected event", "%#v", event)
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Still here.", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Still here."}, s.read(conn))
+}
