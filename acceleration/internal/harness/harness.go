@@ -44,7 +44,9 @@ const defaultTasks = 3
 
 // textReplyTimeout bounds one reply in writing. Nobody listens to silence there, and a model
 // that thinks hard over a long conversation takes minutes, so it is longer than a provider's
-// own limit. It is as long as a turn that a channel's message starts may take.
+// own limit. It bounds the model's request and nothing around it, so it is reached in a session
+// opened over the API and in a channel task. A caller that waits less ends the reply first: a
+// router-answered channel or thread message, and a run that names no timeout, wait two minutes.
 const textReplyTimeout = 10 * time.Minute
 
 // Options configures a Harness.
