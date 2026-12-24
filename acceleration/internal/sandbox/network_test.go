@@ -105,6 +105,8 @@ func (s *NetworkEntrySuite) TestATopLevelDomainOrAPublicSuffixIsRefused() {
 	s.refusedDomain("*.COM", "covers a whole top-level domain")
 	s.refusedDomain("com", "is a top-level domain")
 	s.refusedDomain("co.uk", "is a top-level domain")
+	s.refusedDomain("*.kawasaki.jp", "covers a whole top-level domain")
+	s.Empty(DomainProblem("*.city.kawasaki.jp"), "an exception of the list's wildcard rule is a domain")
 }
 
 func (s *NetworkEntrySuite) TestANameThatIsNotOnTheInternetIsRefused() {
@@ -140,6 +142,7 @@ func (s *NetworkEntrySuite) TestAnAllowListOfEveryAddressReachesTheWholeNetwork(
 	s.True(Config{AllowedDomains: []string{"*"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"*.com"}}.ReachesTheWholeNetwork())
 	s.True(Config{AllowedDomains: []string{"api.example.org", "*.co.uk"}}.ReachesTheWholeNetwork())
+	s.True(Config{AllowedDomains: []string{"*.kawasaki.jp"}}.ReachesTheWholeNetwork())
 }
 
 // The egress proxy takes every leading * and . of an allowed domain as *., so each of these

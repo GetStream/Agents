@@ -2,7 +2,6 @@ package store
 
 import (
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -113,21 +112,6 @@ func TestAgentConfigValidate(t *testing.T) {
 		require.True(t, errors.As(config.Validate(), &invalid), field)
 		require.Equal(t, field, invalid.Field)
 	}
-}
-
-// The sandbox provider takes at most ten ranges, so a longer list is refused when it is saved
-// rather than when a sandbox is made from it.
-func TestANetworkAllowListOfMoreThanTenRangesIsRefused(t *testing.T) {
-	config := AgentConfig{CustomerID: "app", Name: "support"}
-	for i := range sandbox.MaxNetworkAllowList {
-		config.Sandbox.Options.NetworkAllowList = append(config.Sandbox.Options.NetworkAllowList, fmt.Sprintf("203.0.%d.0/24", i))
-	}
-	require.NoError(t, config.Validate())
-
-	config.Sandbox.Options.NetworkAllowList = append(config.Sandbox.Options.NetworkAllowList, "198.51.100.0/24")
-	var invalid *ValidationError
-	require.True(t, errors.As(config.Validate(), &invalid))
-	require.Equal(t, "sandbox_options.network_allow_list", invalid.Field)
 }
 
 func TestAgentLimitsDefaultsAndZeroSemantics(t *testing.T) {

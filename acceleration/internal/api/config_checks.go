@@ -264,10 +264,18 @@ func (e sandboxEntry) message(where string) string {
 }
 
 // sandboxEntryRefusal refuses an allowed_domains or network_allow_list entry that cannot work
-// or that names a private range. One that prior already held is let through, so a config stored
-// before the check can still be changed in other ways; a sync warns about it
+// or that names a private range, and a network_allow_list longer than the sandbox takes. One
+// that prior already held is let through, and so is a long list of ranges prior already held,
+// so a config stored before the check can still be changed in other ways; a sync warns about it
 // (sandboxEntryWarnings).
 func sandboxEntryRefusal(options, prior sandbox.Config) (APIError, bool) {
+	if tooManyRanges(options) && slices.ContainsFunc(options.NetworkAllowList, func(entry string) bool {
+		return !slices.Contains(prior.NetworkAllowList, entry)
+	}) {
+		problem := fmt.Sprintf("must have %d items or fewer", sandbox.MaxNetworkAllowList)
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: "sandbox_options.network_allow_list " + problem}.
+			WithExceptionFields(map[string]string{"sandbox_options.network_allow_list": problem}), true
+	}
 	for _, entry := range sandboxEntries(options, prior) {
 		if entry.stored {
 			continue
@@ -283,6 +291,10 @@ func sandboxEntryRefusal(options, prior sandbox.Config) (APIError, bool) {
 // through.
 func sandboxEntryWarnings(options sandbox.Config) []string {
 	var warnings []string
+	if tooManyRanges(options) {
+		warnings = append(warnings, fmt.Sprintf("sandbox_options.network_allow_list in agent.yaml has %d items, and the sandbox "+
+			"takes %d or fewer: a sandbox of the agent cannot be made until you remove some", len(options.NetworkAllowList), sandbox.MaxNetworkAllowList))
+	}
 	for _, entry := range sandboxEntries(options, sandbox.Config{}) {
 		warning := entry.message(" in agent.yaml")
 		if entry.whole {
@@ -292,4 +304,10 @@ func sandboxEntryWarnings(options sandbox.Config) []string {
 		warnings = append(warnings, warning)
 	}
 	return warnings
+}
+
+// tooManyRanges reports whether options have more network_allow_list ranges than the sandbox
+// provider takes.
+func tooManyRanges(options sandbox.Config) bool {
+	return len(options.NetworkAllowList) > sandbox.MaxNetworkAllowList
 }

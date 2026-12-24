@@ -9687,11 +9687,11 @@ components:
           description: If true, code in the sandbox can connect to any host, unless you set allowed_domains or network_allow_list. By default, code can connect only to allowed_domains, network_allow_list and the hosts of connector bindings with sandbox true. If you set network_allow_list, the hosts of connector bindings are not added.
           type: boolean
         network_allow_list:
-          description: The IPv4 CIDR ranges that code in the sandbox can connect to, for example 203.0.113.0/24. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be an IPv4 CIDR range of public addresses, /8 or narrower. An item must not include a private, loopback, link-local, shared (CGNAT), multicast, reserved or unspecified address. IPv6 ranges are refused.
+          description: The IPv4 CIDR ranges that code in the sandbox can connect to, for example 203.0.113.0/24. If you set it, the sandbox blocks all other addresses, even if network is true. You cannot set both allowed_domains and network_allow_list. Each item must be an IPv4 CIDR range of public addresses, /8 or narrower. An item must not include a private, loopback, link-local, shared (CGNAT), multicast, reserved or unspecified address. IPv6 ranges are refused. The list must have 10 items or fewer.
           items:
             maxLength: 43
             type: string
-          maxItems: 10
+          maxItems: 64
           type: array
         setup:
           description: Shell commands that run once on the image when the provider builds it, for example to install packages. The provider stores the built image, so only the first sandbox with the same setup waits for the build. Each command must contain a character that is not white space.

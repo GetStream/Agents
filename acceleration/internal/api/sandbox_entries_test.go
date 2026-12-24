@@ -93,7 +93,33 @@ func (s *SandboxEntriesSuite) TestMoreThanTenRangesAreRefused() {
 		map[string]any{"name": "researcher", "hash": "v1", "sandbox": "daytona", "sandbox_options": ranges(entries...)})
 
 	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, "network_allow_list")
+	s.Equal("sandbox_options.network_allow_list must have 10 items or fewer", message)
+}
+
+// A list stored before the limit is still saved, so an unrelated change is not refused for it,
+// and each sync says what is wrong. A shorter list of the stored ranges is not new either.
+func (s *SandboxEntriesSuite) TestAStoredListOfMoreThanTenRangesIsKeptAndWarnedAbout() {
+	entries := make([]string, 12)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("203.0.%d.0/24", i)
+	}
+	id := s.stored(entries, nil)
+
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"instructions": "Be brief."}, nil))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"sandbox_options": ranges(entries[1:]...)}, nil))
+
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "researcher", "hash": "v2", "sandbox": "daytona", "sandbox_options": ranges(entries[1:]...)}, &result))
+	s.Contains(result.Warnings, "sandbox_options.network_allow_list in agent.yaml has 11 items, and the sandbox takes 10 or fewer: "+
+		"a sandbox of the agent cannot be made until you remove some")
+
+	status, message := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+id,
+		map[string]any{"sandbox_options": ranges(append(entries[1:], "198.51.100.0/24")...)})
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Equal("sandbox_options.network_allow_list must have 10 items or fewer", message)
 }
 
 func (s *SandboxEntriesSuite) TestAnUpdateWithALinkLocalAddressIsRefused() {

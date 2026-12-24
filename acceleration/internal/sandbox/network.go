@@ -13,8 +13,8 @@ import (
 // it is taken as the whole network.
 const MinIPv4PrefixBits = 8
 
-// MaxNetworkAllowList is the most ranges a network allow list may have, as many as the sandbox
-// provider takes.
+// MaxNetworkAllowList is the most ranges a new network allow list may have, as many as the
+// sandbox provider takes.
 const MaxNetworkAllowList = 10
 
 // specialRange is an address range that is not on the public internet.
@@ -118,7 +118,10 @@ func hostName(name string) bool {
 func publicSuffix(name string) bool {
 	name = strings.ToLower(name)
 	suffix, icann := publicsuffix.PublicSuffix(name)
-	return suffix == name && icann
+	// A wildcard rule of the list (*.kawasaki.jp) makes each child of the name a public suffix,
+	// so *. and the name covers domains that anyone can register.
+	child, childICANN := publicsuffix.PublicSuffix("x." + name)
+	return suffix == name && icann || child == "x."+name && childICANN
 }
 
 // publicName reports whether name is under a suffix of the public suffix list. The list's
