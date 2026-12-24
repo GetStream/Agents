@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 func takeToolEditsPath(id string) string {
@@ -149,6 +151,17 @@ func (s *ConnectionToolsSuite) TestTakeToolEditsOfAnUnknownConnectionIsNotFound(
 	s.Require().NoError(json.Unmarshal(body, &answered))
 	s.Equal("not_found", answered.Error.Code)
 	s.Equal(`the connection with ID "`+id+`" does not exist`, answered.Error.Message)
+}
+
+func (s *ConnectionToolsSuite) TestA404CutsALongConnectionID() {
+	id := strings.Repeat("x", quote.Limit+50)
+
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
+
+	s.Equal(http.StatusNotFound, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(`the connection with ID "`+id[:quote.Limit]+`" does not exist`, answered.Error.Message)
 }
 
 func (s *ConnectionToolsSuite) TestTakeToolEditsMustBeInTheBody() {
