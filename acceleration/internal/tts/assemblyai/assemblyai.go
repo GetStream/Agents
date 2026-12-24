@@ -1080,9 +1080,9 @@ func (t *TTS) Close() error {
 	}
 
 	// Whatever started and was never finished is still work the caller asked for, so it is
-	// settled as interrupted rather than left unaccounted for. One still waiting for a socket
-	// is settled here too: its Synthesize returns only once the dial Close aborted gives up,
-	// and the events end before then.
+	// settled as interrupted rather than left unaccounted for. That includes one whose deltas
+	// started it and whose Final still waits for a socket, since the events end before its
+	// Synthesize returns. One that never started is owed nothing.
 	ctx, stop := context.WithTimeout(context.Background(), sendWait)
 	defer stop()
 	t.mu.Lock()

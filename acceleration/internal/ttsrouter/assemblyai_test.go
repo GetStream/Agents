@@ -112,7 +112,7 @@ func (s *TTSRouterSuite) TestAnAssemblyAITextOverWhatTheServerHoldsIsTheCallersM
 	s.ErrorIs(err, routing.ErrRequest)
 }
 
-// A Final AssemblyAI dropped for a barge-in while its socket was opening is an interruption,
+// A Final AssemblyAI dropped for a barge-in before it was sent is an interruption,
 // which callers of the session already tell apart from a failure.
 func (s *TTSRouterSuite) TestAnAssemblyAITextDroppedByABargeInIsAnInterruption() {
 	err := synthesisError(stack.Wrap(assemblyai.ErrInterrupted))
