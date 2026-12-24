@@ -472,8 +472,14 @@ func (s *HoldTotalsSuite) TestATTLOfTwentyDigitsIsRefused() {
 func (s *HoldTotalsSuite) TestATTLOfOneMsAndOfADayAreWritten() {
 	holds, totals := s.keys()
 
-	_, now := s.run(holdsLua, []string{holds, totals}, "a", "500:1:1")
-	s.Equal("500:"+strconv.FormatInt(now+1, 10)+":1", s.hash(totals)["a"])
+	// The total lives 1 ms, so it is read in the same MULTI that writes it.
+	replies, now := s.atOnce(
+		script{holdsLua, []string{holds, totals}, []string{"a", "500:1:1"}},
+		script{"return redis.call('HGET', KEYS[1], ARGV[1])", []string{totals}, []string{"a"}},
+	)
+	written, err := replies[1].ToString()
+	s.Require().NoError(err)
+	s.Equal("500:"+strconv.FormatInt(now+1, 10)+":1", written)
 
 	_, now = s.run(holdsLua, []string{holds, totals}, "b", "500:86400000:1")
 	s.Equal("500:"+strconv.FormatInt(now+86_400_000, 10)+":1", s.hash(totals)["b"])
