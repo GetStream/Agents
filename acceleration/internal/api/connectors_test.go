@@ -937,9 +937,9 @@ func (s *ConnectorsSuite) TestTheListIsTheBuiltInsThenTheAppsOwnEachById() {
 	s.Equal([]string{first, second}, connectorIDs(listed.Items[custom:]))
 }
 
-// Other suites seed and remove built-ins while this one runs, so the walk is compared on the ids the whole list
-// holds both before and after it, which it must list once each and in order. The test seeds one itself after
-// the first page, so it needs no other suite to.
+// Other suites seed and remove built-ins while this one runs, so the walk is compared only on the ids the
+// whole list holds before and after the walk. The walk must list each of those once, in order. The test seeds
+// one built-in itself after the first page, so it does not need another suite to.
 func (s *ConnectorsSuite) TestPagingWalksTheWholeListWithoutRepeatingOrSkipping() {
 	for range 3 {
 		s.create(s.customConnector(s.customID()))
