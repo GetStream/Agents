@@ -2099,13 +2099,19 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 // router holds it either; api's onOwningNode has sent a request about a session a router holds
 // to that router before this runs.
 //
-// A row that already ended, belongs to somebody else, or is not there is false. A session this
-// process holds is Close's.
+// A row that already ended, belongs to somebody else, is not there, or opened under
+// unheldRowAge ago is false. A session this process holds or is opening is Close's.
 func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, error) {
 	if m.options.Store == nil || id == "" {
 		return false, nil
 	}
-	if _, held := m.Get(id, owner); held {
+	m.mu.Lock()
+	_, held := m.sessions[Key{owner.CustomerID, id}]
+	_, opening := m.opening[Key{owner.CustomerID, id}]
+	m.mu.Unlock()
+	// A Create here writes the row before it holds the session, so one still opening is not left
+	// behind either.
+	if held || opening {
 		return false, nil
 	}
 	// Why: rows are written behind the conversation, so the end of a session that closed here a
@@ -2124,17 +2130,28 @@ func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, e
 		!owner.Reaches(Owner{CustomerID: row.CustomerID, UserID: row.UserID, Kind: auth.Kind(row.CallerKind)}) {
 		return false, nil
 	}
-	// The row's own opening, so a router that reopened it since this read keeps it open.
 	opened := row.OpenedAt
 	if opened.IsZero() {
 		opened = row.CreatedAt
 	}
-	if err := m.options.Store.Sessions.Close(ctx, owner.CustomerID, id, opened, time.Now().UTC(), string(EndClosed)); err != nil {
+	// Why: a Create on another router writes the row before it claims the session in the
+	// directory, and a router that went away keeps its claim until it lapses. A row opened this
+	// recently may be either, so it is not taken for one nobody holds.
+	if time.Since(opened) < unheldRowAge {
+		return false, nil
+	}
+	// The row's own opening, so a router that reopened it since this read keeps it open.
+	ended, err := m.options.Store.Sessions.CloseRunning(ctx, owner.CustomerID, id, opened, time.Now().UTC(), string(EndClosed))
+	if err != nil || !ended {
 		return false, err
 	}
 	m.logger.Info("ended the row of a session no router holds", "session", id, "reason", EndClosed)
 	return true, nil
 }
+
+// unheldRowAge is how long after a session opened its row may be ended by CloseRow: past the
+// 30 s a router's claim on a session in the directory lasts without being renewed.
+const unheldRowAge = time.Minute
 
 // close ends found and reports whether found was still the session registered under its id.
 // If another call ended it first, or a newer session now uses the same id, close leaves that

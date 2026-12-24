@@ -6,7 +6,9 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -24,6 +26,26 @@ func (s *SessionStopSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
+// orphan is the id of a running row of the suite's app that no router holds, opened at opened by
+// userID, a signed-in user, or by the backend when userID is empty.
+func (s *SessionStopSuite) orphan(userID string, opened time.Time) string {
+	id := "session-" + s.utils.uuid()
+	kind := auth.KindServer
+	if userID != "" {
+		kind = auth.KindAuthenticated
+	}
+	s.Require().NoError(s.store.Sessions.Upsert(context.Background(), &store.AgentSession{
+		ID: id, CustomerID: s.customerID(), UserID: userID, CallerKind: string(kind),
+		CreatedAt: opened, OpenedAt: opened,
+	}))
+	return id
+}
+
+// abandoned is a backend's running row no router holds, opened an hour ago.
+func (s *SessionStopSuite) abandoned() string {
+	return s.orphan("", time.Now().Add(-time.Hour))
+}
+
 // stateOf is what the list says of the session id, and whether it lists it at all.
 func (s *SessionStopSuite) stateOf(id string) (SessionState, bool) {
 	for _, listed := range s.serverClient.querySessions(SessionQuery{}).Items {
@@ -34,8 +56,12 @@ func (s *SessionStopSuite) stateOf(id string) (SessionState, bool) {
 	return "", false
 }
 
+func (s *SessionStopSuite) stop(as *testClient, id string) int {
+	return as.do(http.MethodPost, "/v1/agents/sessions/"+id+"/stop", nil, nil)
+}
+
 func (s *SessionStopSuite) TestASessionNoRouterHoldsIsListedAndReadAsLiveUntilStopped() {
-	orphan := s.data.storedSession()
+	orphan := s.abandoned()
 
 	listed, ok := s.stateOf(orphan)
 	s.Require().True(ok, "the session is listed")
@@ -44,10 +70,9 @@ func (s *SessionStopSuite) TestASessionNoRouterHoldsIsListedAndReadAsLiveUntilSt
 }
 
 func (s *SessionStopSuite) TestStoppingASessionNoRouterHoldsEndsIt() {
-	orphan := s.data.storedSession()
+	orphan := s.abandoned()
 
-	s.Require().Equal(http.StatusNoContent,
-		s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+orphan+"/stop", nil, nil))
+	s.Require().Equal(http.StatusNoContent, s.stop(s.serverClient, orphan))
 
 	read := s.serverClient.getSession(orphan)
 	s.Equal(Ended, read.State)
@@ -63,16 +88,15 @@ func (s *SessionStopSuite) TestStoppingASessionNoRouterHoldsEndsIt() {
 }
 
 func (s *SessionStopSuite) TestASessionNoRouterHoldsIsNotStoppableTwice() {
-	orphan := s.data.storedSession()
+	orphan := s.abandoned()
 	s.serverClient.stopSession(orphan)
 
-	s.Equal(http.StatusNotFound,
-		s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+orphan+"/stop", nil, nil),
+	s.Equal(http.StatusNotFound, s.stop(s.serverClient, orphan),
 		"a session that ended is over rather than stoppable twice")
 }
 
 func (s *SessionStopSuite) TestAStoppedSessionNoRouterHeldCanBeDeleted() {
-	orphan := s.data.storedSession()
+	orphan := s.abandoned()
 	s.serverClient.stopSession(orphan)
 
 	s.serverClient.deleteSession(orphan)
@@ -82,17 +106,29 @@ func (s *SessionStopSuite) TestAStoppedSessionNoRouterHeldCanBeDeleted() {
 	s.False(listed)
 }
 
-func (s *SessionStopSuite) TestOnlyItsOwnerStopsASessionNoRouterHolds() {
-	orphan := s.data.storedSession()
+func (s *SessionStopSuite) TestAUserStopsTheirOwnSessionNoRouterHolds() {
+	owner := s.data.createUser()
+	orphan := s.orphan(owner.userID, time.Now().Add(-time.Hour))
 
-	s.Equal(http.StatusNotFound,
-		s.data.createUser().do(http.MethodPost, "/v1/agents/sessions/"+orphan+"/stop", nil, nil),
-		"a user who did not open it")
-	s.assertHiddenFromOtherApps(func(as *testClient) int {
-		return as.do(http.MethodPost, "/v1/agents/sessions/"+orphan+"/stop", nil, nil)
-	})
-
+	s.Equal(http.StatusNotFound, s.stop(s.data.createUser(), orphan), "another user")
+	s.Equal(http.StatusNotFound, s.stop(s.data.claiming(owner.userID), orphan), "an anonymous caller claiming the owner's name")
+	s.assertHiddenFromOtherApps(func(as *testClient) int { return s.stop(as, orphan) })
 	listed, ok := s.stateOf(orphan)
 	s.Require().True(ok)
 	s.Equal(Live, listed, "a refused stop leaves the session as it was")
+
+	s.Equal(http.StatusNoContent, s.stop(owner, orphan), "its owner")
+	listed, _ = s.stateOf(orphan)
+	s.Equal(Ended, listed)
+}
+
+func (s *SessionStopSuite) TestARowOpenedAMomentAgoIsNotTakenForOneNobodyHolds() {
+	// Another router may be opening it: it writes the row before it claims the session.
+	opening := s.orphan("", time.Now())
+
+	s.Equal(http.StatusNotFound, s.stop(s.serverClient, opening))
+
+	listed, ok := s.stateOf(opening)
+	s.Require().True(ok)
+	s.Equal(Live, listed)
 }

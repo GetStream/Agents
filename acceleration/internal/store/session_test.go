@@ -565,6 +565,29 @@ func (s *StoreSuite) TestACloseFromTheRouterThatHeldASessionBeforeItWasReopenedL
 	s.NotNil(found.ClosedAt, "the router running it closes it")
 }
 
+// CloseRunning says whether it ended the row, which is false for one that ended already and for
+// one opened again since.
+func (s *StoreSuite) TestClosingARunningSessionSaysWhetherItEndedIt() {
+	first, again := s.base, s.base.Add(time.Hour)
+	s.opened("one", "app", s.base, func(session *AgentSession) { session.OpenedAt = again })
+
+	ended, err := s.store.Sessions.CloseRunning(s.ctx, "app", "one", first, first.Add(time.Minute), "closed")
+	s.Require().NoError(err)
+	s.False(ended, "the row was opened again after first")
+
+	ended, err = s.store.Sessions.CloseRunning(s.ctx, "app", "one", again, again.Add(time.Minute), "closed")
+	s.Require().NoError(err)
+	s.True(ended)
+
+	ended, err = s.store.Sessions.CloseRunning(s.ctx, "app", "one", again, again.Add(2*time.Minute), "closed")
+	s.Require().NoError(err)
+	s.False(ended, "the row had ended already")
+
+	ended, err = s.store.Sessions.CloseRunning(s.ctx, "app", "missing", again, again.Add(time.Minute), "closed")
+	s.Require().NoError(err)
+	s.False(ended, "there is no row")
+}
+
 func (s *StoreSuite) TestACloseThatDoesNotSayWhenItsRunOpenedIsRefused() {
 	s.opened("one", "app", s.base, func(session *AgentSession) { session.OpenedAt = s.base })
 
