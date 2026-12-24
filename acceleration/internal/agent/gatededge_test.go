@@ -192,7 +192,6 @@ func (s *GatedEdgeSuite) TestACutDuringTheFirstChunkOnTheAudioSocketKeepsWhatPla
 	})
 }
 
-// The loopback's publish returns 9.6 s after the cut, so this one also pins the recorded cut instant.
 func (s *GatedEdgeSuite) TestACutDuringTheFirstChunkOnTheLoopbackKeepsWhatPlayedBeforeIt() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge := &cuttingLoopback{Edge: loopback.New(loopback.Options{})}
