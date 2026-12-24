@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -877,8 +878,16 @@ func (s *WhatsAppChannelSuite) TestAReadOrDeliveredStatusOfAMessageWhoseChannelC
 	s.Require().NotEqual(thread.ChannelID, next.ChannelID)
 	wamid := s.meta.sentID(2)
 
+	status := func() string {
+		stored, err := s.store.BridgeMessages.Get(ctx, thread.CustomerID, wamid)
+		s.Require().NoError(err)
+		return stored.Status
+	}
+
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "delivered", 0)))
+	s.Equal("delivered", status())
 	s.Equal(http.StatusOK, s.deliver(s.statusOf(wamid, "read", 0)))
+	s.Equal("read", status())
 
 	s.Empty(s.marks(thread))
 	s.Empty(s.marks(next))
@@ -924,6 +933,28 @@ func (s *WhatsAppChannelSuite) TestAnOptOutIsNotAnnouncedInAClosedChannel() {
 	s.settled()
 
 	s.Equal([]string{optedOutNotice}, s.noticeTexts(next))
+	s.NotContains(s.noticeTexts(first), optedOutNotice)
+}
+
+// An agent's reply to a message of a channel that froze, finishing after the person's STOP, is
+// refused as opted out and writes no notice into the frozen channel. Catches the refusal notice
+// written without the closed check the opt-out announcement has.
+func (s *WhatsAppChannelSuite) TestARefusedLateReplyAnnouncesNothingInAClosedChannel() {
+	ctx := context.Background()
+	person := s.digits()
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hi")))
+	first := s.threadChannel(person)
+	s.Require().NoError(s.store.ChannelThreads.SetState(ctx, first, store.ChannelFrozen, time.Now()))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Hello again")))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "STOP")))
+	s.settled()
+	closed, err := s.store.ChannelThreads.Get(ctx, first)
+	s.Require().NoError(err)
+
+	_ = s.bridge.(*channelbridge.Bridge).Send(conversation.FinishedReply{
+		Customer: s.customerID(), CID: closed.CID(), MessageID: s.utils.uuid(), Text: "Here is your answer.",
+	})
+
 	s.NotContains(s.noticeTexts(first), optedOutNotice)
 }
 
