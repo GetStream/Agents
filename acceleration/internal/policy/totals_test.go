@@ -409,9 +409,8 @@ func (s *HoldTotalsSuite) TestNoTotalIsRefused() {
 	}, totalFormat)
 }
 
-// The reservation's own refusals of a total given without its key, and the key without a total,
-// run with room for the hold and without it: a refusal that waited for the room check would let
-// the second pass.
+// The reservation refuses a total given without its key, and the key without a total, with room
+// for the hold and without it. A refusal that waited for the room check would pass the second.
 const (
 	unpaired = "the totals key and the total must be given together"
 	noRoom   = "50"

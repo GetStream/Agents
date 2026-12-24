@@ -7,9 +7,9 @@
 -- Another router's field with the same usage id does not count, since it is the same work.
 -- KEYS[2], when given, is the hash of the routers' totals (totals.lua, which runs before this
 -- file), and ARGV[5] is this router's total including the hold. The total is written only when
--- the hold is, and it is never smaller than the hold or shorter-lived, since the hold may be a
--- renewal that keeps more or longer than this call asked for. The call is refused, before it
--- writes anything, when only one of KEYS[2] and ARGV[5] is given.
+-- the hold is. It holds at least the micros of the hold and lives at least as long, since a
+-- renewal keeps more, or longer, than this call asked for. The call is refused before it writes
+-- anything when only one of KEYS[2] and ARGV[5] is given.
 --
 -- It skips the expired fields, which the flush (holds.lua) drops. It writes this router's field
 -- only when the room less what the other routers hold covers the hold. It returns 1 when it wrote
