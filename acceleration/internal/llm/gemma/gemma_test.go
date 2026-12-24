@@ -75,19 +75,22 @@ func (s *GemmaSuite) TestARulingIsHeldToItsSchema() {
 	provider, err := New(Options{})
 	s.Require().NoError(err)
 
-	stream, err := provider.Create(s.T().Context(), llm.ResponseParams{
-		Purpose: llm.PurposeTransfer,
-		Input:   []llm.Message{{Role: llm.User, Content: "rule"}},
-		Text: llm.TextParams{Format: llm.FormatJSONSchema, Schema: &llm.JSONSchema{
-			Name: "ruling", Schema: map[string]any{"type": "object"},
-		}},
-	})
-	s.Require().NoError(err)
-	_, err = llm.Collect(stream)
-	s.Require().NoError(err)
+	for _, purpose := range []string{flowPurpose, llm.PurposeTransfer} {
+		body.Temperature = nil
+		stream, err := provider.Create(s.T().Context(), llm.ResponseParams{
+			Purpose: purpose,
+			Input:   []llm.Message{{Role: llm.User, Content: "rule"}},
+			Text: llm.TextParams{Format: llm.FormatJSONSchema, Schema: &llm.JSONSchema{
+				Name: "ruling", Schema: map[string]any{"type": "object"},
+			}},
+		})
+		s.Require().NoError(err)
+		_, err = llm.Collect(stream)
+		s.Require().NoError(err)
 
-	s.Require().NotNil(body.Temperature)
-	s.Zero(*body.Temperature, "the same words can get another ruling")
+		s.Require().NotNil(body.Temperature, purpose)
+		s.Zero(*body.Temperature, "the same words can get another ruling: "+purpose)
+	}
 	s.Equal("json_schema", body.ResponseFormat.Type)
 	s.Equal("ruling", body.ResponseFormat.JSONSchema.Name)
 	s.True(body.ResponseFormat.JSONSchema.Strict)
