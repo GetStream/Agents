@@ -28,6 +28,14 @@ func TestRouterTotalsSuite(t *testing.T) { suite.Run(t, new(RouterTotalsSuite)) 
 
 func (s *RouterTotalsSuite) SetupTest() { s.now = time.Now() }
 
+const (
+	// heldUser is a user of heldApp, and otherOrg an organization a hold can move to.
+	heldUser = "user-1"
+	otherOrg = "org-2"
+	// cappedTotal is the largest total totals.lua takes, for a minute, at version 2.
+	cappedTotal = "999999999999999:60000:2"
+)
+
 // noRedis stands in for the shared Redis of a test that only plans flushes, so holds are noted as
 // changed. Any call to it panics.
 type noRedis struct{ rueidis.Client }
@@ -153,7 +161,7 @@ func (s *RouterTotalsSuite) TestARefreshSendsZeroForAKeyWithNoHoldAndSkipsAnIdle
 func (s *RouterTotalsSuite) TestARefreshSendsTheTotalOnEveryKeyItReads() {
 	e, acct := s.sharer()
 	acct.used, acct.limited = s.now, true
-	owner := routing.Owner{CustomerID: "app-1", Attribution: routing.Attribution{OrganizationID: heldOrg, UserID: "user-1"}}
+	owner := routing.Owner{CustomerID: heldApp, Attribution: routing.Attribution{OrganizationID: heldOrg, UserID: heldUser}}
 	id := uuid.Must(uuid.NewV7())
 	e.Settle(owner, id, 400)
 	h := acct.holds[id]
@@ -168,14 +176,14 @@ func (s *RouterTotalsSuite) TestARefreshSendsTheTotalOnEveryKeyItReads() {
 
 	sent := s.flush(e)
 
-	s.Equal(map[string]int64{orgKey(heldOrg): 400, appKey(heldOrg, "app-1"): 400, userKey(heldOrg, "app-1", "user-1"): 400, grantKey(heldOrg, 42): 400}, sent,
+	s.Equal(map[string]int64{orgKey(heldOrg): 400, appKey(heldOrg, heldApp): 400, userKey(heldOrg, heldApp, heldUser): 400, grantKey(heldOrg, 42): 400}, sent,
 		"the organization, each limited subject and the grant, each with the hold")
 }
 
 func (s *RouterTotalsSuite) TestARefreshOfManyUsersOfAnOrganizationWithNoLimitsMakesOneCallAsBefore() {
 	e, acct := s.sharer()
 	for i := range 10_000 {
-		owner := routing.Owner{CustomerID: "app-1", Attribution: routing.Attribution{OrganizationID: heldOrg, UserID: "user-" + strconv.Itoa(i)}}
+		owner := routing.Owner{CustomerID: heldApp, Attribution: routing.Attribution{OrganizationID: heldOrg, UserID: "user-" + strconv.Itoa(i)}}
 		e.Settle(owner, uuid.Must(uuid.NewV7()), 100)
 	}
 	s.flush(e)
@@ -222,7 +230,7 @@ func (s *RouterTotalsSuite) TestAHoldThatMovesLeavesTheTotalsOfItsOldAccount() {
 	e, acct := s.sharer()
 	id := spend(e, 300)
 	s.flush(e)
-	moved := "org-2"
+	moved := otherOrg
 	e.money.accounts[moved] = &account{holds: map[uuid.UUID]*hold{id: acct.holds[id]}}
 	delete(acct.holds, id)
 	e.money.holdOf[id] = moved
@@ -400,7 +408,7 @@ func (s *RouterTotalsSuite) TestAShareOfMoreThanFifteenDigitsIsSentAsTheLargestT
 	key := orgKey(heldOrg)
 	t.keep(uuid.New(), map[string]share{key: {micros: 2_000_000_000_000_000, until: s.now.Add(time.Minute)}}, 1)
 
-	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2), "totals.lua refuses a 16th digit, and the whole call with it")
+	s.Equal(cappedTotal, t.value(key, s.now, 2), "totals.lua refuses a 16th digit, and the whole call with it")
 }
 
 func (s *RouterTotalsSuite) TestSharesThatAddUpPastFifteenDigitsAreSentAsTheLargestTotal() {
@@ -409,7 +417,7 @@ func (s *RouterTotalsSuite) TestSharesThatAddUpPastFifteenDigitsAreSentAsTheLarg
 	t.keep(uuid.New(), map[string]share{key: {micros: 600_000_000_000_000, until: s.now.Add(time.Minute)}}, 1)
 	t.keep(uuid.New(), map[string]share{key: {micros: 600_000_000_000_000, until: s.now.Add(time.Minute)}}, 1)
 
-	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2))
+	s.Equal(cappedTotal, t.value(key, s.now, 2))
 }
 
 func (s *RouterTotalsSuite) TestSharesThatAddUpPastInt64AreNeverSentAsZero() {
@@ -418,7 +426,7 @@ func (s *RouterTotalsSuite) TestSharesThatAddUpPastInt64AreNeverSentAsZero() {
 	t.keep(uuid.New(), map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
 	t.keep(uuid.New(), map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
 
-	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2), "a 0 would remove the router's field")
+	s.Equal(cappedTotal, t.value(key, s.now, 2), "a 0 would remove the router's field")
 }
 
 func (s *RouterTotalsSuite) TestTheSumIsExactAgainOnceSharesPastInt64Leave() {
@@ -428,7 +436,7 @@ func (s *RouterTotalsSuite) TestTheSumIsExactAgainOnceSharesPastInt64Leave() {
 	t.keep(other, map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
 	// The three shares add up to exactly 2^64.
 	t.keep(small, map[string]share{key: {micros: 2, until: s.now.Add(time.Minute)}}, 1)
-	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2), "a sum with no low bits left is still past the cap")
+	s.Equal(cappedTotal, t.value(key, s.now, 2), "a sum with no low bits left is still past the cap")
 
 	t.keep(big, nil, 3)
 	t.keep(other, nil, 3)
@@ -472,7 +480,7 @@ func (s *RouterTotalsSuite) TestACheckSendsAtMostTheLargestTotalTheScriptTakes()
 func (s *RouterTotalsSuite) TestAShareACheckExpiresAfterAPassWasPlannedStaysUnsentWhenThePassLands() {
 	e, acct := s.sharer()
 	m := &e.money
-	other := orgKey("org-2")
+	other := orgKey(otherOrg)
 	ended := time.Now().Add(-time.Millisecond)
 	s.share(e, other, share{micros: 100, until: ended})
 	s.share(e, other, share{micros: 200, until: time.Now().Add(time.Hour)})
@@ -524,17 +532,17 @@ func (s *RouterTotalsSuite) TestAHoldThatMovesLeavesEveryKeyOfItsOldAccount() {
 	id, until := uuid.New(), s.now.Add(time.Minute)
 	old := []string{
 		orgKey(heldOrg),
-		appKey(heldOrg, "app-1"),
-		userKey(heldOrg, "app-1", "user-1"),
+		appKey(heldOrg, heldApp),
+		userKey(heldOrg, heldApp, heldUser),
 	}
 	t.keep(id, map[string]share{old[0]: {100, until}, old[1]: {100, until}, old[2]: {100, until}}, 1)
 
-	t.keep(id, map[string]share{orgKey("org-2"): {100, until}}, 2)
+	t.keep(id, map[string]share{orgKey(otherOrg): {100, until}}, 2)
 
 	s.Equal("0:1:3", t.value(old[0], s.now, 3))
 	s.Equal("0:1:3", t.value(old[1], s.now, 3))
 	s.Equal("0:1:3", t.value(old[2], s.now, 3))
-	s.Equal("100:60000:3", t.value(orgKey("org-2"), s.now, 3))
+	s.Equal("100:60000:3", t.value(orgKey(otherOrg), s.now, 3))
 }
 
 func (s *RouterTotalsSuite) TestEveryKeyWhoseShareStoppedGetsACall() {
@@ -545,7 +553,7 @@ func (s *RouterTotalsSuite) TestEveryKeyWhoseShareStoppedGetsACall() {
 
 	plans, _ := e.money.planFlush(s.now.Add(2 * e.money.settings.PendingTTL))
 
-	app := appKey(heldOrg, "app-1")
+	app := appKey(heldOrg, heldApp)
 	s.Require().Contains(plans, orgKey(heldOrg))
 	s.Require().Contains(plans, app)
 	micros, _, _ := s.total(plans[orgKey(heldOrg)].total)
