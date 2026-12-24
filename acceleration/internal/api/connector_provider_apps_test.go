@@ -2102,7 +2102,7 @@ func (s *ConnectorProviderAppsSuite) slackConnectorWithSubscriptions(count int) 
 	})
 }
 
-// customSlackConnector is a custom copy of slack_bot.yaml for the test's app, changed by edit.
+// customSlackConnector saves slack_bot.yaml as a custom connector, after edit has changed its manifest.
 func (s *ConnectorProviderAppsSuite) customSlackConnector(edit func(*core.Manifest)) string {
 	s.T().Helper()
 	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")

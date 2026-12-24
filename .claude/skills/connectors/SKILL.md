@@ -216,8 +216,8 @@ another app. Since revision 10, a consent of an app with no client of its own is
    (`GET /v1/agents/connectors/slack/oauth-client` returns it too), and subscribe to
    `tokens_revoked` and `app_uninstalled`. When a person revokes the app, or a workspace
    uninstalls it, the router then asks that person to log in again. A client saved before
-   events URLs keeps `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>` until its
-   `provider_app_id` changes, and `events_url` says so.
+   events URLs keeps `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>`, and `events_url`
+   shows that URL. It gets a new URL when its `provider_app_id` changes.
 4. **Connect.** New `slack` connections now sign in through your app.
 
 Revisions 5 to 7 of `slack` took only Stream's app, so a connection made on one of them logged in
@@ -232,7 +232,7 @@ Stream's app issued. Stream's own deployment still sets `SLACK_MCP_CLIENT_ID`,
 
 Each Slack app's events end only the logins that app made. An event at
 `/v1/agents/connectors/events/slack` ends logins made through Stream's app. An event at
-`/v1/connectors/events/slack/<slack app id>` ends that app's logins in your app alone.
+your app's `events_url` ends that app's logins in your app alone.
 
 ### Ask for fewer scopes
 

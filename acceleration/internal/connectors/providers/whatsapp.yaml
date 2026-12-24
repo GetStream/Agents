@@ -68,8 +68,8 @@ setup:
     # connector page and in its Add provider app and Connect dialogs (volt-dashboard
     # connectors/oauth-client.tsx, provider-app-events.tsx, connections/create.dialog.tsx at
     # ff726b2f9). A channel connection shows its owner there as a fixed row, App. «Phone number
-    # ID» is this manifest's own input label, which the dashboard shows. «Events URL» is the label
-    # of a later dashboard, which shows it once the provider app is added (provider-app-events.tsx).
+    # ID» is this manifest's own input label, which the dashboard shows. «Events URL» is the dashboard's
+    # label for the URL it shows once the provider app is saved. An older dashboard calls it «Callback URL».
     - title: Copy the app's ID and secret
       description: >-
         In the App Dashboard, open your app's Basic settings and copy the App ID and the App

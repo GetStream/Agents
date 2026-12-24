@@ -301,7 +301,7 @@ provider_app:
 # Slack tells the app about its grants as Events API events to the app's Request URL
 # ([revoked], [uninstalled]), which for the operator's app (listed by revisions before 10) is
 # POST /v1/agents/connectors/events/slack, and for a customer's own app
-# POST /v1/connectors/events/slack/{app id}. Nobody writes to this connector, so the block has
+# the events_url of its record. Nobody writes to this connector, so the block has
 # signals and no messages.
 channel:
   verifier:
