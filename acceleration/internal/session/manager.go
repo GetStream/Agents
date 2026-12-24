@@ -1243,8 +1243,8 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if !barred {
 		created.transcribedInto = spec.TranscriptChannel()
 	}
-	// refused says the channel is stamped for another customer, so the transcript is written
-	// nowhere, as it is for a barred channel.
+	// refused is true when the channel is saved for a different customer. Then no transcript is
+	// written, as for a barred channel.
 	var refused atomic.Bool
 	if m.options.Transcript != nil && !spec.Incognito && !barred {
 		// A transcript that cannot be opened is not a reason to refuse the call. What was
