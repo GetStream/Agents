@@ -515,19 +515,27 @@ func (s *ServeSuite) TestEveryListenerClosesTheConnectionOfAClientThatReadsNothi
 	}
 }
 
-// TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase is the control, the values of base
-// 477f66396: a client asks for the metrics page 600 times at once, more than the buffers of both ends hold, and reads
-// 64 KiB every 20 ms, so the server waits on its writes for several times the send timeout. Every answer must arrive.
+// TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase is the control, the behaviour of
+// base 477f66396: a client asks for the metrics page 4000 times at once, about 54 MB, more than the buffers of both ends
+// hold, and reads 256 KiB every 10 ms, so the transfer lasts several times the send timeout. Every answer must arrive.
+//
+// The pace keeps each write far from the cut. At 64 KiB every 20 ms, Linux let one write wait the whole 300 ms, since
+// it wakes a writer blocked on a full send buffer only once about a third of it has drained (see slowclient.Listener).
 func (s *ServeSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase() {
 	s.shorten(&sendTimeout, 300*time.Millisecond)
 	apiAddr, metricsAddr := s.freeAddressPair(20000 + (os.Getpid()%2000)*6)
 	s.start(settings{Addr: apiAddr, MetricsAddr: metricsAddr, PostgresDSN: s.dsn, IngestToken: "token"})
 	conn := s.dialWhenListening(metricsAddr)
 	defer conn.Close() //nolint:errcheck // the test is ending
+	// The cap keeps the server's waits short, as in the router's twin of this test (cmd/router/slowclient_test.go).
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		s.Require().NoError(tcp.SetReadBuffer(256 << 10))
+	}
 	s.Require().NoError(conn.SetDeadline(time.Now().Add(60 * time.Second)))
-	const asked = 600
+	const asked = 4000
 	go func() { _, _ = io.WriteString(conn, strings.Repeat("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n", asked)) }()
-	answers := bufio.NewReaderSize(&pacedReader{conn: conn}, 64<<10)
+	pace := &pacedReader{conn: conn, step: 256 << 10, every: 10 * time.Millisecond}
+	answers := bufio.NewReaderSize(pace, pace.step)
 	started := time.Now()
 
 	for i := range asked {
@@ -541,12 +549,16 @@ func (s *ServeSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromThe
 	s.Greater(time.Since(started), 3*300*time.Millisecond)
 }
 
-// pacedReader reads at most 64 KiB every 20 ms.
-type pacedReader struct{ conn net.Conn }
+// pacedReader reads at most step bytes every interval of every.
+type pacedReader struct {
+	conn  net.Conn
+	step  int
+	every time.Duration
+}
 
 func (r *pacedReader) Read(p []byte) (int, error) {
-	time.Sleep(20 * time.Millisecond)
-	return r.conn.Read(p[:min(len(p), 64<<10)])
+	time.Sleep(r.every)
+	return r.conn.Read(p[:min(len(p), r.step)])
 }
 
 // shorten sets *timeout to value until the test ends.
