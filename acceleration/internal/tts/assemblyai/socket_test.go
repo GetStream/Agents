@@ -1080,3 +1080,61 @@ func (s *AssemblyAISocketSuite) TestACancelThatCouldNotBeSentEndsTheSession() {
 		s.Fail("the socket was left open")
 	}
 }
+
+func (s *AssemblyAISocketSuite) TestASessionClosedWith3008AndNoErrorFrameIsARoutineEnd() {
+	fake := newFakeTTS(s)
+	provider, first := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(first)
+	s.read(first)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.Require().NoError(first.conn.WriteMessage(websocket.CloseMessage,
+		websocket.FormatCloseMessage(closeSessionExpired, "Session expired")))
+
+	complete := s.next(provider).(tts.SynthesisComplete)
+	s.True(complete.Interrupted, "what was in flight ends interrupted, and nothing is reported")
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Again.", Final: true}))
+	second := s.accepted(fake)
+	s.Equal(clientMessage{Type: clientGenerate, Text: "Again."}, s.read(second))
+}
+
+func (s *AssemblyAISocketSuite) TestCloseDuringAReopenEndsTheDialAndTheFinal() {
+	fake := newFakeTTS(s)
+	fake.greeting = stallingAfterFirst()
+	provider, first := s.started(fake, Options{HandshakeTimeout: 5 * time.Second})
+	s.endRoutinely(provider, first)
+
+	spoken := make(chan error, 1)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}) }()
+	second := s.accepted(fake)
+
+	closed := make(chan error, 1)
+	go func() { closed <- provider.Close() }()
+	for _, result := range []struct {
+		name string
+		done chan error
+		fail bool
+	}{{"Close", closed, false}, {"the Final", spoken, true}} {
+		select {
+		case err := <-result.done:
+			if result.fail {
+				s.Error(err, result.name)
+			} else {
+				s.NoError(err, result.name)
+			}
+		case <-time.After(time.Second):
+			s.FailNow(result.name + " waited on the handshake")
+		}
+	}
+	select {
+	case <-second.ended:
+	case <-time.After(2 * time.Second):
+		s.Fail("the socket being opened was left open")
+	}
+	for event := range provider.Events() {
+		_, failed := event.(tts.Error)
+		s.False(failed, "a reopen cut short by Close is not a provider failure: %#v", event)
+	}
+}
