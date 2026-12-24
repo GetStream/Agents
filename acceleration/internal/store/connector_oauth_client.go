@@ -231,7 +231,10 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 			var kept core.ClientRegistrationMethod
 			if err := tx.NewSelect().Model((*ConnectorOAuthClient)(nil)).Column("registration").
 				Where("customer_id = ?", client.CustomerID).Where("connector_id = ?", client.ConnectorID).
-				Scan(ctx, &kept); err == nil && kept == client.Registration {
+				Scan(ctx, &kept); err != nil {
+				return fmt.Errorf("store: connector oauth client registration: %w", err)
+			}
+			if kept == client.Registration {
 				return fmt.Errorf("%w: %s", ErrSigningSecretKept, client.ConnectorID)
 			}
 			return fmt.Errorf("%w: %s", ErrOAuthClientRegistration, client.ConnectorID)

@@ -324,6 +324,20 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheSt
 	s.Equal(signing, secret)
 }
 
+// A put of the provider app alone is refused by the write, and the read that tells why the write
+// was refused can fail. That is a failure of the router, not a client that cannot be replaced.
+func (s *OAuthClientsSuite) TestAProviderAppPutWhoseRefusalCannotBeReadIsAFailure() {
+	app := "line-" + s.utils.uuid()
+	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "whsec_" + s.utils.uuid()})
+	s.failQueries(`"coc"."registration" FROM`)
+
+	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("linq"),
+		ConnectorOAuthClientRequest{ProviderAppID: app})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", failure.Code)
+}
+
 // The refusal is for a record that holds a signing secret, so a record without one takes the put,
 // and the rotation of the secret with the secret sent is not refused.
 func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretIsTakenWhenNoneIsStored() {
