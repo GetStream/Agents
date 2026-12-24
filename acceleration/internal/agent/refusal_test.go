@@ -303,6 +303,7 @@ func (s *AgentSuite) TestTheAgentWaitsForTheEndOfThePersonsSentence() {
 				s.refusesWhen(500*time.Millisecond, "je ne peux pas")
 				s.silencesVoice(false)
 				s.utters(human, 7, stt.ModeReplacement, "désolé")
+				time.Sleep(10 * time.Millisecond)
 				ended := time.Now()
 				s.finishesSaying(turnID)
 				time.Sleep(300 * time.Millisecond)
@@ -605,12 +606,13 @@ func (s *AgentSuite) TestALateRulingOnARefusalStartsNoReplyAndNoTransfer() {
 		late   time.Duration
 		final  string
 	}{
-		"to answer":                          {`{"disposition":"respond","floor":"stop"}`, time.Second, inAMeeting},
-		"to clarify":                         {`{"disposition":"clarify","floor":"continue"}`, time.Second, inAMeeting},
-		"to wait":                            {`{"disposition":"wait","floor":"continue"}`, time.Second, inAMeeting},
-		"to wait, before the end":            {`{"disposition":"wait","floor":"continue"}`, 0, inAMeeting},
-		"to answer, corrected":               {`{"disposition":"respond","floor":"stop"}`, time.Second, "I'm in a meeting."},
-		"to wait, before the end, corrected": {`{"disposition":"wait","floor":"continue"}`, 0, "I'm in a meeting."},
+		"to answer":                            {`{"disposition":"respond","floor":"stop"}`, time.Second, inAMeeting},
+		"to clarify":                           {`{"disposition":"clarify","floor":"continue"}`, time.Second, inAMeeting},
+		"to wait":                              {`{"disposition":"wait","floor":"continue"}`, time.Second, inAMeeting},
+		"to wait, before the end":              {`{"disposition":"wait","floor":"continue"}`, 0, inAMeeting},
+		"to answer, corrected":                 {`{"disposition":"respond","floor":"stop"}`, time.Second, "I'm in a meeting."},
+		"to answer, before the end, corrected": {`{"disposition":"respond","floor":"stop"}`, 0, "I'm in a meeting."},
+		"to wait, before the end, corrected":   {`{"disposition":"wait","floor":"continue"}`, 0, "I'm in a meeting."},
 	} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
@@ -643,6 +645,10 @@ func (s *AgentSuite) TestALateRulingOnARefusalStartsNoReplyAndNoTransfer() {
 				s.Equal(1+maxToolRounds, len(s.model.requests()), "a reply answered the refusal again")
 				s.Len(s.line.attempted(), 1, "a phone rang before anybody had spoken")
 				s.True(s.wasHeard(inAMeeting), "the transcript lost the refusal")
+				s.Equal(row.late == 0 && strings.Contains(row.ruling, "wait"), slices.ContainsFunc(s.reported(), func(event Event) bool {
+					decided, ok := event.(Decided)
+					return ok && decided.Kind == string(ActWait)
+				}), "the agent still waits for words that it has set aside")
 				for _, request := range s.model.requests() {
 					s.NotContains(fmt.Sprint(request.Input), "in a meeting")
 				}
