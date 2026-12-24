@@ -67,8 +67,8 @@ func (s *ForwardedTokensSuite) router(mode auth.Mode) *httptest.Server {
 	return s.serve(mode, forwarded)
 }
 
-// serve runs a router in mode. forwarded keeps the tokens the gateway forwards, and nil is a
-// deployment that forwards no clients.
+// serve runs a router in mode. forwarded holds the tokens the gateway forwards. A nil forwarded
+// is a deployment that forwards no clients.
 func (s *ForwardedTokensSuite) serve(mode auth.Mode, forwarded *streamapp.Forwarded) *httptest.Server {
 	stored, err := streamapp.NewStored(streamapp.StoredOptions{
 		Store: s.store, Forwarded: forwarded, Logger: slog.New(slog.DiscardHandler),
@@ -264,7 +264,7 @@ func (s *ForwardedTokensSuite) TestAHookTokenOpensNoAPIRoute() {
 	asHook := s.send(router, http.MethodGet, "/v1/agents/logs", "", s.bearer(suiteProxyKeyID, suiteProxySigningKey, s.hookClaims()))
 	asServer := s.send(router, http.MethodGet, "/v1/agents/logs", "", s.bearer(suiteProxyKeyID, suiteProxySigningKey, server))
 
-	// The server token gets past auth, and this router has no store to read logs from.
+	// The server token passes auth and then gets 503, since this router has no store to read logs from. The hook token gets 401.
 	s.Equal([]int{http.StatusUnauthorized, http.StatusServiceUnavailable}, []int{asHook, asServer})
 }
 

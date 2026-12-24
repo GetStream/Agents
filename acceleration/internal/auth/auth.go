@@ -55,8 +55,8 @@ func ParseMode(value string) (Mode, error) {
 }
 
 const (
-	// HookAppHeader is the app a Stream webhook came from, as the proxy writes it. The router does not
-	// read it, because only the signed hook token (HookApp) says whose a hook is.
+	// HookAppHeader is the header in which the proxy writes the app a Stream webhook came from. The
+	// router does not read it, since only the signed hook token (HookApp) is trusted to name the app.
 	HookAppHeader = "X-Stream-Hook-App"
 	// APIKeyParam is the query parameter carrying the public API key id on HTTP and WS.
 	APIKeyParam = "api_key"
@@ -115,7 +115,7 @@ const (
 )
 
 // KindHook is the kind of token the proxy signs for a Stream hook whose signature it checked.
-// It names no caller, so Valid refuses it and the token opens no API route.
+// A hook token names no caller, so Kind.Valid rejects it and no API route accepts it.
 const KindHook Kind = "hook"
 
 // Valid reports whether k is one of the four recognised kinds.
