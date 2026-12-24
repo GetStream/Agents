@@ -2092,6 +2092,50 @@ func (m *Manager) Close(id string, owner Owner) (bool, error) {
 	return true, err
 }
 
+// CloseRow ends a session its owner may have whose row says it runs while this process does
+// not hold it, reporting whether there was one: the row of a session whose router went away
+// before it could record the end. Nothing else will ever record it, so the row would say the
+// session runs forever while no router can stop it. The caller is the one to know no other
+// router holds it either; api's onOwningNode has sent a request about a session a router holds
+// to that router before this runs.
+//
+// A row that already ended, belongs to somebody else, or is not there is false. A session this
+// process holds is Close's.
+func (m *Manager) CloseRow(ctx context.Context, id string, owner Owner) (bool, error) {
+	if m.options.Store == nil || id == "" {
+		return false, nil
+	}
+	if _, held := m.Get(id, owner); held {
+		return false, nil
+	}
+	// Why: rows are written behind the conversation, so the end of a session that closed here a
+	// moment ago, or a reopen of it, may still be queued; it lands first and is read below.
+	if err := m.FlushRecords(ctx); err != nil {
+		return false, err
+	}
+	row, err := m.options.Store.Sessions.Get(ctx, owner.CustomerID, id)
+	if errors.Is(err, store.ErrNoSession) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.State != store.SessionRunning ||
+		!owner.Reaches(Owner{CustomerID: row.CustomerID, UserID: row.UserID, Kind: auth.Kind(row.CallerKind)}) {
+		return false, nil
+	}
+	// The row's own opening, so a router that reopened it since this read keeps it open.
+	opened := row.OpenedAt
+	if opened.IsZero() {
+		opened = row.CreatedAt
+	}
+	if err := m.options.Store.Sessions.Close(ctx, owner.CustomerID, id, opened, time.Now().UTC(), string(EndClosed)); err != nil {
+		return false, err
+	}
+	m.logger.Info("ended the row of a session no router holds", "session", id, "reason", EndClosed)
+	return true, nil
+}
+
 // close ends found and reports whether found was still the session registered under its id.
 // If another call ended it first, or a newer session now uses the same id, close leaves that
 // newer session and its claim in the directory alone.
