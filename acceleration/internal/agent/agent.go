@@ -3503,14 +3503,19 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 		defer a.composed()
 		line, err := a.compose(ctx, purpose, a.converse.peekAside(participant.ID))
 		if err != nil {
-			a.logger.Warn("could not write a line to say", append(a.replyModel(), "kind", kind, "error", err)...)
+			a.logUnwritten(kind, err)
 			return
 		}
 		a.sayComposed(participant, line, purpose, asked)
 	})
 }
 
-// composed ends the hold of a line the agent chose to say, once it was said or dropped.
+// logUnwritten logs that the model wrote no line of the given kind.
+func (a *Agent) logUnwritten(kind string, err error) {
+	a.logger.Warn("could not write a line to say", append(a.replyModel(), "kind", kind, "error", err)...)
+}
+
+// composed clears composing once a line the agent chose to say was said or dropped, so the next line can be asked for.
 func (a *Agent) composed() {
 	a.mu.Lock()
 	a.composing = false
@@ -3532,7 +3537,7 @@ func (a *Agent) writeUpdate(ctx context.Context, participant stt.Participant, up
 	a.mu.Unlock()
 
 	if err != nil && !dropped {
-		a.logger.Warn("could not write a line to say", append(a.replyModel(), "kind", kindUpdate, "error", err)...)
+		a.logUnwritten(kindUpdate, err)
 	}
 	counts := errors.Is(err, policy.ErrPromptInjection)
 	if line != "" && !dropped {

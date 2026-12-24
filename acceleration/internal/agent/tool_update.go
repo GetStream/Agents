@@ -99,11 +99,7 @@ func (a *Agent) sayToolUpdate() {
 	a.mu.Unlock()
 
 	goroutine.Go(a.ctx, func() {
-		defer func() {
-			a.mu.Lock()
-			a.composing = false
-			a.mu.Unlock()
-		}()
+		defer a.composed()
 		line, err := a.compose(ctx, fmt.Sprintf(statusPurpose, update.text), "")
 		if err != nil {
 			a.logger.Warn("could not write a tool's status to say", append(a.replyModel(), "error", err)...)
