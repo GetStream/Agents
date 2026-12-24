@@ -1178,6 +1178,23 @@ func (s *CadenceSuite) TestCommitHeldRecordsOwnWordsWithoutCarriedPrefix() {
 	}
 }
 
+// Put lets go of the words ruled on so far. Words answered later from behind a reply are not among them, so a
+// corrected text of those is judged as usual.
+func (s *CadenceSuite) TestWordsAnsweredFromBehindAReplyEndTheRuleForSetAsideWords() {
+	alice := stt.Participant{ID: "alice"}
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 1, Text: inAMeeting})
+	s.Require().True(s.cadence.Resolve(s.ready().ID, false))
+	s.cadence.Put(nil)
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "is the table free"})
+	held := s.ready()
+	s.Require().True(s.cadence.Hold(&held))
+	s.Require().True(s.cadence.CommitHeld(held.ID))
+
+	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeReplacement, Utterance: 2, Text: "was the table free"})
+
+	s.Equal("was the table free", s.ready().Text)
+}
+
 func (s *CadenceSuite) TestSameWordsNewUtteranceDoesNotOverwriteInFlightCandidateUtterance() {
 	alice := stt.Participant{ID: "alice"}
 	s.cadence.Observe(stt.Transcript{Participant: alice, Mode: stt.ModeFinal, Utterance: 1, Text: "No."})
@@ -1301,6 +1318,7 @@ func TestWhatIsAnotherReadingOfTheSameWords(t *testing.T) {
 		{"No, I said no", "No", false},
 		{"Meeting", "I am in a meeting", true},
 		{"I'm in a meeting call me later", "I am in a meeting", false},
+		{"I am in a meeting", "I am in a meet", false},
 		{"Hello", "...", false},
 		{"いま会議中です", "今は会議中です", true},
 		{"いま会議中です。でも同僚が電話に出ます", "今は会議中です", false},
