@@ -248,6 +248,18 @@ func (s *ConfigChecksSuite) TestNoneIsNotARouterConfigForTheSubagentOrTheSearch(
 	s.Empty(result.Warnings)
 }
 
+// A bare vendor routes only as an entry of a priority list, so as a single llm it is the
+// router config of that name.
+func (s *ConfigChecksSuite) TestALlmNamingAVendorAndARouterConfigIsRefused() {
+	s.routerConfig("stub")
+
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "assistant", "hash": "v1", "mode": "text", "llm": "stub"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"llm": "names a router config, which an agent cannot use"}, detail.ExceptionFields)
+}
+
 // A provider/model the router routes is stored without a router config lookup or a warning.
 func (s *ConfigChecksSuite) TestALlmTheRouterRoutesIsStored() {
 	var result SyncAgentResult
@@ -281,7 +293,7 @@ func (s *ConfigChecksSuite) TestASyncOfAnotherFieldKeepsAStoredLlmNamingARouterC
 
 const durationWarning = "limits.max_duration_seconds is 0, so a voice call of this agent has no time limit: while " +
 	"someone keeps talking, the call runs and is billed until it is hung up, and only max_idle_timeout_seconds " +
-	"(60 seconds) ends a quiet one. Remove it for the default of 1800 seconds, or set the longest call you accept"
+	"(60 seconds) ends a quiet one. For the default of 1800 seconds, leave it out of limits or send an empty limits object; or set the longest call you accept"
 
 func (s *ConfigChecksSuite) TestASyncWithADurationLimitOfZeroWarnsWhatItLets() {
 	body := map[string]any{"name": "assistant", "hash": "v1", "limits": map[string]any{"max_duration_seconds": 0}}
@@ -303,15 +315,15 @@ func (s *ConfigChecksSuite) TestADurationLimitOfZeroNamesTheIdleTimeoutItKeeps()
 	}, &result))
 	s.Contains(result.Warnings, "limits.max_duration_seconds is 0, so a voice call of this agent has no time limit: while "+
 		"someone keeps talking, the call runs and is billed until it is hung up, and only max_idle_timeout_seconds "+
-		"(300 seconds) ends a quiet one. Remove it for the default of 1800 seconds, or set the longest call you accept")
+		"(300 seconds) ends a quiet one. For the default of 1800 seconds, leave it out of limits or send an empty limits object; or set the longest call you accept")
 }
 
-// A text agent has no voice calls to limit.
-func (s *ConfigChecksSuite) TestATextAgentWithADurationLimitOfZeroIsNotWarnedAbout() {
+// A session of a text agent can still become a voice call, which keeps the config's limits.
+func (s *ConfigChecksSuite) TestATextAgentWithADurationLimitOfZeroIsWarnedAbout() {
 	var result SyncAgentResult
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "assistant", "hash": "v1", "mode": "text", "limits": map[string]any{"max_duration_seconds": 0}}, &result))
-	s.Empty(result.Warnings)
+	s.Contains(result.Warnings, durationWarning)
 }
 
 func (s *ConfigChecksSuite) TestASyncWithADurationLimitIsNotWarnedAbout() {

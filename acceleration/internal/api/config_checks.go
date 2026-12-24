@@ -99,17 +99,18 @@ func builtInToolWarnings(groups []store.ToolGroup) []string {
 }
 
 // durationWarnings says what a max_duration_seconds of 0 lets a voice call do. A limits block
-// that leaves it out keeps the default, so only an explicit 0 is warned about, and a text agent,
-// which has no voice calls, is not.
+// that leaves it out keeps the default, so only an explicit 0 is warned about. A text agent is
+// warned too: a session of it becomes a voice call with start_voice, a phone call or the audio
+// socket, and keeps the config's limits.
 func durationWarnings(config store.AgentConfig) []string {
 	limits := config.Limits
-	if config.Mode == store.AgentModeText || limits.MaxDurationSeconds == nil || *limits.MaxDurationSeconds != 0 {
+	if limits.MaxDurationSeconds == nil || *limits.MaxDurationSeconds != 0 {
 		return nil
 	}
 	return []string{fmt.Sprintf("limits.max_duration_seconds is 0, so a voice call of this agent has no time limit: "+
 		"while someone keeps talking, the call runs and is billed until it is hung up, and only "+
-		"max_idle_timeout_seconds (%d seconds) ends a quiet one. Remove it for the default of %d seconds, "+
-		"or set the longest call you accept", int(limits.EffectiveMaxIdleTimeout().Seconds()), store.DefaultMaxDurationSeconds)}
+		"max_idle_timeout_seconds (%d seconds) ends a quiet one. For the default of %d seconds, "+
+		"leave it out of limits or send an empty limits object; or set the longest call you accept", int(limits.EffectiveMaxIdleTimeout().Seconds()), store.DefaultMaxDurationSeconds)}
 }
 
 // modelTarget is one routing target a config names, with the field that names it.
@@ -123,6 +124,18 @@ type modelTarget struct {
 	// sentinel is a value the field takes to turn the model off (none, for subagent and
 	// search), which names no router config whatever the app named one.
 	sentinel bool
+	// listed is whether the target is an entry of a priority list (llm with llm_fallbacks),
+	// which may also name a bare vendor, rather than a single target, which may not.
+	listed bool
+}
+
+// routesTarget reports whether config routes the target as its field reads it: a priority list
+// entry by any name it holds, a single target only by a provider/model or a shortcut.
+func routesTarget(config routing.ModalityConfig, named modelTarget) bool {
+	if named.listed {
+		return config.Names(named.target)
+	}
+	return config.CheckTarget(named.target) == nil
 }
 
 // modelTargets are the routing targets of config, each marked stored when prior named it in
@@ -145,11 +158,13 @@ func modelTargets(config, prior store.AgentConfig) []modelTarget {
 		off(one("search", routing.Search, config.Models.Search, prior.Models.Search), session.NoSearch),
 		one("image", routing.Image, config.Models.Image, prior.Models.Image),
 	}
+	// With fallbacks, llm heads a priority list (agent.pipeline), which may name a vendor.
+	named[0].listed = len(config.Models.LLMFallbacks) > 0
 	for i, fallback := range config.Models.LLMFallbacks {
 		target := strings.TrimSpace(fallback)
 		stored := slices.ContainsFunc(prior.Models.LLMFallbacks, func(was string) bool { return strings.TrimSpace(was) == target })
 		named = append(named, modelTarget{field: fmt.Sprintf("llm_fallbacks[%d]", i), path: fmt.Sprintf("llm_fallbacks.%d", i),
-			modality: routing.LLM, target: target, stored: stored})
+			modality: routing.LLM, target: target, stored: stored, listed: true})
 	}
 	return named
 }
@@ -169,7 +184,7 @@ func (s *Server) routerConfigTargets(ctx context.Context, customerID string, con
 		if _, own := routing.CustomName(named.target); own {
 			continue
 		}
-		if routed, ok := s.routerFor(Modality(named.modality)); ok && routed.Config().Names(named.target) {
+		if routed, ok := s.routerFor(Modality(named.modality)); ok && routesTarget(routed.Config(), named) {
 			continue
 		}
 		found, err := s.namesRouterConfig(ctx, customerID, named.target)
