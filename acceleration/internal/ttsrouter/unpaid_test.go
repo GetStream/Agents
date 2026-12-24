@@ -345,14 +345,20 @@ func (s *TTSRouterSuite) TestNoTextIsReservedAgainAfterTheVoiceIsGone() {
 }
 
 // reservedAgainAs runs the then argument while the session reserves the money for the unpaid "hello" again.
-// The caller must be on the fake clock.
-func (s *TTSRouterSuite) reservedAgainAs(then func(voice *billedVoice, provider *takingTTS)) *billedVoice {
+// That is just after the failure, or a minute later. The caller must be on the fake clock.
+func (s *TTSRouterSuite) reservedAgainAs(aMinuteLater bool, then func(voice *billedVoice, provider *takingTTS)) *billedVoice {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
-	voice.fails(provider, "hello")
-	synctest.Wait()
-	voice.stalls()
-	time.Sleep(time.Minute + time.Second)
+	if aMinuteLater {
+		voice.fails(provider, "hello")
+		synctest.Wait()
+		voice.stalls()
+		time.Sleep(time.Minute + time.Second)
+	} else {
+		voice.say("u1", "hello")
+		voice.stalls()
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+	}
 	s.arrives(voice.gate.in)
 	then(voice, provider)
 	close(voice.gate.release)
@@ -360,24 +366,40 @@ func (s *TTSRouterSuite) reservedAgainAs(then func(voice *billedVoice, provider 
 	return voice
 }
 
-func (s *TTSRouterSuite) TestATextChargedWhileItIsReservedAgainIsNotLeftReserved() {
+func (s *TTSRouterSuite) chargedWhileItIsReservedAgain(aMinuteLater bool) {
 	s.onFakeClock(func() {
-		voice := s.reservedAgainAs(func(voice *billedVoice, provider *takingTTS) { voice.hears(provider, 5) })
+		voice := s.reservedAgainAs(aMinuteLater, func(voice *billedVoice, provider *takingTTS) { voice.hears(provider, 5) })
 
 		s.Empty(voice.amounts(), "the row has a usage id of its own")
 		s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
 	})
 }
 
-func (s *TTSRouterSuite) TestATextReservedAgainAsTheSessionClosesIsNotLeftReserved() {
+func (s *TTSRouterSuite) TestATextChargedJustAfterItFailedIsNotLeftReserved() {
+	s.chargedWhileItIsReservedAgain(false)
+}
+
+func (s *TTSRouterSuite) TestATextChargedWhileItIsReservedAgainIsNotLeftReserved() {
+	s.chargedWhileItIsReservedAgain(true)
+}
+
+func (s *TTSRouterSuite) closesWhileATextIsReservedAgain(aMinuteLater bool) {
 	s.onFakeClock(func() {
-		voice := s.reservedAgainAs(func(voice *billedVoice, _ *takingTTS) {
+		voice := s.reservedAgainAs(aMinuteLater, func(voice *billedVoice, _ *takingTTS) {
 			s.settled(voice.Session)
 			synctest.Wait()
 		})
 
 		s.Empty(voice.amounts())
 	})
+}
+
+func (s *TTSRouterSuite) TestATextThatFailedJustBeforeTheSessionClosesIsNotLeftReserved() {
+	s.closesWhileATextIsReservedAgain(false)
+}
+
+func (s *TTSRouterSuite) TestATextReservedAgainAsTheSessionClosesIsNotLeftReserved() {
+	s.closesWhileATextIsReservedAgain(true)
 }
 
 func (s *TTSRouterSuite) TestATextIsChargedAfterItCouldNotBeReservedAgain() {
