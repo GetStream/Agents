@@ -29,6 +29,10 @@ const maxProviderAppIDLength = 2048
 // look like A012ABCD0A0 (https://docs.slack.dev/reference/methods/apps.manifest.create).
 var providerAppIDPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
+// eventsIDPattern is the shape of an events id. It is what crypto/rand.Text returns: 26 base32
+// characters, 130 random bits, all of them unreserved in a URL path.
+var eventsIDPattern = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+
 // ErrNoConnectorOAuthClient says the customer has no client record of that registration for
 // the connector.
 var ErrNoConnectorOAuthClient = errors.New("store: no OAuth client for this connector")
@@ -73,8 +77,14 @@ type ConnectorOAuthClient struct {
 	// because the table's CHECK requires one for every sealed secret.
 	SecretDataKeyVersion *int `bun:"secret_data_key_version"`
 	// ProviderAppID is the provider's id for the app, such as a Slack app id: unique among the
-	// connector's records. Empty when the router needs none; a managed record always has one.
+	// connector's records that have no EventsID. Empty when the router needs none; a managed
+	// record always has one.
 	ProviderAppID string `bun:"provider_app_id,notnull"`
+	// EventsID names the record in its own events URL, so records with one may share a
+	// ProviderAppID. It is empty, and stored as NULL, on a record that is found by its
+	// ProviderAppID. Once set it never changes, so the URL a customer pasted at the provider keeps
+	// working.
+	EventsID string `bun:"events_id,nullzero"`
 	// StreamAppPK is the Stream app the record was created in, and the one the provider app's
 	// work is finished in. Zero, stored as NULL, is the deployment's own app. Set when the
 	// record is created; a put that replaces it keeps the pin it has.
@@ -137,7 +147,9 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 // left alone and ErrOAuthClientRegistration returned. A registration the connector's latest
 // manifest does not list is ErrOAuthClientRegistrationNotListed, and a provider app another
 // customer's record names ErrProviderAppTaken. client.StreamAppPK is the pin of a new record;
-// on return it is the pin the record has.
+// on return it is the pin the record has. client.EventsID is saved on a new record. A record
+// without one takes it only when the put changes its provider app, and a record never replaces
+// its own. On return client.EventsID is the id the record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
 	return r.upsertAt(ctx, client, time.Now().UTC().Truncate(time.Microsecond))
 }
@@ -152,6 +164,7 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 	now = now.UTC().Truncate(time.Microsecond)
 	var createdAt, updatedAt time.Time
 	var pin sql.NullInt64
+	var eventsID sql.NullString
 	var inserted bool
 	err = r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// A custom definition is held until the client is stored, so a delete of the connector
@@ -181,6 +194,9 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 			Set("kek_version = EXCLUDED.kek_version").
 			Set("secret_data_key_version = EXCLUDED.secret_data_key_version").
 			Set("provider_app_id = EXCLUDED.provider_app_id").
+			// A record without an events id stays at its old URL while its provider app stays the
+			// same, so a rotated secret breaks nothing set up at the provider.
+			Set("events_id = COALESCE(coc.events_id, CASE WHEN coc.provider_app_id <> EXCLUDED.provider_app_id THEN EXCLUDED.events_id END)").
 			Set("signing_secret_sealed = EXCLUDED.signing_secret_sealed").
 			Set("signing_kek_version = EXCLUDED.signing_kek_version").
 			Set("signing_secret_data_key_version = EXCLUDED.signing_secret_data_key_version").
@@ -189,8 +205,8 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 			Set("updated_at = GREATEST(EXCLUDED.updated_at, coc.updated_at + interval '1 microsecond')").
 			Where("coc.registration = EXCLUDED.registration").
 			// xmax is 0 only on an inserted row, so it separates insert from update even under clock skew.
-			Returning("coc.created_at, coc.updated_at, coc.stream_app_pk, coc.xmax = 0").
-			Scan(ctx, &createdAt, &updatedAt, &pin, &inserted)
+			Returning("coc.created_at, coc.updated_at, coc.stream_app_pk, coc.events_id, coc.xmax = 0").
+			Scan(ctx, &createdAt, &updatedAt, &pin, &eventsID, &inserted)
 		// The conflict's WHERE kept the row, so nothing was written or returned.
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: %s", ErrOAuthClientRegistration, client.ConnectorID)
@@ -208,7 +224,7 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 	if err != nil {
 		return false, stack.Wrap(err)
 	}
-	client.CreatedAt, client.UpdatedAt, client.StreamAppPK = createdAt, updatedAt, pin.Int64
+	client.CreatedAt, client.UpdatedAt, client.StreamAppPK, client.EventsID = createdAt, updatedAt, pin.Int64, eventsID.String
 	return inserted, nil
 }
 
@@ -235,7 +251,8 @@ func (r *ConnectorOAuthClients) Get(ctx context.Context, customerID, connectorID
 // GetByProviderApp returns the record of the connector's provider app, the
 // one customer whose app it is. An inbound request names the app and carries no app
 // credential, so the app id, not a customer, is what finds the row, as the OAuth state finds an
-// attempt (ConnectorAuthorizationAttempts.GetByState).
+// attempt (ConnectorAuthorizationAttempts.GetByState). It reads only records without an
+// events id, since a record with one is found by that id and may share its provider app id.
 func (r *ConnectorOAuthClients) GetByProviderApp(ctx context.Context, connectorID, providerAppID string) (ConnectorOAuthClient, error) {
 	if connectorID == "" || providerAppID == "" {
 		return ConnectorOAuthClient{}, stack.Wrap(errors.New("store: a connector id and a provider app id are required"))
@@ -244,12 +261,33 @@ func (r *ConnectorOAuthClients) GetByProviderApp(ctx context.Context, connectorI
 	err := r.store.global.NewSelect().Model(&client).
 		Where("connector_id = ?", connectorID).
 		Where("provider_app_id = ?", providerAppID).
+		Where("events_id IS NULL").
 		Scan(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("%w: %s provider app %s", ErrNoConnectorOAuthClient, connectorID, providerAppID))
 	}
 	if err != nil {
 		return ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("store: connector oauth client by provider app: %w", err))
+	}
+	return client, nil
+}
+
+// GetByEventsID returns the connector's record with that events id. Like GetByProviderApp it
+// serves an inbound request, which names the record in its URL and carries no app credential.
+func (r *ConnectorOAuthClients) GetByEventsID(ctx context.Context, connectorID, eventsID string) (ConnectorOAuthClient, error) {
+	if connectorID == "" || eventsID == "" {
+		return ConnectorOAuthClient{}, stack.Wrap(errors.New("store: a connector id and an events id are required"))
+	}
+	var client ConnectorOAuthClient
+	err := r.store.global.NewSelect().Model(&client).
+		Where("connector_id = ?", connectorID).
+		Where("events_id = ?", eventsID).
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("%w: %s events id", ErrNoConnectorOAuthClient, connectorID))
+	}
+	if err != nil {
+		return ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("store: connector oauth client by events id: %w", err))
 	}
 	return client, nil
 }
@@ -343,7 +381,7 @@ func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connecto
 // Validate refuses a client the table refuses (connector_oauth_clients_client_or_signing_secret,
 // the secret and key version pairs, connector_oauth_clients_signing_secret_app), and what the
 // migration leaves to the store: a known registration, a provider app for a managed client,
-// and a provider app id that is one path segment of its events URL.
+// and a provider app id and an events id that are each one path segment of an events URL.
 func (c *ConnectorOAuthClient) Validate() error {
 	const providerAppIDField = "provider_app_id"
 	v := validate("connector oauth client").
@@ -366,6 +404,8 @@ func (c *ConnectorOAuthClient) Validate() error {
 			providerAppIDField, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment")
 	}
 	return v.
+		check(c.EventsID == "" || eventsIDPattern.MatchString(c.EventsID), "events_id",
+			"is not 26 characters of A-Z and 2-7").
 		check((len(c.SigningSecretSealed) == 0) == (c.SigningKEKVersion == 0) && c.SigningKEKVersion >= 0, "signing_kek_version",
 			"is 1 or more for a sealed signing secret and 0 without one").
 		check(len(c.SigningSecretSealed) == 0 || c.ProviderAppID != "", providerAppIDField,
