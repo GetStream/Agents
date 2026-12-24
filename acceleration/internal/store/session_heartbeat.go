@@ -76,11 +76,11 @@ func (r *SessionHeartbeats) HeldAt(ctx context.Context, customerID, id string) (
 
 // Prune deletes the beats older than before, and says how many.
 func (r *SessionHeartbeats) Prune(ctx context.Context, before time.Time) (int64, error) {
-	// The rows are locked in key order, as Beat writes them, so a prune and a beat on the same
+	// The rows are locked in byte order of their keys, the order Beat sorts them in, so a prune and a beat on the same
 	// rows queue rather than deadlock.
 	result, err := r.store.shard.NewRaw(`DELETE FROM session_heartbeats WHERE (customer_id, session_id) IN (
 		SELECT customer_id, session_id FROM session_heartbeats WHERE held_at < ?
-		ORDER BY customer_id, session_id FOR UPDATE)`, before.UTC()).Exec(ctx)
+		ORDER BY customer_id COLLATE "C", session_id COLLATE "C" FOR UPDATE)`, before.UTC()).Exec(ctx)
 	if err != nil {
 		return 0, stack.Wrap(fmt.Errorf("store: prune session beats: %w", err))
 	}
