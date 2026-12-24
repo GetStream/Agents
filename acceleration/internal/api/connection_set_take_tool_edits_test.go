@@ -206,12 +206,10 @@ func (s *ConnectionToolsSuite) TestAValidateTakesEditsOnlyWhileTheAPIHasTakeTool
 // a connection deleted before the request is.
 func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringASetOfTakeToolEditsIsNotFound() {
 	id := s.connection(bearer.Name)
-	hook := &beforeQuery{}
-	hook.step.Store(&queryStep{marker: "updated_at = CASE WHEN cc.take_tool_edits", run: func() {
+	s.between.step.Store(&queryStep{marker: "updated_at = CASE WHEN cc.take_tool_edits", run: func() {
 		s.NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), id))
 	}})
-	s.store.GlobalDB().AddQueryHook(hook)
-	s.T().Cleanup(func() { hook.step.Store(nil) })
+	s.T().Cleanup(func() { s.between.step.Store(nil) })
 
 	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), takeToolEditsBody(true))
 
