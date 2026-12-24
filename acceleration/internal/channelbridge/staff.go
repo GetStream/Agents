@@ -105,7 +105,11 @@ func (b *Bridge) SendStaffMessage(ctx context.Context, thread store.ChannelThrea
 		sent["text"] = map[string]any{"body": part}
 		partClaim := claim
 		if i > 0 {
-			partClaim = fmt.Sprintf("%s:part:%d", claim, i)
+			// A resend follows a failed status, and only the first part's status is known
+			// (store.BridgeMessages holds it alone), so later parts keep the first send's claims
+			// and go out once. shortcut: a later part that fails is not tracked or resent; record
+			// each part's wamid if long staff messages turn out to fail that way.
+			partClaim = fmt.Sprintf("%s:part:%d", message.ID, i)
 			delete(sent, "context")
 		}
 		err = b.outbound(ctx, thread, partClaim, func(ctx context.Context, out outlet) error {

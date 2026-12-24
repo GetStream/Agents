@@ -343,6 +343,29 @@ func (s *WhatsAppChannelSuite) TestAResendWhoseSendsKeepFailingIsNoticed() {
 	s.Equal([]string{"Not delivered to WhatsApp: the message could not be sent. Send it again to retry."}, s.noticeTexts(thread.ChannelID))
 }
 
+// Catches a resend of a long staff message sending its later parts twice: only the first part's
+// status is known, so only the first part goes out again.
+func (s *WhatsAppChannelSuite) TestAResendOfALongMessageSendsOnlyItsFirstPartAgain() {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	text := strings.Repeat("a", 4096) + " and the rest"
+	bound, err := s.stream.ForApp(context.Background(), thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	_, err = bound.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{
+		Message: getstream.MessageRequest{ID: &id, Text: &text, UserID: getstream.PtrTo("staff")},
+	})
+	s.Require().NoError(err)
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text})))
+	s.took(3)
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	s.Require().NoError(runner.Drain(context.Background()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+
+	s.Len(s.meta.sent(), 4, "the person's answer, both parts, and the first part again")
+}
+
 // Control for the rows below: an ordinary staff message whose send failed is sent again.
 func (s *WhatsAppChannelSuite) TestAResendOfAnOrdinaryMessageSendsItAgain() {
 	s.resendOf(getstream.MessageRequest{})
