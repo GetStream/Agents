@@ -182,7 +182,7 @@ func (b *Bridge) scheduleWindowClose(ctx context.Context, thread store.ChannelTh
 // the end without a task of its own. A manifest with an after_window template sends that template
 // past the window (windowClosed), so nothing is announced.
 func (b *Bridge) CloseWindow(ctx context.Context, channelID string) error {
-	// Why: a task queued while ChatBridge ran can run after chat.bridge_addr is unset (the
+	// Why: a task queued while ChatBridge ran can run after chat.bridge_callers is unset (the
 	// rollback step); it ends as a no-op instead of posting, writing or sending.
 	if !b.chatBridge {
 		return nil

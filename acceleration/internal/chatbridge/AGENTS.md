@@ -7,8 +7,9 @@ ChatBridge (protocol's `bridge/v1`): the gRPC service Chat shards call to hand t
 ```
 Chat shard -> Google load balancer (checks Chat's client certificate, sets x-stream-client-spiffe-id)
   -> h2c on chat.bridge_addr                          Server (chatbridge.go)
-    allowed     the SPIFFE id must be one of chat.bridge_callers, else PERMISSION_DENIED;
-                none at all is UNAUTHENTICATED; the health service needs none
+    allowed     the connection must come from chat.bridge_peers (the load balancer), else
+                PERMISSION_DENIED; then the SPIFFE id must be one of chat.bridge_callers, else
+                PERMISSION_DENIED; none at all is UNAUTHENTICATED; the health service needs neither
     validDelivery  idempotency_key, app_id > 0 and channel_cid, else INVALID_ARGUMENT
     Apps        an app this router does not serve is IGNORED
     bridged     a channel that is not a thread channel of that app is IGNORED
@@ -22,7 +23,9 @@ Chat shard -> Google load balancer (checks Chat's client certificate, sets x-str
 
 ## Rules
 
-- The config refuses `chat.bridge_addr` without `chat.bridge_callers`, and a Server with no callers refuses every call, so a missing setting fails closed.
+- The config refuses `chat.bridge_addr` without `chat.bridge_callers` or `chat.bridge_peers`, and a Server with no callers or no peers refuses every call, so a missing setting fails closed.
+- The header is believed only on a connection from `chat.bridge_peers`: a pod that reached the port directly could send a listed id and act for any app. Deploy gate: list the load balancer's ranges there before any deployment sets `chat.bridge_addr`.
+- An overlap deploy's new router keeps trying to bind `chat.bridge_addr` every 5 s until the old one drains (`serveChatBridge`).
 - Errors returned to Chat are fixed texts. Logs carry ids, never message text or the caller's id when it is refused.
 - A handler that panics answers INTERNAL (`recovered`); the router keeps serving.
 - UNAVAILABLE means Chat retries; ACCEPTED, DUPLICATE and IGNORED end Chat's retries.

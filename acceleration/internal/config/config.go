@@ -550,8 +550,20 @@ type Chat struct {
 	BridgeAddr string `koanf:"bridge_addr"`
 	// BridgeCallers are the SPIFFE ids of the Chat shards that may call ChatBridge. The load
 	// balancer puts the id of the caller's certificate in a header, and a call whose id is not
-	// one of these is refused. Required with BridgeAddr.
+	// one of these is refused. Required with BridgeAddr. Set on every process of a deployment
+	// bridged to Chat, also one that serves no ChatBridge: with none, the bridge's queued
+	// status, window and resend tasks do nothing (Bridged).
 	BridgeCallers []string `koanf:"bridge_callers"`
+	// BridgePeers are the CIDR ranges (or bare addresses) of the load balancer in front of
+	// ChatBridge. A call whose connection comes from anywhere else is refused, since only the
+	// load balancer sets the SPIFFE id header. Required with BridgeAddr.
+	BridgePeers []string `koanf:"bridge_peers"`
+}
+
+// Bridged is whether this deployment is bridged to Chat, which every process of it says
+// alike, whether or not it serves ChatBridge itself.
+func (c Chat) Bridged() bool {
+	return len(c.BridgeCallers) > 0
 }
 
 // Agent is how an agent holds a conversation, where that is the deployment's choice.
@@ -815,9 +827,10 @@ var variables = map[string]string{
 	"stream.mint_url":   "ROUTER_STREAM_MINT_URL",
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
 
-	"chat.inbound_keys": "ROUTER_CHAT_INBOUND_KEYS",
-	"chat.bridge_addr":  "ROUTER_CHAT_BRIDGE_ADDR",
+	"chat.inbound_keys":   "ROUTER_CHAT_INBOUND_KEYS",
+	"chat.bridge_addr":    "ROUTER_CHAT_BRIDGE_ADDR",
 	"chat.bridge_callers": "ROUTER_CHAT_BRIDGE_CALLERS",
+	"chat.bridge_peers":   "ROUTER_CHAT_BRIDGE_PEERS",
 
 	"rate_limit.messages_per_day": "ROUTER_RATE_LIMIT_MESSAGES_PER_DAY",
 	"rate_limit.tokens_per_day":   "ROUTER_RATE_LIMIT_TOKENS_PER_DAY",
@@ -911,6 +924,7 @@ var lists = map[string]bool{
 	"trusted_proxies":          true,
 	"chat.inbound_keys":        true,
 	"chat.bridge_callers":      true,
+	"chat.bridge_peers":        true,
 	"shards":                   true,
 	"async.worker.queues":      true,
 	"permissions.enforce_apps": true,
@@ -1237,6 +1251,19 @@ func (c Config) validate() error {
 	if c.Chat.BridgeAddr != "" && len(c.Chat.BridgeCallers) == 0 {
 		return errors.New("config: chat.bridge_addr (ROUTER_CHAT_BRIDGE_ADDR) is set but chat.bridge_callers " +
 			"(ROUTER_CHAT_BRIDGE_CALLERS) is not: list the SPIFFE ids of the Chat shards that may call it, or leave chat.bridge_addr empty")
+	}
+	// Why: the header is only the load balancer's word when the connection comes from it; a pod
+	// that reaches the port directly could send a listed id and act for any app.
+	if c.Chat.BridgeAddr != "" && len(c.Chat.BridgePeers) == 0 {
+		return errors.New("config: chat.bridge_addr (ROUTER_CHAT_BRIDGE_ADDR) is set but chat.bridge_peers " +
+			"(ROUTER_CHAT_BRIDGE_PEERS) is not: list the CIDR ranges of the load balancer in front of it, or leave chat.bridge_addr empty")
+	}
+	for _, peer := range c.Chat.BridgePeers {
+		if _, err := netip.ParsePrefix(peer); err != nil {
+			if _, err := netip.ParseAddr(peer); err != nil {
+				return fmt.Errorf("config: chat.bridge_peers (ROUTER_CHAT_BRIDGE_PEERS) holds %q, which is not a CIDR range or an address", peer)
+			}
+		}
 	}
 	switch c.Agent.AudioFloorAudio {
 	case "", "opus", "pcm":
@@ -1834,6 +1861,7 @@ func (c Config) export() error {
 		"chat.inbound_keys":             strings.Join(c.Chat.InboundKeys, ","),
 		"chat.bridge_addr":              c.Chat.BridgeAddr,
 		"chat.bridge_callers":           strings.Join(c.Chat.BridgeCallers, ","),
+		"chat.bridge_peers":             strings.Join(c.Chat.BridgePeers, ","),
 		"data_move.retention":           c.DataMove.Retention.String(),
 		"rate_limit.messages_per_day":   fmt.Sprint(c.RateLimit.MessagesPerDay),
 		"rate_limit.tokens_per_day":     fmt.Sprint(c.RateLimit.TokensPerDay),
