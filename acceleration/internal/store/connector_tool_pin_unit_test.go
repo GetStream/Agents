@@ -129,6 +129,9 @@ func TestAPinMoveWritesALoneTrailingBackslashAsBunDoes(t *testing.T) {
 		jsonbText([]byte(`\`)))
 }
 
+// keptAtEachEnd is the stored bytes that a version above the cap keeps at each end, 32 KiB.
+const keptAtEachEnd = 32768
+
 // leftOut is the marker that keepTextWithinTheAuditCap puts between the two ends of a version.
 func leftOut(bytes int) string { return "\n[" + strconv.Itoa(bytes) + " bytes left out]\n" }
 
@@ -163,7 +166,7 @@ func TestAVersionAboveTheAuditCapKeepsItsFirstAndLastHalfWithAMarkerOfTheBytesLe
 	require.NoError(t, keepTextWithinTheAuditCap(&tool))
 
 	require.Equal(t, &PinnedDefinition{SchemaDigest: "d2",
-		Description: strings.Repeat("a", 32768) + leftOut(80006-65536) + strings.Repeat("z", 32768)}, tool.Taken)
+		Description: strings.Repeat("a", keptAtEachEnd) + leftOut(80006-65536) + strings.Repeat("z", keptAtEachEnd)}, tool.Taken)
 	require.Nil(t, tool.Previous)
 }
 
@@ -182,7 +185,7 @@ func TestAPaddedDescriptionKeepsItsStartAndItsEnd(t *testing.T) {
 // Each version is cut on its own: a short old text stays whole beside a long new one, and the other way round.
 func TestEachVersionAboveTheAuditCapIsCutOnItsOwn(t *testing.T) {
 	long := strings.Repeat("a", 70000)
-	cut := strings.Repeat("a", 32768) + leftOut(70000-65536) + strings.Repeat("a", 32768)
+	cut := strings.Repeat("a", keptAtEachEnd) + leftOut(70000-65536) + strings.Repeat("a", keptAtEachEnd)
 
 	newIsLong := ApprovedTool{Previous: &PinnedDefinition{SchemaDigest: "d1", Description: "Old."}, Taken: &PinnedDefinition{SchemaDigest: "d2", Description: long}}
 	oldIsLong := ApprovedTool{Previous: &PinnedDefinition{SchemaDigest: "d1", Description: long}, Taken: &PinnedDefinition{SchemaDigest: "d2", Description: "New."}}

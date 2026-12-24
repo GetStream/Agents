@@ -675,13 +675,13 @@ func (s *StoreSuite) TestATakenToolEditKeepsTheTextOfAToolAtTheCap() {
 
 // cutOf is what a version of text that is over the cap keeps: its first and last 32 KiB with the marker between them.
 func cutOf(text string, leftOutBytes int) string {
-	return text[:auditTextEnd] + leftOut(leftOutBytes) + text[len(text)-auditTextEnd:]
+	return text[:keptAtEachEnd] + leftOut(leftOutBytes) + text[len(text)-keptAtEachEnd:]
 }
 
 // TestATakenToolEditKeepsTheEndsOfTheNewTextOfAToolOneByteOverTheCap: the new text is over, so it is
 // kept in part, and the short old text stays whole.
 func (s *StoreSuite) TestATakenToolEditKeepsTheEndsOfTheNewTextOfAToolOneByteOverTheCap() {
-	long := strings.Repeat("a", 32768) + "b" + strings.Repeat("c", 32768)
+	long := strings.Repeat("a", keptAtEachEnd) + "b" + strings.Repeat("c", keptAtEachEnd)
 
 	tools := s.takenWithText(takenText{name: "search", previous: "Searches.", taken: long})
 
@@ -693,7 +693,7 @@ func (s *StoreSuite) TestATakenToolEditKeepsTheEndsOfTheNewTextOfAToolOneByteOve
 // TestATakenToolEditKeepsTheEndsOfTheNewTextOfAToolWithNoOldText: the pin kept no text, and the new
 // text is over the cap, so it is kept in part and there is no old text.
 func (s *StoreSuite) TestATakenToolEditKeepsTheEndsOfTheNewTextOfAToolWithNoOldText() {
-	long := strings.Repeat("a", 32768) + "b" + strings.Repeat("c", 32768)
+	long := strings.Repeat("a", keptAtEachEnd) + "b" + strings.Repeat("c", keptAtEachEnd)
 
 	tools := s.takenWithText(takenText{name: "search", taken: long, noPrevious: true})
 
@@ -705,7 +705,7 @@ func (s *StoreSuite) TestATakenToolEditKeepsTheEndsOfTheNewTextOfAToolWithNoOldT
 // TestATakenToolEditKeepsTheEndsOfTheOldTextOfAToolWhoseOldVersionIsOverTheCap: the old text is over
 // and the new one is short, so the old one is kept in part and the new one whole.
 func (s *StoreSuite) TestATakenToolEditKeepsTheEndsOfTheOldTextOfAToolWhoseOldVersionIsOverTheCap() {
-	long := strings.Repeat("a", 32768) + "b" + strings.Repeat("c", 32768)
+	long := strings.Repeat("a", keptAtEachEnd) + "b" + strings.Repeat("c", keptAtEachEnd)
 
 	tools := s.takenWithText(takenText{name: "search", previous: long, taken: "Searches."})
 
