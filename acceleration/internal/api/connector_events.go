@@ -30,8 +30,7 @@ const connectorEventsPath = routes.Version + routes.ConnectorEventsPath
 // customer»). The URL names the app, and with it the customer and the signing secret, so no
 // lookup by account picks the customer. It names the connector too, because an app id is
 // unique only among one connector's records that have no events id
-// (connector_oauth_clients_provider_app). A record with an events id has its own URL, under
-// routes.OAuthClientEventsSegment, and may share its app id with other records.
+// (connector_oauth_clients_provider_app). A record with an events id has a URL of its own.
 const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
 
 // providerAppEventsURLPrefix is the URL a connector's provider apps deliver to, without the
@@ -185,9 +184,9 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		})
 }
 
-// receiveOAuthClientEvent is receiveProviderAppEvent for a record that has an events id, which its
-// URL names. Records with an events id may share a provider app id, so the id in the URL is what
-// picks the one record, its customer and its signing secret.
+// receiveOAuthClientEvent is receiveProviderAppEvent for a record that has an events id. Records
+// with an events id may share a provider app id, so the events id in the URL picks the one record,
+// its customer and its signing secret.
 func (s *Server) receiveOAuthClientEvent(w http.ResponseWriter, r *http.Request) {
 	connectorID, eventsID := r.PathValue("connector_id"), r.PathValue("events_id")
 	s.receiveAppEvent(w, r, connectorID, slog.String("events_id", eventsID),
@@ -197,8 +196,8 @@ func (s *Server) receiveOAuthClientEvent(w http.ResponseWriter, r *http.Request)
 }
 
 // receiveAppEvent runs the steps that both routes of a provider app share. find is the route's
-// lookup of the record and its opened signing secret. named is what names the record in the URL,
-// for the log.
+// lookup of the record and its opened signing secret. named is the path value that names the
+// record, for the log lines.
 //
 //	read the body, at most maxConnectorEventBytes   413 past it
 //	the deployment has connectors                   404 errNoConnectorEvents

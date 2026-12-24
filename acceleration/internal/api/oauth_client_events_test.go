@@ -7,7 +7,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,12 +55,12 @@ func (s *OAuthClientEventsSuite) SetupSuite() {
 
 func (s *OAuthClientEventsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.legacy = seedSlackProviderApp(&s.RouterSuite, "slack_bot", "synthetic-signing-"+s.utils.uuid())
+	s.legacy = seedSlackProviderApp(&s.RouterSuite, "slack_bot", s.secret())
 }
 
 func (s *OAuthClientEventsSuite) TestTwoRecordsThatShareAProviderAppIDEachTakeOnlyTheirOwnEvents() {
-	app := "A" + strings.ToUpper(rand.Text())
-	mineSecret, theirsSecret := "synthetic-signing-"+s.utils.uuid(), "synthetic-signing-"+s.utils.uuid()
+	app := slackAppID()
+	mineSecret, theirsSecret := s.secret(), s.secret()
 	mine := s.withEventsID("slack_bot", app, mineSecret)
 	mineTarget := s.everyEvent("slack_bot")
 	s.useApp(s.data.createApp())
@@ -77,12 +79,12 @@ func (s *OAuthClientEventsSuite) TestTwoRecordsThatShareAProviderAppIDEachTakeOn
 }
 
 func (s *OAuthClientEventsSuite) TestAnEventSignedWithAnotherRecordsSecretIsRefusedOnThisRecordsURL() {
-	app := "A" + strings.ToUpper(rand.Text())
-	mineSecret := "synthetic-signing-" + s.utils.uuid()
+	app := slackAppID()
+	mineSecret := s.secret()
 	s.withEventsID("slack_bot", app, mineSecret)
 	mineTarget := s.everyEvent("slack_bot")
 	s.useApp(s.data.createApp())
-	theirs := s.withEventsID("slack_bot", app, "synthetic-signing-"+s.utils.uuid())
+	theirs := s.withEventsID("slack_bot", app, s.secret())
 	theirsTarget := s.everyEvent("slack_bot")
 
 	status, body, _ := s.post(eventsPathOf(theirs), s.signedWith(s.slackReaction(app), time.Now(), mineSecret))
@@ -128,15 +130,15 @@ func (s *OAuthClientEventsSuite) TestATelnyxEventOnARecordsOwnURLReachesOnlyItsC
 }
 
 func (s *OAuthClientEventsSuite) TestABadSignatureOnARecordsOwnURLIsRefusedAsUnsigned() {
-	record := s.withEventsID("slack_bot", "A"+strings.ToUpper(rand.Text()), "synthetic-signing-"+s.utils.uuid())
+	record := s.withEventsID("slack_bot", slackAppID(), s.secret())
 
 	s.refusedAsUnsigned(eventsRouteOf(record))
 }
 
 // The slack_bot manifest refuses a signature older than five minutes (channel.verifier.max_age).
 func (s *OAuthClientEventsSuite) TestAStaleSignatureOnARecordsOwnURLIsRefused() {
-	secret := "synthetic-signing-" + s.utils.uuid()
-	record := s.withEventsID("slack_bot", "A"+strings.ToUpper(rand.Text()), secret)
+	secret := s.secret()
+	record := s.withEventsID("slack_bot", slackAppID(), secret)
 	target := s.everyEvent("slack_bot")
 
 	status, body, _ := s.post(eventsPathOf(record), s.signedWith(s.slackReaction(record.ProviderAppID), time.Now().Add(-10*time.Minute), secret))
@@ -162,7 +164,7 @@ func (s *OAuthClientEventsSuite) TestAnEventsIDNoRecordHasIsRefusedAsUnsigned() 
 }
 
 func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsigned() {
-	record := s.withEventsID("whatsapp", "1"+s.utils.uuid()[:8], "synthetic-signing-"+s.utils.uuid())
+	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
 	s.refusedAsUnsigned("slack_bot" + routes.OAuthClientEventsSegment + record.EventsID)
 }
@@ -170,7 +172,7 @@ func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsi
 func (s *OAuthClientEventsSuite) TestARecordWithoutASigningSecretIsRefusedAsUnsigned() {
 	record := &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
-		ClientID: "synthetic-client", ProviderAppID: "A" + strings.ToUpper(rand.Text()), EventsID: rand.Text(),
+		ClientID: "synthetic-client", ProviderAppID: slackAppID(), EventsID: rand.Text(),
 	}
 	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
@@ -180,7 +182,7 @@ func (s *OAuthClientEventsSuite) TestARecordWithoutASigningSecretIsRefusedAsUnsi
 
 // github has no channel, so it reads no provider app's events.
 func (s *OAuthClientEventsSuite) TestARecordOfAConnectorThatReadsNoProviderAppEventsIsRefusedAsUnsigned() {
-	record := s.withEventsID("github", "synthetic-github-"+s.utils.uuid(), "synthetic-signing-"+s.utils.uuid())
+	record := s.withEventsID("github", "synthetic-github-"+s.utils.uuid(), s.secret())
 
 	s.refusedAsUnsigned(eventsRouteOf(record))
 }
@@ -214,7 +216,7 @@ func (s *OAuthClientEventsSuite) TestARecordThatCannotBeReadIsAFailure() {
 func (s *OAuthClientEventsSuite) TestARecordWhoseSigningSecretDoesNotOpenIsAFailure() {
 	record := &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
-		ProviderAppID: "A" + strings.ToUpper(rand.Text()), EventsID: rand.Text(),
+		ProviderAppID: slackAppID(), EventsID: rand.Text(),
 		SigningSecretSealed: []byte("sealed"), SigningKEKVersion: s.sealer.CurrentVersion(),
 	}
 	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
@@ -226,8 +228,8 @@ func (s *OAuthClientEventsSuite) TestARecordWhoseSigningSecretDoesNotOpenIsAFail
 }
 
 func (s *OAuthClientEventsSuite) TestABodyOverTheCapIsRefusedOnARecordsOwnURL() {
-	secret := "synthetic-signing-" + s.utils.uuid()
-	record := s.withEventsID("slack_bot", "A"+strings.ToUpper(rand.Text()), secret)
+	secret := s.secret()
+	record := s.withEventsID("slack_bot", slackAppID(), secret)
 
 	status, body, _ := s.post(eventsPathOf(record), s.signedWith(make([]byte, maxConnectorEventBytes+1), time.Now(), secret))
 
@@ -238,8 +240,8 @@ func (s *OAuthClientEventsSuite) TestABodyOverTheCapIsRefusedOnARecordsOwnURL() 
 // A record with an events id is found only by it, so the provider app URL of its app id has
 // no record to verify with.
 func (s *OAuthClientEventsSuite) TestARecordWithAnEventsIDIsNotServedOnTheProviderAppURL() {
-	secret := "synthetic-signing-" + s.utils.uuid()
-	record := s.withEventsID("slack_bot", "A"+strings.ToUpper(rand.Text()), secret)
+	secret := s.secret()
+	record := s.withEventsID("slack_bot", slackAppID(), secret)
 	target := s.everyEvent("slack_bot")
 
 	status, body, _ := s.post(providerAppEventsPath+"slack_bot/"+record.ProviderAppID,
@@ -251,7 +253,7 @@ func (s *OAuthClientEventsSuite) TestARecordWithAnEventsIDIsNotServedOnTheProvid
 }
 
 func (s *OAuthClientEventsSuite) TestARecordWithoutAnEventsIDIsStillServedOnTheProviderAppURL() {
-	secret := "synthetic-signing-" + s.utils.uuid()
+	secret := s.secret()
 	legacy := seedSlackProviderApp(&s.RouterSuite, "slack_bot", secret)
 	target := s.everyEvent("slack_bot")
 	body := s.slackReaction(legacy.ProviderAppID)
@@ -264,7 +266,7 @@ func (s *OAuthClientEventsSuite) TestARecordWithoutAnEventsIDIsStillServedOnTheP
 
 // https://developers.facebook.com/docs/graph-api/webhooks/getting-started («Verification Requests»)
 func (s *OAuthClientEventsSuite) TestAHandshakeOnARecordsOwnURLIsAnsweredWithTheProviderAppIDAsItsToken() {
-	record := s.withEventsID("whatsapp", "1"+s.utils.uuid()[:8], "synthetic-signing-"+s.utils.uuid())
+	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
 	status, body := s.handshake(eventsRouteOf(record), record.ProviderAppID)
 
@@ -273,7 +275,7 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnARecordsOwnURLIsAnsweredWithThe
 }
 
 func (s *OAuthClientEventsSuite) TestAHandshakeWithAnotherVerifyTokenIsNotAnswered() {
-	record := s.withEventsID("whatsapp", "1"+s.utils.uuid()[:8], "synthetic-signing-"+s.utils.uuid())
+	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
 	s.notAnswered(s.handshake(eventsRouteOf(record), record.ProviderAppID+"0"))
 }
@@ -289,7 +291,7 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnAMalformedEventsIDIsNotAnswered
 }
 
 func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithAnEventsIDIsNotAnswered() {
-	record := s.withEventsID("whatsapp", "1"+s.utils.uuid()[:8], "synthetic-signing-"+s.utils.uuid())
+	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
 
 	s.notAnswered(s.handshake("whatsapp/"+record.ProviderAppID, record.ProviderAppID))
 }
@@ -363,6 +365,25 @@ func (s *OAuthClientEventsSuite) slackReaction(app string) []byte {
 	return []byte(`{"token":"synthetic","team_id":"T0000TEAM","api_app_id":"` + app + `","event":{"type":"reaction_added",` +
 		`"user":"U0000ALICE","reaction":"thumbsup","item":{"type":"message","channel":"C0000CHAN","ts":"1759740000.000100"}},` +
 		`"type":"event_callback","event_id":"Ev` + strings.ReplaceAll(s.utils.uuid(), "-", "") + `"}`)
+}
+
+// secret is a signing secret made for one record.
+func (s *OAuthClientEventsSuite) secret() string {
+	return "synthetic-signing-" + s.utils.uuid()
+}
+
+// slackAppID is an id in the shape of a Slack app id, A and uppercase letters and digits.
+func slackAppID() string {
+	return "A" + rand.Text()
+}
+
+// metaAppID is an id in the shape of a Meta app id: 15 digits.
+func metaAppID() string {
+	n, err := rand.Int(rand.Reader, big.NewInt(1e14))
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("1%014d", n)
 }
 
 // eventsRouteOf is the record's own events URL under the provider app path.

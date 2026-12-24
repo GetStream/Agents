@@ -660,7 +660,7 @@ func documentHandWritten(api huma.API) {
 		Security: []map[string][]string{},
 		Parameters: []*huma.Param{
 			{Name: "connector_id", In: "path", Description: "The ID of the connector of the OAuth client, for example slack_bot.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
-			{Name: "events_id", In: "path", Description: "The events ID of the OAuth client.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "events_id", In: "path", Description: "The events ID of the OAuth client: the last part of its events URL.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
 		},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The router accepted the event, or the body is the challenge of a URL verification", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}},
@@ -685,7 +685,7 @@ func documentHandWritten(api huma.API) {
 		Security: []map[string][]string{},
 		Parameters: []*huma.Param{
 			{Name: "connector_id", In: "path", Description: "The ID of the connector of the OAuth client, for example whatsapp.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
-			{Name: "events_id", In: "path", Description: "The events ID of the OAuth client.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "events_id", In: "path", Description: "The events ID of the OAuth client: the last part of its events URL.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "hub.mode", In: "query", Description: "The mode of the check. It must be \"subscribe\".", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "hub.verify_token", In: "query", Description: "The verify token. It must be the provider_app_id of the OAuth client.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "hub.challenge", In: "query", Description: "The challenge to return. It must have only digits.", Schema: &huma.Schema{Type: huma.TypeString}},

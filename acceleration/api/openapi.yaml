@@ -23527,7 +23527,7 @@ paths:
           required: true
           schema:
             type: string
-        - description: The events ID of the OAuth client.
+        - description: 'The events ID of the OAuth client: the last part of its events URL.'
           in: path
           name: events_id
           required: true
@@ -23571,7 +23571,7 @@ paths:
           required: true
           schema:
             type: string
-        - description: The events ID of the OAuth client.
+        - description: 'The events ID of the OAuth client: the last part of its events URL.'
           in: path
           name: events_id
           required: true
