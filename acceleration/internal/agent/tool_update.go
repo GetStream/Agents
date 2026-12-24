@@ -82,11 +82,12 @@ func (a *Agent) sayToolUpdate() {
 		id, update = queued, waiting
 		break
 	}
-	if id == "" || a.closed || a.switching.Load() || a.composing || a.tts == nil {
+	if id == "" || a.closed || a.switching.Load() || a.composingLocked() || a.tts == nil {
 		a.mu.Unlock()
 		return
 	}
 	delete(a.toolUpdates, id)
+	a.dropUpdateLocked()
 	participant, ctx := a.lastParticipant, a.ctx
 	asked := time.Now()
 	if update.verbatim {

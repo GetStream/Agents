@@ -10,8 +10,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
-// tooSlow is longer than the agent waits for a line.
-const tooSlow = composeTimeout + time.Second
+// tooSlow is longer than the agent waits for any line.
+const tooSlow = updateTimeout + time.Second
 
 // willLook is what the agent says before it starts to look for the parcel.
 const willLook = "One second."
@@ -51,6 +51,14 @@ func (s *AgentSuite) askedAfter(start time.Time) []int {
 	return seconds
 }
 
+// askedAbout checks when the model was asked for each line, in seconds after start. The end of a request that took
+// updateTimeout can fall on the same instant as the agent's tick, so each request can put off the later ones by a tick.
+func (s *AgentSuite) askedAbout(start time.Time, want ...int) {
+	asked := s.askedAfter(start)
+	s.Require().Len(asked, len(want), "%v", asked)
+	s.InDeltaSlice(want, asked, float64(len(want))*presenceTick.Seconds())
+}
+
 func (s *AgentSuite) TestACallerHearsAnUpdateOnceTheModelStopsBeingTooSlow() {
 	s.onFakeClock(func() {
 		start := time.Now()
@@ -59,7 +67,7 @@ func (s *AgentSuite) TestACallerHearsAnUpdateOnceTheModelStopsBeingTooSlow() {
 		time.Sleep(59 * time.Second)
 
 		s.Equal([]string{willLook, "Nearly there.", "One more depot."}, s.heard())
-		s.Equal([]int{10, 15, 20, 35}, s.askedAfter(start))
+		s.askedAbout(start, 10, 20, 30, 45)
 	})
 }
 
@@ -71,18 +79,18 @@ func (s *AgentSuite) TestAnUpdateTheModelIsTooSlowForLeavesTheCallerBothUpdates(
 		time.Sleep(59 * time.Second)
 
 		s.Equal([]string{willLook, "Looking further.", "Nearly there."}, s.heard())
-		s.Equal([]int{10, 15, 30}, s.askedAfter(start))
+		s.askedAbout(start, 10, 20, 35)
 	})
 }
 
-func (s *AgentSuite) TestAModelThatIsAlwaysTooSlowIsAskedForAnUpdateEveryFiveSeconds() {
+func (s *AgentSuite) TestAModelThatIsAlwaysTooSlowIsAskedForAnUpdateEveryTenSeconds() {
 	s.onFakeClock(func() {
 		start := time.Now()
 		s.waitsForTheParcel([]string{willLook}, arrivalTimeout, tooSlow)
 
 		time.Sleep(arrivalTimeout)
 
-		s.Equal([]int{10, 15, 20, 25, 30, 35, 40}, s.askedAfter(start))
+		s.askedAbout(start, 10, 20, 30, 40)
 	})
 }
 
@@ -327,7 +335,7 @@ func (s *AgentSuite) TestAFailedUpdateDoesNotGiveARefusedOneAnotherTry() {
 		s.nobodyAnswers()
 
 		// The hold line, a refused update, one the model was too slow for, and its retry, which is refused too.
-		s.Equal([]int{0, 10, 15, 20}, s.askedAfter(start))
+		s.askedAbout(start, 0, 10, 15, 25)
 		s.False(s.spokenText("Still ringing."))
 	})
 }
@@ -340,7 +348,7 @@ func (s *AgentSuite) TestASecondUpdateThatFailsLeavesTheCallerOneMore() {
 		time.Sleep(119 * time.Second)
 
 		s.Equal([]string{willLook, "Still looking.", "Nearly there."}, s.heard())
-		s.Equal([]int{10, 25, 30}, s.askedAfter(start))
+		s.askedAbout(start, 10, 25, 35)
 	})
 }
 
@@ -370,7 +378,7 @@ func (s *AgentSuite) TestAModelThatNeverWritesAnUpdateIsAskedForItNineTimes() {
 
 		time.Sleep(10*time.Minute - time.Second)
 
-		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50}, s.askedAfter(start))
+		s.askedAbout(start, 10, 20, 30, 40, 50, 60, 70, 80, 90)
 	})
 }
 
@@ -382,7 +390,7 @@ func (s *AgentSuite) TestAModelThatRecoversBeforeTheLimitStillWritesBothUpdates(
 
 		time.Sleep(119 * time.Second)
 
-		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50, 65}, s.askedAfter(start))
+		s.askedAbout(start, 10, 20, 30, 40, 50, 60, 70, 80, 90, 105)
 		s.Len(s.heard(), 3)
 	})
 }
@@ -444,7 +452,8 @@ func (s *AgentSuite) TestALineThatFailsAfterOneOfTwoToolsEndedIsOneOfTheNineTrie
 
 		time.Sleep(10*time.Minute - time.Second)
 
-		s.Equal([]int{10, 15, 20, 25, 30, 35, 40, 45, 50}, s.askedAfter(start))
+		s.askedAbout(start, 10, 15, 25, 35, 45, 55, 65, 75, 85)
+		s.Equal(15, s.askedAfter(start)[1])
 	})
 }
 

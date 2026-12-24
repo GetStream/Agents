@@ -19,6 +19,10 @@ const composePrefix = "compose-"
 // by then the moment it was written for has usually passed.
 const composeTimeout = 3 * time.Second
 
+// updateTimeout is how long an update line may take. It is longer than composeTimeout, since the caller still
+// waits for the same work when a slow model has written the line.
+const updateTimeout = 10 * time.Second
+
 // composeNote asks for the line and nothing else. It ends the conversation for that one
 // request and is never kept.
 const composeNote = "Write only the one short sentence you would say to the caller right now, " +
@@ -67,7 +71,11 @@ func (a *Agent) compose(ctx context.Context, purpose, aside string) (string, err
 	model, overwrites := a.llm, a.options.Overwrites
 	a.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, composeTimeout)
+	timeout := composeTimeout
+	if purpose == updatePurpose {
+		timeout = updateTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	stream, err := model.Create(ctx, llm.ResponseParams{
 		ID:              composePrefix + turnStamp(),
@@ -92,6 +100,27 @@ func (a *Agent) compose(ctx context.Context, purpose, aside string) (string, err
 		return "", fmt.Errorf("agent: a composed line carried markup: %q", line)
 	}
 	return line, nil
+}
+
+// updateRequest is a request for an update line that the model has not answered yet.
+type updateRequest struct {
+	asked  time.Time
+	cancel context.CancelFunc
+}
+
+// composingLocked reports whether a line the agent chose to say holds up other lines and whoever waits for a quiet
+// agent. An update holds them up for composeTimeout only, although the model may take updateTimeout to write it.
+// Agent.mu must be held.
+func (a *Agent) composingLocked() bool {
+	return a.composing || a.update != nil && time.Since(a.update.asked) < composeTimeout
+}
+
+// dropUpdateLocked cancels the request for an update line, so the line is never said. Agent.mu must be held.
+func (a *Agent) dropUpdateLocked() {
+	if a.update != nil {
+		a.update.cancel()
+		a.update = nil
+	}
 }
 
 // withOpenCallsAnswered answers the calls history ends on that are still running, for a
