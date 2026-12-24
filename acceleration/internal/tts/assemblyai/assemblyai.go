@@ -1378,18 +1378,26 @@ func (t *TTS) keepAlive() {
 				// Not replaced, so the old socket still has to be kept from idling out
 				// before expires_at.
 			}
-			// Their limits page says not to send one while the session is busy, and the frames
-			// of a request in flight keep it from idling out anyway.
-			t.mu.Lock()
-			busy := t.current != target || !t.idleLocked(target)
-			t.mu.Unlock()
-			if busy {
-				continue
-			}
-			if err := t.sendOn(target, clientMessage{Type: clientKeepAlive}); err != nil {
-				t.logger.Debug("keepalive not delivered", "error", err)
-			}
+			t.keepIdleAlive(target)
 		}
+	}
+}
+
+// keepIdleAlive sends a KeepAlive on a socket nothing is being said on. Their limits page
+// says not to send one while the session is busy, and the frames of a request in flight keep
+// it from idling out anyway. The check and the send are under requestMu, as an utterance's
+// queueing and frames are, so a request cannot start between them.
+func (t *TTS) keepIdleAlive(target *connection) {
+	t.requestMu.Lock()
+	defer t.requestMu.Unlock()
+	t.mu.Lock()
+	busy := t.current != target || !t.idleLocked(target)
+	t.mu.Unlock()
+	if busy {
+		return
+	}
+	if err := t.sendOn(target, clientMessage{Type: clientKeepAlive}); err != nil {
+		t.logger.Debug("keepalive not delivered", "error", err)
 	}
 }
 
