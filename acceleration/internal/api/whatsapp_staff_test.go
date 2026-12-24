@@ -352,6 +352,28 @@ func (s *WhatsAppChannelSuite) TestAStaffMessageNotSentOnItsLastAttemptIsNoticed
 	s.Equal(id, notices[0]["quoted_message_id"])
 }
 
+// A long staff message whose later part keeps failing reached the person in part: the notice
+// on its last attempt says so, not "send it again", which would repeat the part they have.
+func (s *WhatsAppChannelSuite) TestALongMessageWhoseLaterPartKeepsFailingIsNoticedAsPartlySent() {
+	thread, _ := s.staffThread()
+	text := strings.Repeat("a", 4096) + " and the rest"
+	id := s.staffWritten(thread, text)
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+	s.meta.textRefusalOf = "and the rest"
+	s.meta.mu.Unlock()
+	req := staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text})
+	req.ChannelCid = "agent:" + thread.ChannelID
+
+	for range chatbridgetasks.DeliverAttempts {
+		_ = s.worked(thread, req)
+	}
+
+	s.Len(s.meta.sent(), 2, "the person's answer and the first part, once")
+	s.Equal([]string{"Only part of this message was delivered to WhatsApp: the rest could not be sent. Send only the missing part again."},
+		s.noticeTexts(thread.ChannelID))
+}
+
 // A user deleted in the deployment's own app has nothing to erase: the task ends, with no
 // failure for Sentry, and erases nothing.
 func (s *WhatsAppChannelSuite) TestAChatUserDeleteInTheDeploymentsAppEndsQuietly() {

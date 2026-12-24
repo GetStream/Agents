@@ -279,13 +279,24 @@ func (b *Bridge) failed(ctx context.Context, thread store.ChannelThread, message
 // NoticeNotSent tells staff, quoting a staff message, that the bridge gave up sending it to
 // WhatsApp: the last attempt of its task failed. It is written once per message, so a write
 // repeated after its answer was lost is not a second notice.
+// A long message of which a part reached the person gets partSentText instead: sending it again
+// would repeat what they have.
 func (b *Bridge) NoticeNotSent(ctx context.Context, thread store.ChannelThread, messageID string) error {
+	text := notSentText
+	if partly, err := b.sentBefore(ctx, thread, messageID); err != nil {
+		return err
+	} else if partly {
+		text = partSentText
+	}
 	sum := sha256.Sum256([]byte(messageID))
-	return b.post(ctx, thread, "whatsapp-not-sent-"+hex.EncodeToString(sum[:16]), notSentText, false, messageID)
+	return b.post(ctx, thread, "whatsapp-not-sent-"+hex.EncodeToString(sum[:16]), text, false, messageID)
 }
 
-// notSentText is NoticeNotSent's notice.
-const notSentText = "Not delivered to WhatsApp: the message could not be sent. Send it again to retry."
+// notSentText and partSentText are NoticeNotSent's notices.
+const (
+	notSentText  = "Not delivered to WhatsApp: the message could not be sent. Send it again to retry."
+	partSentText = "Only part of this message was delivered to WhatsApp: the rest could not be sent. Send only the missing part again."
+)
 
 // Resend sends a staff message to WhatsApp again after Meta reported a temporary failure of it:
 // the channelbridge:resend task. It reads the message back from Chat, so a message deleted
