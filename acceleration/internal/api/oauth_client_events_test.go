@@ -185,8 +185,8 @@ func (s *OAuthClientEventsSuite) TestAStaleSignatureOnARecordsOwnURLIsRefused() 
 	s.Never(func() bool { return len(target.requests()) > 0 }, dropped, 20*time.Millisecond)
 }
 
-// Each shape is one an events id never has, so only the lookup by provider app id runs for it,
-// as on the base: a lookup by events id would fail and answer 500.
+// An id of another shape is never an events id, so the route looks it up only by provider app id.
+// The test makes every lookup by events id fail with a 500.
 func (s *OAuthClientEventsSuite) TestAMalformedEventsIDIsLookedUpOnlyAsAProviderAppID() {
 	unsigned := s.unsignedAnswer()
 	s.failQueries(byEventsID)
@@ -206,6 +206,21 @@ func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsi
 	s.refusedAsUnsigned("slack_bot/" + record.EventsID)
 }
 
+// The event is signed with the record's own secret in the shape the URL's connector checks, so
+// only the record's connector decides the answer.
+func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedEvenWhenItsOwnSecretSignedTheEvent() {
+	secret := s.secret()
+	record := s.withEventsID("whatsapp", metaAppID(), secret)
+	target := s.everyEvent("slack_bot")
+
+	status, body, _ := s.post(providerAppEventsPath+"slack_bot/"+record.EventsID,
+		s.signedWith(s.slackReaction(record.ProviderAppID), time.Now(), secret))
+
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(unverifiedRefusal.body, withoutDuration([]byte(body)))
+	s.Never(func() bool { return len(target.requests()) > 0 }, dropped, 20*time.Millisecond)
+}
+
 func (s *OAuthClientEventsSuite) TestARecordWithoutASigningSecretIsRefusedAsUnsigned() {
 	record := &store.ConnectorOAuthClient{
 		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
@@ -222,6 +237,8 @@ func (s *OAuthClientEventsSuite) TestARecordOfAConnectorThatReadsNoProviderAppEv
 	record := s.withEventsID("github", "synthetic-github-"+s.utils.uuid(), s.secret())
 
 	s.refusedAsUnsigned(eventsRouteOf(record))
+	s.Contains(s.logged.String(), "the connector reads no provider app's events\" connector=github provider_app="+record.ProviderAppID+" app_id="+s.customerID())
+	s.NotContains(s.logged.String(), "provider_app="+record.EventsID)
 }
 
 func (s *OAuthClientEventsSuite) TestARecordWhoseCustomerHasNoDefinitionIsRefusedAsUnsigned() {
@@ -237,6 +254,8 @@ provider_app_id, events_id, signing_secret_sealed, signing_kek_version) VALUES (
 	s.Require().NoError(err)
 
 	s.refusedAsUnsigned(connector + "/" + eventsID)
+	s.Contains(s.logged.String(), "the customer has no definition of the connector\" connector="+connector+" provider_app="+app+" app_id="+s.customerID())
+	s.NotContains(s.logged.String(), "provider_app="+eventsID)
 }
 
 // A failed read is not a missing record, so the route does not go on to the provider app ids.
@@ -369,12 +388,22 @@ func (s *OAuthClientEventsSuite) TestAHandshakeOnTheProviderAppURLOfARecordWithA
 	s.notAnswered(s.handshake("whatsapp/"+record.ProviderAppID, record.ProviderAppID))
 }
 
+func (s *OAuthClientEventsSuite) TestAHandshakeOnAnEventsIDOfAnotherConnectorIsNotAnswered() {
+	record := s.withEventsID("slack_bot", slackAppID(), s.secret())
+
+	s.notAnswered(s.handshake("whatsapp/"+record.EventsID, record.ProviderAppID))
+}
+
+// methodNotAllowedBody is the body of the 405 that a GET to an events route answers when the
+// route does not serve it: with connectors off, or a record that cannot answer a handshake.
+const methodNotAllowedBody = `{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`
+
 // byEventsID is in the query of a lookup by events id alone. The lookup by provider app id has
 // "events_id IS NULL" instead.
 const byEventsID = "events_id = '"
 
-// withEventsID writes a record of the test's app for connector with its own events id, as a
-// create will once the router mints one, with signingSecret sealed for it.
+// withEventsID writes a record of the test's app for connector with an events id of its own,
+// and with signingSecret sealed for it.
 func (s *OAuthClientEventsSuite) withEventsID(connector, providerAppID, signingSecret string) store.ConnectorOAuthClient {
 	return s.saved(connector, providerAppID, rand.Text(), signingSecret)
 }
@@ -438,8 +467,7 @@ func (s *OAuthClientEventsSuite) handshake(route, token string) (int, string) {
 func (s *OAuthClientEventsSuite) notAnswered(status int, body string) {
 	s.T().Helper()
 	s.Equal(http.StatusMethodNotAllowed, status)
-	s.Equal(`{"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`,
-		withoutDuration([]byte(body)))
+	s.Equal(methodNotAllowedBody, withoutDuration([]byte(body)))
 }
 
 // slackReaction is a reaction_added event of app (https://docs.slack.dev/reference/events/reaction_added),
