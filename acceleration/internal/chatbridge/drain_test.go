@@ -159,6 +159,29 @@ func (s *DeliverSuite) TestAMessageWrittenBeforeAFreezeIsSentAfterIt() {
 	s.Equal([]string{"message:goodbye"}, s.events.of(channelOf(cid)))
 }
 
+// A message Chat wrote while the channel was frozen, accepted before the freeze reached the
+// Router, is not sent once the freeze and the unfreeze after it are recorded. Catches a send that
+// checks only whether the channel is closed now.
+func (s *DeliverSuite) TestAMessageWrittenWhileFrozenIsNotSentAfterTheUnfreeze() {
+	cid := s.linked(servedApp)
+	at := time.Now()
+	whileFrozen := messageNew(cid, "while-frozen")
+	whileFrozen.OccurredAtMs = at.UnixMilli()
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	freeze.OccurredAtMs = at.Add(-500 * time.Millisecond).UnixMilli()
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = at.Add(500 * time.Millisecond).UnixMilli()
+	for _, req := range []*bridgev1.DeliverRequest{whileFrozen, freeze, unfreeze} {
+		answer, err := s.deliver(req)
+		s.Require().NoError(err)
+		s.Require().Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, answer)
+	}
+
+	s.work(s.T().Context(), s.worker())
+
+	s.Empty(s.events.of(channelOf(cid)))
+}
+
 // Defect: a task that found its channel held by another drain ended with nil, so its event went
 // unsent when the other drain had already read past it. It is tried again, and the event is sent.
 func (s *DeliverSuite) TestATaskWhoseChannelAnotherDrainHoldsIsTriedAgain() {

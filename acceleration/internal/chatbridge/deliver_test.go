@@ -355,6 +355,33 @@ func (s *DeliverSuite) TestAfterAFreezeAMessageIsIgnoredAndAfterTheUnfreezeAccep
 	s.Len(s.queued(), 1, "only the message after the unfreeze is queued")
 }
 
+// Chat lets some users write in a frozen channel. An event written while the channel was frozen
+// that arrives after the unfreeze is IGNORED; one written after the unfreeze is accepted. Catches
+// an unfreeze that forgets the freeze it ends.
+func (s *DeliverSuite) TestAMessageWrittenWhileFrozenThatArrivesAfterTheUnfreezeIsIgnored() {
+	cid := s.linked(servedApp)
+	freeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: true})
+	whileFrozen := messageNew(cid, uuid.NewString())
+	whileFrozen.OccurredAtMs = freeze.OccurredAtMs + 500
+	unfreeze := channelEvent(cid, &bridgev1.ChannelFrozen{Frozen: false})
+	unfreeze.OccurredAtMs = freeze.OccurredAtMs + 1000
+	after := messageNew(cid, uuid.NewString())
+	after.OccurredAtMs = freeze.OccurredAtMs + 1500
+	for _, req := range []*bridgev1.DeliverRequest{freeze, unfreeze} {
+		_, err := s.deliver(req)
+		s.Require().NoError(err)
+	}
+
+	late, err := s.deliver(whileFrozen)
+	s.Require().NoError(err)
+	later, err := s.deliver(after)
+	s.Require().NoError(err)
+
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, late)
+	s.Equal(bridgev1.DeliverResponse_STATUS_ACCEPTED, later)
+	s.Len(s.queued(), 1, "only the message after the unfreeze is queued")
+}
+
 func (s *DeliverSuite) TestAfterTheChannelIsDeletedEveryEventIsIgnored() {
 	cid := s.linked(servedApp)
 

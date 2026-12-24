@@ -440,6 +440,7 @@ TABLE channel_threads
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     deleted boolean NOT NULL DEFAULT false
+    frozen_at timestamp with time zone
     last_inbound_at timestamp with time zone NOT NULL
     notice_seq bigint NOT NULL DEFAULT 0
     notices smallint NOT NULL DEFAULT 0
@@ -451,6 +452,7 @@ TABLE channel_threads
     stream_app_pk bigint
     thread_key text NOT NULL
     thread_parts jsonb NOT NULL DEFAULT '{}'::jsonb
+    unfrozen_at timestamp with time zone
     CONSTRAINT channel_threads_pkey PRIMARY KEY (channel_id)
     CREATE INDEX channel_threads_last_inbound_idx ON public.channel_threads USING btree (last_inbound_at)
     CREATE UNIQUE INDEX channel_threads_open_thread ON public.channel_threads USING btree (customer_id, connector_id, provider_unit_id, thread_key) WHERE (closed_at IS NULL)

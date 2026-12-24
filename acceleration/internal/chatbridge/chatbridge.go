@@ -391,7 +391,8 @@ func (s *Server) deliver(ctx context.Context, req *bridgev1.DeliverRequest) (bri
 
 // onChannel acts on what an event says about its channel before the event is queued, and answers
 // the events that need no worker. A freeze, unfreeze or delete of the channel is recorded on its
-// thread, and after that every event Chat wrote after it, but an unfreeze, is IGNORED. A deleted message is remembered
+// thread, and after that every event Chat wrote after it, or while the channel was frozen, but
+// a freeze, unfreeze or delete, is IGNORED. A deleted message is remembered
 // for 3 days, on a closed thread too, and a MessageNew for it is IGNORED. On an open thread the
 // delete is queued too. done is false when the event is still to queue.
 func (s *Server) onChannel(ctx context.Context, appID int64, thread store.ChannelThread, req *bridgev1.DeliverRequest) (answer bridgev1.DeliverResponse_Status, done bool, err error) {
@@ -407,9 +408,9 @@ func (s *Server) onChannel(ctx context.Context, appID int64, thread store.Channe
 		return bridgev1.DeliverResponse_STATUS_ACCEPTED, true, s.options.Threads.SetState(ctx, thread.ChannelID, store.ChannelDeleted, at)
 	}
 	// An event Chat wrote before the freeze or delete, which arrived after it (Chat sends each
-	// event on its own, so two can swap), is acted on as on an open thread. Chat's times are whole
-	// milliseconds, so one of the freeze's own millisecond counts as after it.
-	if !thread.ClosedAt.IsZero() && !at.Before(thread.ClosedAt.Truncate(time.Millisecond)) {
+	// event on its own, so two can swap), is acted on as on an open thread; one written while the
+	// channel was frozen is not, also after the unfreeze (store.ChannelThread.Ignores).
+	if thread.Ignores(at) {
 		// A message queued before the freeze stays queued, so its delete is still recorded: an
 		// unfreeze must not let it be sent.
 		if event, ok := req.GetEvent().(*bridgev1.DeliverRequest_MessageDeleted); ok {
