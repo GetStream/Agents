@@ -209,6 +209,22 @@ func (s *OAuthClientEventsSuite) TestARecordThatCannotBeReadIsAFailure() {
 	s.Equal(http.StatusInternalServerError, status)
 }
 
+// A secret that does not open is a fault of the router, not of the request, so the provider
+// sends the event again.
+func (s *OAuthClientEventsSuite) TestARecordWhoseSigningSecretDoesNotOpenIsAFailure() {
+	record := &store.ConnectorOAuthClient{
+		CustomerID: s.customerID(), ConnectorID: "slack_bot", Registration: core.ClientCustomer,
+		ProviderAppID: "A" + strings.ToUpper(rand.Text()), EventsID: rand.Text(),
+		SigningSecretSealed: []byte("sealed"), SigningKEKVersion: s.sealer.CurrentVersion(),
+	}
+	_, err := s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
+	s.Require().NoError(err)
+
+	status, _, _ := s.post(eventsPathOf(*record), s.signedWith(s.slackReaction(record.ProviderAppID), time.Now(), ""))
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
 func (s *OAuthClientEventsSuite) TestABodyOverTheCapIsRefusedOnARecordsOwnURL() {
 	secret := "synthetic-signing-" + s.utils.uuid()
 	record := s.withEventsID("slack_bot", "A"+strings.ToUpper(rand.Text()), secret)
