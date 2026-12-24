@@ -226,7 +226,7 @@ func (s *OAuthClientsSuite) TestAProviderAppIDARecordSavedBeforeEventsIDsHoldsAn
 	slackSteps := []ConnectorOAuthClientRequest{slackApp("", "s1"), slackApp("", ""), slackApp("", "s2")}
 	linqSteps := []ConnectorOAuthClientRequest{{}, {SigningSecret: "whsec_a"}, {}, {SigningSecret: "whsec_b"}}
 	githubSteps := []ConnectorOAuthClientRequest{confidentialClient("s1"), confidentialClient("s2")}
-	telnyxSteps := []ConnectorOAuthClientRequest{{}, {SigningSecret: "c2lnbmluZw=="}, {}}
+	telnyxSteps := []ConnectorOAuthClientRequest{{}, {SigningSecret: telnyxSigningSecret}, {}}
 	linqID := func() string { return "line-" + s.utils.uuid() }
 	for _, scenario := range []struct {
 		name, connector string
@@ -384,7 +384,7 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheSt
 // is refused the same way.
 func (s *OAuthClientsSuite) TestAProviderAppPutThatWouldEraseTheSigningSecretNamesItsOwnConnector() {
 	app := "profile-" + s.utils.uuid()
-	s.put("telnyx", ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "c2lnbmluZw=="})
+	s.put("telnyx", ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: telnyxSigningSecret})
 
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("telnyx"),
 		ConnectorOAuthClientRequest{ProviderAppID: app})
@@ -483,7 +483,7 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithAndWithoutItsSigningSecretNev
 // The events route finds the app by provider_app_id, so a put without it is refused too.
 func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsIDIsRefused() {
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("telnyx"),
-		ConnectorOAuthClientRequest{SigningSecret: "c2lnbmluZw=="})
+		ConnectorOAuthClientRequest{SigningSecret: telnyxSigningSecret})
 
 	noEvents := `the connector with ID "telnyx" gets no events without this field: send it`
 	s.Equal(http.StatusBadRequest, status)
@@ -513,7 +513,7 @@ func (s *OAuthClientsSuite) TestAWhatsAppPutWithAClientAndNoSigningSecretNamesTh
 
 // A put with only the provider app creates the record, and a second put replaces it.
 func (s *OAuthClientsSuite) TestAProviderAppAloneIsCreatedThenReplaced() {
-	sent := ConnectorOAuthClientRequest{ProviderAppID: "profile-" + s.utils.uuid(), SigningSecret: "c2lnbmluZw=="}
+	sent := ConnectorOAuthClientRequest{ProviderAppID: "profile-" + s.utils.uuid(), SigningSecret: telnyxSigningSecret}
 
 	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("telnyx"), sent, nil))
 	events := s.eventsIDOf("telnyx")
@@ -1430,6 +1430,9 @@ func (s *OAuthClientsSuite) savedBeforeEventsIDs(connector, clientID, providerAp
 	s.Require().NoError(err)
 }
 
+// telnyxSigningSecret is the base64 text of a signing secret a telnyx record takes.
+const telnyxSigningSecret = "c2lnbmluZw=="
+
 var maskedAnswerParts = regexp.MustCompile(`"(created_at|updated_at|duration)":"[^"]*"|/[A-Z2-7]{26}"|"provider_app_id":"[^"]*"|"connector_id":"[^"]*"|app_[0-9a-f-]+|line-[0-9a-f-]+|A[0-9A-F]{32}`)
 
 // answersOfPuts runs the steps as a new app, after a setup of that app's own record, each with the
@@ -1676,7 +1679,7 @@ func (s *OAuthClientsOffSuite) TestATelnyxAccountAndItsEventsAnswerAsOnBase() {
 	app := "profile-" + s.utils.uuid()
 
 	status, body := s.serverClient.call(http.MethodPut, oauthClientPath("telnyx"),
-		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "c2lnbmluZw=="})
+		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: telnyxSigningSecret})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), `"error":{"message":"validation failed: expected required property client_id to be present (body)","type":"invalid_request","code":"validation_failed","doc_url":"https://getstream.io/agents/docs/api/errors/#validation_failed","exception_fields":{"client_id":"Enter a value."}}}`)

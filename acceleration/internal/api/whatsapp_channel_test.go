@@ -321,7 +321,7 @@ func (s *WhatsAppChannelSuite) TestAHandshakeOfAnAppWithoutASigningSecretIsAnswe
 func (s *WhatsAppChannelSuite) TestAHandshakeWhereNoneIsDeclaredAnswersAsOnBase() {
 	telnyx := "profile-" + s.utils.uuid()
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("telnyx"),
-		ConnectorOAuthClientRequest{ProviderAppID: telnyx, SigningSecret: "c2lnbmluZw=="}, nil))
+		ConnectorOAuthClientRequest{ProviderAppID: telnyx, SigningSecret: telnyxSigningSecret}, nil))
 	for _, route := range []string{"telnyx/" + telnyx, "whatsapp/" + s.digits(), "slack_bot/A1"} {
 		token := strings.SplitN(route, "/", 2)[1]
 		response, body := s.handshakeOn(route, url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {token}, "hub.challenge": {"987"}})
