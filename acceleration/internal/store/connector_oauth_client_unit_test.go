@@ -123,3 +123,21 @@ func TestConnectorOAuthClientValidateRejectsMultibyteProviderAppIDWithinRuneLimi
 	require.Equal(t, "provider_app_id", invalid.Field)
 	require.Equal(t, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment", invalid.Reason)
 }
+
+func TestIsEventsIDTakesOnlyTheEventsAlphabet(t *testing.T) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+	for c := 0x21; c < 0x7f; c++ {
+		char := string(rune(c))
+		want := strings.Contains(alphabet, char)
+		for _, at := range []int{0, 13, 25} {
+			id := []byte(strings.Repeat("A", 26))
+			id[at] = byte(c)
+			require.Equal(t, want, IsEventsID(string(id)), "%q at %d", char, at)
+		}
+	}
+	require.True(t, IsEventsID(alphabet[:26]))
+	require.True(t, IsEventsID(alphabet[6:]))
+	require.False(t, IsEventsID(strings.Repeat("A", 25)))
+	require.False(t, IsEventsID(strings.Repeat("A", 27)))
+	require.False(t, IsEventsID(""))
+}
