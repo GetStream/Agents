@@ -10,12 +10,14 @@
 // they were flushed. A Generate frame adds text and a Flush frame asks for everything given
 // so far to be spoken, so an utterance is sent whole, as Generate frames then a Flush, and
 // the oldest utterance still waiting for its FlushDone owns every Audio frame. The server
-// numbers requests with a flush_id, but a Cancel takes a number too, so the order is
-// trusted and the number is not.
+// numbers requests with a flush_id, but the number after a Cancel can skip, and their
+// message-frames page says to read it from the next frame rather than compute it, so the
+// order is trusted and the number is not.
 //
 // Without a Flush the server waits until it holds enough complete sentences, so the text of
 // an utterance is gathered here and the voice reports itself as not streaming: the router
-// then hands it a sentence at a time, which is what AssemblyAI recommend for a voice agent.
+// then hands it a sentence at a time. Their limits page advises the same when text arrives
+// over time: flush each sentence as it completes rather than wait for the whole reply.
 //
 // Barge-in is a Cancel frame. Audio and a FlushDone for what was cancelled can still arrive
 // after it, up to the Cancelled frame that answers it, so everything between the two is
@@ -77,8 +79,8 @@ const apiKeyHeader = "Authorization"
 const encoding = "pcm_s16le"
 
 // maxGenerateUnits is the most text one Generate frame may carry. A frame over it closes
-// the session with 3006. The server counts characters, and UTF-16 code units are counted
-// here because nothing says how it counts a character outside the Basic Multilingual Plane.
+// the session with 3006. The server counts Unicode code points, and UTF-16 code units are
+// counted here, which is never fewer, so a piece is never over the server's count.
 const maxGenerateUnits = 2_000
 
 // keepAliveEvery reminds the server the session is still wanted. It hangs up after two
@@ -87,9 +89,11 @@ const maxGenerateUnits = 2_000
 const keepAliveEvery = 45 * time.Second
 
 // reopenBefore is how long before Begin's expires_at an idle session is replaced. The server
-// ends every session an hour after it opened, and AssemblyAI ask for a new one to be opened
-// in a pause before then rather than have a reply cut off. It is longer than two keepalive
-// ticks, so a call that stays quiet through the whole window is still renewed.
+// ends every session an hour after it opened: it stops taking input, speaks what it was
+// already sent, then closes with 3008. Their error-handling page says to open a replacement
+// socket a little before expires_at so the next request has somewhere to go, and to
+// reconnect on 3008. It is longer than two keepalive ticks, so a call that stays quiet
+// through the whole window is still renewed.
 const reopenBefore = 2 * time.Minute
 
 // closeSendWait bounds the write of the Terminate frame when Close runs.
@@ -122,8 +126,10 @@ const (
 	errorRateLimited       = "rate_limited"
 )
 
-// ErrRefused marks a setting this model cannot take, such as a language it does not speak.
-// It is the caller's to change and says nothing about the model's health.
+// ErrRefused marks a setting or a request this model cannot take: a language it does not
+// speak, a voice that is not shaped like one of AssemblyAI's, a sample rate the socket does
+// not offer, or a text longer than the server holds. It is the caller's to change and says
+// nothing about the model's health.
 var ErrRefused = errors.New("assemblyai: refused")
 
 // ErrNothingToSay refuses an utterance whose text is empty or only spaces.
@@ -378,9 +384,10 @@ func New(options Options) (*TTS, error) {
 var voiceUUID = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 
 // voiceShaped reports whether a voice could be one of AssemblyAI's. A slug is lowercase: the
-// live socket refused a mixed-case id, such as another vendor's, with 3006 "voice slugs use
-// lowercase letters only" on 2026-12-24. Refusing it here keeps a voice meant for another
-// vendor from counting as this model failing to start.
+// live socket refused a mixed-case id with 3006 "voice slugs use lowercase letters only" on
+// 2026-12-24. Refusing it here keeps an ElevenLabs- or Inworld-style id, which has capitals,
+// from counting as this model failing to start. Another vendor's voice that is all lowercase
+// or a UUID, such as Cartesia's, passes this check and still fails at Start.
 func voiceShaped(voice string) bool {
 	return voice == strings.ToLower(voice) || voiceUUID.MatchString(voice)
 }
@@ -782,7 +789,8 @@ func (t *TTS) Voice() string {
 }
 
 // Streaming reports false: the server waits for a Flush before it speaks a short sentence,
-// so the router hands it one sentence at a time rather than a whole reply.
+// so the router hands it one sentence at a time rather than a whole reply, which is how
+// their limits page advises flushing text that arrives over time.
 func (t *TTS) Streaming() bool { return false }
 
 // Performs reports false: a bracketed direction would be read out.

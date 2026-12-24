@@ -153,8 +153,8 @@ func DefaultRegistry() *Registry {
 			options.URL = websocketBaseURL(strings.TrimSuffix(spec.BaseURL, "/")) + assemblyai.Path
 		}
 		provider, err := assemblyai.New(options)
-		// A language this model does not speak is the caller's to change, and says nothing
-		// about the model's health.
+		// A language, voice shape or sample rate this model cannot take is the caller's to
+		// change, and says nothing about the model's health.
 		if errors.Is(err, assemblyai.ErrRefused) {
 			return nil, routing.Refused(err)
 		}
