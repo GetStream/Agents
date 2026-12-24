@@ -45,15 +45,7 @@ func (s *OAuthClientEventsSuite) TestStreamsAppSetForASecondCustomerIsRefused() 
 	s.Require().Equal(http.StatusCreated, staff.do(http.MethodPut, operatorAppPath(first), nil, nil))
 	s.useApp(s.data.createApp())
 
-	status, failure := staff.failureDetail(http.MethodPut, operatorAppPath(s.customerID()), nil)
-
-	s.Equal(http.StatusConflict, status)
-	s.Equal("another app already uses this provider app", failure.Message)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
-	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	holder, err := s.store.ConnectorOAuthClients.GetByProviderApp(context.Background(), "slack_bot", stream.AppID)
-	s.Require().NoError(err)
-	s.Equal(first, holder.CustomerID)
+	s.requireStreamsAppRefused(staff, stream, first)
 }
 
 // A customer's record of Stream's app id that was saved before events URLs holds the app id as an
@@ -67,15 +59,7 @@ func (s *OAuthClientEventsSuite) TestStreamsAppSetBesideARecordSavedBeforeEvents
 	holder := s.saved("slack_bot", stream.AppID, "", s.secret())
 	s.useApp(s.data.createApp())
 
-	status, failure := s.staffClient().failureDetail(http.MethodPut, operatorAppPath(s.customerID()), nil)
-
-	s.Equal(http.StatusConflict, status)
-	s.Equal("another app already uses this provider app", failure.Message)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
-	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	kept, err := s.store.ConnectorOAuthClients.GetByProviderApp(context.Background(), "slack_bot", stream.AppID)
-	s.Require().NoError(err)
-	s.Equal(holder.CustomerID, kept.CustomerID)
+	s.requireStreamsAppRefused(s.staffClient(), stream, holder.CustomerID)
 }
 
 // A customer who names Stream's app id in their own record gets an events URL of their own, next to
@@ -106,6 +90,20 @@ func (s *OAuthClientEventsSuite) TestACustomersRecordOfStreamsAppIDIsServedBesid
 	s.Equal(operatorBody, s.forwardedTo(operatorTarget, 1)[0].body)
 	s.Equal(customerBody, s.forwardedTo(customerTarget, 1)[0].body)
 	s.Never(func() bool { return len(operatorTarget.requests()) > 1 || len(customerTarget.requests()) > 1 }, dropped, 20*time.Millisecond)
+}
+
+// requireStreamsAppRefused checks that setting Stream's app for the test's app's customer is a 409
+// that saves no record, and that holder, the customer that already holds the app id, still holds it.
+func (s *OAuthClientEventsSuite) requireStreamsAppRefused(staff *testClient, stream OperatorProviderApp, holder string) {
+	status, failure := staff.failureDetail(http.MethodPut, operatorAppPath(s.customerID()), nil)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("another app already uses this provider app", failure.Message)
+	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+	kept, err := s.store.ConnectorOAuthClients.GetByProviderApp(context.Background(), "slack_bot", stream.AppID)
+	s.Require().NoError(err)
+	s.Equal(holder, kept.CustomerID)
 }
 
 // useOperatorApp gives the router Stream's own Slack app for slack_bot for one test, as the
