@@ -827,6 +827,7 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 		}
 		oldest = queue[first]
 		done.characters, done.reserved = oldest.characters, oldest.reserved
+		done.counted = known && streaming && oldest.characters == 0
 		s.forget(id, oldest)
 		if typed.AudioDurationMs > 0 {
 			for _, waiting := range s.sentences[id] {

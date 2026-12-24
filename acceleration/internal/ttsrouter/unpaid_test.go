@@ -465,6 +465,65 @@ func (s *TTSRouterSuite) TestAnUtteranceThatTheVoiceDidNotCountIsReportedAsMissi
 	s.EqualValues(1, voice.missingUsage()-before)
 }
 
+// The voice says "hello" again in a second utterance, which ends while "bye" is being reserved.
+func (s *TTSRouterSuite) TestAnUtteranceOfChargedTextIsNotReportedAsMissingUsageWhileTheNextTextIsReserved() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.stalls()
+	sent := make(chan error, 1)
+	go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye", Final: true}) }()
+	s.arrives(voice.gate.in)
+	voice.hears(provider, 5)
+	close(voice.gate.release)
+	s.Require().NoError(s.returned(sent))
+	voice.hears(provider, 3)
+
+	s.Equal([]string{"u1 5", "u1 0", "u1 3"}, voice.charges())
+	s.Zero(voice.missingUsage() - before)
+}
+
+func (s *TTSRouterSuite) TestAnEmptyUtteranceOfAnIDWithNothingChargedIsReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "")
+	voice.hears(provider, 0)
+
+	s.Equal([]string{"u1 0"}, voice.charges())
+	s.EqualValues(1, voice.missingUsage()-before)
+}
+
+func (s *TTSRouterSuite) TestAnEmptyWholeSentenceOfAChargedIDIsReportedAsMissingUsage() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	before := voice.missingUsage()
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.say("u1", "")
+	voice.hears(provider, 0)
+
+	s.Equal([]string{"u1 5", "u1 0"}, voice.charges())
+	s.EqualValues(1, voice.missingUsage()-before)
+}
+
+func (s *TTSRouterSuite) TestASentenceWithTextUnderAChargedIDIsNotMarkedAsMeasuredByTheRouter() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	voice.hears(provider, 5)
+	voice.say("u1", "bye")
+	voice.hears(provider, 3)
+
+	rows := voice.billed()
+	s.Require().Len(rows, 2)
+	s.EqualValues(3, rows[1].Characters)
+	s.Empty(rows[1].Attributes)
+}
+
 // The gate stalls while the session reserves the money for "hello" again.
 func (s *TTSRouterSuite) TestSoundIsNotDelayedWhileAnUnpaidTextIsReserved() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
