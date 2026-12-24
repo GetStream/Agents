@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/connections/payload"
@@ -59,7 +58,7 @@ func (c SetConnectionTakeToolEdits) Handle(ctx context.Context, in *payload.SetC
 		return nil, err
 	}
 	// Validate and sessions take only a custom connector's edits, so a built-in connection never uses the setting.
-	if !strings.HasPrefix(connection.ConnectorID, store.CustomPrefix) {
+	if !connection.IsCustom() {
 		refused := field.Invalid(takeToolEditsField,
 			fmt.Sprintf("the built-in connector with ID %q does not take tool edits", quote.Value(connection.ConnectorID)), nil)
 		return nil, apierr.BodyFieldRefused(refused, takeToolEditsField)

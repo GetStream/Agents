@@ -111,10 +111,15 @@ type ConnectorConnection struct {
 	Validation ConnectorConnectionValidation `bun:"embed:validation_"`
 }
 
+// IsCustom reports whether the connection is to a custom connector, one that its app defined.
+func (c *ConnectorConnection) IsCustom() bool {
+	return strings.HasPrefix(c.ConnectorID, CustomPrefix)
+}
+
 // TakesToolEdits reports whether a validate or a session pins this connection's changed tools at the
 // version that the provider lists now. Only a custom connector's connection can.
 func (c *ConnectorConnection) TakesToolEdits() bool {
-	return c.TakeToolEdits && strings.HasPrefix(c.ConnectorID, CustomPrefix)
+	return c.TakeToolEdits && c.IsCustom()
 }
 
 // Validate refuses a connection the table refuses (connector_connections_owner and the
