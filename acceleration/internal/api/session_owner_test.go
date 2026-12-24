@@ -1269,12 +1269,12 @@ func (s *SessionOwnershipSuite) TestTheBackfillStopsWhenItsContextEndsWhileItWai
 	s.False(s.kindRecorded(opened))
 }
 
-// A conversation whose session was deleted is not walked: its channel outlives the session, and
-// no session is left to say whose it was.
+// A conversation whose session was deleted while its channel stayed, as a delete left every
+// channel before it took the session's own, is not walked: no session is left to say whose it was.
 func (s *SessionOwnershipSuite) TestAConversationWhoseSessionWasDeletedIsLeftAsItIs() {
 	alice := s.data.createUser()
 	opened := s.withNoKindRecorded(s.ended(alice), alice.userID)
-	alice.deleteSession(opened.Id)
+	s.Require().NoError(s.store.Sessions.Delete(s.T().Context(), s.customerID(), opened.Id))
 
 	s.Empty(s.backfilled(true))
 

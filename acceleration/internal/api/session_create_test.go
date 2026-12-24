@@ -1269,9 +1269,10 @@ func (s *SessionCreateSuite) TestAForkOfAConversationPastARefusedTurnCarriesItWi
 		s.answerTo(forked.Id, "And order 4472?"))
 }
 
-// TestADeletedSessionsCallStillReadsItsTranscript: deleting a session keeps its conversation
-// in Chat and its call row, so the call's transcript is read without the session's row.
-func (s *SessionCreateSuite) TestADeletedSessionsCallStillReadsItsTranscript() {
+// TestADeletedSessionsCallReadsNothingOnceItsChannelIsDeleted: deleting a session keeps its call
+// row but deletes the conversation the router made for it alone, so the call's transcript reads
+// nothing of what was said.
+func (s *SessionCreateSuite) TestADeletedSessionsCallReadsNothingOnceItsChannelIsDeleted() {
 	opened := s.serverClient.createSession(historySession(false))
 	answered := s.answerTo(opened.Id, "Where is order 3825?")
 	want := []string{"Where is order 3825?", answered}
@@ -1296,7 +1297,7 @@ func (s *SessionCreateSuite) TestADeletedSessionsCallStillReadsItsTranscript() {
 	_, err := s.store.Sessions.Get(s.T().Context(), s.customerID(), opened.Id)
 	s.Require().Error(err, "the session's row is deleted")
 
-	s.Equal(want, transcript())
+	s.Empty(transcript())
 }
 
 // TestADeletedSessionsCallBoundToAConversationStillReadsItsTranscript: a session opened in a
