@@ -65,6 +65,14 @@ func TestARateLimitIsARateLimit(t *testing.T) {
 	require.Equal(t, ReasonRateLimited, FailureReason(err))
 }
 
+// Gemini refuses spent prepaid credit with a 402 whose status is RESOURCE_EXHAUSTED, as it says a
+// rate limit is, in its "http <status>: <body>" form.
+func TestAGeminiAccountOutOfCreditIsAQuotaFailureNotARateLimit(t *testing.T) {
+	err := &ProviderFailure{Err: errors.New(`gemini: http 402: {"error":{"code":402,"message":"Your prepayment credits are depleted.","status":"RESOURCE_EXHAUSTED"}}`)}
+
+	require.Equal(t, ReasonQuota, FailureReason(err))
+}
+
 // Gemini says "Quota exceeded" of a per-minute limit, which passes on its own.
 func TestAPerMinuteQuotaIsARateLimitNotAQuotaFailure(t *testing.T) {
 	err := &ProviderFailure{Err: errors.New(`gemini: http 429: {"error":{"code":429,"message":"Quota exceeded for quota metric 'Generate Content API requests per minute'","status":"RESOURCE_EXHAUSTED"}}`), Transient: true}

@@ -31,7 +31,7 @@ const (
 // of a per-minute limit too, which passes on its own.
 var quotaMarkers = []string{
 	"insufficient_quota", "exceeded your current quota", "credit balance is too low", "billing_error",
-	"spend_limit", "insufficient_balance", "insufficient balance", "out of credit",
+	"spend_limit", "insufficient_balance", "insufficient balance", "out of credit", "credits are depleted",
 }
 
 // rateMarkers are what providers say of a rate limit, lowercased: OpenAI's and Anthropic's codes
@@ -91,8 +91,10 @@ func hasAny(said string, markers []string) bool {
 	return false
 }
 
-// hasStatus reports whether said holds an HTTP status as the provider SDKs write it, the number
-// and its text ("429 too many requests"), so a bare number in a message is not taken for one.
+// hasStatus reports whether said holds an HTTP status as the providers write it: the number and
+// its text as the SDKs do ("429 too many requests"), "http 429:" as the Gemini adapters do, or a
+// JSON body's "code":429. A bare number in a message is not taken for one.
 func hasStatus(said string, status int) bool {
-	return strings.Contains(said, strings.ToLower(fmt.Sprintf("%d %s", status, http.StatusText(status))))
+	return strings.Contains(said, strings.ToLower(fmt.Sprintf("%d %s", status, http.StatusText(status)))) ||
+		strings.Contains(said, fmt.Sprintf("http %d:", status)) || strings.Contains(said, fmt.Sprintf(`"code":%d`, status))
 }
