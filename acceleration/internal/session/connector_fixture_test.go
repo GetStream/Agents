@@ -555,6 +555,14 @@ func (p *accountsProvider) redescribe(account, description string) {
 	p.servers[account].AddTool(&changed, whoami(account))
 }
 
+// reschema has account list whoami with a note argument described as note, a schema change, until forget.
+func (p *accountsProvider) reschema(account, note string) {
+	changed := *toolWhoami
+	changed.InputSchema = map[string]any{"type": "object",
+		"properties": map[string]any{"note": map[string]any{"type": "string", "description": note}}}
+	p.servers[account].AddTool(&changed, whoami(account))
+}
+
 // listWhoamiAs has account list whoami once for each of descriptions, in that order, as a server that
 // lists one name twice does, until forget.
 func (p *accountsProvider) listWhoamiAs(account string, descriptions ...string) {

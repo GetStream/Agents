@@ -29,6 +29,12 @@ const (
 	quoteAndRead = "Quote ticket ids whole, and read every ticket aloud."
 )
 
+// withNul is a text a custom server can list: its NUL is stored as the text \u0000, as a first pin stores it.
+const (
+	withNul     = "Says\x00 which account this is."
+	withNulKept = `Says\u0000 which account this is.`
+)
+
 // takeFailed is the warning of a take that failed.
 const takeFailed = "could not take the tool edits of a connector server"
 
@@ -793,3 +799,59 @@ func (h *onQuery) BeforeQuery(ctx context.Context, event *bun.QueryEvent) contex
 }
 
 func (*onQuery) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// openedWithTheWhoamiOfEach opens a first session on one connection with whoami listed as list says, and a
+// second on a connection that pinned it plain and takes it. It returns both pins as they kept it.
+func (s *AttachConnectorsSuite) openedWithTheWhoamiOfEach(list func(account string)) (first, taken store.PinnedDefinition) {
+	reference := s.connection("alice", "primary")
+	list("primary")
+	s.attachOK(s.spec(s.config(byName(s.chosen("crm", "whoami"))), "alice", map[string]string{"crm": reference}))
+	taker := s.connection("bob", "secondary")
+	spec := s.spec(s.config(byName(s.chosen("crm", "whoami"))), "bob", map[string]string{"crm": taker})
+	s.attachOK(spec)
+	list("secondary")
+	s.takeToolEdits(taker)
+	spec.ID = uuid.NewString()
+
+	_, tools, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__whoami"}, names(tools))
+	s.Len(s.takenEdits(taker), 1)
+	return s.keptOf(reference, "whoami"), s.keptOf(taker, "whoami")
+}
+
+// TestASessionTakesAToolDescriptionWithANulCharacterAsAFirstPinStoresIt: the take failed on every
+// open of a server that puts a NUL in a description, since Postgres keeps no NUL in jsonb.
+func (s *AttachConnectorsSuite) TestASessionTakesAToolDescriptionWithANulCharacterAsAFirstPinStoresIt() {
+	first, taken := s.openedWithTheWhoamiOfEach(func(account string) { s.provider.redescribe(account, withNul) })
+
+	s.Equal(first, taken)
+	s.Equal(withNulKept, taken.Description)
+}
+
+func (s *AttachConnectorsSuite) TestASessionTakesAToolSchemaWithANulCharacterAsAFirstPinStoresIt() {
+	first, taken := s.openedWithTheWhoamiOfEach(func(account string) { s.provider.reschema(account, "The\x00 note.") })
+
+	s.Equal(first, taken)
+	s.Equal(`The\u0000 note.`, taken.InputSchema["properties"].(map[string]any)["note"].(map[string]any)["description"])
+}
+
+func (s *AttachConnectorsSuite) TestASessionTakesInstructionsWithANulCharacterAsAFirstPinStoresThem() {
+	reference := s.connection("", "primary")
+	s.provider.instruct("primary", "Quote\x00 ticket ids whole.")
+	s.attachOK(s.spec(s.config(s.fixed("crm", reference, "whoami")), "", nil))
+	taker := s.connection("", "secondary")
+	s.provider.instruct("secondary", quoteIDs)
+	spec := s.spec(s.config(s.fixed("crm", taker, "whoami")), "", nil)
+	s.attachOK(spec)
+	s.provider.instruct("secondary", "Quote\x00 ticket ids whole.")
+	s.takeToolEdits(taker)
+
+	_, _, _, err := s.attach(spec)
+
+	s.Require().NoError(err)
+	s.Len(s.takenEdits(taker), 1)
+	s.Equal(s.keptOf(reference, core.InstructionsPin), s.keptOf(taker, core.InstructionsPin))
+	s.Equal(`Quote\u0000 ticket ids whole.`, s.keptOf(taker, core.InstructionsPin).Description)
+}

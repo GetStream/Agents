@@ -1,10 +1,13 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
@@ -93,4 +96,17 @@ func TestTakenToolsKeepsTheDefinitionThePinKept(t *testing.T) {
 	taken := TakenTools([]string{"a"}, []core.ToolSpec{{Name: "a", SchemaDigest: "a2"}}, pins)
 
 	require.Equal(t, []ApprovedTool{{Name: "a", SchemaDigest: "a2", PreviousSchemaDigest: "a1", Previous: &kept}}, taken)
+}
+
+// TestAPinMoveWritesADefinitionAsBunWritesJSONB: a NUL becomes the text \u0000, and a description
+// that holds that text already keeps it as it is.
+func TestAPinMoveWritesADefinitionAsBunWritesJSONB(t *testing.T) {
+	for _, description := range []string{"Searches the docs.", "Searches\x00 the docs.", `Searches\u0000 the docs.`,
+		`C:\\docs`, "Quotes \"ids\" whole.", "Trailing \\", "Two\x00\x00 in a row.", "Tab\there.", `\\u0000 after a backslash`} {
+		raw, err := json.Marshal(PinnedDefinition{SchemaDigest: "d1", Description: description})
+		require.NoError(t, err)
+		bun := string(pgdialect.New().AppendJSON(nil, raw))
+
+		require.Equal(t, strings.TrimSuffix(strings.TrimPrefix(bun, "'"), "'"), jsonbText(raw), description)
+	}
 }

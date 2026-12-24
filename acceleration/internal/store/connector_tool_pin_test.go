@@ -765,3 +765,36 @@ func (s *StoreSuite) TestSelectReadsNoDefinition() {
 	s.Equal(map[string]string{"search": digestOf("a"), "fetch": digestOf("a")}, digests)
 	s.Error(pinsErr, "the definition is read by SelectPins")
 }
+
+// TestATakenToolEditWithANulCharacterStoresWhatAFirstPinStores: a custom server chooses its tools' text,
+// and Postgres keeps no NUL in jsonb, so the take writes the text \u0000 as the first pin of the same tool does.
+func (s *StoreSuite) TestATakenToolEditWithANulCharacterStoresWhatAFirstPinStores() {
+	listed := PinnedDefinition{SchemaDigest: digestOf("b"), Description: "Searches\x00 the wiki.",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"description": "The\x00 words."}}}}
+	first := s.consented(s.connection("acme-app", userOwned("alice")))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, first.ID, first.ConnectedAt, map[string]PinnedDefinition{"search": listed})
+	s.Require().NoError(err)
+	taker := s.consented(s.connection("acme-wiki", takingToolEdits))
+	_, err = s.store.ConnectorToolPins.Pin(s.ctx, taker.ID, taker.ConnectedAt,
+		map[string]PinnedDefinition{"search": {SchemaDigest: digestOf("a"), Description: "Searches the docs."}})
+	s.Require().NoError(err)
+	previous, found := s.kept(taker.ID, taker.ConnectedAt, "search")
+	s.Require().True(found)
+
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, taker, core.Correlation{}, []ApprovedTool{
+		{Name: "search", SchemaDigest: listed.SchemaDigest, PreviousSchemaDigest: digestOf("a"),
+			Description: listed.Description, InputSchema: listed.InputSchema, Previous: &previous},
+	})
+
+	s.Require().NoError(err)
+	want, found := s.kept(first.ID, first.ConnectedAt, "search")
+	s.Require().True(found)
+	got, found := s.kept(taker.ID, taker.ConnectedAt, "search")
+	s.Require().True(found)
+	s.Equal(want, got)
+	s.Equal(`Searches\u0000 the wiki.`, got.Description)
+	s.Equal(`The\u0000 words.`, got.InputSchema["properties"].(map[string]any)["query"].(map[string]any)["description"])
+	events, err := s.store.ConnectorAuditEvents.Select(s.ctx, taker.CustomerID, AuditFilter{ConnectionID: taker.ID})
+	s.Require().NoError(err)
+	s.Require().Len(events, 1, "the take recorded its audit row")
+}
