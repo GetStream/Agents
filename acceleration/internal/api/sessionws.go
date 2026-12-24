@@ -1377,9 +1377,10 @@ func socketFailure(err error) APIError {
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrScreenImages.Error()}
 	case errors.Is(err, policy.ErrPromptInjection):
 		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection, Message: policy.ErrPromptInjection.Error()}
-	case session.VendorFailed(err):
-		// The kind of failure in fixed words (llm.FailureReasonText), such as an account out of
-		// quota, so the caller can tell it from a fault of its own; never the provider's words.
+	case session.VendorFailed(err), session.ProviderFailed(err):
+		// The kind of failure in fixed words (llm.FailureReasonText), such as the app's own
+		// account out of quota, so the caller can tell it from a fault of its own; never the
+		// provider's words, and never the state of the deployment's own account.
 		failure = APIError{Type: ErrorTypeUnavailable, Code: codeModelFailed, Message: somethingWentWrong}
 		if session.ProviderFailed(err) {
 			failure.Message = cmp.Or(llm.FailureReasonText(llm.FailureReason(err)), somethingWentWrong)
@@ -1392,7 +1393,8 @@ func socketFailure(err error) APIError {
 }
 
 // errorFrame returns the error frame of failure. The frame has the message, the code, the type
-// and the doc_url of failure. An HTTP answer to the same failure has the same fields.
+// and the doc_url of failure. An HTTP answer to the same failure has the same code, type and
+// doc_url; the message of a failed model can say more on the socket (socketFailure).
 // fields adds the fields of the socket.
 func errorFrame(failure APIError, fields frame) frame {
 	failed := frame{"type": "error", "error": failure.Message, "code": failure.Code, "error_type": failure.Type, "doc_url": failure.DocURL()}

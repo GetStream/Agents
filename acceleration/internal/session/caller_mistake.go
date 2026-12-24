@@ -123,9 +123,11 @@ func VendorFailed(err error) bool {
 
 // ProviderFailed reports whether err is what a model or speech provider answered, as
 // VendorFailed does without a deadline alone: one that passed while the router waited for
-// something else, such as Stream Chat, says nothing about a provider.
+// something else, such as Stream Chat, says nothing about a provider. A model request the
+// provider refused with an HTTP status before its stream began (llm.CallFailure) is one too.
 func ProviderFailed(err error) bool {
 	_, vendor := errors.AsType[*llm.ProviderFailure](err)
 	_, speech := errors.AsType[*providerfailure.Error](err)
-	return vendor || speech || errors.Is(err, routing.ErrVendorsFailed)
+	call, called := errors.AsType[*llm.CallFailure](err)
+	return vendor || speech || called && call.Status != 0 || errors.Is(err, routing.ErrVendorsFailed)
 }

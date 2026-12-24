@@ -289,8 +289,8 @@ func refusalHint(refused sandbox.Refusal) string {
 // the message of an error that carries the HTTP status a caller is answered with (the API's
 // refusals, which the socket frame shows too), the code of a refusal about money, the error's
 // own words when it is a refusal the caller can correct, the prompt injection screen's fixed
-// words for a turn it refused, a model provider's own words for its failure, and otherwise only
-// that something went wrong.
+// words for a turn it refused, a model provider's own words for a failure on the customer's own
+// account, and otherwise only that something went wrong.
 // The agent and the session log err itself where it happened.
 func failureText(err error) string {
 	if errors.Is(err, policy.ErrScreenUnchecked) {
@@ -315,9 +315,10 @@ func failureText(err error) string {
 		return err.Error()
 	case errors.Is(err, policy.ErrPromptInjection):
 		return policy.ErrPromptInjection.Error()
-	case ProviderFailed(err):
-		// The provider's own words, redacted as every row's are (SafeLogText), as the row of the
-		// request that failed keeps them: the customer reads here why its model failed.
+	case ProviderFailed(err) && llm.OnCustomerAccount(err):
+		// The provider's own words about the customer's own account, redacted as every row's are
+		// (SafeLogText): the customer reads here why its model failed. What a provider said of
+		// the deployment's own account is not theirs to read.
 		return err.Error()
 	}
 	return "something went wrong"

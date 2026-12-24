@@ -582,7 +582,7 @@ func named(ctx context.Context, err error) error {
 	case anthropic.ErrorTypeOverloadedError, anthropic.ErrorTypeTimeoutError, anthropic.ErrorTypeAPIError:
 		transient = true
 	}
-	return &llm.ProviderFailure{Err: err, Transient: transient}
+	return &llm.ProviderFailure{Err: err, Transient: transient, Status: refused.StatusCode, Code: string(refused.Type())}
 }
 
 // incomplete translates a stop reason into why a response stopped early, returning empty

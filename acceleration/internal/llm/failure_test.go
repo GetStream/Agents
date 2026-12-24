@@ -5,120 +5,113 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/openai/openai-go/v3"
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// openAIRefusal is the error openai-go returns for a request the API answered with status and
-// body, as an adapter hands it back from Create.
-func openAIRefusal(t *testing.T, status int, body string) error {
-	refused := &openai.Error{}
-	require.NoError(t, refused.UnmarshalJSON([]byte(body)))
-	refused.StatusCode = status
-	refused.Request = httptest.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", nil)
-	refused.Response = &http.Response{StatusCode: status}
-	return stack.Wrap(refused)
+// onCustomer is a request the provider failed with status and code on the customer's own key.
+func onCustomer(status int, code, said string) error {
+	return stack.Wrap(&CallFailure{Err: errors.New(said), Status: status, Code: code, CustomerAccount: true})
 }
 
-// anthropicRefusal is the error anthropic-sdk-go returns for a request the API answered with
-// status and body.
-func anthropicRefusal(t *testing.T, status int, body string) error {
-	refused := &anthropic.Error{}
-	require.NoError(t, refused.UnmarshalJSON([]byte(body)))
-	refused.StatusCode = status
-	refused.Request = httptest.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
-	refused.Response = &http.Response{StatusCode: status}
-	return stack.Wrap(refused)
+// onDeployment is the same request on the deployment's own key.
+func onDeployment(status int, code, said string) error {
+	return stack.Wrap(&CallFailure{Err: errors.New(said), Status: status, Code: code})
 }
 
-func TestAnOpenAIAccountOutOfQuotaIsAQuotaFailureNotARateLimit(t *testing.T) {
-	err := openAIRefusal(t, http.StatusTooManyRequests, `{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","code":"insufficient_quota"}`)
-
-	require.Equal(t, ReasonQuota, FailureReason(err))
+func TestAnAccountOutOfQuotaIsNamedOnTheCustomersOwnKey(t *testing.T) {
+	require.Equal(t, ReasonQuota, FailureReason(onCustomer(http.StatusTooManyRequests, "insufficient_quota", "You exceeded your current quota")),
+		"OpenAI's code, not a rate limit")
+	require.Equal(t, ReasonQuota, FailureReason(onCustomer(http.StatusBadRequest, CreditTooLow, "Your credit balance is too low")))
+	require.Equal(t, ReasonQuota, FailureReason(onCustomer(http.StatusPaymentRequired, "", "payment required")))
+	require.Equal(t, ReasonQuota, FailureReason(onCustomer(http.StatusPaymentRequired, "", `{"status":"RESOURCE_EXHAUSTED"}`)))
 }
 
-func TestAnOpenAIQuotaFailureInTheStreamIsAQuotaFailure(t *testing.T) {
-	err := &ProviderFailure{Err: errors.New("openai: insufficient_quota: You exceeded your current quota")}
-
-	require.Equal(t, ReasonQuota, FailureReason(fmt.Errorf("reply: %w", err)))
+func TestARefusedKeyIsNamedOnTheCustomersOwnKey(t *testing.T) {
+	require.Equal(t, ReasonKeyRefused, FailureReason(onCustomer(http.StatusUnauthorized, "", "invalid key")))
+	require.Equal(t, ReasonKeyRefused, FailureReason(onCustomer(http.StatusForbidden, "authentication_error", "invalid x-api-key")))
 }
 
-func TestAnAnthropicCreditBalanceTooLowIsAQuotaFailure(t *testing.T) {
-	err := anthropicRefusal(t, http.StatusBadRequest, `{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}`)
-
-	require.Equal(t, ReasonQuota, FailureReason(err))
+// The deployment's own account and key are none of the caller's business, and not theirs to fix.
+func TestTheDeploymentsQuotaAndKeyAreNeverNamed(t *testing.T) {
+	require.Empty(t, FailureReason(onDeployment(http.StatusTooManyRequests, "insufficient_quota", "You exceeded your current quota")))
+	require.Empty(t, FailureReason(onDeployment(http.StatusPaymentRequired, "", "payment required")))
+	require.Empty(t, FailureReason(onDeployment(http.StatusUnauthorized, "", "invalid key")))
+	require.Empty(t, FailureReason(&ProviderFailure{Err: errors.New("openai: insufficient_quota"), Code: "insufficient_quota"}),
+		"a failure in the stream says nothing of whose key it was")
 }
 
-func TestAPaymentRequiredIsAQuotaFailure(t *testing.T) {
-	require.Equal(t, ReasonQuota, FailureReason(openAIRefusal(t, http.StatusPaymentRequired, `{"message":"payment required"}`)))
+// A 403 is not always the key: a region or a model the account may not use answers it too.
+func TestAForbiddenWithNoKeyCodeIsNoKeyFailure(t *testing.T) {
+	require.Empty(t, FailureReason(onCustomer(http.StatusForbidden, "permission_error", "model not available in your region")))
 }
 
-func TestARateLimitIsARateLimit(t *testing.T) {
-	err := openAIRefusal(t, http.StatusTooManyRequests, `{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}`)
-
-	require.Equal(t, ReasonRateLimited, FailureReason(err))
+// Gemini's per-minute limit says "You exceeded your current quota" too, with no quota code.
+func TestAGeminiPerMinuteLimitIsARateLimit(t *testing.T) {
+	said := `gemini: http 429: {"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}`
+	require.Equal(t, ReasonRateLimited, FailureReason(onCustomer(http.StatusTooManyRequests, "", said)))
+	require.Equal(t, ReasonRateLimited, FailureReason(&ProviderFailure{Err: errors.New(said), Transient: true, Status: http.StatusTooManyRequests}))
 }
 
-// Gemini refuses spent prepaid credit with a 402 whose status is RESOURCE_EXHAUSTED, as it says a
-// rate limit is, in its "http <status>: <body>" form.
-func TestAGeminiAccountOutOfCreditIsAQuotaFailureNotARateLimit(t *testing.T) {
-	err := &ProviderFailure{Err: errors.New(`gemini: http 402: {"error":{"code":402,"message":"Your prepayment credits are depleted.","status":"RESOURCE_EXHAUSTED"}}`)}
-
-	require.Equal(t, ReasonQuota, FailureReason(err))
-}
-
-// The Gemini speech adapters end a refused dial with its status in brackets.
-func TestAGeminiDialRefusedForCreditIsAQuotaFailure(t *testing.T) {
-	err := &ProviderFailure{Err: errors.New("gemini: dial: websocket: bad handshake (http 402)")}
-
-	require.Equal(t, ReasonQuota, FailureReason(err))
-}
-
-// A provider's own code that begins with a status's digits is no status.
-func TestALongerCodeInABodyIsNoStatus(t *testing.T) {
-	require.Empty(t, FailureReason(errors.New(`provider: {"error":{"code":5001,"message":"unknown model"}}`)))
-	require.Equal(t, ReasonUnavailable, FailureReason(errors.New(`provider: {"error":{"code":500,"message":"internal"}}`)))
-}
-
-// Gemini says "Quota exceeded" of a per-minute limit, which passes on its own.
-func TestAPerMinuteQuotaIsARateLimitNotAQuotaFailure(t *testing.T) {
-	err := &ProviderFailure{Err: errors.New(`gemini: http 429: {"error":{"code":429,"message":"Quota exceeded for quota metric 'Generate Content API requests per minute'","status":"RESOURCE_EXHAUSTED"}}`), Transient: true}
-
-	require.Equal(t, ReasonRateLimited, FailureReason(err))
-}
-
-func TestARefusedKeyIsAKeyFailure(t *testing.T) {
-	require.Equal(t, ReasonKeyRefused, FailureReason(openAIRefusal(t, http.StatusUnauthorized,
-		`{"message":"Incorrect API key provided.","type":"invalid_request_error","code":"invalid_api_key"}`)))
-	require.Equal(t, ReasonKeyRefused, FailureReason(anthropicRefusal(t, http.StatusUnauthorized,
-		`{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`)))
+func TestARateLimitIsARateLimitOnAnyKey(t *testing.T) {
+	require.Equal(t, ReasonRateLimited, FailureReason(onDeployment(http.StatusTooManyRequests, "rate_limit_exceeded", "slow down")))
+	require.Equal(t, ReasonRateLimited, FailureReason(&ProviderFailure{Err: errors.New("openai: rate_limit_exceeded"), Code: "rate_limit_exceeded", Transient: true}))
 }
 
 func TestAnOverloadedProviderIsUnavailable(t *testing.T) {
-	require.Equal(t, ReasonUnavailable, FailureReason(anthropicRefusal(t, 529,
-		`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)))
-	require.Equal(t, ReasonUnavailable, FailureReason(openAIRefusal(t, http.StatusServiceUnavailable, `{"message":"busy"}`)))
+	require.Equal(t, ReasonUnavailable, FailureReason(onDeployment(529, "overloaded_error", "Overloaded")))
+	require.Equal(t, ReasonUnavailable, FailureReason(onDeployment(http.StatusServiceUnavailable, "", "busy")))
 	require.Equal(t, ReasonUnavailable, FailureReason(&ProviderFailure{Err: errors.New("server_error"), Transient: true}))
 }
 
 func TestAProviderThatDidNotAnswerInTimeTimedOut(t *testing.T) {
 	require.Equal(t, ReasonTimeout, FailureReason(fmt.Errorf("provider request timed out: %w", context.DeadlineExceeded)))
+	require.Equal(t, ReasonTimeout, FailureReason(onDeployment(http.StatusGatewayTimeout, "", "gateway timeout")))
 }
 
-// A bad request, a cancel or a failure nothing names says no reason, so the caller is told only
-// that something went wrong.
+// What the request sent can come back in a refusal's text, so the text never names a kind: only
+// the status and code the provider answered with do.
+func TestTheWordsOfABadRequestNameNoKind(t *testing.T) {
+	for _, said := range []string{
+		"Invalid schema for function 'get_rate_limit'",
+		"Invalid schema for function 'set_spend_limit': insufficient_quota is not a type",
+		`{"error":{"message":"Unknown parameter: 'invalid_api_key'","code":"unknown_parameter"}}`,
+	} {
+		require.Empty(t, FailureReason(onCustomer(http.StatusBadRequest, "invalid_request_error", said)), said)
+		require.Empty(t, FailureReason(&ProviderFailure{Err: errors.New(said)}), said)
+	}
+	require.Empty(t, FailureReason(onCustomer(http.StatusBadRequest, "invalid_api_key", "echoed")), "a key code on a 400")
+	require.Empty(t, FailureReason(onCustomer(http.StatusNotFound, "", "no such model")))
+	require.Empty(t, FailureReason(onCustomer(http.StatusUnprocessableEntity, "", "unprocessable")))
+}
+
 func TestAFailureNothingNamesHasNoReason(t *testing.T) {
-	require.Empty(t, FailureReason(openAIRefusal(t, http.StatusBadRequest, `{"message":"Invalid value for 'input'."}`)))
 	require.Empty(t, FailureReason(errors.New("the provider is down")))
 	require.Empty(t, FailureReason(context.Canceled))
 	require.Empty(t, FailureReason(nil))
-	require.Empty(t, FailureReason(errors.New("the user asked about error 429 in their app")), "a bare number is no status")
+}
+
+// One model's spent account does not speak for another's outage: models that failed in
+// different ways are unavailable if any of them may pass.
+func TestModelsThatFailedDifferentlyAreUnavailable(t *testing.T) {
+	joined := errors.Join(onCustomer(http.StatusPaymentRequired, "", "payment required"), onDeployment(http.StatusServiceUnavailable, "", "busy"))
+	require.Equal(t, ReasonUnavailable, FailureReason(fmt.Errorf("every candidate failed: %w", joined)))
+
+	refused := errors.Join(onCustomer(http.StatusPaymentRequired, "", "payment required"), onCustomer(http.StatusBadRequest, "", "bad"))
+	require.Empty(t, FailureReason(refused))
+
+	spent := errors.Join(onCustomer(http.StatusPaymentRequired, "", "a"), onCustomer(http.StatusTooManyRequests, "insufficient_quota", "b"))
+	require.Equal(t, ReasonQuota, FailureReason(spent))
+}
+
+func TestOnCustomerAccountNeedsEveryRequestOnTheirAccount(t *testing.T) {
+	require.True(t, OnCustomerAccount(onCustomer(http.StatusPaymentRequired, "", "a")))
+	require.False(t, OnCustomerAccount(onDeployment(http.StatusPaymentRequired, "", "a")))
+	require.False(t, OnCustomerAccount(errors.Join(onCustomer(402, "", "a"), onDeployment(503, "", "b"))))
+	require.False(t, OnCustomerAccount(&ProviderFailure{Err: errors.New("in the stream")}))
 }
 
 func TestEveryReasonHasWordsAndNoneSaysNothing(t *testing.T) {

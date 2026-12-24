@@ -716,14 +716,18 @@ func (s *Service) answer(parent context.Context, account store.ChannelAccount, l
 	}()
 	// The provider's own message id is the command id, so the durable conversation refuses a
 	// repeat for the same reason the delivery table does.
-	if _, _, err := created.RespondCommand(ctx, message.ID, message.Text, "", nil, options.LLM{}); err != nil {
+	_, ran, err := created.RespondCommand(ctx, message.ID, message.Text, "", nil, options.LLM{})
+	if err != nil {
 		logger.Error("the agent could not take a channel message", "session", created.ID(), "error", err)
 	}
 	<-sending
 	// A turn that failed before it wrote anything back is told to the person, rather than left
 	// unanswered. One that wrote back part of its answer, such as its words before a tool ran,
-	// is not: the person has a reply.
-	if state, _, _ := created.FollowUpReply(message.ID); !sent && conversation.NoticeOwed(state, created.FollowUpFailure(message.ID)) {
+	// is not: the person has a reply. Only the delivery that ran the turn tells them (ran is the
+	// response it recorded): a delivery of the same message again is answered with the first
+	// one's receipt, and reads back a failure without what it failed on.
+	if state, _, _ := created.FollowUpReply(message.ID); err == nil && ran != "" && !sent &&
+		conversation.NoticeOwed(state, created.FollowUpFailure(message.ID)) {
 		s.noticeFailedTurn(ctx, line, provider, message, answering(account.CustomerID, identity.UserID))
 	}
 }
