@@ -294,6 +294,9 @@ type utterance struct {
 	// dropped closes when an Interrupt takes the utterance in transit, so it is never sent.
 	// Closed under TTS.mu, by the Interrupt that clears TTS.transit.
 	dropped chan struct{}
+	// closedOut says Close took the utterance in transit and settled it, so its Synthesize
+	// does not. Guarded by TTS.mu.
+	closedOut bool
 }
 
 func newUtterance(id string) *utterance {
@@ -630,7 +633,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	}
 
 	err = t.speak(current, text)
-	t.untransit(current)
+	closedOut := t.untransit(current)
 	if errors.Is(err, errReopen) {
 		t.emitter.Send(tts.Error{
 			Provider:    ProviderName,
@@ -646,6 +649,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			// Nothing was announced and nothing is owed, but a reader that took the
 			// utterance must not wait for an announcement that never comes.
 			current.announce()
+			return err
+		}
+		if closedOut {
 			return err
 		}
 		// The deltas before announced the utterance, so it is owed its completion.
@@ -764,13 +770,15 @@ func (t *TTS) admit(text string) error {
 	return nil
 }
 
-// untransit takes an utterance out of transit when it leaves without being queued.
-func (t *TTS) untransit(current *utterance) {
+// untransit takes an utterance out of transit when it leaves without being queued, and
+// reports whether Close took and settled it first.
+func (t *TTS) untransit(current *utterance) bool {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.transit == current {
 		t.transit = nil
 	}
-	t.mu.Unlock()
+	return current.closedOut
 }
 
 // closed reports whether Close has run.
@@ -1114,7 +1122,17 @@ func (t *TTS) Close() error {
 	// Whatever the server never finished is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
 	deadline := time.Now().Add(sendWait)
-	for _, current := range t.remaining() {
+	t.mu.Lock()
+	unsettled := t.takeRemaining()
+	// A Final still waiting for a socket is settled here too: its Synthesize returns only
+	// once the dial Close aborted gives up, and the events end before then.
+	if t.transit != nil {
+		t.transit.closedOut = true
+		unsettled = append(unsettled, t.transit)
+		t.transit = nil
+	}
+	t.mu.Unlock()
+	for _, current := range unsettled {
 		if !current.waitAnnouncedWithin(time.Until(deadline)) {
 			t.logger.Debug("skipped unannounced utterance on close", "synthesis_id", current.tracker.ID)
 			continue
@@ -1384,14 +1402,7 @@ func (t *TTS) sendOn(target *connection, messages ...clientMessage) error {
 	return nil
 }
 
-// remaining takes every utterance not yet settled, under the lock.
-func (t *TTS) remaining() []*utterance {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.takeRemaining()
-}
-
-// takeRemaining is remaining for a caller that already holds the lock.
+// takeRemaining takes every utterance queued or gathering. The caller holds mu.
 func (t *TTS) takeRemaining() []*utterance {
 	abandoned := make([]*utterance, 0, len(t.queue)+len(t.gathering))
 	abandoned = append(abandoned, t.queue...)

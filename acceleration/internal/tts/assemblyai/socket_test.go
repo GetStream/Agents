@@ -1138,3 +1138,33 @@ func (s *AssemblyAISocketSuite) TestCloseDuringAReopenEndsTheDialAndTheFinal() {
 		s.False(failed, "a reopen cut short by Close is not a provider failure: %#v", event)
 	}
 }
+
+func (s *AssemblyAISocketSuite) TestCloseDuringAReopenSettlesAnAnnouncedUtteranceBeforeItDisconnects() {
+	fake := newFakeTTS(s)
+	fake.greeting = stallingAfterFirst()
+	provider, first := s.started(fake, Options{HandshakeTimeout: 5 * time.Second})
+	s.endRoutinely(provider, first)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Half a "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	spoken := make(chan error, 1)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u1", Text: "sentence.", Final: true}) }()
+	s.accepted(fake)
+
+	s.Require().NoError(provider.Close())
+	var events []tts.Event
+	for event := range provider.Events() {
+		events = append(events, event)
+	}
+	s.Require().Len(events, 2, "%#v", events)
+	complete := events[0].(tts.SynthesisComplete)
+	s.Equal("u1", complete.SynthesisID)
+	s.True(complete.Interrupted)
+	s.IsType(tts.Disconnected{}, events[1])
+	select {
+	case err := <-spoken:
+		s.Error(err)
+	case <-time.After(time.Second):
+		s.FailNow("the Final never returned")
+	}
+}
