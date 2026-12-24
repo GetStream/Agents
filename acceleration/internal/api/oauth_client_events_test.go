@@ -166,12 +166,6 @@ func (s *OAuthClientEventsSuite) TestAnEventsIDNoRecordHasIsRefusedAsUnsigned() 
 	s.refusedAsUnsigned("slack_bot/" + rand.Text())
 }
 
-func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedAsUnsigned() {
-	record := s.withEventsID("whatsapp", metaAppID(), s.secret())
-
-	s.refusedAsUnsigned("slack_bot/" + record.EventsID)
-}
-
 // The event is signed with the record's own secret in the shape the URL's connector checks, so
 // only the record's connector decides the answer.
 func (s *OAuthClientEventsSuite) TestAnEventsIDOfAnotherConnectorIsRefusedEvenWhenItsOwnSecretSignedTheEvent() {
