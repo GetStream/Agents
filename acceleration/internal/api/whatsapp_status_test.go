@@ -387,6 +387,27 @@ func (s *WhatsAppChannelSuite) TestALongMessageWhoseLaterPartIsRefusedIsNotMarke
 	s.Empty(s.notices(thread.ChannelID))
 }
 
+// A long staff message whose second part failed for now, retried after the person's STOP, is
+// refused before its claim on the first part, which went out on the first try. It is not marked
+// not delivered. Catches a retry that looks only at the parts it sent itself.
+func (s *WhatsAppChannelSuite) TestARetryRefusedAfterTheFirstPartWentOutIsNotMarkedUndelivered() {
+	thread, _ := s.staffThread()
+	text := strings.Repeat("a", 4096) + " and the rest"
+	id := s.staffWritten(thread, text)
+	s.meta.mu.Lock()
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+	s.meta.textRefusalOf = "and the rest"
+	s.meta.mu.Unlock()
+	s.Require().Error(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text})), "the second part failed for now")
+	s.Len(s.meta.sent(), 2, "the person's answer and the first part")
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, thread.ThreadKey, "STOP")))
+	s.settled()
+
+	_ = s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: text}))
+
+	s.Nil(s.bridgeDelivery(thread, id))
+}
+
 // A staff message whose first send failed and whose resend went out is on WhatsApp, so its edit
 // is noticed. Catches the change notice looking at the failed first send alone.
 func (s *WhatsAppChannelSuite) TestAnEditOfAResentMessageIsNoticed() {
