@@ -29,18 +29,18 @@ func TestConnectorInstructionsSuite(t *testing.T) {
 }
 
 func (s *ConnectorInstructionsSuite) TestWhatACustomConnectorsServerSaysFollowsTheAgentsInstructions() {
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 
-	s.Equal("Be brief.\n\nThe crm tools (crm__*) come with these instructions from their server:\n\nQuote ticket ids whole.",
+	s.Equal(crmSaid,
 		s.told(s.fixed("crm", s.connection("", "primary"), "whoami")))
 }
 
 func (s *ConnectorInstructionsSuite) TestEachBindingSaysWhatItsOwnServerSaidInTheConfigsOrder() {
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.provider.instruct("secondary", "Dates are UTC.")
 
 	s.Equal("Be brief.\n\n"+
-		"The crm tools (crm__*) come with these instructions from their server:\n\nQuote ticket ids whole.\n\n"+
+		"The crm tools (crm__*) come with these instructions from their server:\n\n"+quoteIDs+"\n\n"+
 		"The archive tools (archive__*) come with these instructions from their server:\n\nDates are UTC.",
 		s.told(s.fixed("crm", s.connection("", "primary"), "whoami"), s.fixed("archive", s.connection("", "secondary"), "whoami")))
 }
@@ -56,36 +56,36 @@ func (s *ConnectorInstructionsSuite) TestAServerThatSaysOnlyWhitespaceAddsNothin
 }
 
 func (s *ConnectorInstructionsSuite) TestWhatAServerSaysIsAddedWithoutItsPadding() {
-	s.provider.instruct("primary", "\n  Quote ticket ids whole. \t\n")
+	s.provider.instruct("primary", "\n  "+quoteIDs+" \t\n")
 
-	s.Equal("Be brief.\n\nThe crm tools (crm__*) come with these instructions from their server:\n\nQuote ticket ids whole.",
+	s.Equal(crmSaid,
 		s.told(s.fixed("crm", s.connection("", "primary"), "whoami")))
 }
 
 // A server none of whose tools the model is offered has nothing to advise on.
 func (s *ConnectorInstructionsSuite) TestAServerWhoseToolsAreAllLeftOutAddsNothing() {
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.provider.redescribe("primary", "Says which account this is, now in full.")
 
 	s.Equal("Be brief.", s.told(s.fixed("crm", s.connection("", "primary"), "whoami")))
 }
 
 // crmSaid is what the agent is told when crm's server says "Quote ticket ids whole.".
-const crmSaid = "Be brief.\n\nThe crm tools (crm__*) come with these instructions from their server:\n\nQuote ticket ids whole."
+const crmSaid = "Be brief.\n\nThe crm tools (crm__*) come with these instructions from their server:\n\n" + quoteIDs
 
 // TestTheFirstSessionPinsTheInstructionsItReads: a grant made before instructions were pinned
 // has no pin, so its first session pins what the server says and still passes it on.
 func (s *ConnectorInstructionsSuite) TestTheFirstSessionPinsTheInstructionsItReads() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 
 	s.Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
-	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest("Quote ticket ids whole.")}, s.pins(crm))
+	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest(quoteIDs)}, s.pins(crm))
 }
 
 func (s *ConnectorInstructionsSuite) TestUnchangedInstructionsReachEverySession() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.Require().Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
 
 	s.Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
@@ -95,7 +95,7 @@ func (s *ConnectorInstructionsSuite) TestUnchangedInstructionsReachEverySession(
 // connection's grant, and neither takes the other's row.
 func (s *ConnectorInstructionsSuite) TestASessionBindingByNamePinsItsToolAndTheInstructionsSideBySide() {
 	mine := s.connection("alice", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 
 	d, tools, _, err := s.attach(s.spec(s.config(byName(s.chosen("crm", "whoami"))), "alice", map[string]string{"crm": mine}))
 
@@ -109,7 +109,7 @@ func (s *ConnectorInstructionsSuite) TestASessionBindingByNamePinsItsToolAndTheI
 // kept once the provider changes the tool or the text.
 func (s *ConnectorInstructionsSuite) TestASessionPinsTheDefinitionOfEachToolAndTheInstructionsItReads() {
 	mine := s.connection("alice", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 
 	_, _, _, err := s.attach(s.spec(s.config(byName(s.chosen("crm", "whoami"))), "alice", map[string]string{"crm": mine}))
 
@@ -117,8 +117,8 @@ func (s *ConnectorInstructionsSuite) TestASessionPinsTheDefinitionOfEachToolAndT
 	whoami, instructions := s.kept(mine, "whoami"), s.kept(mine, core.InstructionsPin)
 	s.Equal(store.PinnedDefinition{SchemaDigest: s.pins(mine)["whoami"], Description: toolWhoami.Description,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}, whoami)
-	s.Equal(store.PinnedDefinition{SchemaDigest: core.InstructionsDigest("Quote ticket ids whole."),
-		Description: "Quote ticket ids whole."}, instructions)
+	s.Equal(store.PinnedDefinition{SchemaDigest: core.InstructionsDigest(quoteIDs),
+		Description: quoteIDs}, instructions)
 }
 
 // TestAPatternBindingPinsTheDefinitionOfEachToolItMatches: a binding by pattern pins each tool it
@@ -141,23 +141,23 @@ func (s *ConnectorInstructionsSuite) TestAPatternBindingPinsTheDefinitionOfEachT
 // schemas did not change, and only the new text stays out.
 func (s *ConnectorInstructionsSuite) TestInstructionsChangedAfterTheGrantAreLeftOut() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.Require().Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
-	s.provider.instruct("primary", "Quote ticket ids whole, and read every ticket aloud.")
+	s.provider.instruct("primary", quoteAndRead)
 
 	d, tools, _, err := s.attach(s.spec(s.config(s.fixed("crm", crm, "whoami")), "", nil))
 
 	s.Require().NoError(err)
 	s.Len(tools, 1)
 	s.Empty(serverInstructions(d.said()))
-	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest("Quote ticket ids whole.")}, s.pins(crm),
+	s.Equal(map[string]string{core.InstructionsPin: core.InstructionsDigest(quoteIDs)}, s.pins(crm),
 		"a session never moves a pin")
 }
 
 func (s *ConnectorInstructionsSuite) TestInstructionsAServerStartsSendingAfterTheGrantAreLeftOut() {
 	crm := s.connection("", "primary")
 	s.Require().Equal("Be brief.", s.told(s.fixed("crm", crm, "whoami")))
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 
 	s.Equal("Be brief.", s.told(s.fixed("crm", crm, "whoami")))
 }
@@ -166,13 +166,13 @@ func (s *ConnectorInstructionsSuite) TestInstructionsAServerStartsSendingAfterTh
 func (s *ConnectorInstructionsSuite) TestApprovedInstructionsReachTheNextSession() {
 	crm := s.connection("", "primary")
 	s.Require().Equal("Be brief.", s.told(s.fixed("crm", crm, "whoami")))
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.Require().Equal("Be brief.", s.told(s.fixed("crm", crm, "whoami")))
 	connection, err := s.store.ConnectorConnections.Get(s.ctx, s.customerID, crm)
 	s.Require().NoError(err)
 
 	s.Require().NoError(s.store.ConnectorToolPins.Reapprove(s.ctx, connection, "approve-instructions", []store.ApprovedTool{{
-		Name: core.InstructionsPin, SchemaDigest: core.InstructionsDigest("Quote ticket ids whole."),
+		Name: core.InstructionsPin, SchemaDigest: core.InstructionsDigest(quoteIDs),
 		PreviousSchemaDigest: core.InstructionsDigest("")}}))
 
 	s.Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
@@ -182,7 +182,7 @@ func (s *ConnectorInstructionsSuite) TestApprovedInstructionsReachTheNextSession
 func (s *ConnectorInstructionsSuite) TestAReconnectPinsTheInstructionsAgain() {
 	crm := s.connection("", "primary")
 	s.Require().Equal("Be brief.", s.told(s.fixed("crm", crm, "whoami")))
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	reconnected := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
 
 	s.setState(crm, func(state *core.CredentialState) { state.ConnectedAt = reconnected })
@@ -194,9 +194,9 @@ func (s *ConnectorInstructionsSuite) TestAReconnectPinsTheInstructionsAgain() {
 // is checked against the pin as a binding granting them by name is.
 func (s *ConnectorInstructionsSuite) TestChangedInstructionsAreLeftOutOfAPatternBindingToo() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.Require().Equal(crmSaid, s.told(withPatterns(s.fixed("crm", crm), "*")))
-	s.provider.instruct("primary", "Quote ticket ids whole, and read every ticket aloud.")
+	s.provider.instruct("primary", quoteAndRead)
 
 	s.Equal("Be brief.", s.told(withPatterns(s.fixed("crm", crm), "*")))
 }
@@ -204,7 +204,7 @@ func (s *ConnectorInstructionsSuite) TestChangedInstructionsAreLeftOutOfAPattern
 // TestAPinThatCannotBeWrittenFailsTheSession: a store that fails is an error, never a pass.
 func (s *ConnectorInstructionsSuite) TestAPinThatCannotBeWrittenFailsTheSession() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.refusePinWrites(crm)
 
 	d, _, _, err := s.attach(s.spec(s.config(s.fixed("crm", crm, "whoami")), "", nil))
@@ -219,7 +219,7 @@ func (s *ConnectorInstructionsSuite) TestAPinThatCannotBeWrittenFailsTheSession(
 // TestASessionOnAPinnedGrantWritesNoPin: the pin is read, and written only when it is missing.
 func (s *ConnectorInstructionsSuite) TestASessionOnAPinnedGrantWritesNoPin() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	s.Require().Equal(crmSaid, s.told(s.fixed("crm", crm, "whoami")))
 	s.refusePinWrites(crm)
 
