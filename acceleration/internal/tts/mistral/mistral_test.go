@@ -205,8 +205,29 @@ func (s *MistralSuite) TestAnErrorEventEndsTheUtterance() {
 	interrupted := provider.stream(tts.NewSynthesis("u1"), strings.NewReader(body))
 
 	s.True(interrupted)
-	failure := s.drain(provider)[1].(tts.Error)
+	events := s.drain(provider)
+	s.Require().Len(events, 2)
+	failure, ok := events[1].(tts.Error)
+	s.Require().True(ok)
 	s.ErrorContains(failure.Err, "overloaded")
+}
+
+// Mistral documents two events, and a preview may add one: an event that is neither audio,
+// the end nor an error is skipped rather than failing every utterance.
+func (s *MistralSuite) TestAnUnknownEventIsSkipped() {
+	provider := s.newTTS(Options{})
+	body := "data: {\"type\":\"speech.audio.usage\"}\n\n" + sse(false, float32Bytes(0.5)) + sse(true)
+
+	interrupted := provider.stream(tts.NewSynthesis("u1"), strings.NewReader(body))
+
+	s.False(interrupted)
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	s.IsType(tts.AudioChunk{}, events[0])
+}
+
+func (s *MistralSuite) TestANaNSampleIsSilence() {
+	s.Equal([]int16{0, 16384}, fromFloat32(float32Bytes(float32(math.NaN()), 0.5)).Samples)
 }
 
 func (s *MistralSuite) TestAnAbortedTransferIsAnErrorAndCutsTheUtteranceShort() {

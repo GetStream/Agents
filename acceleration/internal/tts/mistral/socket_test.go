@@ -37,6 +37,8 @@ type fakeMistral struct {
 	body   string
 	// pause is held between writes, so a test can interrupt mid-response.
 	pause time.Duration
+	// stall is held before the answer's headers.
+	stall time.Duration
 }
 
 func newFakeMistral() *fakeMistral {
@@ -58,8 +60,16 @@ func newFakeMistral() *fakeMistral {
 		fake.headers = append(fake.headers, r.Header.Clone())
 		fake.paths = append(fake.paths, r.URL.Path)
 		status, failure := fake.status, fake.body
-		samples, perWrite, pause := fake.samples, fake.samplesPerWrite, fake.pause
+		samples, perWrite, pause, stall := fake.samples, fake.samplesPerWrite, fake.pause, fake.stall
 		fake.mu.Unlock()
+
+		if stall > 0 {
+			select {
+			case <-time.After(stall):
+			case <-r.Context().Done():
+				return
+			}
+		}
 
 		if status != 0 {
 			w.Header().Set("Content-Type", "application/json")
@@ -407,7 +417,7 @@ func (s *MistralSocketSuite) TestAResponseThatOutlivesTheTimeoutIsAFailureNotABa
 	defer fake.server.Close()
 	fake.samples, fake.samplesPerWrite = 240_000, 2400
 	fake.pause = 20 * time.Millisecond
-	provider := s.start(fake, Options{Timeout: 150 * time.Millisecond})
+	provider := s.start(fake, Options{Timeout: 500 * time.Millisecond})
 
 	s.Require().NoError(provider.Synthesize(tts.Request{Text: "a very long sentence", Final: true}))
 
@@ -420,6 +430,29 @@ func (s *MistralSocketSuite) TestAResponseThatOutlivesTheTimeoutIsAFailureNotABa
 	s.Require().Len(failures, 1, "nobody cut in: the provider ran out of time")
 	s.ErrorIs(failures[0].Err, context.DeadlineExceeded)
 	s.Equal("audio", failures[0].Context)
+}
+
+// A Mistral that runs out the timeout before answering failed as much as one that stops
+// mid-answer: it counts against the model, not as an internal error.
+func (s *MistralSocketSuite) TestATimeoutBeforeTheAnswerIsAProviderFailure() {
+	fake := newFakeMistral()
+	defer fake.server.Close()
+	fake.stall = 5 * time.Second
+	provider := s.start(fake, Options{Timeout: 100 * time.Millisecond})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "hello", Final: true}))
+
+	var failures []tts.Error
+	for _, event := range s.settle(provider) {
+		if failure, ok := event.(tts.Error); ok {
+			failures = append(failures, failure)
+		}
+	}
+	s.Require().Len(failures, 1)
+	s.ErrorIs(failures[0].Err, context.DeadlineExceeded)
+	_, vendor := errors.AsType[*providerfailure.Error](failures[0].Err)
+	s.True(vendor, "the error is %v", failures[0].Err)
+	s.Equal("request", failures[0].Context)
 }
 
 func (s *MistralSocketSuite) TestCloseSettlesAResponseStillStreaming() {

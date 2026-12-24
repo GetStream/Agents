@@ -38,8 +38,9 @@ const ProviderName = "mistral"
 // DefaultModel is the model id the router asks Mistral for.
 const DefaultModel = "voxtral-mini-tts-3-1"
 
-// DefaultVoice is James, a US English preset voice of this model. The API requires a voice
-// (or reference audio) on every request.
+// DefaultVoice is James, a US English preset voice of this model that Mistral shares with
+// every account (its voice listing marks it type preset, sharing scope global). The API
+// answered a request with neither a voice nor reference audio with a 400 (2026-12-24).
 const DefaultVoice = "01a14675-dc30-778a-8d01-b5dead5a522a"
 
 // DefaultSampleRate is the one rate the model speaks at. The API takes no rate: its wav
@@ -90,7 +91,8 @@ type speechRequest struct {
 	Model   string `json:"model"`
 	Input   string `json:"input"`
 	VoiceID string `json:"voice_id"`
-	// Language is a BCP 47 tag that forces the language spoken. Empty lets the model infer it.
+	// Language is a base language code, such as en or yue, that forces the language spoken.
+	// Empty lets the model infer it.
 	Language       string `json:"language,omitempty"`
 	ResponseFormat string `json:"response_format"`
 	Stream         bool   `json:"stream"`
@@ -417,7 +419,8 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 
 // handleEvent emits the audio in one event and returns the bytes, if any, that have to wait
 // for the next one: a delta is not promised to end on a whole sample. It reports done on
-// speech.audio.done, and an error for an event that is neither audio nor the end.
+// speech.audio.done, and an error for an event that carries an error. Any other event is
+// skipped: Mistral documents only these two, and a preview may add more without notice.
 func (t *TTS) handleEvent(synthesis *tts.Synthesis, event streamEvent, carry []byte) ([]byte, bool, error) {
 	switch event.Type {
 	case eventDone:
@@ -435,16 +438,23 @@ func (t *TTS) handleEvent(synthesis *tts.Synthesis, event streamEvent, carry []b
 		}
 		return carry, false, nil
 	default:
-		return carry, false, providerfailure.Wrap(fmt.Errorf("mistral: unexpected event %q: %s", event.Type, event.Message))
+		if event.Message != "" || strings.Contains(event.Type, "error") {
+			return carry, false, providerfailure.Wrap(fmt.Errorf("mistral: event %q: %s", event.Type, event.Message))
+		}
+		t.logger.Debug("skipped an unknown event", "type", event.Type)
+		return carry, false, nil
 	}
 }
 
 // fromFloat32 turns little-endian float32 samples in [-1, 1] into 16-bit PCM, clipping
-// anything outside that range.
+// anything outside that range and making a NaN silence.
 func fromFloat32(raw []byte) audio.PcmData {
 	samples := make([]int16, len(raw)/sampleBytes)
 	for i := range samples {
 		value := float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[i*sampleBytes:])))
+		if math.IsNaN(value) {
+			continue
+		}
 		samples[i] = int16(math.Round(max(-1, min(1, value)) * math.MaxInt16))
 	}
 	return audio.PcmData{Samples: samples, SampleRate: DefaultSampleRate, Channels: 1}
@@ -482,8 +492,9 @@ func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http
 	httpRequest.Header.Set("Accept", "text/event-stream")
 
 	response, err := t.client.Do(httpRequest)
-	// A request that the router cancelled or that ran out of time is not Mistral's failure.
-	if err != nil && ctx.Err() == nil {
+	// A request the router cancelled is barge-in or teardown, not Mistral's failure. One that
+	// ran out of time is, as it is once the audio has started.
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		return nil, providerfailure.Wrap(err)
 	}
 	return response, err
