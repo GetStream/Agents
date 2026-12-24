@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
@@ -38,10 +40,10 @@ import (
 )
 
 // spiffeHeader names the calling Chat shard. The load balancer overwrites whatever the caller
-// sends, and sends it empty for a certificate it could not tie to an identity. Options.Callers
-// limits which of the identities behind the load balancer are served. It does not stop a caller
-// that reaches the port some other way, which can send any value, a listed one included: only
-// the network keeps chat.bridge_addr reachable from the load balancer alone.
+// sends, and sends it empty for a certificate it could not tie to an identity. A caller that
+// reaches the port some other way could send any value, a listed one included, so the header is
+// read only on a connection from Options.Peers, the load balancer's ranges; Options.Callers then
+// limits which of the identities behind it are served.
 const spiffeHeader = "x-stream-client-spiffe-id"
 
 // idleTimeout is how long a connection with no call stays open. The load balancer keeps one
@@ -130,7 +132,10 @@ type Options struct {
 	// Callers are the SPIFFE ids of the Chat shards that may call (chat.bridge_callers). A call
 	// with any other id, or none, is refused, so an empty list refuses every call.
 	Callers []string
-	Logger  *slog.Logger
+	// Peers are the ranges of the load balancer (chat.bridge_peers). A call whose connection
+	// comes from any other address is refused, so an empty list refuses every call.
+	Peers  []netip.Prefix
+	Logger *slog.Logger
 }
 
 // Server serves ChatBridge and the gRPC health service on one gRPC server.
@@ -219,6 +224,10 @@ func (s *Server) allowed(ctx context.Context, method string) (context.Context, e
 	if strings.HasPrefix(method, "/"+healthv1.Health_ServiceDesc.ServiceName+"/") {
 		return ctx, nil
 	}
+	if !s.fromLoadBalancer(ctx) {
+		s.options.Logger.WarnContext(ctx, "refused a ChatBridge call from an address not in chat.bridge_peers", "method", method)
+		return nil, status.Error(codes.PermissionDenied, "the client may not call ChatBridge")
+	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	ids := md.Get(spiffeHeader)
 	if len(ids) == 0 || ids[0] == "" {
@@ -232,6 +241,19 @@ func (s *Server) allowed(ctx context.Context, method string) (context.Context, e
 	}
 	s.options.Logger.DebugContext(ctx, "ChatBridge call", "method", method, "spiffe_id", ids[0])
 	return context.WithValue(ctx, callerKey{}, ids[0]), nil
+}
+
+// fromLoadBalancer is whether the call's connection comes from one of Options.Peers.
+func (s *Server) fromLoadBalancer(ctx context.Context) bool {
+	p, ok := peer.FromContext(ctx)
+	if !ok || p.Addr == nil {
+		return false
+	}
+	addr, err := netip.ParseAddrPort(p.Addr.String())
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(s.options.Peers, func(prefix netip.Prefix) bool { return prefix.Contains(addr.Addr().Unmap()) })
 }
 
 // recoverUnary answers a handler that panics with INTERNAL, so one bad call does not end the

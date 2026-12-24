@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 
@@ -16,12 +17,13 @@ import (
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatbridge"
 )
 
-// served starts a Server on an in-process listener and returns a connection to it.
+// served starts a Server on a loopback TCP listener and returns a connection to it. The peer
+// check reads the connection's address, so the listener is a real one; unless options say
+// otherwise, loopback is the load balancer.
 func served(t *testing.T, options chatbridge.Options) (*chatbridge.Server, *grpc.ClientConn) {
 	t.Helper()
 	if options.Logger == nil {
@@ -30,12 +32,17 @@ func served(t *testing.T, options chatbridge.Options) (*chatbridge.Server, *grpc
 	if options.Callers == nil {
 		options.Callers = []string{chatShard}
 	}
+	if options.Peers == nil {
+		options.Peers = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+	}
 	server := chatbridge.New(options)
-	listener := bufconn.Listen(1 << 20)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(context.WithoutCancel(t.Context())) })
-	conn, err := grpc.NewClient("passthrough:///bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
+	conn, err := grpc.NewClient("passthrough:///"+listener.Addr().String(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +135,46 @@ func (s *ServerSuite) TestACallFromASpiffeIDNotConfiguredIsRefusedBeforeItNamesA
 func (s *ServerSuite) TestAServerWithNoCallersRefusesEveryCall() {
 	apps := &askedApps{}
 	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Callers: []string{}})
+
+	_, err := bridgev1.NewChatBridgeClient(conn).SendTyping(asChat(s.T().Context()), typingFor)
+
+	s.Equal(codes.PermissionDenied, status.Code(err))
+	s.Zero(apps.asked.Load())
+}
+
+// Catches a header believed from a caller that reached the port without the load balancer: such a
+// caller can send a listed id, so a connection from outside chat.bridge_peers is refused before
+// its call names an app.
+func (s *ServerSuite) TestACallFromOutsideTheLoadBalancerIsRefusedEvenWithAListedID() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
+
+	_, err := bridgev1.NewChatBridgeClient(conn).SendTyping(asChat(s.T().Context()), typingFor)
+
+	s.Equal(codes.PermissionDenied, status.Code(err))
+	s.Zero(apps.asked.Load(), "a refused call never names an app")
+}
+
+// Catches a peer check that refuses the load balancer itself: a connection from a listed range
+// with a listed id reaches the app lookup.
+func (s *ServerSuite) TestACallFromTheLoadBalancerWithAListedIDNamesItsApp() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+
+	answer, err := bridgev1.NewChatBridgeClient(conn).Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{
+		IdempotencyKey: "m1", AppId: "1", ChannelCid: "agent:c1",
+		Event: &bridgev1.DeliverRequest_MessageNew{MessageNew: &bridgev1.MessageNew{MessageId: "m1"}},
+	})
+
+	s.Require().NoError(err)
+	s.Equal(bridgev1.DeliverResponse_STATUS_IGNORED, answer.GetStatus(), "an app the router does not serve")
+	s.Equal(int32(1), apps.asked.Load())
+}
+
+// Catches a server that serves with no peers configured: it must refuse every call.
+func (s *ServerSuite) TestAServerWithNoPeersRefusesEveryCall() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{}})
 
 	_, err := bridgev1.NewChatBridgeClient(conn).SendTyping(asChat(s.T().Context()), typingFor)
 
