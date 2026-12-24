@@ -485,7 +485,7 @@ func (s *TTSRouterSuite) TestAnUtteranceOfChargedTextIsNotReportedAsMissingUsage
 	s.Zero(voice.missingUsage() - before)
 }
 
-func (s *TTSRouterSuite) TestAnEmptyUtteranceOfAnIDWithNothingChargedIsReportedAsMissingUsage() {
+func (s *TTSRouterSuite) TestAnEmptyUtteranceOfANewIDIsReportedAsMissingUsage() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
 	before := voice.missingUsage()
