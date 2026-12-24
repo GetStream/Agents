@@ -155,8 +155,9 @@ func (r *ConnectorOAuthClients) withOAuthClientLock(ctx context.Context, custome
 // ErrSigningSecretKept when a put with no client id and no signing secret would erase a stored
 // signing secret, ErrOAuthClientRegistrationNotListed when the connector's latest manifest does not
 // list the registration, and ErrProviderAppTaken when the put leaves the record without an events
-// id and another customer's record without one names the same provider app. A new record takes its
-// pin from client.StreamAppPK. On return client.StreamAppPK and client.EventsID are the values the
+// id and another customer's record without one names the same provider app. The events id is saved
+// only when the connector's latest manifest reads provider app events. A new record takes its pin
+// from client.StreamAppPK. On return client.StreamAppPK and client.EventsID are the values the
 // record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
 	return r.upsertAt(ctx, client, time.Now().UTC().Truncate(time.Microsecond))
@@ -194,6 +195,11 @@ func (r *ConnectorOAuthClients) upsertAt(ctx context.Context, client *ConnectorO
 		}
 		row := *client
 		row.CreatedAt, row.UpdatedAt = now, now
+		// A connector that gets no events from a provider app has no events URL, so its record
+		// takes no events id.
+		if !definition.Manifest.ReadsProviderAppEvents() {
+			row.EventsID = ""
+		}
 		err = tx.NewInsert().Model(&row).
 			On("CONFLICT (customer_id, connector_id) DO UPDATE").
 			Set("client_id = EXCLUDED.client_id").

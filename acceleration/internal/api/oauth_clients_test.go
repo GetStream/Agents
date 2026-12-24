@@ -607,6 +607,36 @@ func (s *OAuthClientsSuite) TestARecordOfAConnectorThatGetsNoEventsHasNoEventsUR
 	s.Empty(stored.EventsURL)
 }
 
+// github gets no events from the app's own provider app, so the router gives its record no events
+// id.
+func (s *OAuthClientsSuite) TestARecordOfAConnectorThatGetsNoEventsHasNoEventsID() {
+	sent := confidentialClient("secret")
+	sent.ProviderAppID = s.slackAppID()
+
+	s.put("github", sent)
+
+	record, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
+	s.Require().NoError(err)
+	s.Equal(sent.ProviderAppID, record.ProviderAppID)
+	s.Empty(record.EventsID)
+}
+
+// A record of a connector that gets no events has no events id, so a second app that names the same
+// provider app gets the 409 it got before events ids.
+func (s *OAuthClientsSuite) TestASecondAppCannotSaveTheProviderAppOfAConnectorThatGetsNoEvents() {
+	sent := confidentialClient("secret")
+	sent.ProviderAppID = s.slackAppID()
+	s.put("github", sent)
+	s.useApp(s.data.createApp())
+
+	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("github"), sent)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("another app already uses this provider app", failure)
+	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+}
+
 func (s *OAuthClientsSuite) TestAProviderAppAloneIsRefusedForAConnectorThatGetsNoEvents() {
 	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("github"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.slackAppID()})
@@ -756,15 +786,17 @@ func (s *OAuthClientsSuite) TestReadingARecordOfAConnectorTheAppNoLongerSeesStil
 	s.Equal(http.StatusOK, status)
 	s.Equal(app, stored.ProviderAppID)
 	s.Empty(stored.EventsURL)
-	s.Empty(s.logged.linesOfConnector(eventsURLUnreadLog, internaltest.ID), "an app that cannot see the connector is no failure")
+	s.Empty(s.eventsURLUnreadLines(internaltest.ID), "an app that cannot see the connector is no failure")
 }
 
-// A GET read no connector before events URLs, so one that cannot be read leaves the URL out and
-// the record is still answered. The router logs the failure once.
-func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadAnswersWithoutItsEventsURL() {
+// A GET read no connector before events URLs, so one that cannot be read still answers the record.
+// Only a connector that gets events gives a record an events id, so the record keeps its events URL.
+// The router logs the failure once.
+func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadStillAnswersItsEventsURL() {
 	s.servePublicURL()
 	app := "line-" + s.utils.uuid()
 	s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app})
+	eventsURL := s.eventsURL("linq", s.eventsIDOf("linq"))
 	s.failQueries(`FROM "connector_definitions"`)
 
 	var stored StoredConnectorOAuthClient
@@ -772,10 +804,49 @@ func (s *OAuthClientsSuite) TestReadingTheClientWhenTheConnectorCannotBeReadAnsw
 
 	s.Equal(http.StatusOK, status)
 	s.Equal(app, stored.ProviderAppID)
-	s.Empty(stored.EventsURL)
-	logged := s.logged.linesOfConnector(eventsURLUnreadLog, "linq")
+	s.Equal(eventsURL, stored.EventsURL)
+	logged := s.eventsURLUnreadLines("linq")
 	s.Require().Len(logged, 1)
 	s.Contains(logged[0], "level=WARN")
+}
+
+// A record saved before events ids may be of a connector that gets no events, so when the connector
+// cannot be read its GET answers as before events URLs: without one. The router logs the failure
+// once.
+func (s *OAuthClientsSuite) TestReadingARecordSavedBeforeEventsIDsWhenTheConnectorCannotBeReadAnswersWithoutItsEventsURL() {
+	s.servePublicURL()
+	app := "line-" + s.utils.uuid()
+	s.savedBeforeEventsIDs("linq", "", app, "whsec_saved")
+	s.failQueries(`FROM "connector_definitions"`)
+
+	var stored StoredConnectorOAuthClient
+	status := s.serverClient.do(http.MethodGet, oauthClientPath("linq"), nil, &stored)
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(app, stored.ProviderAppID)
+	s.True(stored.HasSigningSecret)
+	s.Empty(stored.EventsURL)
+	logged := s.eventsURLUnreadLines("linq")
+	s.Require().Len(logged, 1)
+	s.Contains(logged[0], "level=WARN")
+}
+
+// A record of a connector that gets no events has no events URL, also when the connector cannot be
+// read.
+func (s *OAuthClientsSuite) TestReadingAClientOfAConnectorThatGetsNoEventsWhenTheConnectorCannotBeReadHasNoEventsURL() {
+	s.servePublicURL()
+	sent := confidentialClient("secret")
+	sent.ProviderAppID = s.slackAppID()
+	s.put("github", sent)
+	s.failQueries(`FROM "connector_definitions"`)
+
+	var stored StoredConnectorOAuthClient
+	status := s.serverClient.do(http.MethodGet, oauthClientPath("github"), nil, &stored)
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(sent.ProviderAppID, stored.ProviderAppID)
+	s.Empty(stored.EventsURL)
+	s.Len(s.eventsURLUnreadLines("github"), 1)
 }
 
 // A record that names no provider app has no events URL, so reading it needs no connector.
@@ -790,7 +861,7 @@ func (s *OAuthClientsSuite) TestReadingAClientWithoutAProviderAppNeedsNoConnecto
 	s.Equal(http.StatusOK, status)
 	s.Equal("github", stored.ConnectorID)
 	s.Empty(stored.EventsURL)
-	s.Empty(s.logged.linesOfConnector(eventsURLUnreadLog, "github"))
+	s.Empty(s.eventsURLUnreadLines("github"))
 }
 
 func (s *OAuthClientsSuite) TestAnAppNotMarkedInternalCannotSaveTheInternalConnectorsClient() {
@@ -1305,6 +1376,19 @@ func (s *OAuthClientsSuite) answersOfPuts(connector string, setup func(), steps 
 		answers = append(answers, "GET "+http.StatusText(status)+" "+maskedAnswerParts.ReplaceAllString(string(body), "X"))
 	}
 	return answers
+}
+
+// eventsURLUnreadLines are the lines saying the router could not read connector to give the events
+// URL of the test app's record. Tests run in parallel and share the log, so lines of other apps are
+// left out.
+func (s *OAuthClientsSuite) eventsURLUnreadLines(connector string) []string {
+	var found []string
+	for _, line := range s.logged.linesOfConnector(eventsURLUnreadLog, connector) {
+		if strings.Contains(line, " app_id="+s.customerID()+" ") {
+			found = append(found, line)
+		}
+	}
+	return found
 }
 
 // put is the app's backend putting its own client for connector.
