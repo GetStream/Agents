@@ -32,6 +32,7 @@ type ForwardedTokensSuite struct {
 	sealer   *auth.Sealer
 	app      int64
 	customer string
+	logged   *lockedLog
 }
 
 func TestForwardedTokensSuite(t *testing.T) {
@@ -56,6 +57,7 @@ func (s *ForwardedTokensSuite) SetupSuite() {
 func (s *ForwardedTokensSuite) SetupTest() {
 	s.app = 1_000_000_000 + rand.Int64N(8_000_000_000)
 	s.customer = streamapp.CustomerOf(s.app)
+	s.logged = &lockedLog{}
 }
 
 func (s *ForwardedTokensSuite) router(mode auth.Mode) *httptest.Server {
@@ -92,7 +94,7 @@ func (s *ForwardedTokensSuite) serve(mode auth.Mode, forwarded *streamapp.Forwar
 		AuthMode:    mode,
 		SigningKeys: keys,
 		Stream:      streamapp.NewClients(stored, streamapp.ClientsOptions{}),
-		Logger:      slog.New(slog.DiscardHandler),
+		Logger:      slog.New(slog.NewTextHandler(s.logged, nil)),
 	})
 	s.Require().NoError(err)
 	running := httptest.NewServer(server.Handler())
@@ -298,4 +300,97 @@ func (s *ForwardedTokensSuite) TestAVouchIsNotBelievedWithoutForwardedClients() 
 	status := s.send(s.serve(auth.Proxy, nil), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
 
 	s.Equal(http.StatusUnauthorized, status)
+}
+
+// refusedTokenLines are the lines the router logged about a hook token it refused.
+func (s *ForwardedTokensSuite) refusedTokenLines() []string {
+	var lines []string
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, `msg="refused the token of a hook and checked its signature instead"`) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedOnceAMinuteWithItsKeyId() {
+	router := s.router(auth.Proxy)
+
+	for range 2 {
+		status := s.send(router, http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+			s.bearer("p9", suiteProxySigningKey, s.hookClaims()))
+		s.Require().Equal(http.StatusUnauthorized, status)
+	}
+
+	lines := s.refusedTokenLines()
+	if s.Len(lines, 1, "not logged once: %v", lines) {
+		s.Contains(lines[0], "level=WARN")
+		s.Contains(lines[0], "kid=p9")
+		s.Contains(lines[0], "route=/v1/chat/hooks/stream/{app}")
+	}
+}
+
+func (s *ForwardedTokensSuite) TestEachRouteLogsItsRefusedHookTokenOnceAMinute() {
+	router := s.router(auth.Proxy)
+	headers := s.bearer("p9", suiteProxySigningKey, s.hookClaims())
+
+	s.send(router, http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
+	s.send(router, http.MethodPost, phone.CallHookPath+"/"+s.customer, `{"type":"call.created","call_cid":"agent:c-1"}`, headers)
+
+	lines := s.refusedTokenLines()
+	if s.Len(lines, 2, "one line per route: %v", lines) {
+		s.Contains(lines[0], "route=/v1/chat/hooks/stream/{app}")
+		s.Contains(lines[1], "route=/v1/phone/hooks/stream/{app}")
+	}
+}
+
+func (s *ForwardedTokensSuite) TestARefusedHookTokenLineHoldsNeitherTheTokenNorItsClaims() {
+	headers := s.bearer("p9", suiteProxySigningKey, s.hookClaims())
+	token := strings.TrimPrefix(headers["Authorization"], "Bearer ")
+	signature := token[strings.LastIndex(token, ".")+1:]
+
+	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
+
+	lines := s.refusedTokenLines()
+	s.Require().Len(lines, 1)
+	s.NotContains(lines[0], token)
+	s.NotContains(lines[0], signature)
+	s.NotContains(lines[0], s.customer)
+	s.NotContains(lines[0], "Authorization")
+}
+
+func (s *ForwardedTokensSuite) TestAKeyIdTheCallerPicksIsCutInTheLog() {
+	long := strings.Repeat("k", 500)
+
+	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		s.bearer(long, suiteProxySigningKey, s.hookClaims()))
+
+	lines := s.refusedTokenLines()
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "kid="+long[:200]+" ")
+}
+
+func (s *ForwardedTokensSuite) TestABearerThatIsNoTokenIsLoggedWithNoKeyId() {
+	status := s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		map[string]string{"Authorization": "Bearer not-a-token"})
+
+	s.Equal(http.StatusUnauthorized, status)
+	lines := s.refusedTokenLines()
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], `kid=""`)
+}
+
+func (s *ForwardedTokensSuite) TestAHookTokenTheRouterTookIsNotLogged() {
+	s.Equal(http.StatusOK, s.sendHook(s.hookClaims()))
+
+	s.Empty(s.refusedTokenLines())
+}
+
+func (s *ForwardedTokensSuite) TestAHookWithNoTokenIsNotLoggedAsARefusedToken() {
+	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
+		map[string]string{signatureHeader: "not-a-signature"})
+	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath, s.hook(),
+		map[string]string{signatureHeader: sign(s.hook(), "deploy-secret")})
+
+	s.Empty(s.refusedTokenLines())
 }

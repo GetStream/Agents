@@ -589,6 +589,22 @@ func HookApp(r *http.Request, keys KeySet) string {
 	return stringClaim(claims, claimAppID)
 }
 
+// BearerKID is the key id in the header of the bearer token on r, read without checking the token,
+// and whether r holds a bearer token at all. Use it to say which key a refused token named, never
+// to trust it.
+func BearerKID(r *http.Request) (kid string, held bool) {
+	token := ExtractBearerToken(r)
+	if token == "" {
+		return "", false
+	}
+	unverified, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{})
+	if err != nil {
+		return "", true
+	}
+	kid, _ = unverified.Header["kid"].(string)
+	return strings.TrimSpace(kid), true
+}
+
 // IsWebSocketUpgrade reports whether r is a WebSocket upgrade handshake.
 func IsWebSocketUpgrade(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")

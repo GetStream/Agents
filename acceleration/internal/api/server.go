@@ -460,6 +460,9 @@ type Server struct {
 	// minute per app. Placement by a number's country or a user's last shard names another shard for
 	// every such call or message, and no router reaches its nodes.
 	shardLogs quota.Throttle
+	// hookTokenLogs throttles the line a hook whose token was refused logs, to once a minute per
+	// route. The key is the route, never the token's key id, which a caller picks.
+	hookTokenLogs quota.Throttle
 	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
 	// give back what a device's check took out, to once a minute per app.
 	restoreLogs quota.Throttle
