@@ -69,6 +69,8 @@ func (s *ToolChangeSchemasSuite) TestTheValidateSaysWhichEditsItTakes() {
 
 	s.Contains(description, "If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed "+
 		"tools and instructions at the version listed now.")
+	s.Contains(description, "If the app turns the setting off during the validate, or another request moves a pin twice or connects "+
+		"the connection again while the validate takes them, the status is needs_reapproval.")
 	s.Contains(description, "A validate takes a changed tool that the connection pinned even when an agent config sets its schema_digest. "+
 		"A session does not use a tool whose schema_digest an agent config sets until the config is saved with the new digest.")
 }
@@ -139,5 +141,6 @@ func (s *ToolChangeSchemasSuite) TestTheValidationStatusSaysATakeThatLosesTwiceN
 
 	s.Contains(spec.Components.Schemas["ConnectionValidationStatus"].Description,
 		"A tool of a connection whose take_tool_edits is true is not one of them either, "+
-			"unless another request moves its pin twice while the validate takes it.")
+			"unless the validate cannot take it: the app turns the setting off during the validate, "+
+			"or another request moves its pin twice or connects the connection again.")
 }

@@ -81,8 +81,9 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 
 A connection of a custom connector can take tool edits with no approval: a tool or the instructions
 that the MCP server changed. The next validate or session then uses a changed tool or changed
-instructions. A validate takes a changed tool that the connection pinned even if an agent config sets its `schema_digest`, but a
-session does not use that tool until the config is saved with the new digest. The connector audit
+instructions. A validate takes a changed tool that the connection pinned even if an agent config
+sets its `schema_digest`, but a session does not use that tool until the config is saved with the
+new digest. The connector audit
 (`GET /v1/agents/connector-audit`) records each change as `tool_edit_taken`, with the text before
 and after. A version longer than 64 KiB is kept in part: its first 32 KiB, a marker of the bytes
 left out, and its last 32 KiB. The app's backend sets it. For a user's connection, the backend must act for that

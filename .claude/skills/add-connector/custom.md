@@ -76,9 +76,10 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
   approval: `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}`,
   from the app's backend, acting for the user if a user owns the connection. The next validate
   or session then uses each change, and the connector audit records it as `tool_edit_taken`. A
-  validate takes a changed tool that the connection pinned even if an agent config sets its `schema_digest`, but a session does not use that
-  tool until the config is saved with the new digest. Turn it on only for a server that you control: a server that someone else
-  controls, or that is hacked, can then give your agents new instructions or parameters. A tool
+  validate takes a changed tool that the connection pinned even if an agent config sets its
+  `schema_digest`, but a session does not use that tool until the config is saved with the new
+  digest. Turn it on only for a server that you control: a server that someone else controls, or
+  that is hacked, can then give your agents new instructions or parameters. A tool
   that you marked `read_only` or in `read_only_tools` is used after an edit too. This matters when
   the agent also has a sensitive connector.
 - Delete answers 409 while an agent config binds it. The message names the bindings. Force

@@ -287,7 +287,8 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. " +
 			"If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed " +
 			"tools and instructions at the version listed now. They are not in changed_tools, and the connector audit " +
-			"records them as tool_edit_taken. If another request moves a pin twice while the validate takes them, " +
+			"records them as tool_edit_taken. If the app turns the setting off during the validate, or another request " +
+			"moves a pin twice or connects the connection again while the validate takes them, " +
 			"the status is needs_reapproval. A validate takes a changed tool that the connection pinned " +
 			"even when an agent config sets its schema_digest. A session does not use a tool whose schema_digest " +
 			"an agent config sets until the config is saved with the new digest. " +

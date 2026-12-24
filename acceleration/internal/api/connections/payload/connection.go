@@ -161,7 +161,8 @@ func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
 			"With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool "+
 			"until you approve it again: changed_tools has the tools. "+
 			"A tool of a built-in connector that Stream approved at its new schema is not one of them. "+
-			"A tool of a connection whose take_tool_edits is true is not one of them either, unless another request moves its pin twice while the validate takes it. "+
+			"A tool of a connection whose take_tool_edits is true is not one of them either, unless the validate cannot take it: "+
+			"the app turns the setting off during the validate, or another request moves its pin twice or connects the connection again. "+
 			"With failed, the router could not list the tools, or the provider refused a consent "+
 			"(code connector_consent_refused): error has the reason.",
 		ValidationConnected, ValidationPending, ValidationNeedsReauthorization, ValidationNeedsScopes,
