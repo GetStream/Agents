@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -1672,6 +1674,10 @@ func entryOf(p Page, m Message) entry {
 		// a session is open, so history says they were sent rather than sending them again.
 		said = agent.PhotoNote(said, photos)
 	}
+	if note := filesNote(m); m.Role == "user" && strings.TrimSpace(said) == "" && note != "" {
+		// With no words and no note the message is dropped, and its reply answers nothing.
+		said = note
+	}
 	content := said
 	var artifacts []ArtifactAttachment
 	for _, artifact := range m.Artifacts {
@@ -1722,6 +1728,21 @@ func photosOn(m Message) int {
 		}
 	}
 	return photos
+}
+
+// filesNote names the files on m, or is empty when it has none. A voice note is not one: what
+// was heard in it is the message's text.
+func filesNote(m Message) string {
+	var names []string
+	for _, file := range m.Files {
+		if !strings.HasPrefix(file.MIME, "audio/") {
+			names = append(names, strconv.Quote(quote.Value(file.Name)))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "[sent without a message: " + strings.Join(names, ", ") + "]"
 }
 
 // HistoryLine is one message of a conversation the caller kept itself, such as a thread in
