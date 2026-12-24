@@ -2190,6 +2190,26 @@ func (s *AgentSuite) TestANativeFirstChunkQueuedAfterTheRecordedCutInstantLeaves
 	})
 }
 
+// The first chunk of a cut reply is still counted as heard from its queuing, but the caller cut
+// the reply before that, so the agent never reports it as being spoken.
+func (s *AgentSuite) TestANativeFirstChunkCutDuringItsPublishIsNotAnnouncedAsSpeaking() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a := startNativeReply(s.T(), edge, shortReply)
+		defer a.Close()
+		events := collect(a)
+		edge.cutIn = func() {
+			time.Sleep(time.Second)
+			a.Interrupt()
+		}
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
+		time.Sleep(time.Second)
+
+		s.Zero(countOf[Speaking](events.seen()))
+	})
+}
+
 // Audio for a reply the agent has no record of is dropped from the edge when the caller cuts in
 // during its publish, as any other cut chunk is.
 func (s *AgentSuite) TestANativeChunkOfAnUnknownReplyCutDuringItsPublishIsDropped() {
