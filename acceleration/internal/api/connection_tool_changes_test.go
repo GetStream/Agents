@@ -120,6 +120,35 @@ func (s *ConnectionToolsSuite) TestAValidateShowsThePinnedAndTheListedInstructio
 	s.Equal([]any{core.InstructionsPin}, answer["changed_tools"])
 }
 
+// TestAValidateShowsChangedToolsAndChangedInstructionsInOneAnswer: tool_changes has the tools and
+// instructions_change has the instructions, and changed_tools names all three.
+func (s *ConnectionToolsSuite) TestAValidateShowsChangedToolsAndChangedInstructionsInOneAnswer() {
+	s.provider.InstructMCP(instructionsToQuoteIDs)
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	echo, fail := s.listedTool(id, "echo"), s.listedTool(id, "fail")
+	pinned := s.pinDefinitions(id)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
+		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest(datesAreUTC), Description: datesAreUTC},
+	})
+	s.Require().NoError(err)
+
+	answer := s.validateAnswer(id)
+
+	s.Equal([]any{core.InstructionsPin, "echo", "fail"}, answer["changed_tools"])
+	s.Equal([]any{
+		map[string]any{"name": "echo", "pinned": shown(pinned["echo"]),
+			"listed": map[string]any{"description": echo.Description, "input_schema": echo.InputSchema, "schema_digest": echo.SchemaDigest}},
+		map[string]any{"name": "fail", "pinned": shown(pinned["fail"]),
+			"listed": map[string]any{"description": fail.Description, "input_schema": fail.InputSchema, "schema_digest": fail.SchemaDigest}},
+	}, answer["tool_changes"])
+	s.Equal(map[string]any{
+		"pinned": map[string]any{"text": datesAreUTC, "digest": core.InstructionsDigest(datesAreUTC)},
+		"listed": map[string]any{"text": instructionsToQuoteIDs, "digest": core.InstructionsDigest(instructionsToQuoteIDs)}},
+		answer["instructions_change"])
+}
+
 // TestAValidateShowsOnlyTheDigestOfInstructionsPinnedWithoutText: a router of an earlier release
 // pinned the instructions with no text.
 func (s *ConnectionToolsSuite) TestAValidateShowsOnlyTheDigestOfInstructionsPinnedWithoutText() {

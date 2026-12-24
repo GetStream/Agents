@@ -107,6 +107,26 @@ func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsTakesTheInstruct
 	}}, events[0]["tools"])
 }
 
+// TestAValidateTakesChangedToolsAndChangedInstructionsInOneAuditRow: one validate, one row, with the
+// instructions and each tool it took.
+func (s *ConnectionToolsSuite) TestAValidateTakesChangedToolsAndChangedInstructionsInOneAuditRow() {
+	s.provider.InstructMCP(instructionsToQuoteIDs)
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	id := s.connected(bearer.Name)
+	s.pinDefinitions(id)
+	_, err := s.store.ConnectorToolPins.Pin(context.Background(), id, s.connectedAt(id), map[string]store.PinnedDefinition{
+		core.InstructionsPin: {SchemaDigest: core.InstructionsDigest(datesAreUTC), Description: datesAreUTC},
+	})
+	s.Require().NoError(err)
+	s.takeToolEdits(id)
+
+	s.Equal(nothingChanged, s.validateAnswer(id))
+
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]string{core.InstructionsPin, "echo", "fail"}, auditToolNames(events[0]))
+}
+
 // TestAnEditToInstructionsOfTheCapIsRecordedWithItsText: instructions of 65536 bytes keep their text
 // in the audit row, as the old text does.
 func (s *ConnectionToolsSuite) TestAnEditToInstructionsOfTheCapIsRecordedWithItsText() {
