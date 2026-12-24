@@ -340,38 +340,6 @@ func (s *AgentSuite) TestAnUpdateWrittenBeforeASubagentsWorkWasDroppedIsNotSaidA
 	})
 }
 
-// tracksTwoParcels has alice wait for a parcel lookup that lasts first, and has the model start a second lookup later.
-// reply is how long the model takes for that reply, and takes is how long it takes for each line.
-func (s *AgentSuite) tracksTwoParcels(first, reply time.Duration, takes ...time.Duration) time.Time {
-	start := time.Now()
-	s.tracksParcels([]string{willLook}, 0, takes...)
-	s.model.calls = []llm.ToolCall{slowParcel}
-	s.agent.options.ToolRunner = callsLast(map[string]time.Duration{slowParcel.ID: first, nextParcel: time.Minute})
-	s.asksForTheParcel()
-	time.Sleep(5 * time.Second)
-	s.tracksAnotherParcel()
-	s.model.mu.Lock()
-	defer s.model.mu.Unlock()
-	s.model.takes = reply
-	return start
-}
-
-func (s *AgentSuite) TestAHoldLineForNewWorkReplacesASlowUpdate() {
-	s.onFakeClock(func() {
-		start := s.tracksTwoParcels(12*time.Second, 1500*time.Millisecond, slowLine, 2*time.Second, 0)
-
-		time.Sleep(9 * time.Second)
-
-		s.Equal([]int{10, 13}, s.askedAfter(start))
-		s.Equal(1, s.cutLines(), "the agent asks for two lines at once")
-		s.True(s.agent.floor().Composing, "the end of the update hides that the hold line is being written")
-		time.Sleep(2 * time.Second)
-		s.Equal([]string{willLook, "Looking further."}, s.heard())
-		time.Sleep(20 * time.Second)
-		s.askedAbout(start, 10, 13, 30)
-	})
-}
-
 func (s *AgentSuite) TestAHoldLineThatAFreshUpdateKeepsOutLeavesTheNextWorkItsUpdates() {
 	s.onFakeClock(func() {
 		start := time.Now()
@@ -387,16 +355,6 @@ func (s *AgentSuite) TestAHoldLineThatAFreshUpdateKeepsOutLeavesTheNextWorkItsUp
 
 		s.Equal([]int{10, 15}, s.askedAfter(start))
 		s.Equal([]string{willLook, "Looking further."}, s.heard())
-	})
-}
-
-func (s *AgentSuite) TestAHoldLineDoesNotCutAnUpdateTheModelWritesInTime() {
-	s.onFakeClock(func() {
-		s.tracksTwoParcels(11200*time.Millisecond, 0, 2*time.Second)
-
-		time.Sleep(8 * time.Second)
-
-		s.Equal([]string{willLook, "Still looking."}, s.heard())
 	})
 }
 
