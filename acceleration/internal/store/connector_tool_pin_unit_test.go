@@ -249,3 +249,13 @@ func TestTheAuditCapCountsTheHTMLCharactersOfASchemaAsOneByteEach(t *testing.T) 
 	require.Nil(t, over.Taken.InputSchema)
 	require.Contains(t, over.Taken.Description, leftOut(1))
 }
+
+// A schema that is no JSON stops the take, as the write of the pin would.
+func TestAnInputSchemaThatIsNoJSONIsAnErrorOfTheAuditCap(t *testing.T) {
+	for _, tool := range []ApprovedTool{
+		{Taken: &PinnedDefinition{InputSchema: map[string]any{"s": make(chan int)}}},
+		{Previous: &PinnedDefinition{InputSchema: map[string]any{"s": make(chan int)}}},
+	} {
+		require.Error(t, keepTextWithinTheAuditCap(&tool))
+	}
+}
