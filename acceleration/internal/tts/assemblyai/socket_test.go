@@ -828,3 +828,63 @@ func (s *AssemblyAISocketSuite) TestASessionRefusedAfterARoutineEndIsAProviderFa
 	s.Equal("reconnect", failure.Context)
 	s.True(s.next(provider).(tts.SynthesisComplete).Interrupted)
 }
+
+// endRoutinely ends a session the way the server does at expires_at and waits for the reader
+// to have seen it, so the next Final opens a new session.
+func (s *AssemblyAISocketSuite) endRoutinely(provider *TTS, conn *peer) {
+	s.routineEnd(conn, 3008, "session_expired")
+	s.Require().Eventually(func() bool {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return provider.expired
+	}, 2*time.Second, 5*time.Millisecond, "the reader has seen the session end")
+}
+
+// stallingAfterFirst is a greeting that opens the first session and says nothing on the
+// next ones, so their handshake waits until the test speaks for the server.
+func stallingAfterFirst() func() []byte {
+	var greetings atomic.Int32
+	return func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Hour))
+		}
+		return nil
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestAnInterruptDoesNotWaitOnASocketBeingOpened() {
+	fake := newFakeTTS(s)
+	fake.greeting = stallingAfterFirst()
+	provider, first := s.started(fake, Options{HandshakeTimeout: 2 * time.Second})
+	s.endRoutinely(provider, first)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Half a "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	spoken := make(chan error, 1)
+	go func() { spoken <- provider.Synthesize(tts.Request{ID: "u2", Text: "Hello.", Final: true}) }()
+	second := s.accepted(fake)
+
+	interrupted := make(chan error, 1)
+	go func() { interrupted <- provider.Interrupt() }()
+	select {
+	case err := <-interrupted:
+		s.Require().NoError(err)
+	case <-time.After(500 * time.Millisecond):
+		s.FailNow("Interrupt waited on the socket being opened")
+	}
+	complete := s.next(provider).(tts.SynthesisComplete)
+	s.Equal("u1", complete.SynthesisID, "the utterance still gathering is settled at once")
+	s.True(complete.Interrupted)
+
+	s.say(second, string(beginFrame(DefaultModel, time.Now().Add(time.Hour))))
+	select {
+	case err := <-spoken:
+		s.ErrorIs(err, ErrInterrupted, "the Final waiting for the socket is dropped, not spoken after the barge-in")
+	case <-time.After(2 * time.Second):
+		s.FailNow("the Final never returned")
+	}
+	s.silent(second)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u3", Text: "After.", Final: true}))
+	s.Equal(clientMessage{Type: clientGenerate, Text: "After."}, s.read(second), "the socket opened meanwhile is the session's")
+}
