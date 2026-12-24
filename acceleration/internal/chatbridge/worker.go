@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	bridgev1 "github.com/GetStream/protocol/protobuf/bridge/v1"
 	"google.golang.org/protobuf/proto"
@@ -109,10 +108,9 @@ func (w Worker) channelEvent(ctx context.Context, appID int64, req *bridgev1.Del
 	if err != nil {
 		return err
 	}
-	// Chat froze or deleted the channel after it wrote the event. An event it wrote before, still
-	// in its hold when the freeze arrived, is sent. Chat's times are whole milliseconds, so an
-	// event of the freeze's own millisecond counts as after it.
-	if !thread.ClosedAt.IsZero() && !occurredAt(req).Before(thread.ClosedAt.Truncate(time.Millisecond)) {
+	// Chat froze or deleted the channel after it wrote the event, or wrote it while the channel
+	// was frozen. An event it wrote before, still in its hold when the freeze arrived, is sent.
+	if thread.Ignores(occurredAt(req)) {
 		return nil
 	}
 	switch event := req.GetEvent().(type) {

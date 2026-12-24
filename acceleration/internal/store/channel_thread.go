@@ -46,6 +46,10 @@ type ChannelThread struct {
 	// and Deleted whether that was a delete (SetState).
 	StateChangedAt time.Time `bun:"state_changed_at,nullzero"`
 	Deleted        bool      `bun:"deleted,notnull"`
+	// FrozenAt and UnfrozenAt are, in Chat, the latest freeze of the channel and the unfreeze
+	// after it, zero before (SetState). They stay once the channel is open again (Ignores).
+	FrozenAt   time.Time `bun:"frozen_at,nullzero"`
+	UnfrozenAt time.Time `bun:"unfrozen_at,nullzero"`
 	// BridgeSentAt is when, in Chat, the newest staff message sent to the external thread was
 	// written, zero before the first (SetBridgeSent).
 	BridgeSentAt time.Time `bun:"bridge_sent_at,nullzero"`
@@ -381,6 +385,12 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 	if state != ChannelDeleted {
 		query = query.Where("(ct.state_changed_at IS NULL OR ct.state_changed_at < ?)", at)
 	}
+	switch state {
+	case ChannelFrozen:
+		query = query.Set("frozen_at = ?", at).Set("unfrozen_at = NULL")
+	case ChannelOpen:
+		query = query.Set("unfrozen_at = ?", at)
+	}
 	if state == ChannelOpen {
 		// An unfreeze after the person's next message opened a new thread channel leaves the old
 		// one closed: the external thread has one open channel at a time.
@@ -393,6 +403,20 @@ func (r *ChannelThreads) SetState(ctx context.Context, channelID string, state C
 		return stack.Wrap(fmt.Errorf("store: set channel thread state: %w", err))
 	}
 	return nil
+}
+
+// Ignores is whether the bridge ignores an event Chat wrote at in the thread channel: one written
+// at or after the channel closed, or while it was frozen (at or after its latest freeze, before the
+// unfreeze after it), also when it arrives after the unfreeze. One written before the close is
+// still acted on, as Chat sends each event on its own and two can swap. Chat's times are whole
+// milliseconds, so an event of the freeze's own millisecond counts as after it.
+// shortcut: only the latest freeze window is kept; upgrade if Chat ever re-freezes within the 30-minute retry window
+func (t ChannelThread) Ignores(at time.Time) bool {
+	if !t.ClosedAt.IsZero() && !at.Before(t.ClosedAt.Truncate(time.Millisecond)) {
+		return true
+	}
+	return !t.FrozenAt.IsZero() && !t.UnfrozenAt.IsZero() &&
+		!at.Before(t.FrozenAt.Truncate(time.Millisecond)) && at.Before(t.UnfrozenAt.Truncate(time.Millisecond))
 }
 
 // SetBridgeSent records at, when a staff message sent to the external thread was written in
