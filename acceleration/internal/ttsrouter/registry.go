@@ -141,11 +141,15 @@ func DefaultRegistry() *Registry {
 	})
 
 	registry.Register(mistral.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		settings := mistralSettings{}
+		if err := spec.Settings(&settings); err != nil {
+			return nil, err
+		}
 		return mistral.New(mistral.Options{
 			APIKey:   spec.APIKey,
 			BaseURL:  spec.BaseURL,
 			Model:    spec.Model,
-			Voice:    spec.Voice,
+			Voice:    voiceOr(settings.VoiceID, spec.Voice),
 			Language: firstLanguage(spec.LanguageHints),
 			Logger:   spec.Logger,
 		})
@@ -199,6 +203,12 @@ func elevenlabsRefusal(err error) error {
 // inworldSettings is what a caller can reach at Inworld through overwrites. DeliveryMode
 // is not in the shared vocabulary because it is three named modes rather than the
 // continuous stability the others have, so there is nothing to standardise it against.
+// mistralSettings is what a Mistral overwrite may set: a voice, so that an unknown field is
+// refused rather than dropped.
+type mistralSettings struct {
+	VoiceID string `json:"voice_id"`
+}
+
 type inworldSettings struct {
 	VoiceID      string `json:"voice_id"`
 	DeliveryMode string `json:"delivery_mode"`
