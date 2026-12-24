@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -493,17 +494,36 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	}
 	// We detach once revocation starts so a caller disconnect cannot leave remaining grants live or
 	// the client row behind.
-	detached := context.WithValue(context.WithoutCancel(ctx), revokingClientKey{}, record)
+	detached := withRevokingClient(context.WithoutCancel(ctx), record)
 	return record, s.revokeGrants(detached, granted, held, "client_delete"), held, true, nil
 }
 
-// revokingClientKey is the context key for the customer client a client delete read. The delete's revokes carry it.
+// revokingClientKey is the context key for the client a caller read before it revokes grants issued to that client.
 type revokingClientKey struct{}
 
-// clientToRevokeWith picks the client a lookup opens. A PUT can store a client with another client_id while a client
-// delete revokes. The grants were issued to the client the delete read, so the delete's revokes keep using that one.
+// withRevokingClient returns ctx with the client read, which the revokes under it open in place of a client with
+// another client_id that a PUT stored since.
+func withRevokingClient(ctx context.Context, read store.ConnectorOAuthClient) context.Context {
+	return context.WithValue(ctx, revokingClientKey{}, read)
+}
+
+// openedClientKey is the context key for where a lookup leaves the client it opened, for a consent's exchange.
+type openedClientKey struct{}
+
+// recordOpenedClient leaves the client a lookup opened where ctx asks for it, if it does.
+func recordOpenedClient(ctx context.Context, opened store.ConnectorOAuthClient) {
+	if into, ok := ctx.Value(openedClientKey{}).(*atomic.Pointer[store.ConnectorOAuthClient]); ok {
+		into.Store(&opened)
+	}
+}
+
+// clientToRevokeWith returns the client a revoke opens. If a PUT stored a client with another client_id after the
+// revoke's caller read its client, that is the client the caller read, since the grant was issued to it. Any other
+// lookup opens the stored client.
 func clientToRevokeWith(ctx context.Context, stored store.ConnectorOAuthClient) store.ConnectorOAuthClient {
 	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
+	// The delete and the consent both revoke under this key, and a lookup for another customer, connector or
+	// registration is not for the client they read.
 	if !ok || read.CustomerID != stored.CustomerID || read.ConnectorID != stored.ConnectorID ||
 		read.Registration != stored.Registration || read.ClientID == stored.ClientID {
 		return stored
@@ -690,6 +710,7 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 				return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 			}
 			if err == nil && record.Registration == registration {
+				recordOpenedClient(ctx, record)
 				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, clientToRevokeWith(ctx, record))
 				if err != nil {
 					return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)

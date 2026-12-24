@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -1332,7 +1333,14 @@ func (s *Server) completeConsentLocked(ctx context.Context, row store.ConnectorA
 	if sealed.Held != nil {
 		credentials, account = sealed.Held.Credentials, sealed.Held.Account
 	} else {
-		credentials, account, err = scheme.Complete(ctx, core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
+		exchanged := &atomic.Pointer[store.ConnectorOAuthClient]{}
+		credentials, account, err = scheme.Complete(context.WithValue(ctx, openedClientKey{}, exchanged),
+			core.CompleteInput{Ref: ref, Manifest: manifest, State: sealed.State, Query: query})
+		if opened := exchanged.Load(); opened != nil {
+			// A PUT holds no lock 846, so it can store another client after the exchange. The revokes below, of tokens
+			// this exchange got, then open the client it used.
+			ctx = withRevokingClient(ctx, *opened)
+		}
 	}
 	var refused *oauth2code.AuthorizationError
 	if errors.As(err, &refused) && refused.Code == "access_denied" {

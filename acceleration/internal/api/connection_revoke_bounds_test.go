@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
+
+// replacementClientID is the client_id of a client a test's PUT stores in place of the one its grants were issued to.
+const replacementClientID = "replacement-client-id"
 
 // TestRemovingTheAppsClientDeletesTheClientAfterCallerCancelsMidRevoke verifies that a caller
 // disconnect after revocation starts does not leave the OAuth client row behind.
@@ -61,7 +65,6 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	const replacementClientID = "replacement-client-id"
 	var once sync.Once
 	var putStatus atomic.Int32
 	s.provider.BeforeRevoke(func() {
@@ -91,7 +94,6 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadW
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
-	const replacementClientID = "replacement-client-id"
 
 	answer := s.deleteWhilePutting(connector, ids[1],
 		ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"})
@@ -130,8 +132,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSaved
 	}
 }
 
-// deleteWhilePutting deletes connector's OAuth client and sends put after the delete has read the client and before it
-// revokes. The delete waits on the credential lock of held while the PUT runs.
+// deleteWhilePutting deletes connector's OAuth client and sends put once the delete has read the client and waits to
+// revoke. The delete waits because the test holds the credential lock of the connection held.
 func (s *AuthorizationsSuite) deleteWhilePutting(connector, held string, put ConnectorOAuthClientRequest) *httptest.ResponseRecorder {
 	release := s.holdCredentials(held)
 	defer release()
@@ -141,6 +143,100 @@ func (s *AuthorizationsSuite) deleteWhilePutting(connector, held string, put Con
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector), put, nil))
 	release()
 	return awaitWithin(s, answered, "the DELETE did not answer after the PUT")
+}
+
+// finishWhile finishes the consent whose callback is callback in browser b. It pauses the consent once the provider
+// has answered its token request, runs act, and returns where the callback sent the browser.
+func (s *AuthorizationsSuite) finishWhile(b *browser, callback *url.URL, act func()) string {
+	tokenEntered, unblockToken := s.pauseAfterFirstTokenExchange()
+	defer unblockToken()
+	done := make(chan string, 1)
+	go func() { done <- b.finish(callback).Header.Get("Location") }()
+	awaitWithin(s, tokenEntered, "the consent did not reach its token exchange")
+	act()
+	unblockToken()
+	return awaitWithin(s, done, "the consent did not finish")
+}
+
+// putReplacementClient stores the client replacementClientID for connector, as an app's PUT does.
+func (s *AuthorizationsSuite) putReplacementClient(connector string) {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
+		ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}, nil))
+}
+
+// A consent whose connection a delete removed during the token exchange revokes the tokens it got. A PUT that stores
+// another client_id after the exchange read its client does not stop that revoke.
+func (s *AuthorizationsSuite) TestADeletedConnectionsTokensAreRevokedAsTheClientTheExchangeUsedWhenAPutReplacesIt() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	b, callback := s.startedCallback(id)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	landed := s.finishWhile(b, callback, func() {
+		s.Require().Equal(http.StatusNoContent, s.serveDeleteAnswer(context.Background(), "/v1/agents/connections/"+id).Code)
+		s.putReplacementClient(connector)
+	})
+
+	s.Equal(s.landing(id, consentFailed), landed)
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// A consent for another account than its connection's owner revokes the tokens it got. A PUT that stores another
+// client_id after the exchange read its client does not stop that revoke.
+func (s *AuthorizationsSuite) TestARefusedConsentsTokensAreRevokedAsTheClientTheExchangeUsedWhenAPutReplacesIt() {
+	connector, id, b, callback := s.refusedConsentStarted()
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	landed := s.finishWhile(b, callback, func() { s.putReplacementClient(connector) })
+
+	s.Equal(s.landing(id, consentAccountMismatch), landed)
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.Empty(s.logged.lines(revokeFailed, id))
+	s.assertNothingStored(id)
+}
+
+// A PUT before the exchange read the client makes the exchange fail with no tokens, as without a revoke: nothing is
+// revoked and the consent ends as a failed one.
+func (s *AuthorizationsSuite) TestAConsentWhoseClientAPutReplacedBeforeTheExchangeGetsNoTokens() {
+	connector, id, b, callback := s.refusedConsentStarted()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.putReplacementClient(connector)
+
+	landed := b.finish(callback).Header.Get("Location")
+
+	s.Equal(s.landing(id, consentFailed), landed)
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertNothingStored(id)
+}
+
+// A PUT that keeps the client_id and saves a new secret after the exchange read its client makes the revoke send that
+// secret, as a refresh does. The provider does not know it, so it refuses the revoke and the consent logs that.
+func (s *AuthorizationsSuite) TestARefusedConsentsRevokeUsesTheSecretSavedLastWhenAPutKeepsTheClientID() {
+	connector, id, b, callback := s.refusedConsentStarted()
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	landed := s.finishWhile(b, callback, func() {
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector),
+			ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: "a-secret-the-provider-does-not-know"}, nil))
+	})
+
+	s.Equal(s.landing(id, consentAccountMismatch), landed)
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRevokeHTTPStatus(s.logged.line(s.T(), revokeFailed, id), http.StatusUnauthorized)
+	s.assertNothingStored(id)
+}
+
+// refusedConsentStarted is a connector that revokes on delete and checks the owner's email, a user-owned connection to
+// it, and the callback of a consent that another account will finish: the browser holding it and where it goes.
+func (s *AuthorizationsSuite) refusedConsentStarted() (string, string, *browser, *url.URL) {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.OwnerEmail, c.RevokeOnDelete = true, true })
+	alice := s.data.createUser()
+	id := s.ownersConnection(connector, alice)
+	b, callback := s.startedAsWithEmail(alice, id, "alice@fake.example")
+	return connector, id, b, callback
 }
 
 // TestRemovingTheAppsClientStopsWhenCallerCancelsWhileReadingAGrant verifies that caller

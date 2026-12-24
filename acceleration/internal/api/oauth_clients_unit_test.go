@@ -428,7 +428,7 @@ func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
 }
 
-// deleteRead returns the context of a client delete's revokes, the customer client that delete read, and the same
+// deleteRead returns the context of a client delete's revokes, the customer client the delete read, and a copy of that
 // client as the store holds it.
 func deleteRead() (ctx context.Context, read, stored store.ConnectorOAuthClient) {
 	read = store.ConnectorOAuthClient{CustomerID: "app", ConnectorID: "custom_fake", Registration: core.ClientCustomer,
@@ -446,6 +446,9 @@ func TestALookupOutsideAClientDeleteOpensTheStoredClient(t *testing.T) {
 func TestARevokeOfAClientDeleteUsesTheClientItReadWhenAPutStoredAnotherClientID(t *testing.T) {
 	ctx, read, stored := deleteRead()
 	stored.ClientID, stored.SecretSealed = "replacement-client", []byte("replacement-secret")
+	stored.AuthMethod, stored.KEKVersion = core.AuthClientSecretPost, 2
+	dataKeyVersion := 3
+	stored.SecretDataKeyVersion = &dataKeyVersion
 
 	require.Equal(t, read, clientToRevokeWith(ctx, stored))
 }
@@ -476,4 +479,27 @@ func TestARevokeOfAClientDeleteOpensAStoredClientOfAnotherRegistration(t *testin
 	stored.Registration, stored.ClientID = core.ClientManaged, "managed-client"
 
 	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
+}
+
+func TestAConsentsExchangeLeavesTheClientItOpened(t *testing.T) {
+	_, read, _ := deleteRead()
+	into := &atomic.Pointer[store.ConnectorOAuthClient]{}
+
+	recordOpenedClient(context.WithValue(context.Background(), openedClientKey{}, into), read)
+
+	require.NotNil(t, into.Load())
+	require.Equal(t, read, *into.Load())
+}
+
+func TestALookupWithNoPlaceToLeaveAClientLeavesNone(t *testing.T) {
+	_, read, _ := deleteRead()
+
+	require.NotPanics(t, func() { recordOpenedClient(context.Background(), read) })
+}
+
+func TestARevokeUnderAConsentsClientOpensTheClientTheExchangeUsed(t *testing.T) {
+	_, read, stored := deleteRead()
+	stored.ClientID = "replacement-client"
+
+	require.Equal(t, read, clientToRevokeWith(withRevokingClient(context.Background(), read), stored))
 }
