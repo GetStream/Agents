@@ -150,6 +150,21 @@ func (s *AgentSuite) TestALeavingAgentCancelsAnOlderUpdateAndLogsNoFailure() {
 	})
 }
 
+// The caller must not hear the update that is too old to wait for, also while speech still plays out.
+func (s *AgentSuite) TestALeavingAgentCancelsAnOlderUpdateWhileItsSpeechPlaysOut() {
+	s.onFakeClock(func() {
+		s.ringsForASlowModel()
+		s.waitsForAnUpdateRequest()
+		time.Sleep(4 * time.Second)
+		s.edge.holdSpeech(true)
+		time.AfterFunc(6*time.Second, func() { s.edge.holdSpeech(false) })
+
+		s.Require().NoError(s.agent.Finish(s.ctx))
+
+		s.Equal([]string{"One moment."}, s.heard())
+	})
+}
+
 // holdsLines has the model finish no line, not even when its request is cancelled, until the returned channel is closed.
 func (s *AgentSuite) holdsLines() chan struct{} {
 	written := make(chan struct{})
