@@ -22,6 +22,11 @@
 // Barge-in is a Cancel frame. Audio and a FlushDone for what was cancelled can still arrive
 // after it, up to the Cancelled frame that answers it, so everything between the two is
 // dropped.
+//
+// The server ends every session at Begin's expires_at with 3008, and closes one that heard
+// nothing for a while with inactivity_timeout. Their error-handling page calls both routine,
+// so neither is reported as a failure: what was in flight ends interrupted and the next
+// utterance opens a new session.
 package assemblyai
 
 import (
@@ -125,6 +130,17 @@ const (
 	errorInsufficientFunds = "insufficient_funds"
 	errorRateLimited       = "rate_limited"
 )
+
+// The error_type values of a routine end of session, which are not failures. They are
+// matched on the type, since inactivity_timeout shares its close code 3006 with refused
+// parameters.
+const (
+	errorSessionExpired = "session_expired"
+	errorInactivity     = "inactivity_timeout"
+)
+
+// closeSessionExpired is the code the server closes with at expires_at, and only then.
+const closeSessionExpired = 3008
 
 // ErrRefused marks a setting or a request this model cannot take: a language it does not
 // speak, a voice that is not shaped like one of AssemblyAI's, a sample rate the socket does
@@ -285,6 +301,9 @@ type connection struct {
 	// failed says the server sent an Error frame, so the close after it is not reported
 	// again. Guarded by TTS.mu.
 	failed bool
+	// routine says the server ended the session for a reason that is not a failure, so the
+	// close after it is not reported at all. Guarded by TTS.mu.
+	routine bool
 }
 
 func (c *connection) ended() { c.endOnce.Do(func() { close(c.terminated) }) }
@@ -326,6 +345,8 @@ type TTS struct {
 	queue    []*utterance
 	started  bool
 	shutdown bool
+	// expired says the last socket ended routinely, so the next utterance opens a new one.
+	expired bool
 }
 
 // New validates the options and returns an unstarted provider.
@@ -463,6 +484,7 @@ func (t *TTS) publish(opened *connection) bool {
 	}
 	previous := t.current
 	t.current = opened
+	t.expired = false
 	t.mu.Unlock()
 
 	if previous != nil {
@@ -543,7 +565,7 @@ func (t *TTS) gather(request tts.Request) (*utterance, bool, error) {
 	if !t.started {
 		return nil, false, stack.Wrap(errors.New("assemblyai: not started"))
 	}
-	if t.current == nil {
+	if t.current == nil && !t.expired {
 		return nil, false, stack.Wrap(errors.New("assemblyai: not connected"))
 	}
 	// A partial with no id could not be matched to its continuation, so it is a caller
@@ -569,6 +591,9 @@ func (t *TTS) gather(request tts.Request) (*utterance, bool, error) {
 // speak queues an utterance and sends its text and the Flush that has it spoken. The caller
 // holds requestMu.
 func (t *TTS) speak(current *utterance, text string) error {
+	if err := t.reopenIfExpired(); err != nil {
+		return err
+	}
 	if err := t.renewIfExpiring(); err != nil {
 		return err
 	}
@@ -598,6 +623,28 @@ func (t *TTS) speak(current *utterance, text string) error {
 		}
 		return nil
 	}
+	return nil
+}
+
+// reopenIfExpired opens a new session when the last one ended routinely. The caller holds
+// requestMu.
+func (t *TTS) reopenIfExpired() error {
+	t.mu.Lock()
+	reopen := t.current == nil && t.expired && !t.shutdown
+	session := t.ctx
+	t.mu.Unlock()
+	if !reopen {
+		return nil
+	}
+
+	opened, err := t.dial(session)
+	if err != nil {
+		return err
+	}
+	if !t.publish(opened) {
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+	t.logger.Info("reopened the voice after the session ended")
 	return nil
 }
 
@@ -1067,12 +1114,20 @@ func (t *TTS) lost(source *connection, err error) {
 	t.current = nil
 	shutdown := t.shutdown
 	failed := source.failed
+	routine := source.routine || websocket.IsCloseError(err, closeSessionExpired)
+	if routine && !shutdown {
+		t.expired = true
+	}
 	abandoned := make([]*utterance, len(t.queue))
 	copy(abandoned, t.queue)
 	t.queue = nil
 	t.mu.Unlock()
 
-	if !shutdown && !failed {
+	switch {
+	case shutdown || failed:
+	case routine:
+		t.logger.Info("the session ended, the next utterance opens a new one", "error", err)
+	default:
 		t.reportLost(err)
 	}
 	// The socket is gone, so nothing it was asked to say will finish on its own.
@@ -1116,6 +1171,12 @@ func (t *TTS) handleMessage(source *connection, message serverMessage) {
 	case eventTermination:
 		source.ended()
 	case eventError:
+		if message.ErrorType == errorSessionExpired || message.ErrorType == errorInactivity {
+			t.mu.Lock()
+			source.routine = true
+			t.mu.Unlock()
+			return
+		}
 		t.judgeKey(t.call, source.key, message)
 		t.mu.Lock()
 		owned := t.current == source

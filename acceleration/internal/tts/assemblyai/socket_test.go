@@ -591,3 +591,60 @@ func (s *AssemblyAISocketSuite) TestASessionWithoutAnExpiryIsNotRedialedPerUtter
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// routineEnd ends the session the way the server does at expires_at, or after a silence.
+func (s *AssemblyAISocketSuite) routineEnd(conn *peer, code int, errorType string) {
+	s.say(conn, fmt.Sprintf(`{"type":"Error","error_code":%d,"error":"Session ended","error_type":%q,"retryable":true}`, code, errorType))
+	s.Require().NoError(conn.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, "See Error message for details")))
+}
+
+func (s *AssemblyAISocketSuite) TestAnExpiredSessionIsNotAFailureAndTheNextUtteranceRedials() {
+	for _, end := range []struct {
+		code      int
+		errorType string
+	}{{3008, "session_expired"}, {3006, "inactivity_timeout"}} {
+		s.Run(end.errorType, func() {
+			fake := newFakeTTS(s)
+			provider, first := s.started(fake, Options{})
+
+			s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+			s.read(first)
+			s.read(first)
+			s.IsType(tts.SynthesisStarted{}, s.next(provider))
+			s.routineEnd(first, end.code, end.errorType)
+
+			events := s.until(provider, completed)
+			for _, event := range events {
+				_, failed := event.(tts.Error)
+				s.False(failed, "a routine end of session is not a provider failure: %#v", event)
+			}
+			s.True(events[len(events)-1].(tts.SynthesisComplete).Interrupted, "what was in flight ends interrupted")
+
+			s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Again.", Final: true}))
+			second := s.accepted(fake)
+			s.Equal(clientMessage{Type: clientGenerate, Text: "Again."}, s.read(second))
+			s.Equal(clientMessage{Type: clientFlush}, s.read(second))
+			s.IsType(tts.SynthesisStarted{}, s.next(provider))
+			s.audio(second)
+			s.say(second, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+			events = s.until(provider, completed)
+			s.Equal("u2", events[len(events)-1].(tts.SynthesisComplete).SynthesisID)
+			s.False(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
+		})
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestARefusedParameterOnTheSameCodeAsInactivityIsStillAFailure() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.routineEnd(conn, 3006, "invalid_message")
+
+	failure := s.next(provider).(tts.Error)
+	s.True(failure.Fatal)
+	s.Contains(failure.Err.Error(), "3006")
+}
