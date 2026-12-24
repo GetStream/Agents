@@ -1,19 +1,24 @@
 // Package mistral implements the tts.TTS contract against Mistral's text-to-speech
 // endpoint.
 //
-// The endpoint takes one whole utterance per request and streams raw PCM back in the
-// response body, so the provider buffers partial text until the utterance is final and then
-// emits the audio as it arrives.
+// POST /v1/audio/speech takes one whole utterance per request. With stream set it answers
+// with server-sent events: speech.audio.delta events, each carrying a base64 piece of raw
+// float32 PCM, then one speech.audio.done. The provider buffers partial text until the
+// utterance is final, converts the audio to 16-bit PCM and emits it as it arrives.
 package mistral
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -33,9 +38,12 @@ const ProviderName = "mistral"
 // DefaultModel is the model id the router asks Mistral for.
 const DefaultModel = "voxtral-mini-tts-3-1"
 
-// DefaultSampleRate is the rate raw PCM is read at.
-// TODO(verify): the offline launch facts do not settle the model's PCM sample rate or
-// response format; confirm them against Mistral's docs before live traffic.
+// DefaultVoice is James, a US English preset voice of this model. The API requires a voice
+// (or reference audio) on every request.
+const DefaultVoice = "01a14675-dc30-778a-8d01-b5dead5a522a"
+
+// DefaultSampleRate is the one rate the model speaks at. The API takes no rate: its wav
+// answer declares 24 kHz, and the pcm answer is the same samples as float32.
 const DefaultSampleRate = 24_000
 
 // apiKeyEnvVar holds the credentials when Options does not.
@@ -44,12 +52,17 @@ const apiKeyEnvVar = "MISTRAL_API_KEY"
 // defaultBaseURL is Mistral's API, versioned like the other Mistral packages.
 const defaultBaseURL = "https://api.mistral.ai/v1"
 
-// responseFormat asks for raw 16-bit PCM rather than a container.
+// responseFormat asks for raw little-endian float32 PCM rather than a container.
 const responseFormat = "pcm"
 
-// chunkBytes is how much audio is emitted at a time: about 85 ms at 24 kHz, small enough
-// that playback starts promptly and large enough not to flood the event channel.
-const chunkBytes = 4096
+// sampleBytes is the size of one float32 sample on the wire.
+const sampleBytes = 4
+
+// The events of a streamed answer.
+const (
+	eventDelta = "speech.audio.delta"
+	eventDone  = "speech.audio.done"
+)
 
 // errorBodyLimit caps the provider's refusal text passed to the caller.
 const errorBodyLimit = 2048
@@ -58,7 +71,7 @@ const errorBodyLimit = 2048
 type Options struct {
 	APIKey string
 	Model  string
-	// Voice is a Mistral voice id. Empty leaves the voice to the model.
+	// Voice is a Mistral voice id. Empty uses DefaultVoice.
 	Voice string
 	// Language is the code to speak in, such as en. Empty lets the model infer it.
 	Language string
@@ -71,15 +84,24 @@ type Options struct {
 	Logger     *slog.Logger
 }
 
-// speechRequest is the JSON body of POST /v1/audio/speech.
-// TODO(verify): the offline launch facts do not settle the endpoint path or field names;
-// confirm this request shape against Mistral's docs before live traffic.
+// speechRequest is the JSON body of POST /v1/audio/speech. Mistral refuses a field it does
+// not know with a 422, so nothing is sent that it does not document.
 type speechRequest struct {
-	Model          string `json:"model"`
-	Input          string `json:"input"`
-	Voice          string `json:"voice,omitempty"`
+	Model   string `json:"model"`
+	Input   string `json:"input"`
+	VoiceID string `json:"voice_id"`
+	// Language is a BCP 47 tag that forces the language spoken. Empty lets the model infer it.
 	Language       string `json:"language,omitempty"`
 	ResponseFormat string `json:"response_format"`
+	Stream         bool   `json:"stream"`
+}
+
+// streamEvent is one server-sent event of a streamed answer: a piece of the audio, the end
+// of it, or the error that ended it.
+type streamEvent struct {
+	Type      string `json:"type"`
+	AudioData string `json:"audio_data"`
+	Message   string `json:"message"`
 }
 
 // pending is an utterance being assembled from deltas. The tracker is created on the
@@ -119,6 +141,9 @@ func New(options Options) (*TTS, error) {
 	options.APIKey = keys.Peek()
 	if options.Model == "" {
 		options.Model = DefaultModel
+	}
+	if options.Voice == "" {
+		options.Voice = DefaultVoice
 	}
 	if options.BaseURL == "" {
 		options.BaseURL = defaultBaseURL
@@ -183,10 +208,19 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 	ctx, cancel := context.WithTimeout(t.ctx, t.options.Timeout)
 	t.mu.Lock()
+	// Close may have run since accumulate, and a WaitGroup must not be added to while Close
+	// waits on it. Registering under the lock Close sets shutdown under means either Close
+	// waits for this synthesis or it settles here.
+	if t.shutdown {
+		t.mu.Unlock()
+		cancel()
+		t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
+		return nil
+	}
 	t.inFlight[synthesis.ID] = cancel
+	t.running.Add(1)
 	t.mu.Unlock()
 
-	t.running.Add(1)
 	goroutine.Go(ctx, func() {
 		defer t.running.Done()
 		defer cancel()
@@ -249,7 +283,7 @@ func (t *TTS) Provider() string { return ProviderName }
 // Model implements tts.TTS.
 func (t *TTS) Model() string { return t.options.Model }
 
-// Voice is the session's voice, or empty when the model chooses one.
+// Voice is the session's voice.
 func (t *TTS) Voice() string { return t.options.Voice }
 
 // Streaming reports false: the model takes a whole utterance per request, so a caller
@@ -341,55 +375,99 @@ func (t *TTS) synthesize(
 	t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, interrupted))
 }
 
-// stream reads PCM from the response and emits it in chunks, reporting whether it was cut
-// short. A read can end mid-sample, so a stray odd byte is carried to the next chunk.
+// stream reads server-sent events from the response and emits their audio, reporting
+// whether the utterance was cut short. An answer that ends before speech.audio.done was
+// dropped mid-stream, and is a failure rather than a finished utterance.
 func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
-	buffer := make([]byte, chunkBytes)
+	reader := bufio.NewReader(body)
 	var carry []byte
 
 	for {
-		read, err := body.Read(buffer)
-		if read > 0 {
-			block := append(carry, buffer[:read]...)
-			if odd := len(block) % 2; odd != 0 {
-				carry = append([]byte(nil), block[len(block)-1:]...)
-				block = block[:len(block)-1]
+		line, err := reader.ReadBytes('\n')
+		if payload, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); ok {
+			var event streamEvent
+			if decodeErr := json.Unmarshal(bytes.TrimSpace(payload), &event); decodeErr != nil {
+				t.logger.Debug("undecodable event", "error", decodeErr)
 			} else {
-				carry = nil
-			}
-			if len(block) > 0 {
-				t.emitter.Send(synthesis.Chunk(audio.FromBytes(block, DefaultSampleRate, 1)))
+				done, failure := false, error(nil)
+				if carry, done, failure = t.handleEvent(synthesis, event, carry); failure != nil {
+					t.streamFailed(synthesis, failure)
+					return true
+				}
+				if done {
+					return false
+				}
 			}
 		}
 
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return false
-			}
 			// A cancelled context is barge-in or teardown, not a provider failure. A deadline
 			// is the synthesis's Timeout running out on a provider that stopped sending.
 			if errors.Is(err, context.Canceled) {
 				return true
 			}
-			t.emitter.Send(tts.Error{
-				Provider:    ProviderName,
-				Model:       t.options.Model,
-				SynthesisID: synthesis.ID,
-				Err:         providerfailure.Wrap(fmt.Errorf("mistral: %w", err)),
-				Context:     "audio",
-			})
+			if errors.Is(err, io.EOF) {
+				err = errors.New("the answer ended before " + eventDone)
+			}
+			t.streamFailed(synthesis, providerfailure.Wrap(fmt.Errorf("mistral: %w", err)))
 			return true
 		}
 	}
+}
+
+// handleEvent emits the audio in one event and returns the bytes, if any, that have to wait
+// for the next one: a delta is not promised to end on a whole sample. It reports done on
+// speech.audio.done, and an error for an event that is neither audio nor the end.
+func (t *TTS) handleEvent(synthesis *tts.Synthesis, event streamEvent, carry []byte) ([]byte, bool, error) {
+	switch event.Type {
+	case eventDone:
+		return carry, true, nil
+	case eventDelta:
+		raw, err := base64.StdEncoding.DecodeString(event.AudioData)
+		if err != nil {
+			return carry, false, providerfailure.Wrap(fmt.Errorf("mistral: undecodable audio: %w", err))
+		}
+		block := append(carry, raw...)
+		whole := len(block) - len(block)%sampleBytes
+		carry = append([]byte(nil), block[whole:]...)
+		if whole > 0 {
+			t.emitter.Send(synthesis.Chunk(fromFloat32(block[:whole])))
+		}
+		return carry, false, nil
+	default:
+		return carry, false, providerfailure.Wrap(fmt.Errorf("mistral: unexpected event %q: %s", event.Type, event.Message))
+	}
+}
+
+// fromFloat32 turns little-endian float32 samples in [-1, 1] into 16-bit PCM, clipping
+// anything outside that range.
+func fromFloat32(raw []byte) audio.PcmData {
+	samples := make([]int16, len(raw)/sampleBytes)
+	for i := range samples {
+		value := float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[i*sampleBytes:])))
+		samples[i] = int16(math.Round(max(-1, min(1, value)) * math.MaxInt16))
+	}
+	return audio.PcmData{Samples: samples, SampleRate: DefaultSampleRate, Channels: 1}
+}
+
+func (t *TTS) streamFailed(synthesis *tts.Synthesis, err error) {
+	t.emitter.Send(tts.Error{
+		Provider:    ProviderName,
+		Model:       t.options.Model,
+		SynthesisID: synthesis.ID,
+		Err:         err,
+		Context:     "audio",
+	})
 }
 
 func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http.Response, error) {
 	payload, err := json.Marshal(speechRequest{
 		Model:          t.options.Model,
 		Input:          text,
-		Voice:          t.voiceFor(request),
+		VoiceID:        t.voiceFor(request),
 		Language:       t.languageFor(request),
 		ResponseFormat: responseFormat,
+		Stream:         true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
@@ -401,7 +479,7 @@ func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http
 	}
 	httpRequest.Header.Set("Authorization", "Bearer "+t.options.APIKey)
 	httpRequest.Header.Set("Content-Type", "application/json")
-	httpRequest.Header.Set("Accept", "audio/pcm")
+	httpRequest.Header.Set("Accept", "text/event-stream")
 
 	response, err := t.client.Do(httpRequest)
 	// A request that the router cancelled or that ran out of time is not Mistral's failure.

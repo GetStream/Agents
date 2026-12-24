@@ -13,7 +13,6 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -24,8 +23,9 @@ type fakeMistral struct {
 	server *httptest.Server
 
 	mu sync.Mutex
-	// requests is every body the provider posted.
+	// requests is every body the provider posted, and raw the same bodies undecoded.
 	requests []speechRequest
+	raw      []map[string]any
 	headers  []http.Header
 	paths    []string
 
@@ -49,9 +49,12 @@ func newFakeMistral() *fakeMistral {
 		}
 		var request speechRequest
 		_ = json.Unmarshal(body, &request)
+		var raw map[string]any
+		_ = json.Unmarshal(body, &raw)
 
 		fake.mu.Lock()
 		fake.requests = append(fake.requests, request)
+		fake.raw = append(fake.raw, raw)
 		fake.headers = append(fake.headers, r.Header.Clone())
 		fake.paths = append(fake.paths, r.URL.Path)
 		status, failure := fake.status, fake.body
@@ -65,12 +68,11 @@ func newFakeMistral() *fakeMistral {
 			return
 		}
 
-		w.Header().Set("Content-Type", "audio/pcm")
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		flusher, _ := w.(http.Flusher)
 		for written := 0; written < samples; written += perWrite {
 			block := min(perWrite, samples-written)
-			pcm := audio.PcmData{Samples: make([]int16, block), SampleRate: DefaultSampleRate, Channels: 1}
-			if _, err := w.Write(pcm.Bytes()); err != nil {
+			if _, err := io.WriteString(w, sse(false, make([]byte, block*sampleBytes))); err != nil {
 				return
 			}
 			if flusher != nil {
@@ -84,6 +86,7 @@ func newFakeMistral() *fakeMistral {
 				}
 			}
 		}
+		_, _ = io.WriteString(w, sse(true))
 	}))
 	return fake
 }
@@ -92,6 +95,12 @@ func (f *fakeMistral) posted() []speechRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]speechRequest(nil), f.requests...)
+}
+
+func (f *fakeMistral) postedRaw() []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.raw...)
 }
 
 func (f *fakeMistral) sentHeaders() []http.Header {
@@ -213,16 +222,36 @@ func (s *MistralSocketSuite) TestOneUtteranceIsOnePostAndStreamsItsAudioBack() {
 	s.Equal(speechRequest{
 		Model:          DefaultModel,
 		Input:          "hello there",
-		Voice:          "voice-1",
+		VoiceID:        "voice-1",
 		Language:       "en",
 		ResponseFormat: "pcm",
+		Stream:         true,
 	}, posted[0])
 
 	s.Equal("/v1/audio/speech", fake.seenPaths()[0])
 	headers := fake.sentHeaders()
 	s.Equal("Bearer test-key", headers[0].Get("Authorization"))
 	s.Equal("application/json", headers[0].Get("Content-Type"))
-	s.Equal("audio/pcm", headers[0].Get("Accept"))
+	s.Equal("text/event-stream", headers[0].Get("Accept"))
+}
+
+// Defect: a request with no voice, which Mistral refuses with a 400, or with a field it does
+// not document, which it refuses with a 422.
+func (s *MistralSocketSuite) TestASessionWithNoVoiceSendsTheDefaultAndOnlyDocumentedFields() {
+	fake := newFakeMistral()
+	defer fake.server.Close()
+	provider := s.start(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "hello", Final: true}))
+	s.settle(provider)
+
+	s.Equal(map[string]any{
+		"model":           DefaultModel,
+		"input":           "hello",
+		"voice_id":        DefaultVoice,
+		"response_format": "pcm",
+		"stream":          true,
+	}, fake.postedRaw()[0])
 }
 
 func (s *MistralSocketSuite) TestABaseURLEndingInV1DoesNotDoubleTheVersion() {
@@ -249,7 +278,7 @@ func (s *MistralSocketSuite) TestARequestVoiceOverridesTheSession() {
 
 	started := first[tts.SynthesisStarted](s, events)
 	s.Equal("imogen", started.Voice)
-	s.Equal("imogen", fake.posted()[0].Voice)
+	s.Equal("imogen", fake.posted()[0].VoiceID)
 }
 
 func (s *MistralSocketSuite) TestDeltasAreBufferedIntoOneRequest() {
