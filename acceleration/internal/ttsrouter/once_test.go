@@ -660,15 +660,20 @@ func (s *TTSRouterSuite) TestAReplyWhoseLastPartFailsIsChargedForWhatWasHeard() 
 	s.Equal([]string{"u1 3", "u1 5", "u1 0"}, s.replies("seventh"))
 }
 
+// The session is still reserving the money for "hello" again when "bye" fails and is heard, so it has not
+// reserved "bye" again yet.
 func (s *TTSRouterSuite) TestATextThatFailedTwiceIsChargedOnceWhenItsIDIsHeard() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
-	for _, text := range []string{"hello", "bye"} {
-		voice.say("u1", text)
-		voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
-	}
+	voice.say("u1", "hello")
+	voice.stalls()
+	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
+	s.arrives(voice.gate.in)
+	voice.say("u1", "bye")
+	voice.ends(provider, tts.SynthesisComplete{Failure: broken()})
 	voice.hears(provider, 8)
 	voice.hears(provider, 8)
+	close(voice.gate.release)
 
 	s.Equal([]string{"u1 0", "u1 0", "u1 8", "u1 0"}, voice.charges())
 }

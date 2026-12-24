@@ -1137,3 +1137,36 @@ func (s *TTSRouterSuite) TestATextThatIsNotFinalIsSentAgainWhenItsSentenceFailed
 func (s *TTSRouterSuite) TestAWholeSentenceThatFailedWhileMoreTextWasReservedKeepsOnlyItsOwnMoney() {
 	s.failsWhileMoreIsReserved(true, true)
 }
+
+// "hello" fails while the session reserves the money for "bye", and then the balance runs out. The session
+// cannot reserve "hello" alone again, so it must keep what it has, which still counts "bye" too.
+func (s *TTSRouterSuite) TestAnUnpaidTextKeepsItsMoneyWhenTheBalanceRunsOutWhileMoreIsReserved() {
+	s.onFakeClock(func() {
+		provider := &takingTTS{stubTTS: newStubTTS()}
+		voice := s.billedVoice(provider)
+		s.Require().NoError(voice.Synthesize(tts.Request{ID: "u1", Text: "hello"}))
+		voice.stalls()
+		sent := make(chan error, 1)
+		go func() { sent <- voice.Synthesize(tts.Request{ID: "u1", Text: "bye"}) }()
+		s.arrives(voice.gate.in)
+		voice.ends(provider, tts.SynthesisComplete{Characters: 5, Failure: broken()})
+		synctest.Wait()
+		// The balance check of "bye" goes on, and its reservation waits in turn.
+		first := voice.gate.release
+		voice.gate.release = make(chan struct{})
+		voice.stalls()
+		close(first)
+		s.arrives(voice.gate.in)
+		voice.gate.mu.Lock()
+		voice.gate.refuse = errNoCredit
+		voice.gate.mu.Unlock()
+		close(voice.gate.release)
+		s.Require().ErrorIs(s.returned(sent), errNoCredit)
+
+		held := voice.amounts()
+		s.Require().Len(held, 1)
+		s.GreaterOrEqual(held[0], int64(250), `"hello" costs 250`)
+		voice.hears(provider, 5)
+		s.Equal([]string{"u1 0", "u1 5"}, voice.charges())
+	})
+}
