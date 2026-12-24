@@ -920,7 +920,8 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	first := took && (err == nil || !cut) && heard.sent(counted)
 	if first && !marks {
 		// An edge without marks cannot say when the track took the first chunk, so it counts as
-		// heard from when it was queued, and history keeps what played before a cut.
+		// heard from when it was queued, and history keeps what played before a cut. That instant
+		// may include up to 400 ms of earlier speech that the edge still held ahead of the chunk.
 		heard.FirstAudiblePulled(queued)
 	}
 	if cut {
