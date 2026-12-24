@@ -601,6 +601,29 @@ func TestALateRefusalQuestionIsAskedOfAnotherCandidateAsSoonAsAFlowDecision(t *t
 	})
 }
 
+// The conversation's model answers the question when a judge rules the floor.
+func TestARefusalQuestionToTheConversationsModelIsNotHedgedAtAZeroReplyHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newHedgeRig(t, Options{FlowHedge: flowLateAfter}, "alpha", "beta")
+		params := r.refusalQuestion()
+		params.LateAsReply = true
+		r.ask(context.Background(), params)
+
+		pass(5 * lateAfter)
+		require.Zero(t, r.requests("beta"), "a flow decision's hedge is not the conversation's")
+	})
+}
+
+func TestARefusalQuestionIsNotHedgedAtAZeroFlowHedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newHedgeRig(t, Options{ReplyHedge: lateAfter}, "alpha", "beta")
+		r.ask(context.Background(), r.refusalQuestion())
+
+		pass(5 * lateAfter)
+		require.Zero(t, r.requests("beta"), "a reply's hedge is not the flow controller's")
+	})
+}
+
 // The agent cancels a question when the person says more, since only the question about all their words counts.
 func TestACancelledRefusalQuestionStopsBothRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

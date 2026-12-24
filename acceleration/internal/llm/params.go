@@ -26,6 +26,9 @@ type ResponseParams struct {
 	Purpose string
 	// TurnID is the caller exchange behind this request, including delegated work.
 	TurnID string
+	// LateAsReply has the router wait as long as for a reply before it asks another candidate too. The conversation's
+	// model needs that time for any request, since it can be slower than the flow controller's.
+	LateAsReply bool
 	// OnTiming reports this request when it settles, including failed attempts.
 	OnTiming func(CallTiming)
 	// Attributes are stored with the request's usage row. They are asked for when the row is

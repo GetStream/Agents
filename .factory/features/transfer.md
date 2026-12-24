@@ -89,11 +89,13 @@ moment the person joins until then is in the transcript, but the model that talk
 not get it and nothing answers it.
 
 While the agent says the summary, it asks the flow controller's model whether the person refuses to
-take the caller. This request has only the person's words and no tools, and its answer is only
-"leave" or "stay". If the model says nothing for `ROUTER_FLOW_HEDGE` (400 ms by default), the router
-asks a second model too, and the one that answers first counts. If the person refuses, the agent
-stays after the summary, and the model is told that the person did not accept the transfer. If the
-person is still speaking when the summary ends, or the answer is not there yet, the agent waits.
+take the caller. When a judge rules the floor, it asks the conversation's model instead. This request
+has only the person's words and no tools, and its answer is only "leave" or "stay". If the flow
+controller's model says nothing for `ROUTER_FLOW_HEDGE` (400 ms by default), or the conversation's
+model for `ROUTER_REPLY_HEDGE` (1.2 s by default), the router asks another candidate too, if there is
+one. The one that answers first counts. If the person refuses, the agent stays after the summary, and
+the model is told that the person did not accept the transfer. If the person is still speaking when
+the summary ends, or the answer is not there yet, the agent waits.
 That wait is at most 5 seconds in total. Without a clear answer the agent leaves. Everybody who is
 first heard after the dial counts as the person, so a caller who was silent until then counts too.
 The agent does not hear a refusal after it has left. A speech-to-speech agent does not ask, and

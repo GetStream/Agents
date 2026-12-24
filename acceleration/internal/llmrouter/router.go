@@ -75,7 +75,7 @@ type Options struct {
 	// Zero hedges nothing.
 	ReplyHedge time.Duration
 	// FlowHedge is the same for the flow controller's decisions, and for the question whether a
-	// person refuses a warm transfer. Zero hedges none.
+	// person refuses a warm transfer when the flow controller's model answers it. Zero hedges none.
 	FlowHedge time.Duration
 	Writer    *routing.Writer
 	// SafetyKey is the secret the router hashes end-user ids with before sending them to a vendor; see routing.Options.SafetyKey.

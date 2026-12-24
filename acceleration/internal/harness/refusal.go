@@ -50,7 +50,8 @@ func (h *Harness) Refuses(ctx context.Context, id, said string) (bool, error) {
 	h.flow.mu.Lock()
 	model := h.flow.model
 	h.flow.mu.Unlock()
-	if model == nil {
+	judged := model == nil
+	if judged {
 		// A flow controller that asks a judge has no model of its own, so the conversation's model answers.
 		h.mu.Lock()
 		model = h.options.Model
@@ -59,6 +60,7 @@ func (h *Harness) Refuses(ctx context.Context, id, said string) (bool, error) {
 	stream, err := model.Create(ctx, llm.ResponseParams{
 		ID:              id,
 		Purpose:         llm.PurposeTransfer,
+		LateAsReply:     judged,
 		OnTiming:        h.flow.onModelCall,
 		Instructions:    refusalInstructions,
 		Input:           []llm.Message{{Role: llm.User, Content: said}},
