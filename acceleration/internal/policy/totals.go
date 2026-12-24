@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// maxTotalTTL is the longest life totals.lua takes for a total. A live router sends its totals
-// again at every refresh, so only a stopped router's total ends at this bound.
+// maxTotalTTL is the longest life totals.lua takes for a total. Each refresh sends again the totals
+// of the keys it reads, so only a stopped router's total under such a key ends at this bound.
 const maxTotalTTL = 24 * time.Hour
 
 // maxTotalMicros is the largest total totals.lua takes, fifteen digits. A larger total is sent as
