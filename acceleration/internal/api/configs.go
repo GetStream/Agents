@@ -229,10 +229,10 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, refused, _, err := s.routerConfigTargets(ctx, customerID, config, testCopy); err != nil {
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, testCopy); err != nil {
 		return nil, err
 	} else if refused {
-		return nil, invalidRequest(message)
+		return nil, failure
 	}
 	if failure := s.voiceModelComplaint(config, store.AgentConfig{}); failure != nil {
 		return nil, failure
@@ -443,10 +443,10 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, refused, _, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
 		return nil, err
 	} else if refused {
-		return nil, invalidRequest(message)
+		return nil, failure
 	}
 	if failure := s.voiceModelComplaint(config, existing); failure != nil {
 		return nil, failure

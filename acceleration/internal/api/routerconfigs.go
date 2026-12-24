@@ -418,10 +418,7 @@ func (s *Server) routerOptions(ctx context.Context, customerID, configID string)
 		return store.RouterConfig{}, errNoRouterConfigs
 	}
 
-	if config, err := s.store.RouterConfigs.Get(ctx, customerID, configID); err == nil {
-		return config, nil
-	}
-	config, err := s.store.RouterConfigs.GetByName(ctx, customerID, configID)
+	config, err := s.findRouterConfig(ctx, customerID, configID)
 	if errors.Is(err, store.ErrNoRouterConfig) {
 		return store.RouterConfig{}, notFound(fmt.Sprintf("the router config with the ID or name %q does not exist", quote.Value(configID)))
 	}
@@ -429,6 +426,15 @@ func (s *Server) routerOptions(ctx context.Context, customerID, configID string)
 		return store.RouterConfig{}, err
 	}
 	return config, nil
+}
+
+// findRouterConfig is the customer's router config with the ID idOrName, or else with that
+// name, and store.ErrNoRouterConfig when it holds neither.
+func (s *Server) findRouterConfig(ctx context.Context, customerID, idOrName string) (store.RouterConfig, error) {
+	if config, err := s.store.RouterConfigs.Get(ctx, customerID, idOrName); err == nil {
+		return config, nil
+	}
+	return s.store.RouterConfigs.GetByName(ctx, customerID, idOrName)
 }
 
 // tagsSent are the labels a request is billed with, which are the caller's own and

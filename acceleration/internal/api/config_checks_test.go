@@ -115,11 +115,13 @@ const routerConfigRefusal = `llm names the router config "support_llm", which an
 func (s *ConfigChecksSuite) TestASyncWhoseLlmNamesARouterConfigIsRefused() {
 	s.routerConfig("support_llm")
 
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "assistant", "hash": "v1", "mode": "text", "llm": "support_llm"})
 
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, routerConfigRefusal)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, detail.Code)
+	s.Equal(routerConfigRefusal, detail.Message)
+	s.Equal(map[string]string{"llm": "names a router config, which an agent cannot use"}, detail.ExceptionFields)
 }
 
 func (s *ConfigChecksSuite) TestASyncWhoseSubagentNamesARouterConfigByIdIsRefused() {

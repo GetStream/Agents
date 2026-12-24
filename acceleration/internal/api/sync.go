@@ -491,10 +491,10 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, refused, stale, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
+	if failure, refused, stale, err := s.routerConfigTargets(ctx, customerID, config, existing); err != nil {
 		return nil, err
 	} else if refused {
-		return nil, invalidRequest(message)
+		return nil, failure
 	} else {
 		warnings = append(warnings, stale...)
 	}

@@ -338,10 +338,10 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, refused, _, err := s.routerConfigTargets(ctx, customerID, config, original); err != nil {
+	if failure, refused, _, err := s.routerConfigTargets(ctx, customerID, config, original); err != nil {
 		return nil, err
 	} else if refused {
-		return nil, invalidRequest(message)
+		return nil, failure
 	}
 	if failure := s.voiceModelComplaint(config, original); failure != nil {
 		return nil, failure

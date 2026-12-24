@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -73,65 +74,74 @@ func durationWarnings(limits store.AgentLimits) []string {
 
 // modelTarget is one routing target a config names, with the field that names it.
 type modelTarget struct {
-	field    string
-	modality routing.Modality
-	target   string
-	stored   bool
+	// field is the field as a message names it (llm_fallbacks[0]), and path as exception_fields
+	// does (llm_fallbacks.0).
+	field, path string
+	modality    routing.Modality
+	target      string
+	stored      bool
 }
 
 // modelTargets are the routing targets of config, each marked stored when prior named it in
-// the same field.
+// the same field, or anywhere in its fallbacks for a fallback, so a reordered list is not new.
 func modelTargets(config, prior store.AgentConfig) []modelTarget {
+	one := func(field string, modality routing.Modality, target, was string) modelTarget {
+		target = strings.TrimSpace(target)
+		return modelTarget{field: field, path: field, modality: modality, target: target, stored: target == strings.TrimSpace(was)}
+	}
 	named := []modelTarget{
-		{field: "llm", modality: routing.LLM, target: config.Models.LLM, stored: config.Models.LLM == prior.Models.LLM},
-		{field: "subagent", modality: routing.LLM, target: config.Models.Subagent, stored: config.Models.Subagent == prior.Models.Subagent},
-		{field: "stt", modality: routing.STT, target: config.Models.STT, stored: config.Models.STT == prior.Models.STT},
-		{field: "tts", modality: routing.TTS, target: config.Models.TTS, stored: config.Models.TTS == prior.Models.TTS},
-		{field: "sts", modality: routing.STS, target: config.Models.STS, stored: config.Models.STS == prior.Models.STS},
-		{field: "search", modality: routing.Search, target: config.Models.Search, stored: config.Models.Search == prior.Models.Search},
-		{field: "image", modality: routing.Image, target: config.Models.Image, stored: config.Models.Image == prior.Models.Image},
+		one("llm", routing.LLM, config.Models.LLM, prior.Models.LLM),
+		one("subagent", routing.LLM, config.Models.Subagent, prior.Models.Subagent),
+		one("stt", routing.STT, config.Models.STT, prior.Models.STT),
+		one("tts", routing.TTS, config.Models.TTS, prior.Models.TTS),
+		one("sts", routing.STS, config.Models.STS, prior.Models.STS),
+		one("search", routing.Search, config.Models.Search, prior.Models.Search),
+		one("image", routing.Image, config.Models.Image, prior.Models.Image),
 	}
 	for i, fallback := range config.Models.LLMFallbacks {
-		stored := i < len(prior.Models.LLMFallbacks) && prior.Models.LLMFallbacks[i] == fallback
-		named = append(named, modelTarget{field: fmt.Sprintf("llm_fallbacks[%d]", i), modality: routing.LLM, target: fallback, stored: stored})
+		target := strings.TrimSpace(fallback)
+		stored := slices.ContainsFunc(prior.Models.LLMFallbacks, func(was string) bool { return strings.TrimSpace(was) == target })
+		named = append(named, modelTarget{field: fmt.Sprintf("llm_fallbacks[%d]", i), path: fmt.Sprintf("llm_fallbacks.%d", i),
+			modality: routing.LLM, target: target, stored: stored})
 	}
 	return named
 }
 
 // routerConfigTargets refuses a model field that names one of the app's router configs. A
 // session of an agent routes its models by provider/model or shortcut and never reads a
-// router config, so an agent that names one cannot open a session. A target this deployment
+// router config, so an agent that names one cannot route that model. A target this deployment
 // routes is never refused, even if a router config has the same name. A field that prior
 // already held is let through, so a config stored before the check can still be changed in
 // other ways, and its warning is returned instead, for a sync to give.
-func (s *Server) routerConfigTargets(ctx context.Context, customerID string, config, prior store.AgentConfig) (string, bool, []string, error) {
+func (s *Server) routerConfigTargets(ctx context.Context, customerID string, config, prior store.AgentConfig) (APIError, bool, []string, error) {
 	var warnings []string
 	for _, named := range modelTargets(config, prior) {
-		target := strings.TrimSpace(named.target)
-		if target == "" {
+		if named.target == "" {
 			continue
 		}
-		if _, own := routing.CustomName(target); own {
+		if _, own := routing.CustomName(named.target); own {
 			continue
 		}
-		if routed, ok := s.routerFor(Modality(named.modality)); ok && routed.Config().Names(target) {
+		if routed, ok := s.routerFor(Modality(named.modality)); ok && routed.Config().Names(named.target) {
 			continue
 		}
-		found, err := s.namesRouterConfig(ctx, customerID, target)
+		found, err := s.namesRouterConfig(ctx, customerID, named.target)
 		if err != nil {
-			return "", false, nil, err
+			return APIError{}, false, nil, err
 		}
 		if !found {
 			continue
 		}
 		problem := fmt.Sprintf("%s names the router config %q, which an agent cannot use: a session of the agent "+
-			"routes %s by a shortcut or a provider/model and does not read router configs", named.field, quote.Value(target), named.field)
+			"routes %s by a shortcut or a provider/model and does not read router configs", named.field, quote.Value(named.target), named.field)
 		if !named.stored {
-			return problem + ". Set a shortcut or a provider/model", true, nil, nil
+			return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+				Message: problem + ". Set a shortcut or a provider/model"}.
+				WithExceptionFields(map[string]string{named.path: "names a router config, which an agent cannot use"}), true, nil, nil
 		}
 		warnings = append(warnings, problem+", so its sessions cannot route it. Set a shortcut or a provider/model in agent.yaml")
 	}
-	return "", false, warnings, nil
+	return APIError{}, false, warnings, nil
 }
 
 // namesRouterConfig reports whether the customer holds a router config with the ID or the name
@@ -140,12 +150,7 @@ func (s *Server) namesRouterConfig(ctx context.Context, customerID, target strin
 	if s.store == nil {
 		return false, nil
 	}
-	if _, err := s.store.RouterConfigs.Get(ctx, customerID, target); err == nil {
-		return true, nil
-	} else if !errors.Is(err, store.ErrNoRouterConfig) {
-		return false, err
-	}
-	_, err := s.store.RouterConfigs.GetByName(ctx, customerID, target)
+	_, err := s.findRouterConfig(ctx, customerID, target)
 	if errors.Is(err, store.ErrNoRouterConfig) {
 		return false, nil
 	}
