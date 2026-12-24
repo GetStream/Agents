@@ -67,6 +67,21 @@ func (s *AssemblyAIIntegrationSuite) TestASentenceIsSpeechAtTheRateAskedFor() {
 	s.T().Logf("time to first audio %.0f ms, %.0f ms of audio", complete.TimeToFirstByteMs, complete.AudioDurationMs)
 }
 
+// TestBeginSaysHowMuchTextTheServerHolds checks the limit is read where the server puts it,
+// so the refusal of an over-long text follows the session rather than the default.
+func (s *AssemblyAIIntegrationSuite) TestBeginSaysHowMuchTextTheServerHolds() {
+	provider, err := New(Options{})
+	s.Require().NoError(err)
+	s.Start(provider)
+	defer s.Hangup(provider)
+
+	provider.mu.Lock()
+	limit := provider.current.textLimit
+	provider.mu.Unlock()
+	s.Positive(limit, "Begin carried no text_max_buffer_chars where it is read")
+	s.T().Logf("the server holds %d characters not yet synthesized", limit)
+}
+
 // TestTheUtteranceAfterABargeInIsHeardWhole is the Cancel frame live: what the server
 // still sends of the cancelled request must not be taken for the next one.
 func (s *AssemblyAIIntegrationSuite) TestTheUtteranceAfterABargeInIsHeardWhole() {

@@ -46,6 +46,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -53,6 +54,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -89,6 +91,13 @@ const encoding = "pcm_s16le"
 // the session with 3006. The server counts Unicode code points, and UTF-16 code units are
 // counted here, which is never fewer, so a piece is never over the server's count.
 const maxGenerateUnits = 2_000
+
+// defaultTextBuffer is how much text the server holds sent but not yet synthesized when
+// Begin does not say: more closes the session with 3010 (assemblyai.com/docs/tts/limits,
+// read 2026-12-24). A single utterance over it is refused before anything is sent. Sentences
+// queued back to back are not added up here, so a burst of them is still bounded only by the
+// server.
+const defaultTextBuffer = 8_000
 
 // keepAliveEvery reminds the server the session is still wanted. It hangs up after two
 // minutes in which neither side sent a frame, and a caller who listens that long to a
@@ -224,9 +233,10 @@ type clientMessage struct {
 // so one struct reads all of them.
 type serverMessage struct {
 	Type string `json:"type"`
-	// ExpiresAt and Configuration are what Begin says about the session.
+	// ExpiresAt, Configuration and Limits are what Begin says about the session.
 	ExpiresAt     int64                `json:"expires_at"`
 	Configuration sessionConfiguration `json:"configuration"`
+	Limits        sessionLimits        `json:"limits"`
 	// Audio is base64 PCM in the encoding the session was opened with.
 	Audio string `json:"audio"`
 	// ErrorCode is also the code the socket closes with, Error the reason and ErrorType
@@ -239,11 +249,18 @@ type serverMessage struct {
 
 // sessionConfiguration is the part of Begin's echo this package reads.
 type sessionConfiguration struct {
-	Model         string   `json:"model"`
-	SampleRate    int      `json:"sample_rate"`
-	Encoding      string   `json:"encoding"`
-	VoiceID       string   `json:"voice_id"`
-	UnknownParams []string `json:"unknown_params"`
+	Model         string        `json:"model"`
+	SampleRate    int           `json:"sample_rate"`
+	Encoding      string        `json:"encoding"`
+	VoiceID       string        `json:"voice_id"`
+	UnknownParams []string      `json:"unknown_params"`
+	Limits        sessionLimits `json:"limits"`
+}
+
+// sessionLimits is the part of Begin's limits this package reads. The docs show them under
+// configuration and also name a limits object of Begin, so both are read.
+type sessionLimits struct {
+	TextMaxBufferChars int `json:"text_max_buffer_chars"`
 }
 
 // utterance is one synthesis, from its first text to its FlushDone.
@@ -298,6 +315,9 @@ type connection struct {
 	expiresAt time.Time
 	// voice is the voice the server speaks in, its language's default included.
 	voice string
+	// textLimit is the most text the server holds not yet synthesized, as Begin said it, or
+	// zero when Begin did not say.
+	textLimit int
 	// readDone closes when the reader of this socket has stopped.
 	readDone chan struct{}
 	// terminated closes when the server has answered Terminate.
@@ -604,6 +624,9 @@ func (t *TTS) gather(request tts.Request) (*utterance, bool, error) {
 // speak queues an utterance and sends its text and the Flush that has it spoken. The caller
 // holds requestMu.
 func (t *TTS) speak(current *utterance, text string) error {
+	if err := t.admit(text); err != nil {
+		return err
+	}
 	if err := t.reopenIfExpired(); err != nil {
 		return err
 	}
@@ -635,6 +658,22 @@ func (t *TTS) speak(current *utterance, text string) error {
 			return stack.Wrap(fmt.Errorf("assemblyai: send text: %w", err))
 		}
 		return nil
+	}
+	return nil
+}
+
+// admit refuses a text longer than the server holds not yet synthesized, which would close
+// the session with 3010 for every utterance on it. It is the caller's to split.
+func (t *TTS) admit(text string) error {
+	t.mu.Lock()
+	limit := defaultTextBuffer
+	if t.current != nil && t.current.textLimit > 0 {
+		limit = t.current.textLimit
+	}
+	t.mu.Unlock()
+	if characters := utf8.RuneCountInString(text); characters > limit {
+		return routing.Refused(stack.Wrap(fmt.Errorf("%w: a text of %d characters is over the %d the server holds",
+			ErrRefused, characters, limit)))
 	}
 	return nil
 }
@@ -1018,11 +1057,16 @@ func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (
 	} else {
 		t.logger.Warn("the session opened without an expiry, so it is not renewed ahead of time")
 	}
+	textLimit := applied.Limits.TextMaxBufferChars
+	if textLimit <= 0 {
+		textLimit = message.Limits.TextMaxBufferChars
+	}
 	return &connection{
 		conn:       conn,
 		key:        key,
 		expiresAt:  expiresAt,
 		voice:      applied.VoiceID,
+		textLimit:  textLimit,
 		readDone:   make(chan struct{}),
 		terminated: make(chan struct{}),
 	}, nil

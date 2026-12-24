@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -737,4 +738,48 @@ func (s *AssemblyAISocketSuite) TestAnAnsweredCancelLeavesTheSessionOpen() {
 	}
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "Still here.", Final: true}))
 	s.Equal(clientMessage{Type: clientGenerate, Text: "Still here."}, s.read(conn))
+}
+
+// beginWithLimit is a Begin that says how much text the server holds.
+func beginWithLimit(limit int) []byte {
+	return fmt.Appendf(nil, `{"type":"Begin","id":"session","expires_at":%d,"configuration":{`+
+		`"language":"english","sample_rate":24000,"encoding":"pcm_s16le","voice_id":"aai-montgomery",`+
+		`"model":%q,"unknown_params":[],"limits":{"text_max_buffer_chars":%d}}}`,
+		time.Now().Add(time.Hour).Unix(), DefaultModel, limit)
+}
+
+func (s *AssemblyAISocketSuite) TestATextOverWhatTheServerHoldsIsRefusedAndNothingIsSent() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	err := provider.Synthesize(tts.Request{ID: "u1", Text: strings.Repeat("a", defaultTextBuffer+1), Final: true})
+	s.Require().ErrorIs(err, ErrRefused)
+	s.ErrorIs(err, routing.ErrRequest, "the caller's to split, not the model failing")
+	s.silent(conn)
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("a", defaultTextBuffer), Final: true}))
+	s.Equal(clientGenerate, s.read(conn).Type)
+}
+
+func (s *AssemblyAISocketSuite) TestTheLimitBeginNamesIsTheOneApplied() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte { return beginWithLimit(10) }
+	provider, conn := s.started(fake, Options{})
+
+	s.ErrorIs(provider.Synthesize(tts.Request{ID: "u1", Text: "Eleven char", Final: true}), ErrRefused)
+	s.silent(conn)
+}
+
+func (s *AssemblyAISocketSuite) TestARefusedTextAfterPartialsSettlesTheUtterance() {
+	fake := newFakeTTS(s)
+	fake.greeting = func() []byte { return beginWithLimit(10) }
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello "}))
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	s.ErrorIs(provider.Synthesize(tts.Request{ID: "u1", Text: "there, friend.", Final: true}), ErrRefused)
+	complete := s.next(provider).(tts.SynthesisComplete)
+	s.True(complete.Interrupted)
+	s.Zero(complete.Characters, "nothing was sent")
+	s.silent(conn)
 }
