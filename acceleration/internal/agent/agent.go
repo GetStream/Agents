@@ -1789,6 +1789,7 @@ func (a *Agent) close() error {
 	a.playoutMu.Lock()
 	a.mu.Lock()
 	a.closed = true
+	a.dropUpdateLocked()
 	cancel := a.cancel
 	a.stopReleasingLocked()
 	paused, _ := a.clearPlayoutPauseLocked(time.Now())

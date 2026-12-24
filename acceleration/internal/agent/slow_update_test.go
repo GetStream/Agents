@@ -195,6 +195,19 @@ func (s *AgentSuite) TestAFinishThatIsCutCancelsTheUpdateAndTheCallerHearsTheNex
 	})
 }
 
+func (s *AgentSuite) TestAHangupDuringAnUpdateLogsNoFailure() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		s.waitsForASlowUpdate(time.Minute, time.Second)
+
+		s.Require().NoError(s.agent.Close())
+
+		time.Sleep(time.Second)
+		s.Equal(1, s.cutLines())
+		s.Empty(s.logs.records(unwritten))
+	})
+}
+
 func (s *AgentSuite) TestAnUpdateTheAgentIsAboutToSayKeepsItBusy() {
 	s.onFakeClock(func() {
 		s.logs = &logLines{}
