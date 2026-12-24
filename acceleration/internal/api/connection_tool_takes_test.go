@@ -57,6 +57,7 @@ func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsPinsTheChangedTo
 	created, err := time.Parse(time.RFC3339Nano, events[0]["created_at"].(string))
 	s.Require().NoError(err)
 	s.WithinRange(created, before.Add(-time.Second), time.Now().Add(time.Second))
+	s.NotContains(events[0], "credential")
 	s.Equal([]any{
 		map[string]any{"name": "echo", "schema_digest": echo.SchemaDigest, "previous_schema_digest": "pinned-echo",
 			"previous": map[string]any{"description": "Repeats the text.", "input_schema": oldSchema, "schema_digest": "pinned-echo"},

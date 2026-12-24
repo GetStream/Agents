@@ -94,7 +94,7 @@ type ConnectorAuditEvent struct {
 	Target       string                    `json:"target,omitempty" doc:"For proxy_call, the host that the call went to."`
 	CreatedAt    time.Time                 `json:"created_at"`
 	Tools        []ApprovedConnectionTool  `json:"tools,omitempty" doc:"For tool_reapproved, the approved tools, sorted by name. Each tool has the approved schema digest and the digest from before the approval. For tool_edit_taken, the tools that a validate pinned without an approval, sorted by name. Each tool also has its text before and after the edit."`
-	Credential   *ConnectorAuditCredential `json:"credential,omitempty" doc:"The token fingerprints of a grant event. For grant_revoked, the tokens that ended. It is absent for proxy_call, token_export, a delete of the connections of a user, a delete of a connector, and an auth scheme that has no token fingerprints."`
+	Credential   *ConnectorAuditCredential `json:"credential,omitempty" doc:"The token fingerprints of a grant event. For grant_revoked, the tokens that ended. It is absent for proxy_call, token_export, tool_reapproved, tool_edit_taken, a delete of the connections of a user, a delete of a connector, and an auth scheme that has no token fingerprints."`
 }
 
 // ConnectorAuditCredential is a grant row's tokens by fingerprint (store.ConnectorAuditCredential).
