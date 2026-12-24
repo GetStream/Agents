@@ -329,12 +329,10 @@ func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedOnceAMinuteWithItsKe
 		s.Require().Equal(http.StatusUnauthorized, status)
 	}
 
-	lines := s.refusedTokenLines()
-	if s.Len(lines, 1, "not logged once: %v", lines) {
-		s.Contains(lines[0], "level=WARN")
-		s.Contains(lines[0], "kid=p9")
-		s.Contains(lines[0], "route=/v1/chat/hooks/stream/{app}")
-	}
+	line := s.onlyRefusedTokenLine()
+	s.Contains(line, "level=WARN")
+	s.Contains(line, "kid=p9")
+	s.Contains(line, "route=/v1/chat/hooks/stream/{app}")
 }
 
 func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedWithItsKeyIdTrimmed() {
@@ -342,10 +340,7 @@ func (s *ForwardedTokensSuite) TestARefusedHookTokenIsLoggedWithItsKeyIdTrimmed(
 		s.bearer(" p9 ", suiteProxySigningKey, s.hookClaims()))
 	s.Require().Equal(http.StatusUnauthorized, status)
 
-	lines := s.refusedTokenLines()
-	if s.Len(lines, 1, "not logged once: %v", lines) {
-		s.Contains(lines[0], "kid=p9 ")
-	}
+	s.Contains(s.onlyRefusedTokenLine(), "kid=p9 ")
 }
 
 func (s *ForwardedTokensSuite) TestEachRouteLogsItsRefusedHookTokenOnceAMinute() {
@@ -369,12 +364,11 @@ func (s *ForwardedTokensSuite) TestARefusedHookTokenLineHoldsNeitherTheTokenNorI
 
 	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(), headers)
 
-	lines := s.refusedTokenLines()
-	s.Require().Len(lines, 1)
-	s.NotContains(lines[0], token)
-	s.NotContains(lines[0], signature)
-	s.NotContains(lines[0], s.customer)
-	s.NotContains(lines[0], "Authorization")
+	line := s.onlyRefusedTokenLine()
+	s.NotContains(line, token)
+	s.NotContains(line, signature)
+	s.NotContains(line, s.customer)
+	s.NotContains(line, "Authorization")
 }
 
 func (s *ForwardedTokensSuite) TestAKeyIdTheCallerPicksIsCutInTheLog() {
@@ -383,9 +377,7 @@ func (s *ForwardedTokensSuite) TestAKeyIdTheCallerPicksIsCutInTheLog() {
 	s.send(s.router(auth.Proxy), http.MethodPost, chat.MessageHookPath+"/"+s.customer, s.hook(),
 		s.bearer(long, suiteProxySigningKey, s.hookClaims()))
 
-	lines := s.refusedTokenLines()
-	s.Require().Len(lines, 1)
-	s.Contains(lines[0], "kid="+long[:200]+" ")
+	s.Contains(s.onlyRefusedTokenLine(), "kid="+long[:200]+" ")
 }
 
 func (s *ForwardedTokensSuite) TestABearerThatIsNoTokenIsLoggedWithNoKeyId() {
@@ -393,9 +385,7 @@ func (s *ForwardedTokensSuite) TestABearerThatIsNoTokenIsLoggedWithNoKeyId() {
 		map[string]string{"Authorization": "Bearer not-a-token"})
 
 	s.Equal(http.StatusUnauthorized, status)
-	lines := s.refusedTokenLines()
-	s.Require().Len(lines, 1)
-	s.Contains(lines[0], `kid=""`)
+	s.Contains(s.onlyRefusedTokenLine(), `kid=""`)
 }
 
 func (s *ForwardedTokensSuite) TestAHookTokenTheRouterTookIsNotLogged() {

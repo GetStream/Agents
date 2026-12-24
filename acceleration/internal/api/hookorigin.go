@@ -186,7 +186,8 @@ func (s *Server) vouchedHook(r *http.Request, pathApp int64) (hookOrigin, bool) 
 
 // noteRefusedHookToken logs, at most once a minute per route, that a hook came with a bearer token
 // the router could not take (it does not verify, names no app, or names another app than the
-// path), so a gateway key id the router lacks does not look like bad signatures. The route and the key id are logged, never the token or its claims.
+// path), so a gateway key id the router lacks does not look like bad signatures. The route, the
+// key id and the request id are logged, never the token or its claims.
 func (s *Server) noteRefusedHookToken(r *http.Request) {
 	kid, held := auth.BearerKID(r)
 	if !held {
