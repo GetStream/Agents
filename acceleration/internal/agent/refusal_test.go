@@ -892,3 +892,21 @@ func (s *AgentSuite) TestOnlyWordsSetAsideAfterARefusalMayBeReadAgain() {
 		s.True(s.inHistory("what did she want"), "words that the agent answered after the refusal")
 	})
 }
+
+// The interrupt comes after the agent has decided to stay, and before the model gets the result.
+func (s *AgentSuite) TestAnInterruptRightAfterARefusalDoesNotLeaveSilence() {
+	s.onFakeClock(func() {
+		s.onHeard = func(heard Heard) {
+			if heard.Participant.ID == human.ID {
+				s.agent.Interrupt()
+			}
+		}
+		turnID := s.introduces()
+		s.refusesWhen(0, inAMeeting)
+		s.holdsRulings()
+		s.says(human, inAMeeting)
+		time.Sleep(time.Second)
+
+		s.staysAfter(turnID)
+	})
+}

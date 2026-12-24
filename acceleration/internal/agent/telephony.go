@@ -866,10 +866,10 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		reported = toolTold{err}
 		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
 	}
-	// An interrupt that cuts the introduction also cancels ctx, but the people on the call must still get an
-	// answer.
+	// An interrupt that cuts the introduction, or comes right after it, also cancels ctx, but the people on the call
+	// must still get an answer.
 	dropped := func() bool {
-		return ctx.Err() != nil && !errors.Is(err, errIntroductionCut) && !errors.Is(err, errPersonLeft)
+		return ctx.Err() != nil && !errors.Is(err, errIntroductionCut) && !errors.Is(err, errPersonLeft) && !errors.Is(err, errPersonRefused)
 	}
 	noPerson := slices.ContainsFunc(alwaysTold, func(told error) bool { return errors.Is(err, told) })
 	result := llm.TextOf(parts)
