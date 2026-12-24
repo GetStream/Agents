@@ -604,7 +604,8 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 		(!slices.Contains(manifest.Schemes, oauth2code.Name) && !manifest.ReadsProviderAppEvents()) {
 		return stack.Wrap(fmt.Errorf("the connector with ID %q does not accept your own OAuth client", quote.Value(manifest.ID)))
 	}
-	// The events route takes no events for a provider app without its signing secret.
+	// Without oauth2_code the record is only a provider app, so it needs a provider app id. The
+	// signing secret may come later, since some providers give it only after the events URL is set.
 	if !slices.Contains(manifest.Schemes, oauth2code.Name) {
 		id := quote.Value(manifest.ID)
 		unused := fmt.Sprintf("the connector with ID %q takes no OAuth client: remove this field", id)
