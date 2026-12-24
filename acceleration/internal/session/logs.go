@@ -184,6 +184,11 @@ func (p logPublisher) Publish(event Event) {
 		if e.Err != nil {
 			row.Severity = "error"
 			row.Details["error_message"] = e.Err.Error()
+			// The model is told the limit alone; the developer also reads who set it and how many
+			// sandboxes run.
+			if busy, refused := errors.AsType[*policy.SandboxesBusy](e.Err); refused {
+				row.Details["error_message"] = busy.Error()
+			}
 			row.Message = e.Tool + " failed"
 		} else if e.Tool == sandbox.ToolName && e.Refused != nil {
 			// The code ran, so the call succeeded, but a connection it opened was likely

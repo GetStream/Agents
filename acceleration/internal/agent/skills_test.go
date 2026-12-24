@@ -136,8 +136,9 @@ type codeBox struct {
 	then []sandbox.Result
 	// connected are the late grants' bindings the user has connected (sandbox.Connecting).
 	connected []string
-	// err is what every run fails with, when set.
+	// err is what every run fails with, and readyErr what every Ready fails with, when set.
 	err        error
+	readyErr   error
 	ran        []string
 	written    []string
 	generation int
@@ -146,6 +147,9 @@ type codeBox struct {
 func (b *codeBox) Ready(context.Context) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.readyErr != nil {
+		return 0, b.readyErr
+	}
 	return max(b.generation, 1), nil
 }
 
@@ -434,20 +438,59 @@ func (s *AgentSuite) TestAToolThatIsNotRunCodeIsNotRunAgainForTheConnectLine() {
 	s.True(repeated)
 }
 
+// busy is the refusal of a sandbox while the organization runs the 5 its tier allows.
+func busy() error {
+	return stack.Wrap(&policy.SandboxesBusy{Running: 5, Most: 5, Whose: `the sandbox limits of the tier "verified"`})
+}
+
+// toldBusy is what the model is told of busy.
+const toldBusy = "no sandbox is free to run the code: the organization already runs 5 sandboxes at the same time, " +
+	"which is its limit. Try again when one of them stops"
+
 // TestARunRefusedForTheSandboxLimitTellsTheModelTheLimit: the model reads why no sandbox ran the
-// code, so it does not make up a cause, and is told the limit but not who set it or how.
+// code, so it does not make up a cause, and is told the limit but not who set it or how many run.
 func (s *AgentSuite) TestARunRefusedForTheSandboxLimitTellsTheModelTheLimit() {
-	s.box = &codeBox{err: stack.Wrap(&policy.SandboxesBusy{Most: 5})}
+	s.box = &codeBox{err: busy()}
 	s.joinText()
 
 	ran := s.runsTool(runCodeCall("run-1", "print(1)"), 1)
 
-	said := "no sandbox is free to run the code: the organization already runs 5 sandboxes at the same time, " +
-		"which is its limit. Try again when one of them stops"
 	s.Require().Error(ran.Err)
-	s.Equal(said, ran.Err.Error(), "the agent log reads the same words")
-	s.Equal(didNotWork+said+". Tell the caller, in your own words.", ran.Result)
+	s.Equal(toldBusy, ran.Err.Error())
+	s.Equal(didNotWork+toldBusy+". Tell the caller, in your own words.", ran.Result)
+	s.NotContains(ran.Result, "verified")
 	s.ErrorIs(ran.Err, policy.ErrSandboxLimit)
+}
+
+// TestARunRefusedForTheSandboxLimitIsLoggedWithWhoSetIt: the operator's line keeps the refusal's
+// own words, which the model is not told.
+func (s *AgentSuite) TestARunRefusedForTheSandboxLimitIsLoggedWithWhoSetIt() {
+	s.logs = &logLines{}
+	s.box = &codeBox{err: busy()}
+	s.joinText()
+
+	s.runsTool(runCodeCall("run-1", "print(1)"), 1)
+
+	lines := s.logs.records(toolBack)
+	s.Require().Len(lines, 1)
+	s.Equal(busy().Error(), lines[0]["error"])
+}
+
+// TestASandboxRefusedForTheLimitWhileTheSkillsFilesArePutInTellsTheModelTheLimit: a sandbox is
+// made or started again for a loaded skill's scripts before the code runs, and the same limit
+// refuses it there.
+func (s *AgentSuite) TestASandboxRefusedForTheLimitWhileTheSkillsFilesArePutInTellsTheModelTheLimit() {
+	s.skills = quoteSkills()
+	s.box = &codeBox{readyErr: busy()}
+	s.joinText()
+	loaded := s.runsTool(llm.ToolCall{ID: "load", Name: harness.LoadSkillTool, Arguments: `{"name":"quote"}`}, 1)
+	s.Require().NoError(loaded.Err)
+
+	ran := s.runsTool(runCodeCall("run-1", "import subprocess"), 2)
+
+	s.Require().Error(ran.Err)
+	s.Equal(toldBusy, ran.Err.Error())
+	s.Zero(s.box.runs(), "no sandbox ran the code")
 }
 
 // TestARunPastItsTimeoutTellsTheModelItWasStopped: the model reads that the code was stopped for

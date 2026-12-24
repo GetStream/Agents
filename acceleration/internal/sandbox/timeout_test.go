@@ -31,6 +31,11 @@ func (s *TimedOutSuite) TestATimeoutOfHoursSaysEachUnit() {
 	s.Equal("1 hour 1 second", Words(time.Hour+time.Second))
 }
 
+func (s *TimedOutSuite) TestAPartOfASecondIsLeftOutRatherThanRoundedUp() {
+	s.Equal("59 seconds", Words(59600*time.Millisecond))
+	s.Equal("1 second", Words(1500*time.Millisecond))
+}
+
 func (s *TimedOutSuite) TestATimeoutUnderASecondIsSaidInMilliseconds() {
 	s.Equal("10 milliseconds", Words(10*time.Millisecond))
 }

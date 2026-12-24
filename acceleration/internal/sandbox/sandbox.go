@@ -60,12 +60,13 @@ func (e *TimedOut) Error() string {
 }
 
 // Words is d as a person says it: "30 seconds", "2 minutes", "1 minute 30 seconds", and
-// "500 milliseconds" under a second.
+// "500 milliseconds" under a second. A part of a second past that is left out, not rounded up,
+// so "the code ran longer than" it stays true.
 func Words(d time.Duration) string {
 	if d < time.Second {
 		return fmt.Sprintf("%d milliseconds", d.Milliseconds())
 	}
-	d = d.Round(time.Second)
+	d = d.Truncate(time.Second)
 	unit := func(n int, name string) string {
 		if n == 1 {
 			return "1 " + name
