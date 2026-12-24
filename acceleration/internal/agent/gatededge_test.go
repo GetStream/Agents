@@ -104,19 +104,25 @@ func fortyWords() []string {
 	return words
 }
 
-// cutDuringALongChunk plays a forty-word reply of 10 s whose first 0.4 s goes out, then waits
-// gap, then publishes 9.6 s whose publish waits for the track. The caller cuts in cutAfter into
-// that wait (a negative cutAfter: right after the publish returned), and the reply is settled as cut. It returns what history keeps.
-func cutDuringALongChunk(t *testing.T, edge agent.Edge, setCutIn func(func()), gap, cutAfter time.Duration) string {
+// shortFirstChunk is a first chunk short enough that its publish returns at once.
+const shortFirstChunk = 400 * time.Millisecond
+
+// cutDuringALongChunk plays a forty-word reply of 10 s whose first chunk of length first goes out
+// (none when first is 0), then waits gap, then publishes the rest, whose publish waits for the
+// track. The caller cuts in cutAfter into that wait (a negative cutAfter: right after the publish
+// returned), and the reply is settled as cut. It returns what history keeps.
+func cutDuringALongChunk(t *testing.T, edge agent.Edge, setCutIn func(func()), first, gap, cutAfter time.Duration) string {
 	words := fortyWords()
 	a := agent.StartNativeReply(t, edge, strings.Join(words, " "))
 	defer a.Close()
-	agent.PublishReplyAudio(a, 400*time.Millisecond)
+	if first > 0 {
+		agent.PublishReplyAudio(a, first)
+	}
 	time.Sleep(gap)
 	if cutAfter >= 0 {
 		setCutIn(func() { go func() { time.Sleep(cutAfter); a.Interrupt() }() })
 	}
-	agent.PublishReplyAudio(a, 9600*time.Millisecond)
+	agent.PublishReplyAudio(a, 10*time.Second-first)
 	if cutAfter < 0 {
 		a.Interrupt()
 	}
@@ -144,7 +150,7 @@ func newGatedSocket(t *testing.T) (*cuttingSocket, func(func())) {
 func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheAudioSocketKeepsOnlyWhatCouldHavePlayed() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge, setCutIn := newGatedSocket(t)
-		kept := cutDuringALongChunk(t, edge, setCutIn, 3*time.Second, time.Second)
+		kept := cutDuringALongChunk(t, edge, setCutIn, shortFirstChunk, 3*time.Second, time.Second)
 		require.Equal(t, strings.Join(fortyWords()[:5], " "), kept)
 	})
 }
@@ -152,7 +158,7 @@ func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheAudioSocketKeepsO
 func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheLoopbackKeepsOnlyWhatCouldHavePlayed() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge := &cuttingLoopback{Edge: loopback.New(loopback.Options{})}
-		kept := cutDuringALongChunk(t, edge, func(f func()) { edge.cutIn = f }, 3*time.Second, time.Second)
+		kept := cutDuringALongChunk(t, edge, func(f func()) { edge.cutIn = f }, shortFirstChunk, 3*time.Second, time.Second)
 		require.Equal(t, strings.Join(fortyWords()[:5], " "), kept)
 	})
 }
@@ -161,7 +167,7 @@ func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkOnTheLoopbackKeepsOnly
 func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkWithNoSilenceBeforeItKeepsWhatPlayed() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge, setCutIn := newGatedSocket(t)
-		kept := cutDuringALongChunk(t, edge, setCutIn, 0, time.Second)
+		kept := cutDuringALongChunk(t, edge, setCutIn, shortFirstChunk, 0, time.Second)
 		require.Equal(t, strings.Join(fortyWords()[:4], " "), kept)
 	})
 }
@@ -171,7 +177,36 @@ func (s *GatedEdgeSuite) TestACutDuringTheWaitOfALongChunkWithNoSilenceBeforeItK
 func (s *GatedEdgeSuite) TestACutAfterALongChunkIsPublishedKeepsTheWholeReply() {
 	synctest.Test(s.T(), func(t *testing.T) {
 		edge, setCutIn := newGatedSocket(t)
-		kept := cutDuringALongChunk(t, edge, setCutIn, 3*time.Second, -1)
+		kept := cutDuringALongChunk(t, edge, setCutIn, shortFirstChunk, 3*time.Second, -1)
 		require.Equal(t, strings.Join(fortyWords(), " "), kept)
+	})
+}
+
+// The socket reports no marks, so the agent counts its first chunk as heard from when it was
+// queued: a cut 1 s into the wait of a 10 s first chunk keeps 4 of 40 words.
+func (s *GatedEdgeSuite) TestACutDuringTheFirstChunkOnTheAudioSocketKeepsWhatPlayedBeforeIt() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge, setCutIn := newGatedSocket(t)
+		kept := cutDuringALongChunk(t, edge, setCutIn, 0, 0, time.Second)
+		require.Equal(t, strings.Join(fortyWords()[:4], " "), kept)
+	})
+}
+
+// The loopback's publish returns 9.6 s after the cut, so this one also pins the recorded cut instant.
+func (s *GatedEdgeSuite) TestACutDuringTheFirstChunkOnTheLoopbackKeepsWhatPlayedBeforeIt() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := &cuttingLoopback{Edge: loopback.New(loopback.Options{})}
+		kept := cutDuringALongChunk(t, edge, func(f func()) { edge.cutIn = f }, 0, 0, time.Second)
+		require.Equal(t, strings.Join(fortyWords()[:4], " "), kept)
+	})
+}
+
+// A cut after the first chunk's publish returned keeps nothing, as before: with no cut during the
+// publish, the agent counts the chunk as heard only from the return, which is the cut instant.
+func (s *GatedEdgeSuite) TestACutRightAfterALongFirstChunkIsPublishedKeepsNothing() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge, setCutIn := newGatedSocket(t)
+		kept := cutDuringALongChunk(t, edge, setCutIn, 0, 0, -1)
+		require.Empty(t, kept)
 	})
 }

@@ -2166,6 +2166,84 @@ func (s *AgentSuite) TestANativeChunkQueuedAfterTheRecordedCutInstantAddsNothing
 	})
 }
 
+// shortReply is a reply whose audio is one chunk.
+const shortReply = "Your table is booked for eight"
+
+// The cut instant the agent recorded is before the reply's first chunk was queued, so none of
+// it could have played and history keeps nothing.
+func (s *AgentSuite) TestANativeFirstChunkQueuedAfterTheRecordedCutInstantLeavesNoHistory() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a := startNativeReply(s.T(), edge, shortReply)
+		defer a.Close()
+
+		edge.cutIn = func() {
+			a.mu.Lock()
+			a.heard["r1"].cutAt = time.Now().Add(-500 * time.Millisecond)
+			a.mu.Unlock()
+			a.Interrupt()
+		}
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
+
+		s.Empty(a.History())
+	})
+}
+
+// A cut during the publish of audio for a reply the agent has no record of leaves no history,
+// since there is no first chunk of a known reply to count.
+func (s *AgentSuite) TestANativeChunkOfAnUnknownReplyCutDuringItsPublishLeavesNoHistory() {
+	s.onFakeClock(func() {
+		edge := &cuttingEdge{loopbackEdge: newLoopbackEdge()}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		s.Require().NoError(err)
+		a.ctx, a.cancel = context.WithCancel(s.T().Context())
+		defer a.Close()
+
+		edge.cutIn = func() {
+			a.mu.Lock()
+			a.markAbandonedLocked("r1")
+			a.mu.Unlock()
+		}
+		a.replyAudio(replySilence(2 * time.Second))
+
+		s.Empty(a.History())
+	})
+}
+
+// cuttingMarkedEdge is an edge with marks on which the caller cuts in while the first chunk is
+// being published, before its track took any of it.
+type cuttingMarkedEdge struct {
+	*unmarkedPlayout
+	cutIn func()
+}
+
+func (e *cuttingMarkedEdge) PublishAudioMarked(pcm audio.PcmData, marks PlayoutMarks) error {
+	if e.cutIn != nil {
+		e.cutIn()
+	}
+	return e.unmarkedPlayout.PublishAudioMarked(pcm, marks)
+}
+
+// An edge with marks says when its track takes the first chunk, so the agent does not count it
+// as heard from its queuing: a cut 1 s into the publish, before the track said so, keeps nothing.
+func (s *AgentSuite) TestANativeFirstChunkCutBeforeAnEdgeWithMarksPlayedItLeavesNoHistory() {
+	s.onFakeClock(func() {
+		edge := &cuttingMarkedEdge{unmarkedPlayout: &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}}
+		a := startNativeReply(s.T(), edge, shortReply)
+		defer a.Close()
+
+		edge.cutIn = func() {
+			time.Sleep(time.Second)
+			a.Interrupt()
+		}
+		a.replyAudio(replySilence(2 * time.Second))
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
+
+		s.Empty(a.History())
+	})
+}
+
 // The chunk waits half a second on its way to the gate and the caller cuts in during that
 // wait. The gate drops it, so none of it counts as heard, however long it waited.
 func (s *AgentSuite) TestANativeChunkTheGateDropsAfterACutDuringItsWaitIsNotCountedAsHeard() {
