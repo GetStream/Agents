@@ -547,6 +547,31 @@ func (s *ConnectionToolsSuite) TestAToolEditIsNotTakenWhenTheSettingIsTurnedOffA
 	s.Empty(s.takenEdits(id))
 }
 
+// TestAToolListedTwiceKeepsItsNameTwiceWhenTheSettingIsTurnedOffAfterTheRead: the take reads the
+// setting off, so the answer is the one with the setting off, with the name twice in both lists.
+func (s *ConnectionToolsSuite) TestAToolListedTwiceKeepsItsNameTwiceWhenTheSettingIsTurnedOffAfterTheRead() {
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice("")))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.takeToolEdits(id)
+	turnedOff := make(chan error, 1)
+	s.hangUpAfterQuery(`FROM "connector_tool_pins" AS "ctp"`, func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(),
+			"UPDATE connector_connections SET take_tool_edits = false WHERE id = ?", id)
+		turnedOff <- err
+	})
+
+	answer := s.validateAnswer(id)
+
+	s.Require().NoError(<-turnedOff)
+	s.Equal([]any{"echo", "echo"}, answer["changed_tools"])
+	changes := answer["tool_changes"].([]any)
+	s.Require().Len(changes, 2)
+	for _, change := range changes {
+		s.Equal("echo", change.(map[string]any)["name"])
+	}
+}
+
 // takeToolEdits turns the setting on in the connection's row.
 func (s *ConnectionToolsSuite) takeToolEdits(id string) {
 	_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("take_tool_edits = true").
