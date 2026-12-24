@@ -272,7 +272,7 @@ func (s *Server) answerOAuthClientHandshake(w http.ResponseWriter, r *http.Reque
 }
 
 // answerAppHandshake runs the handshake steps that both routes of a provider app share. find is
-// the route's lookup of the record, whose signing secret stays sealed.
+// the route's lookup of the record. The handshake never uses the signing secret, so it stays sealed.
 //
 //	the provider app's record                          405, as for any method not served
 //	the customer's latest definition, with a handshake 405, as for any method not served
