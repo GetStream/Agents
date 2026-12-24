@@ -177,3 +177,26 @@ func (s *ConnectionToolsSuite) TestAValidateTakesEditsOnlyWhileTheAPIHasTheSetti
 	s.Equal(pinnedBefore, s.pins(id)["echo"])
 	s.Len(s.takenEdits(id), 1)
 }
+
+// A delete that lands after the connection was read and before the setting is written is a 404, as
+// a connection deleted before the request is.
+func (s *ConnectionToolsSuite) TestAConnectionDeletedDuringTheSetIsNotFound() {
+	id := s.connection(bearer.Name)
+	hook := &beforeQuery{}
+	hook.step.Store(&queryStep{marker: "updated_at = CASE WHEN cc.take_tool_edits", run: func() {
+		s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), id))
+	}})
+	s.store.GlobalDB().AddQueryHook(hook)
+	s.T().Cleanup(func() { hook.step.Store(nil) })
+
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+
+	s.Equal(http.StatusNotFound, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("not_found", answered.Error.Code)
+	s.Equal(`the connection with ID "`+id+`" does not exist`, answered.Error.Message)
+	gone, err := s.store.ConnectorConnections.GetAny(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.False(gone.TakeToolEdits)
+}
