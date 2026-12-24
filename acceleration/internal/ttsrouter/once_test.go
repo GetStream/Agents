@@ -768,6 +768,17 @@ func (s *TTSRouterSuite) TestTwoTextsPaidByOneRowAreBothTakenOffTheLimit() {
 	s.Equal(append(append([]string{"u1 0", "u1 0", "u1 10"}, slices.Repeat([]string{"u1 0"}, 256)...), "u1 5"), voice.charges())
 }
 
+func (s *TTSRouterSuite) TestAFailureOfAWholeSentenceIsChargedWhenTooManyAreUnpaid() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	for range 257 {
+		voice.fails(provider, "hello")
+	}
+
+	s.Equal(append(slices.Repeat([]string{"u1 0"}, 256), "u1 5"), voice.charges())
+}
+
 func (s *TTSRouterSuite) TestEmptyUtterancesThatFailAreNotCountedAsUnpaidTexts() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)

@@ -202,6 +202,19 @@ func (s *TTSRouterSuite) TestEverySentenceThatWaitedWhileItsIDWasHeardIsCharged(
 	s.Equal([]string{"u1 1", "u1 5", "u1 4"}, voice.charges())
 }
 
+func (s *TTSRouterSuite) TestAWholeSentenceThatWaitedWhileItsIDWasHeardIsCharged() {
+	provider := &takingTTS{stubTTS: newStubTTS()}
+	provider.perSentence = true
+	voice := s.billedVoice(provider)
+	voice.say("u1", "hello")
+	s.Require().NoError(voice.Interrupt())
+	voice.say("u1", "bye")
+	voice.hears(provider, 5)
+	voice.ends(provider, tts.SynthesisComplete{Characters: 3, Failure: broken()})
+
+	s.Equal([]string{"u1 5", "u1 3"}, voice.charges())
+}
+
 func (s *TTSRouterSuite) TestASentenceThatWaitedWhileItsIDEndedInSilenceIsNotCharged() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
