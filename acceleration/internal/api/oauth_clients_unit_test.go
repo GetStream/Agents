@@ -428,52 +428,52 @@ func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
 }
 
-// deleteRead is the customer client a client delete read before it revokes, and stored is that client as a lookup
-// reads it from the store.
-func deleteRead() (read, stored store.ConnectorOAuthClient) {
+// deleteRead returns the context of a client delete's revokes, the customer client that delete read, and the same
+// client as the store holds it.
+func deleteRead() (ctx context.Context, read, stored store.ConnectorOAuthClient) {
 	read = store.ConnectorOAuthClient{CustomerID: "app", ConnectorID: "custom_fake", Registration: core.ClientCustomer,
 		ClientID: "read-client", SecretSealed: []byte("read-secret")}
-	return read, read
+	return context.WithValue(context.Background(), revokingClientKey{}, read), read, read
 }
 
 func TestALookupOutsideAClientDeleteOpensTheStoredClient(t *testing.T) {
-	_, stored := deleteRead()
+	_, _, stored := deleteRead()
 	stored.ClientID = "replacement-client"
 
 	require.Equal(t, stored, clientToRevokeWith(context.Background(), stored))
 }
 
 func TestARevokeOfAClientDeleteUsesTheClientItReadWhenAPutStoredAnotherClientID(t *testing.T) {
-	read, stored := deleteRead()
+	ctx, read, stored := deleteRead()
 	stored.ClientID, stored.SecretSealed = "replacement-client", []byte("replacement-secret")
 
-	require.Equal(t, read, clientToRevokeWith(context.WithValue(context.Background(), revokingClientKey{}, read), stored))
+	require.Equal(t, read, clientToRevokeWith(ctx, stored))
 }
 
 func TestARevokeOfAClientDeleteUsesTheStoredSecretWhenAPutKeptTheClientID(t *testing.T) {
-	read, stored := deleteRead()
+	ctx, _, stored := deleteRead()
 	stored.SecretSealed = []byte("rotated-secret")
 
-	require.Equal(t, stored, clientToRevokeWith(context.WithValue(context.Background(), revokingClientKey{}, read), stored))
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
 }
 
 func TestARevokeOfAClientDeleteOpensTheStoredClientOfAnotherApp(t *testing.T) {
-	read, stored := deleteRead()
+	ctx, _, stored := deleteRead()
 	stored.CustomerID, stored.ClientID = "other-app", "other-client"
 
-	require.Equal(t, stored, clientToRevokeWith(context.WithValue(context.Background(), revokingClientKey{}, read), stored))
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
 }
 
 func TestARevokeOfAClientDeleteOpensTheStoredClientOfAnotherConnector(t *testing.T) {
-	read, stored := deleteRead()
+	ctx, _, stored := deleteRead()
 	stored.ConnectorID, stored.ClientID = "custom_other", "other-client"
 
-	require.Equal(t, stored, clientToRevokeWith(context.WithValue(context.Background(), revokingClientKey{}, read), stored))
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
 }
 
 func TestARevokeOfAClientDeleteOpensAStoredClientOfAnotherRegistration(t *testing.T) {
-	read, stored := deleteRead()
+	ctx, _, stored := deleteRead()
 	stored.Registration, stored.ClientID = core.ClientManaged, "managed-client"
 
-	require.Equal(t, stored, clientToRevokeWith(context.WithValue(context.Background(), revokingClientKey{}, read), stored))
+	require.Equal(t, stored, clientToRevokeWith(ctx, stored))
 }

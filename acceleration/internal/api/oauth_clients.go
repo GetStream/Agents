@@ -497,11 +497,11 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	return record, s.revokeGrants(detached, granted, held, "client_delete"), held, true, nil
 }
 
-// revokingClientKey holds the customer client that a client delete read, while it revokes that client's grants.
+// revokingClientKey is the context key for the customer client a client delete read. The delete's revokes carry it.
 type revokingClientKey struct{}
 
-// clientToRevokeWith is the record a lookup opens. A PUT may store a client with another client_id while a
-// client delete revokes, and the grants were issued to the client the delete read, so the delete's revokes use that one.
+// clientToRevokeWith picks the client a lookup opens. A PUT can store a client with another client_id while a client
+// delete revokes. The grants were issued to the client the delete read, so the delete's revokes keep using that one.
 func clientToRevokeWith(ctx context.Context, stored store.ConnectorOAuthClient) store.ConnectorOAuthClient {
 	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
 	if !ok || read.CustomerID != stored.CustomerID || read.ConnectorID != stored.ConnectorID ||

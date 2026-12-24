@@ -86,7 +86,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 }
 
 // TestRemovingTheAppsClientRevokesAsTheClientItReadWhenAReplacementIsStoredBeforeTheRevokes verifies that a client
-// delete revokes every grant of the client it read when a PUT stores a client with another client_id before the revokes.
+// delete revokes every grant as the client it read, even when a PUT stores another client_id before the revokes start.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadWhenAReplacementIsStoredBeforeTheRevokes() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
@@ -99,7 +99,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadW
 	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	var got StoredConnectorOAuthClient
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, &got))
 	s.Equal(replacementClientID, got.ClientID)
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
@@ -108,7 +108,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadW
 }
 
 // TestRemovingTheAppsClientRevokesWithTheSecretSavedLastWhenAPutKeepsTheClientID verifies that a client delete revokes
-// with the secret a PUT saved during the delete when the PUT kept the client_id, since the app rotated that client's secret.
+// with the secret saved last when a PUT keeps the client_id. The app rotated that client's secret, so the provider
+// expects the new one.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSavedLastWhenAPutKeepsTheClientID() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
@@ -120,7 +121,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSaved
 	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	var got StoredConnectorOAuthClient
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, &got))
 	s.Equal(s.provider.ClientID, got.ClientID)
 	for _, id := range ids {
 		line := s.logged.line(s.T(), revokeFailed, id)
@@ -129,25 +130,17 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSaved
 	}
 }
 
-// deleteWhilePutting is the answer to the DELETE of connector's OAuth client when put is stored after the delete read
-// the client and before it revokes: the delete waits on the credentials of held while the PUT runs.
+// deleteWhilePutting deletes connector's OAuth client and sends put after the delete has read the client and before it
+// revokes. The delete waits on the credential lock of held while the PUT runs.
 func (s *AuthorizationsSuite) deleteWhilePutting(connector, held string, put ConnectorOAuthClientRequest) *httptest.ResponseRecorder {
 	release := s.holdCredentials(held)
 	defer release()
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
-	}()
+	go func() { answered <- s.serveDeleteAnswer(context.Background(), oauthClientPath(connector)) }()
 	s.awaitCredentialWaiter(held)
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/oauth-client", put, nil))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector), put, nil))
 	release()
-	select {
-	case answer := <-answered:
-		return answer
-	case <-time.After(10 * time.Second):
-		s.FailNow("the DELETE did not answer within 10s of the PUT")
-		return nil
-	}
+	return awaitWithin(s, answered, "the DELETE did not answer after the PUT")
 }
 
 // TestRemovingTheAppsClientStopsWhenCallerCancelsWhileReadingAGrant verifies that caller
