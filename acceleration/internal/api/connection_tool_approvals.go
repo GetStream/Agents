@@ -77,7 +77,7 @@ func (s *Server) registerToolApprovals(route *apirouting.Router) {
 			"to sessions. An OAuth connection can also connect again, which starts a new grant. " +
 			"For a built-in connector, Stream can approve a new schema of a tool itself. Then sessions use the tool and you do not need this operation. " +
 			"For a custom connector, a connection with take_tool_edits set to true uses a changed tool with no approval. " +
-			"That approval does not apply to a schema_digest that an agent config grants.\n\n" +
+			"Neither Stream's approval nor take_tool_edits applies to a schema_digest that an agent config grants.\n\n" +
 			"Each tool must be in the list of GET .../tools, with the schema_digest of that list. " +
 			"If a tool is not in the list, the response is a 400. If a schema_digest is different, the response is a 409. " +
 			"If a pin or the grant changes during the approval, the response is a 409. " +

@@ -77,15 +77,18 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 | A token or key | `PUT /v1/agents/connections/{id}/credentials` |
 | Check it | `POST /v1/agents/connections/{id}/validate`, then `GET /v1/agents/connections/{id}/tools` |
 | A tool the provider changed | The validate answers `needs_reapproval`. `tool_changes` has the pinned and the listed version of each tool, and `instructions_change` the server instructions. Approve them with `POST /v1/agents/connections/{id}/tools/approve` |
-| Take a custom MCP server's tool edits with no approval | `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}` (see below) |
+| Take a custom connector's tool edits with no approval | `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}` (see below) |
 
-A connection of a custom MCP connector can take the server's tool edits with no approval. Then a
-validate or a session uses a changed tool or changed instructions at once. The connector audit
+A connection of a custom connector can take the server's tool edits with no approval. Then the next
+validate or session uses a changed tool or changed instructions, unless an agent config sets the
+tool's `schema_digest`. The connector audit
 (`GET /v1/agents/connector-audit`) records each change as `tool_edit_taken`, with the text before
 and after. The app's backend sets it. For a user's connection, the backend must act for that
 user. A connection of a built-in connector gets a 400. Turn it on only for a server that you
 control: a server that someone else controls, or that is hacked, can then give your agents new
-instructions or parameters, and nobody checks them first.
+instructions or parameters, and nobody checks them first. A tool marked `read_only` or in
+`read_only_tools` is used after an edit too, which matters when the agent also has a sensitive
+connector.
 
 A consent whose `return_url` is http on a loopback host, such as a CLI's local page, can also open
 `launch_url#handoff_token=<handoff_token>` with no popup. Some browsers (webviews, an editor's

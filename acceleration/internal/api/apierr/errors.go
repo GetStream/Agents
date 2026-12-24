@@ -23,7 +23,7 @@ var ErrNoConnectors = NotConfigured("connectors", "this deployment cannot store 
 var ErrNoConnections = NotConfigured("connections", "this deployment cannot store connections")
 
 // ConnectionNotFound refuses an ID that refers to no connection the caller may have.
-// The caller cuts id with quote.Value, which this package does not import.
+// The caller must cut id with quote.Value first, because this package cannot import quote.
 func ConnectionNotFound(id string) APIError {
 	return NotFound(fmt.Sprintf("the connection with ID %q does not exist", id))
 }

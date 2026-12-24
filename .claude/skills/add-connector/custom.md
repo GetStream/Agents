@@ -74,9 +74,12 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
 - When the MCP server changes a tool or its instructions, sessions leave the change out until
   `POST /v1/agents/connections/{id}/tools/approve`. A connection can take the changes with no
   approval: `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}`,
-  from the app's backend, acting for the user if a user owns the connection. Validates and
-  sessions then use each change at once, and the connector audit records it as
-  `tool_edit_taken`. Turn it on only for a server that you control: a server that someone else
-  controls, or that is hacked, can then give your agents new instructions or parameters.
+  from the app's backend, acting for the user if a user owns the connection. The next validate
+  or session then uses each change, unless an agent config sets the tool's `schema_digest`, and
+  the connector audit records it as `tool_edit_taken`. It works for an MCP server and for an
+  `http` connector. Turn it on only for a server that you control: a server that someone else
+  controls, or that is hacked, can then give your agents new instructions or parameters. A tool
+  that you marked `read_only` or in `read_only_tools` is used after an edit too. This matters when
+  the agent also has a sensitive connector.
 - Delete answers 409 while an agent config binds it. The message names the bindings. Force
   deletes it anyway and leaves those bindings broken.

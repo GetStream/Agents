@@ -34,7 +34,7 @@ type Connection struct {
 	UsedBy                 []ConnectionUse            `json:"used_by" readOnly:"true" doc:"The bindings of agent configs that use this connection as their fixed connection. A binding that uses the connection of the session caller is not in the list."`
 	Client                 *ConnectionClient          `json:"client,omitempty" readOnly:"true" doc:"The OAuth client that the grant of the connection was issued to. It is absent if the auth scheme uses no OAuth client, before the first consent, and for old connections."`
 	LastValidation         *ConnectionLastValidation  `json:"last_validation,omitempty" readOnly:"true" doc:"The result of the last validation of the current credentials (validateConnection). For a connection that is not connected, it can describe the last consent that the provider refused, with the code connector_consent_refused. It is absent before the first validation and after the router stores new credentials."`
-	TakeToolEdits          bool                       `json:"take_tool_edits" readOnly:"true" doc:"If true, agents use a tool or the instructions of the custom MCP server as soon as the server changes them, and nobody approves the change. A server that someone else controls, or that is hacked, can then give your agents new instructions. Each change is in the connector audit as tool_edit_taken."`
+	TakeToolEdits          bool                       `json:"take_tool_edits" readOnly:"true" doc:"If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A schema_digest that an agent config sets is not taken. A server that someone else controls, or that is hacked, can then give your agents new instructions or parameters. A tool marked read-only (read_only, read_only_tools) is used after an edit too, which matters when the agent also has a sensitive connector. Each change is in the connector audit as tool_edit_taken."`
 }
 
 // ConnectionLastValidation is what a connection's last validate found
@@ -179,11 +179,11 @@ type SetConnectionTakeToolEditsOutput struct {
 
 // ConnectionTakeToolEditsRequest turns on or off the tool edits that a connection takes without an approval.
 type ConnectionTakeToolEditsRequest struct {
-	TakeToolEdits bool `json:"take_tool_edits" doc:"If true, agents use a tool or the instructions of the custom MCP server as soon as the server changes them, and nobody approves the change."`
+	TakeToolEdits bool `json:"take_tool_edits" doc:"If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A schema_digest that an agent config sets is not taken. Turn it on only for a server that you control: a server that someone else controls, or that is hacked, can then give your agents new instructions or parameters."`
 }
 
 func (*ConnectionTakeToolEditsRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Description = "Whether a connection takes the tool edits of its custom MCP server without an approval."
+	s.Description = "Whether a connection takes the tool edits of its custom connector without an approval."
 	s.AdditionalProperties = false
 	return s
 }

@@ -30,10 +30,12 @@ func (SetConnectionTakeToolEdits) Spec() endpoint.Spec {
 	return endpoint.Spec{
 		Name:    "setConnectionTakeToolEdits",
 		Summary: "Set whether a connection takes tool edits",
-		Description: "Sets whether a connection of a custom MCP server takes the tool edits of the server with no approval. " +
-			"If take_tool_edits is true, agents use a tool or the instructions of the server as soon as the server " +
-			"changes them, and nobody checks the change first. A server that someone else controls, or that is hacked, " +
-			"can then give your agents new instructions or parameters. Each change that the router takes is in the " +
+		Description: "Sets whether a connection of a custom connector takes the tool edits of the server with no approval. " +
+			"If take_tool_edits is true, the next validate or session uses a changed tool or changed instructions, " +
+			"and nobody checks the change first. A schema_digest that an agent config sets is not taken. " +
+			"A server that someone else controls, or that is hacked, can then give your agents new instructions " +
+			"or parameters. A tool marked read-only (read_only, read_only_tools) is used after an edit too, " +
+			"which matters when the agent also has a sensitive connector. Each change that the router takes is in the " +
 			"connector audit as tool_edit_taken. If the connection uses a built-in connector, the response is a 400. " +
 			"If the caller cannot read the connection, the response is a 404. A client device cannot call it.",
 		StatusDescription: "The connection",
@@ -55,7 +57,7 @@ func (c SetConnectionTakeToolEdits) Handle(ctx context.Context, in *payload.SetC
 	if err != nil {
 		return nil, err
 	}
-	// Validate and sessions take only a custom MCP server's edits, so a built-in connection never uses the setting.
+	// Validate and sessions take only a custom connector's edits, so a built-in connection never uses the setting.
 	if !strings.HasPrefix(connection.ConnectorID, store.CustomPrefix) {
 		refused := field.Invalid(takeToolEditsField,
 			fmt.Sprintf("the built-in connector with ID %q does not take tool edits", quote.Value(connection.ConnectorID)), nil)
