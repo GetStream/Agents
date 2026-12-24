@@ -59,6 +59,23 @@ func (s *TranscriptForSuite) TestAVoiceTranscriptIsNotOpenedOnAnotherCustomersCh
 	transcript.Close()
 }
 
+// A voice session writes into an agent channel its own customer's earlier session stamped.
+func (s *TranscriptForSuite) TestAVoiceTranscriptIsWrittenIntoItsOwnCustomersChannel() {
+	chat := chattest.NewServer(s.T())
+	creator := "agent"
+	_, err := chat.Client.Chat().GetOrCreateChannel(context.Background(), "agent", "front-desk", &getstream.GetOrCreateChannelRequest{
+		Data: &getstream.ChannelInput{CreatedByID: &creator, Custom: map[string]any{conversation.CustomerField: "customer-1"}},
+	})
+	s.Require().NoError(err)
+	spec := session.Spec{Origin: session.OriginBackend, AgentID: "front-desk", UserID: "agent", CustomerID: "customer-1"}
+
+	transcript, err := transcriptFor(false)(context.Background(), spec, streamapp.Bound{Client: chat.Client}, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	s.Require().NoError(transcript.Start(context.Background()))
+	transcript.Close()
+}
+
 // EdgeForSuite covers the call edge a voice session joins with.
 type EdgeForSuite struct {
 	suite.Suite
