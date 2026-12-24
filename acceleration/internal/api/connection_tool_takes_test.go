@@ -29,6 +29,9 @@ import (
 // nothingChanged is the validate answer of a connection whose pins match the tools that the fake lists.
 var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
 
+// editedCopy is the description of the second copy of a tool that a server lists twice with other text.
+const editedCopy = "another description"
+
 // approveFail moves fail's pin to the digest given first, as an approve of fail does.
 const approveFail = "UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'fail'"
 
@@ -369,7 +372,7 @@ func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceHasItTakenOnce() {
 // TestAServerThatListsAToolTwiceWithOtherTextIsTakenOnce: the copy listed last is taken, and the
 // next validate finds it pinned already, so it writes no pin and no audit row.
 func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceWithOtherTextIsTakenOnce() {
-	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice("another description")))
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice(editedCopy)))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.pin(id, map[string]string{"echo": pinnedBefore})
 	s.takeToolEdits(id)
@@ -386,7 +389,7 @@ func (s *ConnectionToolsSuite) TestAServerThatListsAToolTwiceWithOtherTextIsTake
 // TestAToolListedTwiceWithOtherTextDoesNotHideAnotherTakenEdit: a name that is pinned already is
 // left out of the take, and the other changed tool is still taken, at its own audit row.
 func (s *ConnectionToolsSuite) TestAToolListedTwiceWithOtherTextDoesNotHideAnotherTakenEdit() {
-	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice("another description")))
+	id := s.connectionTo(s.connectorAt(s.mcpListingFirstToolTwice(editedCopy)))
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
 	s.takeToolEdits(id)
