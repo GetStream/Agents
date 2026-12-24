@@ -85,6 +85,71 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 	}
 }
 
+// TestRemovingTheAppsClientRevokesAsTheClientItReadWhenAReplacementIsStoredBeforeTheRevokes verifies that a client
+// delete revokes every grant of the client it read when a PUT stores a client with another client_id before the revokes.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadWhenAReplacementIsStoredBeforeTheRevokes() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	const replacementClientID = "replacement-client-id"
+
+	answer := s.deleteWhilePutting(connector, ids[1],
+		ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"})
+
+	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	var got StoredConnectorOAuthClient
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
+	s.Equal(replacementClientID, got.ClientID)
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
+		s.Empty(s.logged.lines(revokeFailed, id), id)
+	}
+}
+
+// TestRemovingTheAppsClientRevokesWithTheSecretSavedLastWhenAPutKeepsTheClientID verifies that a client delete revokes
+// with the secret a PUT saved during the delete when the PUT kept the client_id, since the app rotated that client's secret.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSavedLastWhenAPutKeepsTheClientID() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	answer := s.deleteWhilePutting(connector, ids[1],
+		ConnectorOAuthClientRequest{ClientID: s.provider.ClientID, ClientSecret: "a-secret-the-provider-does-not-know"})
+
+	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	var got StoredConnectorOAuthClient
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
+	s.Equal(s.provider.ClientID, got.ClientID)
+	for _, id := range ids {
+		line := s.logged.line(s.T(), revokeFailed, id)
+		s.assertRevokeHTTPStatus(line, http.StatusUnauthorized)
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+}
+
+// deleteWhilePutting is the answer to the DELETE of connector's OAuth client when put is stored after the delete read
+// the client and before it revokes: the delete waits on the credentials of held while the PUT runs.
+func (s *AuthorizationsSuite) deleteWhilePutting(connector, held string, put ConnectorOAuthClientRequest) *httptest.ResponseRecorder {
+	release := s.holdCredentials(held)
+	defer release()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"/oauth-client")
+	}()
+	s.awaitCredentialWaiter(held)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/oauth-client", put, nil))
+	release()
+	select {
+	case answer := <-answered:
+		return answer
+	case <-time.After(10 * time.Second):
+		s.FailNow("the DELETE did not answer within 10s of the PUT")
+		return nil
+	}
+}
+
 // TestRemovingTheAppsClientStopsWhenCallerCancelsWhileReadingAGrant verifies that caller
 // cancellation during grant reads stops before revoking or deleting the client row.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientStopsWhenCallerCancelsWhileReadingAGrant() {

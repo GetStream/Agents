@@ -493,8 +493,22 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	}
 	// We detach once revocation starts so a caller disconnect cannot leave remaining grants live or
 	// the client row behind.
-	detached := context.WithoutCancel(ctx)
+	detached := context.WithValue(context.WithoutCancel(ctx), revokingClientKey{}, record)
 	return record, s.revokeGrants(detached, granted, held, "client_delete"), held, true, nil
+}
+
+// revokingClientKey holds the customer client that a client delete read, while it revokes that client's grants.
+type revokingClientKey struct{}
+
+// clientToRevokeWith is the record a lookup opens. A PUT may store a client with another client_id while a
+// client delete revokes, and the grants were issued to the client the delete read, so the delete's revokes use that one.
+func clientToRevokeWith(ctx context.Context, stored store.ConnectorOAuthClient) store.ConnectorOAuthClient {
+	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
+	if !ok || read.CustomerID != stored.CustomerID || read.ConnectorID != stored.ConnectorID ||
+		read.Registration != stored.Registration || read.ClientID == stored.ClientID {
+		return stored
+	}
+	return read
 }
 
 func hasRevocableGrant(held map[string]core.CredentialState) bool {
@@ -676,7 +690,7 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 				return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 			}
 			if err == nil && record.Registration == registration {
-				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, record)
+				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, clientToRevokeWith(ctx, record))
 				if err != nil {
 					return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 				}
