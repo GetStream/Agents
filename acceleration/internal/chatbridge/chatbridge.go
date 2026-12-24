@@ -253,7 +253,16 @@ func (s *Server) fromLoadBalancer(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	return slices.ContainsFunc(s.options.Peers, func(prefix netip.Prefix) bool { return prefix.Contains(addr.Addr().Unmap()) })
+	return slices.ContainsFunc(s.options.Peers, func(prefix netip.Prefix) bool { return unmapped(prefix).Contains(addr.Addr().Unmap()) })
+}
+
+// unmapped is prefix with an IPv4-mapped IPv6 range (::ffff:a.b.c.d/96 or longer) written as the
+// IPv4 range it holds, since the peer address is compared unmapped.
+func unmapped(prefix netip.Prefix) netip.Prefix {
+	if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+		return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+	}
+	return prefix
 }
 
 // recoverUnary answers a handler that panics with INTERNAL, so one bad call does not end the

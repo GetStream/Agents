@@ -182,6 +182,21 @@ func (s *ServerSuite) TestTheHealthCheckIsServedFromOutsideThePeers() {
 	s.Equal(healthv1.HealthCheckResponse_SERVING, answer.GetStatus())
 }
 
+// Catches a load balancer range written IPv4-mapped never matching: the peer address is compared
+// unmapped, so the range is too.
+func (s *ServerSuite) TestALoadBalancerRangeWrittenIPv4MappedMatches() {
+	apps := &askedApps{}
+	_, conn := served(s.T(), chatbridge.Options{Apps: apps, Peers: []netip.Prefix{netip.MustParsePrefix("::ffff:127.0.0.0/104")}})
+
+	_, err := bridgev1.NewChatBridgeClient(conn).Deliver(asChat(s.T().Context()), &bridgev1.DeliverRequest{
+		IdempotencyKey: "m1", AppId: "1", ChannelCid: "agent:c1",
+		Event: &bridgev1.DeliverRequest_MessageNew{MessageNew: &bridgev1.MessageNew{MessageId: "m1"}},
+	})
+
+	s.Require().NoError(err)
+	s.Equal(int32(1), apps.asked.Load())
+}
+
 // Catches a server that serves with no peers configured: it must refuse every call.
 func (s *ServerSuite) TestAServerWithNoPeersRefusesEveryCall() {
 	apps := &askedApps{}
