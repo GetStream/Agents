@@ -53,8 +53,8 @@ func (s *ToolChangeSchemasSuite) TestTheTakenTextOfAnEarlierReleaseIsAbsent() {
 		"It is absent in a row that an earlier release of the router wrote without this text.")
 }
 
-// The validate takes an edit only for a custom connector with the setting on, and not for a tool whose
-// digest an agent config sets.
+// The validate takes an edit only for a custom connector with the setting on. It takes a tool whose
+// digest an agent config sets, and a session does not use that tool.
 func (s *ToolChangeSchemasSuite) TestTheValidateSaysWhichEditsItTakes() {
 	rendered, err := Spec()
 	s.Require().NoError(err)
@@ -69,6 +69,34 @@ func (s *ToolChangeSchemasSuite) TestTheValidateSaysWhichEditsItTakes() {
 
 	s.Contains(description, "If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed "+
 		"tools and instructions at the version listed now.")
-	s.Contains(description, "A tool whose schema_digest an agent config sets is not taken: "+
-		"sessions do not use it until the config is saved with the new digest.")
+	s.Contains(description, "A validate takes a changed tool even when an agent config sets its schema_digest. "+
+		"A session does not use a tool whose schema_digest an agent config sets until the config is saved with the new digest.")
+}
+
+// Each text about a digest that an agent config sets says what a validate does and what a session does.
+func (s *ToolChangeSchemasSuite) TestTheTextsAboutAConfigDigestSayWhatAValidateAndASessionDo() {
+	rendered, err := Spec()
+	s.Require().NoError(err)
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Description string `yaml:"description"`
+		} `yaml:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Description string `yaml:"description"`
+				} `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	s.Require().NoError(yaml.Unmarshal(rendered, &spec))
+	const clause = "A validate takes a tool even if an agent config sets its schema_digest, " +
+		"but a session does not use that tool until you save the config with the new digest."
+
+	s.Contains(spec.Components.Schemas["Connection"].Properties["take_tool_edits"].Description, clause)
+	s.Contains(spec.Components.Schemas["ConnectionTakeToolEditsRequest"].Properties["take_tool_edits"].Description, clause)
+	s.Contains(spec.Paths["/v1/agents/connections/{id}/take-tool-edits"]["put"].Description, clause)
+	s.Contains(spec.Paths["/v1/agents/connections/{id}/tools/approve"]["post"].Description,
+		"Neither Stream's approval nor take_tool_edits makes a session use a tool whose schema_digest an agent config grants.")
+	s.NotContains(string(rendered), "is not taken")
 }

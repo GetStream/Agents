@@ -73,6 +73,35 @@ func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsPinsTheChangedTo
 	}, events[0]["tools"])
 }
 
+// TestAValidateTakesAToolWhoseDigestAnAgentConfigSets: the config grants echo at the digest it had
+// before the change. The validate has no agent config to read, so it pins the new digest and records the
+// edit, and it leaves the config as it was. A session still leaves the tool out, as
+// TestADigestTheAgentConfigWroteWinsOverTakingToolEdits in the session package shows.
+func (s *ConnectionToolsSuite) TestAValidateTakesAToolWhoseDigestAnAgentConfigSets() {
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	listed := s.listedDigests(id)
+	s.pin(id, map[string]string{"echo": "pinned-echo", "fail": listed["fail"]})
+	granted := `[{"name": "crm", "connector_id": "` + s.get(id).ConnectorID + `", "connection": {"type": "fixed", "connection_id": "` + id +
+		`"}, "tools": [{"name": "echo", "schema_digest": "pinned-echo"}]}]`
+	config := s.data.createAgentConfig()
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "UPDATE agent_configs SET connectors = ?::jsonb WHERE id = ?", granted, config.Id)
+	s.Require().NoError(err)
+	s.takeToolEdits(id)
+
+	answer := s.validateAnswer(id)
+
+	s.Equal(nothingChanged, answer)
+	s.Equal(map[string]string{"echo": listed["echo"], "fail": listed["fail"]}, s.pins(id))
+	events := s.takenEdits(id)
+	s.Require().Len(events, 1)
+	s.Equal([]string{"echo"}, auditToolNames(events[0]))
+	s.Equal("pinned-echo", events[0]["tools"].([]any)[0].(map[string]any)["previous_schema_digest"])
+	var stored string
+	s.Require().NoError(s.store.GlobalDB().NewRaw("SELECT connectors::text FROM agent_configs WHERE id = ?", config.Id).Scan(context.Background(), &stored))
+	s.Contains(stored, `"schema_digest": "pinned-echo"`)
+}
+
 // TestAConnectionThatTakesToolEditsWritesNothingWhenNothingChanged: the pins already match.
 func (s *ConnectionToolsSuite) TestAConnectionThatTakesToolEditsWritesNothingWhenNothingChanged() {
 	id := s.connected(bearer.Name)
