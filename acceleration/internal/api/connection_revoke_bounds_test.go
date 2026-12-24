@@ -115,8 +115,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadW
 }
 
 // TestRemovingTheAppsClientRevokesWithTheSecretSavedLastWhenAPutKeepsTheClientID verifies that a client delete revokes
-// with the secret saved last when a PUT keeps the client_id. The app rotated that client's secret, so the provider
-// expects the new one.
+// with the secret a PUT saved last when it keeps the client_id, because an app that rotated its secret expects the new
+// one. The test saves a secret the provider refuses, so each revoke fails with 401.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSavedLastWhenAPutKeepsTheClientID() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
@@ -137,8 +137,8 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesWithTheSecretSaved
 	}
 }
 
-// deleteWhilePutting deletes connector's OAuth client and sends put once the delete has read the client and waits to
-// revoke. The delete waits because the test holds the credential lock of the connection held.
+// deleteWhilePutting deletes connector's OAuth client and sends put while that delete waits on the credential lock of
+// held. By then the delete has read the client and has not revoked yet.
 func (s *AuthorizationsSuite) deleteWhilePutting(connector, held string, put ConnectorOAuthClientRequest) *httptest.ResponseRecorder {
 	release := s.holdCredentials(held)
 	defer release()

@@ -428,8 +428,8 @@ func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
 }
 
-// deleteRead returns the context of a client delete's revokes, the customer client the delete read, and a copy of that
-// client as the store holds it.
+// deleteRead returns the context a client delete gives its revokes, the client that delete read, and a copy of that
+// client for a test to change into what a PUT stored.
 func deleteRead() (ctx context.Context, read, stored store.ConnectorOAuthClient) {
 	read = store.ConnectorOAuthClient{CustomerID: "app", ConnectorID: "custom_fake", Registration: core.ClientCustomer,
 		ClientID: "read-client", SecretSealed: []byte("read-secret")}
