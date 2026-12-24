@@ -360,7 +360,7 @@ func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevokedAsTheClientTheExc
 	s.failQueries("attempt_data_key_version = ")
 	var putStatus atomic.Int32
 	act := func() {
-		putStatus.Store(int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil)))
+		putStatus.Store(s.replacementClientStatus(connector))
 	}
 	s.afterClientRead.Store(&act)
 	s.T().Cleanup(func() { s.afterClientRead.Store(nil) })

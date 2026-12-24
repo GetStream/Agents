@@ -76,8 +76,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 	s.provider.BeforeRevoke(func() {
 		once.Do(func() {
 			cancel()
-			putStatus.Store(int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector),
-				replacementClient, nil)))
+			putStatus.Store(s.replacementClientStatus(connector))
 		})
 	})
 	defer s.provider.BeforeRevoke(nil)
@@ -165,7 +164,13 @@ func (s *AuthorizationsSuite) finishWhile(b *browser, callback *url.URL, act fun
 
 // putReplacementClient stores the client replacementClientID for connector, as an app's PUT does.
 func (s *AuthorizationsSuite) putReplacementClient(connector string) {
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil))
+	s.Require().Equal(int32(http.StatusOK), s.replacementClientStatus(connector))
+}
+
+// replacementClientStatus stores replacementClient for connector and returns the status of the answer. It never fails the
+// test, so a hook that runs off the test goroutine may call it.
+func (s *RouterSuite) replacementClientStatus(connector string) int32 {
+	return int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil))
 }
 
 // A consent whose connection a delete removed during the token exchange revokes the tokens it got. A PUT that stores
@@ -317,7 +322,7 @@ func (s *AuthorizationsSuite) connectionGrantedToTheReplacementClient() (connect
 func (s *AuthorizationsSuite) putReplacementClientAfterTheNextClientRead(connector string) *atomic.Int32 {
 	var status atomic.Int32
 	act := func() {
-		status.Store(int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector), replacementClient, nil)))
+		status.Store(s.replacementClientStatus(connector))
 	}
 	s.afterClientRead.Store(&act)
 	s.T().Cleanup(func() { s.afterClientRead.Store(nil) })
