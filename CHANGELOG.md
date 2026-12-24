@@ -60,10 +60,6 @@
 
 ## New Features
 
-### Router: AssemblyAI TTS 1.1 as a voice
-
-The router now speaks through `assemblyai/assemblyai-tts-1-1`, AssemblyAI's streaming text-to-speech model, in 25 languages and the low-latency tier, at $15 per million characters. It needs `ASSEMBLYAI_API_KEY`, the key AssemblyAI's speech-to-text models already read. An EU instance runs on AssemblyAI's EU host. The voice takes a sentence per request, so a reply starts speaking at its first sentence.
-
 ### Go SDK: installs on Go 1.24 without downloading a toolchain
 
 The Go SDK's `go` directive is `go 1.24.0` (it was `go 1.25.0`). Its `go.mod` no longer carries the code generator's dependencies, and `golang.org/x/net` and `golang.org/x/text` are lowered to the newest releases that support Go 1.24 (v0.50.0 and v0.34.0, from v0.58.0 and v0.41.0). The SDK builds only `x/net/proxy` and `x/text`'s `language` and `message` from them, and what those import, and a program on a newer Go can `go get golang.org/x/net@latest golang.org/x/text@latest`. A program on Go 1.24 that runs `go get github.com/GetStream/agents-go` no longer downloads a newer Go first. The README shows `client.Client.CreateUserToken` under its quickstart (AI-4967).
