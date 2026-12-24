@@ -14,7 +14,8 @@ var errEndedFirst = errors.New("egress: the sandbox's grant for this host ended 
 // endGate is a request body that streams to the host as it comes. Before it hands on the read that ends the body, it
 // reads the run's grants again. When they ended, or cannot be read, it fails that read in place of it. The transport
 // then ends the request to the host before the body's last bytes (net/http, transferWriter.writeBody), so the host
-// never gets the request whole: a body with a declared length is short of it, and a chunked one has no last chunk.
+// never gets the request whole: a body with a declared length is short of it, a chunked one has no last chunk, and an
+// HTTP/2 stream is reset with no END_STREAM.
 type endGate struct {
 	io.ReadCloser
 	// left is how many bytes of a body with a declared length are still to come, or -1 for a chunked body, which ends

@@ -325,6 +325,8 @@ type streamedRequest struct {
 	placeholder bool
 	// noRoom gives each sandbox's bodies one byte of the budget, so no body is kept.
 	noRoom bool
+	// http2 has the proxy reach the host over HTTP/2.
+	http2 bool
 }
 
 var streamedRequests = []streamedRequest{
@@ -332,6 +334,8 @@ var streamedRequests = []streamedRequest{
 	{name: "chunked past 1 MiB", size: 1<<20 + 8192, first: 1<<20 + 4096, chunked: true, placeholder: true},
 	{name: "no room in the budget", size: 4096, first: 1024, placeholder: true, noRoom: true},
 	{name: "Content-Length past 1 MiB, no placeholder", size: 1<<20 + 127, first: 64 << 10},
+	{name: "Content-Length past 1 MiB, HTTP/2 host", size: 1<<20 + 127, first: 64 << 10, placeholder: true, http2: true},
+	{name: "chunked past 1 MiB, HTTP/2 host", size: 1<<20 + 8192, first: 1<<20 + 4096, chunked: true, placeholder: true, http2: true},
 }
 
 // wholeRequests is a host that keeps the requests whose body reached it whole, and says when a request arrives. A
@@ -340,9 +344,14 @@ type wholeRequests struct {
 	mu      sync.Mutex
 	whole   []seen
 	arrived chan struct{}
+	// protos are the protocols the requests came in, whole or not.
+	protos []string
 }
 
 func (h *wholeRequests) serve(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	h.protos = append(h.protos, r.Proto)
+	h.mu.Unlock()
 	select {
 	case h.arrived <- struct{}{}:
 	default:
@@ -357,6 +366,20 @@ func (h *wholeRequests) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "ok")
 }
 
+func (h *wholeRequests) protocols() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.protos...)
+}
+
+// protos is the protocol c's one request reaches the host in.
+func protos(c streamedRequest) []string {
+	if c.http2 {
+		return []string{"HTTP/2.0"}
+	}
+	return []string{"HTTP/1.1"}
+}
+
 func (h *wholeRequests) requests() []seen {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -366,8 +389,15 @@ func (h *wholeRequests) requests() []seen {
 // stream sends c in a tunnel of its own: its headers and the first part of its body, then, once the request has reached
 // the host, between and the rest of the body. It returns the proxy's answer.
 func (s *ProxySuite) stream(c streamedRequest, host *wholeRequests, authorization string, between func()) (*http.Response, string) {
-	if c.noRoom {
-		s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) { options.SandboxKeptBodies = 1 }))
+	if c.noRoom || c.http2 {
+		s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) {
+			if c.noRoom {
+				options.SandboxKeptBodies = 1
+			}
+			if c.http2 {
+				options.Transport.(*http.Transport).ForceAttemptHTTP2 = true
+			}
+		}))
 		s.T().Cleanup(s.proxy.Close)
 	}
 	conn := s.tunnelFor(s.credential, "github.test", &tls.Config{})
@@ -405,7 +435,16 @@ func (s *ProxySuite) streamedReads(c streamedRequest, host *wholeRequests) (egre
 	grant.Reads = []core.SandboxRead{{Host: "github.test", Method: http.MethodPost, Path: "/*/*/git-upload-pack"}}
 	record := egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{grant}}
 	s.put(s.credential, record)
-	s.answering(host.serve)
+	if c.http2 {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(host.serve))
+		server.EnableHTTP2 = true
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{sign(s.T(), s.upstreamCA, s.upstreamKey, "*.github.test", "github.test")}}
+		server.StartTLS()
+		s.T().Cleanup(server.Close)
+		s.answerAt(server.Listener.Addr().String())
+	} else {
+		s.answering(host.serve)
+	}
 	if c.placeholder {
 		return record, basic("x-access-token", s.placeholder)
 	}
@@ -425,6 +464,7 @@ func (s *ProxySuite) TestAStreamedBodyWhoseRunEndsFirstIsNotSentWhole() {
 		s.Equal(http.StatusForbidden, response.StatusCode, c.name)
 		s.Equal(grantEnded+"\n", answer, c.name)
 		s.Zero(len(host.requests()), "%s: requests the host got whole", c.name)
+		s.Equal(protos(c), host.protocols(), c.name)
 	}
 }
 
@@ -447,6 +487,7 @@ func (s *ProxySuite) TestAStreamedBodyThatEndsDuringItsRunGoesOn() {
 		s.Require().Len(got, 1, c.name)
 		s.Equal(sent, got[0].Authorization, c.name)
 		s.Len(got[0].Body, c.size, c.name)
+		s.Equal(protos(c), host.protocols(), c.name)
 	}
 }
 
@@ -525,4 +566,23 @@ func (s *ProxySuite) TestASQLRequestWhoseRunEndsWhileItsTokenIsResolvedSendsNoDr
 	s.Equal(http.StatusForbidden, response.StatusCode)
 	s.Equal(grantEnded+"\n", answer)
 	s.Empty(fake.requests())
+}
+
+// TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt: a record rewritten under the same credential while the token
+// is resolved, whose grant has another placeholder, no longer places the grant the token was resolved for, so the
+// request reaches no host.
+func (s *ProxySuite) TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt() {
+	rewritten := s.grant("va_ph_another", "api.github.test")
+	s.mu.Lock()
+	s.resolving = func() {
+		s.NoError(s.store.Put(s.ctx, s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID,
+			Grants: []egress.Grant{rewritten}}, time.Minute))
+	}
+	s.mu.Unlock()
+
+	response, answer := s.get("Bearer " + s.placeholder)
+
+	s.Equal(http.StatusForbidden, response.StatusCode)
+	s.Equal(grantEnded+"\n", answer)
+	s.Empty(s.granted.requests())
 }

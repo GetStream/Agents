@@ -596,10 +596,15 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			return
 		}
 		// The connection can take a while to give the token, such as when it refreshes it, so the grants are read again
-		// once it has, before a SQL request's dry run carries it too. A cancelled request skips the read, as after the
-		// body.
+		// once it has, before a SQL request's dry run carries it too. The token goes on only while the record read now
+		// still places the grant it was resolved for. A cancelled request skips the read, as after the body.
 		if r.Context().Err() == nil {
-			if _, ok := p.stillGranted(w, r, t, host); !ok {
+			if record, ok = p.stillGranted(w, r, t, host); !ok {
+				return
+			}
+			if again, _, ok := record.placed(host, r.Header.Get("Authorization")); !ok || again.Connection != grant.Connection ||
+				again.Binding != grant.Binding || again.Scheme != grant.Scheme {
+				refuseRequest(w, r, t.label, decisionDeniedHost, http.StatusForbidden, grantEnded)
 				return
 			}
 		}
