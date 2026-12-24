@@ -488,7 +488,7 @@ func TestARequestIsNotHedgedAtZeroOrWhenNobodyIsWaitingOnIt(t *testing.T) {
 				if name == "at zero" {
 					after = 0
 				}
-				r := newRig(t, after, "alpha", "beta")
+				r := newHedgeRig(t, Options{ReplyHedge: after, FlowHedge: after}, "alpha", "beta")
 				params := r.params()
 				change(&params)
 				asked := r.ask(context.Background(), params)
