@@ -253,7 +253,7 @@ func (s *ConnectionToolsSuite) pinKeepingNothing(id string, digests map[string]s
 // validateAnswer is the body of a validate of id, decoded as a client reads it, with the
 // connection id, the time and the duration taken out.
 func (s *ConnectionToolsSuite) validateAnswer(id string) map[string]any {
-	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	status, body := s.serverClient.call(http.MethodPost, validatePath(id), nil)
 	s.Require().Equal(http.StatusOK, status)
 	var answer map[string]any
 	s.Require().NoError(json.Unmarshal(body, &answer))
