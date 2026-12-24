@@ -115,6 +115,10 @@ const keepAliveEvery = 45 * time.Second
 // through the whole window is still renewed.
 const reopenBefore = 2 * time.Minute
 
+// renewBackoffFirst is how long a failed renewal holds off the next one when the refusal named
+// no retry_after_seconds. It doubles with each failure in a row.
+const renewBackoffFirst = 15 * time.Second
+
 // expiredDrainWait bounds how long a Final waits for a socket past its expires_at to finish
 // speaking what it was sent before then. The server takes no more text on it, and closes it
 // with 3008 once that is spoken.
@@ -419,6 +423,11 @@ type TTS struct {
 	expired bool
 	// voice is the voice the last socket spoke in, kept while no socket is open.
 	voice string
+
+	// renewNotBefore is when the next renewal may be tried after one failed, and renewBackoff
+	// how long the last failure held it off. Guarded by speakMu.
+	renewNotBefore time.Time
+	renewBackoff   time.Duration
 }
 
 // New validates the options and returns an unstarted provider.
@@ -563,6 +572,8 @@ func (t *TTS) publish(opened *connection, needed func() bool) bool {
 	previous := t.current
 	t.current = opened
 	t.expired = false
+	// Every caller holds speakMu, which guards the backoff: a new socket starts afresh.
+	t.renewNotBefore, t.renewBackoff = time.Time{}, 0
 	if opened.voice != "" {
 		t.voice = opened.voice
 	}
@@ -821,13 +832,21 @@ func (t *TTS) renewIfExpiring() error {
 	if !idle || !expiring(current) {
 		return nil
 	}
+	// A renewal that failed is not tried again on every sentence: each try costs the
+	// sentence a handshake, and a refusal asked for a wait.
+	if time.Now().Before(t.renewNotBefore) {
+		return nil
+	}
 
 	opened, err := t.dial(session)
 	if err != nil {
 		if session.Err() != nil {
 			return stack.Wrap(errors.New("assemblyai: session closed"))
 		}
-		t.logger.Warn("could not reopen the expiring voice, speaking on the current session", "error", err)
+		wait, backoff := renewalWait(t.renewBackoff, retryAfter(err), time.Until(current.expiresAt))
+		t.renewNotBefore, t.renewBackoff = time.Now().Add(wait), backoff
+		t.logger.Warn("could not reopen the expiring voice, speaking on the current session",
+			"error", err, "retry_in", wait)
 		return nil
 	}
 	t.requestMu.Lock()
@@ -843,6 +862,31 @@ func (t *TTS) renewIfExpiring() error {
 	}
 	t.logger.Info("reopened the voice before the session expired")
 	return nil
+}
+
+// renewalWait is how long a failed renewal holds off the next one: what the refusal asked
+// for, else a backoff that starts at renewBackoffFirst and doubles from previous, and never
+// more than half the time left before expires_at, so a retry still lands while the session
+// takes input. It also returns the backoff the next failure doubles.
+func renewalWait(previous, retryAfter, remaining time.Duration) (wait, backoff time.Duration) {
+	backoff = renewBackoffFirst
+	if previous > 0 {
+		backoff = previous * 2
+	}
+	wait = backoff
+	if retryAfter > 0 {
+		wait = retryAfter
+	}
+	return min(wait, max(remaining/2, 0)), backoff
+}
+
+// retryAfter is the wait a refusal asked for, or zero.
+func retryAfter(err error) time.Duration {
+	var refused refusal
+	if errors.As(err, &refused) && refused.message.RetryAfterSeconds > 0 {
+		return time.Duration(refused.message.RetryAfterSeconds * float64(time.Second))
+	}
+	return 0
 }
 
 // retireIfPastExpiry ends a socket past its expires_at, since the server drops in silence
@@ -1191,7 +1235,7 @@ func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (
 	case eventBegin:
 	case eventError:
 		t.judgeKey(ctx, key, message)
-		return nil, stack.Wrap(fmt.Errorf("assemblyai: session refused: %s", message.failure()))
+		return nil, stack.Wrap(refusal{message: message})
 	default:
 		return nil, stack.Wrap(fmt.Errorf("assemblyai: expected %q, got %q", eventBegin, message.Type))
 	}
@@ -1236,6 +1280,11 @@ func (t *TTS) handshake(ctx context.Context, conn *websocket.Conn, key string) (
 		terminated: make(chan struct{}),
 	}, nil
 }
+
+// refusal is the Error frame a server sent instead of Begin.
+type refusal struct{ message serverMessage }
+
+func (r refusal) Error() string { return "assemblyai: session refused: " + r.message.failure() }
 
 // judgeKey tells the key pool what an Error frame said about the key.
 func (t *TTS) judgeKey(ctx context.Context, key string, message serverMessage) {

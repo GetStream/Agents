@@ -1,6 +1,8 @@
 package assemblyai
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -208,4 +211,30 @@ func (s *AssemblyAISuite) TestAnErrorFrameIsTheEndOfTheSessionAndNamesTheUtteran
 func (s *AssemblyAISuite) TestAFailureWithoutTextNamesItsType() {
 	message := serverMessage{ErrorCode: 3009, ErrorType: "rate_limited"}
 	s.Equal("rate_limited (code 3009)", message.failure())
+}
+
+func (s *AssemblyAISuite) TestARenewalBacksOffAsTheRefusalAsksAndStillLandsBeforeTheExpiry() {
+	cases := []struct {
+		name                          string
+		previous, retryAfter, remains time.Duration
+		wait, backoff                 time.Duration
+	}{
+		{"first failure", 0, 0, 2 * time.Minute, 15 * time.Second, 15 * time.Second},
+		{"doubled", 15 * time.Second, 0, 2 * time.Minute, 30 * time.Second, 30 * time.Second},
+		{"retry_after_seconds", 15 * time.Second, 40 * time.Second, 2 * time.Minute, 40 * time.Second, 30 * time.Second},
+		{"under the time left", 0, 0, 10 * time.Second, 5 * time.Second, 15 * time.Second},
+		{"retry_after under the time left", 0, 90 * time.Second, 2 * time.Minute, time.Minute, 15 * time.Second},
+		{"past the expiry", 0, 0, -time.Second, 0, 15 * time.Second},
+	}
+	for _, c := range cases {
+		wait, backoff := renewalWait(c.previous, c.retryAfter, c.remains)
+		s.Equal(c.wait, wait, c.name)
+		s.Equal(c.backoff, backoff, c.name)
+	}
+}
+
+func (s *AssemblyAISuite) TestTheWaitARefusalAsksForIsRead() {
+	refused := stack.Wrap(refusal{message: serverMessage{Type: eventError, ErrorType: "rate_limited", RetryAfterSeconds: 2.5}})
+	s.Equal(2500*time.Millisecond, retryAfter(fmt.Errorf("dial: %w", refused)))
+	s.Zero(retryAfter(errors.New("assemblyai: dial: refused")))
 }

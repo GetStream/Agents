@@ -956,3 +956,35 @@ func (s *AssemblyAISocketSuite) TestAFinalAfterExpiryWaitsForTheTailThenOpensANe
 	}
 	s.Equal("u2", s.next(provider).(tts.SynthesisStarted).SynthesisID)
 }
+
+func (s *AssemblyAISocketSuite) TestAFailedRenewalIsNotRetriedOnEverySentence() {
+	fake := newFakeTTS(s)
+	var greetings atomic.Int32
+	fake.greeting = func() []byte {
+		if greetings.Add(1) == 1 {
+			return beginFrame(DefaultModel, time.Now().Add(time.Minute))
+		}
+		return []byte(`{"type":"Error","error_code":3005,"error":"At capacity","error_type":"at_capacity","retryable":true}`)
+	}
+	provider, first := s.started(fake, Options{})
+
+	for i, id := range []string{"u1", "u2", "u3"} {
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: id, Text: "Hello.", Final: true}))
+		if i == 0 {
+			s.accepted(fake)
+		}
+		s.Equal(clientMessage{Type: clientGenerate, Text: "Hello."}, s.read(first))
+		s.Equal(clientMessage{Type: clientFlush}, s.read(first))
+		s.IsType(tts.SynthesisStarted{}, s.next(provider))
+		// Spoken through, so the socket is idle again and due a renewal when the next comes.
+		s.audio(first)
+		s.say(first, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+		s.until(provider, completed)
+	}
+	select {
+	case <-fake.conns:
+		s.Fail("the renewal was retried within its backoff")
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.EqualValues(2, greetings.Load(), "one renewal was tried")
+}
