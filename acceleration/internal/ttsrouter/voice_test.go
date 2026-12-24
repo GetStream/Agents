@@ -6,6 +6,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/breeze"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/bytedance"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
@@ -22,7 +23,7 @@ import (
 var vendors = []string{
 	elevenlabs.ProviderName, cartesia.ProviderName, inworld.ProviderName, fish.ProviderName,
 	breeze.ProviderName, s2pro.ProviderName, gemini.ProviderName, speechify.ProviderName,
-	mock.ProviderName,
+	bytedance.ProviderName, mock.ProviderName,
 }
 
 // voicedStub is a stub that speaks in the voice it was built with, or in a default of its
