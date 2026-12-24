@@ -177,7 +177,7 @@ func (s *ConnectionToolsSuite) racedApprove(id string, change string, args ...an
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections/"+id+"/tools/approve", approval)
 		done <- answer{status, failure}
 	}()
-	s.awaitLockWait("FOR SHARE")
+	s.awaitLockWait("FOR SHARE", id)
 	_, err = tx.ExecContext(ctx, change, args...)
 	s.Require().NoError(err)
 	s.Require().NoError(tx.Commit())

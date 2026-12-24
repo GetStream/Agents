@@ -58,7 +58,7 @@ func (s *RouterSuite) stallTheRecordWriter() (release func()) {
 	_, err = tx.ExecContext(ctx, "SELECT 1 FROM agent_sessions WHERE id = ? FOR UPDATE", earlier.Id)
 	s.Require().NoError(err)
 	s.client.updateSession(earlier.Id, UpdateSessionRequest{Title: pointerTo("Stalls the writer")})
-	s.awaitLockWait(`UPDATE "agent_sessions"`)
+	s.awaitLockWait(`UPDATE "agent_sessions"`, earlier.Id)
 	return func() { s.Require().NoError(tx.Commit()) }
 }
 
