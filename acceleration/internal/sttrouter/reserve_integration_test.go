@@ -543,7 +543,9 @@ func (s *MoneySuite) TestARefusalDoesNotWaitForTheVendorToClose() {
 
 func (s *MoneySuite) TestMoneyThatCannotBeCheckedRefusesNoAudio() {
 	redis, sharing := policytest.SharedHolds(s.T())
-	money := policytest.Start(s.T(), "sttrouter_reserve", sharing, func(settings *policy.Settings) { settings.FlushMaxLag = 200 * time.Millisecond })
+	money := policytest.Start(s.T(), "sttrouter_reserve", sharing, func(settings *policy.Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 200*time.Millisecond, 200*time.Millisecond
+	})
 	owner := money.Owner(s.T(), 9_000_000)
 	provider := &lastWordsSTT{emitter: stt.NewEmitter(64)}
 	session := listening(s.T(), money, owner, provider)

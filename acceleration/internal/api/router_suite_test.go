@@ -2487,6 +2487,7 @@ func (s *RouterSuite) policies(logger *slog.Logger) *policy.Enforcer {
 	if s.holds != nil {
 		settings.Holds = s.holds
 		settings.FlushEvery, settings.HoldRefresh, settings.FlushMaxLag = 10*time.Millisecond, 50*time.Millisecond, suiteFlushMaxLag
+		settings.FundedFlushMaxLag = suiteFlushMaxLag
 	}
 	if s.limited {
 		s.shipping = true

@@ -341,7 +341,7 @@ func (s *PolicySuite) goUnshared(enforcer *reading, proxy *testenv.RedisProxy) {
 	s.eventually(func() bool {
 		enforcer.money.mu.Lock()
 		defer enforcer.money.mu.Unlock()
-		return enforcer.money.unshared(time.Now())
+		return enforcer.money.unshared(time.Now(), false)
 	}, 3*time.Second, 5*time.Millisecond, "the release waits unshared")
 }
 

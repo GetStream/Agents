@@ -615,7 +615,7 @@ func (s *AdmissionSuite) otherRouter() *policy.Enforcer {
 	other, err := policy.New(configs, policy.Settings{
 		Usage: client, Holds: holds, Fresh: suiteFresh, SpendEvery: suiteFresh, SumEvery: suiteFresh,
 		MaxStale: time.Minute, PendingTTL: time.Minute,
-		FlushEvery: 10 * time.Millisecond, HoldRefresh: 50 * time.Millisecond, FlushMaxLag: suiteFlushMaxLag,
+		FlushEvery: 10 * time.Millisecond, HoldRefresh: 50 * time.Millisecond, FlushMaxLag: suiteFlushMaxLag, FundedFlushMaxLag: suiteFlushMaxLag,
 	}, slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.T().Cleanup(other.Close)

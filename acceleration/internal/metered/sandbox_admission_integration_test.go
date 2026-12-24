@@ -321,7 +321,9 @@ func (s *MeteredSuite) TestInShadowASandboxOfAnOrganizationWithNoCreditIsMadeAnd
 
 func (s *MeteredSuite) TestWhileMoneyCannotBeCheckedARunningSandboxRunsOnAndNoOtherIsMade() {
 	redis, sharing := policytest.SharedHolds(s.T())
-	money := s.money(sharing, func(settings *policy.Settings) { settings.FlushMaxLag = 300 * time.Millisecond })
+	money := s.money(sharing, func(settings *policy.Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 300*time.Millisecond, 300*time.Millisecond
+	})
 	server := daytonatest.Start(s.T())
 	sandboxes := NewSandboxes(SandboxesOptions{Recorder: s.recorder, Gate: money.Enforcer, Lifecycle: sandbox.Lifecycle{IdleStop: time.Minute},
 		APIKey: "key-1", APIURL: server.APIURL(), Every: time.Hour, Logger: slog.New(slog.DiscardHandler)})

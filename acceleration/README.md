@@ -943,10 +943,23 @@ subjects it has nothing to write for are read every second. A shared hold is dro
 the usage service acked its row, by when every router's reads count it, and nothing in a
 router ever writes a total. Once a change has waited 10 s unwritten, work that costs money is
 refused with 503 `spend_check_unavailable` and `Retry-After: 5` until a write lands; free work
-is still served. With no Redis, holds stay in the process and nothing is refused for this.
+is still served. An organization whose standing the router has not read yet is admitted from
+memory until a change has waited 10 s, whatever credit it has. Once its standing is read, a
+reservation of an organization with no paid credit (only trial credit ever granted) is refused
+at once while Redis is down, because Redis has to check it first, as described above. An
+organization with paid credit left (its balance, less every hold, is above the trial credit it
+was granted) is still admitted from memory until a change has waited `FundedFlushMaxLag`
+(5 minutes by default), so a short Redis outage does not stop its work. An organization whose
+paid credit is spent is refused after 10 s. Until a write lands, the other routers do not see
+this router's new holds, so the organization can overspend. Each router checks the balance and
+the limits against its own holds plus the last totals it read from the other routers. With N
+routers, the organization can spend up to about N times its remaining balance before a write
+lands, and up to N times the room left under its limits. With no Redis, holds stay in the
+process and nothing is refused for this.
 The usage alerts loop pages `holds_flush_failing` once `router_holds_unflushed_oldest_seconds`
-is over 10: customers' billable work is being refused, so restore the router's connection to
-`ROUTER_REDIS_ADDR`; the first write that lands clears it.
+is over 10: billable work of organizations without paid credit left is being refused now, and
+billable work of organizations with paid credit left is refused after `FundedFlushMaxLag`.
+Restore the router's connection to `ROUTER_REDIS_ADDR`; the first write that lands clears it.
 The metrics are `router_holds_flushed_total`, `router_holds_flush_errors_total`,
 `router_holds_unflushed_oldest_seconds`, `router_holds_live`, `router_holds_refused_total`
 and `router_holds_per_subject`.

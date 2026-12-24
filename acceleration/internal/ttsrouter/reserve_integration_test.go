@@ -732,7 +732,9 @@ func TestASuspensionRefusesMoreTextOfAnUtterance(t *testing.T) {
 
 func TestMoneyThatCannotBeCheckedLetsAnUtteranceFinish(t *testing.T) {
 	redis, sharing := policytest.SharedHolds(t)
-	money := policytest.Start(t, "ttsrouter_reserve", sharing, func(settings *policy.Settings) { settings.FlushMaxLag = 200 * time.Millisecond })
+	money := policytest.Start(t, "ttsrouter_reserve", sharing, func(settings *policy.Settings) {
+		settings.FlushMaxLag, settings.FundedFlushMaxLag = 200*time.Millisecond, 200*time.Millisecond
+	})
 	session, provider, owner := reservingSession(t, money, 9_000_000, false)
 	drain(session)
 	require.NoError(t, session.Synthesize(tts.Request{ID: "u1", Text: "a"}))
