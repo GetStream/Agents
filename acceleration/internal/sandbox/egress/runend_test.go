@@ -572,17 +572,66 @@ func (s *ProxySuite) TestASQLRequestWhoseRunEndsWhileItsTokenIsResolvedSendsNoDr
 // is resolved, whose grant has another placeholder, no longer places the grant the token was resolved for, so the
 // request reaches no host.
 func (s *ProxySuite) TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt() {
-	rewritten := s.grant("va_ph_another", "api.github.test")
-	s.mu.Lock()
-	s.resolving = func() {
-		s.NoError(s.store.Put(s.ctx, s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID,
-			Grants: []egress.Grant{rewritten}}, time.Minute))
+	for name, change := range rewrites() {
+		s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")}})
+		s.granted.forget()
+		rewritten := s.grant(s.placeholder, "api.github.test")
+		change(&rewritten)
+		s.mu.Lock()
+		s.resolving = func() {
+			s.NoError(s.store.Put(s.ctx, s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID,
+				Grants: []egress.Grant{rewritten}}, time.Minute))
+		}
+		s.mu.Unlock()
+
+		response, answer := s.get("Bearer " + s.placeholder)
+
+		s.Equal(http.StatusForbidden, response.StatusCode, name)
+		s.Equal(grantEnded+"\n", answer, name)
+		s.Empty(s.granted.requests(), name)
 	}
-	s.mu.Unlock()
+}
 
-	response, answer := s.get("Bearer " + s.placeholder)
+// rewrites are the changes to a grant that make it another grant than the one a token was resolved for.
+func rewrites() map[string]func(*egress.Grant) {
+	return map[string]func(*egress.Grant){
+		"another placeholder": func(g *egress.Grant) { g.Placeholder = "va_ph_another" },
+		"another connection":  func(g *egress.Grant) { g.Connection.ConnectionID = "connection-2" },
+		"another binding":     func(g *egress.Grant) { g.Binding = "github-other" },
+		"another scheme":      func(g *egress.Grant) { g.Scheme = "basic" },
+	}
+}
 
-	s.Equal(http.StatusForbidden, response.StatusCode)
-	s.Equal(grantEnded+"\n", answer)
-	s.Empty(s.granted.requests())
+// TestARecordRewrittenDuringTheDryRunDecidesTheQuery: the read after the dry run checks the grant the token was resolved
+// for as the read after the token does, so a record rewritten meanwhile runs no query.
+func (s *ProxySuite) TestARecordRewrittenDuringTheDryRunDecidesTheQuery() {
+	for name, change := range rewrites() {
+		grant := s.grant(s.placeholder, "bigquery.github.test")
+		grant.Reads = []core.SandboxRead{{Host: "bigquery.github.test", Path: "/bigquery/v2/projects/*/queries", SQL: true}}
+		s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{grant}})
+		rewritten := grant
+		change(&rewritten)
+		ran := make(chan string, 1)
+		s.answering(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(body), `"dryRun":true`) {
+				ran <- string(body)
+				return
+			}
+			s.NoError(s.store.Put(s.ctx, s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID,
+				Grants: []egress.Grant{rewritten}}, time.Minute))
+			_, _ = io.WriteString(w, `{"statementType":"SELECT"}`)
+		})
+
+		request := s.request(http.MethodPost, "https://bigquery.github.test/bigquery/v2/projects/p/queries", "Bearer "+s.placeholder,
+			`{"query":"SELECT 1"}`)
+		request.Header.Set("Content-Type", "application/json")
+
+		response, answer, err := s.send(s.sandbox(s.credential), request)
+
+		s.Require().NoError(err, name)
+		s.Equal(http.StatusForbidden, response.StatusCode, name)
+		s.Equal(grantEnded+"\n", answer, name)
+		s.Empty(ran, name)
+	}
 }
