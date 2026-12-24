@@ -384,7 +384,7 @@ func (r *ConnectorOAuthClients) delete(ctx context.Context, customerID, connecto
 // id has a provider app, and the provider app id and the events id are each one path segment of
 // an events URL.
 func (c *ConnectorOAuthClient) Validate() error {
-	const providerAppIDField = "provider_app_id"
+	const providerAppIDField, eventsIDField = "provider_app_id", "events_id"
 	v := validate("connector oauth client").
 		required("customer_id", c.CustomerID).
 		required("connector_id", c.ConnectorID).
@@ -405,9 +405,9 @@ func (c *ConnectorOAuthClient) Validate() error {
 			providerAppIDField, "is not unreserved characters (RFC 3986 section 2.3) or is a dot segment")
 	}
 	return v.
-		check(c.EventsID == "" || eventsIDPattern.MatchString(c.EventsID), "events_id",
+		check(c.EventsID == "" || eventsIDPattern.MatchString(c.EventsID), eventsIDField,
 			"is not 26 characters of A-Z and 2-7").
-		check(c.EventsID == "" || c.ProviderAppID != "", "events_id",
+		check(c.EventsID == "" || c.ProviderAppID != "", eventsIDField,
 			"is only for a record with a provider app, whose events URL it is in").
 		check((len(c.SigningSecretSealed) == 0) == (c.SigningKEKVersion == 0) && c.SigningKEKVersion >= 0, "signing_kek_version",
 			"is 1 or more for a sealed signing secret and 0 without one").
