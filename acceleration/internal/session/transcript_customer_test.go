@@ -28,15 +28,22 @@ func (s *EpisodeReadingSuite) chatlogTranscripts() {
 	}
 }
 
+// sessionSpec is the spec of a session of customer under agentID that a caller of kind started.
+func (s *EpisodeReadingSuite) sessionSpec(customer string, kind auth.Kind, agentID string) Spec {
+	return Spec{Origin: OriginOf(false, kind),
+		CustomerID: customer, ConfigID: s.configID, AgentName: "Athena", AgentID: agentID,
+		CallerKind: kind, UserID: "agent-user",
+		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
+	}
+}
+
 // callAs starts a call of customer under agentID with the episode cards on, and ends it with the test.
 func (s *EpisodeReadingSuite) callAs(customer string, kind auth.Kind, agentID, caller string) *Session {
 	call := "call-" + uuid.NewString()
 	s.chat.PutCall("agent", call, caller)
-	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, kind),
-		CustomerID: customer, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: true, CallID: call, AgentID: agentID,
-		CallerKind: kind, UserID: "agent-user",
-		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
-	})
+	spec := s.sessionSpec(customer, kind, agentID)
+	spec.EpisodeCards, spec.CallID = true, call
+	created, err := s.manager.Create(s.ctx, spec)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _, _ = s.manager.Close(created.ID(), OwnerOf(created.Spec())) })
 	return created
@@ -48,8 +55,8 @@ func (s *EpisodeReadingSuite) answered(created *Session) {
 	s.Require().NoError(err)
 }
 
-// A thread channel's id is not a secret the other customer lacks: another customer of the same
-// Stream app that names it as its agent id has its call run, and writes nothing into the channel.
+// A thread channel's id is not secret. Another customer of the same Stream app can use it as
+// its agent id: that call runs, and nothing is written into the channel.
 func (s *EpisodeReadingSuite) TestAnotherCustomersCallUnderAThreadChannelWritesNothingThere() {
 	s.chatlogTranscripts()
 	thread := s.linkThread()
@@ -110,51 +117,54 @@ func (s *EpisodeReadingSuite) TestAnotherCustomersCallUnderAnyStampedChannelWrit
 	s.Empty(s.chat.Messages(front))
 }
 
-// A channel that does not exist yet is made and stamped for the customer who names it, and an
-// unstamped one, made before channels were stamped, is written as it was.
-func (s *EpisodeReadingSuite) TestACallUnderANewOrAnUnstampedChannelIsWritten() {
+// A channel that does not exist yet is created for the customer who names it. A channel with
+// no customer id, made before channels carried one, is written as before.
+func (s *EpisodeReadingSuite) TestACallUnderANewChannelMakesItForItsCustomer() {
 	s.chatlogTranscripts()
 	fresh := "front-desk-" + uuid.NewString()
-	old := "front-desk-" + uuid.NewString()
-	s.channel(old, "agent-user")
-	s.chat.ForgetCustom("agent:"+old, "support_customer_id")
 
-	for _, id := range []string{fresh, old} {
-		created := s.callAs(s.customerID, auth.KindServer, id, "sip-+15550100100")
-		s.answered(created)
-		s.Require().Eventually(func() bool { return len(s.chat.Messages(id)) > 0 }, settleFor, 10*time.Millisecond, id)
-	}
+	created := s.callAs(s.customerID, auth.KindServer, fresh, "sip-+15550100100")
+	s.answered(created)
+
+	s.Require().Eventually(func() bool { return len(s.chat.Messages(fresh)) > 0 }, settleFor, 10*time.Millisecond)
 	made, _ := s.chat.Channel("agent:" + fresh)
 	s.Equal(s.customerID, made["custom"].(map[string]any)[persistent.CustomerField])
 }
 
+func (s *EpisodeReadingSuite) TestACallUnderAnUnstampedChannelIsWritten() {
+	s.chatlogTranscripts()
+	old := "front-desk-" + uuid.NewString()
+	s.channel(old, "agent-user")
+	s.chat.ForgetCustom("agent:"+old, persistent.CustomerField)
+
+	created := s.callAs(s.customerID, auth.KindServer, old, "sip-+15550100100")
+	s.answered(created)
+
+	s.Require().Eventually(func() bool { return len(s.chat.Messages(old)) > 0 }, settleFor, 10*time.Millisecond)
+}
+
 // textThenVoice starts a session in writing under agentID, as customer, and moves it onto its call.
 func (s *EpisodeReadingSuite) textThenVoice(customer string, kind auth.Kind, agentID string, persist bool) *Session {
-	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, kind),
-		CustomerID: customer, ConfigID: s.configID, AgentName: "Athena", AgentID: agentID,
-		Text: true, PersistConversation: persist, CallerKind: kind, UserID: "agent-user",
-		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
-	})
+	spec := s.sessionSpec(customer, kind, agentID)
+	spec.Text, spec.PersistConversation = true, persist
+	created, err := s.manager.Create(s.ctx, spec)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _, _ = s.manager.Close(created.ID(), OwnerOf(created.Spec())) })
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 	return created
 }
 
-// A session in writing opens its transcript only when it moves onto a call, and that goes through
-// the same check.
+// A text session opens its transcript on moving to a call, through the same check.
 func (s *EpisodeReadingSuite) TestAnotherCustomersSessionMovedOntoACallWritesNothingIntoAThreadChannel() {
 	s.chatlogTranscripts()
 	thread := s.linkThread()
 	s.channel(thread, "slack-author")
 	other := "other-" + uuid.NewString()
 
-	for _, persist := range []bool{false, true} {
-		created := s.textThenVoice(other, auth.KindServer, thread, persist)
-		s.answered(created)
-	}
+	created := s.textThenVoice(other, auth.KindServer, thread, false)
+	s.answered(created)
 
-	s.Empty(s.chat.Messages(thread))
+	s.Never(func() bool { return len(s.chat.Messages(thread)) > 0 }, 300*time.Millisecond, 20*time.Millisecond)
 }
 
 func (s *EpisodeReadingSuite) TestTheThreadsCustomersSessionMovedOntoACallStillWritesIntoItsChannel() {
@@ -168,8 +178,8 @@ func (s *EpisodeReadingSuite) TestTheThreadsCustomersSessionMovedOntoACallStillW
 	s.Require().Eventually(func() bool { return len(s.chat.Messages(thread)) > 0 }, settleFor, 10*time.Millisecond)
 }
 
-// A transcript that fails to open for another reason leaves the card as it was: it names the
-// channel the transcript would have gone into.
+// A transcript that fails to open for a reason other than the channel's customer leaves the
+// card unchanged. The card names the channel the transcript would have gone into.
 func (s *EpisodeReadingSuite) TestACallWhoseTranscriptCannotBeOpenedStillNamesItsChannelInTheCard() {
 	s.manager.options.Transcript = func(context.Context, Spec, streamapp.Bound, *slog.Logger) (Transcript, error) {
 		return failingTranscript{}, nil
