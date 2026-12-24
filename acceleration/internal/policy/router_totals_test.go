@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -124,10 +125,9 @@ func (s *RouterTotalsSuite) TestAWrittenKeyIsNotSentAgainUntilItChanges() {
 	s.Empty(plans, "nothing changed and no refresh is due")
 }
 
-func (s *RouterTotalsSuite) TestARefreshSendsEveryTotalAgainAndZeroForAKeyWithNone() {
+func (s *RouterTotalsSuite) TestARefreshSendsZeroForAKeyWithNoHoldAndSkipsAnIdleAccount() {
 	e, acct := s.sharer()
 	acct.used = s.now
-	// The refresh reads no key of an idle account, but this router still shares a hold there.
 	idle := "org-idle"
 	e.Settle(routing.Owner{CustomerID: "app-2", Attribution: routing.Attribution{OrganizationID: idle}}, uuid.Must(uuid.NewV7()), 400)
 	s.flush(e)
@@ -136,9 +136,51 @@ func (s *RouterTotalsSuite) TestARefreshSendsEveryTotalAgainAndZeroForAKeyWithNo
 
 	sent := s.flush(e)
 
-	s.EqualValues(400, sent[orgKey(idle)], "an idle account's total goes again")
 	s.Contains(sent, orgKey(heldOrg), "a key in use with no hold gets its total too")
 	s.Zero(sent[orgKey(heldOrg)])
+	s.NotContains(sent, orgKey(idle), "the refresh reads no key of an idle account, as before")
+}
+
+func (s *RouterTotalsSuite) TestARefreshSendsTheTotalOnEveryKeyItReads() {
+	e, acct := s.sharer()
+	acct.used, acct.limited = s.now, true
+	owner := routing.Owner{CustomerID: "app-1", Attribution: routing.Attribution{OrganizationID: heldOrg, UserID: "user-1"}}
+	id := uuid.Must(uuid.NewV7())
+	e.Settle(owner, id, 400)
+	h := acct.holds[id]
+	h.grants, h.granted = []int64{42}, true
+	acct.grants = []grantState{{grant: store.LimitGrant{ID: 42}}}
+	acct.subjects = map[string]*subjectSpend{}
+	for _, counter := range h.subjects {
+		acct.subjects[counter] = &subjectSpend{used: s.now}
+	}
+	s.flush(e)
+	e.money.refreshedAt = s.now.Add(-2 * e.money.settings.HoldRefresh)
+
+	sent := s.flush(e)
+
+	app := HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectApp, AppID: "app-1"})
+	user := HoldKey(usage.SubjectRef{OrganizationID: heldOrg, Subject: usage.SubjectUser, AppID: "app-1", UserID: "user-1"})
+	s.Equal(map[string]int64{orgKey(heldOrg): 400, app: 400, user: 400, grantKey(heldOrg, 42): 400}, sent,
+		"the organization, each limited subject and the grant, each with the hold")
+}
+
+func (s *RouterTotalsSuite) TestARefreshOfManyUsersOfAnOrganizationWithNoLimitsMakesOneCallAsBefore() {
+	e, acct := s.sharer()
+	for i := range 10_000 {
+		owner := routing.Owner{CustomerID: "app-1", Attribution: routing.Attribution{OrganizationID: heldOrg, UserID: "user-" + strconv.Itoa(i)}}
+		e.Settle(owner, uuid.Must(uuid.NewV7()), 100)
+	}
+	s.flush(e)
+	acct.used = s.now
+	e.money.refreshedAt = s.now.Add(-2 * e.money.settings.HoldRefresh)
+
+	refresh, _ := e.money.planFlush(s.now)
+
+	s.Len(refresh, 1, "the organization's key, as the release before plans")
+	s.Require().Contains(refresh, orgKey(heldOrg))
+	micros, _, _ := s.total(refresh[orgKey(heldOrg)].total)
+	s.EqualValues(1_000_000, micros)
 }
 
 func (s *RouterTotalsSuite) TestEveryPassCarriesANewerVersion() {

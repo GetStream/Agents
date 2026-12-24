@@ -3,7 +3,6 @@
 package policy
 
 import (
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // dropTotals deletes every hash of the routers' totals of the organization, as Redis losing its
@@ -253,7 +253,45 @@ func (s *PolicySuite) TestALateCheckReplyNeverWritesOverANewerTotal() {
 	s.Equal("100000", total, "the late check's older total of 0.80 does not replace the settled cost")
 }
 
-func (s *PolicySuite) TestARefreshBringsBackATotalsHashRedisLost() {
+// refresh runs one flush pass of the router with a refresh due.
+func (s *PolicySuite) refresh(r *reading) {
+	r.money.mu.Lock()
+	r.money.refreshedAt = time.Time{}
+	r.money.mu.Unlock()
+	r.money.flushPass(s.ctx)
+}
+
+// exists reports whether the shared Redis has key.
+func (s *PolicySuite) exists(key string) bool {
+	client := s.direct()
+	n, err := client.Do(s.ctx, client.B().Exists().Key(key).Build()).AsInt64()
+	s.Require().NoError(err)
+	return n == 1
+}
+
+// limitedSharer is a sharer whose organization has a limit on the app, read before it returns, so
+// the refresh reads the key of every subject it holds work for.
+func (s *PolicySuite) limitedSharer() *reading {
+	_, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	s.limitApp()
+	a := s.sharer(redis, manualFlush)
+	s.eventually(func() bool {
+		a.money.mu.Lock()
+		defer a.money.mu.Unlock()
+		acct := a.money.accounts[s.org]
+		return acct != nil && acct.limited
+	}, 5*time.Second, 5*time.Millisecond, "the limits are read")
+	return a
+}
+
+// userKeys are the keys of the user's shared holds and of the routers' totals beside them.
+func (s *PolicySuite) userKeys(owner routing.Owner) (holds, totals string) {
+	user := usage.SubjectRef{OrganizationID: s.org, Subject: usage.SubjectUser, AppID: s.app, UserID: owner.UserID}
+	return HoldKey(user), HoldTotalsKey(user)
+}
+
+func (s *PolicySuite) TestARefreshBringsBackTheOrganizationsTotalRedisLost() {
 	_, redis := s.redis()
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	a := s.sharer(redis, manualFlush)
@@ -262,11 +300,63 @@ func (s *PolicySuite) TestARefreshBringsBackATotalsHashRedisLost() {
 	a.money.flushPass(s.ctx)
 	s.Require().Positive(s.dropTotals(s.direct(), s.org))
 
-	s.eventually(func() bool {
-		a.money.flushPass(s.ctx)
-		fields, totals := s.heldByRouter(s.org)
-		return len(fields) > 1 && reflect.DeepEqual(fields, totals)
-	}, 2*time.Second, 20*time.Millisecond, "every key's total is back, the user's too, which no account reads")
+	s.refresh(a)
+
+	fields, totals := s.heldByRouter(s.org)
+	s.Require().Greater(len(fields), 1, "the hold has a field under the user's key too")
+	s.Equal(map[string]map[string]int64{orgKey(s.org): fields[orgKey(s.org)]}, totals,
+		"the organization's total is back; a key no account reads comes back with its next change")
+}
+
+func (s *PolicySuite) TestARefreshBringsBackEveryTotalOfALimitedOrganizationRedisLost() {
+	a := s.limitedSharer()
+	s.Require().NoError(a.Reserve(s.userOwner(), newID(), 1_000, time.Minute))
+	a.money.flushPass(s.ctx)
+	s.Require().Positive(s.dropTotals(s.direct(), s.org))
+
+	s.refresh(a)
+
+	fields, totals := s.heldByRouter(s.org)
+	s.Require().Greater(len(fields), 1)
+	s.Equal(fields, totals, "the organization's and each limited subject's total are back")
+}
+
+func (s *PolicySuite) TestARefreshNeverWritesBackAForgottenUserOfAnOrganizationWithNoLimits() {
+	_, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	a := s.sharer(redis, manualFlush)
+	user := s.userOwner()
+	s.Require().NoError(a.Reserve(user, newID(), 1_000, time.Minute))
+	a.money.flushPass(s.ctx)
+	holds, totals := s.userKeys(user)
+	s.Require().True(s.exists(totals))
+	client := s.direct()
+	s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(holds, totals).Build()).Error())
+
+	s.refresh(a)
+
+	s.False(s.exists(holds), "as before, a refresh writes no hold field")
+	s.False(s.exists(totals), "nor the user's total, though the hold is live")
+}
+
+func (s *PolicySuite) TestAForgottenUserOfALimitedOrganizationIsGoneOnceItsHoldsEnd() {
+	a := s.limitedSharer()
+	user := s.userOwner()
+	id := newID()
+	s.Require().NoError(a.Reserve(user, id, 1_000, time.Minute))
+	a.money.flushPass(s.ctx)
+	holds, totals := s.userKeys(user)
+	client := s.direct()
+	s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(holds, totals).Build()).Error())
+	s.refresh(a)
+	s.Require().True(s.exists(totals), "a refresh writes the total back while the user's hold is live")
+
+	a.Release(id)
+	a.money.flushPass(s.ctx)
+	s.refresh(a)
+
+	s.False(s.exists(holds), "once the hold ends, nothing is left under the user")
+	s.False(s.exists(totals), "and no refresh writes the total back")
 }
 
 func (s *PolicySuite) TestARefreshRemovesAStaleTotalOfTheRouter() {

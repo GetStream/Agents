@@ -468,15 +468,12 @@ func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flu
 				planFor(grantKey(organization, grant.grant.ID), remoteSlot{account: key, grant: grant.grant.ID})
 			}
 		}
-		// The totals go again even when nothing changed, so a totals hash Redis lost comes back
-		// within one refresh.
-		for key := range m.totals.keys {
-			planFor(key, remoteSlot{})
-		}
 	}
 	for key := range m.totals.unsent {
 		planFor(key, remoteSlot{})
 	}
+	// Every call carries this router's total, even when nothing changed, so a totals hash that
+	// Redis lost is written back within one refresh for each key the refresh reads.
 	for key, plan := range plans {
 		plan.total, plan.version = m.totals.value(key, now, version), version
 	}
