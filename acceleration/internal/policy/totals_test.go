@@ -26,10 +26,12 @@ var (
 )
 
 const (
-	// liveHold is a hold of 300 micros for a minute, and firstTotal a total of 500 micros for a
-	// minute at version 1.
+	// liveHold is a hold of 300 micros for a minute, firstTotal a total of 500 micros for a minute
+	// at version 1, and otherTotal one of 200 micros.
 	liveHold    = "300:60000"
 	firstTotal  = "500:60000:1"
+	otherTotal  = "200:60000:1"
+	ttlRange    = "a ttl of 1 to 86400000 ms"
 	totalFormat = `the total must be "<micros>:<ttl ms>:<version>"`
 )
 
@@ -236,7 +238,7 @@ func (s *HoldTotalsSuite) TestAnAdmittedReservationWritesTheTotalWithTheHold() {
 // returns what the totals hash holds then.
 func (s *HoldTotalsSuite) storedTotals() (holds, totals string, stored map[string]string) {
 	holds, totals = s.keys()
-	s.run(holdsLua, []string{holds, totals}, "b", "200:60000:1")
+	s.run(holdsLua, []string{holds, totals}, "b", otherTotal)
 	s.run(holdsLua, []string{holds, totals}, "a", "500:600000:5")
 	return holds, totals, s.hash(totals)
 }
@@ -280,7 +282,7 @@ func (s *HoldTotalsSuite) TestTheSameVersionRewritesTheTotal() {
 func (s *HoldTotalsSuite) TestATotalOfZeroRemovesTheRoutersFieldOnly() {
 	holds, totals := s.keys()
 	s.run(holdsLua, []string{holds, totals}, "a", firstTotal)
-	s.run(holdsLua, []string{holds, totals}, "b", "200:60000:1")
+	s.run(holdsLua, []string{holds, totals}, "b", otherTotal)
 	theirs := s.hash(totals)["b"]
 
 	s.run(holdsLua, []string{holds, totals}, "a", "0:60000:2")
@@ -290,7 +292,7 @@ func (s *HoldTotalsSuite) TestATotalOfZeroRemovesTheRoutersFieldOnly() {
 
 func (s *HoldTotalsSuite) TestTheTotalsHashIsGoneWithItsLastField() {
 	holds, totals := s.keys()
-	s.run(holdsLua, []string{holds, totals}, "b", "200:60000:1")
+	s.run(holdsLua, []string{holds, totals}, "b", otherTotal)
 
 	s.run(holdsLua, []string{holds, totals}, "b", "0:60000:2")
 
@@ -383,15 +385,15 @@ func (s *HoldTotalsSuite) TestAMicrosOfSixteenDigitsIsRefused() {
 }
 
 func (s *HoldTotalsSuite) TestATTLOfZeroIsRefused() {
-	s.refusedBeforeAnyWrite("500:0:1", "a ttl of 1 to 86400000 ms")
+	s.refusedBeforeAnyWrite("500:0:1", ttlRange)
 }
 
 func (s *HoldTotalsSuite) TestATTLPastADayIsRefused() {
-	s.refusedBeforeAnyWrite("500:86400001:1", "a ttl of 1 to 86400000 ms")
+	s.refusedBeforeAnyWrite("500:86400001:1", ttlRange)
 }
 
 func (s *HoldTotalsSuite) TestATTLOfTwentyDigitsIsRefused() {
-	s.refusedBeforeAnyWrite("500:99999999999999999999:1", "a ttl of 1 to 86400000 ms")
+	s.refusedBeforeAnyWrite("500:99999999999999999999:1", ttlRange)
 }
 
 func (s *HoldTotalsSuite) TestATTLOfOneMsAndOfADayAreWritten() {
