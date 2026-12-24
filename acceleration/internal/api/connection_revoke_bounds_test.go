@@ -17,6 +17,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+// invalidClient is the code a provider refuses a request with when it does not know the client the request names.
+const invalidClient = "invalid_client"
+
 // replacementClientID is the client_id of a client a test's PUT stores in place of the one its grants were issued to.
 const replacementClientID = "replacement-client-id"
 
@@ -266,7 +269,9 @@ func (s *AuthorizationsSuite) TestAReconnectRevokesAReplacedGrantOfAnotherClient
 
 	s.Equal(s.landing(id, consentConnected), landed)
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
-	s.assertRevokeHTTPStatus(s.logged.line(s.T(), revokeFailed, id), http.StatusUnauthorized)
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
+	s.Contains(line, invalidClient)
 }
 
 // Saving credentials that replace a grant revokes that grant as the client the import used. A PUT that stores another
@@ -301,7 +306,9 @@ func (s *AuthorizationsSuite) TestImportingCredentialsRevokesAReplacedGrantOfAno
 	s.Require().Equal(http.StatusOK, status, string(body))
 	s.Equal(int32(http.StatusOK), put.Load(), "the PUT of the client ran after the import read it")
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
-	s.assertRevokeHTTPStatus(s.logged.line(s.T(), revokeFailed, id), http.StatusUnauthorized)
+	line := s.logged.line(s.T(), revokeFailed, id)
+	s.assertRevokeHTTPStatus(line, http.StatusOK)
+	s.Contains(line, invalidClient)
 }
 
 // connectionGrantedToTheReplacementClient is a connector that revokes on delete and a connection holding a grant that
