@@ -280,12 +280,12 @@ func (s *Server) noticeFailedTurn(found *session.Session, cid, followUpID string
 	}
 	notice.Text, notice.Files = conversation.FailedTurnNotice, nil
 	// A notice refused on purpose is no failure, as for any reply (channelbridge.Reply): the
-	// person opted out, the window is closed, or the thread is gone.
+	// person opted out, the window is closed, or the thread is gone. The error is not logged: a
+	// provider's refusal of a send can quote the connection's credentials.
 	err := s.channelBridge.Send(notice)
 	if err != nil && !errors.Is(err, channelbridge.ErrOptedOut) && !errors.Is(err, channelbridge.ErrHeldBack) &&
 		!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) && !errors.Is(err, channelbridge.ErrOutsideWindow) {
-		s.logger.Warn("could not tell a thread that the turn answering it failed", "channel", cid,
-			"session", found.ID(), "error", err)
+		s.logger.Warn("could not tell a thread that the turn answering it failed", "channel", cid, "session", found.ID())
 	}
 }
 
