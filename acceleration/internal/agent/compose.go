@@ -123,6 +123,22 @@ func (a *Agent) dropUpdateLocked() {
 	}
 }
 
+// hurryUpdateLocked drops an update line that is not written composeTimeout after it was asked for. It is called when
+// the work changes, since the caller must not hear old news about it. Agent.mu must be held.
+func (a *Agent) hurryUpdateLocked() {
+	update := a.update
+	if update == nil {
+		return
+	}
+	time.AfterFunc(composeTimeout-time.Since(update.asked), func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.update == update {
+			a.dropUpdateLocked()
+		}
+	})
+}
+
 // withOpenCallsAnswered answers the calls history ends on that are still running, for a
 // request sent before they finish: a provider refuses a conversation that replays a call
 // without its result.

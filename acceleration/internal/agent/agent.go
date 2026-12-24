@@ -3476,10 +3476,9 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 		return
 	}
 	if a.switching.Load() || a.composingLocked() || a.tts == nil {
-		if purpose == holdPurpose && a.update != nil {
-			// The hold line is for new work, so the update about the work before it gets no extra time.
-			time.AfterFunc(composeTimeout-time.Since(a.update.asked), a.update.cancel)
-		}
+		// The hold line says that new work has started, and it has to wait for this update.
+		// The update is about the older work, so it gets no time past composeTimeout.
+		a.hurryUpdateLocked()
 		a.mu.Unlock()
 		if purpose == updatePurpose {
 			a.duplex.UpdateUnwritten(asked)
@@ -4943,6 +4942,7 @@ func (a *Agent) consumeHarness(current *harness.Harness, drained chan struct{}) 
 			a.dropPrefetches()
 			a.converse.Delegated(typed.Result)
 			if typed.State == harness.Cancelled {
+			a.hurryUpdateLocked()
 				a.emitter.Send(TaskCancelled{
 					TaskID: typed.TaskID,
 					Skill:  typed.Skill,

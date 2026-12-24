@@ -1,18 +1,24 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 )
 
 // slowLine is how long the model needs for an update in these tests: longer than composeTimeout, and shorter than
 // updateTimeout.
 const slowLine = 8 * time.Second
 
-// waitsForASlowUpdate has alice wait for a parcel for work, and returns when the model has worked on the first update
-// for the given time. The model needs slowLine for that update and no time for the next lines.
+// stillCalling is the update the model writes while Sales rings.
+const stillCalling = "Still calling them."
+
+// waitsForASlowUpdate has alice wait for a parcel lookup that lasts as long as work. It returns once the model has
+// spent written on the first update. That update takes the model slowLine, and later lines take no time.
 func (s *AgentSuite) waitsForASlowUpdate(work, written time.Duration) time.Time {
 	start := time.Now()
 	s.waitsForTheParcel([]string{willLook}, work, slowLine, 0)
@@ -94,7 +100,7 @@ func (s *AgentSuite) ringsForASlowModel() {
 	s.ringsWarm(warmTransfer)
 	s.model.mu.Lock()
 	defer s.model.mu.Unlock()
-	s.model.composes, s.model.composeTakes = []string{"Still calling them."}, []time.Duration{slowLine}
+	s.model.composes, s.model.composeTakes = []string{stillCalling}, []time.Duration{slowLine}
 }
 
 func (s *AgentSuite) TestAPersonWhoAnswersDuringASlowUpdateIsIntroducedAtOnce() {
@@ -108,31 +114,142 @@ func (s *AgentSuite) TestAPersonWhoAnswersDuringASlowUpdateIsIntroducedAtOnce() 
 		s.eventually(s.left, "the agent stayed")
 
 		s.Less(time.Since(joined), 4*time.Second)
-		s.False(s.spokenText("Still calling them."))
+		s.False(s.spokenText(stillCalling))
 	})
 }
 
-func (s *AgentSuite) TestALeavingAgentWaitsForAnUpdateForThreeSecondsOnly() {
-	for written, wait := range map[time.Duration]time.Duration{time.Second: 2 * time.Second, 4 * time.Second: 0} {
-		s.Run("asked for "+written.String()+" ago", func() {
+// finishesDuringASlowUpdate has the agent leave once the model has spent written on an update. It returns how long the
+// agent took, after a wait in which the late line could still be said.
+func (s *AgentSuite) finishesDuringASlowUpdate(written time.Duration) time.Duration {
+	s.ringsForASlowModel()
+	s.waitsForAnUpdateRequest()
+	time.Sleep(written)
+	finishing := time.Now()
+	s.Require().NoError(s.agent.Finish(s.ctx))
+	took := time.Since(finishing)
+	time.Sleep(slowLine - written)
+	s.Equal([]string{"One moment."}, s.heard(), "a line was said after Finish returned")
+	return took
+}
+
+func (s *AgentSuite) TestALeavingAgentWaitsForAnUpdateUntilItIsThreeSecondsOld() {
+	s.onFakeClock(func() {
+		s.InDelta(2, s.finishesDuringASlowUpdate(time.Second).Seconds(), 0.1)
+	})
+}
+
+func (s *AgentSuite) TestALeavingAgentCancelsAnOlderUpdateAndLogsNoFailure() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+
+		s.InDelta(0, s.finishesDuringASlowUpdate(4*time.Second).Seconds(), 0.1)
+
+		s.Empty(s.logs.records(unwritten))
+	})
+}
+
+func (s *AgentSuite) TestALineThatArrivesAfterItsRequestWasCancelledIsNotSaid() {
+	s.onFakeClock(func() {
+		s.ringsForASlowModel()
+		written := make(chan struct{})
+		s.model.mu.Lock()
+		s.model.holdCompose, s.model.composeTakes = written, nil
+		s.model.mu.Unlock()
+		s.waitsForAnUpdateRequest()
+		time.Sleep(4 * time.Second)
+
+		s.Require().NoError(s.agent.Finish(s.ctx))
+		close(written)
+		time.Sleep(500 * time.Millisecond)
+
+		s.False(s.spokenText(stillCalling))
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateTheAgentIsAboutToSayKeepsItBusy() {
+	s.onFakeClock(func() {
+		s.logs = &logLines{}
+		busy := make(chan bool, 1)
+		s.ringsForASlowModel()
+		s.logs.onceAfter(choseLine, func() { busy <- s.agent.Busy() })
+
+		time.Sleep(20 * time.Second)
+
+		s.Require().Len(busy, 1, "the update was never said")
+		s.True(<-busy)
+	})
+}
+
+func (s *AgentSuite) TestASlowUpdateTheVoiceRefusesCountsAsOneOfTheTwo() {
+	s.onFakeClock(func() {
+		start := s.waitsForASlowUpdate(2*time.Minute, time.Second)
+		s.voice.mu.Lock()
+		s.voice.refuses = errors.New("no voice today")
+		s.voice.mu.Unlock()
+		time.Sleep(slowLine)
+		s.voice.mu.Lock()
+		s.voice.refuses = nil
+		s.voice.mu.Unlock()
+
+		time.Sleep(90 * time.Second)
+
+		s.Len(s.askedAfter(start), 2)
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateWrittenBeforeOneOfTwoToolsEndedIsNotSaidAfterIt() {
+	s.onFakeClock(func() {
+		start := time.Now()
+		s.waitsForTwoTools(time.Minute, 14*time.Second, slowLine, 0)
+
+		time.Sleep(20 * time.Second)
+
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+		s.Equal([]int{10, 15}, s.askedAfter(start))
+	})
+}
+
+func (s *AgentSuite) TestAToolThatEndsLeavesAnUpdateThreeSecondsFromItsRequest() {
+	for takes, first := range map[time.Duration]string{
+		composeTimeout - time.Millisecond: "Still looking.", composeTimeout + 500*time.Millisecond: "Looking further.",
+	} {
+		s.Run(takes.String(), func() {
 			s.onFakeClock(func() {
-				s.ringsForASlowModel()
-				s.waitsForAnUpdateRequest()
-				time.Sleep(written)
-				finishing := time.Now()
+				s.waitsForTwoTools(time.Minute, 11*time.Second, takes, 0)
 
-				s.Require().NoError(s.agent.Finish(s.ctx))
+				time.Sleep(20 * time.Second)
 
-				s.InDelta(wait.Seconds(), time.Since(finishing).Seconds(), 0.1)
-				time.Sleep(slowLine - written)
-				s.Equal([]string{"One moment."}, s.heard(), "a line was said after Finish returned")
+				s.Equal([]string{willLook, first}, s.heard())
 			})
 		})
 	}
 }
 
-// tracksTwoParcels has alice wait for a lookup that lasts first. The model takes reply to start a second lookup, and
-// takes gives the time it needs for each line.
+func (s *AgentSuite) TestAnUpdateWrittenBeforeASubagentsWorkWasDroppedIsNotSaidAfterIt() {
+	s.onFakeClock(func() {
+		s.delegates()
+		s.skills.Skills = append(s.skills.Skills, harness.Skill{
+			Name: "weigh", Description: "comparisons", Instructions: "weigh it", Deadline: time.Minute,
+		})
+		s.join(true)
+		s.model.reply = []string{willLook + ` <ask skill="think">one</ask><ask skill="weigh">two</ask>`}
+		s.model.composes = []string{"Still looking.", "Looking further."}
+		s.model.composeTakes = []time.Duration{slowLine, 0}
+		s.subagent.reply = nil
+		start := time.Now()
+		s.asksForTheParcel()
+		time.Sleep(14 * time.Second)
+
+		s.Require().NoError(s.agent.harness.CancelSkill("weigh"))
+		time.Sleep(6 * time.Second)
+
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+		s.Equal([]int{10, 15}, s.askedAfter(start))
+	})
+}
+
+// tracksTwoParcels has alice wait for a parcel lookup that lasts first, and has the model start a second lookup later.
+// reply is how long the model takes for that reply, and takes is how long it takes for each line.
 func (s *AgentSuite) tracksTwoParcels(first, reply time.Duration, takes ...time.Duration) time.Time {
 	start := time.Now()
 	s.tracksParcels([]string{willLook}, 0, takes...)
@@ -165,10 +282,16 @@ func (s *AgentSuite) TestAHoldLineForNewWorkReplacesASlowUpdate() {
 
 func (s *AgentSuite) TestAHoldLineThatAFreshUpdateKeepsOutLeavesTheNextWorkItsUpdates() {
 	s.onFakeClock(func() {
-		// No tick falls between the two lookups, so the agent sees one long piece of work.
-		start := s.tracksTwoParcels(11200*time.Millisecond, 0, slowLine, 0)
+		start := time.Now()
+		s.tracksParcels([]string{willLook}, time.Minute, composeTimeout+500*time.Millisecond, 0)
+		s.asksForTheParcel()
+		s.waitsForAnUpdateRequest()
+		s.tracksAnotherParcel()
 
-		time.Sleep(12 * time.Second)
+		// A typed turn starts the second lookup while the first one runs, so no work ends.
+		_, err := s.agent.RespondTo(s.ctx, "and my other parcel?", nil, options.LLM{})
+		s.Require().NoError(err)
+		time.Sleep(9 * time.Second)
 
 		s.Equal([]int{10, 15}, s.askedAfter(start))
 		s.Equal([]string{willLook, "Looking further."}, s.heard())
