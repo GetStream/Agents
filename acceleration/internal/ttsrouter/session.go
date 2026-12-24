@@ -362,9 +362,9 @@ func (s *Session) release(sentences []*pending) {
 	}
 }
 
-// forget takes a sentence that was never sent out of its id's. The caller holds mu.
-func (s *Session) forget(id string, refused *pending) {
-	queue := slices.DeleteFunc(s.sentences[id], func(queued *pending) bool { return queued == refused })
+// forget takes a sentence that settled, or that was never sent, out of its id's. The caller holds mu.
+func (s *Session) forget(id string, sentence *pending) {
+	queue := slices.DeleteFunc(s.sentences[id], func(queued *pending) bool { return queued == sentence })
 	if len(queue) == 0 {
 		delete(s.sentences, id)
 		return
@@ -776,17 +776,18 @@ func (s *Session) settle(typed tts.SynthesisComplete) (settled, bool) {
 	done.startedAt = done.startedAt.UTC()
 	oldest := new(pending)
 	if done.sent {
-		oldest = queue[0]
+		first := 0
+		if !streaming {
+			// A sentence whose text is still being reserved was not sent yet, so it is not the one that ended.
+			first = max(0, slices.IndexFunc(queue, func(sentence *pending) bool { return sentence.characters > 0 }))
+		}
+		oldest = queue[first]
+		done.characters, done.reserved = oldest.characters, oldest.reserved
+		s.forget(id, oldest)
 		if typed.AudioDurationMs > 0 {
-			for _, waiting := range queue[1:] {
+			for _, waiting := range s.sentences[id] {
 				waiting.heard = waiting.characters > 0
 			}
-		}
-		done.characters, done.reserved = oldest.characters, oldest.reserved
-		if len(queue) == 1 {
-			delete(s.sentences, id)
-		} else {
-			s.sentences[id] = queue[1:]
 		}
 	} else if known && (streaming || !started) {
 		done.characters, done.counted = 0, true
