@@ -284,6 +284,9 @@ type money struct {
 	shared         map[uuid.UUID][]string
 	refreshedAt    time.Time
 	flushLogged    once
+	// totals is what this router shares under each key. Every write to the shared Redis sends
+	// it as the router's total there (totals.go).
+	totals totals
 	// checking counts, by usage id, the reservations that the shared Redis is checking now. A
 	// flush skips these ids. flushing holds the flush pass in flight for each id, and a check of
 	// that id waits for that pass.

@@ -39,7 +39,8 @@ var errUnheld = &refused{kind: ErrSpendCheckUnavailable, message: errUnshared.Er
 // sharedCheck is one reservation of an organization with no paid credit while the shared Redis
 // checks it. It keeps the hold already counted here, with its amount and expiry at the start, the
 // balance less this router's other holds, the hold it replaced, and the flush pass in flight for
-// the same usage id, if any.
+// the same usage id, if any. hash is the organization's key of shared holds. total is this
+// router's total there, the hold included.
 type sharedCheck struct {
 	key         string
 	id          uuid.UUID
@@ -51,6 +52,8 @@ type sharedCheck struct {
 	previousIn  *account
 	previousKey string
 	after       <-chan struct{}
+	hash        string
+	total       string
 }
 
 // checksShared reports whether a reservation of an organization with no paid credit is checked
@@ -151,6 +154,17 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 	// the hold has at this moment.
 	c.micros, c.expires = c.held.micros, c.held.expires
 	c.after = m.flushing[c.id]
+	// The hold counts in this router's total from now on, so a flush planned while the check runs
+	// never sends a total without it. Reserve touched the hold just before, under the same lock,
+	// so m.version is newer than that of any pass planned before.
+	now := time.Now()
+	c.hash = HoldKey(usage.SubjectRef{OrganizationID: limitsOrganization(c.key), Subject: usage.SubjectOrganization})
+	m.totals.expire(now, m.version)
+	// An admitted reply lands within reserveTimeout of being sent, and its hold field ends that much
+	// later than the hold. The share covers it, since the script ignores the reply's total once a
+	// flush has stored a newer one.
+	m.totals.raise(c.hash, c.id, share{micros: c.micros, until: c.expires.Add(reserveTimeout)}, m.version)
+	c.total = m.totals.value(c.hash, now, m.version)
 	return &c
 }
 
@@ -160,7 +174,6 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 // (reserveTimeout after the reservation started), the hold is given back and the reason and the
 // refusal are returned.
 func (m *money) checkShared(ctx context.Context, c *sharedCheck) (string, error) {
-	hash := HoldKey(usage.SubjectRef{OrganizationID: limitsOrganization(c.key), Subject: usage.SubjectOrganization})
 	var written bool
 	var err error
 	if c.after != nil {
@@ -171,7 +184,7 @@ func (m *money) checkShared(ctx context.Context, c *sharedCheck) (string, error)
 		}
 	}
 	if err == nil {
-		written, err = m.reserveShared(ctx, hash, c)
+		written, err = m.reserveShared(ctx, c)
 	}
 
 	m.mu.Lock()
@@ -181,7 +194,7 @@ func (m *money) checkShared(ctx context.Context, c *sharedCheck) (string, error)
 	}
 	// The script may have written the field even when no answer came back, so the next flush
 	// deletes it or writes what this router holds.
-	m.mayHold(c.id, hash)
+	m.mayHold(c.id, c.hash)
 	if err == nil && written {
 		return "", nil
 	}
@@ -216,11 +229,12 @@ func (m *money) putBack(id uuid.UUID, previous *hold, in *account, key string) {
 	m.holdOf[id] = key
 }
 
-// reserveShared runs reserve.lua for the hold, and says whether it was written.
-func (m *money) reserveShared(ctx context.Context, hash string, c *sharedCheck) (bool, error) {
+// reserveShared runs reserve.lua for the hold and this router's total, and says whether the hold
+// was written.
+func (m *money) reserveShared(ctx context.Context, c *sharedCheck) (bool, error) {
 	value := shareValue(c.micros, c.expires, time.Now())
-	answered, err := reserveScript.Exec(ctx, m.settings.Holds, []string{hash},
-		[]string{m.instance, c.id.String(), value, strconv.FormatInt(c.room, 10)}).AsIntSlice()
+	answered, err := reserveScript.Exec(ctx, m.settings.Holds, []string{c.hash, totalsKey(c.hash)},
+		[]string{m.instance, c.id.String(), value, strconv.FormatInt(c.room, 10), c.total}).AsIntSlice()
 	if err != nil {
 		return false, err
 	}

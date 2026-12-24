@@ -59,11 +59,12 @@ func (s *PolicySuite) direct() rueidis.Client {
 	return client
 }
 
-// eachHold calls visit with every shared hold hash of the organization, and nothing of anyone else's.
-func (s *PolicySuite) eachHold(client rueidis.Client, organization string, visit func(hash string)) {
+// eachKey calls visit with every key of the organization that starts with prefix, as the shared
+// holds (holdPrefix) or the routers' totals (holdTotalsPrefix), and nothing of anyone else's.
+func (s *PolicySuite) eachKey(client rueidis.Client, prefix, organization string, visit func(hash string)) {
 	var cursor uint64
 	for {
-		entry, err := client.Do(s.ctx, client.B().Scan().Cursor(cursor).Match(holdPrefix+":{"+organization+"}:*").Count(1000).Build()).AsScanEntry()
+		entry, err := client.Do(s.ctx, client.B().Scan().Cursor(cursor).Match(prefix+":{"+organization+"}:*").Count(1000).Build()).AsScanEntry()
 		s.Require().NoError(err)
 		for _, hash := range entry.Elements {
 			visit(hash)
@@ -79,7 +80,7 @@ func (s *PolicySuite) eachHold(client rueidis.Client, organization string, visit
 // it, and nothing of anyone else's.
 func (s *PolicySuite) dropHolds(client rueidis.Client, organization string) int {
 	dropped := 0
-	s.eachHold(client, organization, func(hash string) {
+	s.eachKey(client, holdPrefix, organization, func(hash string) {
 		s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(hash).Build()).Error())
 		dropped++
 	})
@@ -90,7 +91,10 @@ func (s *PolicySuite) dropHolds(client rueidis.Client, organization string) int 
 func (s *PolicySuite) sharer(redis rueidis.Client, change ...func(*Settings)) *reading {
 	s.loadScripts()
 	enforcer := s.billed(append([]func(*Settings){sharing(redis)}, change...)...)
-	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
+	s.T().Cleanup(func() {
+		s.dropHolds(s.direct(), s.org)
+		s.dropTotals(s.direct(), s.org)
+	})
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	return enforcer

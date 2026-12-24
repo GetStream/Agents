@@ -1,0 +1,336 @@
+//go:build integration
+
+package policy
+
+import (
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/rueidis"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+)
+
+// dropTotals deletes every hash of the routers' totals of the organization, as Redis losing its
+// data does to it, and nothing of anyone else's.
+func (s *PolicySuite) dropTotals(client rueidis.Client, organization string) int {
+	dropped := 0
+	s.eachKey(client, holdTotalsPrefix, organization, func(hash string) {
+		s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(hash).Build()).Error())
+		dropped++
+	})
+	return dropped
+}
+
+// redisMillis is the shared Redis's clock, in unix ms.
+func (s *PolicySuite) redisMillis(client rueidis.Client) int64 {
+	clock, err := client.Do(s.ctx, client.B().Time().Build()).AsStrSlice()
+	s.Require().NoError(err)
+	seconds, _ := strconv.ParseInt(clock[0], 10, 64)
+	micros, _ := strconv.ParseInt(clock[1], 10, 64)
+	return seconds*1000 + micros/1000
+}
+
+// heldByRouter is what each router holds under every shared key of the organization that has
+// anything live: by its per-hold fields, which routers read today, and by its total. Keys are the
+// hold keys, so the two maps compare.
+func (s *PolicySuite) heldByRouter(organization string) (fields, totals map[string]map[string]int64) {
+	client := s.direct()
+	now := s.redisMillis(client)
+	read := func(prefix string, router func(field string) string) map[string]map[string]int64 {
+		out := map[string]map[string]int64{}
+		s.eachKey(client, prefix, organization, func(hash string) {
+			all, err := client.Do(s.ctx, client.B().Hgetall().Key(hash).Build()).AsStrMap()
+			s.Require().NoError(err)
+			key := holdPrefix + strings.TrimPrefix(hash, prefix)
+			for field, value := range all {
+				parts := strings.Split(value, ":")
+				micros, _ := strconv.ParseInt(parts[0], 10, 64)
+				expires, _ := strconv.ParseInt(parts[1], 10, 64)
+				if expires <= now || micros == 0 {
+					continue
+				}
+				if out[key] == nil {
+					out[key] = map[string]int64{}
+				}
+				out[key][router(field)] += micros
+			}
+		})
+		return out
+	}
+	fields = read(holdPrefix, func(field string) string { return field[strings.LastIndex(field, ":")+1:] })
+	totals = read(holdTotalsPrefix, func(field string) string { return field })
+	return fields, totals
+}
+
+// totalIn is the router's total under the organization's key in Redis, and its expiry in unix ms;
+// "" when it has none.
+func (s *PolicySuite) totalIn(organization string, enforcer *Enforcer) (string, int64) {
+	client := s.direct()
+	value, err := client.Do(s.ctx, client.B().Hget().Key(totalsKey(orgKey(organization))).Field(enforcer.money.instance).Build()).ToString()
+	if rueidis.IsRedisNil(err) {
+		return "", 0
+	}
+	s.Require().NoError(err)
+	parts := strings.Split(value, ":")
+	expires, _ := strconv.ParseInt(parts[1], 10, 64)
+	return parts[0], expires
+}
+
+// flushBoth writes everything both routers have to write.
+func (s *PolicySuite) flushBoth(a, b *reading) {
+	a.money.flushPass(s.ctx)
+	b.money.flushPass(s.ctx)
+}
+
+// userOwner is the suite's owner as one of the app's users, so its holds count under a user key too.
+func (s *PolicySuite) userOwner() routing.Owner {
+	owner := s.owner()
+	owner.UserID = "user-" + uuid.NewString()
+	return owner
+}
+
+func (s *PolicySuite) TestTheTotalsSayWhatTheHoldsSayAcrossChecksFlushesSettlesReleasesAndExpiry() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush, keepSettled)
+	user := s.userOwner()
+	same := func(why string) {
+		s.T().Helper()
+		fields, totals := s.heldByRouter(s.org)
+		s.Equal(fields, totals, why)
+	}
+
+	first, second := newID(), newID()
+	s.Require().NoError(a.Reserve(user, first, 300_000, time.Minute))
+	s.Require().NoError(b.Reserve(s.owner(), second, 200_000, time.Minute))
+	same("each check writes the router's total with its hold")
+
+	s.flushBoth(a, b)
+	same("a flush writes the totals under every key the holds go to")
+
+	a.Settle(user, first, 250_000)
+	b.Release(second)
+	s.flushBoth(a, b)
+	same("a settled cost replaces the estimate and a release leaves both")
+
+	const short = 300 * time.Millisecond
+	s.Require().NoError(a.Reserve(user, newID(), 100_000, short))
+	s.flushBoth(a, b)
+	same("a short lease counts in both")
+	ends := time.Now().Add(short)
+	s.eventually(func() bool {
+		fields, _ := s.heldByRouter(s.org)
+		return time.Now().After(ends) && fields[orgKey(s.org)][a.money.instance] == 250_000
+	}, 3*time.Second, 20*time.Millisecond, "the lease's field expires by Redis clock")
+	s.flushBoth(a, b)
+	same("and the next flush takes it out of the total")
+}
+
+func (s *PolicySuite) TestAnAdmittedCheckWritesTheRoutersTotalBeforeAnyFlush() {
+	a, b, _ := s.unfundedPair(1_000_000, manualFlush)
+	client := s.direct()
+
+	before := s.redisMillis(client)
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 300_000, time.Minute))
+	after := s.redisMillis(client)
+	total, expires := s.totalIn(s.org, a.Enforcer)
+	s.Equal("300000", total)
+	ends := time.Minute + reserveTimeout
+	s.GreaterOrEqual(expires, before+ends.Milliseconds()-200, "it lives a bound past the hold, as a late reply's field may")
+	s.LessOrEqual(expires, after+ends.Milliseconds(), "and no longer")
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 200_000, time.Minute))
+	total, _ = s.totalIn(s.org, a.Enforcer)
+	s.Equal("500000", total, "the second check sends the router's whole total")
+	total, _ = s.totalIn(s.org, b.Enforcer)
+	s.Empty(total, "and leaves the other router's field alone")
+}
+
+func (s *PolicySuite) TestACheckLeavesOutAHoldThatHasExpired() {
+	a, _, _ := s.unfundedPair(1_000_000, manualFlush)
+	const short = 200 * time.Millisecond
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 300_000, short))
+	// A checked hold is shared for reserveTimeout past its end, to cover a reply that lands late.
+	ends := time.Now().Add(short + reserveTimeout)
+	for time.Now().Before(ends) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 100_000, time.Minute))
+
+	total, _ := s.totalIn(s.org, a.Enforcer)
+	s.Equal("100000", total, "with no flush between, the check's total still drops the lease that ended")
+}
+
+func (s *PolicySuite) TestAFlushPlannedWhileACheckRunsCountsTheCheckedHold() {
+	a, b, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	s.Require().NoError(b.Reserve(s.owner(), newID(), 600_000, time.Minute))
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 100_000, time.Minute))
+	proxyA.Held.Store(true)
+	checked := newID()
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(s.owner(), checked, 500_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, checked) }, time.Second, time.Millisecond)
+
+	plans, taken := a.money.planFlush(time.Now())
+	failed := map[string]bool{}
+	for key := range plans {
+		failed[key] = true
+	}
+	a.money.landFlush(plans, taken, nil, failed)
+	proxyA.Held.Store(false)
+
+	s.Require().Contains(plans, orgKey(s.org))
+	micros, _, _ := strings.Cut(plans[orgKey(s.org)].total, ":")
+	s.Equal("600000", micros, "a total sent while the check runs never leaves the checked hold out")
+	s.ErrorIs(<-answered, ErrNoCredits, "0.30 is left for the 0.50 asked")
+	a.money.flushPass(s.ctx)
+	total, _ := s.totalIn(s.org, a.Enforcer)
+	s.Equal("100000", total, "the refused hold leaves the total on the next flush")
+}
+
+func (s *PolicySuite) TestAFlushTotalCoversACheckWhoseReplyLandsAfterIt() {
+	s.lengthenBound()
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	proxyA.Held.Store(true)
+	id := newID()
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(s.owner(), id, 300_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, id) }, time.Second, time.Millisecond)
+
+	// The flush planned while the check runs reaches Redis first and stores a newer total.
+	plans, taken := a.money.planFlush(time.Now())
+	execs := make([]rueidis.LuaExec, 0, len(plans))
+	answers := map[string]int64{}
+	for key, plan := range plans {
+		execs = append(execs, plan.exec(key, a.money.instance))
+		answers[key] = 0
+	}
+	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
+		s.Require().NoError(result.Error())
+	}
+	a.money.landFlush(plans, taken, answers, nil)
+	// The held reply lands later, so its hold field ends later than the hold.
+	time.Sleep(300 * time.Millisecond)
+	proxyA.Held.Store(false)
+	s.Require().NoError(<-answered)
+
+	client := s.direct()
+	field, err := client.Do(s.ctx, client.B().Hget().Key(orgKey(s.org)).Field(id.String()+":"+a.money.instance).Build()).ToString()
+	s.Require().NoError(err)
+	fieldExpires, _ := strconv.ParseInt(strings.Split(field, ":")[1], 10, 64)
+	total, totalExpires := s.totalIn(s.org, a.Enforcer)
+	s.Equal("300000", total, "the stored total counts the admitted hold")
+	s.GreaterOrEqual(totalExpires, fieldExpires, "and lives at least as long as the field the late reply wrote")
+}
+
+func (s *PolicySuite) TestALateCheckReplyNeverWritesOverANewerTotal() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush, keepSettled)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute))
+	proxyA.Held.Store(true)
+	s.Require().ErrorIs(a.Reserve(s.owner(), lease, 300_000, time.Minute), ErrSpendCheckUnavailable)
+	a.Settle(s.owner(), lease, 100_000)
+
+	// The flush planned after the check reaches Redis first, past the proxy that holds the check.
+	plans, taken := a.money.planFlush(time.Now())
+	execs := make([]rueidis.LuaExec, 0, len(plans))
+	answers := map[string]int64{}
+	for key, plan := range plans {
+		execs = append(execs, plan.exec(key, a.money.instance))
+		answers[key] = 0
+	}
+	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
+		s.Require().NoError(result.Error())
+	}
+	a.money.landFlush(plans, taken, answers, nil)
+	proxyA.Held.Store(false)
+	holds := a.money.settings.Holds
+	s.Require().NoError(holds.Do(s.ctx, holds.B().Ping().Build()).Error())
+
+	total, _ := s.totalIn(s.org, a.Enforcer)
+	s.Equal("100000", total, "the late check's older total of 0.80 does not replace the settled cost")
+}
+
+func (s *PolicySuite) TestARefreshBringsBackATotalsHashRedisLost() {
+	_, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	a := s.sharer(redis, manualFlush)
+	user := s.userOwner()
+	s.Require().NoError(a.Reserve(user, newID(), 1_000, time.Minute))
+	a.money.flushPass(s.ctx)
+	s.Require().Positive(s.dropTotals(s.direct(), s.org))
+
+	s.eventually(func() bool {
+		a.money.flushPass(s.ctx)
+		fields, totals := s.heldByRouter(s.org)
+		return len(fields) > 1 && reflect.DeepEqual(fields, totals)
+	}, 2*time.Second, 20*time.Millisecond, "every key's total is back, the user's too, which no account reads")
+}
+
+func (s *PolicySuite) TestARefreshRemovesAStaleTotalOfTheRouter() {
+	_, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	a := s.sharer(redis, manualFlush)
+	client := s.direct()
+	// A late reply wrote a total after the router's field was removed, so no version stops it.
+	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(totalsKey(orgKey(s.org))).
+		FieldValue().FieldValue(a.money.instance, "900:"+strconv.FormatInt(s.redisMillis(client)+60_000, 10)+":1").Build()).Error())
+
+	s.eventually(func() bool {
+		a.money.flushPass(s.ctx)
+		total, _ := s.totalIn(s.org, a.Enforcer)
+		return total == ""
+	}, 2*time.Second, 20*time.Millisecond, "the refresh sends the router's total of 0, which removes it")
+}
+
+func (s *PolicySuite) TestATotalSharedPastADayStillLands() {
+	_, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	a := s.sharer(redis, manualFlush, func(settings *Settings) { settings.PendingTTL = 48 * time.Hour })
+	client := s.direct()
+
+	before := s.redisMillis(client)
+	a.Settle(s.owner(), newID(), 1_000)
+	a.money.flushPass(s.ctx)
+	after := s.redisMillis(client)
+
+	total, expires := s.totalIn(s.org, a.Enforcer)
+	s.Equal("1000", total, "the script takes the total, so the flush of both formats lands")
+	s.GreaterOrEqual(expires, before+maxTotalTTL.Milliseconds()-1_000)
+	s.LessOrEqual(expires, after+maxTotalTTL.Milliseconds(), "it lives a day, and the next refresh sends it again")
+}
+
+func (s *PolicySuite) TestTheTotalOfARouterLivesUntilItsLongestHold() {
+	_, redis := s.redis()
+	s.usage().Credit(s.T(), s.org, 100_000_000)
+	a := s.sharer(redis, manualFlush)
+	client := s.direct()
+
+	before := s.redisMillis(client)
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 1_000, time.Minute))
+	s.Require().NoError(a.Reserve(s.owner(), newID(), 1_000, 2*time.Minute))
+	a.money.flushPass(s.ctx)
+	after := s.redisMillis(client)
+
+	_, expires := s.totalIn(s.org, a.Enforcer)
+	s.GreaterOrEqual(expires, before+(2*time.Minute).Milliseconds()-1_000, "a stopped router's total counts until its longest hold ends")
+	s.LessOrEqual(expires, after+(2*time.Minute).Milliseconds(), "and not after")
+}
+
+func (s *PolicySuite) TestTheTotalsMatchTheHoldsAfterRacingChecksAndFlushes() {
+	const unit, units = 100_000, 10
+	a, b, _ := s.unfundedPair(units * unit)
+
+	s.race([]*reading{a, b}, units, unit)
+
+	settled := func(r *reading) bool {
+		r.money.mu.Lock()
+		defer r.money.mu.Unlock()
+		return len(r.money.checking) == 0 && len(r.money.dirty) == 0 && len(r.money.totals.unsent) == 0
+	}
+	s.eventually(func() bool { return settled(a) && settled(b) }, 5*time.Second, 5*time.Millisecond, "both routers write all they hold")
+	fields, totals := s.heldByRouter(s.org)
+	s.Equal(fields, totals, "each router's total is the sum of its holds, whatever order the writes landed in")
+}

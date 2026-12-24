@@ -489,7 +489,7 @@ func (s *PolicySuite) TestAFlushPlannedBeforeARenewalLandsBeforeIt() {
 
 	execs := make([]rueidis.LuaExec, 0, len(plans))
 	for key, plan := range plans {
-		execs = append(execs, rueidis.LuaExec{Keys: []string{key}, Args: append([]string{a.money.instance}, plan.args...)})
+		execs = append(execs, plan.exec(key, a.money.instance))
 	}
 	for _, result := range holdsScript.ExecMulti(s.ctx, s.direct(), execs...) {
 		s.Require().NoError(result.Error())
@@ -836,7 +836,7 @@ func (s *PolicySuite) hashesHolding(enforcer *Enforcer, id uuid.UUID) []string {
 	client := s.direct()
 	field := id.String() + ":" + enforcer.money.instance
 	var holding []string
-	s.eachHold(client, s.org, func(hash string) {
+	s.eachKey(client, holdPrefix, s.org, func(hash string) {
 		has, err := client.Do(s.ctx, client.B().Hexists().Key(hash).Field(field).Build()).AsBool()
 		s.Require().NoError(err)
 		if has {

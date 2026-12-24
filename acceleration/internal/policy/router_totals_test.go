@@ -1,0 +1,346 @@
+package policy
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/rueidis"
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
+)
+
+// RouterTotalsSuite checks what a router sends as its total under each shared key, with no Redis:
+// the plans of the flush and the tracker behind them.
+type RouterTotalsSuite struct {
+	suite.Suite
+	now time.Time
+}
+
+func TestRouterTotalsSuite(t *testing.T) { suite.Run(t, new(RouterTotalsSuite)) }
+
+func (s *RouterTotalsSuite) SetupTest() { s.now = time.Now() }
+
+// noRedis stands in for the shared Redis of a test that only plans flushes, so holds are noted as
+// changed. Any call to it panics.
+type noRedis struct{ rueidis.Client }
+
+// sharer is an enforcer that notes its holds' changes for a flush, which the test plans by hand.
+func (s *RouterTotalsSuite) sharer() (*Enforcer, *account) {
+	e, acct := holding(s.T())
+	e.money.settings.Holds = noRedis{}
+	e.money.settings.HoldRefresh, e.money.settings.Fresh, e.money.settings.Idle = time.Hour, time.Second, time.Hour
+	e.money.refreshedAt = s.now
+	return e, acct
+}
+
+// total parses a total as totals.lua takes it.
+func (s *RouterTotalsSuite) total(value string) (micros, ttl int64, version uint64) {
+	parts := strings.Split(value, ":")
+	s.Require().Len(parts, 3, value)
+	micros, err := strconv.ParseInt(parts[0], 10, 64)
+	s.Require().NoError(err)
+	ttl, err = strconv.ParseInt(parts[1], 10, 64)
+	s.Require().NoError(err)
+	version, err = strconv.ParseUint(parts[2], 10, 64)
+	s.Require().NoError(err)
+	return micros, ttl, version
+}
+
+// flush plans a pass, lands it as if every key was written, and returns each key's total in micros.
+func (s *RouterTotalsSuite) flush(e *Enforcer) map[string]int64 {
+	plans, taken := e.money.planFlush(s.now)
+	answers := map[string]int64{}
+	sent := map[string]int64{}
+	for key, plan := range plans {
+		answers[key] = 0
+		sent[key], _, _ = s.total(plan.total)
+	}
+	e.money.landFlush(plans, taken, answers, nil)
+	return sent
+}
+
+func orgKey(organization string) string {
+	return HoldKey(usage.SubjectRef{OrganizationID: organization, Subject: usage.SubjectOrganization})
+}
+
+func (s *RouterTotalsSuite) TestAFlushSendsTheSumOfTheHoldsUnderEachKey() {
+	e, _ := s.sharer()
+	spend(e, 300)
+	spend(e, 200)
+
+	sent := s.flush(e)
+
+	s.EqualValues(500, sent[orgKey(heldOrg)], "both holds count under the organization")
+}
+
+func (s *RouterTotalsSuite) TestAKeyGetsACallWhenOnlyItsTotalChanged() {
+	e, _ := s.sharer()
+	e.money.settings.HoldRefresh = 100 * time.Hour
+	spend(e, 300)
+	s.flush(e)
+
+	// The hold's share stops with no change noted for it.
+	plans, _ := e.money.planFlush(s.now.Add(2 * e.money.settings.PendingTTL))
+
+	s.Require().Contains(plans, orgKey(heldOrg), "the lower total is sent though no hold changed")
+	micros, _, _ := s.total(plans[orgKey(heldOrg)].total)
+	s.Zero(micros)
+	s.Empty(plans[orgKey(heldOrg)].args, "and no field of a hold changes")
+}
+
+func (s *RouterTotalsSuite) TestAKeyWhoseCallFailedIsSentAgain() {
+	e, _ := s.sharer()
+	spend(e, 300)
+	plans, taken := e.money.planFlush(s.now)
+	failed := map[string]bool{}
+	for key := range plans {
+		failed[key] = true
+	}
+	e.money.landFlush(plans, taken, nil, failed)
+	e.money.mu.Lock()
+	clear(e.money.dirty)
+	e.money.mu.Unlock()
+
+	again, _ := e.money.planFlush(s.now)
+
+	s.Require().Contains(again, orgKey(heldOrg), "the whole total goes again, with no hold left to write")
+	micros, _, _ := s.total(again[orgKey(heldOrg)].total)
+	s.EqualValues(300, micros)
+}
+
+func (s *RouterTotalsSuite) TestAWrittenKeyIsNotSentAgainUntilItChanges() {
+	e, _ := s.sharer()
+	spend(e, 300)
+	s.flush(e)
+
+	plans, _ := e.money.planFlush(s.now)
+
+	s.Empty(plans, "nothing changed and no refresh is due")
+}
+
+func (s *RouterTotalsSuite) TestARefreshSendsEveryTotalAgainAndZeroForAKeyWithNone() {
+	e, acct := s.sharer()
+	acct.used = s.now
+	// The refresh reads no key of an idle account, but this router still shares a hold there.
+	idle := "org-idle"
+	e.Settle(routing.Owner{CustomerID: "app-2", Attribution: routing.Attribution{OrganizationID: idle}}, uuid.Must(uuid.NewV7()), 400)
+	s.flush(e)
+	e.money.refreshedAt = s.now.Add(-2 * e.money.settings.HoldRefresh)
+	e.money.accounts[idle].used = s.now.Add(-2 * e.money.settings.Idle)
+
+	sent := s.flush(e)
+
+	s.EqualValues(400, sent[orgKey(idle)], "an idle account's total goes again")
+	s.Contains(sent, orgKey(heldOrg), "a key in use with no hold gets its total too")
+	s.Zero(sent[orgKey(heldOrg)])
+}
+
+func (s *RouterTotalsSuite) TestEveryPassCarriesANewerVersion() {
+	e, _ := s.sharer()
+	spend(e, 300)
+	first, _ := e.money.planFlush(s.now)
+
+	second, _ := e.money.planFlush(s.now)
+
+	_, _, older := s.total(first[orgKey(heldOrg)].total)
+	_, _, newer := s.total(second[orgKey(heldOrg)].total)
+	s.Greater(newer, older, "a pass planned later is never written over by one planned before")
+}
+
+func (s *RouterTotalsSuite) TestAGrantedHoldCountsUnderItsGrantUntilItIsLetGo() {
+	e, acct := s.sharer()
+	id := spend(e, 300)
+	acct.holds[id].grants, acct.holds[id].granted = []int64{42}, true
+	grant := grantKey(heldOrg, 42)
+	s.EqualValues(300, s.flush(e)[grant], "it counts under its grant")
+
+	acct.holds[id].granted, acct.holds[id].grantsLetGo = false, s.now.Add(-3*e.money.settings.Fresh)
+	e.money.touch(heldOrg, id, s.now)
+
+	sent := s.flush(e)
+	s.Contains(sent, grant)
+	s.Zero(sent[grant], "once let go here and on every router's read, the grant's total drops")
+	s.EqualValues(300, sent[orgKey(heldOrg)], "while it still counts under the organization")
+}
+
+func (s *RouterTotalsSuite) TestAHoldThatMovesLeavesTheTotalsOfItsOldAccount() {
+	e, acct := s.sharer()
+	id := spend(e, 300)
+	s.flush(e)
+	moved := "org-2"
+	e.money.accounts[moved] = &account{holds: map[uuid.UUID]*hold{id: acct.holds[id]}}
+	delete(acct.holds, id)
+	e.money.holdOf[id] = moved
+	held := e.money.accounts[moved].holds[id]
+	held.subjects = []string{usage.SubjectRef{OrganizationID: moved, Subject: usage.SubjectOrganization}.Key(usage.CounterPrefix)}
+	e.money.touch(moved, id, s.now)
+
+	sent := s.flush(e)
+
+	s.Contains(sent, orgKey(heldOrg))
+	s.Zero(sent[orgKey(heldOrg)], "the old organization's total drops")
+	s.EqualValues(300, sent[orgKey(moved)], "and the new one counts it")
+}
+
+func (s *RouterTotalsSuite) TestAFoldKeepsTheTotalItsHoldsHad() {
+	e, acct := s.sharer()
+	first, second := spend(e, 300), spend(e, 200)
+	s.flush(e)
+	e.money.mu.Lock()
+	s.Require().True(e.money.fold(acct, first))
+	s.Require().True(e.money.fold(acct, second))
+	e.money.mu.Unlock()
+
+	sent := s.flush(e)
+
+	s.EqualValues(500, sent[orgKey(heldOrg)], "the folded holds count once, under the hold they joined")
+}
+
+func (s *RouterTotalsSuite) TestATotalLivesUntilItsLongestShareStops() {
+	var t totals
+	key, a, b := orgKey(heldOrg), uuid.New(), uuid.New()
+	t.keep(a, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute)}}, 1)
+	t.keep(b, map[string]share{key: {micros: 200, until: s.now.Add(10 * time.Minute)}}, 1)
+
+	micros, ttl, _ := s.total(t.value(key, s.now, 1))
+	s.EqualValues(300, micros)
+	s.EqualValues((10 * time.Minute).Milliseconds(), ttl, "it lives as long as the longest share")
+
+	t.keep(b, map[string]share{key: {micros: 200, until: s.now.Add(2 * time.Minute)}}, 2)
+	_, ttl, _ = s.total(t.value(key, s.now, 2))
+	s.EqualValues((2 * time.Minute).Milliseconds(), ttl, "and no longer once that share is shorter")
+}
+
+func (s *RouterTotalsSuite) TestAShareThatStopsLowersTheTotal() {
+	var t totals
+	key, a, b := orgKey(heldOrg), uuid.New(), uuid.New()
+	t.keep(a, map[string]share{key: {micros: 100, until: s.now.Add(time.Second)}}, 1)
+	t.keep(b, map[string]share{key: {micros: 200, until: s.now.Add(time.Minute)}}, 1)
+	t.written(key, 1)
+
+	t.expire(s.now.Add(2*time.Second), 2)
+
+	micros, ttl, _ := s.total(t.value(key, s.now.Add(2*time.Second), 2))
+	s.EqualValues(200, micros)
+	s.EqualValues((58 * time.Second).Milliseconds(), ttl)
+	s.True(t.unsent[key], "so the lower total is sent")
+}
+
+func (s *RouterTotalsSuite) TestAShareMadeLongerIsNotDroppedAtItsFirstEnd() {
+	var t totals
+	key, a := orgKey(heldOrg), uuid.New()
+	t.keep(a, map[string]share{key: {micros: 100, until: s.now.Add(time.Second)}}, 1)
+	t.keep(a, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute)}}, 2)
+
+	t.expire(s.now.Add(2*time.Second), 3)
+
+	micros, _, _ := s.total(t.value(key, s.now.Add(2*time.Second), 3))
+	s.EqualValues(100, micros, "a renewed lease counts until its new end")
+}
+
+func (s *RouterTotalsSuite) TestATotalLivesAtMostADay() {
+	var t totals
+	key := orgKey(heldOrg)
+	t.keep(uuid.New(), map[string]share{key: {micros: 100, until: s.now.Add(48 * time.Hour)}}, 1)
+
+	_, ttl, _ := s.total(t.value(key, s.now, 1))
+
+	s.EqualValues(86_400_000, ttl, "the most totals.lua takes, so the script never refuses the write")
+}
+
+func (s *RouterTotalsSuite) TestATotalOfNothingIsZero() {
+	var t totals
+
+	s.Equal("0:1:7", t.value(orgKey(heldOrg), s.now, 7), "a total of 0 removes the router's field")
+}
+
+func (s *RouterTotalsSuite) TestARaisedShareKeepsTheLargerAmountAndEnd() {
+	var t totals
+	key, a := orgKey(heldOrg), uuid.New()
+	t.keep(a, map[string]share{key: {micros: 800, until: s.now.Add(time.Minute)}}, 1)
+
+	t.raise(key, a, share{micros: 300, until: s.now.Add(2 * time.Minute)}, 2)
+
+	micros, ttl, _ := s.total(t.value(key, s.now, 2))
+	s.EqualValues(800, micros, "a renewal for less counts the first amount until a flush writes it")
+	s.EqualValues((2 * time.Minute).Milliseconds(), ttl, "and the later end")
+	t.raise(key, a, share{micros: 900, until: s.now.Add(30 * time.Second)}, 3)
+	micros, ttl, _ = s.total(t.value(key, s.now, 3))
+	s.EqualValues(900, micros)
+	s.EqualValues((2 * time.Minute).Milliseconds(), ttl, "a larger renewal for less time keeps the later end")
+}
+
+func (s *RouterTotalsSuite) TestAKeyChangedAfterAPassWasPlannedStaysUnsent() {
+	var t totals
+	key, id := orgKey(heldOrg), uuid.New()
+	t.keep(id, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute)}}, 3)
+
+	t.written(key, 2)
+
+	s.True(t.unsent[key], "the pass that landed did not carry the change")
+	t.written(key, 3)
+	s.False(t.unsent[key])
+	t.keep(id, nil, 5)
+	t.written(key, 4)
+	s.True(t.unsent[key], "nor a share taken away after it")
+}
+
+func (s *RouterTotalsSuite) TestAShareEndingNowHasStopped() {
+	var t totals
+	key := orgKey(heldOrg)
+	t.keep(uuid.New(), map[string]share{key: {micros: 100, until: s.now.Add(time.Second)}}, 1)
+
+	t.expire(s.now.Add(time.Second), 2)
+
+	s.Equal("0:1:2", t.value(key, s.now.Add(time.Second), 2), "as the flush stops sharing a hold at its end")
+}
+
+func (s *RouterTotalsSuite) TestAKeyWithNoShareIsForgottenOnceItsZeroIsWritten() {
+	var t totals
+	key, a := orgKey(heldOrg), uuid.New()
+	t.keep(a, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute)}}, 1)
+	t.keep(a, nil, 2)
+	s.Contains(t.keys, key, "its zero is not written yet")
+
+	t.written(key, 2)
+
+	s.NotContains(t.keys, key)
+	s.NotContains(t.of, a)
+}
+
+func (s *RouterTotalsSuite) TestARenewedLeaseNeverGrowsTheHeapsPastABound() {
+	var t totals
+	key, lease, other := orgKey(heldOrg), uuid.New(), uuid.New()
+	t.keep(other, map[string]share{key: {micros: 50, until: s.now.Add(time.Hour)}}, 1)
+	for i := range 5_000 {
+		t.keep(lease, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute + time.Duration(i)*time.Millisecond)}}, uint64(i+2))
+	}
+
+	s.LessOrEqual(len(t.ends.items), 2*2+1024, "two shares")
+	s.LessOrEqual(len(t.keys[key].latest.items), 2*2+16)
+	micros, ttl, _ := s.total(t.value(key, s.now, 6_000))
+	s.EqualValues(150, micros)
+	s.EqualValues(time.Hour.Milliseconds(), ttl)
+	t.expire(s.now.Add(2*time.Minute), 6_001)
+	micros, _, _ = s.total(t.value(key, s.now.Add(2*time.Minute), 6_001))
+	s.EqualValues(50, micros, "the lease's last end still lowers the total after the heaps were rebuilt")
+}
+
+func (s *RouterTotalsSuite) TestHoldsThatComeAndGoNeverGrowTheHeapsPastABound() {
+	var t totals
+	key, kept := orgKey(heldOrg), uuid.New()
+	t.keep(kept, map[string]share{key: {micros: 50, until: s.now.Add(time.Hour)}}, 1)
+	for i := range 5_000 {
+		id := uuid.New()
+		t.keep(id, map[string]share{key: {micros: 100, until: s.now.Add(time.Minute)}}, uint64(2*i+2))
+		t.keep(id, nil, uint64(2*i+3))
+	}
+
+	s.LessOrEqual(len(t.ends.items), 2*1+1024, "one share is left")
+	s.Equal("50:3600000:20000", t.value(key, s.now, 20_000))
+}
