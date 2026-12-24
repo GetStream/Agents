@@ -21,7 +21,8 @@ const replyPurpose = "reply"
 const flowPurpose = "flow"
 
 // lateAfter is how long a request may say nothing before it is asked a second time, zero for
-// one that never is. Only what somebody is waiting on is: a reply, and the decision before it.
+// one that never is. Only what somebody is waiting on is: a reply, the decision before it, and
+// the answer to whether a person refuses a warm transfer, which is as short as that decision.
 // A response that continues from one the provider holds cannot be asked of another provider,
 // which is also why it is never failed over.
 func (s *Session) lateAfter(params llm.ResponseParams) time.Duration {
@@ -31,7 +32,7 @@ func (s *Session) lateAfter(params llm.ResponseParams) time.Duration {
 	switch params.Purpose {
 	case replyPurpose:
 		return s.hedgeAfter
-	case flowPurpose:
+	case flowPurpose, llm.PurposeTransfer:
 		return s.flowHedgeAfter
 	}
 	return 0
