@@ -1857,8 +1857,8 @@ tts:
     # Flush per sentence, base64 PCM back at 24 kHz natively, a Cancel for barge-in
     # (assemblyai.com/docs/tts/api-reference/websocket-api, read 2026-12-24). The server
     # waits for a Flush before it speaks a short sentence, so the provider takes a sentence
-    # per request. 85 to 133 ms to first audio from the Flush on the US host, measured live
-    # on 2026-12-24. No benchmark line: no Artificial Analysis figure for 1.1 was found.
+    # per request. 85 to 212 ms to first audio from the Flush on the US host,
+    # most runs 95 to 120 ms, measured live on 2026-12-24. No benchmark line: no Artificial Analysis figure for 1.1 was found.
     #
     # $15 per million input characters, the same for both models and for cloned voices
     # (assemblyai.com/pricing, read 2026-12-24).
