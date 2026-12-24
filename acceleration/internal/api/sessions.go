@@ -264,6 +264,9 @@ func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*g
 		}
 		row = &written
 	}
+	// The row's owner wins over the held spec's, as renderOwnedSession says, and a backend has
+	// read the row by now. A device reaches a held session only as the spec's owner.
+	rendered.UserId = row.UserID
 	call, err := s.latestCall(ctx, *row)
 	if err != nil {
 		s.logger.Warn("could not read a session's latest call", "session", request.Id, "error", err)
