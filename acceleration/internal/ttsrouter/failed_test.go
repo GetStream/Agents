@@ -261,7 +261,7 @@ func (s *TTSRouterSuite) TestTextReservedAsItsSentenceFailsIsASentenceOfItsOwn()
 			Failure: &tts.Error{Context: "read", Err: errors.New("socket reset")}})
 		voice.heard()
 	})
-	s.Equal([]int64{150, 250}, voice.amounts(), "\"hello\" may still be heard")
+	voice.reserves(150, 250)
 	provider.emitter.Send(tts.SynthesisComplete{SynthesisID: "u1", Characters: 3, AudioDurationMs: 300})
 
 	rows := voice.billed()
@@ -307,7 +307,7 @@ func (s *TTSRouterSuite) TestNothingStaysReservedForTextRefusedAsItsSentenceSett
 		s.FailNow("the text was never refused")
 	}
 
-	s.Equal([]int64{250}, voice.amounts(), "\"hello\" may still be heard")
+	voice.reserves(250)
 	rows := voice.billed()
 	s.Require().Len(rows, 1)
 	s.free(rows[0], "u1", "read")
@@ -472,7 +472,7 @@ func (s *TTSRouterSuite) TestNothingStaysReservedWhenASentenceFailsWhileItsHoldI
 		s.FailNow("the text was never refused")
 	}
 
-	s.Equal([]int64{250}, voice.amounts(), "\"hello\" may still be heard")
+	voice.reserves(250)
 	rows := voice.billed()
 	s.Require().Len(rows, 1)
 	s.free(rows[0], "u1", "read")

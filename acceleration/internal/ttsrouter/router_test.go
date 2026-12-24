@@ -1427,7 +1427,9 @@ type blockingReserver struct {
 	in      chan struct{}
 	release chan struct{}
 	// hold makes the next reservation wait until the test closes release.
-	hold     bool
+	hold bool
+	// takes is how long each reservation takes.
+	takes    time.Duration
 	reserved map[uuid.UUID]int64
 	// expires is when each reservation runs out unless it is made again.
 	expires  map[uuid.UUID]time.Time
@@ -1441,9 +1443,10 @@ func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admiss
 
 func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, ttl time.Duration) error {
 	r.mu.Lock()
-	hold, in, rel, refuse := r.hold, r.in, r.release, r.refuse
+	hold, in, rel, refuse, takes := r.hold, r.in, r.release, r.refuse, r.takes
 	r.hold = false
 	r.mu.Unlock()
+	time.Sleep(takes)
 	if hold {
 		select {
 		case in <- struct{}{}:
