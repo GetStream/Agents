@@ -478,3 +478,30 @@ func (s *RouterTotalsSuite) TestAShareACheckExpiresAfterAPassWasPlannedStaysUnse
 
 	s.True(m.totals.unsent[other], "the check took the ended share out after the pass carried it, so the lower total still goes")
 }
+
+func (s *RouterTotalsSuite) TestEachKeysFieldAndTotalLiveUntilTheHoldsShareThereEnds() {
+	e, acct := s.sharer()
+	id := spend(e, 300)
+	h := acct.holds[id]
+	h.grants, h.granted = []int64{42}, true
+
+	plans, _ := e.money.planFlush(s.now)
+
+	subject := e.money.sharedUntil(h).Sub(s.now).Milliseconds()
+	grant := e.money.grantSharedUntil(h).Sub(s.now).Milliseconds()
+	s.Require().NotEqual(subject, grant, "a granted hold is shared longer under its grant")
+	s.Equal([]string{id.String(), "300:" + strconv.FormatInt(subject, 10)}, plans[orgKey(heldOrg)].args, "the field under the organization, as before")
+	_, ttl, _ := s.total(plans[orgKey(heldOrg)].total)
+	s.EqualValues(subject, ttl, "and the total there")
+	s.Equal([]string{id.String(), "300:" + strconv.FormatInt(grant, 10)}, plans[grantKey(heldOrg, 42)].args, "the field under the grant, as before")
+	_, ttl, _ = s.total(plans[grantKey(heldOrg, 42)].total)
+	s.EqualValues(grant, ttl, "and the total there")
+}
+
+func (s *RouterTotalsSuite) TestAShareEndingWithinAMillisecondIsSentWithATTLOfOne() {
+	var t totals
+	key := orgKey(heldOrg)
+	t.keep(uuid.New(), map[string]share{key: {micros: 100, until: s.now.Add(500 * time.Microsecond)}}, 1)
+
+	s.Equal("100:1:2", t.value(key, s.now, 2), "totals.lua refuses a ttl of 0, and the whole call with it")
+}
