@@ -118,8 +118,10 @@ const (
 // A hook token names no caller, so Kind.Valid rejects it and no API route accepts it.
 const KindHook Kind = "hook"
 
-// The claims that name a token's kind and its app.
+// The JWT header and claims the router reads by name.
 const (
+	// headerKID is the JWT header that names the signing key.
+	headerKID  = "kid"
 	claimKind  = "kind"
 	claimAppID = "app_id"
 )
@@ -550,7 +552,7 @@ func verifyHS256(token string, keys KeySet, requireKID bool) (jwt.MapClaims, err
 	if err != nil {
 		return nil, ErrUnauthenticated
 	}
-	kid, _ := unverified.Header["kid"].(string)
+	kid, _ := unverified.Header[headerKID].(string)
 	kid = strings.TrimSpace(kid)
 	if kid != "" {
 		secret, ok := keys.Lookup(kid)
@@ -601,7 +603,7 @@ func BearerKID(r *http.Request) (kid string, held bool) {
 	if err != nil {
 		return "", true
 	}
-	kid, _ = unverified.Header["kid"].(string)
+	kid, _ = unverified.Header[headerKID].(string)
 	return strings.TrimSpace(kid), true
 }
 

@@ -235,7 +235,7 @@ func SignTokenHS256(kid, secret string, claims TokenClaims) (string, error) {
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims.toMap())
 	if kid != "" {
-		tok.Header["kid"] = kid
+		tok.Header[headerKID] = kid
 	}
 	signed, err := tok.SignedString([]byte(secret))
 	if err != nil {
@@ -293,7 +293,7 @@ func SignManageToken(kid, secret string, claims ManageClaims) (string, error) {
 		m["actor_name"] = claims.ActorName
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, m)
-	tok.Header["kid"] = kid
+	tok.Header[headerKID] = kid
 	signed, err := tok.SignedString([]byte(secret))
 	if err != nil {
 		return "", fmt.Errorf("auth: sign manage token: %w", err)
