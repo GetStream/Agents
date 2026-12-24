@@ -603,6 +603,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
+	// In proxy mode the signing keys also check the hook token, so a router without them would
+	// answer every forwarded hook with a 401 and say nothing about the cause.
+	if options.AuthMode == auth.Proxy && options.SigningKeys.Empty() {
+		return nil, errors.New("api: proxy mode requires signing keys")
+	}
 	// The events route queues a verified delivery on the forwarder. A nil *Forwarder in the
 	// interface would not be a nil interface.
 	var connectorEvents publish.Enqueuer[eventforward.Event]
