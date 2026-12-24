@@ -286,8 +286,6 @@ type converse struct {
 	// asides is, for each participant, what was heard on their line that the floor ruled was
 	// no turn of theirs, kept for the next reply to them to see (keepAside).
 	asides map[string]string
-	// weighed is the last refusal of a transfer that the agent decided on (decidedOn).
-	weighed weighed
 }
 
 // stoppedOn is an utterance a stop over the agent was ruled on, and the words so far it was
@@ -399,31 +397,17 @@ func newConverse(
 	}
 }
 
-// weighed is when the agent decided to stay after a person refused a transfer. The words said until then by anybody
-// who is not in known are what it decided on.
-type weighed struct {
-	at    time.Time
-	known map[string]struct{}
-}
-
-// Weighed notes that the agent has just decided on what the people who are not in known have said.
-func (c *converse) Weighed(known map[string]struct{}) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.weighed = weighed{at: time.Now(), known: known}
-}
-
-// decidedOn drops words that the agent already decided on when a person refused a transfer. They are heard, and the
-// reply that tells the caller about the refusal is the only answer to them.
-func (c *converse) decidedOn(ready candidate) (Action, bool) {
-	c.mu.Lock()
-	_, known := c.weighed.known[ready.Participant.ID]
-	at := c.weighed.at
-	c.mu.Unlock()
-	if known || !ready.RevisedAt.Before(at) {
-		return Action{}, false
+// Weighed sets aside what everybody who is not in known has said, since the agent has just decided to stay after a
+// refused transfer. The transcript keeps the words, and the reply that tells the caller about the refusal is the only
+// answer to them. That includes words that the model gave no answer about in time.
+func (c *converse) Weighed(known map[string]struct{}) []Action {
+	var dropped []Action
+	for _, ready := range c.cadence.Put(known) {
+		action := c.spent(ready, "said before the agent decided to stay on the call after a refused transfer, so nothing else answers it")
+		action.Dropped = !overlapNoise(ready.Text)
+		dropped = append(dropped, action)
 	}
-	return c.spent(ready, "said before the agent decided to stay on the call after a refused transfer, so nothing else answers it"), true
+	return dropped
 }
 
 // Observe takes a transcript revision and says what it changed.
@@ -604,11 +588,11 @@ func (c *converse) stoppedOn(ready candidate) bool {
 	return ok && stop.utterance == ready.Utterance && ready.Utterance != 0 && !saysMore(ready.Text, stop.words)
 }
 
-// stopSpent is why the words a stop was ruled on are set aside.
+// stopSpent is the reason given when the agent drops words that it already acted on as a stop.
 const stopSpent = "the words a stop over the agent was ruled on as they were said, which it has acted on: there is nothing more in them to answer"
 
-// spent sets aside words that the agent has acted on, such as those a stop over it was ruled
-// on: heard, and no turn, as the agent has done what they asked.
+// spent records words that the agent has already acted on as heard. They start no turn, since there
+// is nothing left to answer.
 func (c *converse) spent(ready candidate, reason string) Action {
 	c.mu.Lock()
 	delete(c.candidates, ready.ID)
@@ -840,9 +824,6 @@ func (c *converse) supersede(participant stt.Participant, candidateID string) Ac
 
 // Settled registers a turn whose words have stopped changing and asks for a ruling on it.
 func (c *converse) Settled(ready candidate, state floor) Action {
-	if dropped, ok := c.decidedOn(ready); ok {
-		return dropped
-	}
 	// Ahead of a stop's words: a stop on a greeting a held reply answers is not acted on.
 	if released, ok := c.answeredByHeld(ready, state); ok {
 		return released
@@ -1054,9 +1035,6 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		c.logger.Debug("a ruling arrived for a turn that has moved on",
 			"candidate", ruling.CandidateID)
 		return nil
-	}
-	if dropped, ok := c.decidedOn(ready); ok {
-		return []Action{dropped}
 	}
 	if ready.OverAgent {
 		defer func() {

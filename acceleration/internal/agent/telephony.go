@@ -1691,7 +1691,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (told string, l
 		return "", false, a.introductionCut(joined)
 	case refused:
 		a.logger.Info("the person did not accept the transfer, so the agent stays on the call", "to", arguments.To)
-		a.converse.Weighed(known)
+		a.act(a.converse.Weighed(known))
 		return "", false, errPersonRefused
 	case late:
 		a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)

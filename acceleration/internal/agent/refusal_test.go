@@ -21,8 +21,8 @@ const (
 	stayAnswer  = `{"decision":"stay"}`
 	leaveAnswer = `{"decision":"leave"}`
 
-	// atOnce is the longest that an agent with nothing to wait for stays after an introduction. It looks every 20 ms
-	// whether the voice has finished, and the test looks every millisecond whether the agent has left.
+	// atOnce is how long an agent with nothing to wait for may stay, since the agent checks its voice every 20 ms and
+	// the test checks every millisecond whether the agent has left.
 	atOnce = 21 * time.Millisecond
 )
 
@@ -134,9 +134,14 @@ func (s *AgentSuite) TestTheRequestThatDecidesHasOnlyThePersonsWordsAndNoTools()
 		s.Empty(request.Tools)
 		s.NotContains(request.Instructions, inAMeeting)
 		s.Equal("transfer", request.Purpose)
+		s.Equal(512, request.MaxOutputTokens)
 		s.Equal(llm.FormatJSONSchema, request.Text.Format)
 		s.Equal(map[string]any{"decision": map[string]any{"type": "string", "enum": []string{"leave", "stay"}}},
 			request.Text.Schema.Schema["properties"])
+		s.True(slices.ContainsFunc(s.reported(), func(event Event) bool {
+			call, ok := event.(ModelCall)
+			return ok && call.Purpose == "transfer"
+		}), "the request is not reported as a model call")
 	})
 }
 
@@ -159,7 +164,7 @@ func (s *AgentSuite) TestTheAgentLeavesAsSoonAsTheIntroductionEndsWhenThePersonD
 	}
 }
 
-// The model would say that everybody refuses, and nobody asks it.
+// The model is set to answer that everybody refuses, so these cases check that the agent never asks it.
 func (s *AgentSuite) TestNobodyIsAskedAndTheAgentDoesNotWaitWithoutWordsOfThePerson() {
 	for name, talks := range map[string]func(){
 		"silent":                       func() {},
@@ -189,16 +194,18 @@ func (s *AgentSuite) TestTheLastClearAnswerCounts() {
 	for name, row := range map[string]struct {
 		says    [2]string
 		answers [2]string
+		takes   time.Duration
 		stays   bool
 	}{
-		"greets, then refuses":           {[2]string{"Hello?", "Ich habe keine Zeit"}, [2]string{leaveAnswer, stayAnswer}, true},
-		"refuses, then agrees":           {[2]string{"No.", "Oh, Anna? Put her through"}, [2]string{stayAnswer, leaveAnswer}, false},
-		"refuses, then nothing is clear": {[2]string{"No.", "I mean it"}, [2]string{stayAnswer, `{"decision":"maybe"}`}, true},
+		"greets, then refuses":           {[2]string{"Hello?", "Ich habe keine Zeit"}, [2]string{leaveAnswer, stayAnswer}, 0, true},
+		"refuses, then agrees":           {[2]string{"No.", "Oh, Anna? Put her through"}, [2]string{stayAnswer, leaveAnswer}, 0, false},
+		"refuses, then nothing is clear": {[2]string{"No.", "I mean it"}, [2]string{stayAnswer, `{"decision":"maybe"}`}, 0, true},
 	} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
 				turnID := s.introduces()
 				s.weighs(func(_ context.Context, said string) (string, error) {
+					time.Sleep(row.takes)
 					return row.answers[strings.Count(said, "\n")], nil
 				})
 				s.says(human, row.says[0])
@@ -283,7 +290,8 @@ func (s *AgentSuite) TestTheAgentWaitsForTheEndOfThePersonsSentence() {
 				s.utters(human, 7, stt.ModeFinal, sentence)
 
 				s.awaitToolRan()
-				// 600 ms of talking, 60 ms for the words to settle, 500 ms for the answer, and one look at it.
+				// The agent may take 1.2 s: 600 ms of talking, 60 ms for the words to settle, 500 ms for the answer and
+				// one poll.
 				s.LessOrEqual(time.Since(ended), 1200*time.Millisecond)
 				if refuses {
 					s.toldOfTheRefusal()
@@ -293,6 +301,36 @@ func (s *AgentSuite) TestTheAgentWaitsForTheEndOfThePersonsSentence() {
 			})
 		})
 	}
+}
+
+// The order in which the agent looks at the two people is random, so one run can pass by luck.
+func (s *AgentSuite) TestTheAgentWaitsForThePersonAlsoWhileTheCallerTalks() {
+	for range 10 {
+		s.onFakeClock(func() {
+			turnID := s.introduces()
+			s.refusesWhen(0, "je ne peux pas")
+			s.utters(alice, 3, stt.ModeReplacement, "so I called")
+			s.utters(human, 7, stt.ModeReplacement, "je ne peux pas")
+			time.Sleep(10 * time.Millisecond)
+
+			s.staysAfter(turnID)
+		})
+	}
+}
+
+// The model has answered about the greeting, and a murmur adds nothing to it.
+func (s *AgentSuite) TestTheAgentDoesNotWaitForAMurmurAfterWordsThatWereAnswered() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		s.rulesOnTheFloor(`{"disposition":"respond","floor":"continue"}`)
+		s.refusesWhen(0, inAMeeting)
+		s.utters(human, 7, stt.ModeReplacement, "Hello, this is Bob")
+		time.Sleep(2 * time.Second)
+		s.utters(human, 7, stt.ModeReplacement, "Hello, this is Bob okay")
+		time.Sleep(10 * time.Millisecond)
+
+		s.LessOrEqual(s.leavesAfter(turnID), atOnce)
+	})
 }
 
 // hangs is a model that never answers.
@@ -434,7 +472,7 @@ func (s *AgentSuite) TestAClosedAgentDoesNotWaitForTheAnswer() {
 	})
 }
 
-// The answer to the refusal was already there when each of these ended the introduction.
+// The model had already answered that the person refuses when each of these ended the introduction.
 func (s *AgentSuite) TestARefusalDoesNotReplaceTheOtherWaysToEndAnIntroduction() {
 	for result, ends := range map[string]func(turnID string){
 		introductionCut: s.interruptsIntroduction,
@@ -519,17 +557,39 @@ func (s *AgentSuite) TestARefusalCountsTogetherWithTheOtherUnfinishedTransfers()
 	})
 }
 
-// The agent decides from the words, so the ruling on them can come after it has told the caller. The model asks for
-// a transfer in every reply, so a second phone rings if the words count as somebody who spoke.
+// The person who refused the first transfer was heard before the second dial, and has hung up.
+func (s *AgentSuite) TestTheAgentStaysWithTheCallerWhenAnEarlierPersonHasLeft() {
+	s.onFakeClock(func() {
+		s.keepsTransferring()
+		time.Sleep(3 * time.Second)
+		s.refusesTheCaller(0)
+		time.Sleep(3 * time.Second)
+		s.leavesTheOthersHeard(personOfTransfer(0))
+		s.says(alice, "please try somebody else")
+		time.Sleep(3 * time.Second)
+		s.refusesTheCaller(1)
+		time.Sleep(3 * time.Second)
+
+		s.False(s.left(), "the agent left the caller with a person who refused")
+		s.Len(s.line.attempted(), 2)
+	})
+}
+
+// The agent can decide before anybody rules on the words, so a ruling or the last text of the transcriber can arrive
+// after it has told the caller. The model asks for a transfer in every reply, so a second phone rings if one of them
+// counts as new speech.
 func (s *AgentSuite) TestALateRulingOnARefusalStartsNoReplyAndNoTransfer() {
 	for name, row := range map[string]struct {
 		ruling string
 		late   time.Duration
+		final  string
 	}{
-		"to answer":               {`{"disposition":"respond","floor":"stop"}`, time.Second},
-		"to clarify":              {`{"disposition":"clarify","floor":"continue"}`, time.Second},
-		"to wait":                 {`{"disposition":"wait","floor":"continue"}`, time.Second},
-		"to wait, before the end": {`{"disposition":"wait","floor":"continue"}`, 0},
+		"to answer":                          {`{"disposition":"respond","floor":"stop"}`, time.Second, inAMeeting},
+		"to clarify":                         {`{"disposition":"clarify","floor":"continue"}`, time.Second, inAMeeting},
+		"to wait":                            {`{"disposition":"wait","floor":"continue"}`, time.Second, inAMeeting},
+		"to wait, before the end":            {`{"disposition":"wait","floor":"continue"}`, 0, inAMeeting},
+		"to answer, corrected":               {`{"disposition":"respond","floor":"stop"}`, time.Second, "I'm in a meeting."},
+		"to wait, before the end, corrected": {`{"disposition":"wait","floor":"continue"}`, 0, "I'm in a meeting."},
 	} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
@@ -546,10 +606,12 @@ func (s *AgentSuite) TestALateRulingOnARefusalStartsNoReplyAndNoTransfer() {
 				if row.late == 0 {
 					close(ruling)
 				}
-				s.says(personOfTransfer(0), inAMeeting)
+				s.utters(personOfTransfer(0), 7, stt.ModeReplacement, inAMeeting)
 				time.Sleep(500 * time.Millisecond)
 				s.silencesVoice(false)
 				s.finishesSaying(turnID)
+				time.Sleep(300 * time.Millisecond)
+				s.utters(personOfTransfer(0), 7, stt.ModeFinal, row.final)
 				time.Sleep(row.late)
 				if row.late > 0 {
 					close(ruling)
@@ -561,7 +623,7 @@ func (s *AgentSuite) TestALateRulingOnARefusalStartsNoReplyAndNoTransfer() {
 				s.Len(s.line.attempted(), 1, "a phone rang before anybody had spoken")
 				s.True(s.wasHeard(inAMeeting), "the transcript lost the refusal")
 				for _, request := range s.model.requests() {
-					s.NotContains(fmt.Sprint(request.Input), inAMeeting)
+					s.NotContains(fmt.Sprint(request.Input), "in a meeting")
 				}
 
 				s.flow.mu.Lock()
@@ -576,44 +638,116 @@ func (s *AgentSuite) TestALateRulingOnARefusalStartsNoReplyAndNoTransfer() {
 	}
 }
 
-// Words of the caller that nobody has ruled on are still a turn.
-func (s *AgentSuite) TestTheCallersWordsAreAnsweredAfterARefusal() {
+// holdsRulings keeps every ruling on the floor back until the function that it returns is called.
+func (s *AgentSuite) holdsRulings() (release func()) {
+	ruling := make(chan struct{})
+	s.flow.mu.Lock()
+	defer s.flow.mu.Unlock()
+	s.flow.holdCreate = ruling
+	return func() { close(ruling) }
+}
+
+// A ruling that comes after the decision must leave the same questions open as one that comes before it.
+func (s *AgentSuite) TestALateRulingOnARefusalClosesTheQuestionThatItAnswers() {
+	for owner, row := range map[string]struct {
+		asked stt.Participant
+		says  string
+		open  bool
+	}{
+		"anybody":                {stt.Participant{}, doNotBookIt, false},
+		"the person":             {human, doNotBookIt, false},
+		"the caller":             {alice, doNotBookIt, true},
+		"the person, who coughs": {human, "ahem", true},
+	} {
+		s.Run(owner, func() {
+			s.onFakeClock(func() {
+				s.asksThenIntroduces(true, func() {})
+				turnID := s.awaitsIntroduction()
+				s.refusesWhen(0, inAMeeting, doNotBookIt)
+				s.says(human, inAMeeting)
+				time.Sleep(time.Second)
+				s.waitsForAYes("call-9", row.asked)
+				s.holdsRulings()
+				s.says(human, row.says)
+				time.Sleep(time.Second)
+				s.silencesVoice(false)
+				s.finishesSaying(turnID)
+				time.Sleep(time.Second)
+
+				s.Equal(row.open, s.isOpen("call-9"))
+				s.True(s.wasHeard(row.says))
+			})
+		})
+	}
+}
+
+// A turn of the caller from before the introduction still waits for its answer.
+func (s *AgentSuite) TestATurnThatWaitedBeforeAnIntroductionIsAnsweredAfterARefusal() {
+	s.onFakeClock(func() {
+		earlier := s.beganAnAnswer()
+		s.rulesOnTheFloor(`{"disposition":"respond","floor":"continue"}`)
+		s.says(alice, "and my order is late")
+		time.Sleep(time.Second)
+		s.personJoins()
+		s.finishesSaying(earlier)
+		turnID := s.awaitsIntroduction()
+		s.refusesWhen(0, inAMeeting)
+		s.says(human, inAMeeting)
+		time.Sleep(time.Second)
+		s.silencesVoice(false)
+		s.finishesSaying(turnID)
+		time.Sleep(5 * time.Second)
+
+		s.True(s.inHistory("and my order is late"), "the turn from before the introduction was lost")
+		s.onlyTheTranscriptHas(inAMeeting)
+	})
+}
+
+func (s *AgentSuite) TestOnlyTheCallersWordsAreAnsweredAfterARefusal() {
 	s.onFakeClock(func() {
 		turnID := s.introduces()
 		s.refusesWhen(0, inAMeeting)
-		ruling := make(chan struct{})
-		s.flow.mu.Lock()
-		s.flow.holdCreate = ruling
-		s.flow.mu.Unlock()
+		release := s.holdsRulings()
+		s.speak(secondHuman)
+		time.Sleep(time.Second)
 		s.says(alice, whoIsCalling)
-		time.Sleep(100 * time.Millisecond)
-		s.says(human, inAMeeting)
+		s.utters(human, 7, stt.ModeReplacement, inAMeeting)
+		s.utters(secondHuman, 7, stt.ModeReplacement, "she is in a meeting")
 		time.Sleep(time.Second)
 		s.silencesVoice(false)
 		s.finishesSaying(turnID)
 		time.Sleep(time.Second)
 
-		close(ruling)
+		s.utters(human, 7, stt.ModeFinal, "I'm in a meeting")
+		s.utters(secondHuman, 7, stt.ModeFinal, "she is in a meeting call me later")
+		release()
 		time.Sleep(10 * time.Second)
 
 		s.True(s.inHistory(whoIsCalling))
-		s.False(s.inHistory(inAMeeting))
+		s.True(s.inHistory("call me later"), "nobody answered what the person said after the refusal")
+		s.True(s.wasHeard(inAMeeting))
+		s.False(s.inHistory("in a meeting"))
 	})
 }
 
-// Nobody was heard before the dial, so the agent cannot know that the caller has left.
-func (s *AgentSuite) TestTheAgentStaysWithACallerWhoNeverSpoke() {
+// Nobody was heard before the dial, so the agent cannot know that the caller has left. The caller then counts as the
+// person who joined, and a no that nobody has ruled on closes the question that the caller was asked.
+func (s *AgentSuite) TestACallerFirstHeardAfterTheDialCanRefuse() {
 	s.onFakeClock(func() {
 		s.onACall()
 		s.offerDestinations(Destination{Name: "Sales", Number: salesNumber, Warm: true})
 		s.join(true)
-		s.refusesWhen(time.Second, inAMeeting)
-		time.AfterFunc(5*time.Second, func() { s.speak(human) })
-		time.AfterFunc(6*time.Second, func() { s.says(human, inAMeeting) })
+		s.waitsForAYes("call-9", alice)
+		s.refusesWhen(0, doNotBookIt)
+		s.holdsRulings()
+		time.AfterFunc(5*time.Second, func() { s.speak(alice) })
+		// The introduction ends at 6 s, and words that come at that moment can be too late.
+		time.AfterFunc(5500*time.Millisecond, func() { s.says(alice, doNotBookIt) })
 
 		_, left, err := s.agent.transfer(s.ctx, llm.ToolCall{ID: "call-1", Name: "transfer", Arguments: warmTransfer})
 
 		s.ErrorIs(err, errPersonRefused)
 		s.False(left)
+		s.False(s.isOpen("call-9"), "a later yes to something else can run the tool")
 	})
 }

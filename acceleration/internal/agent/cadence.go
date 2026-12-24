@@ -625,6 +625,20 @@ func (c *cadence) Unsettled() []candidate {
 	return unsettled
 }
 
+// Put returns the words that nobody has ruled on yet of everybody who is not in known, without waiting for them to
+// hold still.
+func (c *cadence) Put(known map[string]struct{}) []candidate {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var put []candidate
+	for id, current := range c.speakers {
+		if _, skip := known[id]; !skip && current.text != "" {
+			put = append(put, c.putLocked(current))
+		}
+	}
+	return put
+}
+
 // Repeating is what a participant's words being gathered open with that the agent already
 // acted on.
 func (c *cadence) Repeating(participantID string) string {
@@ -748,27 +762,9 @@ func (c *cadence) emit(participantID string, generation int64) {
 		return
 	}
 	waited := time.Since(current.revisedAt)
-	answered := current.answered()
-	current.candidateID = replyPrefix + turnStamp()
 	current.timer = nil
 	c.grace = 0
-	ready := candidate{
-		ID:           current.candidateID,
-		Participant:  current.participant,
-		Utterance:    current.utterance,
-		Speaker:      current.speaker,
-		Text:         strings.TrimSpace(current.text),
-		Answered:     answered,
-		Language:     current.language,
-		Confidence:   current.confidence,
-		STTLatencyMs: current.latencyMs,
-		RevisedAt:    current.revisedAt,
-		ReadyAt:      time.Now(),
-		Ended:        current.ended || !c.marksEnds,
-		Final:        current.ended,
-		Floor:        current.floor,
-	}
-	current.askedEnded = ready.Ended
+	ready := c.putLocked(current)
 	c.mu.Unlock()
 
 	c.logger.Debug("the words held still, asking whether to answer them",
@@ -780,6 +776,29 @@ func (c *cadence) emit(participantID string, generation int64) {
 	case <-c.done:
 		c.logger.Debug("dropped a settled turn, the agent is closing", "candidate", ready.ID)
 	}
+}
+
+// putLocked makes a candidate of the words that a participant is saying. The caller holds the lock.
+func (c *cadence) putLocked(current *cadenceSpeaker) candidate {
+	current.candidateID = cmp.Or(current.candidateID, replyPrefix+turnStamp())
+	ready := candidate{
+		ID:           current.candidateID,
+		Participant:  current.participant,
+		Utterance:    current.utterance,
+		Speaker:      current.speaker,
+		Text:         strings.TrimSpace(current.text),
+		Answered:     current.answered(),
+		Language:     current.language,
+		Confidence:   current.confidence,
+		STTLatencyMs: current.latencyMs,
+		RevisedAt:    current.revisedAt,
+		ReadyAt:      time.Now(),
+		Ended:        current.ended || !c.marksEnds,
+		Final:        current.ended,
+		Floor:        current.floor,
+	}
+	current.askedEnded = ready.Ended
+	return ready
 }
 
 // restating reports whether words matching the last ones answered are the transcriber
