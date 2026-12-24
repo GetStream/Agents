@@ -781,7 +781,8 @@ func (s *TTSRouterSuite) TestAnUnpaidTextStaysReservedUntilTheRowOfSoundWithNoUt
 	s.reservedAtTheRow(tts.AudioChunk{SynthesisID: "u1"})
 }
 
-// The reservation of "hello" that began after its failure ends just before the row is counted.
+// The session starts to reserve "hello" again after its failure, and that call returns just before the row
+// is counted.
 func (s *TTSRouterSuite) TestAnUnpaidTextReservedAgainAsItIsChargedStaysReservedUntilItsRowIsRecorded() {
 	s.onFakeClock(func() {
 		provider := &takingTTS{stubTTS: newStubTTS()}
@@ -854,7 +855,7 @@ func (s *TTSRouterSuite) TestAnUtteranceIsChargedAfterAnEmptyTextEndedWhileItWas
 	}))
 }
 
-// The voice has neither sentence yet when it reports an end for their id.
+// The voice does not have the sentence of "hello" yet when it reports an end for "u1".
 func (s *TTSRouterSuite) TestAWholeSentenceIsChargedAfterAnEndThatCameWhileItWasReserved() {
 	s.Equal([]string{"u1 0", "u1 5"}, s.heardAfter(true, func(voice *billedVoice, provider *takingTTS) {
 		voice.ends(provider, tts.SynthesisComplete{})

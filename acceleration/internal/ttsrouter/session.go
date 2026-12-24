@@ -315,12 +315,13 @@ func (s *Session) reserve(reserved uuid.UUID, total, added int64) error {
 	return s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: total}, s.reserveFor)
 }
 
-// hold reserves the money for the text that a sentence of id has now. It keeps a reservation only for a
-// sentence that has text and is open or unpaid. No row would settle any other reservation.
+// hold reserves the money for the text that a sentence of id has now. It keeps the reservation only if the
+// sentence has text and is either unpaid or still waiting to settle. No row would settle any other reservation.
 func (s *Session) hold(id string, sentence *pending) {
 	kept, asked := false, int64(-1)
 	s.mu.Lock()
-	// The text can change, the sentence can settle and the session can close during the call. So check again after it.
+	// The text can change, the sentence can settle and the session can close while Reserve runs. So check again
+	// after it returns.
 	for asked != sentence.asked {
 		asked = sentence.asked
 		s.mu.Unlock()
@@ -410,7 +411,7 @@ func (s *Session) release(sentences []*pending) {
 	}
 }
 
-// forget takes a sentence that settled, or that was never sent, out of its id's. The caller holds mu.
+// forget removes a sentence that settled, or that was never sent, from the sentences of its id. The caller holds mu.
 func (s *Session) forget(id string, sentence *pending) {
 	queue := slices.DeleteFunc(s.sentences[id], func(queued *pending) bool { return queued == sentence })
 	if len(queue) == 0 {
@@ -420,11 +421,10 @@ func (s *Session) forget(id string, sentence *pending) {
 	s.sentences[id] = queue
 }
 
-// Interrupt drops audio in flight so the agent can stop mid-sentence. A sentence stays open when
-// all its text is still on its way to the voice. Every other sentence ends, so text for its id after
-// this is a sentence of its own. The voice completes each of them, but one that takes each sentence
-// as its own request throws away a sentence whose final text was not sent and never completes it, so
-// what that held is let go now.
+// Interrupt drops audio in flight so the agent can stop mid-sentence. On a streaming voice a sentence stays
+// open when all its text is still on its way to the voice. Every other sentence ends, so text for its id after
+// this is a sentence of its own. A voice that takes each sentence as its own request throws away a sentence
+// that has no final text yet and never completes it, so Interrupt releases the reservation of that sentence.
 func (s *Session) Interrupt() error {
 	streaming := s.provider.Streaming()
 	var dropped []uuid.UUID
@@ -781,8 +781,8 @@ type settled struct {
 	unpaid int64
 	// paid is the sentences of that text.
 	paid []*pending
-	// counted is set when this utterance has no text of its own: an earlier row charged for its text, or the
-	// text is unpaid.
+	// counted is set when the id has settled before and no text waits for this utterance. An earlier row charged
+	// for its text, or that text is still unpaid.
 	counted bool
 	// sent is false for an utterance that never went through Synthesize here, whose
 	// characters only the adapter counted.

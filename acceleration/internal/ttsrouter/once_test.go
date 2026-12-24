@@ -1007,8 +1007,8 @@ func (s *TTSRouterSuite) TestATextAfterAnEmptyFinalOneIsChargedOnce() {
 	s.Equal([]string{"u1 5"}, voice.charges())
 }
 
-// textAfterARefusedOne: the voice cannot send "bad", and the connection of "u1" fails after that. "bye"
-// is sent as "u1" before the session has read the failure.
+// textAfterARefusedOne: the vendor closes the connection of "u1", so the voice cannot send "bad". "bye" is
+// sent as "u1" before the session has read the failure of the utterance.
 func (s *TTSRouterSuite) textAfterARefusedOne(vendor vendor) (call *vendorCall, err error) {
 	late := heldBack()
 	call = s.lateCall(vendor, late)
@@ -1209,7 +1209,7 @@ func (s *TTSRouterSuite) TestAReplyOfS2ProAfterDeltasThatFailedIsChargedWithThem
 }
 
 // "hello" is still being reserved when the caller barges in, so it is not sent. "bb" joins its sentence
-// after the voice was cut off, and "cccc" comes later.
+// while Interrupt runs, before the voice is cut off, and "cccc" comes later.
 func (s *TTSRouterSuite) TestTextThatJoinsATextRefusedByABargeInIsChargedWithTheNext() {
 	provider := &takingTTS{stubTTS: newStubTTS()}
 	voice := s.billedVoice(provider)
