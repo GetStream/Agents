@@ -277,6 +277,24 @@ func (s *AgentSuite) TestEverybodyWhoJoinedCanRefuse() {
 	})
 }
 
+// The first person's sentence grows after the second person has agreed.
+func (s *AgentSuite) TestTheWordsSaidLastAreTheLastThatTheModelGets() {
+	s.onFakeClock(func() {
+		turnID := s.introduces()
+		s.refusesWhen(0, "No")
+		s.speak(secondHuman)
+		s.says(human, "No.")
+		time.Sleep(time.Second)
+		s.says(secondHuman, "Put her through to me")
+		time.Sleep(time.Second)
+		s.says(human, "No, we are closing")
+		time.Sleep(time.Second)
+
+		s.staysAfter(turnID)
+		s.Equal("Put her through to me\nNo, we are closing", s.weighedWords()[2])
+	})
+}
+
 func (s *AgentSuite) TestTheAgentWaitsForTheEndOfThePersonsSentence() {
 	for sentence, refuses := range map[string]bool{"désolé je ne peux pas": true, "bonjour qui est là": false} {
 		s.Run(sentence, func() {

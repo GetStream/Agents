@@ -83,12 +83,12 @@ func (i *introduction) news(ready candidate) bool {
 // adds keeps the words, and returns all that the people who joined have said.
 func (i *introduction) adds(ready candidate) string {
 	line := personSaid{participantID: ready.Participant.ID, text: ready.Said()}
-	// The cadence sends a sentence again when it grows, so the longer text replaces the shorter one.
+	// The cadence sends a sentence again when it grows, so the longer text replaces the shorter one. It goes last,
+	// since the last decision counts.
 	if last := i.lastOf(line.participantID); last >= 0 && opensWith(line.text, i.said[last].text) {
-		i.said[last] = line
-	} else {
-		i.said = append(i.said, line)
+		i.said = slices.Delete(i.said, last, last+1)
 	}
+	i.said = append(i.said, line)
 	lines := make([]string, len(i.said))
 	for at, line := range i.said {
 		lines[at] = line.text
