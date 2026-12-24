@@ -703,11 +703,22 @@ func (s *AssemblyAISocketSuite) TestACancelLeftUnansweredEndsTheSessionInsteadOf
 	s.read(conn)
 	s.IsType(tts.SynthesisStarted{}, s.next(provider))
 
-	// The Cancelled frame never comes.
-	failure := s.next(provider).(tts.Error)
+	// The Cancelled frame never comes. The socket is closed before the failure is reported,
+	// so the reader's settling of u2 can come first.
+	var failure tts.Error
+	var complete tts.SynthesisComplete
+	for range 2 {
+		switch event := s.next(provider).(type) {
+		case tts.Error:
+			failure = event
+		case tts.SynthesisComplete:
+			complete = event
+		default:
+			s.FailNowf("unexpected event", "%#v", event)
+		}
+	}
 	s.True(failure.Fatal)
 	s.Equal("cancel", failure.Context)
-	complete := s.next(provider).(tts.SynthesisComplete)
 	s.Equal("u2", complete.SynthesisID)
 	s.True(complete.Interrupted)
 	select {
@@ -987,4 +998,87 @@ func (s *AssemblyAISocketSuite) TestAFailedRenewalIsNotRetriedOnEverySentence() 
 	case <-time.After(100 * time.Millisecond):
 	}
 	s.EqualValues(2, greetings.Load(), "one renewal was tried")
+}
+
+func (s *AssemblyAISocketSuite) TestARefusedReopenIsReportedOnceAndNotRedialedPerSentence() {
+	fake := newFakeTTS(s)
+	fake.greeting = refusingAfterFirst()
+	provider, first := s.started(fake, Options{})
+	s.endRoutinely(provider, first)
+
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	s.accepted(fake)
+	s.Equal("reconnect", s.next(provider).(tts.Error).Context)
+
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "u2", Text: "Again.", Final: true}))
+	select {
+	case <-fake.conns:
+		s.Fail("the refused session was dialed again")
+	case event := <-provider.Events():
+		s.Failf("the failure was reported again", "%#v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func (s *AssemblyAISocketSuite) TestNoKeepAliveIsSentWhileTheSessionIsBusy() {
+	fake := newFakeTTS(s)
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint()})
+	s.Require().NoError(err)
+	provider.keepAliveEvery = 20 * time.Millisecond
+	s.T().Cleanup(func() { _ = provider.Close() })
+	s.Require().NoError(provider.Start(s.T().Context()))
+	s.IsType(tts.Connected{}, s.next(provider))
+	conn := s.accepted(fake)
+	s.Equal(clientMessage{Type: clientKeepAlive}, s.read(conn), "an idle session is kept alive")
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello.", Final: true}))
+	// Keepalives already on the wire before the utterance are read past.
+	for {
+		frame := s.read(conn)
+		if frame.Type == clientFlush {
+			break
+		}
+	}
+	s.silent(conn)
+
+	s.audio(conn)
+	s.say(conn, `{"type":"FlushDone","flush_id":0,"audio_duration_ms":80}`)
+	s.until(provider, completed)
+	s.Equal(clientMessage{Type: clientKeepAlive}, s.read(conn), "idle again, it is kept alive again")
+}
+
+func (s *AssemblyAISocketSuite) TestACancelThatCouldNotBeSentEndsTheSession() {
+	fake := newFakeTTS(s)
+	provider, conn := s.started(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "A long sentence.", Final: true}))
+	s.read(conn)
+	s.read(conn)
+	s.IsType(tts.SynthesisStarted{}, s.next(provider))
+	// The next write fails, and reads go on.
+	provider.mu.Lock()
+	s.Require().NoError(provider.current.conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+	provider.mu.Unlock()
+
+	s.Require().Error(provider.Interrupt())
+	// The reader's report and the barge-in's settling of u1 race.
+	var failure tts.Error
+	var complete tts.SynthesisComplete
+	for range 2 {
+		switch event := s.next(provider).(type) {
+		case tts.Error:
+			failure = event
+		case tts.SynthesisComplete:
+			complete = event
+		default:
+			s.FailNowf("unexpected event", "%#v", event)
+		}
+	}
+	s.True(complete.Interrupted)
+	s.True(failure.Fatal, "a session that never heard the Cancel would drop every frame after it")
+	select {
+	case <-conn.ended:
+	case <-time.After(2 * time.Second):
+		s.Fail("the socket was left open")
+	}
 }

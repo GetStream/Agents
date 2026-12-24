@@ -802,6 +802,13 @@ func (t *TTS) reopenIfExpired() error {
 		if session.Err() != nil {
 			return stack.Wrap(errors.New("assemblyai: session closed"))
 		}
+		// Reported once, as fatal: the session is no longer one to reopen, so a later
+		// utterance is refused as not connected rather than dialed and reported again.
+		t.mu.Lock()
+		if t.current == nil {
+			t.expired = false
+		}
+		t.mu.Unlock()
 		return stack.Wrap(fmt.Errorf("%w: %w", errReopen, err))
 	}
 	t.requestMu.Lock()
@@ -996,6 +1003,11 @@ func (t *TTS) Interrupt() error {
 		err = t.sendOn(target, clientMessage{Type: clientCancel})
 		if err == nil {
 			time.AfterFunc(t.cancelWait, func() { t.cancelUnanswered(target, sent) })
+		} else {
+			// Why: the server never heard the Cancel, so it goes on speaking what was
+			// cancelled and every frame is dropped waiting for a Cancelled that never comes.
+			// Closed, the reader ends the session and reports it.
+			_ = target.conn.Close()
 		}
 	}
 	t.requestMu.Unlock()
@@ -1022,6 +1034,10 @@ func (t *TTS) cancelUnanswered(source *connection, sent int) {
 	source.failed = true
 	t.mu.Unlock()
 
+	// Closed before the report, so nothing more is heard on it while a consumer that stopped
+	// draining holds the report up. Best effort: the reader settles what was in flight when
+	// it sees the socket close.
+	_ = source.conn.Close()
 	t.emitter.Send(tts.Error{
 		Provider: ProviderName,
 		Model:    t.options.Model,
@@ -1029,8 +1045,6 @@ func (t *TTS) cancelUnanswered(source *connection, sent int) {
 		Context:  "cancel",
 		Fatal:    true,
 	})
-	// Best effort: the reader settles what was in flight when it sees the socket close.
-	_ = source.conn.Close()
 }
 
 // Events returns audio and synthesis boundaries.
@@ -1335,6 +1349,14 @@ func (t *TTS) keepAlive() {
 				// Not replaced, so the old socket still has to be kept from idling out
 				// before expires_at.
 			}
+			// Their limits page says not to send one while the session is busy, and the frames
+			// of a request in flight keep it from idling out anyway.
+			t.mu.Lock()
+			busy := t.current != target || !t.idleLocked(target)
+			t.mu.Unlock()
+			if busy {
+				continue
+			}
 			if err := t.sendOn(target, clientMessage{Type: clientKeepAlive}); err != nil {
 				t.logger.Debug("keepalive not delivered", "error", err)
 			}
@@ -1478,6 +1500,13 @@ func (t *TTS) handleMessage(source *connection, message serverMessage) {
 			t.mu.Unlock()
 			return
 		}
+		t.mu.Lock()
+		// Already reported, by an earlier Error frame or by the watchdog.
+		if source.failed {
+			t.mu.Unlock()
+			return
+		}
+		t.mu.Unlock()
 		t.judgeKey(t.call, source.key, message)
 		t.mu.Lock()
 		owned := t.current == source

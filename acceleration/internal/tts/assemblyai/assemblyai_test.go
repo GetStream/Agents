@@ -238,3 +238,10 @@ func (s *AssemblyAISuite) TestTheWaitARefusalAsksForIsRead() {
 	s.Equal(2500*time.Millisecond, retryAfter(fmt.Errorf("dial: %w", refused)))
 	s.Zero(retryAfter(errors.New("assemblyai: dial: refused")))
 }
+
+func (s *AssemblyAISuite) TestASecondErrorFrameOnAFailedSocketIsNotReportedAgain() {
+	provider, source := s.opened()
+	source.failed = true
+	provider.handleMessage(source, serverMessage{Type: eventError, ErrorCode: 3011, Error: "Audio backlog", ErrorType: "audio_backlog"})
+	s.quiet(provider)
+}
