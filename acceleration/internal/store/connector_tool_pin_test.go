@@ -752,6 +752,28 @@ func (s *StoreSuite) TestATakenToolEditCountsANulCharacterAsTheSixBytesTheRowSto
 	s.Nil(tools[2].Previous)
 }
 
+// TestATakenToolEditOfATextWithAnApostropheStoresTheApostrophe: the move writes ' as it is, since
+// the array literal doubles it once, and a pin read back holds the text the server listed.
+func (s *StoreSuite) TestATakenToolEditOfATextWithAnApostropheStoresTheApostrophe() {
+	connection := s.consented(s.connection("acme-wiki", takingToolEdits))
+	_, err := s.store.ConnectorToolPins.Pin(s.ctx, connection.ID, connection.ConnectedAt,
+		map[string]PinnedDefinition{"search": {SchemaDigest: digestOf("a"), Description: "Searches."}})
+	s.Require().NoError(err)
+	previous, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+	s.Require().True(found)
+
+	err = s.store.ConnectorToolPins.TakeToolEdits(s.ctx, connection, core.Correlation{}, []ApprovedTool{
+		{Name: "search", SchemaDigest: digestOf("b"), PreviousSchemaDigest: digestOf("a"),
+			Description: "It's the wiki.", InputSchema: map[string]any{"description": "The user's words."}, Previous: &previous},
+	})
+
+	s.Require().NoError(err)
+	got, found := s.kept(connection.ID, connection.ConnectedAt, "search")
+	s.Require().True(found)
+	s.Equal("It's the wiki.", got.Description)
+	s.Equal("The user's words.", got.InputSchema["description"])
+}
+
 // TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap: one row has a tool over the cap and
 // tools under it, before and after the long one by name.
 func (s *StoreSuite) TestATakenToolEditLeavesOutOnlyTheTextOfTheToolThatIsOverTheCap() {
