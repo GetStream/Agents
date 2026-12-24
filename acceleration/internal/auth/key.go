@@ -177,7 +177,7 @@ type TokenClaims struct {
 func (c TokenClaims) toMap() jwt.MapClaims {
 	m := jwt.MapClaims{}
 	if c.Kind != "" {
-		m["kind"] = string(c.Kind)
+		m[claimKind] = string(c.Kind)
 	}
 	if c.UserID != "" {
 		m["user_id"] = c.UserID
@@ -198,7 +198,7 @@ func (c TokenClaims) toMap() jwt.MapClaims {
 		m["organization_tier"] = c.OrganizationTier
 	}
 	if c.AppID != "" {
-		m["app_id"] = c.AppID
+		m[claimAppID] = c.AppID
 	}
 	if c.AppName != "" {
 		m["app_name"] = c.AppName

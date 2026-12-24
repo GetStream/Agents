@@ -2,11 +2,15 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,4 +62,29 @@ func TestAHookTokenIsNoCallerOfTheAPI(t *testing.T) {
 	_, err = proxy.Authenticate(context.Background(), r)
 
 	require.ErrorIs(t, err, ErrUnauthenticated)
+}
+
+func TestAHookTokenNamesItsAppUnderTheClaimNamesTheGatewayWrites(t *testing.T) {
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"kind": "hook", "app_id": "1234", "exp": time.Now().Add(time.Minute).Unix(),
+	})
+	token.Header["kid"] = "v1"
+	signed, err := token.SignedString([]byte(testKeyOne))
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/hooks/stream", nil)
+	r.Header.Set("Authorization", "Bearer "+signed)
+
+	require.Equal(t, "1234", HookApp(r, hookKeys(t)))
+}
+
+func TestASignedHookTokenCarriesTheClaimNamesTheGatewayWrites(t *testing.T) {
+	signed, err := SignTokenHS256("v1", testKeyOne, hookClaims(KindHook))
+	require.NoError(t, err)
+
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(signed, ".")[1])
+	require.NoError(t, err)
+	var claims map[string]any
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	require.Equal(t, "hook", claims["kind"])
+	require.Equal(t, "1234", claims["app_id"])
 }

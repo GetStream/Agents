@@ -118,6 +118,12 @@ const (
 // A hook token names no caller, so Kind.Valid rejects it and no API route accepts it.
 const KindHook Kind = "hook"
 
+// The claims that name a token's kind and its app.
+const (
+	claimKind  = "kind"
+	claimAppID = "app_id"
+)
+
 // Valid reports whether k is one of the four recognised kinds.
 func (k Kind) Valid() bool {
 	switch k {
@@ -442,7 +448,7 @@ func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string
 	orgID, appID := fixedOrg, fixedApp
 	if fromClaims {
 		orgID = stringClaim(claims, "organization_id")
-		appID = stringClaim(claims, "app_id")
+		appID = stringClaim(claims, claimAppID)
 	}
 	if appID == "" {
 		return Principal{}, ErrUnauthenticated
@@ -478,7 +484,7 @@ func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string
 //
 // A kind that is present and is not one of the four is refused, an empty one included.
 func claimedKind(claims jwt.MapClaims, readsKindless bool) (Kind, bool) {
-	if raw, said := claims["kind"]; said && raw != nil {
+	if raw, said := claims[claimKind]; said && raw != nil {
 		text, isText := raw.(string)
 		kind := Kind(strings.TrimSpace(text))
 		return kind, isText && kind.Valid()
@@ -577,10 +583,10 @@ func verifyHS256(token string, keys KeySet, requireKID bool) (jwt.MapClaims, err
 // The kid is required because the proxy always sets one.
 func HookApp(r *http.Request, keys KeySet) string {
 	claims, err := verifyHS256(ExtractBearerToken(r), keys, true)
-	if err != nil || stringClaim(claims, "kind") != string(KindHook) {
+	if err != nil || stringClaim(claims, claimKind) != string(KindHook) {
 		return ""
 	}
-	return stringClaim(claims, "app_id")
+	return stringClaim(claims, claimAppID)
 }
 
 // IsWebSocketUpgrade reports whether r is a WebSocket upgrade handshake.
