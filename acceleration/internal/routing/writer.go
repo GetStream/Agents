@@ -84,17 +84,17 @@ type Writer struct {
 	// mu keeps an enqueue from sending on the queue once Close has closed it.
 	mu     sync.RWMutex
 	closed bool
-	// ctx ends once Close has waited for the live goroutine, or before that when Close's context ends:
-	// whatever is not written by then is lost. closeBy is the deadline of Close's context, in Unix
-	// nanoseconds, zero until Close.
-	ctx       context.Context
-	cancel    context.CancelCauseFunc
+	// ctx ends when Close has waited for the live goroutine, or sooner when Close's context ends.
+	// Rows not written by then are lost.
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	// closeBy is the deadline of Close's context in Unix nanoseconds, or zero before Close or when that context has none.
 	closeBy   atomic.Int64
 	done      chan struct{}
 	liveDone  chan struct{}
 	closeOnce sync.Once
-	// Close sets skipLive once Postgres has written every row or Close's context has ended. The
-	// live goroutine then skips its queued rows, and a round trip already running may still finish.
+	// Close sets skipLive when Postgres has written every row or Close's context has ended.
+	// The live goroutine then skips the rows it has queued, but does not stop a round trip already running.
 	skipLive atomic.Bool
 
 	// inFlight is how many rows are being written, and oldest when the first of them was
@@ -206,9 +206,9 @@ func NewWriter(options WriterOptions) *Writer {
 	return w
 }
 
-// Close stops taking rows and writes what is queued until ctx is done; what is left is lost.
-// The live round trip already running may finish, and the live rows still queued are skipped.
-// What is written and not shipped by then waits in the shard for the sweeper.
+// Close stops taking rows and writes the queued rows until ctx is done; rows left then are lost.
+// Live rows still queued are skipped, and a live round trip already running can finish.
+// Rows written but not yet shipped wait in the shard for the sweeper.
 func (w *Writer) Close(ctx context.Context) {
 	w.closeOnce.Do(func() {
 		if !w.records() {
@@ -237,8 +237,8 @@ func (w *Writer) Close(ctx context.Context) {
 				<-w.done
 			}
 		}
-		// Wait for the live goroutine to stop. It skips its queued rows at once, so Close waits only
-		// for a Redis call already running, which ends at the write timeout or with ctx.
+		// Wait for the live goroutine to stop. The goroutine skips its queued rows, so Close waits only for
+		// a Redis call already running. That call ends at the write timeout or when ctx ends.
 		select {
 		case <-w.liveDone:
 		case <-ctx.Done():
@@ -397,8 +397,7 @@ func (w *Writer) count() {
 }
 
 // countLive adds the rows to the live counters and provider health, one batch per round trip.
-// Once Postgres has written the rows, Close sets skipLive. The written rows still waiting for the
-// live counters then count as skipped.
+// After Close sets skipLive, it counts the written rows still queued as skipped instead.
 func (w *Writer) countLive() {
 	defer close(w.liveDone)
 	for first := range w.counting {
