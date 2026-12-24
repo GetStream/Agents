@@ -297,6 +297,46 @@ func (s *WhatsAppChannelSuite) TestATemporaryFailureSendsAgainThenPostsANotice()
 
 // Catches a resend that goes out after Chat froze or deleted the channel: the worker holds back
 // a closed thread's events, and a resend must too.
+// resendOf sends a staff message stored as request has it, lets Meta fail its send with a code
+// that is tried again, and runs the resend.
+func (s *WhatsAppChannelSuite) resendOf(request getstream.MessageRequest) {
+	bridge, runner := s.queuedBridge()
+	thread, _ := s.staffThread()
+	id := s.utils.uuid()
+	request.ID, request.Text, request.UserID = &id, getstream.PtrTo("We ship it in blue."), getstream.PtrTo("staff")
+	bound, err := s.stream.ForApp(context.Background(), thread.CustomerID, thread.StreamAppPK)
+	s.Require().NoError(err)
+	_, err = bound.Client.Chat().SendMessage(context.Background(), chatlog.ChannelType, thread.ChannelID, &getstream.SendMessageRequest{Message: request})
+	s.Require().NoError(err)
+	s.Require().NoError(s.handled(thread, staffMessage(&bridgev1.MessageNew{MessageId: id, Text: "We ship it in blue."})))
+	s.took(2)
+	s.Require().NoError(bridge.Statuses(context.Background(), s.customerID(), s.statusOf(s.meta.sentID(2), "failed", 131056)))
+	s.Require().NoError(runner.Drain(context.Background()))
+	runner.Advance(2 * time.Minute)
+	s.Require().NoError(runner.Drain(context.Background()))
+}
+
+// Control for the rows below: an ordinary staff message whose send failed is sent again.
+func (s *WhatsAppChannelSuite) TestAResendOfAnOrdinaryMessageSendsItAgain() {
+	s.resendOf(getstream.MessageRequest{})
+
+	s.Len(s.meta.sent(), 3, "the person's answer, the first send and the resend")
+}
+
+// Catches a resend of a message Chat would not bridge: an error message is not sent again.
+func (s *WhatsAppChannelSuite) TestAResendOfAnErrorMessageSendsNothing() {
+	s.resendOf(getstream.MessageRequest{Type: getstream.PtrTo("error")})
+
+	s.Len(s.meta.sent(), 2, "only the person's answer and the first send")
+}
+
+// Catches a resend of a message Chat would not bridge: one with restricted visibility is not sent again.
+func (s *WhatsAppChannelSuite) TestAResendOfARestrictedMessageSendsNothing() {
+	s.resendOf(getstream.MessageRequest{RestrictedVisibility: []string{"someone"}})
+
+	s.Len(s.meta.sent(), 2, "only the person's answer and the first send")
+}
+
 func (s *WhatsAppChannelSuite) TestAResendAfterTheChannelClosedSendsNothing() {
 	bridge, runner := s.queuedBridge()
 	thread, _ := s.staffThread()
