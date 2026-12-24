@@ -291,7 +291,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 
 | Claim | Type | Required | Rules |
 |---|---|---|---|
-| `kind` | string | Yes in `proxy` and `noauth`. In `api_key` mode it may be left out, see below. | Must be `"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`. |
+| `kind` | string | Yes in `proxy` and `noauth`. In `api_key` mode it may be left out, see below. | Must be `"server"`, `"authenticated"`, `"guest"`, or `"anonymous"`. The proxy also signs a token of kind `"hook"` for a Stream hook it checked, and only the Stream hook routes accept it. |
 | `user_id` | string | Conditional | Required for `"authenticated"` and `"guest"`. Optional for `"anonymous"` (a name nobody checks, which keeps one device's sessions apart from another's) and for `"server"` (set when a backend acts on behalf of a user). |
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
@@ -384,7 +384,7 @@ Follow these steps to put your own authenticating proxy in front of the Agents r
 | `/v1/agents/*`, `/v1/{modality}/*`, `/v1/settings/*`, `/v1/policies/*`, `/v1/spend/*`, etc. (HTTP and WS) | Authenticate the caller, strip untrusted headers, mint a short-lived proxy JWT, and forward to `ROUTER_ADDR`. |
 | `POST /v1/agents/guests` | Authenticate the caller and forward a proxy JWT (`server`, `authenticated`, `guest`, or `anonymous` carrying the resolved `app_id` and `organization_id`). |
 | `/v1/chat/hooks/stream`, `/v1/phone/hooks/stream` | Bound body size (e.g., 1 MiB) and timeout. Verify the Stream webhook signature with the app's secret. Replace `Authorization` with `Bearer <hook_jwt>`. The hook JWT is signed like the proxy JWT (`kid` set, `exp` 60 seconds after `iat`) and carries `kind: "hook"` and the app's `app_id`. For a hook the proxy vouched for, the router takes the app only from this token. Every router must hold the `kid` of each proxy that sends it hooks in `ROUTER_AUTH_SIGNING_KEYS`, because a hook handed to another router is checked again there. |
-| Telephony / channel / MCP webhooks (`/v1/phone/hooks/twilio`, `/v1/phone/hooks/telnyx`, `/v1/phone/answer/*`, `/v1/phone/status/*`, `/v1/phone/machine/*`, `/v1/agents/channels/hooks/*`, `/v1/connectors/mcp-events/*`) | Bound body size and timeout. Strip `Authorization` and `X-Stream-Hook-App`. Forward to the router, which verifies each vendor signature or path token. |
+| Telephony / channel / MCP webhooks (`/v1/phone/hooks/twilio*`, `/v1/phone/hooks/telnyx*`, `/v1/phone/hooks/10dlc`, `/v1/phone/answer/*`, `/v1/phone/status/*`, `/v1/phone/machine/*`, `/v1/agents/channels/hooks/*`, `/v1/connectors/mcp-events/*`) | Bound body size and timeout. Strip `Authorization` and `X-Stream-Hook-App`. Forward to the router, which verifies each vendor signature or path token. |
 | `/v1/manage/*` | **Block on the public edge.** Expose only on an internal admin network, or mint a Management API JWT only after verifying internal staff identity. |
 | `/v1/agents/connectors/oauth/*`, `/.well-known/oauth-client-metadata` | Forward to `ROUTER_ADDR` without adding auth headers. The router serves them on the same port as the rest of the API. |
 | `GET /health` | Expose only to your load balancer health checks. |
