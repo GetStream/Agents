@@ -281,6 +281,8 @@ func (s *AgentSuite) TestAnAgentThatClosesWhileAnUpdateIsWrittenAsksForNoOther()
 		s.Require().Equal([]int{10}, s.askedAfter(start))
 
 		s.Require().NoError(s.agent.Close())
+		time.Sleep(time.Second)
+		s.Equal(1, s.cutLines(), "the model still writes the update")
 		time.Sleep(time.Minute)
 
 		s.Equal([]int{10}, s.askedAfter(start))

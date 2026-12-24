@@ -225,6 +225,42 @@ func (s *AgentSuite) TestAToolThatEndsLeavesAnUpdateThreeSecondsFromItsRequest()
 	}
 }
 
+func (s *AgentSuite) TestAToolThatEndsCutsOnlyTheUpdateBeingWrittenThen() {
+	s.onFakeClock(func() {
+		s.waitsForTwoTools(time.Minute, 11*time.Second, time.Second, 2*time.Second)
+		s.model.mu.Lock()
+		s.model.composes[0] = ""
+		s.model.mu.Unlock()
+		time.Sleep(11700 * time.Millisecond)
+
+		// The caller makes a sound after the empty line, so the agent asks for the next update at once.
+		s.agent.duplex.Heard(alice, "hmm", true)
+		time.Sleep(4 * time.Second)
+
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAnUpdateReplacedForNewWorkIsOneOfTheNineTries() {
+	s.onFakeClock(func() {
+		s.delegates()
+		s.skills.Skills[0].Deadline = time.Hour
+		start := time.Now()
+		s.tracksParcels([]string{willLook}, 10*time.Minute, tooSlow)
+		s.model.then, s.subagent.reply = []string{`<ask skill="think">one</ask>`}, nil
+		s.asksForTheParcel()
+		s.waitsForAnUpdateRequest()
+
+		_, err := s.agent.RespondTo(s.ctx, "and think about this one", nil, options.LLM{})
+		s.Require().NoError(err)
+		time.Sleep(6 * time.Second)
+		s.Equal(1, s.cutLines(), "the agent asks for two updates at once")
+		time.Sleep(9 * time.Minute)
+
+		s.askedAbout(start, 10, 15, 25, 35, 45, 55, 65, 75, 85)
+	})
+}
+
 func (s *AgentSuite) TestAnUpdateWrittenBeforeASubagentsWorkWasDroppedIsNotSaidAfterIt() {
 	s.onFakeClock(func() {
 		s.delegates()
