@@ -15,7 +15,7 @@ import (
 // gated on it: the line, if it is said at all, is said under a turn of its own.
 const composePrefix = "compose-"
 
-// composeTimeout is how long a composed line may take. One said late is worse than none:
+// composeTimeout is how long a composed line other than an update may take. One said late is worse than none:
 // by then the moment it was written for has usually passed.
 const composeTimeout = 3 * time.Second
 
@@ -108,9 +108,9 @@ type updateRequest struct {
 	cancel context.CancelFunc
 }
 
-// composingLocked reports whether a line the agent chose to say is pending, so other lines and Busy must wait for it.
-// They wait for an update for composeTimeout only, although the model may take updateTimeout to write it.
-// Agent.mu must be held.
+// composingLocked reports whether a line the agent chose to say is pending. While one is, the agent asks for
+// no other line and Busy is true. An update counts as pending for composeTimeout only, although the model may take
+// updateTimeout to write it. Agent.mu must be held.
 func (a *Agent) composingLocked() bool {
 	return a.composing || a.update != nil && time.Since(a.update.asked) < composeTimeout
 }

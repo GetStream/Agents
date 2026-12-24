@@ -64,9 +64,8 @@ var updateGaps = []time.Duration{10 * time.Second, 15 * time.Second}
 // request that takes longer than this, up to updateTimeout, puts off the next one until it ends.
 const updateRetryGap = 5 * time.Second
 
-// maxUnwrittenUpdates is how many updates may go unwritten in one wait before the agent stops asking. It is the
-// number of requests that fit in a transfer's ring (arrivalTimeout, 45 s) when each one fails at once. The agent then
-// sends one every updateRetryGap.
+// maxUnwrittenUpdates is how many updates may go unwritten in one wait before the agent stops asking. It is
+// arrivalTimeout (45 s) divided by updateRetryGap, which is more requests than one transfer's ring has time for.
 const maxUnwrittenUpdates = 9
 
 // uncertainNote is what the model is told about a turn the transcriber was doubtful

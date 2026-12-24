@@ -608,8 +608,8 @@ type Agent struct {
 	// the session about it with a Responded event. Finish waits for it. A session that closes
 	// the agent in that gap never gets the reply, so it records the answered turn as cancelled.
 	reporting bool
-	// composing is true from asking for a line the agent chose to say (compose) until it
-	// is said or dropped.
+	// composing is true from asking for a line the agent chose to say (compose) until it is said or dropped. For an
+	// update it is true only from the model's answer, and the update field covers the time before that.
 	composing bool
 	// update is the request for an update line that the model has not answered yet, or nil. composing stays false until
 	// the model answers, so composingLocked decides how long this request holds up other lines.
@@ -3476,8 +3476,8 @@ func (a *Agent) checkIn(participant stt.Participant, purpose string) {
 		return
 	}
 	if a.switching.Load() || a.composingLocked() || a.tts == nil {
-		// The hold line says that new work has started, and it has to wait for this update.
-		// The update is about the older work, so it gets no time past composeTimeout.
+		// A hold line for new work is not said while this update is fresh, and the agent does not ask for it again.
+		// So the update gets no time past composeTimeout, and the next update is asked for soon.
 		a.hurryUpdateLocked()
 		a.mu.Unlock()
 		if purpose == updatePurpose {
@@ -3541,7 +3541,8 @@ func (a *Agent) writeUpdate(ctx context.Context, participant stt.Participant, up
 	}
 	counts := errors.Is(err, policy.ErrPromptInjection)
 	if line != "" && !dropped {
-		// The caller still needs an update when a late line is not said, for example since the agent spoke first.
+		// A line that came within composeTimeout counts even if it was not said. A later one that was not said is
+		// asked for again, since the caller still needs an update.
 		counts = a.sayComposed(participant, line, updatePurpose, update.asked) || !late
 	}
 	a.duplex.UpdateEnded(update.asked)

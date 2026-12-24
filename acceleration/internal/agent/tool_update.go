@@ -26,7 +26,7 @@ type toolUpdate struct {
 
 // ToolUpdate takes something whoever runs a call says about it while it runs: a status for
 // the agent to say in its own words, or verbatim words to say as written. It is reported
-// either way. On a call it is said once nobody is talking and nothing is being written, a
+// either way. On a call it is said once nobody is talking and no line is pending (composingLocked), a
 // newer update for the same call replacing it and the call's result dropping it, since the
 // result says more. In writing a status is only reported, and words are posted as Say posts
 // them. custom, the call's data for the people in the conversation, is only reported, and an
