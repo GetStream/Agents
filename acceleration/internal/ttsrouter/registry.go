@@ -200,15 +200,15 @@ func elevenlabsRefusal(err error) error {
 	return err
 }
 
-// inworldSettings is what a caller can reach at Inworld through overwrites. DeliveryMode
-// is not in the shared vocabulary because it is three named modes rather than the
-// continuous stability the others have, so there is nothing to standardise it against.
 // mistralSettings is what a Mistral overwrite may set: a voice, so that an unknown field is
 // refused rather than dropped.
 type mistralSettings struct {
 	VoiceID string `json:"voice_id"`
 }
 
+// inworldSettings is what a caller can reach at Inworld through overwrites. DeliveryMode
+// is not in the shared vocabulary because it is three named modes rather than the
+// continuous stability the others have, so there is nothing to standardise it against.
 type inworldSettings struct {
 	VoiceID      string `json:"voice_id"`
 	DeliveryMode string `json:"delivery_mode"`

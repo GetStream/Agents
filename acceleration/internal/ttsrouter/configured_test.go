@@ -100,5 +100,6 @@ func (s *TTSRouterSuite) TestAMistralOverwriteRefusesAFieldItHasNoUseFor() {
 	spec.Overwrites = json.RawMessage(`{"voice_id":"a-voice"}`)
 	voice, err := registry.Build("mistral", spec)
 	s.Require().NoError(err)
+	s.Equal("a-voice", voice.Voice(), "the overwrite names the voice")
 	s.Require().NoError(voice.Close())
 }
