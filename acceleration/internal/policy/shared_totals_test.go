@@ -468,3 +468,32 @@ func (s *PolicySuite) TestAPassPlannedBeforeACheckNeverReplacesTheChecksTotal() 
 	total, _ = s.totalIn(s.org, a.Enforcer)
 	s.Equal("300000", total, "the pass planned before the check carries an older version, so its total of 0.10 is ignored")
 }
+
+func (s *PolicySuite) TestAFlushWhileARenewalForLessIsCheckedSendsTheLargerAmount() {
+	a, _, proxyA := s.unfundedPair(1_000_000, manualFlush)
+	lease := newID()
+	s.Require().NoError(a.Reserve(s.owner(), lease, 800_000, time.Minute))
+	a.money.flushPass(s.ctx)
+	proxyA.Held.Store(true)
+	defer proxyA.Held.Store(false)
+	answered := make(chan error, 1)
+	go func() { answered <- a.Reserve(s.owner(), lease, 300_000, time.Minute) }()
+	s.eventually(func() bool { return checking(a.Enforcer, lease) }, time.Second, time.Millisecond)
+
+	plans, taken := a.money.planFlush(time.Now())
+	failed := map[string]bool{}
+	for key := range plans {
+		failed[key] = true
+	}
+	a.money.landFlush(plans, taken, nil, failed)
+	proxyA.Held.Store(false)
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the renewal never answered")
+	}
+
+	s.Require().Contains(plans, orgKey(s.org))
+	micros, _, _ := strings.Cut(plans[orgKey(s.org)].total, ":")
+	s.Equal("800000", micros, "Redis still holds 0.80 for the lease, so the total never says less")
+}
