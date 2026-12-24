@@ -53,7 +53,7 @@ func (s *GemmaSuite) bearerSent(options Options) string {
 
 func (s *GemmaSuite) TestARulingIsHeldToItsSchema() {
 	// Asked only for a JSON object, the deployment answered {"disposition":"continue"}.
-	var body struct {
+	type sent struct {
 		Temperature    *float64 `json:"temperature"`
 		ResponseFormat struct {
 			Type       string `json:"type"`
@@ -64,6 +64,7 @@ func (s *GemmaSuite) TestARulingIsHeldToItsSchema() {
 			} `json:"json_schema"`
 		} `json:"response_format"`
 	}
+	var body sent
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.NoError(json.NewDecoder(r.Body).Decode(&body))
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -76,7 +77,7 @@ func (s *GemmaSuite) TestARulingIsHeldToItsSchema() {
 	s.Require().NoError(err)
 
 	for _, purpose := range []string{flowPurpose, llm.PurposeTransfer} {
-		body.Temperature = nil
+		body = sent{}
 		stream, err := provider.Create(s.T().Context(), llm.ResponseParams{
 			Purpose: purpose,
 			Input:   []llm.Message{{Role: llm.User, Content: "rule"}},
@@ -90,11 +91,11 @@ func (s *GemmaSuite) TestARulingIsHeldToItsSchema() {
 
 		s.Require().NotNil(body.Temperature, purpose)
 		s.Zero(*body.Temperature, "the same words can get another ruling: "+purpose)
+		s.Equal("json_schema", body.ResponseFormat.Type, purpose)
+		s.Equal("ruling", body.ResponseFormat.JSONSchema.Name, purpose)
+		s.True(body.ResponseFormat.JSONSchema.Strict, purpose)
+		s.Equal(map[string]any{"type": "object"}, body.ResponseFormat.JSONSchema.Schema, purpose)
 	}
-	s.Equal("json_schema", body.ResponseFormat.Type)
-	s.Equal("ruling", body.ResponseFormat.JSONSchema.Name)
-	s.True(body.ResponseFormat.JSONSchema.Strict)
-	s.Equal(map[string]any{"type": "object"}, body.ResponseFormat.JSONSchema.Schema)
 }
 
 func (s *GemmaSuite) TestAnUndeployedGemmaFailsToBuild() {
