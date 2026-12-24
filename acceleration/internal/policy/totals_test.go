@@ -27,12 +27,14 @@ var (
 
 const (
 	// liveHold is a hold of 300 micros for a minute, firstTotal a total of 500 micros for a minute
-	// at version 1, and otherTotal one of 200 micros.
-	liveHold    = "300:60000"
-	firstTotal  = "500:60000:1"
-	otherTotal  = "200:60000:1"
-	ttlRange    = "a ttl of 1 to 86400000 ms"
-	totalFormat = `the total must be "<micros>:<ttl ms>:<version>"`
+	// at version 1, and otherTotal one of 200 micros. expiredHold and expiredTotal are long past.
+	liveHold     = "300:60000"
+	firstTotal   = "500:60000:1"
+	otherTotal   = "200:60000:1"
+	expiredHold  = "5000:1"
+	expiredTotal = "900:1:1"
+	ttlRange     = "a ttl of 1 to 86400000 ms"
+	totalFormat  = `the total must be "<micros>:<ttl ms>:<version>"`
 )
 
 type HoldTotalsSuite struct {
@@ -135,7 +137,7 @@ func (s *HoldTotalsSuite) seedHolds(now int64, keys ...string) {
 	live := ":" + strconv.FormatInt(now+600_000, 10)
 	for _, key := range keys {
 		s.seed(key, "u1:b", "300"+live, "fold:b", "200"+live, "mine:a", "7000"+live, "lease:a", "7000"+live,
-			"gone:b", "5000:1", "junk:b", "x")
+			"gone:b", expiredHold, "junk:b", "x")
 	}
 }
 
@@ -302,7 +304,7 @@ func (s *HoldTotalsSuite) TestTheTotalsHashIsGoneWithItsLastField() {
 func (s *HoldTotalsSuite) TestTheTotalsOfEveryRouterExpireByRedisClock() {
 	holds, totals := s.keys()
 	later := strconv.FormatInt(s.now()+600_000, 10)
-	s.seed(totals, "b", "900:1:1", "a", "100:1:9", "c", "x", "d", "200:"+later+":1")
+	s.seed(totals, "b", expiredTotal, "a", "100:1:9", "c", "x", "d", "200:"+later+":1")
 
 	_, now := s.run(holdsLua, []string{holds, totals}, "a", firstTotal)
 
@@ -322,12 +324,12 @@ func (s *HoldTotalsSuite) TestATotalThatExpiresNowIsDropped() {
 
 func (s *HoldTotalsSuite) TestARefusedReservationWritesNoTotal() {
 	holds, totals := s.keys()
-	s.seed(totals, "b", "900:1:1")
+	s.seed(totals, "b", expiredTotal)
 
 	answer, _ := s.run(reserveLua, []string{holds, totals}, "a", "u1", "600:60000", "500", "600:60000:1")
 
 	s.Equal([]int64{0, 0}, answer)
-	s.Equal(map[string]string{"b": "900:1:1"}, s.hash(totals), "a refused reservation writes nothing, not even a drop")
+	s.Equal(map[string]string{"b": expiredTotal}, s.hash(totals), "a refused reservation writes nothing, not even a drop")
 }
 
 // refusedBeforeAnyWrite runs both scripts with a total they must refuse with message, against a
@@ -340,8 +342,8 @@ func (s *HoldTotalsSuite) refusedBeforeAnyWrite(total, message string) {
 func (s *HoldTotalsSuite) refusedArgs(holdsArgs, reserveArgs []string, message string) {
 	holds, totals := s.keys()
 	far := strconv.FormatInt(s.now()+600_000, 10)
-	s.seed(holds, "u0:b", "100:"+far)
-	s.seed(totals, "b", "900:"+far+":1")
+	s.seed(holds, "u0:b", "100:"+far, "gone:b", expiredHold)
+	s.seed(totals, "b", "900:"+far+":1", "gone", expiredTotal)
 	heldBefore, totalsBefore := s.hash(holds), s.hash(totals)
 	for name, call := range map[string]script{
 		"holds.lua":   {holdsLua, []string{holds, totals}, holdsArgs},
