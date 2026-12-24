@@ -2137,8 +2137,16 @@ func stopServing(s stopping) error {
 		closePhone(s.telephony, s.logger)
 		shutdownCtx, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
-		stopChatBridge(shutdownCtx, s.chatBridge)
-		return errors.Join(shutdown(shutdownCtx, s.public, "public", grace, s.logger), shutdown(shutdownCtx, s.peers, "peers", grace, s.logger))
+		// Why: an open ChatBridge call would otherwise hold the whole grace and leave public HTTP
+		// requests an expired deadline, so both stop on the same grace at once.
+		bridgeStopped := make(chan struct{})
+		go func() {
+			stopChatBridge(shutdownCtx, s.chatBridge)
+			close(bridgeStopped)
+		}()
+		err := errors.Join(shutdown(shutdownCtx, s.public, "public", grace, s.logger), shutdown(shutdownCtx, s.peers, "peers", grace, s.logger))
+		<-bridgeStopped
+		return err
 	}
 
 	again := make(chan os.Signal, 1)
