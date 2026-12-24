@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -193,7 +194,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"A connection uses a new client_secret from its next token refresh. If you change client_id, the " +
 			"connections that the old client connected cannot refresh their tokens: connect them again. " +
 			"If the client.registration of the connector does not include customer, the response is a 400. " +
-			"With provider_app_id, the record is also your own provider app, and the response has its events_url. " +
+			"With provider_app_id, the record is also your own provider app. If the connector gets events from your own provider app, the response has its events_url. " +
 			"The router checks each event sent to events_url with signing_secret, and the event reaches only your app. " +
 			"For a connector that does not use oauth2_code, you can set only provider_app_id and signing_secret. " +
 			"If the record already has a signing secret, a put without client_id and signing_secret is a 400, so the put cannot erase the stored secret. " +
@@ -313,7 +314,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	// A put of the provider app alone would erase the stored signing secret, so the events of the app
 	// would answer 401.
 	if errors.Is(err, store.ErrSigningSecretKept) {
-		return nil, validationError(field.Errors{{Field: "body.signing_secret", Message: noEventsWithoutField(definition.ID)}})
+		return nil, validationError(field.Errors{{Field: "body.signing_secret", Message: signingSecretKeptMessage(definition.ID)}})
 	}
 	// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
 	if errors.Is(err, store.ErrOAuthClientRegistration) {
@@ -380,7 +381,10 @@ func (s *Server) oauthClientEventsURL(ctx context.Context, record store.Connecto
 		return ""
 	}
 	if err != nil {
-		s.logger.WarnContext(ctx, eventsURLUnreadLog, "connector", quote.Value(record.ConnectorID), "error", err)
+		// A caller that hung up is no failure of the router, and a store that is down fails every GET.
+		if ctx.Err() == nil && s.eventsURLLogs.Due(record.CustomerID, time.Minute) {
+			s.logger.WarnContext(ctx, eventsURLUnreadLog, "connector", quote.Value(record.ConnectorID), "error", err)
+		}
 		// Every record with a provider app saved by this release has an events id, so a record
 		// with one keeps its events URL.
 		return providerAppEventsURL(s.publicURL, record.EventsID != "", record)
@@ -533,8 +537,67 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	}
 	// We detach once revocation starts so a caller disconnect cannot leave remaining grants live or
 	// the client row behind.
-	detached := context.WithoutCancel(ctx)
+	detached := withRevokingClient(context.WithoutCancel(ctx), record)
 	return record, s.revokeGrants(detached, granted, held, "client_delete"), held, true, nil
+}
+
+// revokingClientKey is the context key for the client a caller read before it revokes grants issued to that client.
+type revokingClientKey struct{}
+
+// withRevokingClient returns ctx with the client read, which the revokes under it open in place of a client with
+// another client_id that a PUT stored since.
+func withRevokingClient(ctx context.Context, read store.ConnectorOAuthClient) context.Context {
+	return context.WithValue(ctx, revokingClientKey{}, read)
+}
+
+// revokingClientFor returns ctx for revoking grant. The client a caller read is for a grant issued to it only: a grant
+// issued to another client opens the stored one, as a revoke outside a delete or an exchange does.
+func (s *Server) revokingClientFor(ctx context.Context, grant core.StoredCredentials) context.Context {
+	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
+	if !ok {
+		return ctx
+	}
+	if issued, _ := core.ClientOf(s.connectors.Schemes, grant); issued.ID == read.ClientID {
+		return ctx
+	}
+	return context.WithValue(ctx, revokingClientKey{}, nil)
+}
+
+// openedClientKey is the context key for where a lookup leaves the client it opened, for an exchange.
+type openedClientKey struct{}
+
+// withExchangeClient returns ctx for an exchange, so the lookup under it leaves the client it opened in opened.
+func withExchangeClient(ctx context.Context, opened *atomic.Pointer[store.ConnectorOAuthClient]) context.Context {
+	return context.WithValue(ctx, openedClientKey{}, opened)
+}
+
+// withExchangedClient returns ctx for the revokes after an exchange, which open the client the exchange used.
+func withExchangedClient(ctx context.Context, opened *atomic.Pointer[store.ConnectorOAuthClient]) context.Context {
+	if client := opened.Load(); client != nil {
+		return withRevokingClient(ctx, *client)
+	}
+	return ctx
+}
+
+// recordOpenedClient leaves the client a lookup opened where ctx asks for it, if it does.
+func recordOpenedClient(ctx context.Context, opened store.ConnectorOAuthClient) {
+	if into, ok := ctx.Value(openedClientKey{}).(*atomic.Pointer[store.ConnectorOAuthClient]); ok {
+		into.Store(&opened)
+	}
+}
+
+// clientToRevokeWith returns the client that a lookup opens. A PUT can store another client_id while a client delete
+// revokes, or after a consent's exchange or an import read the client. The grants issued to the client the caller
+// read belong to it, so their revokes keep using that client (revokingClientFor).
+func clientToRevokeWith(ctx context.Context, stored store.ConnectorOAuthClient) store.ConnectorOAuthClient {
+	read, ok := ctx.Value(revokingClientKey{}).(store.ConnectorOAuthClient)
+	// The delete, the consent and the import revoke under this key, and a lookup for another customer, connector
+	// or registration is not for the client they read.
+	if !ok || read.CustomerID != stored.CustomerID || read.ConnectorID != stored.ConnectorID ||
+		read.Registration != stored.Registration || read.ClientID == stored.ClientID {
+		return stored
+	}
+	return read
 }
 
 func hasRevocableGrant(held map[string]core.CredentialState) bool {
@@ -609,6 +672,13 @@ func (s *Server) markConnectionsRevoked(ctx context.Context, connections []store
 // events need.
 func noEventsWithoutField(connectorID string) string {
 	return fmt.Sprintf("the connector with ID %q gets no events without this field: send it", quote.Value(connectorID))
+}
+
+// signingSecretKeptMessage is the refusal of a provider app put with no signing secret over a
+// record that holds one: nothing is written, and the secret is replaced only by sending a new one.
+func signingSecretKeptMessage(connectorID string) string {
+	return fmt.Sprintf("the connector with ID %q has a signing secret that this put would erase: send signing_secret to replace it",
+		quote.Value(connectorID))
 }
 
 // checkOAuthClient is why the connector cannot use the client sent, or nil. The method checked
@@ -722,7 +792,8 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 				return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 			}
 			if err == nil && record.Registration == registration {
-				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, record)
+				recordOpenedClient(ctx, record)
+				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, clientToRevokeWith(ctx, record))
 				if err != nil {
 					return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 				}
