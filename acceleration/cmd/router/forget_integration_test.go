@@ -250,8 +250,8 @@ func (s *ForgetUserSuite) spendOf(app string) [4]int64 {
 	return spend
 }
 
-// userKeys are app's user's holds, the routers' totals of them and every day's quota buckets in the routers' Redis, written
-// here, and their counter in the usage service's, which shipping their rows mirrored.
+// userKeys writes the user's holds, the routers' totals of those holds and every day's quota buckets into the routers' Redis.
+// It returns those keys and the key of the user's counter in the usage service's Redis, which this function does not write: shipping the user's rows creates it.
 func (s *ForgetUserSuite) userKeys(app, user string) (routers, counters []string) {
 	ref := usageservice.SubjectRef{OrganizationID: s.organization, Subject: usageservice.SubjectUser, AppID: app, UserID: user}
 	routers = append([]string{policy.HoldKey(ref), policy.HoldTotalsKey(ref)}, quota.UserKeys(app, user, time.Now())...)

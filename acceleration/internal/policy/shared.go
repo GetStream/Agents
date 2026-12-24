@@ -35,8 +35,8 @@ var errUnshared = uncheckedWith(ErrSpendCheckUnavailable, "the router cannot che
 // counters: hold:{<organization>}:<subject>:<ids>.
 const holdPrefix = "hold"
 
-// holdTotalsPrefix starts the key of the routers' totals beside a key of shared holds, with the
-// same tail, so both keys of one script call are in the same cluster slot:
+// holdTotalsPrefix starts the key of the routers' totals of a subject's shared holds.
+// The key ends like the hold key, so both keys of one script call are in the same cluster slot:
 // holdtotal:{<organization>}:<subject>:<ids>.
 const holdTotalsPrefix = "holdtotal"
 

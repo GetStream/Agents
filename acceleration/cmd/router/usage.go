@@ -743,10 +743,9 @@ func (f forgetting) forget(ctx context.Context, settle time.Duration) error {
 	return err
 }
 
-// commands are, for one client, an EXISTS (exists) or a DEL of each key the user may have: their
-// spend counter, holds and the routers' totals of those holds in each organization, and their
-// quota buckets for every day not yet expired. One command per key, since a cluster refuses keys
-// of two slots in one.
+// commands returns one command per key the user may have: EXISTS when exists is true, DEL otherwise. The keys are the user's
+// quota buckets for every day not yet expired and, in each organization, their spend counter, holds and the totals of those holds.
+// It is one command per key, since a cluster refuses a command on keys of two slots.
 func (f forgetting) commands(client rueidis.Client, exists bool, organizations ...[]string) []rueidis.Completed {
 	keys := quota.UserKeys(f.app, f.user, time.Now())
 	every := slices.Concat(organizations...)
