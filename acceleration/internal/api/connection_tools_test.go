@@ -478,7 +478,7 @@ func (s *ConnectionToolsSuite) TestValidateListsTheToolsAndToolsReadsThemBack() 
 func (s *ConnectionToolsSuite) TestValidateShowsWhatACustomServerSaysBesideItsTools() {
 	id := s.connected(bearer.Name)
 	silent := s.validate(id).ToolsDigest
-	s.provider.InstructMCP("\n  Quote ticket ids whole. \t\n")
+	s.provider.InstructMCP("\n  " + instructionsToQuoteIDs + " \t\n")
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 
 	validation := s.validate(id)

@@ -30,17 +30,21 @@ func TestConnectorToolPinValidate(t *testing.T) {
 	}
 }
 
-func TestAPinKeepsOnlyADefinitionOfItsOwnDigest(t *testing.T) {
-	definition := PinnedDefinition{SchemaDigest: "d1", Description: "Searches the issues."}
+var pinnedDefinition = PinnedDefinition{SchemaDigest: "d1", Description: "Searches the issues."}
 
-	kept, found := ConnectorToolPin{SchemaDigest: "d1", Definition: &definition}.KeptDefinition()
+func TestAPinKeepsTheDefinitionOfItsOwnDigest(t *testing.T) {
+	kept, found := ConnectorToolPin{SchemaDigest: "d1", Definition: &pinnedDefinition}.KeptDefinition()
 	require.True(t, found)
-	require.Equal(t, definition, kept)
+	require.Equal(t, pinnedDefinition, kept)
+}
 
-	_, found = ConnectorToolPin{SchemaDigest: "d2", Definition: &definition}.KeptDefinition()
+func TestAPinWhoseDigestMovedWithoutItsDefinitionKeepsNoDefinition(t *testing.T) {
+	_, found := ConnectorToolPin{SchemaDigest: "d2", Definition: &pinnedDefinition}.KeptDefinition()
 	require.False(t, found, "a router of the release before moved the digest without the definition")
+}
 
-	_, found = ConnectorToolPin{SchemaDigest: "d1"}.KeptDefinition()
+func TestAPinWithNoDefinitionKeepsNoDefinition(t *testing.T) {
+	_, found := ConnectorToolPin{SchemaDigest: "d1"}.KeptDefinition()
 	require.False(t, found, "a pin from before pins kept definitions")
 }
 
