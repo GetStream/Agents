@@ -747,7 +747,8 @@ func (s *StoreSuite) TestATakenToolEditCountsTheInputSchemaTowardsTheCap() {
 }
 
 // TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAsOneByteEach: <, > and & are one byte in
-// the stored JSON, so 65527 bytes of them in the schema, with its newline, stay whole and one byte more is cut.
+// the stored JSON, so 65527 bytes of them in the schema, plus 8 bytes of JSON and the newline before
+// it, stay whole and one byte more is cut.
 func (s *StoreSuite) TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAsOneByteEach() {
 	atCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<"}
 	overCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>"}
