@@ -2244,8 +2244,8 @@ func (s *AgentSuite) TestANativeChunkOfATurnAbandonedWithNoRecordedCutCountsUpTo
 }
 
 // Audio for a reply the agent has no record of (no replyStarted) still reaches the edge, and it
-// adds nothing to history. The publish runs on its own goroutine so that a panic in it ends the
-// test at its deadline instead of hanging on the lock the panic leaves held.
+// adds nothing to history. The publish runs on its own goroutine, which hands a panic to the test,
+// so the test fails at once. The 5 s deadline covers only a publish that never returns.
 func (s *AgentSuite) TestANativeChunkOfAReplyTheAgentHasNoRecordOfIsPublishedAndLeavesNoHistory() {
 	edge := newLoopbackEdge()
 	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
