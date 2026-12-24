@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -390,6 +391,17 @@ func (s *StoreSuite) TestARecordIsFoundByItsEventsIDAtItsConnectorOnly() {
 	s.ErrorIs(err, ErrNoConnectorOAuthClient, "an events id is the connector's")
 	_, err = s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "acme_chat", rand.Text())
 	s.ErrorIs(err, ErrNoConnectorOAuthClient)
+}
+
+func (s *StoreSuite) TestAFailedReadByEventsIDIsNotARecord() {
+	acme := s.eventsClient("acme-app", "acme_chat", "A012ABCD0A0", rand.Text())
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+
+	_, err := s.store.ConnectorOAuthClients.GetByEventsID(ctx, "acme_chat", acme.EventsID)
+
+	s.Require().Error(err)
+	s.NotErrorIs(err, ErrNoConnectorOAuthClient, "a failed read is not a missing record")
 }
 
 // A record with an events id is found only by that id. The provider app's old URL finds the one
@@ -793,6 +805,11 @@ func (s *StoreSuite) TestConnectorOAuthClientQueryBudgets() {
 		s.Require().Error(err)
 		s.NotErrorIs(err, ErrNoConnectorOAuthClient, "an empty events id is the caller's mistake, not a missing record")
 	}), "GetByEventsID without an events id")
+	s.Zero(s.countQueries(func() {
+		_, err := s.store.ConnectorOAuthClients.GetByEventsID(s.ctx, "", withEventsID.EventsID)
+		s.Require().Error(err)
+		s.NotErrorIs(err, ErrNoConnectorOAuthClient, "an empty connector id is the caller's mistake, not a missing record")
+	}), "GetByEventsID without a connector id")
 	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.ConnectorOAuthClients.RewrapSecret(s.ctx, "acme-app", "acme_chat", managed.SecretSealed, []byte("rewrapped"), 2, nil)
 		s.Require().NoError(err)
