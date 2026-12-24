@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -343,4 +344,62 @@ func (s *RouterTotalsSuite) TestHoldsThatComeAndGoNeverGrowTheHeapsPastABound() 
 
 	s.LessOrEqual(len(t.ends.items), 2*1+1024, "one share is left")
 	s.Equal("50:3600000:20000", t.value(key, s.now, 20_000))
+}
+
+func (s *RouterTotalsSuite) TestAShareOfMoreThanFifteenDigitsIsSentAsTheLargestTotalTheScriptTakes() {
+	var t totals
+	key := orgKey(heldOrg)
+	t.keep(uuid.New(), map[string]share{key: {micros: 2_000_000_000_000_000, until: s.now.Add(time.Minute)}}, 1)
+
+	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2), "totals.lua refuses a 16th digit, and the whole call with it")
+}
+
+func (s *RouterTotalsSuite) TestSharesThatAddUpPastFifteenDigitsAreSentAsTheLargestTotal() {
+	var t totals
+	key := orgKey(heldOrg)
+	t.keep(uuid.New(), map[string]share{key: {micros: 600_000_000_000_000, until: s.now.Add(time.Minute)}}, 1)
+	t.keep(uuid.New(), map[string]share{key: {micros: 600_000_000_000_000, until: s.now.Add(time.Minute)}}, 1)
+
+	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2))
+}
+
+func (s *RouterTotalsSuite) TestSharesThatAddUpPastInt64AreNeverSentAsZero() {
+	var t totals
+	key := orgKey(heldOrg)
+	t.keep(uuid.New(), map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
+	t.keep(uuid.New(), map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
+
+	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2), "a 0 would remove the router's field")
+}
+
+func (s *RouterTotalsSuite) TestTheSumIsExactAgainOnceSharesPastInt64Leave() {
+	var t totals
+	key, big, other, small := orgKey(heldOrg), uuid.New(), uuid.New(), uuid.New()
+	t.keep(big, map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
+	t.keep(other, map[string]share{key: {micros: math.MaxInt64, until: s.now.Add(time.Minute)}}, 1)
+	// The three shares add up to exactly 2^64.
+	t.keep(small, map[string]share{key: {micros: 2, until: s.now.Add(time.Minute)}}, 1)
+	s.Equal("999999999999999:60000:2", t.value(key, s.now, 2), "a sum with no low bits left is still past the cap")
+
+	t.keep(big, nil, 3)
+	t.keep(other, nil, 3)
+
+	s.Equal("2:60000:4", t.value(key, s.now, 4), "the small share is what is left")
+}
+
+func (s *RouterTotalsSuite) TestACheckSendsAtMostTheLargestTotalTheScriptTakes() {
+	e, acct := s.sharer()
+	m := &e.money
+	id := uuid.Must(uuid.NewV7())
+	held := &hold{micros: 500, expires: time.Now().Add(time.Minute)}
+	m.mu.Lock()
+	m.totals.keep(uuid.New(), map[string]share{orgKey(heldOrg): {micros: 2_000_000_000_000_000, until: time.Now().Add(time.Hour)}}, m.version)
+	acct.holds[id] = held
+	m.holdOf[id] = heldOrg
+	m.touch(heldOrg, id, time.Now())
+	c := m.startCheck(sharedCheck{key: heldOrg, id: id, held: held})
+	m.mu.Unlock()
+
+	micros, _, _ := strings.Cut(c.total, ":")
+	s.Equal("999999999999999", micros, "the trial check's total is capped as a flush's is")
 }

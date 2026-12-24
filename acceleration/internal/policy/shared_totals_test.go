@@ -334,3 +334,35 @@ func (s *PolicySuite) TestTheTotalsMatchTheHoldsAfterRacingChecksAndFlushes() {
 	fields, totals := s.heldByRouter(s.org)
 	s.Equal(fields, totals, "each router's total is the sum of its holds, whatever order the writes landed in")
 }
+
+func (s *PolicySuite) TestAHoldPastTheLargestTotalIsWrittenAndKeepsOtherOrganizationsAdmitted() {
+	const lag = 300 * time.Millisecond
+	s.usage().Credit(s.T(), s.org, 1_000_000)
+	_, redis := s.redis()
+	a := s.sharer(redis, manualFlush, func(settings *Settings) { settings.FlushMaxLag = lag })
+	otherOrg, otherApp := "org-other-"+uuid.NewString(), "app-other-"+uuid.NewString()
+	s.joinTier(a, otherApp, otherOrg, openTier)
+	s.usage().Credit(s.T(), otherOrg, 1_000_000)
+	other := routing.Owner{CustomerID: otherApp, Attribution: routing.Attribution{OrganizationID: otherOrg, APIKey: "key-other"}}
+	s.eventually(func() bool {
+		err := a.Reserve(other, newID(), 1_000, time.Minute)
+		a.money.flushPass(s.ctx)
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond, "the other organization is admitted before")
+
+	// A funded organization's estimate has no balance to stay under.
+	huge := newID()
+	s.Require().NoError(a.Reserve(s.owner(), huge, 2_000_000_000_000_000, time.Minute))
+	a.money.flushPass(s.ctx)
+
+	a.money.mu.Lock()
+	_, dirty := a.money.dirty[huge]
+	a.money.mu.Unlock()
+	s.False(dirty, "one flush writes the hold")
+	fields, totals := s.heldByRouter(s.org)
+	s.EqualValues(2_000_000_000_000_000, fields[orgKey(s.org)][a.money.instance], "with its whole amount in its field")
+	s.EqualValues(999_999_999_999_999, totals[orgKey(s.org)][a.money.instance], "and the largest total the script takes")
+	time.Sleep(lag + 100*time.Millisecond)
+	a.money.flushPass(s.ctx)
+	s.NoError(a.Reserve(other, newID(), 1_000, time.Minute), "past FlushMaxLag the router still admits the other organization")
+}

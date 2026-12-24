@@ -2,6 +2,7 @@ package policy
 
 import (
 	"container/heap"
+	"math/bits"
 	"slices"
 	"strconv"
 	"time"
@@ -12,6 +13,11 @@ import (
 // maxTotalTTL is the longest life totals.lua takes for a total. A live router sends its totals
 // again at every refresh, so only a stopped router's total ends at this bound.
 const maxTotalTTL = 24 * time.Hour
+
+// maxTotalMicros is the largest total totals.lua takes, fifteen digits. A larger total is sent as
+// this one, since a refused total would fail the whole call, the hold fields too. The capped total
+// is still far past any balance, so every reader refuses the same work.
+const maxTotalMicros = 999_999_999_999_999
 
 // share is what one hold shares under one key, and until when.
 type share struct {
@@ -35,10 +41,25 @@ type totals struct {
 // keyTotal is one key's shares and their sum. latest has their ends, latest first, so the total
 // sent lives as long as its longest share. changed is the version of its last change.
 type keyTotal struct {
-	shares  map[uuid.UUID]share
-	sum     int64
-	latest  expiries
-	changed uint64
+	shares map[uuid.UUID]share
+	// high and sum are the two words of the shares' sum, so no number of holds can wrap it.
+	high, sum uint64
+	latest    expiries
+	changed   uint64
+}
+
+// add adds micros to the sum.
+func (k *keyTotal) add(micros int64) {
+	var carry uint64
+	k.sum, carry = bits.Add64(k.sum, uint64(micros), 0)
+	k.high += carry
+}
+
+// sub takes micros from the sum.
+func (k *keyTotal) sub(micros int64) {
+	var borrow uint64
+	k.sum, borrow = bits.Sub64(k.sum, uint64(micros), 0)
+	k.high -= borrow
 }
 
 // expiry is when the share of id under key stops. A share changed since is left in the heaps and
@@ -118,7 +139,8 @@ func (t *totals) put(key string, id uuid.UUID, s share, version uint64) {
 		t.of[id] = append(t.of[id], key)
 		t.count++
 	}
-	k.sum += s.micros - old.micros
+	k.sub(old.micros)
+	k.add(s.micros)
 	k.shares[id] = s
 	k.changed = version
 	t.unsent[key] = true
@@ -137,7 +159,7 @@ func (t *totals) drop(key string, id uuid.UUID, version uint64) {
 	if !ok {
 		return
 	}
-	k.sum -= s.micros
+	k.sub(s.micros)
 	delete(k.shares, id)
 	k.changed = version
 	t.unsent[key] = true
@@ -185,11 +207,14 @@ func (t *totals) expire(now time.Time, version uint64) {
 // router's field.
 func (t *totals) value(key string, now time.Time, version uint64) string {
 	micros, ttl := int64(0), int64(1)
-	if k := t.keys[key]; k != nil && k.sum > 0 {
+	if k := t.keys[key]; k != nil && (k.high > 0 || k.sum > 0) {
 		for !k.live(k.latest.items[0]) {
 			heap.Pop(&k.latest)
 		}
-		micros = k.sum
+		micros = maxTotalMicros
+		if k.high == 0 {
+			micros = int64(min(k.sum, maxTotalMicros))
+		}
 		ttl = max(min(k.latest.items[0].until.Sub(now), maxTotalTTL).Milliseconds(), 1)
 	}
 	return strconv.FormatInt(micros, 10) + ":" + strconv.FormatInt(ttl, 10) + ":" + strconv.FormatUint(version, 10)
