@@ -521,13 +521,15 @@ func (s *ServeSuite) TestEveryListenerClosesTheConnectionOfAClientThatReadsNothi
 //
 // The pace keeps each write far from the cut. At 64 KiB every 20 ms, a write on Linux could wait the whole 300 ms and
 // be cut, since Linux wakes a writer blocked on a full send buffer only once about a third of it has drained.
+// No write waits that long now, so this test no longer reaches the retry after a write that took some bytes.
+// TestAClientThatTakesAByteNowAndThenGetsTheWholeAnswer in internal/slowclient covers that retry.
 func (s *ServeSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerFromTheMetricsListenerAsOnBase() {
 	s.shorten(&sendTimeout, 300*time.Millisecond)
 	apiAddr, metricsAddr := s.freeAddressPair(20000 + (os.Getpid()%2000)*6)
 	s.start(settings{Addr: apiAddr, MetricsAddr: metricsAddr, PostgresDSN: s.dsn, IngestToken: "token"})
 	conn := s.dialWhenListening(metricsAddr)
 	defer conn.Close() //nolint:errcheck // the test is ending
-	// The router's copy of this test caps the receive buffer too, since its server's writes waited longer without it.
+	// Cap the receive buffer as the router's copy of this test does. Without the cap, the server's writes waited longer.
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		s.Require().NoError(tcp.SetReadBuffer(256 << 10))
 	}
