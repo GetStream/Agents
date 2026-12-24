@@ -30,7 +30,7 @@ func (SetConnectionTakeToolEdits) Spec() endpoint.Spec {
 	return endpoint.Spec{
 		Name:    "setConnectionTakeToolEdits",
 		Summary: "Set whether a connection takes tool edits",
-		Description: "Turns on or off the tool edits that a connection of a custom MCP server takes without an approval. " +
+		Description: "Sets whether a connection of a custom MCP server takes the tool edits of the server with no approval. " +
 			"If take_tool_edits is true, agents use a tool or the instructions of the server as soon as the server " +
 			"changes them, and nobody checks the change first. A server that someone else controls, or that is hacked, " +
 			"can then give your agents new instructions or parameters. Each change that the router takes is in the " +
