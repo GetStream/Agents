@@ -19,6 +19,7 @@ const (
 	inAMeeting = "I am in a meeting"
 
 	undecidedWarning = "could not tell whether the person accepts the transfer"
+	noAnswer         = "no answer"
 
 	stayAnswer  = `{"decision":"stay"}`
 	leaveAnswer = `{"decision":"leave"}`
@@ -58,6 +59,14 @@ func (s *AgentSuite) weighedWords() []string {
 		said = append(said, request.Input[0].Content)
 	}
 	return said
+}
+
+// loggedAsUnclear checks that the log says once why no answer was clear, and does not have the error itself.
+func (s *AgentSuite) loggedAsUnclear(reason string) {
+	records := s.logs.records(undecidedWarning)
+	s.Require().Len(records, 1)
+	s.Equal(reason, records[0]["reason"])
+	s.NotContains(records[0], "error")
 }
 
 // leavesAfter ends the introduction and returns how long the agent then stays on the call.
@@ -406,6 +415,7 @@ func (s *AgentSuite) TestAModelThatDidNotAnswerInFiveSecondsCostsNoWaitLater() {
 
 func (s *AgentSuite) TestARefusalCountsWhenTheNextWordsGetNoAnswer() {
 	s.onFakeClock(func() {
+		s.logs = &logLines{}
 		turnID := s.introduces()
 		s.weighs(func(ctx context.Context, said string) (string, error) {
 			if said == inAMeeting {
@@ -426,6 +436,7 @@ func (s *AgentSuite) TestARefusalCountsWhenTheNextWordsGetNoAnswer() {
 
 		s.toldOfTheRefusal()
 		s.Len(s.weighedWords(), 2)
+		s.loggedAsUnclear(noAnswer)
 	})
 }
 
@@ -446,24 +457,29 @@ func (s *AgentSuite) TestAModelThatNeverAnswersClearlyIsLoggedOnceInATransfer() 
 
 func (s *AgentSuite) TestTheAgentLeavesWithoutAClearAnswer() {
 	const failure = "failure"
-	for name, answer := range map[string]string{
-		"nothing": "", "words": "The person refuses.", "no decision": "{}", "null": "null", "another word": `{"decision":"refuse"}`,
-		"a wrong type": `{"decision":true}`, "a list": `["stay"]`, "two answers": stayAnswer + stayAnswer, "a failure": failure,
+	const unreadable, unknown = "not readable", "neither leave nor stay"
+	for name, row := range map[string]struct{ answer, reason string }{
+		"nothing": {"", unreadable}, "words": {"The person refuses.", unreadable}, "a list": {`["stay"]`, unreadable},
+		"a wrong type": {`{"decision":true}`, unreadable}, "two answers": {stayAnswer + stayAnswer, unreadable},
+		"no decision": {"{}", unknown}, "null": {"null", unknown}, "another word": {`{"decision":"refuse"}`, unknown},
+		"a failure": {failure, noAnswer},
 	} {
 		s.Run(name, func() {
 			s.onFakeClock(func() {
+				s.logs = &logLines{}
 				turnID := s.introduces()
 				s.weighs(func(context.Context, string) (string, error) {
-					if answer == failure {
+					if row.answer == failure {
 						return "", errors.New("the model is down")
 					}
-					return answer, nil
+					return row.answer, nil
 				})
 				s.says(human, inAMeeting)
 				time.Sleep(time.Second)
 
 				s.LessOrEqual(s.leavesAfter(turnID), atOnce)
 				s.Len(s.weighedWords(), 1)
+				s.loggedAsUnclear(row.reason)
 			})
 		})
 	}

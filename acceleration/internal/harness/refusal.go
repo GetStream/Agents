@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -43,6 +42,12 @@ var refusalSchema = &llm.JSONSchema{
 	},
 }
 
+// These errors say why an answer of the model is not clear.
+var (
+	ErrDecisionUnreadable = errors.New("harness: the transfer decision is not readable")
+	ErrDecisionUnknown    = errors.New("harness: the transfer decision is neither leave nor stay")
+)
+
 // Refuses asks the flow controller's model whether a person who was called refuses to take the caller. said is all that
 // the person has said. An error means that there is no clear answer. The harness must have a flow controller, as that of
 // every voice cascade does.
@@ -80,7 +85,7 @@ func (h *Harness) Refuses(ctx context.Context, id, said string) (bool, error) {
 		Decision string `json:"decision"`
 	}
 	if err := json.Unmarshal([]byte(llm.Unfence(response.OutputText)), &answer); err != nil {
-		return false, stack.Wrap(fmt.Errorf("harness: decode transfer decision: %w", err))
+		return false, stack.Wrap(ErrDecisionUnreadable)
 	}
 	switch answer.Decision {
 	case stayOn:
@@ -88,5 +93,5 @@ func (h *Harness) Refuses(ctx context.Context, id, said string) (bool, error) {
 	case leaveCall:
 		return false, nil
 	}
-	return false, stack.Wrap(errors.New("harness: the transfer decision is neither leave nor stay"))
+	return false, stack.Wrap(ErrDecisionUnknown)
 }

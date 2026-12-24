@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -16,7 +18,8 @@ import (
 const greetingDue = time.Second
 
 // greetingLimit is the longest an introduction waits for people to stop talking before it begins, and for a
-// decision after it ends. A greeting takes two or three seconds, and a recording or a loud room may never be quiet.
+// decision after it ends. It is also the longest that one question about a refusal takes. A greeting takes two or
+// three seconds, and a recording or a loud room may never be quiet.
 const greetingLimit = 5 * time.Second
 
 // introduction tracks the progress of a warm transfer's introduction from when the person joins. Agent.mu
@@ -137,10 +140,20 @@ func (a *Agent) weigh(ready candidate) {
 			i.refused = refuses
 		} else if i.ctx.Err() == nil && !i.warned {
 			i.warned = true
-			// The router logs the error of each failed model call.
-			a.logger.Warn("could not tell whether the person accepts the transfer")
+			a.logger.Warn("could not tell whether the person accepts the transfer", "reason", unclearBecause(err))
 		}
 	})
+}
+
+// unclearBecause names the reason in fixed words, since the text of an error can repeat what a person said.
+func unclearBecause(err error) string {
+	switch {
+	case errors.Is(err, harness.ErrDecisionUnreadable):
+		return "not readable"
+	case errors.Is(err, harness.ErrDecisionUnknown):
+		return "neither leave nor stay"
+	}
+	return "no answer"
 }
 
 // awaitDecision waits until the person who joined has finished their sentence and the model has answered about it.
