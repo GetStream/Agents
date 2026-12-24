@@ -853,12 +853,10 @@ func (h *Harness) DropUnoffered(turnID string, calls []llm.ToolCall) []llm.ToolC
 	return nil
 }
 
-var errNoController = errors.New("harness: a flow controller is required")
-
 // Decide asks the fast flow controller what to do with an evolving transcript.
 func (h *Harness) Decide(ctx context.Context, turn FlowTurn) error {
 	if h.flow == nil {
-		return stack.Wrap(errNoController)
+		return stack.Wrap(errors.New("harness: a flow controller is required"))
 	}
 	return h.flow.Decide(ctx, turn)
 }

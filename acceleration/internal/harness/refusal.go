@@ -44,16 +44,14 @@ var refusalSchema = &llm.JSONSchema{
 }
 
 // Refuses asks the flow controller's model whether a person who was called refuses to take the caller. said is all that
-// the person has said. An error means that there is no clear answer.
+// the person has said. An error means that there is no clear answer. The harness must have a flow controller, as that of
+// every voice cascade does.
 func (h *Harness) Refuses(ctx context.Context, id, said string) (bool, error) {
-	if h.flow == nil {
-		return false, stack.Wrap(errNoController)
-	}
 	h.flow.mu.Lock()
 	model := h.flow.model
 	h.flow.mu.Unlock()
 	if model == nil {
-		// A judge only rules on the floor, so the conversation's model answers in its place.
+		// A flow controller that asks a judge has no model of its own, so the conversation's model answers.
 		h.mu.Lock()
 		model = h.options.Model
 		h.mu.Unlock()

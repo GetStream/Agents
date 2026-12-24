@@ -22,16 +22,6 @@ func (s *HarnessSuite) TestARefusalIsAskedOfTheConversationsModelWhenAJudgeRules
 	s.Equal([]llm.Message{{Role: llm.User, Content: "Nein, danke"}}, model.requests()[0].Input)
 }
 
-func (s *HarnessSuite) TestARefusalCannotBeAskedWithoutAFlowController() {
-	h, err := New(Options{Model: s.session(newStubLLM()), Text: true})
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = h.Close() })
-
-	_, err = h.Refuses(s.T().Context(), "refusal-1", "Nein, danke")
-
-	s.ErrorIs(err, errNoController)
-}
-
 // The model has sent the start of its response, and then nothing more.
 func (s *HarnessSuite) TestAQuestionAboutARefusalEndsWithItsContext() {
 	h, err := New(Options{Model: s.session(newStubLLM()), Judge: &recordingJudge{}})
