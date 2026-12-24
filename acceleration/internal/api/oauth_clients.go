@@ -777,7 +777,7 @@ func providerAppWithSecret(ctx context.Context, records *store.Store, connectorI
 	}
 	if len(record.SigningSecretSealed) == 0 {
 		return store.ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("%w: provider app %s of %s has no signing secret",
-			store.ErrNoConnectorOAuthClient, providerAppID, connectorID))
+			store.ErrNoConnectorOAuthClient, record.ProviderAppID, connectorID))
 	}
 	return record, nil
 }

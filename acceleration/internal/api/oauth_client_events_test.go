@@ -188,6 +188,8 @@ func (s *OAuthClientEventsSuite) TestARecordOfAConnectorThatReadsNoProviderAppEv
 	record := s.withEventsID("github", "synthetic-github-"+s.utils.uuid(), s.secret())
 
 	s.refusedAsUnsigned(eventsRouteOf(record))
+	s.Contains(s.logged.String(), "the connector reads no provider app's events\" connector=github provider_app="+record.ProviderAppID+" app_id="+s.customerID())
+	s.NotContains(s.logged.String(), "provider_app="+record.EventsID)
 }
 
 func (s *OAuthClientEventsSuite) TestARecordWhoseCustomerHasNoDefinitionIsRefusedAsUnsigned() {
@@ -203,6 +205,8 @@ provider_app_id, events_id, signing_secret_sealed, signing_kek_version) VALUES (
 	s.Require().NoError(err)
 
 	s.refusedAsUnsigned(connector + "/" + eventsID)
+	s.Contains(s.logged.String(), "the customer has no definition of the connector\" connector="+connector+" provider_app="+app+" app_id="+s.customerID())
+	s.NotContains(s.logged.String(), "provider_app="+eventsID)
 }
 
 // A failed read is not a missing record, so the route does not go on to the provider app ids.
