@@ -76,7 +76,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 	s.provider.BeforeRevoke(func() {
 		once.Do(func() {
 			cancel()
-			putStatus.Store(int32(s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/oauth-client",
+			putStatus.Store(int32(s.serverClient.do(http.MethodPut, oauthClientPath(connector),
 				replacementClient, nil)))
 		})
 	})
