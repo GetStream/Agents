@@ -70,6 +70,11 @@ type MarkedPlayout interface {
 // enqueuing frames, so a chunk already in flight when DropSpeech ran cannot be queued after an
 // interruption. The predicate must be lock-free (e.g. an atomic load) so it never inverts lock
 // order with callers that inspect playout state under Agent.mu.
+//
+// The edge calls the predicate at most once per chunk, on the publishing goroutine, before
+// PublishAudioGated returns. The agent reads its answer as whether the edge took the chunk:
+// true means nothing of it was queued. Marks are reported only by an edge that is also a
+// MarkedPlayout.
 type GatedPlayout interface {
 	PublishAudioGated(pcm audio.PcmData, marks PlayoutMarks, abandoned func() bool) error
 }
