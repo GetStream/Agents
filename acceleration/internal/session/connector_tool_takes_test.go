@@ -838,14 +838,15 @@ func (s *AttachConnectorsSuite) TestASessionTakesAToolSchemaWithANulCharacterAsA
 }
 
 func (s *AttachConnectorsSuite) TestASessionTakesInstructionsWithANulCharacterAsAFirstPinStoresThem() {
+	const withNulInstructions = "Quote\x00 ticket ids whole."
 	reference := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote\x00 ticket ids whole.")
+	s.provider.instruct("primary", withNulInstructions)
 	s.attachOK(s.spec(s.config(s.fixed("crm", reference, "whoami")), "", nil))
 	taker := s.connection("", "secondary")
 	s.provider.instruct("secondary", quoteIDs)
 	spec := s.spec(s.config(s.fixed("crm", taker, "whoami")), "", nil)
 	s.attachOK(spec)
-	s.provider.instruct("secondary", "Quote\x00 ticket ids whole.")
+	s.provider.instruct("secondary", withNulInstructions)
 	s.takeToolEdits(taker)
 
 	_, _, _, err := s.attach(spec)
