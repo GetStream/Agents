@@ -429,10 +429,13 @@ func (s *Server) routerOptions(ctx context.Context, customerID, configID string)
 }
 
 // findRouterConfig is the customer's router config with the ID idOrName, or else with that
-// name, and store.ErrNoRouterConfig when it holds neither.
+// name, and store.ErrNoRouterConfig when it holds neither. A failed read is returned as it is,
+// never taken for a missing config.
 func (s *Server) findRouterConfig(ctx context.Context, customerID, idOrName string) (store.RouterConfig, error) {
 	if config, err := s.store.RouterConfigs.Get(ctx, customerID, idOrName); err == nil {
 		return config, nil
+	} else if !errors.Is(err, store.ErrNoRouterConfig) {
+		return store.RouterConfig{}, err
 	}
 	return s.store.RouterConfigs.GetByName(ctx, customerID, idOrName)
 }
