@@ -436,18 +436,34 @@ func (s *RouterTotalsSuite) TestTheSumIsExactAgainOnceSharesPastInt64Leave() {
 	s.Equal("2:60000:4", t.value(key, s.now, 4), "the small share is what is left")
 }
 
-func (s *RouterTotalsSuite) TestACheckSendsAtMostTheLargestTotalTheScriptTakes() {
-	e, acct := s.sharer()
+// share puts a share of a hold of its own under key in the router's totals, as a pass would.
+func (s *RouterTotalsSuite) share(e *Enforcer, key string, sh share) {
+	m := &e.money
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.version++
+	m.totals.keep(uuid.New(), map[string]share{key: sh}, m.version)
+}
+
+// check starts a trial check of a new hold of micros, as reserve does under m.mu: the hold is
+// touched first, then the check starts. The lock is let go even when the check panics.
+func (s *RouterTotalsSuite) check(e *Enforcer, acct *account, micros int64) *sharedCheck {
 	m := &e.money
 	id := uuid.Must(uuid.NewV7())
-	held := &hold{micros: 500, expires: time.Now().Add(time.Minute)}
+	held := &hold{micros: micros, expires: time.Now().Add(time.Minute)}
 	m.mu.Lock()
-	m.totals.keep(uuid.New(), map[string]share{orgKey(heldOrg): {micros: 2_000_000_000_000_000, until: time.Now().Add(time.Hour)}}, m.version)
+	defer m.mu.Unlock()
 	acct.holds[id] = held
 	m.holdOf[id] = heldOrg
 	m.touch(heldOrg, id, time.Now())
-	c := m.startCheck(sharedCheck{key: heldOrg, id: id, held: held})
-	m.mu.Unlock()
+	return m.startCheck(sharedCheck{key: heldOrg, id: id, held: held})
+}
+
+func (s *RouterTotalsSuite) TestACheckSendsAtMostTheLargestTotalTheScriptTakes() {
+	e, acct := s.sharer()
+	s.share(e, orgKey(heldOrg), share{micros: 2_000_000_000_000_000, until: time.Now().Add(time.Hour)})
+
+	c := s.check(e, acct, 500)
 
 	micros, _, _ := strings.Cut(c.total, ":")
 	s.Equal("999999999999999", micros, "the trial check's total is capped as a flush's is")
@@ -458,25 +474,15 @@ func (s *RouterTotalsSuite) TestAShareACheckExpiresAfterAPassWasPlannedStaysUnse
 	m := &e.money
 	other := orgKey("org-2")
 	ended := time.Now().Add(-time.Millisecond)
-	m.mu.Lock()
-	m.version++
-	m.totals.keep(uuid.New(), map[string]share{other: {micros: 100, until: ended}}, m.version)
-	m.totals.keep(uuid.New(), map[string]share{other: {micros: 200, until: time.Now().Add(time.Hour)}}, m.version)
-	m.mu.Unlock()
+	s.share(e, other, share{micros: 100, until: ended})
+	s.share(e, other, share{micros: 200, until: time.Now().Add(time.Hour)})
 	// The pass is planned before the short share ends, so it carries both shares.
 	plans, taken := m.planFlush(ended.Add(-time.Minute))
 	s.Require().Contains(plans, other)
 	micros, _, _ := s.total(plans[other].total)
 	s.Require().EqualValues(300, micros)
 
-	id := uuid.Must(uuid.NewV7())
-	held := &hold{micros: 50, expires: time.Now().Add(time.Minute)}
-	m.mu.Lock()
-	acct.holds[id] = held
-	m.holdOf[id] = heldOrg
-	m.touch(heldOrg, id, time.Now())
-	m.startCheck(sharedCheck{key: heldOrg, id: id, held: held})
-	m.mu.Unlock()
+	s.check(e, acct, 50)
 	answers := map[string]int64{}
 	for key := range plans {
 		answers[key] = 0
