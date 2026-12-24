@@ -56,6 +56,28 @@ func (s *OAuthClientEventsSuite) TestStreamsAppSetForASecondCustomerIsRefused() 
 	s.Equal(first, holder.CustomerID)
 }
 
+// A customer's record of Stream's app id that was saved before events URLs holds the app id as an
+// operator record does, so setting Stream's app for a second customer is a 409 there too, as the
+// operation's description says. Defect caught: a description that promises a 409 the store does not
+// give, or a staff put that overwrites that customer's record.
+func (s *OAuthClientEventsSuite) TestStreamsAppSetBesideARecordSavedBeforeEventsURLsIsRefused() {
+	s.servePublicURL()
+	stream := s.useOperatorApp()
+	s.useApp(s.data.createApp())
+	holder := s.saved("slack_bot", stream.AppID, "", s.secret())
+	s.useApp(s.data.createApp())
+
+	status, failure := s.staffClient().failureDetail(http.MethodPut, operatorAppPath(s.customerID()), nil)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("another app already uses this provider app", failure.Message)
+	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
+	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
+	kept, err := s.store.ConnectorOAuthClients.GetByProviderApp(context.Background(), "slack_bot", stream.AppID)
+	s.Require().NoError(err)
+	s.Equal(holder.CustomerID, kept.CustomerID)
+}
+
 // A customer who names Stream's app id in their own record gets an events URL of their own, next to
 // the operator record on the URL that ends with the app id. Each event reaches only its own
 // customer. Defect caught: the customer's record colliding with the operator's, or served on its
