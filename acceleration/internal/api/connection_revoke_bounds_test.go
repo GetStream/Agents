@@ -14,20 +14,18 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // invalidClient is the code a provider refuses a request with when it does not know the client the request names.
 const invalidClient = "invalid_client"
 
-// replacementClientID is the client_id of a client a test's PUT stores in place of the one its grants were issued to.
-const replacementClientID = "replacement-client-id"
-
 // unknownClientSecret is a client secret the fake provider does not know, so it refuses a request sent with it.
 const unknownClientSecret = "a-secret-the-provider-does-not-know"
 
 // replacementClient is the client a test's PUT stores in place of the one its grants were issued to.
-var replacementClient = ConnectorOAuthClientRequest{ClientID: replacementClientID, ClientSecret: "replacement-secret"}
+var replacementClient = ConnectorOAuthClientRequest{ClientID: putClientID, ClientSecret: putClientSecret}
 
 // TestRemovingTheAppsClientDeletesTheClientAfterCallerCancelsMidRevoke verifies that a caller
 // disconnect after revocation starts does not leave the OAuth client row behind.
@@ -90,7 +88,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientPreservesAReplacementClie
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	var got StoredConnectorOAuthClient
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector+"/oauth-client", nil, &got))
-	s.Equal(replacementClientID, got.ClientID)
+	s.Equal(putClientID, got.ClientID)
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 	}
@@ -109,7 +107,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAsTheClientItReadW
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	var got StoredConnectorOAuthClient
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, oauthClientPath(connector), nil, &got))
-	s.Equal(replacementClientID, got.ClientID)
+	s.Equal(putClientID, got.ClientID)
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 		s.Empty(s.logged.lines(revokeFailed, id), id)
@@ -165,7 +163,7 @@ func (s *AuthorizationsSuite) finishWhile(b *browser, callback *url.URL, act fun
 	return awaitWithin(s, done, "the consent did not finish")
 }
 
-// putReplacementClient stores the client replacementClientID for connector, as an app's PUT does.
+// putReplacementClient stores the client putClientID for connector, as an app's PUT does.
 func (s *AuthorizationsSuite) putReplacementClient(connector string) {
 	s.Require().Equal(int32(http.StatusOK), s.replacementClientStatus(connector))
 }
@@ -324,9 +322,21 @@ func (s *AuthorizationsSuite) connectionGrantedToTheReplacementClient() (connect
 	return connector, id
 }
 
+// afterReadingAClient wraps a suite's client lookup so that the next lookup runs afterClientRead once it has read the
+// client.
+func (s *RouterSuite) afterReadingAClient(lookup oauth2code.ClientLookup) oauth2code.ClientLookup {
+	return func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		client, ok, err := lookup(ctx, ref, m, registration)
+		if act := s.afterClientRead.Swap(nil); act != nil {
+			(*act)()
+		}
+		return client, ok, err
+	}
+}
+
 // putReplacementClientAfterTheNextClientRead makes the next lookup of a client store replacementClient for connector
 // once it has read the client. The status of that PUT is in the result.
-func (s *AuthorizationsSuite) putReplacementClientAfterTheNextClientRead(connector string) *atomic.Int32 {
+func (s *RouterSuite) putReplacementClientAfterTheNextClientRead(connector string) *atomic.Int32 {
 	var status atomic.Int32
 	act := func() {
 		status.Store(s.replacementClientStatus(connector))

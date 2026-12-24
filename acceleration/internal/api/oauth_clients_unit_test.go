@@ -428,9 +428,11 @@ func TestOAuthClientLockWaitSpansDeleteReadsRevokesAndDelete(t *testing.T) {
 	require.Equal(t, 500*time.Millisecond, (&Server{forcedDeleteWait: 200 * time.Millisecond, revokeTimeout: 100 * time.Millisecond}).oauthClientLockWait())
 }
 
-// putClientID is the client_id that a PUT stores in a test, and earlierClientID the one a grant was issued to before.
+// putClientID and putClientSecret are the client a PUT stores in a test, and earlierClientID the client_id a grant was
+// issued to before.
 const (
 	putClientID     = "replacement-client"
+	putClientSecret = "replacement-secret"
 	earlierClientID = "earlier-client"
 )
 
@@ -451,7 +453,7 @@ func TestALookupOutsideAClientDeleteOpensTheStoredClient(t *testing.T) {
 
 func TestARevokeOfAClientDeleteUsesTheClientItReadWhenAPutStoredAnotherClientID(t *testing.T) {
 	ctx, read, stored := deleteRead()
-	stored.ClientID, stored.SecretSealed = putClientID, []byte("replacement-secret")
+	stored.ClientID, stored.SecretSealed = putClientID, []byte(putClientSecret)
 	stored.AuthMethod, stored.KEKVersion = core.AuthClientSecretPost, 2
 	dataKeyVersion := 3
 	stored.SecretDataKeyVersion = &dataKeyVersion

@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing/fstest"
 	"time"
 
@@ -358,12 +357,7 @@ func (s *ChatLoginsSuite) TestAGrantThatCouldNotBeHeldIsRevokedAsTheClientTheExc
 	callback := s.consent(authorize)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 	s.failQueries("attempt_data_key_version = ")
-	var putStatus atomic.Int32
-	act := func() {
-		putStatus.Store(s.replacementClientStatus(connector))
-	}
-	s.afterClientRead.Store(&act)
-	s.T().Cleanup(func() { s.afterClientRead.Store(nil) })
+	putStatus := s.putReplacementClientAfterTheNextClientRead(connector)
 
 	back, err := url.Parse(b.finish(callback).Header.Get("Location"))
 

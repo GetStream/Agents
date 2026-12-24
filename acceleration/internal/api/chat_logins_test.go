@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -53,8 +52,6 @@ type ChatLoginsSuite struct {
 	// token is an access token the fake issued, for the twin connection that lists echo's
 	// schema digest. Synthetic, fresh per suite.
 	token string
-	// afterClientRead is run once, by the next lookup of a connector's client, after it read the client.
-	afterClientRead atomic.Pointer[func()]
 }
 
 func TestChatLoginsSuite(t *testing.T) {
@@ -68,13 +65,9 @@ func (s *ChatLoginsSuite) SetupSuite() {
 	s.provider.AllowRedirect(consentPublicURL + ConnectorCallbackPath)
 	code, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
-		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			client, ok, err := ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(ctx, ref, m, registration)
-			if act := s.afterClientRead.Swap(nil); act != nil {
-				(*act)()
-			}
-			return client, ok, err
-		},
+		Clients: s.afterReadingAClient(func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+			return ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(ctx, ref, m, registration)
+		}),
 		PublicEndpoint: loopbackOrPublic,
 	})
 	s.Require().NoError(err)
