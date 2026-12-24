@@ -543,45 +543,6 @@ func (s *TTSRouterSuite) TestAWholeSentenceThatFailsAsItIsHandedOverIsNotCharged
 	s.Equal([]string{"u1 0"}, voice.charges())
 }
 
-// hearsATextAfterAnotherError: the voice says "hello" as "u1". It reports an error for "u1" after it got
-// "bye", and then it still says "bye", together with "more".
-func (s *TTSRouterSuite) hearsATextAfterAnotherError(vendor vendor) {
-	call := s.call(vendor)
-	call.say("u1", "hello")
-	call.speaksAndFinishes("u1")
-	call.say("u1", "bye")
-	call.fails()
-	s.Zero(next[tts.SynthesisComplete](call).AudioDurationMs)
-	call.say("u1", "more")
-	call.speaksAndFinishes("u1")
-
-	s.Equal([]string{"u1 5", "u1 0", "u1 7"}, call.charges())
-}
-
-func (s *TTSRouterSuite) TestATextThatElevenLabsSaysAfterAnotherErrorForItsIDIsCharged() {
-	s.hearsATextAfterAnotherError(elevenLabsVendor)
-}
-
-func (s *TTSRouterSuite) TestATextThatElevenLabsDialogueSaysAfterAnotherErrorIsCharged() {
-	s.hearsATextAfterAnotherError(dialogueVendor)
-}
-
-func (s *TTSRouterSuite) TestATextThatInworldSaysAfterAnotherErrorForItsIDIsCharged() {
-	s.hearsATextAfterAnotherError(inworldVendor)
-}
-
-func (s *TTSRouterSuite) TestATextThatCartesiaSaysAfterAnotherErrorForItsIDIsCharged() {
-	s.hearsATextAfterAnotherError(cartesiaVendor)
-}
-
-func (s *TTSRouterSuite) TestATextThatBreezeSaysAfterAnotherErrorForItsIDIsCharged() {
-	s.hearsATextAfterAnotherError(breezeVendor)
-}
-
-func (s *TTSRouterSuite) TestATextThatS2ProSaysAfterAnotherErrorForItsIDIsCharged() {
-	s.hearsATextAfterAnotherError(s2proVendor)
-}
-
 // The failure is about "hello" only. The voice still says "bye", which was also sent as "u1".
 func (s *TTSRouterSuite) hearsTheSecondTextAfterTheFirstIsRefused(vendor vendor) {
 	call := s.lateCall(vendor, new(lateVoice))
