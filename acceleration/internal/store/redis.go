@@ -385,7 +385,8 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 	s.retrying.Add(1)
 	s.activeRetries.Add(1)
 	go func() {
-		// Deferred calls run last first, so the count and the slot are given back before Done lets Close return.
+		// Deferred calls run in reverse order, so the count drops and the slot frees
+		// before Done lets Close return.
 		defer s.retrying.Done()
 		defer func() { <-slots }()
 		defer s.activeRetries.Add(-1)
