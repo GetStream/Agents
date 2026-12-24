@@ -340,6 +340,22 @@ func (s *AgentSuite) TestAnUpdateThatRunsOutOfTimeIsLogged() {
 	})
 }
 
+func (s *AgentSuite) TestAnUpdateMayTakeTenSeconds() {
+	for takes, first := range map[time.Duration]string{
+		9500 * time.Millisecond: "Still looking.", 10500 * time.Millisecond: "Looking further.",
+	} {
+		s.Run(takes.String(), func() {
+			s.onFakeClock(func() {
+				s.waitsForTheParcel([]string{willLook}, time.Minute, takes, 0)
+
+				time.Sleep(22 * time.Second)
+
+				s.Equal([]string{willLook, first}, s.heard())
+			})
+		})
+	}
+}
+
 func (s *AgentSuite) TestAToolThatEndsLeavesAnUpdateThreeSecondsFromItsRequest() {
 	for takes, first := range map[time.Duration]string{
 		composeTimeout - time.Millisecond: "Still looking.", composeTimeout + 500*time.Millisecond: "Looking further.",
