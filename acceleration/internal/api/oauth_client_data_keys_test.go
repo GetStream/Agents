@@ -112,7 +112,7 @@ func (s *OAuthClientDataKeysSuite) TestTheEventsRoutesOpenASigningSecretUnderThe
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte("signing-secret"))
 	mac.Write([]byte("v0:" + timestamp + ":" + body))
-	event := httptest.NewRequest(http.MethodPost, providerAppEventsPath+"slack_bot/"+slackApp, strings.NewReader(body))
+	event := httptest.NewRequest(http.MethodPost, eventsPath("slack_bot", slackApp), strings.NewReader(body))
 	event.Header.Set("Content-Type", "application/json")
 	event.Header.Set("X-Slack-Request-Timestamp", timestamp)
 	event.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))

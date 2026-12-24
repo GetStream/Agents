@@ -534,7 +534,7 @@ func (s *ConnectorEventsSuite) deliver(connector string, request *http.Request) 
 // deliverToApp sends request to the events route of the slack app appID, as Slack does for an
 // app's own Slack app.
 func (s *ConnectorEventsSuite) deliverToApp(appID string, request *http.Request) (int, string) {
-	status, answer, _ := s.post(providerAppEventsPath+"slack/"+appID, request)
+	status, answer, _ := s.post(eventsPath("slack", appID), request)
 	return status, answer
 }
 

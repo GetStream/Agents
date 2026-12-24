@@ -1563,7 +1563,7 @@ func (s *OAuthClientsOffSuite) TestThePutAnswersAsBeforeAndStoresNothing() {
 	}
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack_bot")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	s.Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodPost, providerAppEventsPath+"slack_bot/"+app,
+	s.Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodPost, eventsPath("slack_bot", app),
 		map[string]string{"type": "url_verification", "challenge": "c"}, nil))
 }
 
@@ -1717,6 +1717,6 @@ func (s *OAuthClientsOffSuite) TestALinqAccountIsNotStoredAndItsEventsRouteTakes
 	s.Contains(string(body), `"code":"not_configured"`)
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "linq")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	s.Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodPost, providerAppEventsPath+"linq/"+app,
+	s.Equal(http.StatusNotFound, s.unauthenticatedClient.do(http.MethodPost, eventsPath("linq", app),
 		map[string]string{"event_type": "message.received"}, nil))
 }

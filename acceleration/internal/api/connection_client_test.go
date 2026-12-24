@@ -52,7 +52,7 @@ func (s *AuthorizationsSuite) assertEndedOnlyByTheAppsOwnEvents(connector, appID
 	s.Require().Equal(http.StatusOK, status, answer)
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, "Stream's Slack app did not issue the grant")
 
-	status, answer, _ = s.post(providerAppEventsPath+connector+"/"+appID,
+	status, answer, _ = s.post(eventsPath(connector, appID),
 		s.signedWith(revocation(s.provider.TeamID, user), time.Now(), signingSecret))
 	s.Require().Equal(http.StatusOK, status, answer)
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, "the app's own Slack app issued the grant")
