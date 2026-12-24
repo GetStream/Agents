@@ -95,6 +95,9 @@ type testRunKey struct{}
 // derives), which no call under test makes.
 type storeWorkKey struct{}
 
+// oneStatement is the cheapest statement a budget test sends.
+const oneStatement = "SELECT 1"
+
 // isStoreWork says ctx is the context of the store's own background work.
 func isStoreWork(ctx context.Context) bool { return ctx.Value(storeWorkKey{}) != nil }
 
@@ -166,7 +169,7 @@ func (s *StoreSuite) TestABudgetLeavesOutTheQueriesTheStoreSendsOnItsOwn() {
 					s.FailNow("the store never asked Postgres whether the commit had ended")
 				}
 			}
-			_, err := s.store.global.ExecContext(s.ctx, "SELECT 1")
+			_, err := s.store.global.ExecContext(s.ctx, oneStatement)
 			s.Require().NoError(err)
 		})
 	})
@@ -201,7 +204,7 @@ func (s *StoreSuite) TestABudgetLeavesOutTheRedisTripsTheStoreMakesOnItsOwn() {
 func (s *StoreSuite) TestABudgetCountsAQueryOnAContextWithNoRun() {
 	for name, ctx := range map[string]context.Context{"background": context.Background(), "todo": context.TODO()} {
 		s.Equal(1, s.countQueries(func() {
-			_, err := s.store.global.ExecContext(ctx, "SELECT 1")
+			_, err := s.store.global.ExecContext(ctx, oneStatement)
 			s.Require().NoError(err)
 		}), name)
 	}
@@ -213,12 +216,12 @@ func (s *StoreSuite) TestABudgetLeavesOutTheQueriesOfAnEarlierRun() {
 	earlier := context.WithValue(context.Background(), testRunKey{}, &testRun{name: runOf(s.ctx).name})
 	send := func() {
 		for _, ctx := range []context.Context{earlier, s.ctx} {
-			_, err := s.store.global.ExecContext(ctx, "SELECT 1")
+			_, err := s.store.global.ExecContext(ctx, oneStatement)
 			s.Require().NoError(err)
 		}
 	}
 	s.Equal(1, s.countQueries(send), "only the query this run sent")
-	s.Equal(1, s.statementsLike("SELECT 1", send), "only the statement this run sent")
+	s.Equal(1, s.statementsLike(oneStatement, send), "only the statement this run sent")
 }
 
 // countEveryQuery hooks the suite's counter into every database the store holds, and marks the
