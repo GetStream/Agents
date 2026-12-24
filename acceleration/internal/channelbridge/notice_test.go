@@ -79,6 +79,8 @@ func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQ
 
 	bridge.announceRefusal(s.ctx, linked, ErrOutsideWindow)
 	bridge.announceOptOuts(s.ctx, linked)
+	// Opted in again, so a Resend that ran would send rather than be held back by the opt-out.
+	s.Require().NoError(s.store.OptOuts.RevokeAll(s.ctx, linked.CustomerID, source.recipientOf(linked.ThreadKey), source.optOuts))
 	statusErr := bridge.Statuses(s.ctx, linked.CustomerID,
 		[]byte(`{"entry":[{"changes":[{"value":{"statuses":[{"id":"wamid.1","status":"delivered","recipient_id":"1"}]}}]}]}`))
 
