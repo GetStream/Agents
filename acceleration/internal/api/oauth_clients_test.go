@@ -425,23 +425,28 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithAndWithoutItsSigningSecretNev
 	for round := range 8 {
 		s.put("linq", ConnectorOAuthClientRequest{ProviderAppID: app})
 		signing := fmt.Sprintf("whsec_%d_%s", round, s.utils.uuid())
+		with := s.serverClient.request(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: signing})
+		without := s.serverClient.request(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app})
 		var withStatus, withoutStatus int
+		var withErr, withoutErr error
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			<-start
-			withStatus = s.serverClient.do(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: signing}, nil)
+			withStatus, withErr = s.statusOf(with)
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			withoutStatus = s.serverClient.do(http.MethodPut, oauthClientPath("linq"), ConnectorOAuthClientRequest{ProviderAppID: app}, nil)
+			withoutStatus, withoutErr = s.statusOf(without)
 		}()
 		close(start)
 		wg.Wait()
 
+		s.Require().NoError(withErr)
+		s.Require().NoError(withoutErr)
 		s.Equal(http.StatusOK, withStatus)
 		s.Contains([]int{http.StatusOK, http.StatusBadRequest}, withoutStatus)
 		_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", s.eventsIDOf("linq"))
@@ -1389,6 +1394,18 @@ func (s *OAuthClientsSuite) eventsURLUnreadLines(connector string) []string {
 		}
 	}
 	return found
+}
+
+// statusOf sends request and returns the status of its answer. It asserts nothing, so it may run
+// off the test's goroutine.
+func (s *OAuthClientsSuite) statusOf(request *http.Request) (int, error) {
+	response, err := s.server.Client().Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	_, err = io.Copy(io.Discard, response.Body)
+	return response.StatusCode, err
 }
 
 // put is the app's backend putting its own client for connector.
