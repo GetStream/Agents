@@ -379,15 +379,16 @@ func (r *ConnectorToolPins) move(ctx context.Context, connection ConnectorConnec
 // jsonbText is raw with each escaped NUL written as the text \u0000, as bun writes a jsonb value:
 // Postgres refuses the escape in jsonb, and a custom server can put a NUL in a tool's text.
 func jsonbText(raw []byte) string {
+	const nulEscape = "u0000"
 	var b strings.Builder
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '\\' || i+1 == len(raw) {
 			b.WriteByte(raw[i])
 			continue
 		}
-		if bytes.HasPrefix(raw[i+1:], []byte("u0000")) {
+		if bytes.HasPrefix(raw[i+1:], []byte(nulEscape)) {
 			b.WriteString(`\\u0000`)
-			i += len("u0000")
+			i += len(nulEscape)
 			continue
 		}
 		b.WriteString(string(raw[i : i+2]))
