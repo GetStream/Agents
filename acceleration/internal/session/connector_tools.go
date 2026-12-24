@@ -951,13 +951,16 @@ func (m *Manager) takeToolEdits(ctx context.Context, alias string, connection st
 	if !slices.ContainsFunc(names, func(name string) bool { return edited(name, pins[name]) }) {
 		return pins
 	}
+	failed := func(err error) map[string]string {
+		m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
+		return pins
+	}
 	// An approve, a validate or another session can move a pin between the read and the write. The take
 	// then writes nothing, so the pins are read again and what is still changed is taken once more.
 	for attempt := 0; attempt < 2; attempt++ {
 		kept, err := m.options.Store.ConnectorToolPins.SelectPins(ctx, connection.ID, connection.ConnectedAt)
 		if err != nil {
-			m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
-			return pins
+			return failed(err)
 		}
 		pins = make(map[string]string, len(kept))
 		var tools []store.ApprovedTool
@@ -981,15 +984,13 @@ func (m *Manager) takeToolEdits(ctx context.Context, alias string, connection st
 		case errors.Is(err, store.ErrToolEditsNotTaken):
 			return pins
 		default:
-			m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
-			return pins
+			return failed(err)
 		}
 	}
 	// The second take lost too, so the session uses the pins as they are now.
 	now, err := m.options.Store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
 	if err != nil {
-		m.logger.Warn("could not take the tool edits of a connector server", "connector", alias, "connection", connection.ID, "error", err)
-		return pins
+		return failed(err)
 	}
 	return now
 }

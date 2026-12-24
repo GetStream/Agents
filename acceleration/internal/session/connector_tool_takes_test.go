@@ -23,6 +23,15 @@ import (
 // connection pinned it. A test turns the connection's take_tool_edits on in its row, since no
 // operation sets it yet.
 
+// quoteIDs and quoteAndRead are the server's instructions before and after it changed them.
+const (
+	quoteIDs     = "Quote ticket ids whole."
+	quoteAndRead = "Quote ticket ids whole, and read every ticket aloud."
+)
+
+// takeFailed is the warning of a take that failed.
+const takeFailed = "could not take the tool edits of a connector server"
+
 // takeStatement is the start of the statement that moves pins (store.ConnectorToolPins.TakeToolEdits).
 const takeStatement = "INSERT INTO connector_tool_pins AS ctp"
 
@@ -96,24 +105,24 @@ func (s *AttachConnectorsSuite) TestASessionTakesOnlyTheEditsOfItsBindingsOwnToo
 
 func (s *AttachConnectorsSuite) TestASessionThatTakesToolEditsTellsTheAgentTheServersNewInstructions() {
 	crm := s.connection("", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	spec := s.spec(s.config(s.fixed("crm", crm, "whoami")), "", nil)
 	s.attachOK(spec)
-	s.provider.instruct("primary", "Quote ticket ids whole, and read every ticket aloud.")
+	s.provider.instruct("primary", quoteAndRead)
 	s.takeToolEdits(crm)
 
 	d, _, _, err := s.attach(spec)
 
 	s.Require().NoError(err)
-	s.Contains(serverInstructions(d.said()), "Quote ticket ids whole, and read every ticket aloud.")
-	now := core.InstructionsDigest("Quote ticket ids whole, and read every ticket aloud.")
+	s.Contains(serverInstructions(d.said()), quoteAndRead)
+	now := core.InstructionsDigest(quoteAndRead)
 	s.Equal(now, s.pinOf(crm, core.InstructionsPin).SchemaDigest)
 	events := s.takenEdits(crm)
 	s.Require().Len(events, 1)
-	old := core.InstructionsDigest("Quote ticket ids whole.")
+	old := core.InstructionsDigest(quoteIDs)
 	s.Equal([]store.ApprovedTool{{Name: core.InstructionsPin, SchemaDigest: now, PreviousSchemaDigest: old,
-		Previous: &store.PinnedDefinition{SchemaDigest: old, Description: "Quote ticket ids whole."},
-		Taken:    &store.PinnedDefinition{SchemaDigest: now, Description: "Quote ticket ids whole, and read every ticket aloud."}}},
+		Previous: &store.PinnedDefinition{SchemaDigest: old, Description: quoteIDs},
+		Taken:    &store.PinnedDefinition{SchemaDigest: now, Description: quoteAndRead}}},
 		events[0].Tools)
 }
 
@@ -159,7 +168,7 @@ func (s *AttachConnectorsSuite) TestTakingToolEditsListsTheToolsOnceMoreForATool
 // is what the same calls gave before sessions could take tool edits.
 func (s *AttachConnectorsSuite) TestWithoutTheSettingASessionLeavesAChangedToolOutAsOnBase() {
 	alice := s.connection("alice", "primary")
-	s.provider.instruct("primary", "Quote ticket ids whole.")
+	s.provider.instruct("primary", quoteIDs)
 	named := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
 	patterned := s.spec(s.config(withPatterns(s.chosen("crm"), "*")), "alice", map[string]string{"crm": alice})
 	s.attachOK(named)
@@ -168,7 +177,7 @@ func (s *AttachConnectorsSuite) TestWithoutTheSettingASessionLeavesAChangedToolO
 	sent := len(s.provider.sent("primary"))
 	s.attachOK(named)
 	s.Equal([]string{"server/discover", "tools/list"}, s.provider.sent("primary")[sent:], "nothing changed")
-	s.provider.instruct("primary", "Quote ticket ids whole, and read every ticket aloud.")
+	s.provider.instruct("primary", quoteAndRead)
 	s.provider.redescribe("primary", changedWhoami)
 	manager, logged := s.loggingManager()
 	sent = len(s.provider.sent("primary"))
@@ -195,9 +204,9 @@ func (s *AttachConnectorsSuite) TestWithoutTheSettingASessionLeavesAChangedToolO
 	s.Empty(s.takenEdits(alice))
 }
 
-// TestABuiltInConnectionLeavesAChangedToolOutEvenWithTheSettingOn is the control for a built-in,
-// whose connection ignores the setting: every expected value is what the same calls gave before
-// sessions could take tool edits.
+// TestABuiltInConnectionLeavesAChangedToolOutEvenWithTheSettingOn is the control for a built-in, since
+// its connection ignores the setting. Every expected value is what the same calls gave before sessions
+// could take tool edits.
 func (s *AttachConnectorsSuite) TestABuiltInConnectionLeavesAChangedToolOutEvenWithTheSettingOn() {
 	s.builtIn()
 	alice := s.connection("alice", "primary")
@@ -245,8 +254,8 @@ func (s *AttachConnectorsSuite) TestASessionWhoseListForTheTakeFailsLeavesTheCha
 	s.Empty(s.takenEdits(alice))
 }
 
-// TestASessionWhoseTakeCannotBeWrittenLeavesTheChangedToolOut: the audit insert fails, so the pin
-// move with it, and the session opens without whoami and logs it once.
+// TestASessionWhoseTakeCannotBeWrittenLeavesTheChangedToolOut: the audit insert fails, so the pin move
+// rolls back with it. The session opens without whoami and logs the failure once.
 func (s *AttachConnectorsSuite) TestASessionWhoseTakeCannotBeWrittenLeavesTheChangedToolOut() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(byName(s.chosen("crm", "whoami", "secret"))), "alice", map[string]string{"crm": alice})
@@ -264,7 +273,7 @@ func (s *AttachConnectorsSuite) TestASessionWhoseTakeCannotBeWrittenLeavesTheCha
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
 	s.Equal(pinned, s.pinOf(alice, "whoami").SchemaDigest)
 	s.Empty(s.takenEdits(alice))
-	s.Equal(1, strings.Count(logged.String(), "could not take the tool edits of a connector server"))
+	s.Equal(1, strings.Count(logged.String(), takeFailed))
 }
 
 // TestATakeLeavesOutAGrantedToolTheProviderNoLongerLists: gone is granted by name and pinned, and the
@@ -305,7 +314,7 @@ func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadForTheTakeLeave
 	s.T().Cleanup(d.Close)
 	s.Equal([]string{"crm__secret"}, names(tools))
 	s.Empty(s.takenEdits(alice))
-	s.Equal(1, strings.Count(logged.String(), "could not take the tool edits of a connector server"))
+	s.Equal(1, strings.Count(logged.String(), takeFailed))
 }
 
 // TestASessionWhosePinsCannotBeReadAfterTwoLostTakesLeavesTheChangedToolOut: the read after the second
@@ -327,7 +336,7 @@ func (s *AttachConnectorsSuite) TestASessionWhosePinsCannotBeReadAfterTwoLostTak
 	s.Equal([]string{"crm__secret"}, names(tools))
 	s.Equal(digestOf(2), s.pinOf(alice, "whoami").SchemaDigest)
 	s.Empty(s.takenEdits(alice))
-	s.Equal(1, strings.Count(logged.String(), "could not take the tool edits of a connector server"))
+	s.Equal(1, strings.Count(logged.String(), takeFailed))
 }
 
 // TestASessionThatLosesToAValidatesTakeUsesThePinItMoved: a validate takes whoami's edit after the
@@ -498,7 +507,7 @@ func digestOf(n int) string {
 	return strings.Repeat(string(rune('a'+n)), 64)
 }
 
-// attachOK opens spec's connectors, which must open.
+// attachOK opens spec's connectors and fails the test if they do not open.
 func (s *AttachConnectorsSuite) attachOK(spec Spec) {
 	_, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
