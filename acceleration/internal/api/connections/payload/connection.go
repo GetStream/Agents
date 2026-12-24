@@ -34,7 +34,7 @@ type Connection struct {
 	UsedBy                 []ConnectionUse            `json:"used_by" readOnly:"true" doc:"The bindings of agent configs that use this connection as their fixed connection. A binding that uses the connection of the session caller is not in the list."`
 	Client                 *ConnectionClient          `json:"client,omitempty" readOnly:"true" doc:"The OAuth client that the grant of the connection was issued to. It is absent if the auth scheme uses no OAuth client, before the first consent, and for old connections."`
 	LastValidation         *ConnectionLastValidation  `json:"last_validation,omitempty" readOnly:"true" doc:"The result of the last validation of the current credentials (validateConnection). For a connection that is not connected, it can describe the last consent that the provider refused, with the code connector_consent_refused. It is absent before the first validation and after the router stores new credentials."`
-	TakeToolEdits          bool                       `json:"take_tool_edits" readOnly:"true" doc:"If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A validate takes a tool even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. A server that someone else controls, or that is hacked, can then give your agents new instructions or parameters. A tool marked read-only (read_only, read_only_tools) is used after an edit too, which matters when the agent also has a sensitive connector. Each change is in the connector audit as tool_edit_taken."`
+	TakeToolEdits          bool                       `json:"take_tool_edits" required:"false" readOnly:"true" doc:"If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A validate takes a changed tool that the connection pinned even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. A server that someone else controls, or that is hacked, can then give your agents new instructions or parameters. A tool marked read-only (read_only, read_only_tools) is used after an edit too, which matters when the agent also has a sensitive connector. Each change is in the connector audit as tool_edit_taken."`
 }
 
 // ConnectionLastValidation is what a connection's last validate found
@@ -161,7 +161,7 @@ func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
 			"With needs_reapproval, the provider changed the schema of a pinned tool, and sessions do not use the tool "+
 			"until you approve it again: changed_tools has the tools. "+
 			"A tool of a built-in connector that Stream approved at its new schema is not one of them. "+
-			"A tool of a connection whose take_tool_edits is true is not one of them either. "+
+			"A tool of a connection whose take_tool_edits is true is not one of them either, unless another request moves its pin twice while the validate takes it. "+
 			"With failed, the router could not list the tools, or the provider refused a consent "+
 			"(code connector_consent_refused): error has the reason.",
 		ValidationConnected, ValidationPending, ValidationNeedsReauthorization, ValidationNeedsScopes,
@@ -179,7 +179,7 @@ type SetConnectionTakeToolEditsOutput struct {
 
 // ConnectionTakeToolEditsRequest turns on or off the tool edits that a connection takes without an approval.
 type ConnectionTakeToolEditsRequest struct {
-	TakeToolEdits bool `json:"take_tool_edits" doc:"If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A validate takes a tool even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. Turn it on only for a server that you control: a server that someone else controls, or that is hacked, can then give your agents new instructions or parameters."`
+	TakeToolEdits bool `json:"take_tool_edits" doc:"If true, a validate or a new session uses a changed tool or changed instructions of the custom connector at the version listed now, and nobody approves the change. A validate takes a changed tool that the connection pinned even if an agent config sets its schema_digest, but a session does not use that tool until you save the config with the new digest. Turn it on only for a server that you control: a server that someone else controls, or that is hacked, can then give your agents new instructions or parameters."`
 }
 
 func (*ConnectionTakeToolEditsRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {

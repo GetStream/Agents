@@ -69,7 +69,7 @@ func (s *ToolChangeSchemasSuite) TestTheValidateSaysWhichEditsItTakes() {
 
 	s.Contains(description, "If the connection is of a custom connector and its take_tool_edits is true, the validate pins the changed "+
 		"tools and instructions at the version listed now.")
-	s.Contains(description, "A validate takes a changed tool even when an agent config sets its schema_digest. "+
+	s.Contains(description, "A validate takes a changed tool that the connection pinned even when an agent config sets its schema_digest. "+
 		"A session does not use a tool whose schema_digest an agent config sets until the config is saved with the new digest.")
 }
 
@@ -90,7 +90,7 @@ func (s *ToolChangeSchemasSuite) TestTheTextsAboutAConfigDigestSayWhatAValidateA
 		} `yaml:"components"`
 	}
 	s.Require().NoError(yaml.Unmarshal(rendered, &spec))
-	const clause = "A validate takes a tool even if an agent config sets its schema_digest, " +
+	const clause = "A validate takes a changed tool that the connection pinned even if an agent config sets its schema_digest, " +
 		"but a session does not use that tool until you save the config with the new digest."
 
 	s.Contains(spec.Components.Schemas["Connection"].Properties["take_tool_edits"].Description, clause)
@@ -99,4 +99,45 @@ func (s *ToolChangeSchemasSuite) TestTheTextsAboutAConfigDigestSayWhatAValidateA
 	s.Contains(spec.Paths["/v1/agents/connections/{id}/tools/approve"]["post"].Description,
 		"Neither Stream's approval nor take_tool_edits makes a session use a tool whose schema_digest an agent config grants.")
 	s.NotContains(string(rendered), "is not taken")
+}
+
+// The router always sends take_tool_edits, but an older router does not: a client generated from
+// the spec must read a missing field as false, so the field is not in the required list.
+func (s *ToolChangeSchemasSuite) TestTheTakeToolEditsOfAConnectionIsNotRequired() {
+	rendered, err := Spec()
+	s.Require().NoError(err)
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Required   []string                  `yaml:"required"`
+				Properties map[string]map[string]any `yaml:"properties"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	s.Require().NoError(yaml.Unmarshal(rendered, &spec))
+
+	connection := spec.Components.Schemas["Connection"]
+
+	s.Contains(connection.Properties, "take_tool_edits")
+	s.NotContains(connection.Required, "take_tool_edits")
+	s.Contains(connection.Required, "id", "the other fields of a connection stay required")
+	s.Contains(spec.Components.Schemas["ConnectionTakeToolEditsRequest"].Required, "take_tool_edits")
+}
+
+// A take that another request moves twice leaves the tool changed, so the status says so.
+func (s *ToolChangeSchemasSuite) TestTheValidationStatusSaysATakeThatLosesTwiceNeedsReapproval() {
+	rendered, err := Spec()
+	s.Require().NoError(err)
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Description string `yaml:"description"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	s.Require().NoError(yaml.Unmarshal(rendered, &spec))
+
+	s.Contains(spec.Components.Schemas["ConnectionValidationStatus"].Description,
+		"A tool of a connection whose take_tool_edits is true is not one of them either, "+
+			"unless another request moves its pin twice while the validate takes it.")
 }
