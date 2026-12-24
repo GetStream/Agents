@@ -4,6 +4,7 @@ package egress_test
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -498,7 +499,7 @@ func (s *ProxySuite) TestARequestWhoseRunEndsWhileItsTokenIsResolvedReachesNoHos
 	grant.Reads = []core.SandboxRead{{Host: "github.test", Method: http.MethodPost, Path: "/*/*/git-upload-pack"}}
 	record := egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{grant}}
 	s.mu.Lock()
-	s.resolving = func() { s.NoError(s.store.Delete(s.ctx, s.credential)) }
+	s.resolving = func(context.Context) { s.NoError(s.store.Delete(s.ctx, s.credential)) }
 	s.mu.Unlock()
 	for _, request := range []*http.Request{
 		s.request(http.MethodGet, "https://api.github.test/echo", "Bearer "+s.placeholder, ""),
@@ -521,7 +522,7 @@ func (s *ProxySuite) TestARequestWhoseRunEndsWhileItsTokenIsResolvedReachesNoHos
 func (s *ProxySuite) TestARequestWhoseRunGoesOnWhileItsTokenIsResolvedGetsTheToken() {
 	var resolved atomic.Int32
 	s.mu.Lock()
-	s.resolving = func() { resolved.Add(1) }
+	s.resolving = func(context.Context) { resolved.Add(1) }
 	s.mu.Unlock()
 
 	response, _ := s.get("Bearer " + s.placeholder)
@@ -558,7 +559,7 @@ func (s *ProxySuite) TestAStreamedBodyWhoseGrantsCannotBeReadAtItsEndIsNotSentWh
 func (s *ProxySuite) TestASQLRequestWhoseRunEndsWhileItsTokenIsResolvedSendsNoDryRun() {
 	fake, _, requests := s.readsWithABody()
 	s.mu.Lock()
-	s.resolving = func() { s.NoError(s.store.Delete(s.ctx, s.credential)) }
+	s.resolving = func(context.Context) { s.NoError(s.store.Delete(s.ctx, s.credential)) }
 	s.mu.Unlock()
 
 	response, answer := s.sendWithAGap(requests[1], func() {})
@@ -578,7 +579,7 @@ func (s *ProxySuite) TestARecordRewrittenWhileTheTokenIsResolvedDecidesIt() {
 		rewritten := s.grant(s.placeholder, "api.github.test")
 		change(&rewritten)
 		s.mu.Lock()
-		s.resolving = func() {
+		s.resolving = func(context.Context) {
 			s.NoError(s.store.Put(s.ctx, s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID,
 				Grants: []egress.Grant{rewritten}}, time.Minute))
 		}
@@ -635,5 +636,54 @@ func (s *ProxySuite) TestARecordRewrittenDuringTheDryRunDecidesTheQuery() {
 		s.Equal(http.StatusForbidden, response.StatusCode, name)
 		s.Equal(grantEnded+"\n", answer, name)
 		s.Empty(ran, name)
+	}
+}
+
+// TestASandboxThatHangsUpWhileItsTokenIsResolvedReachesNoHost: a sandbox that hangs up while the connection gives the
+// token cancels its request. The proxy skips the read after the token, the request reaches no host, and no store error
+// is logged.
+func (s *ProxySuite) TestASandboxThatHangsUpWhileItsTokenIsResolvedReachesNoHost() {
+	proxy := s.newProxy(s.store)
+	s.proxy = httptest.NewServer(proxy)
+	s.T().Cleanup(s.proxy.Close)
+	conn := s.tunnelFor(s.credential, "api.github.test", &tls.Config{})
+	cancelled := make(chan bool, 1)
+	s.mu.Lock()
+	s.resolving = func(ctx context.Context) {
+		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			cancelled <- true
+		case <-time.After(5 * time.Second):
+			cancelled <- false
+		}
+	}
+	s.mu.Unlock()
+	_, err := fmt.Fprintf(conn, "GET /echo HTTP/1.1\r\nHost: api.github.test\r\nAuthorization: Bearer %s\r\n\r\n", s.placeholder)
+	s.Require().NoError(err)
+
+	s.Require().True(<-cancelled, "the request was cancelled while its token was resolved")
+
+	s.Eventually(func() bool { return proxy.OpenTunnels() == 0 }, 5*time.Second, time.Millisecond, "the request is done")
+	s.Empty(s.granted.requests())
+	s.NotContains(s.logs.String(), logGrantsUnread)
+}
+
+// TestAStreamedBodyWhoseGrantIsRewrittenFirstIsNotSentWhole: the read before a streamed body's last bytes checks the
+// grant as the read after the token does, so a record rewritten meanwhile to another grant ends the request first.
+func (s *ProxySuite) TestAStreamedBodyWhoseGrantIsRewrittenFirstIsNotSentWhole() {
+	c := streamedRequests[0]
+	for name, change := range rewrites() {
+		host := &wholeRequests{arrived: make(chan struct{}, 1)}
+		record, authorization := s.streamedReads(c, host)
+		rewritten := record
+		rewritten.Grants = []egress.Grant{record.Grants[0]}
+		change(&rewritten.Grants[0])
+
+		response, answer := s.stream(c, host, authorization, func() { s.put(s.credential, rewritten) })
+
+		s.Equal(http.StatusForbidden, response.StatusCode, name)
+		s.Equal(grantEnded+"\n", answer, name)
+		s.Zero(len(host.requests()), "%s: requests the host got whole", name)
 	}
 }

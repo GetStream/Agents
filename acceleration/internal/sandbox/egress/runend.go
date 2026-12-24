@@ -28,8 +28,9 @@ type endGate struct {
 	failed  error
 }
 
-// gateEnd puts an endGate in place of r's body, a body that streams to host in t's tunnel, and returns it.
-func (p *Proxy) gateEnd(r *http.Request, t tunnel, host string) *endGate {
+// gateEnd puts an endGate in place of r's body, a body that streams to host in t's tunnel, and returns it. grant is the
+// grant whose token the request carries, nil for none: the record read at the end must still place it (Record.places).
+func (p *Proxy) gateEnd(r *http.Request, t tunnel, host string, grant *Grant) *endGate {
 	gate := &endGate{ReadCloser: r.Body, left: r.ContentLength, check: func() error {
 		// A cancelled request fails the forward on its own; the store would fail on its context too.
 		if err := r.Context().Err(); err != nil {
@@ -39,7 +40,7 @@ func (p *Proxy) gateEnd(r *http.Request, t tunnel, host string) *endGate {
 		if err != nil {
 			return storeError{err: err}
 		}
-		if !record.granted(host) {
+		if !record.granted(host) || !record.places(host, r.Header.Get("Authorization"), grant) {
 			return errEndedFirst
 		}
 		return nil
@@ -49,12 +50,13 @@ func (p *Proxy) gateEnd(r *http.Request, t tunnel, host string) *endGate {
 }
 
 func (g *endGate) Read(p []byte) (int, error) {
-	if g.checked {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		if g.failed != nil {
-			return 0, g.failed
-		}
+	g.mu.Lock()
+	checked, failed := g.checked, g.failed
+	g.mu.Unlock()
+	if failed != nil {
+		return 0, failed
+	}
+	if checked {
 		return g.ReadCloser.Read(p)
 	}
 	n, err := g.ReadCloser.Read(p)
@@ -64,10 +66,10 @@ func (g *endGate) Read(p []byte) (int, error) {
 	if err != io.EOF && g.left != 0 {
 		return n, err
 	}
-	failed := g.check()
+	failed = g.check()
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.checked, g.failed = true, failed
+	g.mu.Unlock()
 	if failed != nil {
 		return 0, failed
 	}
