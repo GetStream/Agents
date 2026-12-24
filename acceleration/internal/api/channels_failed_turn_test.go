@@ -83,9 +83,10 @@ func (s *ChannelsSuite) TestAFailedTurnDeliveredAgainSendsNoSecondNotice() {
 	s.Equal([]string{conversation.FailedTurnNotice}, s.meta.to(writer))
 }
 
-// Nor does a turn the prompt injection screen refused send one when delivered again. The
-// duplicate guard is not what holds this one: the redelivery reads back the screen's failure,
-// which owes no notice either way.
+// Nor does a turn the prompt injection screen refused send one when delivered again. Here the
+// router still holds the conversation and reads back the screen's failure, which owes no notice
+// either way; a conversation reopened from Stream keeps only a money refusal, and there only the
+// guard on a duplicate receipt keeps a second notice from going out.
 func (s *ChannelsSuite) TestARefusedTurnDeliveredAgainSendsNoNotice() {
 	number := s.number()
 	line := s.connect(number)
