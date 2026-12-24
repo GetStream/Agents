@@ -186,8 +186,8 @@ func (a *Agent) asksApproval() bool {
 	return false
 }
 
-// offersConfirm reports whether the model is offered confirm_tool_call: a tool on offer
-// asks, and no tool of the caller's, offered or deferred, has the name.
+// offersConfirm reports whether the model is offered confirm_tool_call: a tool of the
+// caller's, offered or deferred, asks, and none of them has the name.
 func (a *Agent) offersConfirm() bool {
 	if a.options.ToolRunner == nil || !a.asksApproval() {
 		return false
