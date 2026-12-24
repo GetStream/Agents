@@ -58,10 +58,24 @@ func (s *InboundSuite) TestABridgeWithoutChatBridgeSetsNoTimerWritesNoNoticeAndQ
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(bridge.Close)
+	// Registered, so a window timer the written message set would be counted as pending.
+	bridgetasks.Register(runner.Registry(), bridgetasks.Deps{Windows: bridge})
 	bridge.Start(s.ctx, nil)
 	s.Require().Eventually(func() bool { return s.row(thread, "m-1").State == store.ChannelInboundDone }, 5*time.Second, 10*time.Millisecond)
 	linked, err := s.store.ChannelThreads.Get(s.ctx, thread.ChannelID)
 	s.Require().NoError(err)
+	// The thread's own person opted out, so an opt-out notice that ran would be written.
+	source := episodeSources[linked.ConnectorID]
+	s.Require().NoError(s.store.OptOuts.Insert(s.ctx, &store.OptOut{CustomerID: linked.CustomerID,
+		Recipient: source.recipientOf(linked.ThreadKey), Channel: source.optOuts, Source: "keyword"}))
+	// Idle past the prune's 90 days, so a thread prune that ran would delete the thread.
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE channel_threads SET last_inbound_at = now() - interval '100 days' WHERE channel_id = ?", linked.ChannelID)
+	s.Require().NoError(err)
+	bridge.Close() // the worker's goroutine is the only other caller of prune
+	bridge.pruned = time.Time{}
+	bridge.prune(s.ctx)
+	_, err = s.store.ChannelThreads.Get(s.ctx, linked.ChannelID)
+	s.Require().NoError(err, "the idle thread is not pruned")
 
 	bridge.announceRefusal(s.ctx, linked, ErrOutsideWindow)
 	bridge.announceOptOuts(s.ctx, linked)
