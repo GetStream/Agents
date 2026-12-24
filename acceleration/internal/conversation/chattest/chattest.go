@@ -1103,6 +1103,20 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		result["users"] = written
+	case r.Method == http.MethodDelete && len(parts) >= 3 && parts[len(parts)-3] == "channels":
+		// A delete takes the channel and its messages away, and Chat answers one it does not have
+		// with its code 16. The path is .../channels/<type>/<id>.
+		cid := parts[len(parts)-2] + ":" + parts[len(parts)-1]
+		if _, exists := db.channels[cid]; !exists {
+			gone(w, "channel "+cid)
+			return
+		}
+		delete(db.channels, cid)
+		for mid, message := range db.messages {
+			if written, _ := message["cid"].(string); written == cid {
+				delete(db.messages, mid)
+			}
+		}
 	case r.Method == http.MethodPatch && len(parts) >= 3 && parts[len(parts)-3] == "channels":
 		// A partial update sets the fields it names on the channel. The path is
 		// .../channels/<type>/<id>.

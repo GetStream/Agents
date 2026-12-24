@@ -594,8 +594,8 @@ func (s *CallsSuite) TestACallWithoutASessionRowReadsItsAgentChannel() {
 }
 
 func (s *CallsSuite) TestACallWhoseSessionRowIsGoneReadsItsSessionsChannel() {
-	// A deleted session leaves its conversation in Chat and its call row behind. A new
-	// conversation is named after its session, whose id a call from before calls had ids of
+	// A deleted session leaves its call row behind, and its conversation in Chat when another
+	// session or a channel line used it too. A new conversation is named after its session, whose id a call from before calls had ids of
 	// their own still has, so that is where the call wrote.
 	call := s.started(store.Call{})
 	s.inChannel(call.ID, s.customerID(), call.StartedAt.Add(time.Minute), "said on the deleted session")

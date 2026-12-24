@@ -200,6 +200,19 @@ func (r *ContactMapEntries) Upsert(ctx context.Context, entry *ContactMapEntry) 
 	return nil
 }
 
+// CarriesOn reports whether a channel line's sender carries on in the customer's conversation:
+// the next message they send opens it again.
+func (r *ContactMapEntries) CarriesOn(ctx context.Context, customerID, conversationID string) (bool, error) {
+	carried, err := r.store.global.NewSelect().Model((*ContactMapEntry)(nil)).
+		Where("customer_id = ?", customerID).
+		Where("conversation_id = ?", conversationID).
+		Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: contact carries on in a conversation: %w", err))
+	}
+	return carried, nil
+}
+
 // GetByThread is the contact map row of the person a thread channel's episodes are with,
 // for one agent of a customer: the one who started the thread, since Episodes.Open keeps the
 // first message's episode for the later ones. The newest episode of the thread decides. A

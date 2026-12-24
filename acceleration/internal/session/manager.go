@@ -2600,8 +2600,12 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 			return err
 		}
 	}
+	row, err := m.storedRow(ctx, owner.CustomerID, id)
+	if err != nil {
+		return err
+	}
 	// The memories go before the row, so a store that fails keeps the session to delete again.
-	if m.options.Memory != nil && m.mayRemember(ctx, owner.CustomerID, id) {
+	if m.options.Memory != nil && mayRemember(row) {
 		// Why: a deletion forwarded to the node running the session is given 30 s by the node
 		// it reached first (forwardTimeout in internal/api), and closing the session can take
 		// most of it. The store waits for what it is still extracting only within what is left;
@@ -2616,6 +2620,12 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	if m.options.Store == nil {
 		return nil
 	}
+	// The transcript goes before the row too, since once the row is gone nothing names the channel.
+	if row != nil {
+		if err := m.deleteTranscript(ctx, *row, started.Add(deleteWithin)); err != nil {
+			return err
+		}
+	}
 	// A deleted conversation takes its tasks with it: there is nowhere left for a follow-up to
 	// land. They go before the row too, so a failure keeps the session to delete again.
 	if err := m.options.Store.ScheduledTasks.DeleteForSession(ctx, owner.CustomerID, id); err != nil {
@@ -2628,20 +2638,93 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 // the 30 s a forwarded deletion is given, keeping the rest for deleting its tasks and its row.
 const deleteWithin = 25 * time.Second
 
+// storedRow is the session's row, nil without a store and for a session that has none, such as
+// an incognito one.
+func (m *Manager) storedRow(ctx context.Context, customerID, id string) (*store.AgentSession, error) {
+	if m.options.Store == nil {
+		return nil, nil
+	}
+	row, err := m.options.Store.Sessions.Get(ctx, customerID, id)
+	if errors.Is(err, store.ErrNoSession) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
 // mayRemember is whether a session could have taught the memory store anything. Only a row
 // saying it was opened without a memory user id says no: asking the store to forget is a
 // retrieval its quota counts, and a session with nothing there need not depend on the store
-// answering. A row from before rows said, no row (an incognito session keeps none), or a row
-// that could not be read are forgotten as before, since skipping would leave memories behind.
-func (m *Manager) mayRemember(ctx context.Context, customerID, id string) bool {
-	if m.options.Store == nil {
-		return true
+// answering. A row from before rows said, or no row (an incognito session keeps none), are
+// forgotten as before, since skipping would leave memories behind.
+func mayRemember(row *store.AgentSession) bool {
+	return row == nil || row.Remembers == nil || *row.Remembers
+}
+
+// ownTranscript is the cid of the channel the session's transcript is in when the router made
+// that channel for this session alone, and empty otherwise.
+//
+// The router makes a new conversation on agent:<session id> (Create), so a conversation of any
+// other name is one the caller named or another session made: a dispatched or thread channel,
+// an omni-channel, another session's conversation, or the agent id's channel a call's transcript
+// is written into, which every call of that agent shares. A conversation of this name is still
+// shared once another session carried it on, once a fork of the session may read it again, or
+// once a channel line's sender is to carry it on with their next message
+// (store.ContactMapEntries.CarriesOn).
+func (m *Manager) ownTranscript(ctx context.Context, row store.AgentSession) (string, error) {
+	cid := streamapp.AgentChannelType + ":" + row.ID
+	if row.ConversationID != cid {
+		return "", nil
 	}
-	row, err := m.options.Store.Sessions.Get(ctx, customerID, id)
+	shared, err := m.options.Store.Sessions.UsedByAnother(ctx, row.CustomerID, cid, row.ID)
+	if err != nil || shared {
+		return "", err
+	}
+	carried, err := m.options.Store.ContactMapEntries.CarriesOn(ctx, row.CustomerID, cid)
+	if err != nil || carried {
+		return "", err
+	}
+	return cid, nil
+}
+
+// deleteTranscript deletes the Stream Chat channel the router made for the session's
+// conversation alone (ownTranscript). It is hard deleted, as the router hard deletes the
+// messages it takes back (chatlog), since a deleted session keeps nothing of what was said. A
+// channel that is already gone is deleted. Chat is given until within, the same bound the
+// memory store is given.
+func (m *Manager) deleteTranscript(ctx context.Context, row store.AgentSession, within time.Time) error {
+	if m.options.Stream == nil {
+		return nil
+	}
+	cid, err := m.ownTranscript(ctx, row)
+	if err != nil || cid == "" {
+		return err
+	}
+	// A delete takes data away, so it is done with the client that reads work back, which reaches
+	// a conversation kept in the router's shared app after its customer may no longer write there.
+	bound, err := m.options.Stream.ForAppReading(ctx, row.CustomerID, row.StreamAppPK)
+	if errors.Is(err, streamapp.ErrNoIdentity) || errors.Is(err, streamapp.ErrStreamAppMoved) ||
+		errors.Is(err, streamapp.ErrStreamAppDisconnected) {
+		// Why: the app the conversation is in is one the router can no longer act in, so asking
+		// again later would refuse the delete of the session for good.
+		m.logger.WarnContext(ctx, "could not delete the transcript of a deleted session, since its Stream app is out of reach",
+			"app_id", row.CustomerID, "session", row.ID, "error", err)
+		return nil
+	}
 	if err != nil {
-		return true
+		return err
 	}
-	return row.Remembers == nil || *row.Remembers
+	chatCtx, cancel := context.WithDeadline(ctx, within)
+	defer cancel()
+	hard := true
+	channelType, channel, _ := strings.Cut(cid, ":")
+	_, err = bound.Client.Chat().DeleteChannel(chatCtx, channelType, channel, &getstream.DeleteChannelRequest{HardDelete: &hard})
+	if refused, ok := errors.AsType[*getstream.StreamError](err); ok && (refused.Code == chatDoesNotExist || refused.StatusCode == http.StatusNotFound) {
+		return nil
+	}
+	return transcriptFailed(ctx, err)
 }
 
 // TruncateMemories deletes everything remembered about one of the customer's users, from
@@ -3376,6 +3459,26 @@ var ErrMemoryRegion = errors.New(`memory is available only in the region "us"`)
 // ErrMemoryFailed is a memory store that failed to do what it was asked, such as a vendor
 // answering 429. Asking again later may succeed.
 var ErrMemoryFailed = errors.New("session: the memory store failed")
+
+// chatDoesNotExist is the code Stream Chat answers a request about a channel it does not have
+// with, so a delete sent again after one that went through is not a failure.
+const chatDoesNotExist = 16
+
+// ErrTranscriptFailed is Stream Chat failing to delete a session's transcript. Asking again
+// later may succeed.
+var ErrTranscriptFailed = errors.New("session: Stream Chat failed to delete the transcript")
+
+// transcriptFailed is err from deleting a transcript, marked as Stream Chat's failure. Nil is
+// nil. A caller who hung up is not Chat failing, so err stays as it is once ctx is done.
+func transcriptFailed(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return err
+	}
+	return stack.Wrap(fmt.Errorf("%w: %w", ErrTranscriptFailed, err))
+}
 
 // memoryFailed is err from the memory store, marked as the store's failure. Nil is nil.
 // A caller who hung up is not the store failing, so err stays as it is once ctx is done.

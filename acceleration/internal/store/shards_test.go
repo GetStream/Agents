@@ -238,3 +238,40 @@ func (s *ShardedStoreSuite) TestAnExportCarriesThisShardsRowsAlone() {
 	s.EqualValues(1, hours[0]["request_count"])
 	s.EqualValues(100, hours[0]["latency_p50_ms"])
 }
+
+// Defect: whether another session uses a conversation read from this shard alone, so a deleted
+// session takes a channel another shard's session holds or forked from; or the session's own
+// rows, another customer's or another conversation's counted in.
+func (s *ShardedStoreSuite) TestAConversationAnotherShardsSessionUsesIsUsedByAnother() {
+	opened := func(into *Store, id, customer, conversation, forkedFrom string) {
+		s.Require().NoError(into.Sessions.Upsert(s.ctx, &AgentSession{
+			ID: id, CustomerID: customer, ConversationID: conversation, ForkedFrom: forkedFrom, CreatedAt: s.base,
+		}))
+	}
+	opened(s.store, "a", "acme", "agent:a", "")
+	opened(s.other, "other-conversation", "acme", "agent:b", "")
+	opened(s.other, "other-customer", "globex", "agent:a", "a")
+	s.Require().NoError(s.store.ShipIndex(s.ctx, s.base))
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+
+	used, err := s.store.Sessions.UsedByAnother(s.ctx, "acme", "agent:a", "a")
+	s.Require().NoError(err)
+	s.False(used, "used by itself and by sessions of other conversations or customers alone")
+
+	opened(s.other, "carried-on", "acme", "agent:a", "")
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+	used, err = s.store.Sessions.UsedByAnother(s.ctx, "acme", "agent:a", "a")
+	s.Require().NoError(err)
+	s.True(used, "carried on in the other shard")
+}
+
+func (s *ShardedStoreSuite) TestAForkInAnotherShardUsesItsParentsConversation() {
+	s.Require().NoError(s.store.Sessions.Upsert(s.ctx, &AgentSession{ID: "a", CustomerID: "acme", ConversationID: "agent:a", CreatedAt: s.base}))
+	s.Require().NoError(s.other.Sessions.Upsert(s.ctx, &AgentSession{ID: "fork", CustomerID: "acme", ConversationID: "agent:fork", ForkedFrom: "a", CreatedAt: s.base}))
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
+
+	used, err := s.store.Sessions.UsedByAnother(s.ctx, "acme", "agent:a", "a")
+
+	s.Require().NoError(err)
+	s.True(used)
+}

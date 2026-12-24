@@ -631,9 +631,10 @@ const transcriptSlack = 2 * time.Second
 // transcriptReads is where a call's transcript may have been written, most likely first. A
 // call bound to a conversation wrote into that conversation's channel, beside what was
 // typed before and after it, so only the call's own window is read. A call whose session
-// row is gone, as a deleted session's is while its conversation stays in Stream Chat, wrote
-// into the channel a new conversation is named after its session (session.Manager.Create),
-// which a call from before calls had ids of their own is named after too; failing that it
+// row is gone, as a deleted session's is, wrote into the channel a new conversation is named
+// after its session (session.Manager.Create), which is still there only when another session
+// or a channel line used the conversation too (session.Manager.Delete), and which a call from
+// before calls had ids of their own is named after too; failing that it
 // read its agent's channel, as a call from before there were session rows still does. A
 // call that just ended is read once the session's writer has caught up.
 func (s *Server) transcriptReads(ctx context.Context, customerID string, call store.Call) []chatlog.Read {

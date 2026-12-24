@@ -707,6 +707,31 @@ func (r *Sessions) CallerKinds(ctx context.Context, customerID, conversationID, 
 	return kinds, nil
 }
 
+// UsedByAnother reports whether a session of the customer's other than id holds the
+// conversation, or is a fork of id, whose reopen reads the conversation it was forked from, in
+// this shard or, by the shared index, in another.
+func (r *Sessions) UsedByAnother(ctx context.Context, customerID, conversationID, id string) (bool, error) {
+	other := func(query *bun.SelectQuery) *bun.SelectQuery {
+		return query.Where("customer_id = ?", customerID).WhereGroup(" AND ", func(query *bun.SelectQuery) *bun.SelectQuery {
+			return query.Where("conversation_id = ? AND id <> ?", conversationID, id).WhereOr("forked_from = ?", id)
+		})
+	}
+	used, err := other(r.store.shard.NewSelect().Model((*AgentSession)(nil))).Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: conversation used by another session: %w", err))
+	}
+	if used || !r.store.Indexed() {
+		return used, nil
+	}
+	used, err = other(r.store.global.NewSelect().TableExpr("session_index")).
+		Where("shard <> ?", r.store.ShardName()).
+		Exists(ctx)
+	if err != nil {
+		return false, stack.Wrap(fmt.Errorf("store: conversation used by another session: %w", err))
+	}
+	return used, nil
+}
+
 // HeldAsGuest reports whether a guest whose token said the role held a session under a customer's
 // user id, on this shard or in the shared index of the others. Such a user's next token says the
 // role though other sessions they held may say none: before a refreshed guest token kept the
