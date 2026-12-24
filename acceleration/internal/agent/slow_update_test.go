@@ -171,6 +171,30 @@ func (s *AgentSuite) TestALineThatArrivesAfterItsRequestWasCancelledIsNotSaid() 
 	})
 }
 
+func (s *AgentSuite) TestAFinishThatRunsOutOfTimeCancelsTheUpdateAndTheCallerHearsTheNext() {
+	s.onFakeClock(func() {
+		s.waitsForASlowUpdate(time.Minute, 4*time.Second)
+		finishing, cancel := context.WithTimeout(s.ctx, time.Second)
+		defer cancel()
+
+		s.ErrorIs(s.agent.Finish(finishing), context.DeadlineExceeded)
+
+		time.Sleep(6 * time.Second)
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+	})
+}
+
+func (s *AgentSuite) TestAFinishThatIsCutCancelsTheUpdateAndTheCallerHearsTheNext() {
+	s.onFakeClock(func() {
+		s.waitsForASlowUpdate(time.Minute, 4*time.Second)
+
+		s.NoError(s.agent.finishUnless(s.ctx, func() bool { return true }))
+
+		time.Sleep(6 * time.Second)
+		s.Equal([]string{willLook, "Looking further."}, s.heard())
+	})
+}
+
 func (s *AgentSuite) TestAnUpdateTheAgentIsAboutToSayKeepsItBusy() {
 	s.onFakeClock(func() {
 		s.logs = &logLines{}

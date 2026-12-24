@@ -123,6 +123,13 @@ func (a *Agent) dropUpdateLocked() {
 	}
 }
 
+// dropUpdate is dropUpdateLocked for a caller that does not hold Agent.mu.
+func (a *Agent) dropUpdate() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.dropUpdateLocked()
+}
+
 // hurryUpdateLocked drops an update line that is not said composeTimeout after it was asked for. It is called when
 // the work changes, since the caller must not hear old news about it. Agent.mu must be held.
 func (a *Agent) hurryUpdateLocked() {

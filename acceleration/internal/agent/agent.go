@@ -1721,6 +1721,8 @@ func (a *Agent) Finish(ctx context.Context) error {
 func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
+	// No update is said after Finish returns, also when it returns before the agent is quiet.
+	defer a.dropUpdate()
 
 	counter, counted := a.options.Edge.(PlayoutCounter)
 	const sampleInterval = playoutWaitCeiling / 4
@@ -1735,9 +1737,7 @@ func (a *Agent) finishUnless(ctx context.Context, cut func() bool) error {
 		if !busy {
 			// Finish does not wait for an update the model is still writing. The voice can get the line just before
 			// the cancel, so Finish checks Busy again.
-			a.mu.Lock()
-			a.dropUpdateLocked()
-			a.mu.Unlock()
+			a.dropUpdate()
 			busy = a.Busy()
 		}
 		if !busy {
