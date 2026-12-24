@@ -757,9 +757,9 @@ func (s *StoreSuite) TestARecordWithNeitherAClientIDNorASigningSecretIsRefused()
 	s.ErrorIs(err, ErrNoConnectorOAuthClient, "nothing was stored")
 }
 
-// The CHECK holds what the store checks for a writer that skips it, such as a later
-// migration's backfill.
-func (s *StoreSuite) TestTheTableRefusesARowWithNeitherAClientIDNorASigningSecret() {
+// The CHECK refuses a row that has nothing to find or sign it by, for a writer that skips the
+// store, such as a later migration's backfill.
+func (s *StoreSuite) TestTheTableRefusesARowWithNoClientIDSigningSecretOrProviderApp() {
 	_, err := s.store.GlobalDB().ExecContext(s.ctx, `INSERT INTO connector_oauth_clients
     (customer_id, connector_id, registration, client_id, provider_app_id) VALUES (?, 'acme_line', 'customer', '', '')`,
 		"acme-"+newID())
