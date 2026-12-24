@@ -119,6 +119,14 @@ func TestModelsThatFailedDifferentlyAreUnavailable(t *testing.T) {
 	require.Equal(t, ReasonQuota, FailureReason(spent))
 }
 
+// A priority list whose first model was never answered and whose second was refused with a
+// status was refused.
+func TestARefusalLaterInAPriorityListIsARefusal(t *testing.T) {
+	unanswered := &CallFailure{Err: errors.New("dial tcp: connection refused")}
+	require.False(t, Refused(unanswered))
+	require.True(t, Refused(errors.Join(unanswered, onDeployment(http.StatusServiceUnavailable, "", "busy"))))
+}
+
 func TestOnCustomerAccountNeedsEveryRequestOnTheirAccount(t *testing.T) {
 	require.True(t, OnCustomerAccount(onCustomer(http.StatusPaymentRequired, "", "a")))
 	require.False(t, OnCustomerAccount(onDeployment(http.StatusPaymentRequired, "", "a")))

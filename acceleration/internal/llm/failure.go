@@ -175,6 +175,14 @@ func OnCustomerAccount(err error) bool {
 	return true
 }
 
+// Refused reports whether a provider answered any request in err with an HTTP status before its
+// stream began: every CallFailure in err's tree is read, not only the first.
+func Refused(err error) bool {
+	var calls []*CallFailure
+	gather(err, &calls)
+	return slices.ContainsFunc(calls, func(call *CallFailure) bool { return call.Status != 0 })
+}
+
 // gather adds every CallFailure in err's tree to calls.
 func gather(err error, calls *[]*CallFailure) {
 	if call, ok := err.(*CallFailure); ok {
