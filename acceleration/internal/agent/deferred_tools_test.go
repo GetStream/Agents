@@ -236,21 +236,24 @@ func (s *AgentSuite) TestACallersDeferredConfirmToolCallKeepsTheName() {
 	})
 }
 
-// A deferred group whose tools take none of the router's names leaves its tools offered.
-func (s *AgentSuite) TestADeferredToolOfAnotherNameLeavesTheRoutersRunCodeAndConfirm() {
+// A deferred group whose tools take none of the router's names leaves its run_code offered.
+func (s *AgentSuite) TestADeferredToolOfAnotherNameLeavesTheRoutersRunCode() {
 	s.defersRefunds()
 	s.box = &codeBox{result: sandbox.Result{Output: "42\n"}}
 	s.joinText()
 
-	tool, runs := s.agent.availableTools().Lookup(sandbox.ToolName)
+	_, runs := s.agent.availableTools().Lookup(sandbox.ToolName)
 	s.True(runs)
-	s.NotEqual("mine", tool.Description)
 	ran := s.runsTool(runCodeCall("run-1", "print(42)"), 1)
 	s.Require().NoError(ran.Err)
 	s.Contains(ran.Result, "42")
 	s.Equal(1, s.box.runs(), "the router ran the code")
 	s.Empty(s.runner.asked())
+}
 
+// A deferred group whose tools take none of the router's names leaves its confirm_tool_call
+// offered.
+func (s *AgentSuite) TestADeferredToolOfAnotherNameLeavesTheRoutersConfirmToolCall() {
 	s.defersRefunds()
 	s.approves()
 	s.join(true)

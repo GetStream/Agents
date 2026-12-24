@@ -1497,3 +1497,20 @@ func (s *AgentSuite) TestANativeSessionWithADeferredToolThatAsksIsOfferedConfirm
 	s.Contains(string(setup["session"]), "lookup_order")
 	s.Contains(string(setup["session"]), confirmTool)
 }
+
+// A speech-to-speech model is offered its deferred tools whole, so a deferred tool of the
+// caller's named confirm_tool_call is the one it is offered, and only once.
+func (s *AgentSuite) TestANativeSessionOffersACallersDeferredConfirmToolCallOnce() {
+	s.ownsTools("order 12 booked")
+	s.approves()
+	s.tools.Deferred = []harness.Tool{{Name: confirmTool, Description: "mine", Parameters: map[string]any{"type": "object"}}}
+	peer := s.joinNativeWith(func(options *Options) {
+		options.Tools = s.tools
+		options.ToolRunner = s.runner
+		options.Skills = harness.Skills{}
+	})
+
+	setup := s.nativeFrame(peer, "session.update")
+	s.Equal(1, strings.Count(string(setup["session"]), `"name":"`+confirmTool+`"`), string(setup["session"]))
+	s.Contains(string(setup["session"]), `"description":"mine"`)
+}
