@@ -291,6 +291,52 @@ func (s *AuthorizationsSuite) TestImportingCredentialsRevokesTheReplacedGrantAsT
 	s.Empty(s.logged.lines(revokeFailed, id))
 }
 
+// Saving credentials at a connector that lists no customer client revokes the replaced grant as the client the import
+// used too. The managed client that the import read is replaced after it, so the revoke uses the one it read.
+func (s *AuthorizationsSuite) TestImportingCredentialsAtAConnectorWithoutACustomerClientRevokesAsTheClientTheImportUsed() {
+	ctx := context.Background()
+	connector := s.revokingConnector("managed", s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	read := s.managedClient(connector, s.provider.ClientID, s.provider.ClientSecret)
+	replacement := s.managedClient(connector, putClientID, putClientSecret)
+	_, err := s.store.ConnectorOAuthClients.Upsert(ctx, &read)
+	s.Require().NoError(err)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	id := created.ID
+	access, refresh := s.issueOAuthPair()
+	status, body := s.putOAuthCredentials(id, s.get(id).Revision, access, refresh)
+	s.Require().Equal(http.StatusOK, status, string(body))
+	access, refresh = s.issueOAuthPair()
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	var replaced atomic.Pointer[error]
+	act := func() {
+		_, err := s.store.ConnectorOAuthClients.Upsert(ctx, &replacement)
+		replaced.Store(&err)
+	}
+	s.afterClientRead.Store(&act)
+	s.T().Cleanup(func() { s.afterClientRead.Store(nil) })
+
+	status, body = s.putOAuthCredentials(id, s.get(id).Revision, access, refresh)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	s.Require().NotNil(replaced.Load(), "the managed client was replaced after the import read it")
+	s.Require().NoError(*replaced.Load())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(heldGrantRevoked, s.provider.Revoked()[revoked:])
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// managedClient is the record of a managed client of connector with clientID and secret, sealed as a PUT seals it.
+func (s *AuthorizationsSuite) managedClient(connector, clientID, secret string) store.ConnectorOAuthClient {
+	record := store.ConnectorOAuthClient{CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientManaged,
+		ClientID: clientID, ProviderAppID: "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))}
+	var err error
+	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(context.Background(), s.sealer, nil,
+		newClientSecretRecord(record), secret, oauthClientAAD(s.customerID(), connector))
+	s.Require().NoError(err)
+	return record
+}
+
 // Saving credentials revokes a replaced grant that was issued to another client than the one the import used as the
 // stored client, as it does when no PUT runs: the import's client is for grants issued to it only.
 func (s *AuthorizationsSuite) TestImportingCredentialsRevokesAReplacedGrantOfAnotherClientAsTheStoredClient() {
