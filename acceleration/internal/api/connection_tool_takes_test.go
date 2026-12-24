@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/uptrace/bun"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
@@ -471,7 +473,8 @@ func (s *ConnectionToolsSuite) mcpListingFirstToolTwice(copyDescription string) 
 
 // TestATakeThatLosesTwiceAnswersAgainstThePinsAsTheyAreNow: the take loses to a move of echo's pin,
 // reads the pins again, and loses to a second move. It stops there, writes no audit row, and the
-// validate answers needs_reapproval for echo against the pin as it is now.
+// validate answers needs_reapproval for echo against the pin as it is now. The second move is made
+// while the second take waits before its first query, so no lock decides which of them comes first.
 func (s *ConnectionToolsSuite) TestATakeThatLosesTwiceAnswersAgainstThePinsAsTheyAreNow() {
 	id := s.connected(bearer.Name)
 	s.pin(id, map[string]string{"echo": pinnedBefore, "fail": pinnedBefore})
@@ -483,24 +486,20 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesTwiceAnswersAgainstThePinsAsThe
 	commit := s.holdPin(id, "echo")
 	done := s.startValidate(id)
 	s.awaitLockWait(takeStatement, id)
-	ctx := context.Background()
-	held, err := s.store.GlobalDB().BeginTx(ctx, nil)
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = held.Rollback() })
-	locked := make(chan error, 1)
-	go func() {
-		_, err := held.ExecContext(ctx, "SELECT 1 FROM connector_connections WHERE id = ? FOR UPDATE", id)
-		locked <- err
-	}()
-	s.awaitLockWait("FROM connector_connections WHERE id =", id)
+	second := s.holdNextQuery("FOR SHARE", id)
 	commit("UPDATE connector_tool_pins SET schema_digest = 'moved-once' WHERE connection_id = ? AND tool_name = 'echo'", id)
-	s.Require().NoError(<-locked)
-	s.awaitLockWait("FOR SHARE", id)
-	_, err = held.ExecContext(ctx, "UPDATE connector_tool_pins SET schema_digest = 'moved-twice' WHERE connection_id = ? AND tool_name = 'echo'", id)
+	second.awaitHeld(s)
+	_, err = s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_tool_pins SET schema_digest = 'moved-twice' WHERE connection_id = ? AND tool_name = 'echo'", id)
 	s.Require().NoError(err)
-	s.Require().NoError(held.Commit())
+	second.release()
 
-	got := <-done
+	var got validated
+	select {
+	case got = <-done:
+	case <-time.After(heldQueryWait):
+		s.FailNow("the validate did not answer")
+	}
 
 	s.Require().Equal(http.StatusOK, got.status, string(got.body))
 	answer := s.answerOf(id, got.body)
@@ -508,6 +507,77 @@ func (s *ConnectionToolsSuite) TestATakeThatLosesTwiceAnswersAgainstThePinsAsThe
 	s.Equal([]any{"echo"}, answer["changed_tools"])
 	s.Equal(map[string]string{"echo": "moved-twice", "fail": listed["fail"]}, s.pins(id))
 	s.Empty(s.takenEdits(id))
+}
+
+// heldQuery is a query that the database has not got yet: the router's goroutine waits in its hook
+// until the test releases it.
+type heldQuery struct {
+	contains []string
+	arrived  chan struct{}
+	let      chan struct{}
+}
+
+// queryHolder holds the next query whose text has all of the strings of the heldQuery it was armed
+// with, once. It is a bun hook the suite adds before it starts the router.
+type queryHolder struct {
+	armed atomic.Pointer[heldQuery]
+}
+
+// heldQueryWait is how long a held query waits for its release: far longer than a slow database
+// takes, and shorter than the test's own deadline, so a test that never releases it fails.
+const heldQueryWait = 60 * time.Second
+
+func (h *queryHolder) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	held := h.armed.Load()
+	if held == nil {
+		return ctx
+	}
+	for _, part := range held.contains {
+		if !strings.Contains(event.Query, part) {
+			return ctx
+		}
+	}
+	if !h.armed.CompareAndSwap(held, nil) {
+		return ctx
+	}
+	close(held.arrived)
+	select {
+	case <-held.let:
+	case <-ctx.Done():
+	case <-time.After(heldQueryWait):
+	}
+	return ctx
+}
+
+func (*queryHolder) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// holdNextQuery holds the next query whose text contains query and id, before the database gets it.
+func (s *ConnectionToolsSuite) holdNextQuery(query, id string) *heldQuery {
+	held := &heldQuery{contains: []string{query, id}, arrived: make(chan struct{}), let: make(chan struct{})}
+	s.holder.armed.Store(held)
+	s.T().Cleanup(func() {
+		s.holder.armed.Store(nil)
+		held.release()
+	})
+	return held
+}
+
+// awaitHeld waits until the query is held.
+func (h *heldQuery) awaitHeld(s *ConnectionToolsSuite) {
+	select {
+	case <-h.arrived:
+	case <-time.After(heldQueryWait):
+		s.FailNow("the query was not held")
+	}
+}
+
+// release lets the query go on. A second call does nothing.
+func (h *heldQuery) release() {
+	select {
+	case <-h.let:
+	default:
+		close(h.let)
+	}
 }
 
 // TestATakenToolEditKeepsTheRequestIDOfItsValidate: the audit row names the request that took the edit.
