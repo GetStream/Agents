@@ -1,0 +1,179 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+)
+
+func takeToolEditsPath(id string) string {
+	return "/v1/agents/connections/" + id + "/take-tool-edits"
+}
+
+// setTakeToolEdits turns the setting of id on or off as the app's backend, and returns the answer.
+func (s *ConnectionToolsSuite) setTakeToolEdits(as *testClient, id string, take bool) Connection {
+	var answer Connection
+	s.Require().Equal(http.StatusOK, as.do(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": take}, &answer))
+	return answer
+}
+
+// storedTakeToolEdits is the setting as the row holds it.
+func (s *ConnectionToolsSuite) storedTakeToolEdits(id string) bool {
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	return connection.TakeToolEdits
+}
+
+func (s *ConnectionToolsSuite) TestOnlyTheAppsBackendMaySetTakeToolEdits() {
+	id := s.connection(bearer.Name)
+
+	s.assertPosture(serverOnly, func(as *testClient) int {
+		return as.do(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true}, nil)
+	})
+}
+
+func (s *ConnectionToolsSuite) TestAnotherAppIsToldTheConnectionDoesNotExistWhenItSetsTakeToolEdits() {
+	id := s.connection(bearer.Name)
+
+	s.assertHiddenFromOtherApps(func(as *testClient) int {
+		return as.do(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true}, nil)
+	})
+	s.False(s.storedTakeToolEdits(id))
+}
+
+// The answer is the connection as a get shows it, and a list shows the same setting.
+func (s *ConnectionToolsSuite) TestTakeToolEditsTurnsOnAndOffAndEveryReadOfTheConnectionShowsIt() {
+	connector := s.connector(bearer.Name, "")
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	s.False(created.TakeToolEdits)
+
+	on := s.setTakeToolEdits(s.serverClient, created.ID, true)
+
+	s.True(on.TakeToolEdits)
+	s.Equal(s.get(created.ID), on)
+	var page ConnectionPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?connector_id="+connector, nil, &page))
+	s.Require().Len(page.Items, 1)
+	s.Equal(on, page.Items[0])
+
+	off := s.setTakeToolEdits(s.serverClient, created.ID, false)
+
+	s.False(off.TakeToolEdits)
+	s.Equal(s.get(created.ID), off)
+	s.False(s.storedTakeToolEdits(created.ID))
+}
+
+// The setting is a key of every connection a client reads, false until someone turns it on.
+func (s *ConnectionToolsSuite) TestAConnectionShowsTakeToolEditsFalseUntilItIsTurnedOn() {
+	id := s.connection(bearer.Name)
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connections/"+id, nil)
+
+	s.Require().Equal(http.StatusOK, status)
+	var read map[string]any
+	s.Require().NoError(json.Unmarshal(body, &read))
+	s.Equal(false, read["take_tool_edits"])
+}
+
+func (s *ConnectionToolsSuite) TestTakeToolEditsSetTwiceAnswersAsTheFirstTime() {
+	id := s.connection(bearer.Name)
+
+	first := s.setTakeToolEdits(s.serverClient, id, true)
+	s.Equal(first, s.setTakeToolEdits(s.serverClient, id, true))
+	off := s.setTakeToolEdits(s.serverClient, id, false)
+	s.Equal(off, s.setTakeToolEdits(s.serverClient, id, false))
+	s.Empty(s.takenEdits(id))
+}
+
+// A user's connection is reached only by the backend acting for that user, as every other
+// connection operation does.
+func (s *ConnectionToolsSuite) TestAUsersConnectionTakesToolEditsOnlyFromTheBackendActingForTheUser() {
+	owner, other := s.data.createUser(), s.data.createUser()
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(owner).do(http.MethodPost, "/v1/agents/connections",
+		userOwned(s.connector(bearer.Name, ""), owner), &created))
+	sent := map[string]any{"take_tool_edits": true}
+
+	s.Equal(http.StatusNotFound, s.serverClient.actingFor(other).do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
+	s.Equal(http.StatusForbidden, owner.do(http.MethodPut, takeToolEditsPath(created.ID), sent, nil))
+	s.False(s.storedTakeToolEdits(created.ID))
+
+	s.True(s.setTakeToolEdits(s.serverClient.actingFor(owner), created.ID, true).TakeToolEdits)
+	s.True(s.storedTakeToolEdits(created.ID))
+}
+
+// A built-in connector's edits are never taken, so the setting is refused there and the row keeps false.
+func (s *ConnectionToolsSuite) TestABuiltInConnectionRefusesTakeToolEdits() {
+	connector := s.builtin(bearer.Name, 1, "")
+	id := s.connectionTo(connector)
+
+	for _, take := range []bool{true, false} {
+		status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": take})
+
+		s.Equal(http.StatusBadRequest, status, string(body))
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answered))
+		s.Equal("validation_failed", answered.Error.Code)
+		s.Equal(`validation failed: the built-in connector with ID "`+connector+`" does not take tool edits (body.take_tool_edits)`,
+			answered.Error.Message)
+		s.Equal(map[string]string{"take_tool_edits": `the built-in connector with ID "` + connector + `" does not take tool edits`},
+			answered.Error.ExceptionFields)
+	}
+	s.False(s.storedTakeToolEdits(id))
+}
+
+func (s *ConnectionToolsSuite) TestTakeToolEditsOfAnUnknownConnectionIsNotFound() {
+	id := s.utils.uuid()
+
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{"take_tool_edits": true})
+
+	s.Equal(http.StatusNotFound, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("not_found", answered.Error.Code)
+	s.Equal(`the connection with ID "`+id+`" does not exist`, answered.Error.Message)
+}
+
+func (s *ConnectionToolsSuite) TestTakeToolEditsMustBeInTheBody() {
+	id := s.connection(bearer.Name)
+
+	status, body := s.serverClient.call(http.MethodPut, takeToolEditsPath(id), map[string]any{})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("validation_failed", answered.Error.Code)
+	s.Contains(answered.Error.ExceptionFields, "take_tool_edits")
+	s.False(s.storedTakeToolEdits(id))
+}
+
+// End to end: with the setting turned on through the API a validate takes a changed tool, and
+// with it turned off again a validate pauses the next change, as on base.
+func (s *ConnectionToolsSuite) TestAValidateTakesEditsOnlyWhileTheAPIHasTheSettingOn() {
+	id := s.connected(bearer.Name)
+	s.validate(id)
+	echo := s.listedTool(id, "echo")
+	s.pin(id, map[string]string{"echo": pinnedBefore})
+	s.setTakeToolEdits(s.serverClient, id, true)
+
+	s.Equal(nothingChanged, s.validateAnswer(id))
+	s.Equal(echo.SchemaDigest, s.pins(id)["echo"])
+	s.Len(s.takenEdits(id), 1)
+
+	s.setTakeToolEdits(s.serverClient, id, false)
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE connector_tool_pins SET schema_digest = ? WHERE connection_id = ? AND tool_name = 'echo'", pinnedBefore, id)
+	s.Require().NoError(err)
+	answer := s.validateAnswer(id)
+
+	s.Equal("needs_reapproval", answer["status"])
+	s.Equal([]any{"echo"}, answer["changed_tools"])
+	s.Equal(pinnedBefore, s.pins(id)["echo"])
+	s.Len(s.takenEdits(id), 1)
+}

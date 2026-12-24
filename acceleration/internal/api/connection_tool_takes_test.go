@@ -24,7 +24,8 @@ import (
 )
 
 // A custom connection that takes its server's tool edits runs on ConnectionToolsSuite: the fake
-// lists echo and fail, and a test turns the setting on in the row, since no operation sets it yet.
+// lists echo and fail. A test turns the setting on in the row, so a built-in connection can have it
+// on too, which setConnectionTakeToolEdits refuses.
 
 // nothingChanged is the validate answer of a connection whose pins match the tools that the fake lists.
 var nothingChanged = map[string]any{"status": "connected", "tools_digest": baseToolsDigest}
