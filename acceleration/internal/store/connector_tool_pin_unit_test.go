@@ -199,8 +199,8 @@ func TestEachVersionAboveTheAuditCapIsCutOnItsOwn(t *testing.T) {
 	require.Equal(t, ApprovedTool{Previous: &PinnedDefinition{SchemaDigest: "d1", Description: cut}, Taken: &PinnedDefinition{SchemaDigest: "d2", Description: cut}}, bothLong)
 }
 
-// The cut text of a schema is no JSON, so a cut version has a description alone, and the JSON of the
-// schema, which the cap counts, is the end of it.
+// The cut text of a schema is no JSON, so a cut version has a description alone. The description and
+// the JSON of the schema, which the cap counts, run on after a newline that shows where one ends.
 func TestAVersionWhoseSchemaIsAboveTheAuditCapKeepsADescriptionAlone(t *testing.T) {
 	tool := ApprovedTool{Taken: &PinnedDefinition{SchemaDigest: "d2", Description: "Searches.", InputSchema: map[string]any{"s": strings.Repeat("a", 70000)}}}
 
@@ -208,9 +208,9 @@ func TestAVersionWhoseSchemaIsAboveTheAuditCapKeepsADescriptionAlone(t *testing.
 
 	require.Nil(t, tool.Taken.InputSchema)
 	require.Equal(t, "d2", tool.Taken.SchemaDigest)
-	require.True(t, strings.HasPrefix(tool.Taken.Description, `Searches.{"s":"aaa`))
+	require.True(t, strings.HasPrefix(tool.Taken.Description, "Searches.\n{\"s\":\"aaa"))
 	require.True(t, strings.HasSuffix(tool.Taken.Description, `aaa"}`))
-	require.Contains(t, tool.Taken.Description, leftOut(len(`Searches.{"s":""}`)+70000-65536))
+	require.Contains(t, tool.Taken.Description, leftOut(len("Searches.\n"+`{"s":""}`)+70000-65536))
 }
 
 // A cut is made between two characters, and a character of more bytes than the room left stays out.
@@ -240,8 +240,8 @@ func TestKeepingTheEndsOfAShortTextRepeatsNothing(t *testing.T) {
 
 // The cap counts < > & as the one byte each that the jsonb column stores, not the six of their JSON escape.
 func TestTheAuditCapCountsTheHTMLCharactersOfASchemaAsOneByteEach(t *testing.T) {
-	atCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>"}
-	overCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>&"}
+	atCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<"}
+	overCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>"}
 	at := ApprovedTool{Taken: &PinnedDefinition{InputSchema: atCap}}
 	over := ApprovedTool{Taken: &PinnedDefinition{InputSchema: overCap}}
 

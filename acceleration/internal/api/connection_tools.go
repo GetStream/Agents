@@ -176,7 +176,7 @@ func (*ConnectionToolChange) TransformSchema(_ huma.Registry, schema *huma.Schem
 // ConnectionToolVersion is one version of a tool.
 type ConnectionToolVersion struct {
 	Description  *string        `json:"description,omitempty" doc:"The description of the tool. It is absent in pinned if the router did not keep the old text of the tool."`
-	InputSchema  map[string]any `json:"input_schema,omitempty" doc:"The JSON Schema of the arguments. It is absent if the tool has no input schema, and in pinned if the router did not keep the old text of the tool."`
+	InputSchema  map[string]any `json:"input_schema,omitempty" doc:"The JSON Schema of the arguments. It is absent if the tool has no input schema, in a version that the audit kept in part, and in pinned if the router did not keep the old text of the tool."`
 	SchemaDigest string         `json:"schema_digest" doc:"The SHA-256 digest of the tool definition."`
 }
 
@@ -668,7 +668,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		var listed []core.ToolSpec
 		var text string
 		instructed, says := source.(core.InstructedSource)
-		says = says && strings.HasPrefix(connection.ConnectorID, core.CustomPrefix)
+		says = says && connection.IsCustom()
 		if says {
 			listed, text, err = instructed.DiscoverInstructions(observed, binding)
 		} else {

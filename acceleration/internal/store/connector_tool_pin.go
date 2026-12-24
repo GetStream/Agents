@@ -248,8 +248,8 @@ func keepTextWithinTheAuditCap(tool *ApprovedTool) error {
 	return nil
 }
 
-// auditText is the text of a version that the cap counts: its description, then its input schema as
-// JSON, where < > & are one byte each as the jsonb column stores them.
+// auditText is the text of a version that the cap counts: its description, a newline, then its input
+// schema as JSON, where < > & are one byte each as the jsonb column stores them.
 func auditText(version PinnedDefinition) (string, error) {
 	if version.InputSchema == nil {
 		return version.Description, nil
@@ -261,7 +261,7 @@ func auditText(version PinnedDefinition) (string, error) {
 		return "", err
 	}
 	// Encode ends the JSON with a newline.
-	return version.Description + strings.TrimSuffix(schema.String(), "\n"), nil
+	return version.Description + "\n" + strings.TrimSuffix(schema.String(), "\n"), nil
 }
 
 // storedSize is the bytes text takes in the row, where each NUL is the 6 bytes of \u0000.

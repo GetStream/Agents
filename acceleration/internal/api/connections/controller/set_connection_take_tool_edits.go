@@ -30,7 +30,8 @@ func (SetConnectionTakeToolEdits) Spec() endpoint.Spec {
 		Name:    "setConnectionTakeToolEdits",
 		Summary: "Set whether a connection takes tool edits",
 		Description: "Sets whether a connection of a custom connector takes tool edits with no approval. " +
-			"An edit is a tool or the instructions that the MCP server changed, or a tool that a new revision of your http connector changed. " +
+			"An edit is a tool or the instructions that the MCP server changed. The setting does nothing for an http connector. " +
+			"Its connection gets the tools of a new revision only at its next consent or credentials write, and then every tool is pinned again with no approval. " +
 			"If take_tool_edits is true, the next validate or session uses a changed tool or changed instructions, " +
 			"and nobody checks the change first. A schema_digest that an agent config sets is not taken. " +
 			"A server that someone else controls, or that is hacked, can then give your agents new instructions " +

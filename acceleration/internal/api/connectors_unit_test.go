@@ -101,6 +101,16 @@ func TestCustomConnectorReadOnlyDescriptions(t *testing.T) {
 		props["read_only_tools"].Description)
 }
 
+// The setting does nothing for an http connector, and the operation says so, since a reader who
+// turns it on for one gets no edit taken and no audit row.
+func TestTheTakeToolEditsOperationSaysItDoesNothingForAnHTTPConnector(t *testing.T) {
+	operation := (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Paths["/v1/agents/connections/{id}/take-tool-edits"].Put
+
+	require.NotNil(t, operation)
+	require.Contains(t, operation.Description,
+		"The setting does nothing for an http connector. Its connection gets the tools of a new revision only at its next consent or credentials write, and then every tool is pinned again with no approval.")
+}
+
 // fieldsOf is the names of tool's fields, and of parameter's as "Parameters.<name>".
 func fieldsOf(tool, parameter reflect.Type) []string {
 	var names []string

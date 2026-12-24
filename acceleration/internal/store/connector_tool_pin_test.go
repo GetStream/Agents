@@ -729,10 +729,10 @@ func (s *StoreSuite) TestATakenToolEditKeepsTheStartAndTheEndOfAPaddedDescriptio
 }
 
 // TestATakenToolEditCountsTheInputSchemaTowardsTheCap: the schema {"s":"..."} is the text plus 8
-// bytes of JSON, so 65528 bytes of text with it make 65536 bytes and 65529 make 65537.
+// bytes of JSON and the newline before it, so 65527 bytes of text with it make 65536 bytes and 65528 make 65537.
 func (s *StoreSuite) TestATakenToolEditCountsTheInputSchemaTowardsTheCap() {
-	atCap := map[string]any{"s": strings.Repeat("a", 65528)}
-	overCap := map[string]any{"s": strings.Repeat("a", 65529)}
+	atCap := map[string]any{"s": strings.Repeat("a", 65527)}
+	overCap := map[string]any{"s": strings.Repeat("a", 65528)}
 
 	tools := s.takenWithText(
 		takenText{name: "at", previous: "", taken: "", previousSchema: atCap, takenSchema: atCap},
@@ -747,10 +747,10 @@ func (s *StoreSuite) TestATakenToolEditCountsTheInputSchemaTowardsTheCap() {
 }
 
 // TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAsOneByteEach: <, > and & are one byte in
-// the stored JSON, so 65528 bytes of them in the schema stay whole and one byte more is cut.
+// the stored JSON, so 65527 bytes of them in the schema, with its newline, stay whole and one byte more is cut.
 func (s *StoreSuite) TestATakenToolEditCountsTheHTMLCharactersOfTheInputSchemaAsOneByteEach() {
-	atCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>"}
-	overCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>&"}
+	atCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<"}
+	overCap := map[string]any{"s": strings.Repeat("<>&", 21842) + "<>"}
 
 	tools := s.takenWithText(
 		takenText{name: "at", previousSchema: atCap, takenSchema: atCap},

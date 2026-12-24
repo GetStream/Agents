@@ -76,8 +76,9 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
   approval: `PUT /v1/agents/connections/{id}/take-tool-edits` with `{"take_tool_edits": true}`,
   from the app's backend, acting for the user if a user owns the connection. The next validate
   or session then uses each change, unless an agent config sets the tool's `schema_digest`, and
-  the connector audit records it as `tool_edit_taken`. It works for an MCP server and for an
-  `http` connector. Turn it on only for a server that you control: a server that someone else
+  the connector audit records it as `tool_edit_taken`. It does nothing for an `http` connector:
+  its connection gets a new revision's tools only at its next consent or credentials write, which
+  pins every tool again with no approval. Turn it on only for a server that you control: a server that someone else
   controls, or that is hacked, can then give your agents new instructions or parameters. A tool
   that you marked `read_only` or in `read_only_tools` is used after an edit too. This matters when
   the agent also has a sensitive connector.

@@ -1241,7 +1241,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// We take the shared OAuth client lock so deletes wait for consents on customer clients, stored
 	// customer-client grants, and revoke_on_delete custom connectors. Callbacks with an error or
 	// without a single non-empty code skip the lock because they never exchange a code.
-	isCustom := strings.HasPrefix(connection.ConnectorID, store.CustomPrefix)
+	isCustom := connection.IsCustom()
 	needsClientLock := false
 	exchanges := sealed.Held != nil || query.Get("error") == "" && len(query["code"]) == 1 && query["code"][0] != ""
 	if sealed.Scheme == oauth2code.Name && exchanges {
