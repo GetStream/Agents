@@ -36,11 +36,13 @@ const reasonHoldsUnchecked = "holds_unchecked"
 // and Unheld tells it apart.
 var errUnheld = &refused{kind: ErrSpendCheckUnavailable, message: errUnshared.Error(), unchecked: true, unheld: true}
 
-// sharedCheck is one reservation of an organization with no paid credit while the shared Redis
-// checks it. It keeps the hold already counted here, with its amount and expiry at the start, the
-// balance less this router's other holds, the hold it replaced, and the flush pass in flight for
-// the same usage id, if any. hash is the organization's key of shared holds. total is this
-// router's total there, the hold included.
+// sharedCheck is one reservation of an organization with no paid credit, kept while the shared
+// Redis checks it.
+// It keeps the hold counted here (its amount and expiry at the start), the balance less this
+// router's other holds, the hold it replaced and the flush pass in flight for the same usage id, if
+// any.
+// hash is the key of the organization's shared holds. total is this router's total under that key,
+// the hold included.
 type sharedCheck struct {
 	key         string
 	id          uuid.UUID
@@ -154,15 +156,16 @@ func (m *money) startCheck(c sharedCheck) *sharedCheck {
 	// the hold has at this moment.
 	c.micros, c.expires = c.held.micros, c.held.expires
 	c.after = m.flushing[c.id]
-	// The hold counts in this router's total from now on, so a flush planned while the check runs
-	// never sends a total without it. Reserve touched the hold just before, under the same lock,
-	// so m.version is newer than that of any pass planned before.
+	// Raise the hold in this router's total now, so a flush planned during the check never sends a
+	// total without it.
+	// Reserve touched the hold under the same lock just before, so m.version is higher than that of
+	// any earlier pass.
 	now := time.Now()
 	c.hash = HoldKey(usage.SubjectRef{OrganizationID: limitsOrganization(c.key), Subject: usage.SubjectOrganization})
 	m.totals.expire(now, m.version)
-	// An admitted reply lands within reserveTimeout of being sent, and its hold field ends that much
-	// later than the hold. The share covers it, since the script ignores the reply's total once a
-	// flush has stored a newer one.
+	// The share runs reserveTimeout past the hold, since an admitted reply can land that late and
+	// ends its hold field that much later.
+	// The script ignores the reply's total when a flush has already stored a newer one.
 	m.totals.raise(c.hash, c.id, share{micros: c.micros, until: c.expires.Add(reserveTimeout)}, m.version)
 	c.total = m.totals.value(c.hash, now, m.version)
 	return &c

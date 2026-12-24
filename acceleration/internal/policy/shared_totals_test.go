@@ -33,9 +33,9 @@ func (s *PolicySuite) redisMillis(client rueidis.Client) int64 {
 	return seconds*1000 + micros/1000
 }
 
-// heldByRouter is what each router holds under every shared key of the organization that has
-// anything live: by its per-hold fields, which routers read today, and by its total. Keys are the
-// hold keys, so the two maps compare.
+// heldByRouter returns what each router holds under every shared key of the organization that has a
+// live hold. It reads both formats: the per-hold fields, which routers read today, and the router's
+// total. Both maps use the hold keys, so they compare.
 func (s *PolicySuite) heldByRouter(organization string) (fields, totals map[string]map[string]int64) {
 	client := s.direct()
 	now := s.redisMillis(client)
@@ -360,7 +360,8 @@ func (s *PolicySuite) TestARefreshRemovesAStaleTotalOfTheRouter() {
 	s.usage().Credit(s.T(), s.org, 100_000_000)
 	a := s.sharer(redis, manualFlush)
 	client := s.direct()
-	// A late reply wrote a total after the router's field was removed, so no version stops it.
+	// A late reply writes a total after the router's field was removed, so no stored version
+	// rejects it.
 	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(totalsKey(orgKey(s.org))).
 		FieldValue().FieldValue(a.money.instance, "900:"+strconv.FormatInt(s.redisMillis(client)+60_000, 10)+":1").Build()).Error())
 

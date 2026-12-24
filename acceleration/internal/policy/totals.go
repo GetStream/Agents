@@ -25,8 +25,8 @@ type share struct {
 	until  time.Time
 }
 
-// totals is, by shared key, what this router shares there: the sum of its holds' shares, kept as
-// they change so that sending a key's total never reads every hold. It lives under m.mu.
+// totals keeps, by shared key, the sum of this router's holds' shares. It updates the sums as holds
+// change, so sending a total never reads every hold. It is guarded by m.mu.
 type totals struct {
 	keys map[string]*keyTotal
 	// of is the keys each hold has a share under. count is how many shares there are.
@@ -38,8 +38,8 @@ type totals struct {
 	unsent map[string]bool
 }
 
-// keyTotal is one key's shares and their sum. latest has their ends, latest first, so the total
-// sent lives as long as its longest share. changed is the version of its last change.
+// keyTotal is one key's shares and their sum. latest is a heap of their ends, latest first, so the
+// total lives as long as its longest share. changed is the version of the key's last change.
 type keyTotal struct {
 	shares map[uuid.UUID]share
 	// high and sum are the two words of the shares' sum, so no number of holds can wrap it.
@@ -62,8 +62,9 @@ func (k *keyTotal) sub(micros int64) {
 	k.high -= borrow
 }
 
-// expiry is when the share of id under key stops. A share changed since is left in the heaps and
-// skipped when it comes up, since removing it from the middle of a heap would cost a search.
+// expiry is when the share of id under key stops. When a share changes, its old expiry stays in the
+// heaps and is skipped when it comes up, since removing it from the middle of a heap needs a
+// search.
 type expiry struct {
 	until time.Time
 	key   string
@@ -110,7 +111,7 @@ func (t *totals) keep(id uuid.UUID, want map[string]share, version uint64) {
 }
 
 // raise makes the share of id under key at least s. A hold renewed for less while the shared Redis
-// checks it counts at the larger amount until a flush writes the hold, because a late reply must
+// checks it keeps counting at the larger amount until a flush writes the hold. A late reply must
 // not leave Redis holding less than this router does.
 func (t *totals) raise(key string, id uuid.UUID, s share, version uint64) {
 	if k := t.keys[key]; k != nil {
@@ -172,7 +173,7 @@ func (t *totals) drop(key string, id uuid.UUID, version uint64) {
 }
 
 // compact rebuilds a heap once it holds more stale expiries than live ones, so a hold renewed
-// many times within its share never grows the heaps past twice the shares.
+// many times within its share never grows the heaps much past twice the shares.
 func (t *totals) compact(k *keyTotal) {
 	if len(k.latest.items) > 2*len(k.shares)+16 {
 		k.latest.items = k.latest.items[:0]
@@ -202,9 +203,9 @@ func (t *totals) expire(now time.Time, version uint64) {
 	}
 }
 
-// value is this router's total under key as totals.lua takes it, "<micros>:<ttl ms>:<version>".
-// It lives until the key's longest share stops, at most maxTotalTTL. A total of 0 removes the
-// router's field.
+// value is this router's total under key in the form totals.lua takes, "<micros>:<ttl
+// ms>:<version>". The total lives until the key's longest share stops, and at most maxTotalTTL. A
+// total of 0 removes the router's field. A sum past maxTotalMicros is sent as maxTotalMicros.
 func (t *totals) value(key string, now time.Time, version uint64) string {
 	micros, ttl := int64(0), int64(1)
 	if k := t.keys[key]; k != nil && (k.high > 0 || k.sum > 0) {
@@ -220,8 +221,8 @@ func (t *totals) value(key string, now time.Time, version uint64) string {
 	return strconv.FormatInt(micros, 10) + ":" + strconv.FormatInt(ttl, 10) + ":" + strconv.FormatUint(version, 10)
 }
 
-// written notes that the total of version reached the shared Redis under key. A key changed
-// since stays unsent, and one with no share left is forgotten.
+// written notes that the total of version reached the shared Redis under key. If the key changed
+// since, the key stays unsent. If the key has no share left, written drops it from the tracker.
 func (t *totals) written(key string, version uint64) {
 	k := t.keys[key]
 	if k != nil && k.changed > version {

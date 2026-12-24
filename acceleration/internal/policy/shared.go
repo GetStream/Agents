@@ -377,14 +377,14 @@ func (m *money) flushPass(ctx context.Context) {
 	}
 }
 
-// planFlush takes, under m.mu, the changes of every dirty hold by key, and when a refresh is due
-// a call with no change for each key in use that has none. Every call carries this router's
-// total under its key, and a key whose total changed with no hold to write gets a call too.
+// planFlush plans, under m.mu, one call per shared key to write. A key gets a call when a hold
+// under it is dirty, when its total changed, or when a refresh is due and the key is in use. Every
+// call carries this router's total for its key.
 func (m *money) planFlush(now time.Time) (map[string]*keyPlan, map[uuid.UUID]flushing) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// One version for the pass, taken under m.mu, so a total computed later always carries a
-	// higher one and a pass that lands late cannot write over it.
+	// All keys of this pass share one version, taken under m.mu. A total computed later gets a
+	// higher version, so a pass that lands late cannot overwrite it.
 	m.version++
 	version := m.version
 	m.totals.expire(now, version)
@@ -489,9 +489,9 @@ func slotOf(account, key string) remoteSlot {
 	return remoteSlot{account: account, counter: usage.CounterPrefix + strings.TrimPrefix(key, holdPrefix)}
 }
 
-// landFlush keeps, under m.mu, what the other routers hold under each key answered, notes each
-// total answered as written, and marks written each hold whose every key was, unless it changed
-// again meanwhile.
+// landFlush runs under m.mu once the calls return. For each answered key it stores what the other
+// routers hold and marks this router's total as written. It marks a hold written when all its keys
+// were, unless the hold changed meanwhile.
 func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushing, answers map[string]int64, failed map[string]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
