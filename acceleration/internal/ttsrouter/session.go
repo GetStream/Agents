@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/assemblyai"
 	"github.com/google/uuid"
 )
 
@@ -199,7 +200,7 @@ func (s *Session) Synthesize(request tts.Request) error {
 		s.mu.Unlock()
 	}
 	if err == nil {
-		err = s.provider.Synthesize(request)
+		err = synthesisRefusal(s.provider.Synthesize(request))
 	}
 	if err != nil {
 		// Refused or interrupted before send: what is held goes back to what was.
@@ -232,6 +233,15 @@ func (s *Session) Synthesize(request tts.Request) error {
 				err = errors.Join(err, failed)
 			}
 		}
+	}
+	return err
+}
+
+// synthesisRefusal marks a text a provider refused as the caller's mistake, as a factory's
+// refusal of a setting is: it is the caller's to change, and the model is no less healthy.
+func synthesisRefusal(err error) error {
+	if errors.Is(err, assemblyai.ErrRefused) {
+		return routing.Refused(err)
 	}
 	return err
 }

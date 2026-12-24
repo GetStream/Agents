@@ -57,7 +57,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -759,8 +758,8 @@ func (t *TTS) admit(text string) error {
 	}
 	t.mu.Unlock()
 	if characters := utf8.RuneCountInString(text); characters > limit {
-		return routing.Refused(stack.Wrap(fmt.Errorf("%w: a text of %d characters is over the %d the server holds",
-			ErrRefused, characters, limit)))
+		return stack.Wrap(fmt.Errorf("%w: a text of %d characters is over the %d the server holds",
+			ErrRefused, characters, limit))
 	}
 	return nil
 }

@@ -17,7 +17,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -765,7 +764,6 @@ func (s *AssemblyAISocketSuite) TestATextOverWhatTheServerHoldsIsRefusedAndNothi
 
 	err := provider.Synthesize(tts.Request{ID: "u1", Text: strings.Repeat("a", defaultTextBuffer+1), Final: true})
 	s.Require().ErrorIs(err, ErrRefused)
-	s.ErrorIs(err, routing.ErrRequest, "the caller's to split, not the model failing")
 	s.silent(conn)
 
 	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: strings.Repeat("a", defaultTextBuffer), Final: true}))
